@@ -3,11 +3,14 @@ import Database from "better-sqlite3";
 import { Kysely, SqliteDialect, sql } from "kysely";
 import type { TransactionRepositories, UnitOfWork } from "@prood/application";
 import {
+  assertSafeMigrationDefinition,
+  createGuardedMigrationDb,
   createKyselyRepositories,
   executeWithTransientRetry,
   isPersistenceError,
   PersistenceError,
   type KyselyBackedDatabaseClient,
+  type MigrationDefinition,
   type MigrationRunOptions,
   type MigrationRunResult,
   type ProodDatabase,
@@ -20,6 +23,7 @@ export interface SqliteDatabaseOptions {
   busyTimeoutMs?: number;
   maxRetryAttempts?: number;
   retryBaseDelayMs?: number;
+  migrations?: readonly MigrationDefinition[];
 }
 
 function assertValidNonNegativeNumber(name: string, value: number): number {
@@ -227,58 +231,181 @@ export function createSqliteDatabase(
 
     async migrate(runOptions?: MigrationRunOptions): Promise<MigrationRunResult> {
       const targetVersion = runOptions?.targetVersion;
-      return executeWithTransientRetry(retryPolicy, async () => {
-        try {
-          return await db.connection().execute(async (conn) =>
+      const allMigrations = [...(options.migrations ?? SQLITE_MIGRATIONS)]
+        .filter((m) => targetVersion === undefined || m.version <= targetVersion)
+        .sort((a, b) => a.version - b.version);
+
+      for (const migration of allMigrations) {
+        assertSafeMigrationDefinition(migration, "sqlite");
+      }
+
+      // Partition into contiguous normal batches and isolated FK-off migrations.
+      // SQLite ignores `PRAGMA foreign_keys = OFF` inside transactions, so any
+      // child-table rebuild migration must toggle the PRAGMA outside BEGIN IMMEDIATE.
+      type MigrationBatch =
+        | { disableForeignKeys: false; migrations: MigrationDefinition[] }
+        | { disableForeignKeys: true; migration: MigrationDefinition };
+
+      const batches: MigrationBatch[] = [];
+      for (const migration of allMigrations) {
+        if (migration.disableForeignKeys) {
+          batches.push({ disableForeignKeys: true, migration });
+          continue;
+        }
+        const prev = batches[batches.length - 1];
+        if (prev && !prev.disableForeignKeys) {
+          prev.migrations.push(migration);
+        } else {
+          batches.push({ disableForeignKeys: false, migrations: [migration] });
+        }
+      }
+
+      const newlyApplied: number[] = [];
+
+      if (batches.length === 0) {
+        await executeWithTransientRetry(retryPolicy, async () => {
+          await db.connection().execute((conn) =>
             runImmediateTx(conn, async (txConn) => {
               await ensureMigrationTable(txConn);
-              const appliedList = await readAppliedVersions(txConn);
-              const appliedSet = new Set(appliedList);
-
-              const pending = SQLITE_MIGRATIONS.filter(
-                (m) =>
-                  !appliedSet.has(m.version) &&
-                  (targetVersion === undefined || m.version <= targetVersion),
-              ).sort((a, b) => a.version - b.version);
-
-              const newlyApplied: number[] = [];
-              for (const migration of pending) {
-                try {
-                  for (const statement of migration.statements) {
-                    await sql.raw(statement).execute(txConn);
-                  }
-                  await txConn
-                    .insertInto("prood_schema_migrations")
-                    .values({
-                      version: migration.version,
-                      name: migration.name,
-                      applied_at: new Date().toISOString(),
-                    })
-                    .execute();
-                } catch (error) {
-                  mapSqliteError(error);
-                }
-                newlyApplied.push(migration.version);
-              }
-
-              const finalVersions = await readAppliedVersions(txConn);
-              const currentVersion =
-                finalVersions.length > 0
-                  ? finalVersions[finalVersions.length - 1]!
-                  : 0;
-              return {
-                appliedVersions: newlyApplied,
-                currentVersion,
-              };
             }),
           );
-        } catch (error) {
-          if (isPersistenceError(error)) {
-            throw error;
-          }
-          mapSqliteError(error);
-        }
-      });
+        });
+      }
+
+      for (const batch of batches) {
+        const appliedInBatch = await executeWithTransientRetry(
+          retryPolicy,
+          async () => {
+            try {
+              return await db.connection().execute(async (conn) => {
+                if (batch.disableForeignKeys) {
+                  const migration = batch.migration;
+                  // Fast-path check: avoid toggling foreign_keys OFF on steady-state
+                  // startups when this migration is already recorded. We still re-read
+                  // inside BEGIN IMMEDIATE below to serialize concurrent migrators.
+                  const tableCheck = await sql<{ name: string }>`
+                    SELECT name FROM sqlite_master
+                    WHERE type = 'table' AND name = 'prood_schema_migrations'
+                  `.execute(conn);
+                  if (tableCheck.rows.length > 0) {
+                    const alreadyApplied = await readAppliedVersions(conn);
+                    if (alreadyApplied.includes(migration.version)) {
+                      return [] as number[];
+                    }
+                  }
+
+                  await sql.raw("PRAGMA foreign_keys = OFF").execute(conn);
+                  try {
+                    return await runImmediateTx(conn, async (txConn) => {
+                      await ensureMigrationTable(txConn);
+                      const appliedSet = new Set(await readAppliedVersions(txConn));
+                      if (appliedSet.has(migration.version)) {
+                        return [] as number[];
+                      }
+
+                      try {
+                        for (const statement of migration.statements) {
+                          await sql.raw(statement).execute(txConn);
+                        }
+                        if (migration.up) {
+                          await migration.up({
+                            db: createGuardedMigrationDb(txConn, migration, "sqlite"),
+                            driver: "sqlite",
+                          });
+                        }
+                        const fkCheck = await sql
+                          .raw("PRAGMA foreign_key_check")
+                          .execute(txConn);
+                        if (fkCheck.rows.length > 0) {
+                          throw new PersistenceError(
+                            `SQLite foreign_key_check failed after migration v${migration.version} (${migration.name}): ${fkCheck.rows.length} violation(s)`,
+                            {
+                              code: "FOREIGN_KEY_VIOLATION",
+                              driver: "sqlite",
+                              retryable: false,
+                            },
+                          );
+                        }
+                        await txConn
+                          .insertInto("prood_schema_migrations")
+                          .values({
+                            version: migration.version,
+                            name: migration.name,
+                            applied_at: new Date().toISOString(),
+                          })
+                          .execute();
+                      } catch (error) {
+                        if (isPersistenceError(error)) {
+                          throw error;
+                        }
+                        mapSqliteError(error);
+                      }
+                      return [migration.version];
+                    });
+                  } finally {
+                    await sql.raw("PRAGMA foreign_keys = ON").execute(conn);
+                  }
+                }
+
+                return await runImmediateTx(conn, async (txConn) => {
+                  await ensureMigrationTable(txConn);
+                  const appliedSet = new Set(await readAppliedVersions(txConn));
+                  const appliedHere: number[] = [];
+
+                  for (const migration of batch.migrations) {
+                    if (appliedSet.has(migration.version)) {
+                      continue;
+                    }
+                    try {
+                      for (const statement of migration.statements) {
+                        await sql.raw(statement).execute(txConn);
+                      }
+                      if (migration.up) {
+                        await migration.up({
+                          db: createGuardedMigrationDb(txConn, migration, "sqlite"),
+                          driver: "sqlite",
+                        });
+                      }
+                      await txConn
+                        .insertInto("prood_schema_migrations")
+                        .values({
+                          version: migration.version,
+                          name: migration.name,
+                          applied_at: new Date().toISOString(),
+                        })
+                        .execute();
+                    } catch (error) {
+                      if (isPersistenceError(error)) {
+                        throw error;
+                      }
+                      mapSqliteError(error);
+                    }
+                    appliedSet.add(migration.version);
+                    appliedHere.push(migration.version);
+                  }
+                  return appliedHere;
+                });
+              });
+            } catch (error) {
+              if (isPersistenceError(error)) {
+                throw error;
+              }
+              mapSqliteError(error);
+            }
+          },
+        );
+        newlyApplied.push(...appliedInBatch);
+      }
+
+      const finalVersions = await executeWithTransientRetry(retryPolicy, () =>
+        db.connection().execute((conn) => readAppliedVersions(conn)),
+      );
+      const currentVersion =
+        finalVersions.length > 0 ? finalVersions[finalVersions.length - 1]! : 0;
+      return {
+        appliedVersions: newlyApplied,
+        currentVersion,
+      };
     },
 
     async getAppliedMigrationVersions(): Promise<number[]> {

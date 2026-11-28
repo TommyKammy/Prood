@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, codex/phase8-business]
+    branches: [main]
 
 permissions:
   contents: read
@@ -48,12 +48,16 @@ jobs:
       - run: pnpm test:db:sqlite
 
   postgres:
-    name: postgres (real server & FK)
+    name: postgres ${{ matrix.pg_version }} (real server & FK)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        pg_version: ["16", "18"]
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:${{ matrix.pg_version }}-alpine
         env:
           POSTGRES_USER: prood
           POSTGRES_PASSWORD: prood

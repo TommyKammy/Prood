@@ -5,11 +5,12 @@
 - **TypeScript**: Project references (`tsc -b`) with `strict: true` and `verbatimModuleSyntax: true`.
 - **Testing**: Vitest separated into `unit` (no DB) and `db-contracts` (`PROOD_TEST_DB=sqlite|postgres`).
 
-## 2. HTTP Layer & Cloudflare Portability
+## 2. HTTP Layer, Layer Purity & Supported Runtime
 - **HTTP Framework**: **Hono** (`Web Standard Request/Response`).
-- **Portability Boundary**:
+- **Supported Runtime (ADR-0001)**: **Node.js >= 22** is the sole supported production runtime for Stages 0–4 (`apps/server`, `apps/worker`, SQLite WAL, PostgreSQL `LISTEN/NOTIFY`, long-lived SSE). See [`docs/adr-0001-cloudflare-workers-portability.md`](./adr-0001-cloudflare-workers-portability.md).
+- **Layer Purity Boundary** (retained and enforced by `scripts/check-boundaries.mjs`):
   - `packages/domain` has zero runtime dependencies and uses relative imports only.
-  - `packages/contracts`, `packages/application`, `packages/persistence/common`, and `apps/server/src/app.ts` forbid `node:*` and DB driver imports so the application core and HTTP router can be deployed to **Cloudflare Workers** with a future D1 / Hyperdrive adapter.
+  - `packages/contracts`, `packages/application`, `packages/persistence/common`, and `apps/server/src/**` (excluding `apps/server/src/index.ts`) forbid `node:*` and DB/auth/MCP driver imports to preserve hexagonal isolation and deterministic testing.
   - Node-specific startup (`@hono/node-server`) is isolated in `apps/server/src/index.ts`.
 
 ## 3. Identifiers & Localization

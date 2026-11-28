@@ -1,0 +1,1984 @@
+import {
+  CONTRACT_VERSION,
+  type CopyTaskRequest,
+  type CreateTaskRequest,
+  type DeleteTaskResponse,
+  type MoveTaskRequest,
+  type TaskListResponse,
+  type TaskResponse,
+  type TaskSearchItemDto,
+  type TaskSearchMatchKind,
+  type TaskSearchResponse,
+  type UpdateTaskRequest,
+} from "@prood/contracts";
+import {
+  canReadProject,
+  canWriteProjectTasks,
+  canonicalizeIdempotencyPayload,
+  formatIssueKey,
+  isValidEntityId,
+  normalizeIdempotencyKey,
+  parseIssueKey,
+  type AuditActorContext,
+  type ProjectId,
+  type ProjectRole,
+  type StatusId,
+  type TaskPublicId,
+  type UserId,
+  type WorkspaceId,
+} from "@prood/domain";
+import type {
+  ProjectRecord,
+  ProjectStatusRecord,
+  TaskIssueKeyView,
+  TaskRecord,
+  TransactionRepositories,
+} from "../persistence.js";
+import {
+  MAX_PARENT_HOPS,
+  resolveActorProjectRole,
+  resolveAssigneeDisplayNames,
+  resolveTaskEffectiveProject,
+  toTaskDto,
+} from "../work-helpers.js";
+import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
+import {
+  fail,
+  IdempotencyRaceRollbackError,
+  ISO_DATE_REGEX,
+  isPlainObject,
+  MAX_IDEMPOTENCY_RACE_RETRIES,
+  MAX_START_LOCK_RETRIES,
+  RollbackWorkResultError,
+  runWorkTx,
+  StartLockOrderRetryError,
+  TASK_CREATE_OPERATION,
+  type ResolvedTaskContext,
+  type WorkRuntime,
+  type WorkUseCaseResult,
+} from "./shared.js";
+
+export function createTaskUseCases(
+  runtime: WorkRuntime,
+  issueKeyHelpers: IssueKeyHelpers,
+) {
+  const {
+    deps,
+    trackedUow,
+    appendOutbox,
+    lockTaskChainInTx,
+    resolveProjectRefInTx,
+    resolveReadableProjectRefInTx,
+    buildProjectTaskListInTx,
+    loadTaskContextInTx,
+    resolveTaskRefInTx,
+    verifyCrossProjectParentReadableInTx,
+  } = runtime;
+  const {
+    partitionMovingSubtreeInTx,
+    remapMovingSubtreeStatusesInTx,
+    assignMissingKeysForSubtreeInTx,
+    insertTaskAndIssueKeyInTx,
+  } = issueKeyHelpers;
+
+  async function searchWorkspaceInTx(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    workspaceId: WorkspaceId,
+    input: {
+      trimmedQuery: string;
+      projectRef?: string;
+      limit: number;
+    },
+  ): Promise<WorkUseCaseResult<TaskSearchItemDto[]>> {
+    const allProjects = await repos.projects.listByWorkspace(workspaceId);
+    const readableProjects: ProjectRecord[] = [];
+    for (const project of allProjects) {
+      const role = await resolveActorProjectRole(repos, actor.userId, project);
+      if (canReadProject(role)) {
+        readableProjects.push(project);
+      }
+    }
+    const readableIds = new Set(readableProjects.map((p) => p.id));
+
+    let allowedProjects = readableProjects;
+    if (input.projectRef !== undefined && input.projectRef.trim() !== "") {
+      const scopedProject = await resolveProjectRefInTx(
+        repos,
+        workspaceId,
+        input.projectRef,
+      );
+      if (!scopedProject || !readableIds.has(scopedProject.id)) {
+        await appendOutbox(repos, {
+          workspaceId,
+          projectId: scopedProject?.id ?? null,
+          eventType: "task.search.denied",
+          action: "task.search",
+          outcome: "denied",
+          actor,
+          targetType: "project",
+          targetId: scopedProject?.id ?? input.projectRef.trim(),
+          reasonCode: "FORBIDDEN",
+          payload: { workspaceId, projectRef: input.projectRef.trim() },
+        });
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      allowedProjects = [scopedProject];
+    }
+
+    const allowedProjectMap = new Map<ProjectId, ProjectRecord>(
+      allowedProjects.map((p) => [p.id, p]),
+    );
+    const allowedProjectIds = Array.from(allowedProjectMap.keys());
+    const activeNamespaces = await repos.issueKeys.findNamespacesByProjectIds(
+      allowedProjectIds,
+    );
+    const devProjectIds = new Set<ProjectId>(
+      activeNamespaces
+        .map((ns) => ns.projectId)
+        .filter((id): id is ProjectId => id !== null),
+    );
+
+    let exactEntry: {
+      task: TaskRecord;
+      effectiveProjectId: ProjectId;
+      matchKind: TaskSearchMatchKind;
+    } | null = null;
+
+    if (isValidEntityId("tsk", input.trimmedQuery)) {
+      const candidate = await repos.tasks.findById(input.trimmedQuery);
+      if (candidate && candidate.workspaceId === workspaceId) {
+        const resolved = await resolveTaskEffectiveProject(repos, candidate);
+        if (resolved && allowedProjectMap.has(resolved.project.id)) {
+          exactEntry = {
+            task: candidate,
+            effectiveProjectId: resolved.project.id,
+            matchKind: "exact_id",
+          };
+        }
+      }
+    } else {
+      const parsedKey = parseIssueKey(input.trimmedQuery);
+      if (parsedKey) {
+        const candidateId = await repos.issueKeys.findTaskIdByWorkspaceKey(
+          workspaceId,
+          parsedKey.prefix,
+          parsedKey.number,
+        );
+        if (candidateId) {
+          const candidate = await repos.tasks.findById(candidateId);
+          if (candidate && candidate.workspaceId === workspaceId) {
+            const resolved = await resolveTaskEffectiveProject(repos, candidate);
+            if (resolved && allowedProjectMap.has(resolved.project.id)) {
+              exactEntry = {
+                task: candidate,
+                effectiveProjectId: resolved.project.id,
+                matchKind: "exact_key",
+              };
+            }
+          }
+        }
+      }
+    }
+
+    const selected: Array<{
+      task: TaskRecord;
+      effectiveProjectId: ProjectId;
+      matchKind: TaskSearchMatchKind;
+    }> = [];
+    const seenTaskIds = new Set<TaskPublicId>();
+    if (exactEntry) {
+      selected.push(exactEntry);
+      seenTaskIds.add(exactEntry.task.id);
+    }
+
+    const pageSize = Math.min(Math.max(input.limit * 4, 50), 200);
+    let cursor: { updatedAt: string; id: TaskPublicId } | undefined;
+    const resolvedProjectCache = new Map<TaskPublicId, ProjectRecord | null>();
+
+    while (selected.length < input.limit) {
+      const textCandidates = await repos.tasks.searchInWorkspace({
+        workspaceId,
+        allowedProjectIds,
+        query: input.trimmedQuery,
+        limit: pageSize,
+        ...(cursor ? { before: cursor } : {}),
+      });
+      if (textCandidates.length === 0) {
+        break;
+      }
+
+      for (const candidate of textCandidates) {
+        if (selected.length >= input.limit) {
+          break;
+        }
+        if (seenTaskIds.has(candidate.id)) {
+          continue;
+        }
+        seenTaskIds.add(candidate.id);
+        let effectiveProject: ProjectRecord | null = null;
+        if (candidate.projectId) {
+          effectiveProject = allowedProjectMap.get(candidate.projectId) ?? null;
+        } else if (resolvedProjectCache.has(candidate.id)) {
+          effectiveProject = resolvedProjectCache.get(candidate.id) ?? null;
+        } else {
+          const resolved = await resolveTaskEffectiveProject(repos, candidate);
+          effectiveProject = resolved
+            ? (allowedProjectMap.get(resolved.project.id) ?? null)
+            : null;
+          resolvedProjectCache.set(candidate.id, effectiveProject);
+        }
+        if (!effectiveProject) {
+          continue;
+        }
+        selected.push({
+          task: candidate,
+          effectiveProjectId: effectiveProject.id,
+          matchKind: "text",
+        });
+      }
+
+      if (textCandidates.length < pageSize) {
+        break;
+      }
+      const last = textCandidates[textCandidates.length - 1]!;
+      cursor = { updatedAt: last.updatedAt, id: last.id };
+    }
+
+    const [issueKeysByTaskId, assigneeNames] = await Promise.all([
+      repos.issueKeys.findByTaskIds(selected.map((s) => s.task.id)),
+      resolveAssigneeDisplayNames(
+        repos,
+        selected.map((s) => s.task),
+      ),
+    ]);
+
+    return {
+      ok: true,
+      data: selected.map((entry) => ({
+        matchKind: entry.matchKind,
+        task: toTaskDto(
+          entry.task,
+          entry.effectiveProjectId,
+          issueKeysByTaskId.get(entry.task.id) ?? null,
+          devProjectIds.has(entry.effectiveProjectId),
+          entry.task.assigneeId
+            ? (assigneeNames.get(entry.task.assigneeId) ?? null)
+            : undefined,
+        ),
+      })),
+    };
+  }
+
+  async function createTaskInternal(
+    actor: AuditActorContext,
+    target:
+      | { kind: "projectId"; projectId: ProjectId }
+      | { kind: "projectRef"; projectRef: string; workspaceId?: WorkspaceId },
+    input: CreateTaskRequest,
+  ): Promise<WorkUseCaseResult<TaskResponse>> {
+    if (actor.channel === "automation") {
+      return fail(403, "FORBIDDEN", "error.forbidden");
+    }
+    if (!isPlainObject(input)) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+    const title = typeof input.title === "string" ? input.title.trim() : "";
+    if (!title) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+    if (input.description !== undefined && typeof input.description !== "string") {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+    if (
+      input.inheritParentProject !== undefined &&
+      typeof input.inheritParentProject !== "boolean"
+    ) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+    if (
+      input.parentTaskId !== undefined &&
+      input.parentTaskId !== null &&
+      (typeof input.parentTaskId !== "string" ||
+        !isValidEntityId("tsk", input.parentTaskId))
+    ) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+    if (
+      input.parentTaskRef !== undefined &&
+      input.parentTaskRef !== null &&
+      (typeof input.parentTaskRef !== "string" ||
+        input.parentTaskRef.trim() === "")
+    ) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+    if (
+      input.statusId !== undefined &&
+      input.statusId !== null &&
+      (typeof input.statusId !== "string" ||
+        !isValidEntityId("sts", input.statusId))
+    ) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+    if (
+      input.assigneeId !== undefined &&
+      input.assigneeId !== null &&
+      (typeof input.assigneeId !== "string" ||
+        !isValidEntityId("usr", input.assigneeId))
+    ) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+    if (
+      input.dueOn !== undefined &&
+      input.dueOn !== null &&
+      (typeof input.dueOn !== "string" || !ISO_DATE_REGEX.test(input.dueOn))
+    ) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+
+    let idempotencyKey: string | null = null;
+    if (input.idempotencyKey !== undefined) {
+      if (typeof input.idempotencyKey !== "string") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+      if (!idempotencyKey) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+    }
+
+    const description =
+      typeof input.description === "string" ? input.description : "";
+    const explicitParentTaskId = input.parentTaskId ?? null;
+    const explicitParentTaskRef =
+      input.parentTaskRef !== undefined && input.parentTaskRef !== null
+        ? input.parentTaskRef.trim()
+        : null;
+
+    for (let attempt = 0; attempt < MAX_IDEMPOTENCY_RACE_RETRIES; attempt += 1) {
+      try {
+        return await trackedUow.run(async (repos) => {
+          let effectiveProject: ProjectRecord;
+          let initialRole: ProjectRole | null;
+
+          if (target.kind === "projectId") {
+            const loadedProject = await repos.projects.findById(target.projectId);
+            if (!loadedProject) {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+            effectiveProject = loadedProject;
+            initialRole = await resolveActorProjectRole(
+              repos,
+              actor.userId,
+              effectiveProject,
+            );
+          } else {
+            const resolvedProject =
+              await resolveReadableProjectRefInTx<TaskResponse>(
+                repos,
+                actor,
+                target.projectRef,
+                {
+                  ...(target.workspaceId !== undefined
+                    ? { workspaceId: target.workspaceId }
+                    : {}),
+                },
+              );
+            if (!resolvedProject.found) {
+              if (resolvedProject.deniedProject) {
+                const existingReplay =
+                  idempotencyKey && actor.userId
+                    ? await repos.idempotency.findByKey(
+                        actor.userId,
+                        TASK_CREATE_OPERATION,
+                        idempotencyKey,
+                      )
+                    : null;
+                if (
+                  existingReplay &&
+                  existingReplay.projectId === resolvedProject.deniedProject.id
+                ) {
+                  await appendOutbox(repos, {
+                    workspaceId: resolvedProject.deniedProject.workspaceId,
+                    projectId: resolvedProject.deniedProject.id,
+                    eventType: "task.read.denied",
+                    action: "task.read",
+                    outcome: "denied",
+                    actor,
+                    targetType: "task",
+                    targetId: existingReplay.targetId,
+                    reasonCode: "FORBIDDEN",
+                    payload: {
+                      taskId: existingReplay.targetId,
+                      projectId: resolvedProject.deniedProject.id,
+                    },
+                  });
+                } else {
+                  await appendOutbox(repos, {
+                    workspaceId: resolvedProject.deniedProject.workspaceId,
+                    projectId: resolvedProject.deniedProject.id,
+                    eventType: "task.create.denied",
+                    action: "task.create",
+                    outcome: "denied",
+                    actor,
+                    targetType: "project",
+                    targetId: resolvedProject.deniedProject.id,
+                    reasonCode: "FORBIDDEN",
+                    payload: { title, parentTaskId: explicitParentTaskId },
+                  });
+                }
+              }
+              return resolvedProject.failure;
+            }
+            effectiveProject = resolvedProject.project;
+            initialRole = resolvedProject.role;
+          }
+
+          // Acquire shared project lock BEFORE locking tasks or reading/validating statuses
+          // so concurrent deleteProjectStatus() cannot drop a selected status mid-flight.
+          const lockedProject = await repos.projects.lockForTaskWrite(
+            effectiveProject.id,
+          );
+          if (!lockedProject) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+
+          let resolvedParentTaskId: TaskPublicId | null = explicitParentTaskId;
+          let parentLocked: {
+            task: TaskRecord;
+            project: ProjectRecord;
+            depth: number;
+          } | null = null;
+          let parentDepth = 0;
+
+          if (explicitParentTaskRef !== null) {
+            const resolvedParent = await resolveTaskRefInTx<TaskResponse>(
+              repos,
+              actor,
+              explicitParentTaskRef,
+              {
+                workspaceId: effectiveProject.workspaceId,
+                lockForWrite: true,
+              },
+            );
+            if (!resolvedParent.found) {
+              if (resolvedParent.deniedTarget) {
+                await appendOutbox(repos, {
+                  workspaceId:
+                    resolvedParent.deniedTarget.effectiveProject.workspaceId,
+                  projectId: resolvedParent.deniedTarget.effectiveProject.id,
+                  eventType: "task.read.denied",
+                  action: "task.read",
+                  outcome: "denied",
+                  actor,
+                  targetType: "task",
+                  targetId: resolvedParent.deniedTarget.task.id,
+                  reasonCode: "FORBIDDEN",
+                  payload: {
+                    taskId: resolvedParent.deniedTarget.task.id,
+                    projectId: resolvedParent.deniedTarget.effectiveProject.id,
+                  },
+                });
+              }
+              return resolvedParent.failure;
+            }
+            if (!canReadProject(resolvedParent.ctx.role)) {
+              await appendOutbox(repos, {
+                workspaceId: resolvedParent.ctx.effectiveProject.workspaceId,
+                projectId: resolvedParent.ctx.effectiveProject.id,
+                eventType: "task.read.denied",
+                action: "task.read",
+                outcome: "denied",
+                actor,
+                targetType: "task",
+                targetId: resolvedParent.ctx.task.id,
+                reasonCode: "FORBIDDEN",
+                payload: {
+                  taskId: resolvedParent.ctx.task.id,
+                  projectId: resolvedParent.ctx.effectiveProject.id,
+                },
+              });
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+            if (
+              explicitParentTaskId !== null &&
+              resolvedParent.ctx.task.id !== explicitParentTaskId
+            ) {
+              return fail(400, "VALIDATION_ERROR", "error.validation");
+            }
+            resolvedParentTaskId = resolvedParent.ctx.task.id;
+          }
+
+          if (resolvedParentTaskId) {
+            parentLocked = await lockTaskChainInTx(repos, resolvedParentTaskId);
+            if (!parentLocked) {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+            if (parentLocked.project.id !== effectiveProject.id) {
+              const parentAccessFailure =
+                await verifyCrossProjectParentReadableInTx<TaskResponse>(
+                  repos,
+                  actor,
+                  resolvedParentTaskId,
+                  parentLocked.project,
+                );
+              if (parentAccessFailure) {
+                return parentAccessFailure;
+              }
+            }
+            parentDepth = parentLocked.depth;
+          }
+
+          const storedProjectId =
+            resolvedParentTaskId && input.inheritParentProject !== false
+              ? null
+              : effectiveProject.id;
+
+          const requestFingerprint =
+            idempotencyKey !== null
+              ? canonicalizeIdempotencyPayload({
+                  projectId: effectiveProject.id,
+                  parentTaskId: resolvedParentTaskId,
+                  inheritParentProject: resolvedParentTaskId
+                    ? input.inheritParentProject !== false
+                    : false,
+                  title,
+                  description,
+                  statusId:
+                    input.statusId === undefined ? "__default__" : input.statusId,
+                  assigneeId: input.assigneeId ?? null,
+                  dueOn: input.dueOn ?? null,
+                })
+              : null;
+
+          if (idempotencyKey !== null && actor.userId !== null) {
+            const existing = await repos.idempotency.findByKey(
+              actor.userId,
+              TASK_CREATE_OPERATION,
+              idempotencyKey,
+            );
+            if (existing) {
+              if (!canReadProject(initialRole)) {
+                await appendOutbox(repos, {
+                  workspaceId: effectiveProject.workspaceId,
+                  projectId: effectiveProject.id,
+                  eventType: "task.read.denied",
+                  action: "task.read",
+                  outcome: "denied",
+                  actor,
+                  targetType: "task",
+                  targetId: existing.targetId,
+                  reasonCode: "FORBIDDEN",
+                  payload: {
+                    taskId: existing.targetId,
+                    projectId: effectiveProject.id,
+                  },
+                });
+                return fail(404, "NOT_FOUND", "error.notFound");
+              }
+              if (existing.requestFingerprint !== requestFingerprint) {
+                return fail(409, "CONFLICT", "error.idempotencyConflict");
+              }
+
+              const liveCtx = await loadTaskContextInTx(
+                repos,
+                actor,
+                existing.targetId as TaskPublicId,
+              );
+              if (!liveCtx) {
+                return fail(404, "NOT_FOUND", "error.notFound");
+              }
+              if (!canReadProject(liveCtx.role)) {
+                await appendOutbox(repos, {
+                  workspaceId: liveCtx.effectiveProject.workspaceId,
+                  projectId: liveCtx.effectiveProject.id,
+                  eventType: "task.read.denied",
+                  action: "task.read",
+                  outcome: "denied",
+                  actor,
+                  targetType: "task",
+                  targetId: liveCtx.task.id,
+                  reasonCode: "FORBIDDEN",
+                  payload: {
+                    taskId: liveCtx.task.id,
+                    projectId: liveCtx.effectiveProject.id,
+                  },
+                });
+                return fail(404, "NOT_FOUND", "error.notFound");
+              }
+
+              const [liveIssueKey, liveActiveNamespace, assigneeNames] = await Promise.all([
+                repos.issueKeys.findByTaskId(liveCtx.task.id),
+                repos.issueKeys.findNamespaceByProjectId(
+                  liveCtx.effectiveProject.id,
+                ),
+                resolveAssigneeDisplayNames(repos, [liveCtx.task]),
+              ]);
+              return {
+                ok: true,
+                data: {
+                  contractVersion: CONTRACT_VERSION,
+                  task: toTaskDto(
+                    liveCtx.task,
+                    liveCtx.effectiveProject.id,
+                    liveIssueKey,
+                    liveActiveNamespace !== null,
+                    liveCtx.task.assigneeId
+                      ? (assigneeNames.get(liveCtx.task.assigneeId) ?? null)
+                      : undefined,
+                  ),
+                  idempotentReplay: true,
+                },
+              };
+            }
+          }
+
+          if (parentLocked && parentLocked.project.id !== effectiveProject.id) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+
+          if (storedProjectId === null && parentDepth + 1 >= MAX_PARENT_HOPS) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+
+          if (!canWriteProjectTasks(initialRole)) {
+            await appendOutbox(repos, {
+              workspaceId: effectiveProject.workspaceId,
+              projectId: effectiveProject.id,
+              eventType: "task.create.denied",
+              action: "task.create",
+              outcome: "denied",
+              actor,
+              targetType: "project",
+              targetId: effectiveProject.id,
+              reasonCode: "FORBIDDEN",
+              payload: { title, parentTaskId: resolvedParentTaskId },
+            });
+            return fail(403, "FORBIDDEN", "error.forbidden");
+          }
+
+          let resolvedStatusId: CreateTaskRequest["statusId"] =
+            input.statusId ?? null;
+          if (resolvedStatusId) {
+            const status = await repos.statuses.findById(resolvedStatusId);
+            if (!status || status.projectId !== effectiveProject.id) {
+              return fail(400, "VALIDATION_ERROR", "error.validation");
+            }
+          } else if (input.statusId === undefined) {
+            const projectStatuses = await repos.statuses.listByProject(
+              effectiveProject.id,
+            );
+            resolvedStatusId = projectStatuses[0]?.id ?? null;
+          }
+
+          const assigneeId = input.assigneeId ?? null;
+          if (assigneeId) {
+            const assigneeMembership =
+              await repos.memberships.findByWorkspaceAndUser(
+                effectiveProject.workspaceId,
+                assigneeId,
+              );
+            if (!assigneeMembership) {
+              return fail(400, "VALIDATION_ERROR", "error.validation");
+            }
+          }
+
+          const { task, issueKey } = await insertTaskAndIssueKeyInTx(repos, {
+            actor,
+            effectiveProject,
+            storedProjectId,
+            parentTaskId: resolvedParentTaskId,
+            statusId: resolvedStatusId,
+            title,
+            description,
+            assigneeId,
+            dueOn: input.dueOn ?? null,
+            creationKind: resolvedParentTaskId ? "subtask" : "create",
+          });
+
+          const assigneeNames = await resolveAssigneeDisplayNames(repos, [task]);
+          const taskDto = toTaskDto(
+            task,
+            effectiveProject.id,
+            issueKey,
+            true,
+            task.assigneeId ? (assigneeNames.get(task.assigneeId) ?? null) : undefined,
+          );
+          const responsePayload: TaskResponse = {
+            contractVersion: CONTRACT_VERSION,
+            task: taskDto,
+          };
+
+          if (
+            idempotencyKey !== null &&
+            actor.userId !== null &&
+            requestFingerprint !== null
+          ) {
+            const inserted = await repos.idempotency.createIfAbsent({
+              actorUserId: actor.userId,
+              operation: TASK_CREATE_OPERATION,
+              idempotencyKey,
+              requestFingerprint,
+              workspaceId: effectiveProject.workspaceId,
+              projectId: effectiveProject.id,
+              targetType: "task",
+              targetId: task.id,
+              responseJson: JSON.stringify(responsePayload),
+              createdAt: task.createdAt,
+            });
+            if (!inserted) {
+              throw new IdempotencyRaceRollbackError();
+            }
+          }
+
+          return {
+            ok: true,
+            data: {
+              ...responsePayload,
+              ...(idempotencyKey !== null ? { idempotentReplay: false } : {}),
+            },
+          };
+        });
+      } catch (error) {
+        if (error instanceof IdempotencyRaceRollbackError) {
+          continue;
+        }
+        throw error;
+      }
+    }
+
+    throw new Error("Idempotency race retry budget exceeded");
+  }
+
+  return {
+    async createTask(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      input: CreateTaskRequest,
+    ): Promise<WorkUseCaseResult<TaskResponse>> {
+      return createTaskInternal(actor, { kind: "projectId", projectId }, input);
+    },
+
+    async createTaskByProjectRef(
+      actor: AuditActorContext,
+      projectRef: string,
+      input: CreateTaskRequest,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskResponse>> {
+      return createTaskInternal(
+        actor,
+        {
+          kind: "projectRef",
+          projectRef,
+          workspaceId: options?.workspaceId,
+        },
+        input,
+      );
+    },
+
+    async getTask(
+      actor: AuditActorContext,
+      taskRef: string,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskResponse>> {
+      return trackedUow.run(async (repos) => {
+        const resolvedRef = await resolveTaskRefInTx<TaskResponse>(
+          repos,
+          actor,
+          taskRef,
+          options,
+        );
+        if (!resolvedRef.found) {
+          if (resolvedRef.deniedTarget) {
+            await appendOutbox(repos, {
+              workspaceId: resolvedRef.deniedTarget.effectiveProject.workspaceId,
+              projectId: resolvedRef.deniedTarget.effectiveProject.id,
+              eventType: "task.read.denied",
+              action: "task.read",
+              outcome: "denied",
+              actor,
+              targetType: "task",
+              targetId: resolvedRef.deniedTarget.task.id,
+              reasonCode: "FORBIDDEN",
+              payload: {
+                taskId: resolvedRef.deniedTarget.task.id,
+                projectId: resolvedRef.deniedTarget.effectiveProject.id,
+              },
+            });
+          }
+          return resolvedRef.failure;
+        }
+
+        const { task, effectiveProject, role } = resolvedRef.ctx;
+        if (!canReadProject(role)) {
+          await appendOutbox(repos, {
+            workspaceId: effectiveProject.workspaceId,
+            projectId: effectiveProject.id,
+            eventType: "task.read.denied",
+            action: "task.read",
+            outcome: "denied",
+            actor,
+            targetType: "task",
+            targetId: task.id,
+            reasonCode: "FORBIDDEN",
+            payload: { taskId: task.id, projectId: effectiveProject.id },
+          });
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        const [issueKey, activeNamespace, assigneeNames] = await Promise.all([
+          repos.issueKeys.findByTaskId(task.id),
+          repos.issueKeys.findNamespaceByProjectId(effectiveProject.id),
+          resolveAssigneeDisplayNames(repos, [task]),
+        ]);
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            task: toTaskDto(
+              task,
+              effectiveProject.id,
+              issueKey,
+              activeNamespace !== null,
+              task.assigneeId ? (assigneeNames.get(task.assigneeId) ?? null) : undefined,
+            ),
+          },
+        };
+      });
+    },
+
+    async listProjectTasks(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+    ): Promise<WorkUseCaseResult<TaskListResponse>> {
+      return trackedUow.run(async (repos) => {
+        const project = await repos.projects.findById(projectId);
+        if (!project) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        if (!canReadProject(role)) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            eventType: "project.tasks.read.denied",
+            action: "task.list",
+            outcome: "denied",
+            actor,
+            targetType: "project",
+            targetId: project.id,
+            reasonCode: "FORBIDDEN",
+            payload: { projectId: project.id },
+          });
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        return {
+          ok: true,
+          data: await buildProjectTaskListInTx(repos, project),
+        };
+      });
+    },
+
+    async listProjectTasksByRef(
+      actor: AuditActorContext,
+      projectRef: string,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskListResponse>> {
+      return trackedUow.run(async (repos) => {
+        const resolved = await resolveReadableProjectRefInTx<TaskListResponse>(
+          repos,
+          actor,
+          projectRef,
+          options,
+        );
+        if (!resolved.found) {
+          if (resolved.deniedProject) {
+            await appendOutbox(repos, {
+              workspaceId: resolved.deniedProject.workspaceId,
+              projectId: resolved.deniedProject.id,
+              eventType: "project.tasks.read.denied",
+              action: "task.list",
+              outcome: "denied",
+              actor,
+              targetType: "project",
+              targetId: resolved.deniedProject.id,
+              reasonCode: "FORBIDDEN",
+              payload: { projectId: resolved.deniedProject.id },
+            });
+          }
+          return resolved.failure;
+        }
+
+        return {
+          ok: true,
+          data: await buildProjectTaskListInTx(repos, resolved.project),
+        };
+      });
+    },
+
+    async updateTask(
+      actor: AuditActorContext,
+      taskRef: string,
+      patch: UpdateTaskRequest & Record<string, unknown>,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskResponse>> {
+      if (actor.channel === "automation") return fail(403, "FORBIDDEN", "error.forbidden");
+      if (!isPlainObject(patch)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if ("id" in patch && patch.id !== undefined) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        patch.title !== undefined &&
+        (typeof patch.title !== "string" || patch.title.trim() === "")
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (patch.description !== undefined && typeof patch.description !== "string") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        patch.projectId !== undefined &&
+        (typeof patch.projectId !== "string" ||
+          !isValidEntityId("prj", patch.projectId))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        patch.statusId !== undefined &&
+        patch.statusId !== null &&
+        (typeof patch.statusId !== "string" || !isValidEntityId("sts", patch.statusId))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        patch.assigneeId !== undefined &&
+        patch.assigneeId !== null &&
+        (typeof patch.assigneeId !== "string" || !isValidEntityId("usr", patch.assigneeId))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        patch.dueOn !== undefined &&
+        patch.dueOn !== null &&
+        (typeof patch.dueOn !== "string" || !ISO_DATE_REGEX.test(patch.dueOn))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        patch.completedAt !== undefined &&
+        patch.completedAt !== null &&
+        typeof patch.completedAt !== "string"
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      const needsStatusOrProjectLock =
+        patch.statusId !== undefined || patch.projectId !== undefined;
+
+      for (
+        let attempt = 0;
+        attempt < (needsStatusOrProjectLock ? MAX_START_LOCK_RETRIES : 1);
+        attempt += 1
+      ) {
+        try {
+          return await trackedUow.run(async (repos) => {
+            let resolvedCtx: ResolvedTaskContext;
+            if (needsStatusOrProjectLock) {
+              const discovered = await resolveTaskRefInTx<TaskResponse>(
+                repos,
+                actor,
+                taskRef,
+                { ...options, lockForWrite: false },
+              );
+              if (!discovered.found) {
+                if (discovered.deniedTarget) {
+                  await appendOutbox(repos, {
+                    workspaceId:
+                      discovered.deniedTarget.effectiveProject.workspaceId,
+                    projectId: discovered.deniedTarget.effectiveProject.id,
+                    eventType: "task.update.denied",
+                    action: "task.update",
+                    outcome: "denied",
+                    actor,
+                    targetType: "task",
+                    targetId: discovered.deniedTarget.task.id,
+                    reasonCode: "FORBIDDEN",
+                    payload: {
+                      taskId: discovered.deniedTarget.task.id,
+                      projectId: discovered.deniedTarget.effectiveProject.id,
+                    },
+                  });
+                }
+                return discovered.failure;
+              }
+              if (!canReadProject(discovered.ctx.role)) {
+                await appendOutbox(repos, {
+                  workspaceId: discovered.ctx.effectiveProject.workspaceId,
+                  projectId: discovered.ctx.effectiveProject.id,
+                  eventType: "task.update.denied",
+                  action: "task.update",
+                  outcome: "denied",
+                  actor,
+                  targetType: "task",
+                  targetId: discovered.ctx.task.id,
+                  reasonCode: "FORBIDDEN",
+                  payload: {
+                    taskId: discovered.ctx.task.id,
+                    projectId: discovered.ctx.effectiveProject.id,
+                  },
+                });
+                return fail(404, "NOT_FOUND", "error.notFound");
+              }
+
+              const projectIdsToLock = [discovered.ctx.effectiveProject.id];
+              if (
+                patch.projectId !== undefined &&
+                patch.projectId !== discovered.ctx.effectiveProject.id
+              ) {
+                projectIdsToLock.push(patch.projectId);
+              }
+              projectIdsToLock.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+              for (const pid of projectIdsToLock) {
+                await repos.projects.lockForTaskWrite(pid);
+              }
+
+              const locked = await loadTaskContextInTx(
+                repos,
+                actor,
+                discovered.ctx.task.id,
+                options?.workspaceId,
+                { lockForWrite: true },
+              );
+              if (!locked) {
+                return fail(404, "NOT_FOUND", "error.notFound");
+              }
+              if (
+                locked.effectiveProject.id !== discovered.ctx.effectiveProject.id
+              ) {
+                throw new StartLockOrderRetryError();
+              }
+              resolvedCtx = locked;
+            } else {
+              const resolvedRef = await resolveTaskRefInTx<TaskResponse>(
+                repos,
+                actor,
+                taskRef,
+                { ...options, lockForWrite: true },
+              );
+              if (!resolvedRef.found) {
+                if (resolvedRef.deniedTarget) {
+                  await appendOutbox(repos, {
+                    workspaceId:
+                      resolvedRef.deniedTarget.effectiveProject.workspaceId,
+                    projectId: resolvedRef.deniedTarget.effectiveProject.id,
+                    eventType: "task.update.denied",
+                    action: "task.update",
+                    outcome: "denied",
+                    actor,
+                    targetType: "task",
+                    targetId: resolvedRef.deniedTarget.task.id,
+                    reasonCode: "FORBIDDEN",
+                    payload: {
+                      taskId: resolvedRef.deniedTarget.task.id,
+                      projectId: resolvedRef.deniedTarget.effectiveProject.id,
+                    },
+                  });
+                }
+                return resolvedRef.failure;
+              }
+              resolvedCtx = resolvedRef.ctx;
+            }
+
+            const {
+              task: existing,
+              effectiveProject: sourceProject,
+              role: sourceRole,
+            } = resolvedCtx;
+        if (!canReadProject(sourceRole)) {
+          await appendOutbox(repos, {
+            workspaceId: sourceProject.workspaceId,
+            projectId: sourceProject.id,
+            eventType: "task.update.denied",
+            action: "task.update",
+            outcome: "denied",
+            actor,
+            targetType: "task",
+            targetId: existing.id,
+            reasonCode: "FORBIDDEN",
+            payload: { taskId: existing.id, projectId: sourceProject.id },
+          });
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (!canWriteProjectTasks(sourceRole)) {
+          await appendOutbox(repos, {
+            workspaceId: sourceProject.workspaceId,
+            projectId: sourceProject.id,
+            eventType: "task.update.denied",
+            action: "task.update",
+            outcome: "denied",
+            actor,
+            targetType: "task",
+            targetId: existing.id,
+            reasonCode: "FORBIDDEN",
+            payload: { taskId: existing.id, projectId: sourceProject.id },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        let targetProject = sourceProject;
+        const isMovingProject =
+          patch.projectId !== undefined && patch.projectId !== sourceProject.id;
+        if (isMovingProject) {
+          const requestedTarget = await repos.projects.findById(patch.projectId!);
+          if (!requestedTarget) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          const targetRole = await resolveActorProjectRole(
+            repos,
+            actor.userId,
+            requestedTarget,
+          );
+          if (!canReadProject(targetRole)) {
+            await appendOutbox(repos, {
+              workspaceId: requestedTarget.workspaceId,
+              projectId: requestedTarget.id,
+              eventType: "task.move.denied",
+              action: "task.move",
+              outcome: "denied",
+              actor,
+              targetType: "project",
+              targetId: requestedTarget.id,
+              reasonCode: "FORBIDDEN",
+              payload: { taskId: existing.id, projectId: requestedTarget.id },
+            });
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          if (requestedTarget.workspaceId !== sourceProject.workspaceId) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          if (!canWriteProjectTasks(targetRole)) {
+            await appendOutbox(repos, {
+              workspaceId: requestedTarget.workspaceId,
+              projectId: requestedTarget.id,
+              eventType: "task.move.denied",
+              action: "task.move",
+              outcome: "denied",
+              actor,
+              targetType: "project",
+              targetId: requestedTarget.id,
+              reasonCode: "FORBIDDEN",
+              payload: { taskId: existing.id, projectId: requestedTarget.id },
+            });
+            return fail(403, "FORBIDDEN", "error.forbidden");
+          }
+          targetProject = requestedTarget;
+        }
+
+        let resolvedStatusId: StatusId | null | undefined = patch.statusId;
+        let prefetchedTargetStatuses: ProjectStatusRecord[] | undefined;
+        if (patch.statusId !== undefined && patch.statusId !== null) {
+          const status = await repos.statuses.findById(patch.statusId);
+          if (!status || status.projectId !== targetProject.id) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+        } else if (isMovingProject && patch.statusId === undefined) {
+          prefetchedTargetStatuses = await repos.statuses.listByProject(
+            targetProject.id,
+          );
+          resolvedStatusId = prefetchedTargetStatuses[0]?.id ?? null;
+        }
+
+        if (patch.assigneeId !== undefined && patch.assigneeId !== null) {
+          const assigneeMembership = await repos.memberships.findByWorkspaceAndUser(
+            targetProject.workspaceId,
+            patch.assigneeId,
+          );
+          if (!assigneeMembership) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+        }
+
+        const nowIso = deps.clock.now().toISOString();
+        const updated = await repos.tasks.update(existing.id, {
+          ...(patch.title !== undefined ? { title: patch.title.trim() } : {}),
+          ...(patch.description !== undefined
+            ? { description: patch.description }
+            : {}),
+          ...(isMovingProject
+            ? { projectId: targetProject.id, parentTaskId: null }
+            : {}),
+          ...(resolvedStatusId !== undefined
+            ? { statusId: resolvedStatusId }
+            : {}),
+          ...(patch.assigneeId !== undefined
+            ? { assigneeId: patch.assigneeId }
+            : {}),
+          ...(patch.dueOn !== undefined ? { dueOn: patch.dueOn } : {}),
+          ...(patch.completedAt !== undefined ? { completedAt: patch.completedAt } : {}),
+          updatedAt: nowIso,
+        });
+        if (!updated) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        if (isMovingProject) {
+          const { movingInheritedDescendants, detachChildIds } =
+            await partitionMovingSubtreeInTx(
+              repos,
+              existing.id,
+              targetProject.id,
+            );
+          if (detachChildIds.length > 0) {
+            await repos.tasks.clearParentTaskIds(detachChildIds, nowIso);
+          }
+          await remapMovingSubtreeStatusesInTx(
+            repos,
+            movingInheritedDescendants,
+            sourceProject.id,
+            targetProject.id,
+            prefetchedTargetStatuses,
+            nowIso,
+          );
+          await assignMissingKeysForSubtreeInTx(
+            repos,
+            updated,
+            movingInheritedDescendants,
+            targetProject,
+            nowIso,
+          );
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: targetProject.workspaceId,
+          projectId: targetProject.id,
+          eventType: isMovingProject ? "task.moved" : "task.updated",
+          action: isMovingProject ? "task.move" : "task.update",
+          outcome: "succeeded",
+          actor,
+          targetType: "task",
+          targetId: updated.id,
+          reasonCode: null,
+          payload: {
+            taskId: updated.id,
+            taskVersion: updated.version,
+            ...(isMovingProject
+              ? {}
+              : {
+                  before: { statusId: existing.statusId, assigneeId: existing.assigneeId },
+                  after: { statusId: updated.statusId, assigneeId: updated.assigneeId },
+                }),
+            projectId: targetProject.id,
+            ...(isMovingProject ? { fromProjectId: sourceProject.id } : {}),
+            changes: {
+              ...(patch.title !== undefined ? { title: updated.title } : {}),
+              ...(patch.description !== undefined
+                ? { description: updated.description }
+                : {}),
+              ...(isMovingProject ? { projectId: updated.projectId } : {}),
+              ...(resolvedStatusId !== undefined
+                ? { statusId: updated.statusId }
+                : {}),
+              ...(patch.assigneeId !== undefined
+                ? { assigneeId: updated.assigneeId }
+                : {}),
+              ...(patch.dueOn !== undefined ? { dueOn: updated.dueOn } : {}),
+              ...(patch.completedAt !== undefined
+                ? { completedAt: updated.completedAt }
+                : {}),
+            },
+          },
+        });
+
+        const [issueKey, activeNamespace, assigneeNames] = await Promise.all([
+          repos.issueKeys.findByTaskId(updated.id),
+          repos.issueKeys.findNamespaceByProjectId(targetProject.id),
+          resolveAssigneeDisplayNames(repos, [updated]),
+        ]);
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            task: toTaskDto(
+              updated,
+              targetProject.id,
+              issueKey,
+              activeNamespace !== null,
+              updated.assigneeId
+                ? (assigneeNames.get(updated.assigneeId) ?? null)
+                : undefined,
+            ),
+          },
+        };
+          });
+        } catch (error) {
+          if (error instanceof StartLockOrderRetryError) {
+            continue;
+          }
+          throw error;
+        }
+      }
+
+      throw new Error("Task update lock-order retry budget exceeded");
+    },
+
+    async moveTask(
+      actor: AuditActorContext,
+      taskRef: string,
+      input: MoveTaskRequest & Record<string, unknown>,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskResponse>> {
+      if (actor.channel === "automation") {
+        return fail(403, "FORBIDDEN", "error.forbidden");
+      }
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        typeof input.projectId !== "string" ||
+        !isValidEntityId("prj", input.projectId)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        input.statusId !== undefined &&
+        input.statusId !== null &&
+        (typeof input.statusId !== "string" ||
+          !isValidEntityId("sts", input.statusId))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      return this.updateTask(
+        actor,
+        taskRef,
+        {
+          projectId: input.projectId,
+          ...(input.statusId !== undefined ? { statusId: input.statusId } : {}),
+        },
+        options,
+      );
+    },
+
+    async searchTasks(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      input: {
+        query?: string;
+        projectRef?: string;
+        limit?: number;
+      },
+    ): Promise<WorkUseCaseResult<TaskSearchResponse>> {
+      const rawQuery = typeof input.query === "string" ? input.query : "";
+      const trimmedQuery = rawQuery.trim();
+      const rawLimit =
+        typeof input.limit === "number" && Number.isFinite(input.limit)
+          ? Math.trunc(input.limit)
+          : 20;
+      const limit = Math.min(Math.max(rawLimit, 1), 100);
+
+      return trackedUow.run(async (repos) => {
+        const wsMembership = actor.userId
+          ? await repos.memberships.findByWorkspaceAndUser(workspaceId, actor.userId)
+          : null;
+        if (!wsMembership) {
+          await appendOutbox(repos, {
+            workspaceId: null,
+            projectId: null,
+            eventType: "task.search.denied",
+            action: "task.search",
+            outcome: "denied",
+            actor,
+            targetType: "workspace",
+            targetId: workspaceId,
+            reasonCode: "FORBIDDEN",
+            payload: { workspaceId },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const items = await searchWorkspaceInTx(repos, actor, workspaceId, {
+          trimmedQuery,
+          projectRef: input.projectRef,
+          limit,
+        });
+        if (!items.ok) {
+          return items;
+        }
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            query: rawQuery,
+            items: items.data,
+          },
+        };
+      });
+    },
+
+    async searchTasksByRef(
+      actor: AuditActorContext,
+      input: {
+        query?: string;
+        workspaceId?: WorkspaceId;
+        projectRef?: string;
+        limit?: number;
+      },
+    ): Promise<WorkUseCaseResult<TaskSearchResponse>> {
+      if (input.workspaceId !== undefined) {
+        if (!isValidEntityId("wks", input.workspaceId)) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        return this.searchTasks(actor, input.workspaceId, {
+          query: input.query,
+          projectRef: input.projectRef,
+          limit: input.limit,
+        });
+      }
+
+      const rawQuery = typeof input.query === "string" ? input.query : "";
+      const trimmedQuery = rawQuery.trim();
+      const rawLimit =
+        typeof input.limit === "number" && Number.isFinite(input.limit)
+          ? Math.trunc(input.limit)
+          : 20;
+      const limit = Math.min(Math.max(rawLimit, 1), 100);
+
+      return trackedUow.run(async (repos) => {
+        if (input.projectRef !== undefined && input.projectRef.trim() !== "") {
+          const resolvedProject =
+            await resolveReadableProjectRefInTx<TaskSearchResponse>(
+              repos,
+              actor,
+              input.projectRef,
+            );
+          if (!resolvedProject.found) {
+            if (resolvedProject.deniedProject) {
+              await appendOutbox(repos, {
+                workspaceId: resolvedProject.deniedProject.workspaceId,
+                projectId: resolvedProject.deniedProject.id,
+                eventType: "task.search.denied",
+                action: "task.search",
+                outcome: "denied",
+                actor,
+                targetType: "project",
+                targetId: resolvedProject.deniedProject.id,
+                reasonCode: "FORBIDDEN",
+                payload: {
+                  workspaceId: resolvedProject.deniedProject.workspaceId,
+                  projectRef: input.projectRef.trim(),
+                },
+              });
+            }
+            return resolvedProject.failure;
+          }
+
+          const items = await searchWorkspaceInTx(
+            repos,
+            actor,
+            resolvedProject.project.workspaceId,
+            {
+              trimmedQuery,
+              projectRef: resolvedProject.project.id,
+              limit,
+            },
+          );
+          if (!items.ok) {
+            return items as WorkUseCaseResult<TaskSearchResponse>;
+          }
+          return {
+            ok: true,
+            data: {
+              contractVersion: CONTRACT_VERSION,
+              query: rawQuery,
+              items: items.data,
+            },
+          };
+        }
+
+        const summaries = actor.userId
+          ? await repos.memberships.listSummariesForUser(actor.userId)
+          : [];
+        if (summaries.length === 0) {
+          return {
+            ok: true,
+            data: {
+              contractVersion: CONTRACT_VERSION,
+              query: rawQuery,
+              items: [],
+            },
+          };
+        }
+
+        const collected: TaskSearchItemDto[] = [];
+        for (const summary of summaries) {
+          const res = await searchWorkspaceInTx(
+            repos,
+            actor,
+            summary.workspaceId,
+            { trimmedQuery, limit },
+          );
+          if (res.ok) {
+            collected.push(...res.data);
+          }
+        }
+
+        const exactPriority = (kind: TaskSearchMatchKind): number =>
+          kind === "exact_id" ? 0 : kind === "exact_key" ? 1 : 2;
+        const deduped = new Map<TaskPublicId, TaskSearchItemDto>();
+        for (const item of collected) {
+          const prev = deduped.get(item.task.id);
+          if (
+            !prev ||
+            exactPriority(item.matchKind) < exactPriority(prev.matchKind)
+          ) {
+            deduped.set(item.task.id, item);
+          }
+        }
+
+        const sorted = Array.from(deduped.values()).sort((a, b) => {
+          const pa = exactPriority(a.matchKind);
+          const pb = exactPriority(b.matchKind);
+          if (pa !== pb) {
+            return pa - pb;
+          }
+          if (a.task.updatedAt !== b.task.updatedAt) {
+            return a.task.updatedAt > b.task.updatedAt ? -1 : 1;
+          }
+          return a.task.id > b.task.id ? -1 : a.task.id < b.task.id ? 1 : 0;
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            query: rawQuery,
+            items: sorted.slice(0, limit),
+          },
+        };
+      });
+    },
+
+    async copyTask(
+      actor: AuditActorContext,
+      sourceTaskRef: string,
+      input: CopyTaskRequest & Record<string, unknown>,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskResponse>> {
+      if (actor.channel === "automation") return fail(403, "FORBIDDEN", "error.forbidden");
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        input.title !== undefined &&
+        (typeof input.title !== "string" || input.title.trim() === "")
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        input.projectId !== undefined &&
+        (typeof input.projectId !== "string" || !isValidEntityId("prj", input.projectId))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        input.parentTaskId !== undefined &&
+        input.parentTaskId !== null &&
+        (typeof input.parentTaskId !== "string" ||
+          !isValidEntityId("tsk", input.parentTaskId))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        input.inheritParentProject !== undefined &&
+        typeof input.inheritParentProject !== "boolean"
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      for (let attempt = 0; attempt < MAX_START_LOCK_RETRIES; attempt += 1) {
+        try {
+          return await trackedUow.run(async (repos) => {
+            const discovered = await resolveTaskRefInTx<TaskResponse>(
+              repos,
+              actor,
+              sourceTaskRef,
+              { ...options, lockForWrite: false },
+            );
+            if (!discovered.found) {
+              if (discovered.deniedTarget) {
+                await appendOutbox(repos, {
+                  workspaceId:
+                    discovered.deniedTarget.effectiveProject.workspaceId,
+                  projectId: discovered.deniedTarget.effectiveProject.id,
+                  eventType: "task.copy.denied",
+                  action: "task.copy",
+                  outcome: "denied",
+                  actor,
+                  targetType: "task",
+                  targetId: discovered.deniedTarget.task.id,
+                  reasonCode: "FORBIDDEN",
+                  payload: {
+                    taskId: discovered.deniedTarget.task.id,
+                    projectId: discovered.deniedTarget.effectiveProject.id,
+                  },
+                });
+              }
+              return discovered.failure;
+            }
+            if (!canReadProject(discovered.ctx.role)) {
+              await appendOutbox(repos, {
+                workspaceId: discovered.ctx.effectiveProject.workspaceId,
+                projectId: discovered.ctx.effectiveProject.id,
+                eventType: "task.copy.denied",
+                action: "task.copy",
+                outcome: "denied",
+                actor,
+                targetType: "task",
+                targetId: discovered.ctx.task.id,
+                reasonCode: "FORBIDDEN",
+                payload: {
+                  taskId: discovered.ctx.task.id,
+                  projectId: discovered.ctx.effectiveProject.id,
+                },
+              });
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+
+            const projectIdsToLock = [discovered.ctx.effectiveProject.id];
+            if (
+              input.projectId !== undefined &&
+              input.projectId !== discovered.ctx.effectiveProject.id
+            ) {
+              projectIdsToLock.push(input.projectId);
+            }
+            projectIdsToLock.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+            for (const pid of projectIdsToLock) {
+              await repos.projects.lockForTaskWrite(pid);
+            }
+
+            const locked = await loadTaskContextInTx(
+              repos,
+              actor,
+              discovered.ctx.task.id,
+              options?.workspaceId,
+              { lockForWrite: true },
+            );
+            if (!locked) {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+            if (
+              locked.effectiveProject.id !== discovered.ctx.effectiveProject.id
+            ) {
+              throw new StartLockOrderRetryError();
+            }
+
+            const {
+              task: sourceTask,
+              effectiveProject: sourceProject,
+              role: sourceRole,
+            } = locked;
+        if (!canReadProject(sourceRole)) {
+          await appendOutbox(repos, {
+            workspaceId: sourceProject.workspaceId,
+            projectId: sourceProject.id,
+            eventType: "task.copy.denied",
+            action: "task.copy",
+            outcome: "denied",
+            actor,
+            targetType: "task",
+            targetId: sourceTask.id,
+            reasonCode: "FORBIDDEN",
+            payload: { taskId: sourceTask.id, projectId: sourceProject.id },
+          });
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        let targetProject = sourceProject;
+        let targetRole = sourceRole;
+        if (input.projectId !== undefined && input.projectId !== sourceProject.id) {
+          const requestedTarget = await repos.projects.findById(input.projectId);
+          if (!requestedTarget) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          const requestedTargetRole = await resolveActorProjectRole(
+            repos,
+            actor.userId,
+            requestedTarget,
+          );
+          if (!canReadProject(requestedTargetRole)) {
+            await appendOutbox(repos, {
+              workspaceId: requestedTarget.workspaceId,
+              projectId: requestedTarget.id,
+              eventType: "task.copy.denied",
+              action: "task.copy",
+              outcome: "denied",
+              actor,
+              targetType: "project",
+              targetId: requestedTarget.id,
+              reasonCode: "FORBIDDEN",
+              payload: { sourceTaskId: sourceTask.id, projectId: requestedTarget.id },
+            });
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          if (requestedTarget.workspaceId !== sourceProject.workspaceId) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          targetProject = requestedTarget;
+          targetRole = requestedTargetRole;
+        }
+
+        if (!canWriteProjectTasks(targetRole)) {
+          await appendOutbox(repos, {
+            workspaceId: targetProject.workspaceId,
+            projectId: targetProject.id,
+            eventType: "task.copy.denied",
+            action: "task.copy",
+            outcome: "denied",
+            actor,
+            targetType: "project",
+            targetId: targetProject.id,
+            reasonCode: "FORBIDDEN",
+            payload: { sourceTaskId: sourceTask.id, projectId: targetProject.id },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const parentTaskId = input.parentTaskId ?? null;
+        let parentDepth = 0;
+        if (parentTaskId) {
+          const parentLocked = await lockTaskChainInTx(repos, parentTaskId);
+          if (!parentLocked) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          if (parentLocked.project.id !== targetProject.id) {
+            const parentAccessFailure =
+              await verifyCrossProjectParentReadableInTx<TaskResponse>(
+                repos,
+                actor,
+                parentTaskId,
+                parentLocked.project,
+              );
+            if (parentAccessFailure) {
+              return parentAccessFailure;
+            }
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          parentDepth = parentLocked.depth;
+        }
+
+        const storedProjectId =
+          parentTaskId && input.inheritParentProject !== false ? null : targetProject.id;
+
+        if (storedProjectId === null && parentDepth + 1 >= MAX_PARENT_HOPS) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+
+        let resolvedStatusId: StatusId | null = null;
+        if (targetProject.id === sourceProject.id) {
+          resolvedStatusId = sourceTask.statusId;
+        } else {
+          const targetStatuses = await repos.statuses.listByProject(targetProject.id);
+          resolvedStatusId = targetStatuses[0]?.id ?? null;
+        }
+
+        const { task, issueKey } = await insertTaskAndIssueKeyInTx(repos, {
+          actor,
+          effectiveProject: targetProject,
+          storedProjectId,
+          parentTaskId,
+          statusId: resolvedStatusId,
+          title: typeof input.title === "string" ? input.title.trim() : sourceTask.title,
+          description: sourceTask.description,
+          assigneeId: sourceTask.assigneeId,
+          dueOn: sourceTask.dueOn,
+          creationKind: "copy",
+          copiedFromTaskId: sourceTask.id,
+        });
+
+        const assigneeNames = await resolveAssigneeDisplayNames(repos, [task]);
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            task: toTaskDto(
+              task,
+              targetProject.id,
+              issueKey,
+              true,
+              task.assigneeId ? (assigneeNames.get(task.assigneeId) ?? null) : undefined,
+            ),
+          },
+        };
+          });
+        } catch (error) {
+          if (error instanceof StartLockOrderRetryError) {
+            continue;
+          }
+          throw error;
+        }
+      }
+
+      throw new Error("Task copy lock-order retry budget exceeded");
+    },
+
+    async deleteTask(
+      actor: AuditActorContext,
+      taskRef: string,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<DeleteTaskResponse>> {
+      if (actor.channel === "automation") return fail(403, "FORBIDDEN", "error.forbidden");
+      for (let attempt = 0; attempt < MAX_START_LOCK_RETRIES; attempt += 1) {
+        try {
+          return await trackedUow.run(async (repos) => {
+            const discovered = await resolveTaskRefInTx<DeleteTaskResponse>(
+              repos,
+              actor,
+              taskRef,
+              { ...options, lockForWrite: false },
+            );
+            if (!discovered.found) {
+              if (discovered.deniedTarget) {
+                await appendOutbox(repos, {
+                  workspaceId:
+                    discovered.deniedTarget.effectiveProject.workspaceId,
+                  projectId: discovered.deniedTarget.effectiveProject.id,
+                  eventType: "task.delete.denied",
+                  action: "task.delete",
+                  outcome: "denied",
+                  actor,
+                  targetType: "task",
+                  targetId: discovered.deniedTarget.task.id,
+                  reasonCode: "FORBIDDEN",
+                  payload: {
+                    taskId: discovered.deniedTarget.task.id,
+                    projectId: discovered.deniedTarget.effectiveProject.id,
+                  },
+                });
+              }
+              return discovered.failure;
+            }
+            if (!canReadProject(discovered.ctx.role)) {
+              await appendOutbox(repos, {
+                workspaceId: discovered.ctx.effectiveProject.workspaceId,
+                projectId: discovered.ctx.effectiveProject.id,
+                eventType: "task.delete.denied",
+                action: "task.delete",
+                outcome: "denied",
+                actor,
+                targetType: "task",
+                targetId: discovered.ctx.task.id,
+                reasonCode: "FORBIDDEN",
+                payload: {
+                  taskId: discovered.ctx.task.id,
+                  projectId: discovered.ctx.effectiveProject.id,
+                },
+              });
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+
+            // Acquire project-level lock before task row locks to match
+            // enableDevProject(), deleteProjectStatus(), startTask(), and updateTask().
+            await repos.projects.lockForTaskWrite(
+              discovered.ctx.effectiveProject.id,
+            );
+            const locked = await loadTaskContextInTx(
+              repos,
+              actor,
+              discovered.ctx.task.id,
+              options?.workspaceId,
+              { lockForWrite: true },
+            );
+            if (!locked) {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+            if (
+              locked.effectiveProject.id !== discovered.ctx.effectiveProject.id
+            ) {
+              throw new StartLockOrderRetryError();
+            }
+
+            const { task: existing, effectiveProject, role } = locked;
+            if (!canReadProject(role)) {
+              await appendOutbox(repos, {
+                workspaceId: effectiveProject.workspaceId,
+                projectId: effectiveProject.id,
+                eventType: "task.delete.denied",
+                action: "task.delete",
+                outcome: "denied",
+                actor,
+                targetType: "task",
+                targetId: existing.id,
+                reasonCode: "FORBIDDEN",
+                payload: { taskId: existing.id, projectId: effectiveProject.id },
+              });
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+            if (!canWriteProjectTasks(role)) {
+              await appendOutbox(repos, {
+                workspaceId: effectiveProject.workspaceId,
+                projectId: effectiveProject.id,
+                eventType: "task.delete.denied",
+                action: "task.delete",
+                outcome: "denied",
+                actor,
+                targetType: "task",
+                targetId: existing.id,
+                reasonCode: "FORBIDDEN",
+                payload: { taskId: existing.id, projectId: effectiveProject.id },
+              });
+              return fail(403, "FORBIDDEN", "error.forbidden");
+            }
+
+            const existingKey = await repos.issueKeys.findByTaskId(existing.id);
+            const deleted = await repos.tasks.deleteById(existing.id);
+            if (!deleted) {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+
+            await appendOutbox(repos, {
+              workspaceId: effectiveProject.workspaceId,
+              projectId: effectiveProject.id,
+              eventType: "task.deleted",
+              action: "task.delete",
+              outcome: "succeeded",
+              actor,
+              targetType: "task",
+              targetId: existing.id,
+              reasonCode: null,
+              payload: {
+                taskId: existing.id,
+                projectId: effectiveProject.id,
+                issueKey: existingKey
+                  ? formatIssueKey(
+                      existingKey.currentPrefix,
+                      existingKey.issueNumber,
+                    )
+                  : null,
+              },
+            });
+
+            return {
+              ok: true,
+              data: {
+                contractVersion: CONTRACT_VERSION,
+                deletedTaskId: existing.id,
+              },
+            };
+          });
+        } catch (error) {
+          if (error instanceof StartLockOrderRetryError) {
+            continue;
+          }
+          throw error;
+        }
+      }
+
+      throw new Error("Task delete lock-order retry budget exceeded");
+    },
+  };
+}
