@@ -1,4 +1,13 @@
-import type { Kysely } from "kysely";
+import {
+  Kysely,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+  SqliteIntrospector,
+  SqliteQueryCompiler,
+  type CompiledQuery,
+  type DatabaseConnection,
+  type QueryResult,
+} from "kysely";
 import type { DatabaseHealthPort, UnitOfWork } from "@prood/application";
 import type { DbDriverKind } from "@prood/contracts";
 import { PersistenceError } from "./errors.js";
@@ -17,10 +26,46 @@ export const PARENT_TABLES_NO_RECREATE = [
 ] as const;
 
 const FORBIDDEN_PARENT_DROP_PATTERN =
-  /\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:["`\[]?[a-zA-Z0-9_]+["`\]]?\.)?["`\[]?(workspaces|projects|users|tasks)["`\]]?(?=[\s;]|$)/i;
+  /\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:(?:["`\[]?[a-zA-Z0-9_]+["`\]]?\.)?["`\[]?[a-zA-Z0-9_]+["`\]]?\s*,\s*)*(?:["`\[]?[a-zA-Z0-9_]+["`\]]?\.)?["`\[]?(workspaces|projects|users|tasks)["`\]]?(?=[\s;,]|$)/i;
 
 const FORBIDDEN_PARENT_RENAME_PATTERN =
-  /\bALTER\s+TABLE\s+(?:["`\[]?[a-zA-Z0-9_]+["`\]]?\.)?["`\[]?(workspaces|projects|users|tasks)["`\]]?\s+RENAME\s+TO\b/i;
+  /\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:["`\[]?[a-zA-Z0-9_]+["`\]]?\.)?["`\[]?(workspaces|projects|users|tasks)["`\]]?\s+RENAME\s+TO\b/i;
+
+function stripSqlComments(sqlText: string): string {
+  return sqlText
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/--[^\r\n]*/g, " ");
+}
+
+export function assertSafeMigrationSql(
+  sqlText: string,
+  migration: Pick<MigrationDefinition, "version" | "name">,
+  driver: DbDriverKind,
+): void {
+  const normalized = stripSqlComments(sqlText);
+  const dropMatch = FORBIDDEN_PARENT_DROP_PATTERN.exec(normalized);
+  if (dropMatch) {
+    throw new PersistenceError(
+      `Migration v${migration.version} (${migration.name}) attempted to DROP protected parent table "${dropMatch[1]}". Use ALTER TABLE ADD COLUMN on parent tables instead.`,
+      {
+        code: "UNKNOWN_DB_ERROR",
+        driver,
+        retryable: false,
+      },
+    );
+  }
+  const renameMatch = FORBIDDEN_PARENT_RENAME_PATTERN.exec(normalized);
+  if (renameMatch) {
+    throw new PersistenceError(
+      `Migration v${migration.version} (${migration.name}) attempted to RENAME protected parent table "${renameMatch[1]}". Use ALTER TABLE ADD COLUMN on parent tables instead.`,
+      {
+        code: "UNKNOWN_DB_ERROR",
+        driver,
+        retryable: false,
+      },
+    );
+  }
+}
 
 export interface MigrationContext {
   readonly db: Kysely<ProodDatabase>;
@@ -33,7 +78,9 @@ export interface MigrationDefinition {
   readonly statements: readonly string[];
   /**
    * Optional TypeScript data/DDL migration executed inside the same migration
-   * transaction after `statements`.
+   * transaction after `statements`. All queries executed through `ctx.db` are
+   * checked by `assertSafeMigrationSql` so protected parent tables cannot be
+   * dropped or renamed from `up()`.
    */
   readonly up?: (ctx: MigrationContext) => Promise<void>;
   /**
@@ -50,29 +97,84 @@ export function assertSafeMigrationDefinition(
   driver: DbDriverKind,
 ): void {
   for (const statement of migration.statements) {
-    const dropMatch = FORBIDDEN_PARENT_DROP_PATTERN.exec(statement);
-    if (dropMatch) {
-      throw new PersistenceError(
-        `Migration v${migration.version} (${migration.name}) attempted to DROP protected parent table "${dropMatch[1]}". Use ALTER TABLE ADD COLUMN on parent tables instead.`,
-        {
-          code: "UNKNOWN_DB_ERROR",
-          driver,
-          retryable: false,
-        },
-      );
-    }
-    const renameMatch = FORBIDDEN_PARENT_RENAME_PATTERN.exec(statement);
-    if (renameMatch) {
-      throw new PersistenceError(
-        `Migration v${migration.version} (${migration.name}) attempted to RENAME protected parent table "${renameMatch[1]}". Use ALTER TABLE ADD COLUMN on parent tables instead.`,
-        {
-          code: "UNKNOWN_DB_ERROR",
-          driver,
-          retryable: false,
-        },
-      );
-    }
+    assertSafeMigrationSql(statement, migration, driver);
   }
+}
+
+/**
+ * Wraps the active migration transaction connection so every SQL query executed
+ * inside `MigrationDefinition.up(ctx)` (via Kysely builders, `schema`, `sql.raw`,
+ * `executeQuery`, or `stream`, even after `withoutPlugins()`) is validated by
+ * `assertSafeMigrationSql` before reaching the database driver.
+ */
+export function createGuardedMigrationDb(
+  txDb: Kysely<ProodDatabase>,
+  migration: Pick<MigrationDefinition, "version" | "name">,
+  driver: DbDriverKind,
+): Kysely<ProodDatabase> {
+  const executor = txDb.getExecutor();
+  const guardedConnection: DatabaseConnection = {
+    async executeQuery<R>(compiledQuery: CompiledQuery): Promise<QueryResult<R>> {
+      assertSafeMigrationSql(compiledQuery.sql, migration, driver);
+      return executor.provideConnection((conn) =>
+        conn.executeQuery<R>(compiledQuery),
+      );
+    },
+    async *streamQuery<R>(
+      compiledQuery: CompiledQuery,
+      chunkSize?: number,
+    ): AsyncIterableIterator<QueryResult<R>> {
+      assertSafeMigrationSql(compiledQuery.sql, migration, driver);
+      for await (const chunk of executor.stream<R>(
+        compiledQuery,
+        chunkSize ?? 100,
+      )) {
+        yield chunk;
+      }
+    },
+  };
+
+  const rejectNestedTx = (): never => {
+    throw new PersistenceError(
+      `Nested transactions are not supported inside migration v${migration.version} (${migration.name}) up() hook`,
+      {
+        code: "UNKNOWN_DB_ERROR",
+        driver,
+        retryable: false,
+      },
+    );
+  };
+
+  return new Kysely<ProodDatabase>({
+    dialect: {
+      createAdapter: () => executor.adapter,
+      createDriver: () => ({
+        async init() {},
+        async acquireConnection() {
+          return guardedConnection;
+        },
+        async beginTransaction() {
+          rejectNestedTx();
+        },
+        async commitTransaction() {
+          rejectNestedTx();
+        },
+        async rollbackTransaction() {
+          rejectNestedTx();
+        },
+        async releaseConnection() {},
+        async destroy() {},
+      }),
+      createIntrospector: (db) =>
+        driver === "sqlite"
+          ? new SqliteIntrospector(db)
+          : new PostgresIntrospector(db),
+      createQueryCompiler: () =>
+        driver === "sqlite"
+          ? new SqliteQueryCompiler()
+          : new PostgresQueryCompiler(),
+    },
+  });
 }
 
 export interface MigrationRunOptions {

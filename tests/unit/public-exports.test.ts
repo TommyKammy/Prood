@@ -37,6 +37,8 @@ describe("assertSafeMigrationDefinition", () => {
         `DROP TABLE "${table}"`,
         `DROP TABLE public."${table}"`,
         `drop table [${table}]`,
+        `DROP /* bypass */ TABLE ${table}`,
+        `DROP TABLE other_table, "${table}"`,
       ]) {
         const migration: MigrationDefinition = {
           version: 99,

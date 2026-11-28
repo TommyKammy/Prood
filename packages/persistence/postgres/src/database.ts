@@ -4,6 +4,7 @@ import { Kysely, PostgresDialect, sql } from "kysely";
 import type { TransactionRepositories, UnitOfWork } from "@prood/application";
 import {
   assertSafeMigrationDefinition,
+  createGuardedMigrationDb,
   createKyselyRepositories,
   executeWithTransientRetry,
   isPersistenceError,
@@ -267,7 +268,10 @@ export function createPostgresDatabase(
                 await sql.raw(statement).execute(trx);
               }
               if (migration.up) {
-                await migration.up({ db: trx, driver: "postgres" });
+                await migration.up({
+                  db: createGuardedMigrationDb(trx, migration, "postgres"),
+                  driver: "postgres",
+                });
               }
               await trx
                 .insertInto("prood_schema_migrations")

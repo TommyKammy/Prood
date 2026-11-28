@@ -272,6 +272,110 @@ describe(`Migration runner extensions (${targetDb})`, () => {
     );
   });
 
+  it("enforces protected parent-table guard for SQL executed inside up(ctx) via schema, withoutPlugins, and executeQuery", async () => {
+    const env = await createIsolatedMigrationDb();
+    const ids = createSystemIdGenerator();
+
+    const baseClient = env.openClient(baseMigrations);
+    await baseClient.migrate();
+
+    const wsId = ids.next("wks");
+    await baseClient.uow.run(async (repos) => {
+      await repos.workspaces.create({
+        id: wsId,
+        slug: "guarded-up-ws",
+        name: "Guarded Up Workspace",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      });
+    });
+
+    const cases: Array<{
+      name: string;
+      disableForeignKeys?: boolean;
+      expected: RegExp;
+      up: NonNullable<MigrationDefinition["up"]>;
+    }> = [
+      {
+        name: "9005_up_schema_drop_tasks",
+        disableForeignKeys: targetDb === "sqlite",
+        expected: /DROP protected parent table "tasks"/i,
+        async up(ctx) {
+          await ctx.db.schema.dropTable("tasks").execute();
+        },
+      },
+      {
+        name: "9006_up_schema_rename_projects",
+        expected: /RENAME protected parent table "projects"/i,
+        async up(ctx) {
+          await ctx.db.schema.alterTable("projects").renameTo("projects_old").execute();
+        },
+      },
+      {
+        name: "9007_up_without_plugins_drop_users",
+        expected: /DROP protected parent table "users"/i,
+        async up(ctx) {
+          await ctx.db.withoutPlugins().schema.dropTable("users").execute();
+        },
+      },
+      {
+        name: "9008_up_execute_query_drop_workspaces",
+        expected: /DROP protected parent table "workspaces"/i,
+        async up(ctx) {
+          await ctx.db.executeQuery({
+            sql: "DROP TABLE workspaces",
+            parameters: [],
+            query: {
+              kind: "RawNode",
+              sqlFragments: ["DROP TABLE workspaces"],
+              parameters: [],
+            },
+          } as never);
+        },
+      },
+    ];
+
+    for (const testCase of cases) {
+      const client = env.openClient([
+        ...baseMigrations,
+        {
+          version: maxBaseVersion + 1,
+          name: testCase.name,
+          disableForeignKeys: testCase.disableForeignKeys,
+          statements: [
+            "CREATE TABLE mig_up_guard_rollback (id TEXT PRIMARY KEY)",
+          ],
+          up: testCase.up,
+        },
+      ]);
+
+      await expect(client.migrate()).rejects.toThrow(testCase.expected);
+
+      // Version must NOT be recorded and preceding DDL must be rolled back.
+      const applied = await client.getAppliedMigrationVersions();
+      expect(applied).not.toContain(maxBaseVersion + 1);
+      await expect(
+        client.kysely.selectFrom("mig_up_guard_rollback" as never).selectAll().execute(),
+      ).rejects.toThrow();
+
+      // Seeded parent data remains intact.
+      const wsRows = await client.kysely
+        .selectFrom("workspaces")
+        .select("id")
+        .where("id", "=", wsId)
+        .execute();
+      expect(wsRows).toHaveLength(1);
+
+      if (targetDb === "sqlite") {
+        const pragmaRes = await client.kysely.executeQuery<{ foreign_keys: number }>({
+          sql: "PRAGMA foreign_keys",
+          parameters: [],
+          query: { kind: "RawNode", sqlFragments: ["PRAGMA foreign_keys"], parameters: [] },
+        } as never);
+        expect(Number(pragmaRes.rows[0]?.foreign_keys)).toBe(1);
+      }
+    }
+  });
+
   if (targetDb === "sqlite") {
     it("rebuilds a child table safely under SQLite disableForeignKeys=true and restores PRAGMA foreign_keys = ON", async () => {
       const env = await createIsolatedMigrationDb();

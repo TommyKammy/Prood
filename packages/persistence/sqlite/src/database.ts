@@ -4,6 +4,7 @@ import { Kysely, SqliteDialect, sql } from "kysely";
 import type { TransactionRepositories, UnitOfWork } from "@prood/application";
 import {
   assertSafeMigrationDefinition,
+  createGuardedMigrationDb,
   createKyselyRepositories,
   executeWithTransientRetry,
   isPersistenceError,
@@ -307,7 +308,10 @@ export function createSqliteDatabase(
                           await sql.raw(statement).execute(txConn);
                         }
                         if (migration.up) {
-                          await migration.up({ db: txConn, driver: "sqlite" });
+                          await migration.up({
+                            db: createGuardedMigrationDb(txConn, migration, "sqlite"),
+                            driver: "sqlite",
+                          });
                         }
                         const fkCheck = await sql
                           .raw("PRAGMA foreign_key_check")
@@ -357,7 +361,10 @@ export function createSqliteDatabase(
                         await sql.raw(statement).execute(txConn);
                       }
                       if (migration.up) {
-                        await migration.up({ db: txConn, driver: "sqlite" });
+                        await migration.up({
+                          db: createGuardedMigrationDb(txConn, migration, "sqlite"),
+                          driver: "sqlite",
+                        });
                       }
                       await txConn
                         .insertInto("prood_schema_migrations")
