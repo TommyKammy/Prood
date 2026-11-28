@@ -3,11 +3,13 @@ import { Pool } from "pg";
 import { Kysely, PostgresDialect, sql } from "kysely";
 import type { TransactionRepositories, UnitOfWork } from "@prood/application";
 import {
+  assertSafeMigrationDefinition,
   createKyselyRepositories,
   executeWithTransientRetry,
   isPersistenceError,
   PersistenceError,
   type KyselyBackedDatabaseClient,
+  type MigrationDefinition,
   type MigrationRunOptions,
   type MigrationRunResult,
   type ProodDatabase,
@@ -24,6 +26,7 @@ export interface PostgresDatabaseOptions {
   maxRetryAttempts?: number;
   retryBaseDelayMs?: number;
   onPoolError?: (error: Error) => void;
+  migrations?: readonly MigrationDefinition[];
 }
 
 const VALID_PG_IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
@@ -231,6 +234,13 @@ export function createPostgresDatabase(
 
     async migrate(runOptions?: MigrationRunOptions): Promise<MigrationRunResult> {
       const targetVersion = runOptions?.targetVersion;
+      const migrationSource = options.migrations ?? POSTGRES_MIGRATIONS;
+      for (const migration of migrationSource) {
+        if (targetVersion === undefined || migration.version <= targetVersion) {
+          assertSafeMigrationDefinition(migration, "postgres");
+        }
+      }
+
       return executeWithTransientRetry(retryPolicy, async () => {
         try {
           return await db.transaction().execute(async (trx) => {
@@ -243,16 +253,21 @@ export function createPostgresDatabase(
             const appliedList = await readAppliedVersions(trx);
             const appliedSet = new Set(appliedList);
 
-            const pending = POSTGRES_MIGRATIONS.filter(
-              (m) =>
-                !appliedSet.has(m.version) &&
-                (targetVersion === undefined || m.version <= targetVersion),
-            ).sort((a, b) => a.version - b.version);
+            const pending = migrationSource
+              .filter(
+                (m) =>
+                  !appliedSet.has(m.version) &&
+                  (targetVersion === undefined || m.version <= targetVersion),
+              )
+              .sort((a, b) => a.version - b.version);
 
             const newlyApplied: number[] = [];
             for (const migration of pending) {
               for (const statement of migration.statements) {
                 await sql.raw(statement).execute(trx);
+              }
+              if (migration.up) {
+                await migration.up({ db: trx, driver: "postgres" });
               }
               await trx
                 .insertInto("prood_schema_migrations")

@@ -1,11 +1,78 @@
 import type { Kysely } from "kysely";
 import type { DatabaseHealthPort, UnitOfWork } from "@prood/application";
+import type { DbDriverKind } from "@prood/contracts";
+import { PersistenceError } from "./errors.js";
 import type { ProodDatabase } from "./schema.js";
+
+/**
+ * Core parent tables that MUST NEVER be dropped/recreated during migrations
+ * (especially under SQLite `PRAGMA foreign_keys = OFF`). Extend them strictly
+ * via `ALTER TABLE ... ADD COLUMN`.
+ */
+export const PARENT_TABLES_NO_RECREATE = [
+  "workspaces",
+  "projects",
+  "users",
+  "tasks",
+] as const;
+
+const FORBIDDEN_PARENT_DROP_PATTERN =
+  /\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:["`\[]?[a-zA-Z0-9_]+["`\]]?\.)?["`\[]?(workspaces|projects|users|tasks)["`\]]?(?=[\s;]|$)/i;
+
+const FORBIDDEN_PARENT_RENAME_PATTERN =
+  /\bALTER\s+TABLE\s+(?:["`\[]?[a-zA-Z0-9_]+["`\]]?\.)?["`\[]?(workspaces|projects|users|tasks)["`\]]?\s+RENAME\s+TO\b/i;
+
+export interface MigrationContext {
+  readonly db: Kysely<ProodDatabase>;
+  readonly driver: DbDriverKind;
+}
 
 export interface MigrationDefinition {
   readonly version: number;
   readonly name: string;
   readonly statements: readonly string[];
+  /**
+   * Optional TypeScript data/DDL migration executed inside the same migration
+   * transaction after `statements`.
+   */
+  readonly up?: (ctx: MigrationContext) => Promise<void>;
+  /**
+   * SQLite-only: run this migration in its own transaction with
+   * `PRAGMA foreign_keys = OFF` set outside `BEGIN IMMEDIATE`, followed by
+   * `PRAGMA foreign_key_check` before commit and `PRAGMA foreign_keys = ON`
+   * in a `finally` block. Reserved strictly for child-table FK rebuilds.
+   */
+  readonly disableForeignKeys?: boolean;
+}
+
+export function assertSafeMigrationDefinition(
+  migration: MigrationDefinition,
+  driver: DbDriverKind,
+): void {
+  for (const statement of migration.statements) {
+    const dropMatch = FORBIDDEN_PARENT_DROP_PATTERN.exec(statement);
+    if (dropMatch) {
+      throw new PersistenceError(
+        `Migration v${migration.version} (${migration.name}) attempted to DROP protected parent table "${dropMatch[1]}". Use ALTER TABLE ADD COLUMN on parent tables instead.`,
+        {
+          code: "UNKNOWN_DB_ERROR",
+          driver,
+          retryable: false,
+        },
+      );
+    }
+    const renameMatch = FORBIDDEN_PARENT_RENAME_PATTERN.exec(statement);
+    if (renameMatch) {
+      throw new PersistenceError(
+        `Migration v${migration.version} (${migration.name}) attempted to RENAME protected parent table "${renameMatch[1]}". Use ALTER TABLE ADD COLUMN on parent tables instead.`,
+        {
+          code: "UNKNOWN_DB_ERROR",
+          driver,
+          retryable: false,
+        },
+      );
+    }
+  }
 }
 
 export interface MigrationRunOptions {

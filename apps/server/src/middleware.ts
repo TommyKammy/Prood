@@ -1,0 +1,205 @@
+import type { Context, MiddlewareHandler } from "hono";
+import {
+  createIdentityUseCases,
+  isEmailVerificationRequiredError,
+  type AuthPort,
+  type AuthSessionInfo,
+  type WorkUseCaseResult,
+} from "@prood/application";
+import { CONTRACT_VERSION, type ApiErrorResponse } from "@prood/contracts";
+import {
+  isValidEntityId,
+  type AuditActorContext,
+  type WorkspaceId,
+} from "@prood/domain";
+
+export interface AppVariables {
+  session: AuthSessionInfo;
+}
+
+export type AppEnv = { Variables: AppVariables };
+export type AppContext = Context<AppEnv>;
+export type AuthFailureRecorder = (
+  path: string,
+  reasonCode: string,
+  detail?: string,
+) => Promise<void>;
+
+export type IdentityUseCases = ReturnType<typeof createIdentityUseCases>;
+
+export function errorBody(
+  code: ApiErrorResponse["error"]["code"],
+  messageKey: string,
+): ApiErrorResponse {
+  return {
+    contractVersion: CONTRACT_VERSION,
+    error: { code, messageKey },
+  };
+}
+
+export function createTrustedOriginMiddleware(
+  trustedOrigins: string[] | undefined,
+  recordAuthFailure: AuthFailureRecorder,
+): MiddlewareHandler<AppEnv> | null {
+  if (!trustedOrigins) {
+    return null;
+  }
+  const trustedOriginSet = new Set(
+    trustedOrigins
+      .map((origin) => {
+        try {
+          return new URL(origin).origin;
+        } catch {
+          return origin.replace(/\/+$/, "");
+        }
+      })
+      .filter(Boolean),
+  );
+
+  return async (c, next) => {
+    const method = c.req.method.toUpperCase();
+    if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+      return next();
+    }
+    const rawOrigin = c.req.header("origin");
+    if (rawOrigin !== undefined) {
+      let normalizedOrigin: string | null = null;
+      try {
+        normalizedOrigin = new URL(rawOrigin).origin;
+      } catch {
+        normalizedOrigin = null;
+      }
+      if (!normalizedOrigin || !trustedOriginSet.has(normalizedOrigin)) {
+        c.header("Cache-Control", "no-store");
+        await recordAuthFailure(
+          c.req.path,
+          "UNTRUSTED_ORIGIN",
+          "Untrusted Origin header",
+        );
+        return c.json(errorBody("FORBIDDEN", "error.forbidden"), 403);
+      }
+    }
+    return next();
+  };
+}
+
+export function createSessionMiddleware(
+  auth: AuthPort,
+  recordAuthFailure: AuthFailureRecorder,
+  options?: { requireCoreDeps?: boolean; hasCoreDeps?: boolean },
+): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    c.header("Cache-Control", "no-store");
+    const session = await auth.getSession(c.req.raw.headers);
+    if (!session) {
+      await recordAuthFailure(c.req.path, "UNAUTHORIZED");
+      return c.json(errorBody("UNAUTHORIZED", "error.unauthorized"), 401);
+    }
+    if (options?.requireCoreDeps && !options.hasCoreDeps) {
+      return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
+    }
+    c.set("session", session);
+    return next();
+  };
+}
+
+export function createActorResolver(
+  identityUseCases: IdentityUseCases | null,
+  recordAuthFailure: AuthFailureRecorder,
+) {
+  return async function resolveActorOrRespond(
+    c: AppContext,
+    session: AuthSessionInfo,
+  ): Promise<
+    { ok: true; actor: AuditActorContext } | { ok: false; response: Response }
+  > {
+    if (!identityUseCases) {
+      return {
+        ok: false,
+        response: c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500),
+      };
+    }
+    try {
+      const user = await identityUseCases.resolveProodUser(session);
+      return {
+        ok: true,
+        actor: {
+          userId: user.id,
+          actorType: "user",
+          channel: "web",
+        },
+      };
+    } catch (error) {
+      if (isEmailVerificationRequiredError(error)) {
+        await recordAuthFailure(c.req.path, "EMAIL_VERIFICATION_REQUIRED");
+        return {
+          ok: false,
+          response: c.json(
+            errorBody("FORBIDDEN", "error.emailVerificationRequired"),
+            403,
+          ),
+        };
+      }
+      throw error;
+    }
+  };
+}
+
+export async function parseJsonBody<T extends Record<string, unknown>>(
+  c: Context,
+): Promise<T | null> {
+  try {
+    const parsed = (await c.req.json()) as unknown;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as T;
+  } catch {
+    return null;
+  }
+}
+
+export async function parseOptionalJsonBody<T extends Record<string, unknown>>(
+  c: Context,
+): Promise<T | null> {
+  const raw = await c.req.text();
+  if (!raw.trim()) {
+    return {} as T;
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as T;
+  } catch {
+    return null;
+  }
+}
+
+export function parseWorkspaceQueryParam(
+  c: Context,
+): { ok: true; workspaceId?: WorkspaceId } | { ok: false; response: Response } {
+  const raw = c.req.query("workspaceId");
+  if (raw === undefined || raw === "") {
+    return { ok: true };
+  }
+  if (!isValidEntityId("wks", raw)) {
+    return {
+      ok: false,
+      response: c.json(errorBody("NOT_FOUND", "error.notFound"), 404),
+    };
+  }
+  return { ok: true, workspaceId: raw };
+}
+
+export function sendWorkResult<T>(
+  c: Context,
+  result: WorkUseCaseResult<T>,
+  successStatus: 200 | 201 = 200,
+): Response {
+  if (!result.ok) {
+    return c.json(errorBody(result.code, result.messageKey), result.status);
+  }
+  return c.json(result.data, successStatus);
+}
