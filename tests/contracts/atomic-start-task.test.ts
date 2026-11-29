@@ -805,6 +805,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
       json: {
         assigneeId: member.userId,
         completedAt: "2026-11-28T09:30:00.000Z",
+        expectedVersion: doneTask.version,
       },
     });
 

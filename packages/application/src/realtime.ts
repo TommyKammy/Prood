@@ -471,6 +471,10 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             if (requestedProjectId && access.project.id !== requestedProjectId) {
               continue;
             }
+            const taskVersion =
+              typeof ev.payload.taskVersion === "number"
+                ? ev.payload.taskVersion
+                : undefined;
             emitItem(
               {
                 contractVersion: CONTRACT_VERSION,
@@ -480,6 +484,7 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
                 workspaceId,
                 projectId: access.project.id,
                 ...(taskId ? { taskId } : {}),
+                ...(taskVersion !== undefined ? { version: taskVersion } : {}),
                 occurredAt: ev.occurredAt,
                 cursor: itemCursor,
               },
@@ -607,6 +612,8 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
                   ? { fromProjectId: rawFromProjectId }
                   : {}),
                 taskId: task.id,
+                version: taskDto.version,
+                ...(ev.payload.rebalanced === true ? { rebalanced: true } : {}),
                 task: taskDto,
                 occurredAt: ev.occurredAt,
                 cursor: itemCursor,

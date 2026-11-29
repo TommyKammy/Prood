@@ -43,10 +43,35 @@ export function openSqliteConnection(
 ): Database.Database {
   const safeTimeout = assertValidNonNegativeNumber("busyTimeoutMs", busyTimeoutMs);
   const db = new Database(filePath);
+  const sleepSync = new Int32Array(new SharedArrayBuffer(4));
   try {
     db.pragma(`busy_timeout = ${safeTimeout}`);
     db.pragma("foreign_keys = ON");
-    db.pragma("journal_mode = WAL");
+
+    const deadlineMs = Date.now() + Math.max(250, safeTimeout);
+    let delayMs = 10;
+    while (true) {
+      try {
+        const mode = String(
+          db.pragma("journal_mode", { simple: true }) ?? "",
+        ).toLowerCase();
+        if (mode !== "wal") {
+          db.pragma("journal_mode = WAL");
+        }
+        break;
+      } catch (error) {
+        const code = (error as { code?: string }).code;
+        if (
+          (code === "SQLITE_BUSY" || code === "SQLITE_LOCKED") &&
+          Date.now() < deadlineMs
+        ) {
+          Atomics.wait(sleepSync, 0, 0, delayMs);
+          delayMs = Math.min(100, delayMs * 2);
+          continue;
+        }
+        throw error;
+      }
+    }
     return db;
   } catch (error) {
     try {

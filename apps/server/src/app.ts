@@ -17,6 +17,7 @@ import {
 import { isValidEntityId, type LocaleCode } from "@prood/domain";
 import {
   createActorResolver,
+  createMutatingApiGuardMiddleware,
   createSessionMiddleware,
   createTrustedOriginMiddleware,
   errorBody,
@@ -153,6 +154,7 @@ export function createApp(deps: AppDeps): Hono {
     if (trustedOriginMiddleware) {
       api.use("/api/v1/*", trustedOriginMiddleware);
     }
+    api.use("/api/v1/*", createMutatingApiGuardMiddleware(recordAuthFailure));
 
     api.all("/api/auth/*", async (c) => {
       const res = await auth.handler(c.req.raw);

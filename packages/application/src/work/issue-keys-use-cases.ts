@@ -16,7 +16,10 @@ import {
   canReadProject,
   DEV_PROJECT_ENABLE_MAX_TASKS,
   formatIssueKey,
+  generateSortOrderBetween,
   isValidEntityId,
+  isValidIanaTimezone,
+  needsRebalance,
   normalizeDevPrefix,
   type AuditActorContext,
   type LocaleCode,
@@ -39,6 +42,7 @@ import { MAX_PARENT_HOPS, resolveActorProjectRole } from "../work-helpers.js";
 import {
   fail,
   isPlainObject,
+  RebalanceRequiredRetryError,
   RollbackWorkResultError,
   runWorkTx,
   toDevProjectSettingsDto,
@@ -205,6 +209,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       dueOn: string | null;
       creationKind: "create" | "subtask" | "copy";
       copiedFromTaskId?: TaskPublicId;
+      rebalanced?: boolean;
     },
   ): Promise<{ task: TaskRecord; issueKey: TaskIssueKeyView | null }> {
     // Serialize against concurrent enableDevProject() FOR UPDATE lock on the project row.
@@ -212,6 +217,20 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
     const namespace = await repos.issueKeys.findNamespaceByProjectId(
       params.effectiveProject.id,
     );
+
+    const siblings = params.parentTaskId
+      ? await repos.tasks.listSubtasks(params.parentTaskId)
+      : await repos.tasks.listTopLevelByProject(
+          params.storedProjectId ?? params.effectiveProject.id,
+        );
+    const lastSibling = siblings[siblings.length - 1];
+    const sortOrder = generateSortOrderBetween(lastSibling?.sortOrder ?? null, null);
+    if (sortOrder === null || needsRebalance(sortOrder)) {
+      throw new RebalanceRequiredRetryError(
+        params.effectiveProject.id,
+        params.parentTaskId,
+      );
+    }
 
     const nowIso = deps.clock.now().toISOString();
     const taskId = deps.idGenerator.next("tsk");
@@ -227,6 +246,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       createdBy: params.actor.userId,
       dueOn: params.dueOn,
       position: 0,
+      sortOrder,
       createdAt: nowIso,
     });
 
@@ -275,6 +295,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
         ...(params.copiedFromTaskId
           ? { copiedFromTaskId: params.copiedFromTaskId }
           : {}),
+        ...(params.rebalanced ? { rebalanced: true } : {}),
         issueKey: formattedKey,
         title: task.title,
         statusId: task.statusId,
@@ -348,7 +369,8 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
       }
       const hasEnabled = input.devProjectsEnabled !== undefined;
       const hasLocale = input.defaultLocale !== undefined;
-      if (!hasEnabled && !hasLocale) {
+      const hasTimezone = input.timezone !== undefined;
+      if (!hasEnabled && !hasLocale && !hasTimezone) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       if (hasEnabled && typeof input.devProjectsEnabled !== "boolean") {
@@ -357,6 +379,12 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
       if (
         hasLocale &&
         (typeof input.defaultLocale !== "string" || input.defaultLocale.trim() === "")
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        hasTimezone &&
+        (typeof input.timezone !== "string" || !isValidIanaTimezone(input.timezone))
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -392,6 +420,7 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
             ? { defaultLocale: (input.defaultLocale as string).trim() as LocaleCode }
             : {}),
           ...(hasEnabled ? { devProjectsEnabled: input.devProjectsEnabled as boolean } : {}),
+          ...(hasTimezone ? { timezone: input.timezone as string } : {}),
           updatedAt: nowIso,
         });
 
@@ -409,6 +438,7 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
             workspaceId,
             devProjectsEnabled: saved.devProjectsEnabled,
             defaultLocale: saved.defaultLocale,
+            timezone: saved.timezone,
           },
         });
 

@@ -26,6 +26,7 @@ export type ApiErrorCode =
   | "NOT_FOUND"
   | "FORBIDDEN"
   | "CONFLICT"
+  | "VERSION_CONFLICT"
   | "UNAUTHORIZED"
   | "INTERNAL_ERROR";
 
@@ -77,6 +78,7 @@ export interface ApiErrorResponse {
   error: {
     code: ApiErrorCode;
     messageKey: string;
+    currentVersion?: number;
   };
 }
 
@@ -90,6 +92,7 @@ export interface McpToolErrorPayload {
     code: ApiErrorCode;
     status: number;
     messageKey: string;
+    currentVersion?: number;
   };
 }
 
@@ -141,6 +144,7 @@ export interface WorkspaceSettingsDto {
   workspaceId: WorkspaceId;
   defaultLocale: LocaleCode;
   devProjectsEnabled: boolean;
+  timezone: string;
   updatedAt: string;
 }
 
@@ -152,6 +156,7 @@ export interface WorkspaceSettingsResponse {
 export interface UpdateWorkspaceSettingsRequest {
   devProjectsEnabled?: boolean;
   defaultLocale?: LocaleCode;
+  timezone?: string;
 }
 
 export interface ProjectDevSettingsResponse {
@@ -198,6 +203,7 @@ export interface CreateProjectRequest {
 
 export interface TaskDto {
   id: TaskPublicId;
+  version: number;
   workspaceId: WorkspaceId;
   projectId: ProjectId | null;
   effectiveProjectId: ProjectId;
@@ -213,6 +219,7 @@ export interface TaskDto {
   dueOn: string | null;
   completedAt: string | null;
   position: number;
+  sortOrder: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -227,11 +234,18 @@ export interface CopyTaskRequest {
 export interface DeleteTaskResponse {
   contractVersion: typeof CONTRACT_VERSION;
   deletedTaskId: TaskPublicId;
+  deletedBatchId?: string;
 }
 
 export interface MoveTaskRequest {
   projectId: ProjectId;
   statusId?: StatusId | null;
+  expectedVersion?: number;
+}
+
+export interface ReorderTaskRequest {
+  beforeTaskId?: TaskPublicId | null;
+  afterTaskId?: TaskPublicId | null;
 }
 
 export type TaskSearchMatchKind = "exact_id" | "exact_key" | "text";
@@ -278,6 +292,7 @@ export interface UpdateTaskRequest {
   assigneeId?: UserId | null;
   dueOn?: string | null;
   completedAt?: string | null;
+  expectedVersion?: number;
 }
 
 export interface StartTaskRequest {
@@ -363,6 +378,8 @@ export interface RealtimeChangeEventDto {
   projectId: ProjectId | null;
   fromProjectId?: ProjectId | null;
   taskId?: TaskPublicId;
+  version?: number;
+  rebalanced?: boolean;
   task?: TaskDto;
   occurredAt: string;
   cursor: string;

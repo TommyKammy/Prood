@@ -182,15 +182,20 @@ describe("@prood/server Web-Standard app", () => {
               throw new Error("not implemented");
             },
             findById: async () => null,
+            findByIdIncludingDeleted: async () => null,
             lockByIdsForUpdate: async () => [],
             listByProject: async () => [],
+            listTopLevelByProject: async () => [],
             listSubtasks: async () => [],
             listSubtasksByParentIds: async () => [],
             searchInWorkspace: async () => [],
             update: async () => null,
+            updateSortOrder: async () => null,
+            bulkUpdateSortOrders: async () => {},
             clearParentTaskIds: async () => {},
             updateStatusForTaskIds: async () => {},
             replaceStatusInProject: async () => {},
+            softDeleteSubtree: async () => 0,
             deleteById: async () => false,
           },
           issueKeys: {
@@ -236,7 +241,11 @@ describe("@prood/server Web-Standard app", () => {
               xmax: "0",
               maxSeq: 0,
               activeXips: [],
-              retention: { prunedThroughTxid: "0", prunedThroughSeq: 0 },
+              retention: {
+                prunedThroughTxid: "0",
+                prunedThroughSeq: 0,
+                epoch: "epc_01test00000000000000000001",
+              },
             }),
             listAfterPosition: async () => ({
               snapshot: {
@@ -245,7 +254,11 @@ describe("@prood/server Web-Standard app", () => {
                 xmax: "0",
                 maxSeq: 0,
                 activeXips: [],
-                retention: { prunedThroughTxid: "0", prunedThroughSeq: 0 },
+                retention: {
+                  prunedThroughTxid: "0",
+                  prunedThroughSeq: 0,
+                  epoch: "epc_01test00000000000000000001",
+                },
               },
               events: [],
             }),
@@ -254,6 +267,7 @@ describe("@prood/server Web-Standard app", () => {
               prunedThroughTxid: "0",
               prunedThroughSeq: 0,
             }),
+            rotateEpoch: async () => {},
           },
         }),
     };
@@ -297,6 +311,25 @@ describe("@prood/server Web-Standard app", () => {
     });
     expect(forbiddenWsRes.status).toBe(403);
     expect(meRes.headers.get("cache-control")).toBe("no-store");
+
+    // Mutating /api/v1/* guard rejects malformed Content-Length and missing Content-Type on bodyful POST
+    const badLengthPost = await app.request(`/api/v1/workspaces/${wksA}/projects`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer valid",
+        "content-length": "not-a-number",
+      },
+    });
+    expect(badLengthPost.status).toBe(400);
+
+    const noCtReq = new Request(`http://127.0.0.1/api/v1/workspaces/${wksA}/projects`, {
+      method: "POST",
+      headers: { authorization: "Bearer valid" },
+      body: JSON.stringify({ name: "No CT" }),
+    });
+    noCtReq.headers.delete("content-type");
+    const noCtPost = await app.request(noCtReq);
+    expect(noCtPost.status).toBe(400);
   });
 
   it("returns structured JSON 500 via app.onError and enforces server startup config & web security headers", async () => {

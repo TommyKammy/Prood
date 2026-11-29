@@ -12,6 +12,7 @@ export interface PendingRealtimeTx {
 
 export interface ParsedRealtimeCursor {
   driver: DbDriverKind;
+  epoch: string;
   workspaceId: WorkspaceId;
   watermarkTxid: bigint;
   watermarkSeq: number;
@@ -20,6 +21,7 @@ export interface ParsedRealtimeCursor {
 
 export const MAX_PENDING_XIPS = 512;
 const NON_NEG_INT_REGEX = /^(?:0|[1-9]\d*)$/;
+const VALID_EPOCH_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 
 function comparePos(aTxid: bigint, aSeq: number, bTxid: bigint, bSeq: number): number {
   if (aTxid !== bTxid) {
@@ -48,13 +50,14 @@ function normalizePending(
 }
 
 /**
- * Encodes a commit-visibility cursor for SSE `id:` and `Last-Event-ID` resume.
+ * Encodes a v2 commit-visibility cursor (including restoration epoch) for SSE
+ * `id:` and `Last-Event-ID` resume.
  */
 export function encodeRealtimeCursor(cursor: ParsedRealtimeCursor): string {
   if (cursor.driver === "sqlite") {
-    return `v1:sq:${cursor.workspaceId}:${cursor.watermarkSeq}`;
+    return `v2:sq:${cursor.epoch}:${cursor.workspaceId}:${cursor.watermarkSeq}`;
   }
-  const base = `v1:pg:${cursor.workspaceId}:${cursor.watermarkTxid.toString()}:${cursor.watermarkSeq}`;
+  const base = `v2:pg:${cursor.epoch}:${cursor.workspaceId}:${cursor.watermarkTxid.toString()}:${cursor.watermarkSeq}`;
   if (cursor.pending.length === 0) {
     return base;
   }
@@ -65,7 +68,9 @@ export function encodeRealtimeCursor(cursor: ParsedRealtimeCursor): string {
 }
 
 /**
- * Parses and validates an incoming SSE resume cursor against expected driver and workspace.
+ * Parses and validates an incoming v2 SSE resume cursor against expected driver
+ * and workspace. Legacy `v1:*` cursors are intentionally rejected (`null`) so
+ * callers fall back cleanly to a full `resync`.
  */
 export function parseRealtimeCursor(
   raw: string,
@@ -77,13 +82,16 @@ export function parseRealtimeCursor(
     return null;
   }
   const parts = trimmed.split(":");
-  if (parts[0] !== "v1") {
+  if (parts[0] !== "v2") {
     return null;
   }
 
   const tag = parts[1];
-  const workspaceId = parts[2];
+  const epoch = parts[2];
+  const workspaceId = parts[3];
   if (
+    !epoch ||
+    !VALID_EPOCH_REGEX.test(epoch) ||
     !workspaceId ||
     !isValidEntityId("wks", workspaceId) ||
     workspaceId !== expectedWorkspaceId
@@ -92,10 +100,10 @@ export function parseRealtimeCursor(
   }
 
   if (tag === "sq") {
-    if (expectedDriver !== "sqlite" || parts.length !== 4) {
+    if (expectedDriver !== "sqlite" || parts.length !== 5) {
       return null;
     }
-    const seqStr = parts[3]!;
+    const seqStr = parts[4]!;
     if (!NON_NEG_INT_REGEX.test(seqStr)) {
       return null;
     }
@@ -105,6 +113,7 @@ export function parseRealtimeCursor(
     }
     return {
       driver: "sqlite",
+      epoch,
       workspaceId,
       watermarkTxid: 0n,
       watermarkSeq,
@@ -113,11 +122,11 @@ export function parseRealtimeCursor(
   }
 
   if (tag === "pg") {
-    if (expectedDriver !== "postgres" || (parts.length !== 5 && parts.length !== 6)) {
+    if (expectedDriver !== "postgres" || (parts.length !== 6 && parts.length !== 7)) {
       return null;
     }
-    const txidStr = parts[3]!;
-    const seqStr = parts[4]!;
+    const txidStr = parts[4]!;
+    const seqStr = parts[5]!;
     if (!NON_NEG_INT_REGEX.test(txidStr) || !NON_NEG_INT_REGEX.test(seqStr)) {
       return null;
     }
@@ -128,11 +137,11 @@ export function parseRealtimeCursor(
     }
 
     const pending: PendingRealtimeTx[] = [];
-    if (parts.length === 6) {
-      if (!parts[5]) {
+    if (parts.length === 7) {
+      if (!parts[6]) {
         return null;
       }
-      const tokens = parts[5].split(",");
+      const tokens = parts[6].split(",");
       if (tokens.length > MAX_PENDING_XIPS) {
         return null;
       }
@@ -160,6 +169,7 @@ export function parseRealtimeCursor(
     }
     return {
       driver: "postgres",
+      epoch,
       workspaceId,
       watermarkTxid,
       watermarkSeq,
@@ -180,9 +190,11 @@ export function buildInitialCursor(
   workspaceId: WorkspaceId,
   snapshot: RealtimeSnapshotState,
 ): ParsedRealtimeCursor {
+  const epoch = snapshot.retention.epoch;
   if (snapshot.driver === "sqlite") {
     return {
       driver: "sqlite",
+      epoch,
       workspaceId,
       watermarkTxid: 0n,
       watermarkSeq: snapshot.maxSeq,
@@ -197,6 +209,7 @@ export function buildInitialCursor(
   if (rawPending.length > MAX_PENDING_XIPS) {
     return {
       driver: "postgres",
+      epoch,
       workspaceId,
       watermarkTxid: BigInt(snapshot.xmin),
       watermarkSeq: 0,
@@ -205,6 +218,7 @@ export function buildInitialCursor(
   }
   return {
     driver: "postgres",
+    epoch,
     workspaceId,
     watermarkTxid: xmax,
     watermarkSeq: 0,
@@ -213,13 +227,17 @@ export function buildInitialCursor(
 }
 
 /**
- * Returns true if the cursor points before pruned retention history, ahead of
- * the current snapshot horizon, or exceeds pending xip capacity.
+ * Returns true if the cursor's epoch mismatches the current restoration epoch,
+ * points before pruned retention history, ahead of the current snapshot horizon,
+ * or exceeds pending xip capacity.
  */
 export function isCursorExpired(
   cursor: ParsedRealtimeCursor,
   snapshot: RealtimeSnapshotState,
 ): boolean {
+  if (!cursor.epoch || cursor.epoch !== snapshot.retention.epoch) {
+    return true;
+  }
   if (cursor.driver === "sqlite") {
     const horizonSeq = Math.max(snapshot.maxSeq, snapshot.retention.prunedThroughSeq);
     if (cursor.watermarkSeq > horizonSeq) {
@@ -305,6 +323,7 @@ export function stepRealtimeCursorForEvent(
       : [...retained, { txid: evTxid, afterSeq: event.seq }];
     return {
       driver: "postgres",
+      epoch: cursor.epoch,
       workspaceId: cursor.workspaceId,
       watermarkTxid: cursor.watermarkTxid,
       watermarkSeq: cursor.watermarkSeq,
@@ -317,6 +336,7 @@ export function stepRealtimeCursorForEvent(
     const retained = cursor.pending.filter((entry) => activeSet.has(entry.txid));
     return {
       driver: "postgres",
+      epoch: cursor.epoch,
       workspaceId: cursor.workspaceId,
       watermarkTxid: cursor.watermarkTxid,
       watermarkSeq: nextWatermarkSeq,
@@ -335,6 +355,7 @@ export function stepRealtimeCursorForEvent(
   const prevActive = cursor.pending.filter((entry) => activeSet.has(entry.txid));
   return {
     driver: "postgres",
+    epoch: cursor.epoch,
     workspaceId: cursor.workspaceId,
     watermarkTxid: evTxid,
     watermarkSeq: event.seq,
@@ -383,6 +404,7 @@ export function advanceRealtimeCursor(
     return {
       cursor: {
         driver: "postgres",
+        epoch: current.epoch,
         workspaceId: current.workspaceId,
         watermarkTxid: nextWatermarkTxid,
         watermarkSeq: nextWatermarkSeq,

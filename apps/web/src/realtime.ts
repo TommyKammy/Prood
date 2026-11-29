@@ -14,11 +14,10 @@ export interface RealtimeApplyResult {
 }
 
 function compareTasks(a: TaskDto, b: TaskDto): number {
-  return (
-    a.position - b.position ||
-    a.createdAt.localeCompare(b.createdAt) ||
-    a.id.localeCompare(b.id)
-  );
+  if (a.sortOrder !== b.sortOrder) {
+    return a.sortOrder < b.sortOrder ? -1 : 1;
+  }
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
 function removeTaskSubtree(tasks: readonly TaskDto[], rootId: TaskPublicId): TaskDto[] {
@@ -159,15 +158,18 @@ export function applyRealtimeChangeToTasks(
       };
     }
 
-    const updated =
+    const needsResort =
+      existingIndex === -1 || tasks[existingIndex]!.sortOrder !== incoming.sortOrder;
+    const nextTasks =
       existingIndex >= 0
         ? tasks.map((item, idx) => (idx === existingIndex ? incoming : item))
-        : [...tasks, incoming].sort(compareTasks);
+        : [...tasks, incoming];
+    const updated = needsResort ? nextTasks.sort(compareTasks) : nextTasks;
     return {
       tasks: updated,
       changed: true,
       highlightedTaskId: incoming.id,
-      ...(affectsSubtree ? { needsReload: true } : {}),
+      ...(affectsSubtree || event.rebalanced === true ? { needsReload: true } : {}),
     };
   }
 

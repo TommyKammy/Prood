@@ -468,7 +468,8 @@ describe(`Stage 1 review hardening (${targetDb})`, () => {
         expect(deleteSettled.value.ok).toBe(true);
       }
 
-      // Consistent final state: t2 removed with no key; t1 and t3 keyed under DEV
+      // Consistent final state: t2 soft-deleted; t1 and t3 keyed under DEV;
+      // if enableDevProject ran before deleteTask, t2's key is preserved to avoid number reuse while reading DEV-<n> returns 404.
       const [key1, key2, key3, task2] = await db.uow.run(async (repos) =>
         Promise.all([
           repos.issueKeys.findByTaskId(t1.data.task.id),
@@ -478,9 +479,19 @@ describe(`Stage 1 review hardening (${targetDb})`, () => {
         ]),
       );
       expect(task2).toBeNull();
-      expect(key2).toBeNull();
       expect(key1?.currentPrefix).toBe("DEV");
       expect(key3?.currentPrefix).toBe("DEV");
+      if (key2 !== null) {
+        expect(key2.currentPrefix).toBe("DEV");
+        const readDeletedKey = await workUseCases.getTask(
+          actor,
+          `DEV-${key2.issueNumber}`,
+        );
+        expect(readDeletedKey.ok).toBe(false);
+        if (!readDeletedKey.ok) {
+          expect(readDeletedKey.status).toBe(404);
+        }
+      }
     }
   });
 

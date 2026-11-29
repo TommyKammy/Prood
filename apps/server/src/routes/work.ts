@@ -7,6 +7,7 @@ import type {
   DeleteProjectStatusRequest,
   EnableDevProjectRequest,
   MoveTaskRequest,
+  ReorderTaskRequest,
   StartTaskRequest,
   UpdateDevProjectSettingsRequest,
   UpdateProjectStatusRequest,
@@ -119,7 +120,7 @@ export function registerWorkRoutes(
         body,
       );
       if (!result.ok) {
-        return c.json(errorBody(result.code, result.messageKey), result.status);
+        return sendWorkResult(c, result);
       }
       return c.json(result.data, result.data.idempotentReplay ? 200 : 201);
     },
@@ -207,6 +208,7 @@ export function registerWorkRoutes(
         ...(resolvedWs.workspaceId
           ? { workspaceId: resolvedWs.workspaceId }
           : {}),
+        requireExpectedVersion: true,
       },
     );
     return sendWorkResult(c, result);
@@ -232,6 +234,39 @@ export function registerWorkRoutes(
       return actorResult.response;
     }
     const result = await workUseCases!.moveTask(
+      actorResult.actor,
+      taskRef,
+      body,
+      {
+        ...(resolvedWs.workspaceId
+          ? { workspaceId: resolvedWs.workspaceId }
+          : {}),
+        requireExpectedVersion: true,
+      },
+    );
+    return sendWorkResult(c, result);
+  }
+
+  async function handleTaskReorder(
+    c: AppContext,
+    explicitWorkspaceId?: WorkspaceId,
+  ): Promise<Response> {
+    const resolvedWs = resolveExplicitOrQueryWorkspace(c, explicitWorkspaceId);
+    if (!resolvedWs.ok) {
+      return resolvedWs.response;
+    }
+    const taskRef = c.req.param("taskRef") ?? "";
+    const body = await parseOptionalJsonBody<
+      ReorderTaskRequest & Record<string, unknown>
+    >(c);
+    if (!body) {
+      return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+    }
+    const actorResult = await resolveActorOrRespond(c, c.get("session"));
+    if (!actorResult.ok) {
+      return actorResult.response;
+    }
+    const result = await workUseCases!.reorderTask(
       actorResult.actor,
       taskRef,
       body,
@@ -284,6 +319,9 @@ export function registerWorkRoutes(
   );
   app.post("/api/v1/tasks/:taskRef/move", requireSessionWithCore, (c) =>
     handleTaskMove(c),
+  );
+  app.post("/api/v1/tasks/:taskRef/reorder", requireSessionWithCore, (c) =>
+    handleTaskReorder(c),
   );
   app.post("/api/v1/tasks/:taskRef/start", requireSessionWithCore, (c) =>
     handleTaskStart(c),
@@ -360,6 +398,11 @@ export function registerWorkRoutes(
     "/api/v1/workspaces/:workspaceId/tasks/:taskRef/move",
     requireSessionWithCore,
     (c) => handleTaskMove(c, c.req.param("workspaceId") as WorkspaceId),
+  );
+  app.post(
+    "/api/v1/workspaces/:workspaceId/tasks/:taskRef/reorder",
+    requireSessionWithCore,
+    (c) => handleTaskReorder(c, c.req.param("workspaceId") as WorkspaceId),
   );
   app.post(
     "/api/v1/workspaces/:workspaceId/tasks/:taskRef/start",

@@ -1,6 +1,7 @@
 import {
-  effectMigration,
   automationMigration,
+  backfillV11Data,
+  effectMigration,
   type MigrationDefinition,
 } from "@prood/persistence-common";
 
@@ -431,5 +432,25 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
        VALUES (1, '0', 0, '1970-01-01T00:00:00.000Z')
        ON CONFLICT (id) DO NOTHING`,
     ],
+  },
+  {
+    version: 11,
+    name: "0011_stage2_core_contracts",
+    statements: [
+      `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS deleted_at TEXT`,
+      `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS deleted_batch_id TEXT`,
+      `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS sort_order TEXT COLLATE "C" NOT NULL DEFAULT ''`,
+      `DROP INDEX IF EXISTS tasks_project_idx`,
+      `DROP INDEX IF EXISTS tasks_parent_idx`,
+      `CREATE INDEX IF NOT EXISTS tasks_project_sort_idx ON tasks (project_id, sort_order, id)`,
+      `CREATE INDEX IF NOT EXISTS tasks_parent_sort_idx ON tasks (parent_task_id, sort_order, id)`,
+      `CREATE INDEX IF NOT EXISTS tasks_deleted_at_idx ON tasks (workspace_id, deleted_at)`,
+      `ALTER TABLE workspace_settings ADD COLUMN IF NOT EXISTS timezone TEXT NOT NULL DEFAULT 'UTC'`,
+      `ALTER TABLE realtime_retention_state ADD COLUMN IF NOT EXISTS epoch TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE outbox_events DROP CONSTRAINT IF EXISTS outbox_events_workspace_id_fkey`,
+      `ALTER TABLE outbox_events ADD CONSTRAINT outbox_events_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE RESTRICT`,
+      `ALTER TABLE automation_deliveries DROP CONSTRAINT IF EXISTS automation_deliveries_event_fkey`,
+    ],
+    up: backfillV11Data,
   },
 ];

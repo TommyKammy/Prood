@@ -296,7 +296,10 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
     });
 
     const upgraded = await db.migrate();
-    expect(upgraded).toEqual({ appliedVersions: [6, 7, 8, 9, 10], currentVersion: 10 });
+    expect(upgraded).toEqual({
+      appliedVersions: [6, 7, 8, 9, 10, 11],
+      currentVersion: 11,
+    });
 
     const harness = createServerHarness(db);
     const admin1 = await harness.signUpUser("admin1@example.com", "Admin One");

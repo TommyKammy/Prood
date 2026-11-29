@@ -51,6 +51,7 @@ function makeTaskDto(
 ): TaskDto {
   return {
     id,
+    version: 1,
     workspaceId: wksA,
     projectId,
     effectiveProjectId: projectId,
@@ -66,27 +67,32 @@ function makeTaskDto(
     dueOn: null,
     completedAt: null,
     position,
+    sortOrder: `a${position}`,
     createdAt: "2026-11-28T12:00:00.000Z",
     updatedAt: "2026-11-28T12:00:00.000Z",
     ...overrides,
   };
 }
 
+const TEST_EPOCH = "epc_01test00000000000000000001";
+
 describe("realtime cursor codec and visibility watermarks", () => {
-  it("round-trips sqlite and postgres cursors and rejects invalid/mismatched ones", () => {
+  it("round-trips sqlite and postgres v2 cursors, rejects v1 cursors, and rejects invalid/mismatched ones", () => {
     const sqCursor = buildInitialCursor(wksA, {
       driver: "sqlite",
       xmin: "0",
       xmax: "0",
       maxSeq: 42,
       activeXips: [],
-      retention: { prunedThroughTxid: "0", prunedThroughSeq: 0 },
+      retention: { prunedThroughTxid: "0", prunedThroughSeq: 0, epoch: TEST_EPOCH },
     });
     const encodedSq = encodeRealtimeCursor(sqCursor);
-    expect(encodedSq).toBe(`v1:sq:${wksA}:42`);
+    expect(encodedSq).toBe(`v2:sq:${TEST_EPOCH}:${wksA}:42`);
     expect(parseRealtimeCursor(encodedSq, "sqlite", wksA)).toEqual(sqCursor);
     expect(parseRealtimeCursor(encodedSq, "postgres", wksA)).toBeNull();
     expect(parseRealtimeCursor(encodedSq, "sqlite", wksB)).toBeNull();
+    // Legacy v1 cursor must be rejected so SSE falls back to resync.
+    expect(parseRealtimeCursor(`v1:sq:${wksA}:42`, "sqlite", wksA)).toBeNull();
 
     const pgCursor = buildInitialCursor(wksA, {
       driver: "postgres",
@@ -94,13 +100,14 @@ describe("realtime cursor codec and visibility watermarks", () => {
       xmax: "105",
       maxSeq: 20,
       activeXips: ["100", "103"],
-      retention: { prunedThroughTxid: "0", prunedThroughSeq: 0 },
+      retention: { prunedThroughTxid: "0", prunedThroughSeq: 0, epoch: TEST_EPOCH },
     });
     const encodedPg = encodeRealtimeCursor(pgCursor);
-    expect(encodedPg).toBe(`v1:pg:${wksA}:105:0:100.0,103.0`);
+    expect(encodedPg).toBe(`v2:pg:${TEST_EPOCH}:${wksA}:105:0:100.0,103.0`);
     expect(parseRealtimeCursor(encodedPg, "postgres", wksA)).toEqual(pgCursor);
-    expect(parseRealtimeCursor("v1:pg:bad", "postgres", wksA)).toBeNull();
-    expect(parseRealtimeCursor(`v1:pg:${wksA}:-1:0`, "postgres", wksA)).toBeNull();
+    expect(parseRealtimeCursor("v2:pg:bad", "postgres", wksA)).toBeNull();
+    expect(parseRealtimeCursor(`v2:pg:${TEST_EPOCH}:${wksA}:-1:0`, "postgres", wksA)).toBeNull();
+    expect(parseRealtimeCursor(`v1:pg:${wksA}:105:0`, "postgres", wksA)).toBeNull();
   });
 
   it("handles out-of-order commits and 700+ events while xmin is pinned without overflow", () => {
@@ -111,7 +118,7 @@ describe("realtime cursor codec and visibility watermarks", () => {
       xmax: "100",
       maxSeq: 0,
       activeXips: [],
-      retention: { prunedThroughTxid: "0", prunedThroughSeq: 0 },
+      retention: { prunedThroughTxid: "0", prunedThroughSeq: 0, epoch: TEST_EPOCH },
     };
     const c0 = buildInitialCursor(wksA, snapT0);
     expect(c0.watermarkTxid).toBe(100n);
@@ -130,7 +137,7 @@ describe("realtime cursor codec and visibility watermarks", () => {
         xmax: String(base + 100),
         maxSeq: base + 99,
         activeXips: ["100"],
-        retention: { prunedThroughTxid: "0", prunedThroughSeq: 0 },
+        retention: { prunedThroughTxid: "0", prunedThroughSeq: 0, epoch: TEST_EPOCH },
       };
       const adv = advanceRealtimeCursor(cursor, batch, snapWhilePinned, 100);
       expect(adv.overflow).toBe(false);
@@ -146,7 +153,7 @@ describe("realtime cursor codec and visibility watermarks", () => {
       xmax: "801",
       maxSeq: 800,
       activeXips: [],
-      retention: { prunedThroughTxid: "0", prunedThroughSeq: 0 },
+      retention: { prunedThroughTxid: "0", prunedThroughSeq: 0, epoch: TEST_EPOCH },
     };
     const ev100 = makePgEvent("100", 1);
     const mid = stepRealtimeCursorForEvent(cursor, ev100, snapT2);
@@ -169,7 +176,7 @@ describe("realtime cursor codec and visibility watermarks", () => {
       xmax: String(200 + MAX_PENDING_XIPS + 10),
       maxSeq: 10,
       activeXips: manyXips,
-      retention: { prunedThroughTxid: "0", prunedThroughSeq: 0 },
+      retention: { prunedThroughTxid: "0", prunedThroughSeq: 0, epoch: TEST_EPOCH },
     };
     const startCursor = buildInitialCursor(wksA, {
       driver: "postgres",
@@ -177,30 +184,36 @@ describe("realtime cursor codec and visibility watermarks", () => {
       xmax: "200",
       maxSeq: 1,
       activeXips: [],
-      retention: { prunedThroughTxid: "0", prunedThroughSeq: 0 },
+      retention: { prunedThroughTxid: "0", prunedThroughSeq: 0, epoch: TEST_EPOCH },
     });
     const res = advanceRealtimeCursor(startCursor, [], snapOverflow, 100);
     expect(res.overflow).toBe(true);
     expect(res.cursor.pending.length).toBeGreaterThan(MAX_PENDING_XIPS);
   });
 
-  it("detects expired, pruned-pending, and future cursors accurately", () => {
+  it("detects expired, epoch-mismatched, pruned-pending, and future cursors accurately", () => {
     const sqSnap: RealtimeSnapshotState = {
       driver: "sqlite",
       xmin: "0",
       xmax: "0",
       maxSeq: 15,
       activeXips: [],
-      retention: { prunedThroughTxid: "0", prunedThroughSeq: 10 },
+      retention: { prunedThroughTxid: "0", prunedThroughSeq: 10, epoch: TEST_EPOCH },
     };
     expect(
-      isCursorExpired(parseRealtimeCursor(`v1:sq:${wksA}:9`, "sqlite", wksA)!, sqSnap),
+      isCursorExpired(parseRealtimeCursor(`v2:sq:${TEST_EPOCH}:${wksA}:9`, "sqlite", wksA)!, sqSnap),
     ).toBe(true);
     expect(
-      isCursorExpired(parseRealtimeCursor(`v1:sq:${wksA}:10`, "sqlite", wksA)!, sqSnap),
+      isCursorExpired(parseRealtimeCursor(`v2:sq:${TEST_EPOCH}:${wksA}:10`, "sqlite", wksA)!, sqSnap),
     ).toBe(false);
     expect(
-      isCursorExpired(parseRealtimeCursor(`v1:sq:${wksA}:16`, "sqlite", wksA)!, sqSnap),
+      isCursorExpired(parseRealtimeCursor(`v2:sq:${TEST_EPOCH}:${wksA}:16`, "sqlite", wksA)!, sqSnap),
+    ).toBe(true);
+    expect(
+      isCursorExpired(
+        parseRealtimeCursor(`v2:sq:epc_other00000000000000000002:${wksA}:10`, "sqlite", wksA)!,
+        sqSnap,
+      ),
     ).toBe(true);
 
     const pgSnap: RealtimeSnapshotState = {
@@ -209,22 +222,28 @@ describe("realtime cursor codec and visibility watermarks", () => {
       xmax: "210",
       maxSeq: 50,
       activeXips: [],
-      retention: { prunedThroughTxid: "150", prunedThroughSeq: 30 },
+      retention: { prunedThroughTxid: "150", prunedThroughSeq: 30, epoch: TEST_EPOCH },
     };
     expect(
-      isCursorExpired(parseRealtimeCursor(`v1:pg:${wksA}:150:29`, "postgres", wksA)!, pgSnap),
+      isCursorExpired(parseRealtimeCursor(`v2:pg:${TEST_EPOCH}:${wksA}:150:29`, "postgres", wksA)!, pgSnap),
     ).toBe(true);
     expect(
       isCursorExpired(
-        parseRealtimeCursor(`v1:pg:${wksA}:180:0:150.29`, "postgres", wksA)!,
+        parseRealtimeCursor(`v2:pg:${TEST_EPOCH}:${wksA}:180:0:150.29`, "postgres", wksA)!,
         pgSnap,
       ),
     ).toBe(true);
     expect(
-      isCursorExpired(parseRealtimeCursor(`v1:pg:${wksA}:150:30`, "postgres", wksA)!, pgSnap),
+      isCursorExpired(parseRealtimeCursor(`v2:pg:${TEST_EPOCH}:${wksA}:150:30`, "postgres", wksA)!, pgSnap),
     ).toBe(false);
     expect(
-      isCursorExpired(parseRealtimeCursor(`v1:pg:${wksA}:211:0`, "postgres", wksA)!, pgSnap),
+      isCursorExpired(parseRealtimeCursor(`v2:pg:${TEST_EPOCH}:${wksA}:211:0`, "postgres", wksA)!, pgSnap),
+    ).toBe(true);
+    expect(
+      isCursorExpired(
+        parseRealtimeCursor(`v2:pg:epc_other00000000000000000002:${wksA}:150:30`, "postgres", wksA)!,
+        pgSnap,
+      ),
     ).toBe(true);
   });
 
@@ -493,5 +512,65 @@ describe("realtime cursor codec and visibility watermarks", () => {
       expect(onRevoked).not.toHaveBeenCalled();
       ctrl.close();
     });
+  });
+
+  it("maintains Base62 ASCII (sortOrder, id) ordering on task.updated/task.created and flags needsReload when rebalanced", () => {
+    const t1 = makeTaskDto(tsk1, prjA, 0, { title: "First", sortOrder: "a0" });
+    const t2 = makeTaskDto(tsk2, prjA, 0, { title: "Second", sortOrder: "a1" });
+    const t3 = makeTaskDto(tsk3, prjA, 0, { title: "Third", sortOrder: "a2" });
+
+    // Reorder t3 between t1 and t2 via task.updated ("a0V")
+    const reorderedRes = applyRealtimeChangeToTasks([t1, t2, t3], prjA, {
+      contractVersion: CONTRACT_VERSION,
+      type: "change",
+      eventId: evt1,
+      eventType: "task.updated",
+      workspaceId: wksA,
+      projectId: prjA,
+      taskId: tsk3,
+      cursor: `v2:sq:epc_1:${wksA}:1`,
+      occurredAt: "2026-11-30T00:00:00.000Z",
+      task: { ...t3, sortOrder: "a0V" },
+    });
+    expect(reorderedRes.changed).toBe(true);
+    expect(reorderedRes.needsReload).toBeUndefined();
+    expect(reorderedRes.tasks.map((t) => t.id)).toEqual([tsk1, tsk3, tsk2]);
+
+    // Subsequent task.created with negative Base62 key "Zz" (< "a0" in ASCII despite higher position)
+    const tsk4 = generateEntityId("tsk", 1_795_000_000_000, new Uint8Array(10).fill(9));
+    const createdBefore = applyRealtimeChangeToTasks(reorderedRes.tasks, prjA, {
+      contractVersion: CONTRACT_VERSION,
+      type: "change",
+      eventId: evt1,
+      eventType: "task.created",
+      workspaceId: wksA,
+      projectId: prjA,
+      taskId: tsk4,
+      cursor: `v2:sq:epc_1:${wksA}:2`,
+      occurredAt: "2026-11-30T00:00:01.000Z",
+      task: makeTaskDto(tsk4, prjA, 99, {
+        title: "Prepended",
+        sortOrder: "Zz",
+        createdAt: "2099-01-01T00:00:00.000Z",
+      }),
+    });
+    expect(createdBefore.tasks.map((t) => t.id)).toEqual([tsk4, tsk1, tsk3, tsk2]);
+
+    // Event carrying rebalanced: true must flag needsReload so sibling sortOrders are refreshed
+    const rebalancedRes = applyRealtimeChangeToTasks(createdBefore.tasks, prjA, {
+      contractVersion: CONTRACT_VERSION,
+      type: "change",
+      eventId: evt1,
+      eventType: "task.updated",
+      workspaceId: wksA,
+      projectId: prjA,
+      taskId: tsk3,
+      rebalanced: true,
+      cursor: `v2:sq:epc_1:${wksA}:3`,
+      occurredAt: "2026-11-30T00:00:02.000Z",
+      task: { ...t3, sortOrder: "a1" },
+    });
+    expect(rebalancedRes.changed).toBe(true);
+    expect(rebalancedRes.needsReload).toBe(true);
   });
 });

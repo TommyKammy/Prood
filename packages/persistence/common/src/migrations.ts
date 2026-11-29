@@ -10,6 +10,10 @@ import {
 } from "kysely";
 import type { DatabaseHealthPort, UnitOfWork } from "@prood/application";
 import type { DbDriverKind } from "@prood/contracts";
+import {
+  createMonotonicIdGenerator,
+  generateInitialSortOrders,
+} from "@prood/domain";
 import { PersistenceError } from "./errors.js";
 import type { ProodDatabase } from "./schema.js";
 
@@ -216,3 +220,96 @@ export const effectMigration: MigrationDefinition = {
     "CREATE TABLE automation_receipts(workspace TEXT NOT NULL, run TEXT NOT NULL, event TEXT NOT NULL, rule TEXT NOT NULL, result TEXT NOT NULL, decision TEXT, PRIMARY KEY(workspace,run), UNIQUE(event,rule), FOREIGN KEY(event,rule) REFERENCES automation_deliveries(event,rule))",
   ],
 };
+
+/**
+ * Shared v11 TypeScript data migration executed inside the migration transaction
+ * on both SQLite and PostgreSQL:
+ * 1. Backfills `tasks.sort_order` per sibling group in `(position, created_at, id)`
+ *    order using Base62 fractional index keys (without bumping `version`).
+ * 2. Initializes `realtime_retention_state.epoch` with a fresh opaque ULID epoch
+ *    if empty.
+ */
+export async function backfillV11Data(ctx: MigrationContext): Promise<void> {
+  const existingTasks = await ctx.db
+    .selectFrom("tasks")
+    .select([
+      "id",
+      "workspace_id",
+      "project_id",
+      "parent_task_id",
+      "position",
+      "sort_order",
+      "created_at",
+    ])
+    .where("sort_order", "=", "")
+    .orderBy("position", "asc")
+    .orderBy("created_at", "asc")
+    .orderBy("id", "asc")
+    .execute();
+
+  if (existingTasks.length > 0) {
+    const groups = new Map<string, string[]>();
+    for (const row of existingTasks) {
+      const groupKey =
+        row.parent_task_id !== null
+          ? `parent:${row.parent_task_id}`
+          : row.project_id !== null
+            ? `project:${row.project_id}`
+            : `workspace:${row.workspace_id}`;
+      let list = groups.get(groupKey);
+      if (!list) {
+        list = [];
+        groups.set(groupKey, list);
+      }
+      list.push(row.id);
+    }
+
+    for (const taskIds of groups.values()) {
+      const keys = generateInitialSortOrders(taskIds.length);
+      for (let i = 0; i < taskIds.length; i += 1) {
+        await ctx.db
+          .updateTable("tasks")
+          .set({ sort_order: keys[i]! })
+          .where("id", "=", taskIds[i]!)
+          .execute();
+      }
+    }
+  }
+
+  const retention = await ctx.db
+    .selectFrom("realtime_retention_state")
+    .select(["id", "epoch"])
+    .where("id", "=", 1)
+    .executeTakeFirst();
+
+  if (!retention || !retention.epoch) {
+    const idGen = createMonotonicIdGenerator({
+      now: () => Date.now(),
+      randomBytes: (len) => {
+        const bytes = new Uint8Array(len);
+        globalThis.crypto.getRandomValues(bytes);
+        return bytes;
+      },
+    });
+    const epoch = idGen.next("epc");
+    if (!retention) {
+      await ctx.db
+        .insertInto("realtime_retention_state")
+        .values({
+          id: 1,
+          pruned_through_txid: "0",
+          pruned_through_seq: 0,
+          epoch,
+          updated_at: "1970-01-01T00:00:00.000Z",
+        })
+        .execute();
+    } else {
+      await ctx.db
+        .updateTable("realtime_retention_state")
+        .set({ epoch })
+        .where("id", "=", 1)
+        .where("epoch", "=", "")
+        .execute();
+    }
+  }
+}
