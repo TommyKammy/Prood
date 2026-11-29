@@ -513,4 +513,64 @@ describe("realtime cursor codec and visibility watermarks", () => {
       ctrl.close();
     });
   });
+
+  it("maintains Base62 ASCII (sortOrder, id) ordering on task.updated/task.created and flags needsReload when rebalanced", () => {
+    const t1 = makeTaskDto(tsk1, prjA, 0, { title: "First", sortOrder: "a0" });
+    const t2 = makeTaskDto(tsk2, prjA, 0, { title: "Second", sortOrder: "a1" });
+    const t3 = makeTaskDto(tsk3, prjA, 0, { title: "Third", sortOrder: "a2" });
+
+    // Reorder t3 between t1 and t2 via task.updated ("a0V")
+    const reorderedRes = applyRealtimeChangeToTasks([t1, t2, t3], prjA, {
+      contractVersion: CONTRACT_VERSION,
+      type: "change",
+      eventId: evt1,
+      eventType: "task.updated",
+      workspaceId: wksA,
+      projectId: prjA,
+      taskId: tsk3,
+      cursor: `v2:sq:epc_1:${wksA}:1`,
+      occurredAt: "2026-11-30T00:00:00.000Z",
+      task: { ...t3, sortOrder: "a0V" },
+    });
+    expect(reorderedRes.changed).toBe(true);
+    expect(reorderedRes.needsReload).toBeUndefined();
+    expect(reorderedRes.tasks.map((t) => t.id)).toEqual([tsk1, tsk3, tsk2]);
+
+    // Subsequent task.created with negative Base62 key "Zz" (< "a0" in ASCII despite higher position)
+    const tsk4 = generateEntityId("tsk", 1_795_000_000_000, new Uint8Array(10).fill(9));
+    const createdBefore = applyRealtimeChangeToTasks(reorderedRes.tasks, prjA, {
+      contractVersion: CONTRACT_VERSION,
+      type: "change",
+      eventId: evt1,
+      eventType: "task.created",
+      workspaceId: wksA,
+      projectId: prjA,
+      taskId: tsk4,
+      cursor: `v2:sq:epc_1:${wksA}:2`,
+      occurredAt: "2026-11-30T00:00:01.000Z",
+      task: makeTaskDto(tsk4, prjA, 99, {
+        title: "Prepended",
+        sortOrder: "Zz",
+        createdAt: "2099-01-01T00:00:00.000Z",
+      }),
+    });
+    expect(createdBefore.tasks.map((t) => t.id)).toEqual([tsk4, tsk1, tsk3, tsk2]);
+
+    // Event carrying rebalanced: true must flag needsReload so sibling sortOrders are refreshed
+    const rebalancedRes = applyRealtimeChangeToTasks(createdBefore.tasks, prjA, {
+      contractVersion: CONTRACT_VERSION,
+      type: "change",
+      eventId: evt1,
+      eventType: "task.updated",
+      workspaceId: wksA,
+      projectId: prjA,
+      taskId: tsk3,
+      rebalanced: true,
+      cursor: `v2:sq:epc_1:${wksA}:3`,
+      occurredAt: "2026-11-30T00:00:02.000Z",
+      task: { ...t3, sortOrder: "a1" },
+    });
+    expect(rebalancedRes.changed).toBe(true);
+    expect(rebalancedRes.needsReload).toBe(true);
+  });
 });

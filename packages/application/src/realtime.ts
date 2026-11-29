@@ -613,6 +613,7 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
                   : {}),
                 taskId: task.id,
                 version: taskDto.version,
+                ...(ev.payload.rebalanced === true ? { rebalanced: true } : {}),
                 task: taskDto,
                 occurredAt: ev.occurredAt,
                 cursor: itemCursor,

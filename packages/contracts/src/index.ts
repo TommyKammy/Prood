@@ -379,6 +379,7 @@ export interface RealtimeChangeEventDto {
   fromProjectId?: ProjectId | null;
   taskId?: TaskPublicId;
   version?: number;
+  rebalanced?: boolean;
   task?: TaskDto;
   occurredAt: string;
   cursor: string;

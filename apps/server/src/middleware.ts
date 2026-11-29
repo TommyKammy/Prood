@@ -44,6 +44,15 @@ export function errorBody(
   };
 }
 
+function hasJsonContentType(c: Context): boolean {
+  const rawContentType = c.req.header("content-type");
+  if (rawContentType === undefined) {
+    return false;
+  }
+  const mediaType = rawContentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  return mediaType === "application/json";
+}
+
 export function createMutatingApiGuardMiddleware(
   recordAuthFailure: AuthFailureRecorder,
 ): MiddlewareHandler<AppEnv> {
@@ -69,8 +78,7 @@ export function createMutatingApiGuardMiddleware(
 
     const rawContentType = c.req.header("content-type");
     if (rawContentType !== undefined) {
-      const mediaType = rawContentType.split(";")[0]?.trim().toLowerCase() ?? "";
-      if (mediaType !== "application/json") {
+      if (!hasJsonContentType(c)) {
         c.header("Cache-Control", "no-store");
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -78,7 +86,7 @@ export function createMutatingApiGuardMiddleware(
       const contentLengthHeader = c.req.header("content-length");
       const hasBodyLength =
         contentLengthHeader !== undefined &&
-        Number(contentLengthHeader) > 0;
+        !/^0+$/.test(contentLengthHeader.trim());
       const hasTransferEncoding = c.req.header("transfer-encoding") !== undefined;
       if (
         method === "PATCH" ||
@@ -206,6 +214,9 @@ export function createActorResolver(
 export async function parseJsonBody<T extends Record<string, unknown>>(
   c: Context,
 ): Promise<T | null> {
+  if (!hasJsonContentType(c)) {
+    return null;
+  }
   try {
     const parsed = (await c.req.json()) as unknown;
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -223,6 +234,9 @@ export async function parseOptionalJsonBody<T extends Record<string, unknown>>(
   const raw = await c.req.text();
   if (!raw.trim()) {
     return {} as T;
+  }
+  if (!hasJsonContentType(c)) {
+    return null;
   }
   try {
     const parsed = JSON.parse(raw) as unknown;

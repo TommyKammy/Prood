@@ -431,6 +431,32 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
     return Array.from(collected.values());
   }
 
+  /**
+   * Traverses the entire non-deleted descendant subtree without a hop cap, using a
+   * visited set so deletion cascades reach arbitrary depth safely without cycles.
+   */
+  async function collectAllDescendantsInTx(
+    repos: TransactionRepositories,
+    initialFrontier: readonly TaskPublicId[],
+  ): Promise<TaskRecord[]> {
+    const visited = new Set<TaskPublicId>(initialFrontier);
+    const collected = new Map<TaskPublicId, TaskRecord>();
+    let frontier = Array.from(visited);
+    while (frontier.length > 0) {
+      const children = await repos.tasks.listSubtasksByParentIds(frontier);
+      const nextFrontier: TaskPublicId[] = [];
+      for (const child of children) {
+        if (!visited.has(child.id)) {
+          visited.add(child.id);
+          collected.set(child.id, child);
+          nextFrontier.push(child.id);
+        }
+      }
+      frontier = nextFrontier;
+    }
+    return Array.from(collected.values());
+  }
+
   async function collectProjectTasksInTx(
     repos: TransactionRepositories,
     projectId: ProjectId,
@@ -937,6 +963,7 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
     rebalanceSiblingsInOwnTx,
     lockTaskChainInTx,
     collectDescendantsInTx,
+    collectAllDescendantsInTx,
     collectProjectTasksInTx,
     resolveProjectRefInTx,
     resolveReadableProjectRefInTx,

@@ -1164,6 +1164,69 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     ]);
     expect(conc1.status).toBe(200);
     expect(conc2.status).toBe(200);
+
+    // Reject { beforeTaskId: null, afterTaskId: null } (400)
+    const emptyReorder = await server.webJson<ApiErrorResponse>(
+      `/api/v1/tasks/${t3.id}/reorder`,
+      admin.jar,
+      { method: "POST", json: { beforeTaskId: null, afterTaskId: null } },
+    );
+    expect(emptyReorder.status).toBe(400);
+
+    // Mutual sibling reorders referencing each other concurrently must not deadlock
+    const [mutual1, mutual2] = await Promise.all([
+      server.webJson<TaskResponse>(`/api/v1/tasks/${t1.id}/reorder`, admin.jar, {
+        method: "POST",
+        json: { beforeTaskId: t2.id, afterTaskId: null },
+      }),
+      server.webJson<TaskResponse>(`/api/v1/tasks/${t2.id}/reorder`, admin.jar, {
+        method: "POST",
+        json: { beforeTaskId: t1.id, afterTaskId: null },
+      }),
+    ]);
+    expect(mutual1.status).toBe(200);
+    expect(mutual2.status).toBe(200);
+
+    // Cross-project unreadable subtask sharing parentTaskId must be rejected (400) when used as neighbor
+    const memberUser = await server.signUpUser("sort-member@example.com", "Sort Member");
+    await db.uow.run(async (r) => {
+      await r.memberships.create({
+        id: server.ids.next("mbr"),
+        workspaceId: wksId,
+        userId: memberUser.userId,
+        role: "member",
+        createdAt: new Date().toISOString(),
+      });
+    });
+    const privProj = (
+      await server.webJson<ProjectResponse>(`/api/v1/workspaces/${wksId}/projects`, admin.jar, {
+        method: "POST",
+        json: { name: "Secret Subtask Project", visibility: "private" },
+      })
+    ).data.project;
+    const privSub = await db.uow.run((r) =>
+      r.tasks.create({
+        id: server.ids.next("tsk"),
+        workspaceId: wksId,
+        projectId: privProj.id,
+        parentTaskId: t1.id,
+        statusId: null,
+        title: "Private Child",
+        description: "",
+        assigneeId: null,
+        createdBy: admin.userId,
+        dueOn: null,
+        position: 0,
+        sortOrder: "a5",
+        createdAt: new Date().toISOString(),
+      }),
+    );
+    const crossPrivateNeighbor = await server.webJson<ApiErrorResponse>(
+      `/api/v1/tasks/${sub1.id}/reorder`,
+      memberUser.jar,
+      { method: "POST", json: { beforeTaskId: privSub.id, afterTaskId: null } },
+    );
+    expect(crossPrivateNeighbor.status).toBe(400);
   });
 
   it("validates workspace_settings.timezone (default UTC, accepts IANA, rejects invalid) and SSE v2 cursor / epoch rotation", async () => {
@@ -1457,5 +1520,90 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
       },
     );
     expect(formRes.status).toBe(400);
+
+    // PATCH without Content-Type rejected 400
+    const missingCtPatch = await fetch(
+      `${server.baseURL}/api/v1/workspaces/${wksId}/settings`,
+      {
+        method: "PATCH",
+        headers: {
+          origin: server.baseURL,
+          cookie: admin.jar.toHeader(),
+          "sec-fetch-site": "same-origin",
+        },
+      },
+    );
+    expect(missingCtPatch.status).toBe(400);
+  });
+
+  it("soft-deletes complete subtrees deeper than 16 hops when inheritParentProject resets chain depth", async () => {
+    const ctx = await createIsolatedDb();
+    const db = ctx.openClient();
+    await db.migrate();
+    const server = await startTestHttpServer(db);
+
+    const admin = await server.signUpUser("deep-admin@example.com", "Deep Admin");
+    const wksId = server.ids.next("wks");
+    const now = new Date().toISOString();
+    await db.uow.run(async (r) => {
+      await r.workspaces.create({ id: wksId, slug: "deep-ws", name: "Deep WS", createdAt: now });
+      await r.memberships.create({
+        id: server.ids.next("mbr"),
+        workspaceId: wksId,
+        userId: admin.userId,
+        role: "admin",
+        createdAt: now,
+      });
+    });
+
+    const proj = (
+      await server.webJson<ProjectResponse>(`/api/v1/workspaces/${wksId}/projects`, admin.jar, {
+        method: "POST",
+        json: { name: "Deep Hierarchy Project", visibility: "workspace" },
+      })
+    ).data.project;
+
+    const chainIds: string[] = [];
+    let parentTaskId: string | null = null;
+    for (let depth = 0; depth < 18; depth += 1) {
+      const currentParentId: string | null = parentTaskId;
+      const created: { status: number; data: TaskResponse } =
+        await server.webJson<TaskResponse>(
+          `/api/v1/projects/${proj.id}/tasks`,
+          admin.jar,
+          {
+            method: "POST",
+            json: {
+              title: `Depth ${depth}`,
+              ...(currentParentId ? { parentTaskId: currentParentId } : {}),
+              ...(depth === 10 ? { inheritParentProject: false } : {}),
+            },
+          },
+        );
+      expect(created.status).toBe(201);
+      const nextId: string = created.data.task.id;
+      parentTaskId = nextId;
+      chainIds.push(nextId);
+    }
+
+    const delRes = await server.webJson<DeleteTaskResponse>(
+      `/api/v1/tasks/${chainIds[0]}`,
+      admin.jar,
+      { method: "DELETE" },
+    );
+    expect(delRes.status).toBe(200);
+    const batchId = delRes.data.deletedBatchId;
+
+    // Every single descendant including depths 17 and 18 must return 404 and share deleted_batch_id
+    for (const id of chainIds) {
+      const readRes = await server.webJson<ApiErrorResponse>(
+        `/api/v1/tasks/${id}`,
+        admin.jar,
+      );
+      expect(readRes.status).toBe(404);
+      const row = await db.uow.run((r) => r.tasks.findByIdIncludingDeleted(id as never));
+      expect(row?.deletedAt).toBeTruthy();
+      expect(row?.deletedBatchId).toBe(batchId);
+    }
   });
 });

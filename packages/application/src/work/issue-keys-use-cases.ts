@@ -209,6 +209,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       dueOn: string | null;
       creationKind: "create" | "subtask" | "copy";
       copiedFromTaskId?: TaskPublicId;
+      rebalanced?: boolean;
     },
   ): Promise<{ task: TaskRecord; issueKey: TaskIssueKeyView | null }> {
     // Serialize against concurrent enableDevProject() FOR UPDATE lock on the project row.
@@ -294,6 +295,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
         ...(params.copiedFromTaskId
           ? { copiedFromTaskId: params.copiedFromTaskId }
           : {}),
+        ...(params.rebalanced ? { rebalanced: true } : {}),
         issueKey: formattedKey,
         title: task.title,
         statusId: task.statusId,

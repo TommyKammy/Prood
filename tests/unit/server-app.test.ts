@@ -311,6 +311,25 @@ describe("@prood/server Web-Standard app", () => {
     });
     expect(forbiddenWsRes.status).toBe(403);
     expect(meRes.headers.get("cache-control")).toBe("no-store");
+
+    // Mutating /api/v1/* guard rejects malformed Content-Length and missing Content-Type on bodyful POST
+    const badLengthPost = await app.request(`/api/v1/workspaces/${wksA}/projects`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer valid",
+        "content-length": "not-a-number",
+      },
+    });
+    expect(badLengthPost.status).toBe(400);
+
+    const noCtReq = new Request(`http://127.0.0.1/api/v1/workspaces/${wksA}/projects`, {
+      method: "POST",
+      headers: { authorization: "Bearer valid" },
+      body: JSON.stringify({ name: "No CT" }),
+    });
+    noCtReq.headers.delete("content-type");
+    const noCtPost = await app.request(noCtReq);
+    expect(noCtPost.status).toBe(400);
   });
 
   it("returns structured JSON 500 via app.onError and enforces server startup config & web security headers", async () => {
