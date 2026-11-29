@@ -1138,6 +1138,35 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     );
     expect(reorderSub.status).toBe(200);
 
+    // Mixed explicit (inheritParentProject: false) and inherited siblings stay sorted by (sortOrder, id) on REST reload
+    const subExplicit = (
+      await server.webJson<TaskResponse>(`/api/v1/projects/${proj.id}/tasks`, admin.jar, {
+        method: "POST",
+        json: { title: "Sub Explicit", parentTaskId: t1.id, inheritParentProject: false },
+      })
+    ).data.task;
+    const subInheritedAfter = (
+      await server.webJson<TaskResponse>(`/api/v1/projects/${proj.id}/tasks`, admin.jar, {
+        method: "POST",
+        json: { title: "Sub Inherited", parentTaskId: t1.id, inheritParentProject: true },
+      })
+    ).data.task;
+    const reorderMixed = await server.webJson<TaskResponse>(
+      `/api/v1/tasks/${subInheritedAfter.id}/reorder`,
+      admin.jar,
+      { method: "POST", json: { beforeTaskId: null, afterTaskId: sub2.id } },
+    );
+    expect(reorderMixed.status).toBe(200);
+    const listMixed = (
+      await server.webJson<TaskListResponse>(`/api/v1/projects/${proj.id}/tasks`, admin.jar)
+    ).data.tasks.filter((t) => t.parentTaskId === t1.id);
+    expect(listMixed.map((t) => t.id)).toEqual([
+      subInheritedAfter.id,
+      sub2.id,
+      sub1.id,
+      subExplicit.id,
+    ]);
+
     // Cross-scope neighbor rejected cleanly (400)
     const crossScope = await server.webJson<ApiErrorResponse>(
       `/api/v1/tasks/${sub2.id}/reorder`,
@@ -1605,5 +1634,129 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
       expect(row?.deletedAt).toBeTruthy();
       expect(row?.deletedBatchId).toBe(batchId);
     }
+  });
+
+  it("revalidates locked subtree in deleteTask so an explicit-project descendant moved concurrently is never deleted", async () => {
+    const ctx = await createIsolatedDb();
+    const db = ctx.openClient();
+    await db.migrate();
+    const server = await startTestHttpServer(db);
+
+    const admin = await server.signUpUser("move-del-admin@example.com", "Move Del Admin");
+    const wksId = server.ids.next("wks");
+    const now = new Date().toISOString();
+    await db.uow.run(async (r) => {
+      await r.workspaces.create({ id: wksId, slug: "move-del-ws", name: "Move Del WS", createdAt: now });
+      await r.memberships.create({
+        id: server.ids.next("mbr"),
+        workspaceId: wksId,
+        userId: admin.userId,
+        role: "admin",
+        createdAt: now,
+      });
+    });
+
+    const p1 = (
+      await server.webJson<ProjectResponse>(`/api/v1/workspaces/${wksId}/projects`, admin.jar, {
+        method: "POST",
+        json: { name: "Source Project", visibility: "workspace" },
+      })
+    ).data.project;
+    const p2 = (
+      await server.webJson<ProjectResponse>(`/api/v1/workspaces/${wksId}/projects`, admin.jar, {
+        method: "POST",
+        json: { name: "Destination Project", visibility: "workspace" },
+      })
+    ).data.project;
+
+    const root = (
+      await server.webJson<TaskResponse>(`/api/v1/projects/${p1.id}/tasks`, admin.jar, {
+        method: "POST",
+        json: { title: "Root Task" },
+      })
+    ).data.task;
+    const explicitChild = (
+      await server.webJson<TaskResponse>(`/api/v1/projects/${p1.id}/tasks`, admin.jar, {
+        method: "POST",
+        json: { title: "Explicit Child", parentTaskId: root.id, inheritParentProject: false },
+      })
+    ).data.task;
+    const grandchild = (
+      await server.webJson<TaskResponse>(`/api/v1/projects/${p1.id}/tasks`, admin.jar, {
+        method: "POST",
+        json: { title: "Inherited Grandchild", parentTaskId: explicitChild.id, inheritParentProject: true },
+      })
+    ).data.task;
+
+    if (targetDb === "postgres") {
+      // Deterministic PG interleaving:
+      // tx1 updates explicitChild (moving it to p2 & clearing parent_task_id) and holds its row lock
+      // while deleteTask(root) runs collectAllDescendantsInTx([root]) and blocks on explicitChild's row lock.
+      // Once tx1 commits, deleteTask(root) wakes up with the updated row, revalidates reachability,
+      // and must NOT delete explicitChild or grandchild.
+      const db2 = ctx.openClient();
+      let releaseTx1!: () => void;
+      let tx1Done!: Promise<void>;
+      const tx1Updated = new Promise<void>((resolveReady) => {
+        const tx1Wait = new Promise<void>((resolveDone) => {
+          releaseTx1 = resolveDone;
+        });
+        tx1Done = db2.kysely.transaction().execute(async (trx) => {
+          await trx
+            .updateTable("tasks")
+            .set({
+              project_id: p2.id,
+              parent_task_id: null,
+              updated_at: new Date().toISOString(),
+            })
+            .where("id", "=", explicitChild.id)
+            .execute();
+          resolveReady();
+          await tx1Wait;
+        });
+      });
+
+      await tx1Updated;
+      const deletePromise = server.webJson<DeleteTaskResponse>(
+        `/api/v1/tasks/${root.id}`,
+        admin.jar,
+        { method: "DELETE" },
+      );
+      await new Promise((r) => setTimeout(r, 150));
+      releaseTx1();
+      await tx1Done;
+
+      const delRes = await deletePromise;
+      expect(delRes.status).toBe(200);
+    } else {
+      const [delRes, moveRes] = await Promise.all([
+        server.webJson<DeleteTaskResponse>(`/api/v1/tasks/${root.id}`, admin.jar, {
+          method: "DELETE",
+        }),
+        server.webJson<TaskResponse>(`/api/v1/tasks/${explicitChild.id}/move`, admin.jar, {
+          method: "POST",
+          json: { projectId: p2.id, expectedVersion: explicitChild.version },
+        }),
+      ]);
+      expect(delRes.status).toBe(200);
+      if (moveRes.status !== 200) {
+        // Move lost to delete: both must be deleted cleanly
+        expect(moveRes.status).toBe(404);
+        return;
+      }
+    }
+
+    // Root is soft-deleted, while moved explicitChild and its grandchild stay alive in P2
+    const rootRead = await server.webJson<ApiErrorResponse>(`/api/v1/tasks/${root.id}`, admin.jar);
+    expect(rootRead.status).toBe(404);
+
+    const childRead = await server.webJson<TaskResponse>(`/api/v1/tasks/${explicitChild.id}`, admin.jar);
+    expect(childRead.status).toBe(200);
+    expect(childRead.data.task.effectiveProjectId).toBe(p2.id);
+    expect(childRead.data.task.parentTaskId).toBeNull();
+
+    const grandchildRead = await server.webJson<TaskResponse>(`/api/v1/tasks/${grandchild.id}`, admin.jar);
+    expect(grandchildRead.status).toBe(200);
+    expect(grandchildRead.data.task.effectiveProjectId).toBe(p2.id);
   });
 });

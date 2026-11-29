@@ -15,6 +15,7 @@ import {
 } from "@prood/contracts";
 import {
   canReadProject,
+  compareSortOrder,
   DEFAULT_LOCALE,
   DEFAULT_WORKSPACE_TIMEZONE,
   generateInitialSortOrders,
@@ -471,7 +472,13 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
     return [
       ...directTasks,
       ...descendants.filter((child) => !seen.has(child.id)),
-    ];
+    ].sort((a, b) => {
+      const ord = compareSortOrder(a.sortOrder, b.sortOrder);
+      if (ord !== 0) {
+        return ord;
+      }
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
   }
 
   async function resolveProjectRefInTx(

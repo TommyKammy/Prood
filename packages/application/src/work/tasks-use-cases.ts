@@ -2455,14 +2455,73 @@ export function createTaskUseCases(
             }
 
             const existingKey = await repos.issueKeys.findByTaskId(existing.id);
-            const descendants = await collectAllDescendantsInTx(repos, [
-              existing.id,
+            const lockedSubtree = new Map<TaskPublicId, TaskRecord>([
+              [existing.id, existing],
             ]);
-            const allTargetIds = [
-              existing.id,
-              ...descendants.map((d) => d.id),
-            ];
-            await repos.tasks.lockByIdsForUpdate(allTargetIds);
+            const MAX_SUBTREE_LOCK_ROUNDS = 16;
+            let verifiedDescendantIds: TaskPublicId[] | null = null;
+
+            for (let round = 0; round < MAX_SUBTREE_LOCK_ROUNDS; round += 1) {
+              const discovered = await collectAllDescendantsInTx(repos, [
+                existing.id,
+              ]);
+              const missingIds = discovered
+                .map((d) => d.id)
+                .filter((id) => !lockedSubtree.has(id));
+              if (missingIds.length > 0) {
+                const newlyLocked = await repos.tasks.lockByIdsForUpdate(
+                  missingIds,
+                );
+                for (const row of newlyLocked) {
+                  lockedSubtree.set(row.id, row);
+                }
+                continue;
+              }
+
+              // Re-verify reachability strictly through the locked rows' current
+              // parentTaskId links so any descendant moved out before acquiring its
+              // lock (along with its own subtree) is never soft-deleted.
+              const childrenByParent = new Map<TaskPublicId, TaskPublicId[]>();
+              for (const row of lockedSubtree.values()) {
+                if (
+                  row.id !== existing.id &&
+                  row.parentTaskId !== null &&
+                  row.workspaceId === existing.workspaceId
+                ) {
+                  let list = childrenByParent.get(row.parentTaskId);
+                  if (!list) {
+                    list = [];
+                    childrenByParent.set(row.parentTaskId, list);
+                  }
+                  list.push(row.id);
+                }
+              }
+              const reachable = new Set<TaskPublicId>([existing.id]);
+              const bfsQueue: TaskPublicId[] = [existing.id];
+              while (bfsQueue.length > 0) {
+                const curId = bfsQueue.shift()!;
+                const children = childrenByParent.get(curId);
+                if (!children) {
+                  continue;
+                }
+                for (const childId of children) {
+                  if (!reachable.has(childId)) {
+                    reachable.add(childId);
+                    bfsQueue.push(childId);
+                  }
+                }
+              }
+              verifiedDescendantIds = Array.from(reachable).filter(
+                (id) => id !== existing.id,
+              );
+              break;
+            }
+
+            if (verifiedDescendantIds === null) {
+              throw new StartLockOrderRetryError();
+            }
+
+            const allTargetIds = [existing.id, ...verifiedDescendantIds];
 
             const deletedAt = deps.clock.now().toISOString();
             const deletedBatchId = deps.idGenerator.next("del");
@@ -2490,7 +2549,7 @@ export function createTaskUseCases(
                 taskVersion: existing.version + 1,
                 projectId: effectiveProject.id,
                 deletedBatchId,
-                deletedDescendantIds: descendants.map((d) => d.id),
+                deletedDescendantIds: verifiedDescendantIds,
                 issueKey: existingKey
                   ? formatIssueKey(
                       existingKey.currentPrefix,
