@@ -49,7 +49,9 @@ import type {
 } from "@prood/application";
 import type { DbDriverKind, WorkspaceMembershipSummary } from "@prood/contracts";
 import {
+  compareSortOrder,
   DEFAULT_LOCALE,
+  DEFAULT_WORKSPACE_TIMEZONE,
   normalizeEmail,
   type ActorType,
   type EventChannel,
@@ -119,12 +121,14 @@ function toWorkspaceRecord(row: WorkspaceTable): WorkspaceRecord {
 }
 
 function toWorkspaceSettingsRecord(
-  row: WorkspaceSettingsTable,
+  row: import("kysely").Selectable<WorkspaceSettingsTable>,
 ): WorkspaceSettingsRecord {
   return {
     workspaceId: row.workspace_id as WorkspaceId,
     defaultLocale: row.default_locale as LocaleCode,
     devProjectsEnabled: Number(row.dev_projects_enabled) === 1,
+    timezone:
+      (row as { timezone?: string }).timezone ?? DEFAULT_WORKSPACE_TIMEZONE,
     updatedAt: row.updated_at,
   };
 }
@@ -202,8 +206,14 @@ function toProjectStatusRecord(row: ProjectStatusTable): ProjectStatusRecord {
 }
 
 function toTaskRecord(row: import("kysely").Selectable<TaskTable>): TaskRecord {
+  const ext = row as {
+    version?: number;
+    sort_order?: string;
+    deleted_at?: string | null;
+    deleted_batch_id?: string | null;
+  };
   return {
-    version: Number((row as { version?: number }).version ?? 1),
+    version: Number(ext.version ?? 1),
     id: row.id as TaskPublicId,
     workspaceId: row.workspace_id as WorkspaceId,
     projectId: row.project_id as ProjectId | null,
@@ -216,6 +226,9 @@ function toTaskRecord(row: import("kysely").Selectable<TaskTable>): TaskRecord {
     dueOn: row.due_on,
     completedAt: row.completed_at,
     position: Number(row.position),
+    sortOrder: ext.sort_order ?? "",
+    deletedAt: ext.deleted_at ?? null,
+    deletedBatchId: ext.deleted_batch_id ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -406,22 +419,39 @@ export function createKyselyRepositories(
       input: UpsertWorkspaceSettingsInput,
     ): Promise<WorkspaceSettingsRecord> {
       const enabledInt = input.devProjectsEnabled ? 1 : 0;
+      const insertValues: {
+        workspace_id: string;
+        default_locale: string;
+        dev_projects_enabled: number;
+        timezone?: string;
+        updated_at: string;
+      } = {
+        workspace_id: input.workspaceId,
+        default_locale: input.defaultLocale,
+        dev_projects_enabled: enabledInt,
+        updated_at: input.updatedAt,
+      };
+      const updateValues: {
+        default_locale: string;
+        dev_projects_enabled: number;
+        timezone?: string;
+        updated_at: string;
+      } = {
+        default_locale: input.defaultLocale,
+        dev_projects_enabled: enabledInt,
+        updated_at: input.updatedAt,
+      };
+      if (input.timezone !== undefined) {
+        insertValues.timezone = input.timezone;
+        updateValues.timezone = input.timezone;
+      }
       const row = await runQuery(
         () =>
           executor
             .insertInto("workspace_settings")
-            .values({
-              workspace_id: input.workspaceId,
-              default_locale: input.defaultLocale,
-              dev_projects_enabled: enabledInt,
-              updated_at: input.updatedAt,
-            })
+            .values(insertValues)
             .onConflict((oc) =>
-              oc.column("workspace_id").doUpdateSet({
-                default_locale: input.defaultLocale,
-                dev_projects_enabled: enabledInt,
-                updated_at: input.updatedAt,
-              }),
+              oc.column("workspace_id").doUpdateSet(updateValues),
             )
             .returningAll()
             .executeTakeFirstOrThrow(),
@@ -438,6 +468,7 @@ export function createKyselyRepositories(
         updated_at: string;
         default_locale?: string;
         dev_projects_enabled?: number;
+        timezone?: string;
       } = {
         updated_at: input.updatedAt,
       };
@@ -447,17 +478,31 @@ export function createKyselyRepositories(
       if (input.devProjectsEnabled !== undefined) {
         updatePatch.dev_projects_enabled = input.devProjectsEnabled ? 1 : 0;
       }
+      if (input.timezone !== undefined) {
+        updatePatch.timezone = input.timezone;
+      }
+
+      const insertValues: {
+        workspace_id: string;
+        default_locale: string;
+        dev_projects_enabled: number;
+        timezone?: string;
+        updated_at: string;
+      } = {
+        workspace_id: input.workspaceId,
+        default_locale: input.defaultLocale ?? DEFAULT_LOCALE,
+        dev_projects_enabled: input.devProjectsEnabled ? 1 : 0,
+        updated_at: input.updatedAt,
+      };
+      if (input.timezone !== undefined) {
+        insertValues.timezone = input.timezone;
+      }
 
       const row = await runQuery(
         () =>
           executor
             .insertInto("workspace_settings")
-            .values({
-              workspace_id: input.workspaceId,
-              default_locale: input.defaultLocale ?? DEFAULT_LOCALE,
-              dev_projects_enabled: input.devProjectsEnabled ? 1 : 0,
-              updated_at: input.updatedAt,
-            })
+            .values(insertValues)
             .onConflict((oc) =>
               oc.column("workspace_id").doUpdateSet(updatePatch),
             )
@@ -1001,6 +1046,9 @@ export function createKyselyRepositories(
               due_on: input.dueOn,
               completed_at: null,
               position: input.position,
+              ...(input.sortOrder !== undefined
+                ? { sort_order: input.sortOrder }
+                : {}),
               created_at: input.createdAt,
               updated_at: input.createdAt,
             })
@@ -1012,14 +1060,29 @@ export function createKyselyRepositories(
       return toTaskRecord(row);
     },
 
-    async findById(id: TaskPublicId, forUpdate=false): Promise<TaskRecord | null> {
+    async findById(id: TaskPublicId, forUpdate = false): Promise<TaskRecord | null> {
       const row = await runQuery(
         () =>
           executor
             .selectFrom("tasks")
             .selectAll()
             .where("id", "=", id)
-            .$if(driver === "postgres" && forUpdate, q=>q.forUpdate())
+            .where("deleted_at", "is", null)
+            .$if(driver === "postgres" && forUpdate, (q) => q.forUpdate())
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskRecord(row) : null;
+    },
+
+    async findByIdIncludingDeleted(id: TaskPublicId): Promise<TaskRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("tasks")
+            .selectAll()
+            .where("id", "=", id)
             .executeTakeFirst(),
         mapError,
         assertActive,
@@ -1047,6 +1110,7 @@ export function createKyselyRepositories(
               .selectFrom("tasks")
               .selectAll()
               .where("id", "in", chunk)
+              .where("deleted_at", "is", null)
               .orderBy("id", "asc");
             if (driver === "postgres") {
               query = query.forUpdate();
@@ -1070,8 +1134,26 @@ export function createKyselyRepositories(
             .selectFrom("tasks")
             .selectAll()
             .where("project_id", "=", projectId)
-            .orderBy("position", "asc")
-            .orderBy("created_at", "asc")
+            .where("deleted_at", "is", null)
+            .orderBy("sort_order", "asc")
+            .orderBy("id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskRecord);
+    },
+
+    async listTopLevelByProject(projectId: ProjectId): Promise<TaskRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("tasks")
+            .selectAll()
+            .where("project_id", "=", projectId)
+            .where("parent_task_id", "is", null)
+            .where("deleted_at", "is", null)
+            .orderBy("sort_order", "asc")
             .orderBy("id", "asc")
             .execute(),
         mapError,
@@ -1087,8 +1169,8 @@ export function createKyselyRepositories(
             .selectFrom("tasks")
             .selectAll()
             .where("parent_task_id", "=", parentTaskId)
-            .orderBy("position", "asc")
-            .orderBy("created_at", "asc")
+            .where("deleted_at", "is", null)
+            .orderBy("sort_order", "asc")
             .orderBy("id", "asc")
             .execute(),
         mapError,
@@ -1119,8 +1201,8 @@ export function createKyselyRepositories(
               .selectFrom("tasks")
               .selectAll()
               .where("parent_task_id", "in", chunk)
-              .orderBy("position", "asc")
-              .orderBy("created_at", "asc")
+              .where("deleted_at", "is", null)
+              .orderBy("sort_order", "asc")
               .orderBy("id", "asc")
               .execute(),
           mapError,
@@ -1133,11 +1215,9 @@ export function createKyselyRepositories(
 
       if (chunkCount > 1) {
         results.sort((a, b) => {
-          if (a.position !== b.position) {
-            return a.position - b.position;
-          }
-          if (a.createdAt !== b.createdAt) {
-            return a.createdAt < b.createdAt ? -1 : 1;
+          const ord = compareSortOrder(a.sortOrder, b.sortOrder);
+          if (ord !== 0) {
+            return ord;
           }
           if (a.id !== b.id) {
             return a.id < b.id ? -1 : 1;
@@ -1179,6 +1259,7 @@ export function createKyselyRepositories(
                 .selectFrom("tasks")
                 .selectAll()
                 .where("workspace_id", "=", input.workspaceId)
+                .where("deleted_at", "is", null)
                 .where((eb) =>
                   includeInheritedNulls
                     ? eb.or([
@@ -1312,18 +1393,61 @@ export function createKyselyRepositories(
       if (input.completedAt !== undefined) {
         patch.completed_at = input.completedAt;
       }
+      if (input.sortOrder !== undefined) {
+        patch.sort_order = input.sortOrder;
+      }
       const row = await runQuery(
         () =>
           executor
             .updateTable("tasks")
-            .set({...patch,version:sql<number>`version + 1`})
+            .set({ ...patch, version: sql<number>`version + 1` })
             .where("id", "=", id)
+            .where("deleted_at", "is", null)
             .returningAll()
             .executeTakeFirst(),
         mapError,
         assertActive,
       );
       return row ? toTaskRecord(row) : null;
+    },
+
+    async updateSortOrder(
+      id: TaskPublicId,
+      sortOrder: string,
+      updatedAt: string,
+    ): Promise<TaskRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("tasks")
+            .set({ sort_order: sortOrder, updated_at: updatedAt })
+            .where("id", "=", id)
+            .where("deleted_at", "is", null)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskRecord(row) : null;
+    },
+
+    async bulkUpdateSortOrders(
+      entries: ReadonlyArray<{ id: TaskPublicId; sortOrder: string }>,
+      updatedAt: string,
+    ): Promise<void> {
+      for (const entry of entries) {
+        await runQuery(
+          () =>
+            executor
+              .updateTable("tasks")
+              .set({ sort_order: entry.sortOrder, updated_at: updatedAt })
+              .where("id", "=", entry.id)
+              .where("deleted_at", "is", null)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+      }
     },
 
     async clearParentTaskIds(
@@ -1343,6 +1467,7 @@ export function createKyselyRepositories(
                 version: sql<number>`version + 1`,
               })
               .where("id", "in", chunk)
+              .where("deleted_at", "is", null)
               .execute(),
           mapError,
           assertActive,
@@ -1368,6 +1493,7 @@ export function createKyselyRepositories(
                 version: sql<number>`version + 1`,
               })
               .where("id", "in", chunk)
+              .where("deleted_at", "is", null)
               .execute(),
           mapError,
           assertActive,
@@ -1391,10 +1517,42 @@ export function createKyselyRepositories(
               version: sql<number>`version + 1`,
             })
             .where("status_id", "=", fromStatusId)
+            .where("deleted_at", "is", null)
             .execute(),
         mapError,
         assertActive,
       );
+    },
+
+    async softDeleteSubtree(
+      ids: readonly TaskPublicId[],
+      deletedAt: string,
+      deletedBatchId: string,
+    ): Promise<number> {
+      const uniqueIds = Array.from(new Set(ids));
+      let total = 0;
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .updateTable("tasks")
+              .set({
+                deleted_at: deletedAt,
+                deleted_batch_id: deletedBatchId,
+                updated_at: deletedAt,
+                version: sql<number>`version + 1`,
+              })
+              .where("id", "in", chunk)
+              .where("deleted_at", "is", null)
+              .returning("id")
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        total += rows.length;
+      }
+      return total;
     },
 
     async deleteById(id: TaskPublicId): Promise<boolean> {
@@ -2149,13 +2307,22 @@ export function createKyselyRepositories(
         );
       return (
         await query
-          .innerJoin("outbox_events as e", "e.event_id", "d.event")
+          .leftJoin("outbox_events as e", "e.event_id", "d.event")
           .select("e.occurred_at as at")
-          .orderBy("e.occurred_at", "desc")
           .orderBy("d.event", "desc")
           .limit(100)
           .execute()
-      ).map((r) => ({ delivery: JSON.parse(r.envelope), run: r.run, reason: r.reason, at: r.at }));
+      ).map((r) => {
+        const delivery = JSON.parse(r.envelope) as Record<string, unknown>;
+        return {
+          delivery: delivery as never,
+          run: r.run,
+          reason: r.reason,
+          at:
+            r.at ??
+            (typeof delivery.at === "string" ? delivery.at : ""),
+        };
+      });
     },
     async members(workspace) {
       const rows = await executor
@@ -2472,7 +2639,7 @@ export function createKyselyRepositories(
           () =>
             executor
               .selectFrom("realtime_retention_state")
-              .select(["pruned_through_txid", "pruned_through_seq"])
+              .select(["pruned_through_txid", "pruned_through_seq", "epoch"])
               .where("id", "=", 1)
               .executeTakeFirst(),
           mapError,
@@ -2481,6 +2648,7 @@ export function createKyselyRepositories(
         const retention = {
           prunedThroughTxid: String(retentionRow?.pruned_through_txid ?? "0"),
           prunedThroughSeq: Number(retentionRow?.pruned_through_seq ?? 0),
+          epoch: String(retentionRow?.epoch ?? ""),
         };
 
         const maxSeqRes = await runQuery(
@@ -2518,12 +2686,13 @@ export function createKyselyRepositories(
             max_seq: number | string;
             pruned_through_txid: string;
             pruned_through_seq: number | string;
+            epoch: string;
           }>`
             WITH snap AS (
               SELECT pg_current_snapshot() AS s
             ),
             ret AS (
-              SELECT pruned_through_txid, pruned_through_seq
+              SELECT pruned_through_txid, pruned_through_seq, epoch
               FROM realtime_retention_state
               WHERE id = 1
             )
@@ -2536,7 +2705,8 @@ export function createKyselyRepositories(
               ) AS active_xips,
               COALESCE((SELECT MAX(seq) FROM realtime_events), 0) AS max_seq,
               COALESCE((SELECT pruned_through_txid::text FROM ret), '0') AS pruned_through_txid,
-              COALESCE((SELECT pruned_through_seq FROM ret), 0) AS pruned_through_seq
+              COALESCE((SELECT pruned_through_seq FROM ret), 0) AS pruned_through_seq,
+              COALESCE((SELECT epoch FROM ret), '') AS epoch
             FROM snap
           `.execute(executor),
         mapError,
@@ -2547,6 +2717,7 @@ export function createKyselyRepositories(
       const retention = {
         prunedThroughTxid: String(first.pruned_through_txid ?? "0"),
         prunedThroughSeq: Number(first.pruned_through_seq ?? 0),
+        epoch: String(first.epoch ?? ""),
       };
 
       return {
@@ -2622,6 +2793,7 @@ export function createKyselyRepositories(
             max_seq: number | string;
             pruned_through_txid: string;
             pruned_through_seq: number | string;
+            epoch: string;
             seq: number | string | null;
             txid: string | null;
             workspace_id: string | null;
@@ -2638,7 +2810,7 @@ export function createKyselyRepositories(
               SELECT pg_current_snapshot() AS s
             ),
             ret AS (
-              SELECT pruned_through_txid, pruned_through_seq
+              SELECT pruned_through_txid, pruned_through_seq, epoch
               FROM realtime_retention_state
               WHERE id = 1
             ),
@@ -2652,7 +2824,8 @@ export function createKyselyRepositories(
                 ) AS active_xips,
                 COALESCE((SELECT MAX(seq) FROM realtime_events), 0) AS max_seq,
                 COALESCE((SELECT pruned_through_txid::text FROM ret), '0') AS pruned_through_txid,
-                COALESCE((SELECT pruned_through_seq FROM ret), 0) AS pruned_through_seq
+                COALESCE((SELECT pruned_through_seq FROM ret), 0) AS pruned_through_seq,
+                COALESCE((SELECT epoch FROM ret), '') AS epoch
               FROM snap
             ),
             matched AS (
@@ -2681,6 +2854,7 @@ export function createKyselyRepositories(
               meta.max_seq,
               meta.pruned_through_txid,
               meta.pruned_through_seq,
+              meta.epoch,
               matched.seq,
               matched.txid,
               matched.workspace_id,
@@ -2705,6 +2879,7 @@ export function createKyselyRepositories(
       const retention = {
         prunedThroughTxid: String(first.pruned_through_txid ?? "0"),
         prunedThroughSeq: Number(first.pruned_through_seq ?? 0),
+        epoch: String(first.epoch ?? ""),
       };
       const snapshot: RealtimeSnapshotState = {
         driver,
@@ -2848,6 +3023,29 @@ export function createKyselyRepositories(
         prunedThroughTxid: bestTxid.toString(),
         prunedThroughSeq: bestSeq,
       };
+    },
+
+    async rotateEpoch(epoch: string, nowIso: string): Promise<void> {
+      await runQuery(
+        () => executor.deleteFrom("realtime_events").execute(),
+        mapError,
+        assertActive,
+      );
+      await runQuery(
+        () =>
+          executor
+            .updateTable("realtime_retention_state")
+            .set({
+              pruned_through_txid: "0",
+              pruned_through_seq: 0,
+              epoch,
+              updated_at: nowIso,
+            })
+            .where("id", "=", 1)
+            .execute(),
+        mapError,
+        assertActive,
+      );
     },
   };
 

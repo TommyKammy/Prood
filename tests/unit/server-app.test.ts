@@ -182,15 +182,20 @@ describe("@prood/server Web-Standard app", () => {
               throw new Error("not implemented");
             },
             findById: async () => null,
+            findByIdIncludingDeleted: async () => null,
             lockByIdsForUpdate: async () => [],
             listByProject: async () => [],
+            listTopLevelByProject: async () => [],
             listSubtasks: async () => [],
             listSubtasksByParentIds: async () => [],
             searchInWorkspace: async () => [],
             update: async () => null,
+            updateSortOrder: async () => null,
+            bulkUpdateSortOrders: async () => {},
             clearParentTaskIds: async () => {},
             updateStatusForTaskIds: async () => {},
             replaceStatusInProject: async () => {},
+            softDeleteSubtree: async () => 0,
             deleteById: async () => false,
           },
           issueKeys: {
@@ -236,7 +241,11 @@ describe("@prood/server Web-Standard app", () => {
               xmax: "0",
               maxSeq: 0,
               activeXips: [],
-              retention: { prunedThroughTxid: "0", prunedThroughSeq: 0 },
+              retention: {
+                prunedThroughTxid: "0",
+                prunedThroughSeq: 0,
+                epoch: "epc_01test00000000000000000001",
+              },
             }),
             listAfterPosition: async () => ({
               snapshot: {
@@ -245,7 +254,11 @@ describe("@prood/server Web-Standard app", () => {
                 xmax: "0",
                 maxSeq: 0,
                 activeXips: [],
-                retention: { prunedThroughTxid: "0", prunedThroughSeq: 0 },
+                retention: {
+                  prunedThroughTxid: "0",
+                  prunedThroughSeq: 0,
+                  epoch: "epc_01test00000000000000000001",
+                },
               },
               events: [],
             }),
@@ -254,6 +267,7 @@ describe("@prood/server Web-Standard app", () => {
               prunedThroughTxid: "0",
               prunedThroughSeq: 0,
             }),
+            rotateEpoch: async () => {},
           },
         }),
     };

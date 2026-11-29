@@ -384,7 +384,10 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
     });
 
     const v4 = await db.migrate();
-    expect(v4).toEqual({ appliedVersions: [4, 5, 6, 7, 8, 9, 10], currentVersion: 10 });
+    expect(v4).toEqual({
+      appliedVersions: [4, 5, 6, 7, 8, 9, 10, 11],
+      currentVersion: 11,
+    });
 
     const loaded = await db.uow.run(async (repos) => ({
       workspace: await repos.workspaces.findById(wksId),
@@ -579,7 +582,11 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
         (
           await req(
             "/api/v1/tasks/" + webTask.id,
-            { assigneeId: me.user.id, statusId: project.statuses[1].id },
+            {
+              assigneeId: me.user.id,
+              statusId: project.statuses[1].id,
+              expectedVersion: webTask.version,
+            },
             "PATCH",
           )
         ).status,

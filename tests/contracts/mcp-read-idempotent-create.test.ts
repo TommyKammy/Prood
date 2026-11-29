@@ -544,7 +544,10 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
     };
 
     const upgrade = await db.migrate();
-    expect(upgrade).toEqual({ appliedVersions: [7, 8, 9, 10], currentVersion: 10 });
+    expect(upgrade).toEqual({
+      appliedVersions: [7, 8, 9, 10, 11],
+      currentVersion: 11,
+    });
 
     const fetched = await work.getTask(actor, "LEG-1", { workspaceId: wksId });
     expect(fetched.ok).toBe(true);
@@ -1136,6 +1139,7 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
           description: "Human edited notes",
           statusId: doneStatus.id,
           assigneeId: admin.userId,
+          expectedVersion: 1,
         },
       },
     );
@@ -1249,7 +1253,13 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
     const moveParentRes = await server.webJson<TaskResponse>(
       `/api/v1/tasks/${replayRes.task.id}/move`,
       admin.jar,
-      { method: "POST", json: { projectId: secondReadableProj.id } },
+      {
+        method: "POST",
+        json: {
+          projectId: secondReadableProj.id,
+          expectedVersion: humanEdit.data.task.version,
+        },
+      },
     );
     expect(moveParentRes.status).toBe(200);
 
@@ -1276,7 +1286,13 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
         await server.webJson<TaskResponse>(
           `/api/v1/tasks/${replayRes.task.id}/move`,
           admin.jar,
-          { method: "POST", json: { projectId: pubProj.id } },
+          {
+            method: "POST",
+            json: {
+              projectId: pubProj.id,
+              expectedVersion: moveParentRes.data.task.version,
+            },
+          },
         )
       ).status,
     ).toBe(200);
@@ -1326,7 +1342,10 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
       admin.jar,
       {
         method: "POST",
-        json: { projectId: privProj.id },
+        json: {
+          projectId: privProj.id,
+          expectedVersion: moveParentRes.data.task.version + 1,
+        },
       },
     );
     expect(moveRes.status).toBe(200);

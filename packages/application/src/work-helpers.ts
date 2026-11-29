@@ -90,6 +90,7 @@ export function toTaskDto(
   const visibleKey = showIssueKey ? issueKeyView : null;
   return {
     id: task.id,
+    version: task.version,
     workspaceId: task.workspaceId,
     projectId: task.projectId,
     effectiveProjectId,
@@ -109,6 +110,7 @@ export function toTaskDto(
     dueOn: task.dueOn,
     completedAt: task.completedAt,
     position: task.position,
+    sortOrder: task.sortOrder,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
   };

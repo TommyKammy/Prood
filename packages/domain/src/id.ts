@@ -10,6 +10,8 @@ export const PUBLIC_ENTITY_PREFIXES = [
   "mbr",
   "out",
   "ins",
+  "del",
+  "epc",
 ] as const;
 
 export type PublicEntityPrefix = (typeof PUBLIC_ENTITY_PREFIXES)[number];
@@ -27,6 +29,8 @@ export type EventId = EntityId<"evt">;
 export type MembershipId = EntityId<"mbr">;
 export type OutboxId = EntityId<"out">;
 export type NamespaceId = EntityId<"ins">;
+export type DeleteBatchId = EntityId<"del">;
+export type RealtimeEpochId = EntityId<"epc">;
 
 const TIMESTAMP_LENGTH = 10;
 const RANDOM_LENGTH = 16;

@@ -16,6 +16,7 @@ export interface WorkspaceSettingsTable {
   workspace_id: string;
   default_locale: string;
   dev_projects_enabled: number;
+  timezone: import("kysely").Generated<string>;
   updated_at: string;
 }
 
@@ -127,6 +128,9 @@ export interface TaskTable {
   due_on: string | null;
   completed_at: string | null;
   position: number;
+  sort_order: import("kysely").Generated<string>;
+  deleted_at: import("kysely").Generated<string | null>;
+  deleted_batch_id: import("kysely").Generated<string | null>;
   created_at: string;
   updated_at: string;
 }
@@ -220,6 +224,7 @@ export interface RealtimeRetentionStateTable {
   id: number;
   pruned_through_txid: string;
   pruned_through_seq: number | string;
+  epoch: import("kysely").Generated<string>;
   updated_at: string;
 }
 

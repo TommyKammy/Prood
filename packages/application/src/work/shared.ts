@@ -16,6 +16,8 @@ import {
 import {
   canReadProject,
   DEFAULT_LOCALE,
+  DEFAULT_WORKSPACE_TIMEZONE,
+  generateInitialSortOrders,
   isValidEntityId,
   normalizeDevPrefix,
   OUTBOX_SCHEMA_VERSION,
@@ -56,6 +58,7 @@ export type WorkUseCaseResult<T> =
       status: 400 | 401 | 403 | 404 | 409;
       code: ApiErrorCode;
       messageKey: string;
+      currentVersion?: number;
     };
 
 export interface WorkUseCaseDeps {
@@ -78,8 +81,26 @@ export function fail<T>(
   status: 400 | 401 | 403 | 404 | 409,
   code: ApiErrorCode,
   messageKey: string,
-): Extract<WorkUseCaseResult<T>, { ok:false }> {
-  return { ok: false, status, code, messageKey };
+  extra?: { currentVersion?: number },
+): Extract<WorkUseCaseResult<T>, { ok: false }> {
+  return {
+    ok: false,
+    status,
+    code,
+    messageKey,
+    ...(extra?.currentVersion !== undefined
+      ? { currentVersion: extra.currentVersion }
+      : {}),
+  };
+}
+
+export class RebalanceRequiredRetryError extends Error {
+  constructor(
+    readonly projectId: ProjectId,
+    readonly parentTaskId: TaskPublicId | null,
+  ) {
+    super("Rebalance sibling sort_order in a dedicated FOR UPDATE transaction");
+  }
 }
 
 export class RollbackWorkResultError<T> extends Error {
@@ -151,6 +172,7 @@ export function toWorkspaceSettingsDto(
     workspaceId,
     defaultLocale: record?.defaultLocale ?? DEFAULT_LOCALE,
     devProjectsEnabled: record?.devProjectsEnabled ?? false,
+    timezone: record?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE,
     updatedAt: record?.updatedAt ?? fallbackUpdatedAt,
   };
 }
@@ -268,6 +290,9 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
       reasonCode: params.reasonCode,
       payload: {
         schemaVersion: OUTBOX_SCHEMA_VERSION,
+        ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}),
+        ...(params.projectId ? { projectId: params.projectId } : {}),
+        ...(params.actor.userId ? { actorUserId: params.actor.userId } : {}),
         ...(params.actor.clientId ? { clientId: params.actor.clientId } : {}),
         ...params.payload,
         ...(params.actor.channel === "automation" && params.actor.parentRun
@@ -863,10 +888,53 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
     return null;
   }
 
+  /**
+   * Rebalances sibling `sort_order` keys in a dedicated transaction that acquires
+   * `projects` row `FOR UPDATE` from the very start (strict `project -> task` lock
+   * order, avoiding `FOR KEY SHARE` -> `FOR UPDATE` upgrade deadlocks). Does NOT
+   * increment `tasks.version`.
+   */
+  async function rebalanceSiblingsInOwnTx(
+    projectId: ProjectId,
+    parentTaskId: TaskPublicId | null,
+  ): Promise<void> {
+    await trackedUow.run(async (repos) => {
+      const project = await repos.projects.findByIdForUpdate(projectId);
+      if (!project) {
+        return;
+      }
+      const siblings = parentTaskId
+        ? await repos.tasks.listSubtasks(parentTaskId)
+        : await repos.tasks.listTopLevelByProject(projectId);
+      if (siblings.length === 0) {
+        return;
+      }
+      const locked = await repos.tasks.lockByIdsForUpdate(
+        siblings.map((t) => t.id),
+      );
+      if (locked.length === 0) {
+        return;
+      }
+      const ordered = locked.sort((a, b) => {
+        if (a.sortOrder !== b.sortOrder) {
+          return a.sortOrder < b.sortOrder ? -1 : 1;
+        }
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      });
+      const freshKeys = generateInitialSortOrders(ordered.length);
+      const nowIso = deps.clock.now().toISOString();
+      await repos.tasks.bulkUpdateSortOrders(
+        ordered.map((task, idx) => ({ id: task.id, sortOrder: freshKeys[idx]! })),
+        nowIso,
+      );
+    });
+  }
+
   return {
     deps,
     trackedUow,
     appendOutbox,
+    rebalanceSiblingsInOwnTx,
     lockTaskChainInTx,
     collectDescendantsInTx,
     collectProjectTasksInTx,

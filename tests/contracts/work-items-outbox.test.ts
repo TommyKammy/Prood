@@ -259,7 +259,10 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     });
 
     const v5 = await db.migrate();
-    expect(v5).toEqual({ appliedVersions: [5, 6, 7, 8, 9, 10], currentVersion: 10 });
+    expect(v5).toEqual({
+      appliedVersions: [5, 6, 7, 8, 9, 10, 11],
+      currentVersion: 11,
+    });
 
     const loaded = await db.uow.run(async (repos) => ({
       ws: await repos.workspaces.findById(wksId),
@@ -667,7 +670,7 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     const viewerUpdateOpen = await harness.request(`/api/v1/tasks/${openTask.id}`, {
       method: "PATCH",
       cookieHeader: viewer.jar.toHeader(),
-      json: { title: "Viewer Mutated" },
+      json: { title: "Viewer Mutated", expectedVersion: openTask.version },
     });
     expect(viewerUpdateOpen.status).toBe(403);
 
@@ -864,7 +867,7 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     const descUpdateRes = await harness.request(`/api/v1/tasks/${targetTaskId}`, {
       method: "PATCH",
       cookieHeader: owner.jar.toHeader(),
-      json: { description: "Updated audit description" },
+      json: { description: "Updated audit description", expectedVersion: 1 },
     });
     expect(descUpdateRes.status).toBe(200);
     expect(((await descUpdateRes.json()) as TaskResponse).task.description).toBe(
@@ -907,7 +910,7 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
       {
         path: `/api/v1/tasks/${targetTaskId}`,
         method: "PATCH" as const,
-        json: { title: "Blocked" },
+        json: { title: "Blocked", expectedVersion: 1 },
       },
     ]) {
       const res = await harness.request(reqSpec.path, {
@@ -931,22 +934,22 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
       try {
         const rows = sqliteConn
           .prepare(
-            "EXPLAIN QUERY PLAN SELECT * FROM tasks WHERE project_id = ? ORDER BY position ASC, created_at ASC, id ASC",
+            "EXPLAIN QUERY PLAN SELECT * FROM tasks WHERE project_id = ? ORDER BY sort_order ASC, id ASC",
           )
           .all(project.id) as Array<{ detail: string }>;
         const planText = rows.map((r) => r.detail).join(" | ");
-        expect(planText).toContain("SEARCH tasks USING INDEX tasks_project_idx");
+        expect(planText).toContain("SEARCH tasks USING INDEX tasks_project_sort_idx");
         expect(planText).not.toContain("SCAN tasks");
         expect(planText).not.toContain("USE TEMP B-TREE");
 
         const parentPlanRows = sqliteConn
           .prepare(
-            "EXPLAIN QUERY PLAN SELECT * FROM tasks WHERE parent_task_id IN (?, ?) ORDER BY position ASC, created_at ASC, id ASC",
+            "EXPLAIN QUERY PLAN SELECT * FROM tasks WHERE parent_task_id IN (?, ?) ORDER BY sort_order ASC, id ASC",
           )
           .all(targetTaskId, parentId) as Array<{ detail: string }>;
         const parentPlanText = parentPlanRows.map((r) => r.detail).join(" | ");
         expect(parentPlanText).toContain(
-          "SEARCH tasks USING INDEX tasks_parent_idx",
+          "SEARCH tasks USING INDEX tasks_parent_sort_idx",
         );
         expect(parentPlanText).not.toContain("SCAN tasks");
       } finally {
@@ -1092,10 +1095,17 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
       repos.tasks.listSubtasksByParentIds(largeParentBatch),
     );
     const expectedOrder = [
-      childA.data.task.id,
-      childB.data.task.id,
-      grandchild.data.task.id,
-    ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      childA.data.task,
+      childB.data.task,
+      grandchild.data.task,
+    ]
+      .sort((a, b) => {
+        if (a.sortOrder !== b.sortOrder) {
+          return a.sortOrder < b.sortOrder ? -1 : 1;
+        }
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      })
+      .map((t) => t.id);
     expect(batchRows.map((t) => t.id)).toEqual(expectedOrder);
   });
   it("pins both subscribers at commit, fences leases and filters real transitions across Web and MCP operations", async () => {
@@ -1158,7 +1168,7 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     const web = await h.request("/api/v1/tasks/" + id, {
       method: "PATCH",
       cookieHeader: user.jar.toHeader(),
-      json: { assigneeId: user.userId },
+      json: { assigneeId: user.userId, expectedVersion: task.data.task.version },
     });
     expect(web.status).toBe(200);
     expect((await h.workUseCases.updateTask(actor, id, { assigneeId: user.userId })).ok).toBe(
@@ -1484,15 +1494,68 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     });
     const project = { id: projectId };
     const task = { id: taskId };
-    const legacy = await w.manageAutomation(actor,project.id,"legacy",{op:"publish",revision:0,delegate:owner.userId,
-      definition:{when:"manual",action:{field:"assigneeId",value:owner.userId}}});
-    expect(legacy.ok).toBe(true);
-    const pending=await w.manualAutomation(actor,project.id,"legacy",task.id);
-    if(!pending.ok) throw Error("legacy start");
-    expect((await db.migrate()).appliedVersions).toEqual([9, 10]);
-    expect(await deliverNext(deps,workspace,()=>"legacy-run")).toBe(true);
-    expect((await w.prepareAutomation(workspace,pending.data.event,"legacy","legacy-run",project.id,1)).status).toBe("prepared");
-    expect((await w.executeAutomation(workspace,pending.data.event,"legacy","legacy-run",project.id,1)).status).toBe("prepared");
+    const legacyEventId = ids.next("evt");
+    const legacyRule = {
+      project: projectId,
+      rule: "legacy",
+      revision: 1,
+      delegation: 1,
+      actor: owner.userId,
+      enabled: true,
+      definition: { when: "manual", action: { field: "assigneeId", value: owner.userId } },
+    } as const;
+    const legacyEnvelope = {
+      organization: workspace,
+      project: projectId,
+      event: legacyEventId,
+      rule: "legacy",
+      revision: 1,
+      delegation: 1,
+      at: new Date().toISOString(),
+      proposal: {
+        actor: owner.userId,
+        delegate: owner.userId,
+        delegation: 1,
+        origin: "manual",
+        task: taskId,
+        version: 1,
+        definition: {
+          when: "manual",
+          apply: false,
+          reversible: false,
+          ifUnassigned: false,
+          action: { field: "assigneeId", value: owner.userId },
+        },
+        fields: { before: {}, after: {}, changes: {} },
+      },
+    } as const;
+    await db.uow.run(async (r) => {
+      const nowIso = new Date().toISOString();
+      await r.outbox.append({
+        id: ids.next("out"),
+        eventId: legacyEventId,
+        schemaVersion: 1,
+        workspaceId: workspace,
+        projectId,
+        eventType: "task.manual",
+        action: "automation.manual",
+        outcome: "succeeded",
+        actorUserId: owner.userId,
+        actorType: "user",
+        channel: "web",
+        targetType: "task",
+        targetId: taskId,
+        reasonCode: null,
+        payload: { taskId, projectId },
+        occurredAt: nowIso,
+      });
+      await r.automation.save(legacyRule as never, 0);
+      await r.automation.enqueue(legacyEnvelope as never, null);
+    });
+    expect((await db.migrate()).appliedVersions).toEqual([9, 10, 11]);
+    expect(await deliverNext(deps, workspace, () => "legacy-run")).toBe(true);
+    expect((await w.prepareAutomation(workspace, legacyEventId, "legacy", "legacy-run", project.id, 1)).status).toBe("prepared");
+    expect((await w.executeAutomation(workspace, legacyEventId, "legacy", "legacy-run", project.id, 1)).status).toBe("prepared");
     expect(await db.uow.run(r=>r.automation.receipt(workspace,"legacy-run"))).toBeNull();
     const definition = {
       when: "manual",
@@ -1807,8 +1870,8 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     });
 
     expect(await db.migrate()).toEqual({
-      appliedVersions: [8, 9, 10],
-      currentVersion: 10,
+      appliedVersions: [8, 9, 10, 11],
+      currentVersion: 11,
     });
 
     const loaded = await db.uow.run(async (repos) => ({

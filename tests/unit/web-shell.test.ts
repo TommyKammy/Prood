@@ -419,6 +419,7 @@ function makeTask(
   const now = "2026-11-28T12:00:00.000Z";
   return {
     id: generateEntityId("tsk", 1_795_000_000_000 + byte, new Uint8Array(10).fill(byte)),
+    version: 1,
     workspaceId,
     projectId,
     effectiveProjectId: projectId,
@@ -433,6 +434,7 @@ function makeTask(
     dueOn: null,
     completedAt: null,
     position: byte,
+    sortOrder: `a${byte}`,
     createdAt: now,
     updatedAt: now,
   };
@@ -496,6 +498,7 @@ describe("@prood/web async race regressions", () => {
             workspaceId: wksA,
             defaultLocale: "en",
             devProjectsEnabled: false,
+            timezone: "UTC",
             updatedAt: "2026-11-28T12:00:00.000Z",
           } satisfies WorkspaceSettingsDto,
         });
@@ -604,6 +607,7 @@ describe("@prood/web async race regressions", () => {
             workspaceId: wsId,
             defaultLocale: "en",
             devProjectsEnabled: false,
+            timezone: "UTC",
             updatedAt: "2026-11-28T12:00:00.000Z",
           } satisfies WorkspaceSettingsDto,
         });
@@ -649,6 +653,7 @@ describe("@prood/web async race regressions", () => {
           workspaceId: wksA,
           defaultLocale: "en",
           devProjectsEnabled: true,
+          timezone: "UTC",
           updatedAt: "2026-11-28T12:01:00.000Z",
         } satisfies WorkspaceSettingsDto,
       }),
@@ -700,6 +705,7 @@ describe("@prood/web async race regressions", () => {
             workspaceId: wksA,
             defaultLocale: "en",
             devProjectsEnabled: false,
+            timezone: "UTC",
             updatedAt: "2026-11-28T12:00:00.000Z",
           } satisfies WorkspaceSettingsDto,
         });
@@ -804,6 +810,7 @@ describe("@prood/web async race regressions", () => {
             workspaceId: wksA,
             defaultLocale: "en",
             devProjectsEnabled: false,
+            timezone: "UTC",
             updatedAt: "2026-11-28T12:00:00.000Z",
           } satisfies WorkspaceSettingsDto,
         });
@@ -923,6 +930,7 @@ describe("@prood/web async race regressions", () => {
             workspaceId: wsId,
             defaultLocale: "en",
             devProjectsEnabled: false,
+            timezone: "UTC",
             updatedAt: "2026-11-28T12:00:00.000Z",
           } satisfies WorkspaceSettingsDto,
         });
@@ -999,6 +1007,7 @@ describe("@prood/web async race regressions", () => {
             workspaceId: wksA,
             defaultLocale: "en",
             devProjectsEnabled: false,
+            timezone: "UTC",
             updatedAt: "2026-11-28T12:00:00.000Z",
           } satisfies WorkspaceSettingsDto,
         });
@@ -1102,6 +1111,7 @@ describe("@prood/web async race regressions", () => {
             workspaceId: wsId,
             defaultLocale: "en",
             devProjectsEnabled: false,
+            timezone: "UTC",
             updatedAt: "2026-11-28T12:00:00.000Z",
           } satisfies WorkspaceSettingsDto,
         });
@@ -1282,6 +1292,7 @@ describe("@prood/web async race regressions", () => {
             workspaceId: wksA,
             defaultLocale: "en",
             devProjectsEnabled: false,
+            timezone: "UTC",
             updatedAt: "2026-11-28T12:00:00.000Z",
           } satisfies WorkspaceSettingsDto,
         });
@@ -1392,6 +1403,7 @@ describe("@prood/web async race regressions", () => {
             workspaceId: wksA,
             defaultLocale: "en",
             devProjectsEnabled: false,
+            timezone: "UTC",
             updatedAt: "2026-11-28T12:00:00.000Z",
           } satisfies WorkspaceSettingsDto,
         });
@@ -1563,6 +1575,7 @@ describe("@prood/web async race regressions", () => {
             workspaceId: wksA,
             defaultLocale: "en",
             devProjectsEnabled: wsDevEnabled,
+            timezone: "UTC",
             updatedAt: now,
           } satisfies WorkspaceSettingsDto,
         });
@@ -1578,6 +1591,7 @@ describe("@prood/web async race regressions", () => {
             workspaceId: wksA,
             defaultLocale: "en",
             devProjectsEnabled: wsDevEnabled,
+            timezone: "UTC",
             updatedAt: now,
           } satisfies WorkspaceSettingsDto,
         });
@@ -1682,6 +1696,7 @@ describe("@prood/web async race regressions", () => {
       workspaceId: wksA,
       defaultLocale: "en",
       devProjectsEnabled: false,
+      timezone: "UTC",
       updatedAt: now,
     };
 
@@ -1819,6 +1834,7 @@ describe("@prood/web async race regressions", () => {
             workspaceId: wksA,
             defaultLocale: "en",
             devProjectsEnabled: currentEnabled,
+            timezone: "UTC",
             updatedAt: now,
           } satisfies WorkspaceSettingsDto,
         });
@@ -1834,6 +1850,7 @@ describe("@prood/web async race regressions", () => {
             workspaceId: wksA,
             defaultLocale: "en",
             devProjectsEnabled: currentEnabled,
+            timezone: "UTC",
             updatedAt: now,
           } satisfies WorkspaceSettingsDto,
         });
@@ -1904,6 +1921,7 @@ describe("@prood/web async race regressions", () => {
           workspaceId: wksA,
           defaultLocale: "en",
           devProjectsEnabled: false,
+          timezone: "UTC",
           updatedAt: now,
         } satisfies WorkspaceSettingsDto,
       }),
@@ -2015,6 +2033,7 @@ describe("@prood/web async race regressions", () => {
             workspaceId: wksA,
             defaultLocale: "en",
             devProjectsEnabled: false,
+            timezone: "UTC",
             updatedAt: "2026-11-28T12:00:00.000Z",
           },
         });
@@ -2057,7 +2076,7 @@ describe("@prood/web async race regressions", () => {
       type: "ready",
       workspaceId: wksA,
       projectId: null,
-      cursor: `v1:sq:${wksA}:1`,
+      cursor: `v2:sq:epc_test:${wksA}:1`,
     });
 
     // Switch to Project Beta while its REST /tasks call remains pending
@@ -2084,7 +2103,7 @@ describe("@prood/web async race regressions", () => {
         updatedAt: "2026-11-28T12:05:00.000Z",
       },
       occurredAt: "2026-11-28T12:05:00.000Z",
-      cursor: `v1:sq:${wksA}:2`,
+      cursor: `v2:sq:epc_test:${wksA}:2`,
     });
 
     // Delayed stale REST response resolves with old unstarted state -> SSE change must win!
@@ -2210,6 +2229,7 @@ describe("@prood/web async race regressions", () => {
             workspaceId: wksA,
             defaultLocale: "en",
             devProjectsEnabled: false,
+            timezone: "UTC",
             updatedAt: "2026-11-28T12:00:00.000Z",
           },
         });
@@ -2258,7 +2278,7 @@ describe("@prood/web async race regressions", () => {
       type: "ready",
       workspaceId: wksA,
       projectId: null,
-      cursor: `v1:sq:${wksA}:1`,
+      cursor: `v2:sq:epc_test:${wksA}:1`,
     });
 
     await waitForCondition(
@@ -2276,7 +2296,7 @@ describe("@prood/web async race regressions", () => {
       type: "ready",
       workspaceId: wksA,
       projectId: null,
-      cursor: `v1:sq:${wksA}:2`,
+      cursor: `v2:sq:epc_test:${wksA}:2`,
     });
     await flushUiTicks(4);
     expect(taskFetchCount).toBe(2);
@@ -2378,6 +2398,7 @@ describe("@prood/web async race regressions", () => {
             workspaceId: wksA,
             defaultLocale: "en",
             devProjectsEnabled: false,
+            timezone: "UTC",
             updatedAt: "2026-11-28T12:00:00.000Z",
           },
         });
@@ -2433,7 +2454,7 @@ describe("@prood/web async race regressions", () => {
         updatedAt: "2026-11-28T12:05:00.000Z",
       },
       occurredAt: "2026-11-28T12:05:00.000Z",
-      cursor: `v1:sq:${wksA}:2`,
+      cursor: `v2:sq:epc_test:${wksA}:2`,
     });
 
     await waitForCondition(
@@ -2546,6 +2567,7 @@ describe("@prood/web async race regressions", () => {
               workspaceId: wksA,
               defaultLocale: "en",
               devProjectsEnabled: false,
+              timezone: "UTC",
               updatedAt: "2026-11-28T12:00:00.000Z",
             },
           });
@@ -2699,6 +2721,7 @@ describe("@prood/web async race regressions", () => {
             workspaceId: path.includes(wksA) ? wksA : wksB,
             defaultLocale: "en",
             devProjectsEnabled: false,
+            timezone: "UTC",
             updatedAt: "2026-11-28T12:00:00.000Z",
           },
         });

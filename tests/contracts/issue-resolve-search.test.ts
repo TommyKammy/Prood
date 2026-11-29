@@ -402,7 +402,7 @@ describe(`Issue resolution, move visibility & search (${targetDb})`, () => {
       const viewerPatch = await harness.request(`/api/v1/tasks/${ref}`, {
         method: "PATCH",
         cookieHeader: viewer.jar.toHeader(),
-        json: { title: "Denied Update" },
+        json: { title: "Denied Update", expectedVersion: openRoot.version },
       });
       expect(viewerPatch.status).toBe(403);
       expect(((await viewerPatch.json()) as ApiErrorResponse).error.code).toBe(
@@ -423,7 +423,7 @@ describe(`Issue resolution, move visibility & search (${targetDb})`, () => {
       const patchRes = await harness.request(`/api/v1/tasks/${ref}`, {
         method: "PATCH",
         cookieHeader: openMember.jar.toHeader(),
-        json: { title: "Should Not Leak" },
+        json: { title: "Should Not Leak", expectedVersion: 1 },
       });
       expect(patchRes.status).toBe(404);
       patchBodies.push(await patchRes.text());
@@ -630,7 +630,7 @@ describe(`Issue resolution, move visibility & search (${targetDb})`, () => {
     const movedToGenRes = await harness.request(`/api/v1/tasks/BETA-1/move`, {
       method: "POST",
       cookieHeader: admin.jar.toHeader(),
-      json: { projectId: generalProj.id },
+      json: { projectId: generalProj.id, expectedVersion: root1.version },
     });
     expect(movedToGenRes.status).toBe(200);
     const movedToGen = ((await movedToGenRes.json()) as TaskResponse).task;
@@ -701,7 +701,7 @@ describe(`Issue resolution, move visibility & search (${targetDb})`, () => {
       await harness.request(`/api/v1/tasks/${jpTask.id}/move`, {
         method: "POST",
         cookieHeader: admin.jar.toHeader(),
-        json: { projectId: devB.id },
+        json: { projectId: devB.id, expectedVersion: jpTask.version },
       })
     ).json()) as TaskResponse).task;
     expect(movedGenToDevB.issueKey).toBe("GAM-1");
@@ -717,7 +717,7 @@ describe(`Issue resolution, move visibility & search (${targetDb})`, () => {
       await harness.request(`/api/v1/tasks/ALF-1/move`, {
         method: "POST",
         cookieHeader: admin.jar.toHeader(),
-        json: { projectId: devB.id },
+        json: { projectId: devB.id, expectedVersion: movedToGen.version },
       })
     ).json()) as TaskResponse).task;
     expect(movedGenToDevBKeyed.issueKey).toBe("BETA-1");
@@ -727,7 +727,7 @@ describe(`Issue resolution, move visibility & search (${targetDb})`, () => {
     await harness.request(`/api/v1/tasks/ALF-1/move`, {
       method: "POST",
       cookieHeader: admin.jar.toHeader(),
-      json: { projectId: privGeneral.id },
+      json: { projectId: privGeneral.id, expectedVersion: movedGenToDevBKeyed.version },
     });
     expect(
       (
@@ -936,7 +936,7 @@ describe(`Issue resolution, move visibility & search (${targetDb})`, () => {
     const moveRes = await harness.request(`/api/v1/tasks/${pTask.id}/move`, {
       method: "POST",
       cookieHeader: admin.jar.toHeader(),
-      json: { projectId: openB.id },
+      json: { projectId: openB.id, expectedVersion: pTask.version },
     });
     expect(moveRes.status).toBe(200);
     const movedP = ((await moveRes.json()) as TaskResponse).task;
@@ -992,7 +992,11 @@ describe(`Issue resolution, move visibility & search (${targetDb})`, () => {
     const patchC2 = await harness.request(`/api/v1/tasks/${c2Task.id}`, {
       method: "PATCH",
       cookieHeader: bWriter.jar.toHeader(),
-      json: { statusId: readC2.statusId, title: "Inherited C2 updated" },
+      json: {
+        statusId: readC2.statusId,
+        title: "Inherited C2 updated",
+        expectedVersion: readC2.version,
+      },
     });
     expect(patchC2.status).toBe(200);
 

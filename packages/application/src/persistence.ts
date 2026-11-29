@@ -32,6 +32,7 @@ export interface WorkspaceSettingsRecord {
   workspaceId: WorkspaceId;
   defaultLocale: LocaleCode;
   devProjectsEnabled: boolean;
+  timezone: string;
   updatedAt: string;
 }
 
@@ -105,6 +106,9 @@ export interface TaskRecord {
   dueOn: string | null;
   completedAt: string | null;
   position: number;
+  sortOrder: string;
+  deletedAt: string | null;
+  deletedBatchId: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -201,6 +205,7 @@ export interface UpsertWorkspaceSettingsInput {
   workspaceId: WorkspaceId;
   defaultLocale: LocaleCode;
   devProjectsEnabled: boolean;
+  timezone?: string;
   updatedAt: string;
 }
 
@@ -208,6 +213,7 @@ export interface PatchWorkspaceSettingsInput {
   workspaceId: WorkspaceId;
   defaultLocale?: LocaleCode;
   devProjectsEnabled?: boolean;
+  timezone?: string;
   updatedAt: string;
 }
 
@@ -273,6 +279,7 @@ export interface CreateTaskInput {
   createdBy: UserId | null;
   dueOn: string | null;
   position: number;
+  sortOrder?: string;
   createdAt: string;
 }
 
@@ -285,6 +292,7 @@ export interface UpdateTaskInput {
   assigneeId?: UserId | null;
   dueOn?: string | null;
   completedAt?: string | null;
+  sortOrder?: string;
   updatedAt: string;
 }
 
@@ -414,8 +422,10 @@ export interface ProjectStatusRepository {
 export interface TaskRepository {
   create(input: CreateTaskInput): Promise<TaskRecord>;
   findById(id: TaskPublicId, forUpdate?: boolean): Promise<TaskRecord | null>;
+  findByIdIncludingDeleted(id: TaskPublicId): Promise<TaskRecord | null>;
   lockByIdsForUpdate(ids: readonly TaskPublicId[]): Promise<TaskRecord[]>;
   listByProject(projectId: ProjectId): Promise<TaskRecord[]>;
+  listTopLevelByProject(projectId: ProjectId): Promise<TaskRecord[]>;
   listSubtasks(parentTaskId: TaskPublicId): Promise<TaskRecord[]>;
   listSubtasksByParentIds(
     parentTaskIds: readonly TaskPublicId[],
@@ -428,6 +438,15 @@ export interface TaskRepository {
     before?: { updatedAt: string; id: TaskPublicId };
   }): Promise<TaskRecord[]>;
   update(id: TaskPublicId, input: UpdateTaskInput): Promise<TaskRecord | null>;
+  updateSortOrder(
+    id: TaskPublicId,
+    sortOrder: string,
+    updatedAt: string,
+  ): Promise<TaskRecord | null>;
+  bulkUpdateSortOrders(
+    entries: ReadonlyArray<{ id: TaskPublicId; sortOrder: string }>,
+    updatedAt: string,
+  ): Promise<void>;
   clearParentTaskIds(
     taskIds: readonly TaskPublicId[],
     updatedAt: string,
@@ -443,6 +462,11 @@ export interface TaskRepository {
     toStatusId: StatusId | null,
     updatedAt: string,
   ): Promise<void>;
+  softDeleteSubtree(
+    ids: readonly TaskPublicId[],
+    deletedAt: string,
+    deletedBatchId: string,
+  ): Promise<number>;
   deleteById(id: TaskPublicId): Promise<boolean>;
 }
 
@@ -549,6 +573,7 @@ export interface AppendRealtimeEventInput {
 export interface RealtimeRetentionState {
   prunedThroughTxid: string;
   prunedThroughSeq: number;
+  epoch: string;
 }
 
 export interface RealtimeSnapshotState {
@@ -582,6 +607,7 @@ export interface RealtimeEventsRepository {
     prunedThroughTxid: string;
     prunedThroughSeq: number;
   }>;
+  rotateEpoch(epoch: string, nowIso: string): Promise<void>;
 }
 
 export interface TransactionRepositories {

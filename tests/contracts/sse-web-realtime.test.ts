@@ -815,7 +815,10 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
 
     const dbV10 = isolated.openClient();
     const upgrade = await dbV10.migrate();
-    expect(upgrade).toEqual({ appliedVersions: [10], currentVersion: 10 });
+    expect(upgrade).toEqual({
+      appliedVersions: [10, 11],
+      currentVersion: 11,
+    });
 
     const existing = await dbV10.uow.run((repos) => repos.tasks.findById(tskId));
     expect(existing?.title).toBe("Legacy V9 Task");
@@ -1188,7 +1191,7 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
     await server.apiRequest(`/api/v1/tasks/${sharedTask.id}/move`, {
       method: "POST",
       jar: admin.jar,
-      json: { projectId: privProj.id },
+      json: { projectId: privProj.id, expectedVersion: sharedTask.version },
     });
     const removedFrame = await memberSse.stream.waitForFrame(
       (f) =>
@@ -1757,7 +1760,7 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
         await server.apiRequest(`/api/v1/tasks/${movedThenDeleted.id}/move`, {
           method: "POST",
           jar: admin.jar,
-          json: { projectId: projBPriv.id },
+          json: { projectId: projBPriv.id, expectedVersion: movedThenDeleted.version },
         })
       ).status,
     ).toBe(200);
@@ -1861,7 +1864,7 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
         await server.apiRequest(`/api/v1/tasks/${moveParent.id}/move`, {
           method: "POST",
           jar: admin.jar,
-          json: { projectId: projCShared.id },
+          json: { projectId: projCShared.id, expectedVersion: moveParent.version },
         })
       ).status,
     ).toBe(200);
@@ -1953,7 +1956,7 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
         await server.apiRequest(`/api/v1/tasks/${privParent.id}/move`, {
           method: "POST",
           jar: admin.jar,
-          json: { projectId: projBPriv.id },
+          json: { projectId: projBPriv.id, expectedVersion: privParent.version },
         })
       ).status,
     ).toBe(200);
@@ -2060,6 +2063,7 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
     expect(listAfterPrune.snapshot.retention).toEqual({
       prunedThroughTxid: pruneResult.prunedThroughTxid,
       prunedThroughSeq: pruneResult.prunedThroughSeq,
+      epoch: expect.stringMatching(/^epc_/),
     });
 
     // Helper to parse SSE frames from a ReadableStreamDefaultReader

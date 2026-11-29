@@ -4,6 +4,7 @@ import {
   type CreateTaskRequest,
   type DeleteTaskResponse,
   type MoveTaskRequest,
+  type ReorderTaskRequest,
   type TaskListResponse,
   type TaskResponse,
   type TaskSearchItemDto,
@@ -15,8 +16,12 @@ import {
   canReadProject,
   canWriteProjectTasks,
   canonicalizeIdempotencyPayload,
+  compareSortOrder,
   formatIssueKey,
+  generateInitialSortOrders,
+  generateSortOrderBetween,
   isValidEntityId,
+  needsRebalance,
   normalizeIdempotencyKey,
   parseIssueKey,
   type AuditActorContext,
@@ -49,6 +54,7 @@ import {
   isPlainObject,
   MAX_IDEMPOTENCY_RACE_RETRIES,
   MAX_START_LOCK_RETRIES,
+  RebalanceRequiredRetryError,
   RollbackWorkResultError,
   runWorkTx,
   StartLockOrderRetryError,
@@ -66,6 +72,8 @@ export function createTaskUseCases(
     deps,
     trackedUow,
     appendOutbox,
+    rebalanceSiblingsInOwnTx,
+    collectDescendantsInTx,
     lockTaskChainInTx,
     resolveProjectRefInTx,
     resolveReadableProjectRefInTx,
@@ -355,7 +363,7 @@ export function createTaskUseCases(
         ? input.parentTaskRef.trim()
         : null;
 
-    for (let attempt = 0; attempt < MAX_IDEMPOTENCY_RACE_RETRIES; attempt += 1) {
+    for (let attempt = 0; attempt < MAX_IDEMPOTENCY_RACE_RETRIES + 2; attempt += 1) {
       try {
         return await trackedUow.run(async (repos) => {
           let effectiveProject: ProjectRecord;
@@ -743,6 +751,10 @@ export function createTaskUseCases(
         if (error instanceof IdempotencyRaceRollbackError) {
           continue;
         }
+        if (error instanceof RebalanceRequiredRetryError) {
+          await rebalanceSiblingsInOwnTx(error.projectId, error.parentTaskId);
+          continue;
+        }
         throw error;
       }
     }
@@ -923,13 +935,24 @@ export function createTaskUseCases(
       actor: AuditActorContext,
       taskRef: string,
       patch: UpdateTaskRequest & Record<string, unknown>,
-      options?: { workspaceId?: WorkspaceId },
+      options?: { workspaceId?: WorkspaceId; requireExpectedVersion?: boolean },
     ): Promise<WorkUseCaseResult<TaskResponse>> {
       if (actor.channel === "automation") return fail(403, "FORBIDDEN", "error.forbidden");
       if (!isPlainObject(patch)) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       if ("id" in patch && patch.id !== undefined) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (patch.expectedVersion !== undefined) {
+        if (
+          typeof patch.expectedVersion !== "number" ||
+          !Number.isSafeInteger(patch.expectedVersion) ||
+          patch.expectedVersion < 1
+        ) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      } else if (options?.requireExpectedVersion) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       if (
@@ -982,7 +1005,7 @@ export function createTaskUseCases(
 
       for (
         let attempt = 0;
-        attempt < (needsStatusOrProjectLock ? MAX_START_LOCK_RETRIES : 1);
+        attempt < (needsStatusOrProjectLock ? MAX_START_LOCK_RETRIES + 2 : 1);
         attempt += 1
       ) {
         try {
@@ -1129,6 +1152,14 @@ export function createTaskUseCases(
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
+        if (
+          patch.expectedVersion !== undefined &&
+          existing.version !== patch.expectedVersion
+        ) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+            currentVersion: existing.version,
+          });
+        }
 
         let targetProject = sourceProject;
         const isMovingProject =
@@ -1203,6 +1234,22 @@ export function createTaskUseCases(
           }
         }
 
+        let moveSortOrder: string | undefined;
+        if (isMovingProject) {
+          const targetTopTasks = await repos.tasks.listTopLevelByProject(
+            targetProject.id,
+          );
+          const lastTarget = targetTopTasks[targetTopTasks.length - 1];
+          const nextSort = generateSortOrderBetween(
+            lastTarget?.sortOrder ?? null,
+            null,
+          );
+          if (nextSort === null || needsRebalance(nextSort)) {
+            throw new RebalanceRequiredRetryError(targetProject.id, null);
+          }
+          moveSortOrder = nextSort;
+        }
+
         const nowIso = deps.clock.now().toISOString();
         const updated = await repos.tasks.update(existing.id, {
           ...(patch.title !== undefined ? { title: patch.title.trim() } : {}),
@@ -1210,7 +1257,11 @@ export function createTaskUseCases(
             ? { description: patch.description }
             : {}),
           ...(isMovingProject
-            ? { projectId: targetProject.id, parentTaskId: null }
+            ? {
+                projectId: targetProject.id,
+                parentTaskId: null,
+                ...(moveSortOrder !== undefined ? { sortOrder: moveSortOrder } : {}),
+              }
             : {}),
           ...(resolvedStatusId !== undefined
             ? { statusId: resolvedStatusId }
@@ -1320,6 +1371,10 @@ export function createTaskUseCases(
           if (error instanceof StartLockOrderRetryError) {
             continue;
           }
+          if (error instanceof RebalanceRequiredRetryError) {
+            await rebalanceSiblingsInOwnTx(error.projectId, error.parentTaskId);
+            continue;
+          }
           throw error;
         }
       }
@@ -1331,7 +1386,7 @@ export function createTaskUseCases(
       actor: AuditActorContext,
       taskRef: string,
       input: MoveTaskRequest & Record<string, unknown>,
-      options?: { workspaceId?: WorkspaceId },
+      options?: { workspaceId?: WorkspaceId; requireExpectedVersion?: boolean },
     ): Promise<WorkUseCaseResult<TaskResponse>> {
       if (actor.channel === "automation") {
         return fail(403, "FORBIDDEN", "error.forbidden");
@@ -1359,6 +1414,9 @@ export function createTaskUseCases(
         {
           projectId: input.projectId,
           ...(input.statusId !== undefined ? { statusId: input.statusId } : {}),
+          ...(input.expectedVersion !== undefined
+            ? { expectedVersion: input.expectedVersion }
+            : {}),
         },
         options,
       );
@@ -1600,7 +1658,7 @@ export function createTaskUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
 
-      for (let attempt = 0; attempt < MAX_START_LOCK_RETRIES; attempt += 1) {
+      for (let attempt = 0; attempt < MAX_START_LOCK_RETRIES + 2; attempt += 1) {
         try {
           return await trackedUow.run(async (repos) => {
             const discovered = await resolveTaskRefInTx<TaskResponse>(
@@ -1819,11 +1877,361 @@ export function createTaskUseCases(
           if (error instanceof StartLockOrderRetryError) {
             continue;
           }
+          if (error instanceof RebalanceRequiredRetryError) {
+            await rebalanceSiblingsInOwnTx(error.projectId, error.parentTaskId);
+            continue;
+          }
           throw error;
         }
       }
 
       throw new Error("Task copy lock-order retry budget exceeded");
+    },
+
+    async reorderTask(
+      actor: AuditActorContext,
+      taskRef: string,
+      input: ReorderTaskRequest & Record<string, unknown>,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskResponse>> {
+      if (actor.channel === "automation") {
+        return fail(403, "FORBIDDEN", "error.forbidden");
+      }
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const beforeTaskId = input.beforeTaskId ?? null;
+      const afterTaskId = input.afterTaskId ?? null;
+      if (
+        input.beforeTaskId !== undefined &&
+        input.beforeTaskId !== null &&
+        (typeof input.beforeTaskId !== "string" ||
+          !isValidEntityId("tsk", input.beforeTaskId))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        input.afterTaskId !== undefined &&
+        input.afterTaskId !== null &&
+        (typeof input.afterTaskId !== "string" ||
+          !isValidEntityId("tsk", input.afterTaskId))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (beforeTaskId !== null && afterTaskId !== null && beforeTaskId === afterTaskId) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        options?.workspaceId !== undefined &&
+        !isValidEntityId("wks", options.workspaceId)
+      ) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+
+      let useRebalanceTx = false;
+
+      for (let attempt = 0; attempt < MAX_START_LOCK_RETRIES + 3; attempt += 1) {
+        try {
+          return await trackedUow.run(async (repos) => {
+            const discovered = await resolveTaskRefInTx<TaskResponse>(
+              repos,
+              actor,
+              taskRef,
+              { ...options, lockForWrite: false },
+            );
+            if (!discovered.found) {
+              if (discovered.deniedTarget) {
+                await appendOutbox(repos, {
+                  workspaceId:
+                    discovered.deniedTarget.effectiveProject.workspaceId,
+                  projectId: discovered.deniedTarget.effectiveProject.id,
+                  eventType: "task.update.denied",
+                  action: "task.reorder",
+                  outcome: "denied",
+                  actor,
+                  targetType: "task",
+                  targetId: discovered.deniedTarget.task.id,
+                  reasonCode: "FORBIDDEN",
+                  payload: {
+                    taskId: discovered.deniedTarget.task.id,
+                    projectId: discovered.deniedTarget.effectiveProject.id,
+                  },
+                });
+              }
+              return discovered.failure;
+            }
+            if (!canReadProject(discovered.ctx.role)) {
+              await appendOutbox(repos, {
+                workspaceId: discovered.ctx.effectiveProject.workspaceId,
+                projectId: discovered.ctx.effectiveProject.id,
+                eventType: "task.update.denied",
+                action: "task.reorder",
+                outcome: "denied",
+                actor,
+                targetType: "task",
+                targetId: discovered.ctx.task.id,
+                reasonCode: "FORBIDDEN",
+                payload: {
+                  taskId: discovered.ctx.task.id,
+                  projectId: discovered.ctx.effectiveProject.id,
+                },
+              });
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+
+            const projectId = discovered.ctx.effectiveProject.id;
+            // Acquire FOR UPDATE up front when rebalancing to avoid FOR KEY SHARE -> FOR UPDATE upgrade deadlocks.
+            if (useRebalanceTx) {
+              const lockedProj = await repos.projects.findByIdForUpdate(projectId);
+              if (!lockedProj) {
+                return fail(404, "NOT_FOUND", "error.notFound");
+              }
+            } else {
+              const lockedProj = await repos.projects.lockForTaskWrite(projectId);
+              if (!lockedProj) {
+                return fail(404, "NOT_FOUND", "error.notFound");
+              }
+            }
+
+            const locked = await loadTaskContextInTx(
+              repos,
+              actor,
+              discovered.ctx.task.id,
+              options?.workspaceId,
+              { lockForWrite: true },
+            );
+            if (!locked) {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+            if (locked.effectiveProject.id !== projectId) {
+              throw new StartLockOrderRetryError();
+            }
+
+            const { task: existing, effectiveProject, role } = locked;
+            if (!canReadProject(role)) {
+              await appendOutbox(repos, {
+                workspaceId: effectiveProject.workspaceId,
+                projectId: effectiveProject.id,
+                eventType: "task.update.denied",
+                action: "task.reorder",
+                outcome: "denied",
+                actor,
+                targetType: "task",
+                targetId: existing.id,
+                reasonCode: "FORBIDDEN",
+                payload: { taskId: existing.id, projectId: effectiveProject.id },
+              });
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+            if (!canWriteProjectTasks(role)) {
+              await appendOutbox(repos, {
+                workspaceId: effectiveProject.workspaceId,
+                projectId: effectiveProject.id,
+                eventType: "task.update.denied",
+                action: "task.reorder",
+                outcome: "denied",
+                actor,
+                targetType: "task",
+                targetId: existing.id,
+                reasonCode: "FORBIDDEN",
+                payload: { taskId: existing.id, projectId: effectiveProject.id },
+              });
+              return fail(403, "FORBIDDEN", "error.forbidden");
+            }
+
+            if (beforeTaskId === existing.id || afterTaskId === existing.id) {
+              return fail(400, "VALIDATION_ERROR", "error.validation");
+            }
+
+            const nowIso = deps.clock.now().toISOString();
+            const isSameSiblingScope = (candidate: TaskRecord): boolean => {
+              if (existing.parentTaskId !== null) {
+                return candidate.parentTaskId === existing.parentTaskId;
+              }
+              return (
+                candidate.parentTaskId === null &&
+                candidate.projectId === existing.projectId
+              );
+            };
+
+            let updatedTask: TaskRecord | null = null;
+
+            if (!useRebalanceTx) {
+              const lockIds: TaskPublicId[] = [existing.id];
+              if (beforeTaskId !== null) lockIds.push(beforeTaskId);
+              if (afterTaskId !== null) lockIds.push(afterTaskId);
+              const lockedTargets = await repos.tasks.lockByIdsForUpdate(lockIds);
+              const byId = new Map(lockedTargets.map((t) => [t.id, t]));
+
+              const beforeTask =
+                beforeTaskId !== null ? (byId.get(beforeTaskId) ?? null) : null;
+              const afterTask =
+                afterTaskId !== null ? (byId.get(afterTaskId) ?? null) : null;
+
+              if (
+                (beforeTaskId !== null && (!beforeTask || !isSameSiblingScope(beforeTask))) ||
+                (afterTaskId !== null && (!afterTask || !isSameSiblingScope(afterTask)))
+              ) {
+                return fail(400, "VALIDATION_ERROR", "error.validation");
+              }
+
+              if (beforeTask && afterTask) {
+                const cmp = compareSortOrder(beforeTask.sortOrder, afterTask.sortOrder);
+                if (cmp > 0 || (cmp === 0 && beforeTask.id >= afterTask.id)) {
+                  return fail(400, "VALIDATION_ERROR", "error.validation");
+                }
+                if (cmp === 0) {
+                  throw new RebalanceRequiredRetryError(
+                    effectiveProject.id,
+                    existing.parentTaskId,
+                  );
+                }
+              }
+
+              const nextSortOrder = generateSortOrderBetween(
+                beforeTask?.sortOrder ?? null,
+                afterTask?.sortOrder ?? null,
+              );
+              if (nextSortOrder === null || needsRebalance(nextSortOrder)) {
+                throw new RebalanceRequiredRetryError(
+                  effectiveProject.id,
+                  existing.parentTaskId,
+                );
+              }
+
+              updatedTask = await repos.tasks.updateSortOrder(
+                existing.id,
+                nextSortOrder,
+                nowIso,
+              );
+            } else {
+              const siblings =
+                existing.parentTaskId !== null
+                  ? await repos.tasks.listSubtasks(existing.parentTaskId)
+                  : await repos.tasks.listTopLevelByProject(
+                      existing.projectId ?? effectiveProject.id,
+                    );
+              const lockedSiblings = await repos.tasks.lockByIdsForUpdate(
+                siblings.map((s) => s.id),
+              );
+              const byId = new Map(lockedSiblings.map((t) => [t.id, t]));
+              const beforeTask =
+                beforeTaskId !== null ? (byId.get(beforeTaskId) ?? null) : null;
+              const afterTask =
+                afterTaskId !== null ? (byId.get(afterTaskId) ?? null) : null;
+              if (
+                (beforeTaskId !== null && (!beforeTask || !isSameSiblingScope(beforeTask))) ||
+                (afterTaskId !== null && (!afterTask || !isSameSiblingScope(afterTask)))
+              ) {
+                return fail(400, "VALIDATION_ERROR", "error.validation");
+              }
+
+              const others = lockedSiblings
+                .filter((t) => t.id !== existing.id)
+                .sort((a, b) => {
+                  const ord = compareSortOrder(a.sortOrder, b.sortOrder);
+                  if (ord !== 0) return ord;
+                  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+                });
+
+              const beforeIdx = beforeTask
+                ? others.findIndex((t) => t.id === beforeTask.id)
+                : -1;
+              const afterIdx = afterTask
+                ? others.findIndex((t) => t.id === afterTask.id)
+                : -1;
+              if (beforeTask && afterTask && beforeIdx >= afterIdx) {
+                return fail(400, "VALIDATION_ERROR", "error.validation");
+              }
+
+              let insertAt: number;
+              if (beforeTask && afterTask) {
+                insertAt = beforeIdx + 1;
+              } else if (beforeTask) {
+                insertAt = beforeIdx + 1;
+              } else if (afterTask) {
+                insertAt = afterIdx;
+              } else {
+                insertAt = 0;
+              }
+
+              const reordered = [
+                ...others.slice(0, insertAt),
+                existing,
+                ...others.slice(insertAt),
+              ];
+              const freshKeys = generateInitialSortOrders(reordered.length);
+              await repos.tasks.bulkUpdateSortOrders(
+                reordered.map((t, idx) => ({ id: t.id, sortOrder: freshKeys[idx]! })),
+                nowIso,
+              );
+              const targetIdx = reordered.findIndex((t) => t.id === existing.id);
+              updatedTask = {
+                ...existing,
+                sortOrder: freshKeys[targetIdx]!,
+                updatedAt: nowIso,
+              };
+            }
+
+            if (!updatedTask) {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+
+            await appendOutbox(repos, {
+              workspaceId: effectiveProject.workspaceId,
+              projectId: effectiveProject.id,
+              eventType: "task.updated",
+              action: "task.reorder",
+              outcome: "succeeded",
+              actor,
+              targetType: "task",
+              targetId: updatedTask.id,
+              reasonCode: null,
+              payload: {
+                taskId: updatedTask.id,
+                taskVersion: updatedTask.version,
+                projectId: effectiveProject.id,
+                changes: {
+                  sortOrder: updatedTask.sortOrder,
+                },
+              },
+            });
+
+            const [issueKey, activeNamespace, assigneeNames] = await Promise.all([
+              repos.issueKeys.findByTaskId(updatedTask.id),
+              repos.issueKeys.findNamespaceByProjectId(effectiveProject.id),
+              resolveAssigneeDisplayNames(repos, [updatedTask]),
+            ]);
+
+            return {
+              ok: true,
+              data: {
+                contractVersion: CONTRACT_VERSION,
+                task: toTaskDto(
+                  updatedTask,
+                  effectiveProject.id,
+                  issueKey,
+                  activeNamespace !== null,
+                  updatedTask.assigneeId
+                    ? (assigneeNames.get(updatedTask.assigneeId) ?? null)
+                    : undefined,
+                ),
+              },
+            };
+          });
+        } catch (error) {
+          if (error instanceof RebalanceRequiredRetryError) {
+            useRebalanceTx = true;
+            continue;
+          }
+          if (error instanceof StartLockOrderRetryError) {
+            continue;
+          }
+          throw error;
+        }
+      }
+
+      throw new Error("Task reorder retry budget exceeded");
     },
 
     async deleteTask(
@@ -1832,7 +2240,7 @@ export function createTaskUseCases(
       options?: { workspaceId?: WorkspaceId },
     ): Promise<WorkUseCaseResult<DeleteTaskResponse>> {
       if (actor.channel === "automation") return fail(403, "FORBIDDEN", "error.forbidden");
-      for (let attempt = 0; attempt < MAX_START_LOCK_RETRIES; attempt += 1) {
+      for (let attempt = 0; attempt < MAX_START_LOCK_RETRIES + 2; attempt += 1) {
         try {
           return await trackedUow.run(async (repos) => {
             const discovered = await resolveTaskRefInTx<DeleteTaskResponse>(
@@ -1935,8 +2343,25 @@ export function createTaskUseCases(
             }
 
             const existingKey = await repos.issueKeys.findByTaskId(existing.id);
-            const deleted = await repos.tasks.deleteById(existing.id);
-            if (!deleted) {
+            const descendants = await collectDescendantsInTx(
+              repos,
+              [existing.id],
+              () => true,
+            );
+            const allTargetIds = [
+              existing.id,
+              ...descendants.map((d) => d.id),
+            ];
+            await repos.tasks.lockByIdsForUpdate(allTargetIds);
+
+            const deletedAt = deps.clock.now().toISOString();
+            const deletedBatchId = deps.idGenerator.next("del");
+            const deletedCount = await repos.tasks.softDeleteSubtree(
+              allTargetIds,
+              deletedAt,
+              deletedBatchId,
+            );
+            if (deletedCount === 0) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
 
@@ -1952,7 +2377,10 @@ export function createTaskUseCases(
               reasonCode: null,
               payload: {
                 taskId: existing.id,
+                taskVersion: existing.version + 1,
                 projectId: effectiveProject.id,
+                deletedBatchId,
+                deletedDescendantIds: descendants.map((d) => d.id),
                 issueKey: existingKey
                   ? formatIssueKey(
                       existingKey.currentPrefix,
@@ -1967,6 +2395,7 @@ export function createTaskUseCases(
               data: {
                 contractVersion: CONTRACT_VERSION,
                 deletedTaskId: existing.id,
+                deletedBatchId,
               },
             };
           });

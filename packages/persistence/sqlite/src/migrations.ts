@@ -1,6 +1,7 @@
 import {
-  effectMigration,
   automationMigration,
+  backfillV11Data,
+  effectMigration,
   type MigrationDefinition,
 } from "@prood/persistence-common";
 
@@ -430,5 +431,94 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       `INSERT OR IGNORE INTO realtime_retention_state (id, pruned_through_txid, pruned_through_seq, updated_at)
        VALUES (1, '0', 0, '1970-01-01T00:00:00.000Z')`,
     ],
+  },
+  {
+    version: 11,
+    name: "0011_stage2_core_contracts",
+    disableForeignKeys: true,
+    statements: [
+      // Parent tables: ALTER TABLE ADD COLUMN only (never drop/recreate).
+      `ALTER TABLE tasks ADD COLUMN deleted_at TEXT`,
+      `ALTER TABLE tasks ADD COLUMN deleted_batch_id TEXT`,
+      `ALTER TABLE tasks ADD COLUMN sort_order TEXT NOT NULL DEFAULT ''`,
+      `DROP INDEX IF EXISTS tasks_project_idx`,
+      `DROP INDEX IF EXISTS tasks_parent_idx`,
+      `CREATE INDEX IF NOT EXISTS tasks_project_sort_idx ON tasks (project_id, sort_order, id)`,
+      `CREATE INDEX IF NOT EXISTS tasks_parent_sort_idx ON tasks (parent_task_id, sort_order, id)`,
+      `CREATE INDEX IF NOT EXISTS tasks_deleted_at_idx ON tasks (workspace_id, deleted_at)`,
+      `ALTER TABLE workspace_settings ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'`,
+      `ALTER TABLE realtime_retention_state ADD COLUMN epoch TEXT NOT NULL DEFAULT ''`,
+      // Child table rebuild: outbox_events (workspace_id ON DELETE RESTRICT; project_id/actor_user_id ON DELETE SET NULL).
+      `CREATE TABLE outbox_events_v11 (
+        id TEXT NOT NULL PRIMARY KEY,
+        event_id TEXT NOT NULL UNIQUE,
+        schema_version INTEGER NOT NULL DEFAULT 1,
+        workspace_id TEXT REFERENCES workspaces(id) ON DELETE RESTRICT,
+        project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+        event_type TEXT NOT NULL,
+        action TEXT NOT NULL,
+        outcome TEXT NOT NULL CHECK (outcome IN ('succeeded', 'denied')),
+        actor_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        actor_type TEXT NOT NULL CHECK (actor_type IN ('user', 'agent', 'anonymous', 'system')),
+        channel TEXT NOT NULL CHECK (channel IN ('web', 'mcp', 'api', 'automation', 'system')),
+        target_type TEXT NOT NULL,
+        target_id TEXT,
+        reason_code TEXT,
+        payload_json TEXT NOT NULL,
+        occurred_at TEXT NOT NULL,
+        delivery_status TEXT NOT NULL DEFAULT 'pending' CHECK (delivery_status IN ('pending', 'leased', 'delivered', 'failed')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        lease_owner TEXT,
+        lease_expires_at TEXT,
+        next_attempt_at TEXT NOT NULL,
+        delivered_at TEXT,
+        last_error TEXT,
+        created_at TEXT NOT NULL
+      )`,
+      `INSERT INTO outbox_events_v11 (
+        id, event_id, schema_version, workspace_id, project_id, event_type,
+        action, outcome, actor_user_id, actor_type, channel, target_type,
+        target_id, reason_code, payload_json, occurred_at, delivery_status,
+        attempts, lease_owner, lease_expires_at, next_attempt_at, delivered_at,
+        last_error, created_at
+      )
+      SELECT
+        id, event_id, schema_version, workspace_id, project_id, event_type,
+        action, outcome, actor_user_id, actor_type, channel, target_type,
+        target_id, reason_code, payload_json, occurred_at, delivery_status,
+        attempts, lease_owner, lease_expires_at, next_attempt_at, delivered_at,
+        last_error, created_at
+      FROM outbox_events`,
+      `DROP TABLE outbox_events`,
+      `ALTER TABLE outbox_events_v11 RENAME TO outbox_events`,
+      `CREATE INDEX IF NOT EXISTS outbox_events_delivery_idx ON outbox_events (delivery_status, next_attempt_at, id)`,
+      `CREATE INDEX IF NOT EXISTS outbox_events_workspace_idx ON outbox_events (workspace_id, occurred_at, id)`,
+      `CREATE INDEX IF NOT EXISTS outbox_events_target_idx ON outbox_events (target_type, target_id)`,
+      // Child table rebuild: automation_deliveries (drop hard FK from event -> outbox_events(event_id)
+      // so independent outbox retention pruning never collides with automation deliveries/receipts).
+      `CREATE TABLE automation_deliveries_v11 (
+        workspace TEXT NOT NULL REFERENCES workspaces(id),
+        project TEXT NOT NULL REFERENCES projects(id),
+        event TEXT NOT NULL,
+        rule TEXT NOT NULL,
+        envelope TEXT NOT NULL,
+        token TEXT,
+        expires TEXT,
+        run TEXT,
+        reason TEXT,
+        PRIMARY KEY(event, rule),
+        UNIQUE(workspace, run)
+      )`,
+      `INSERT INTO automation_deliveries_v11 (
+        workspace, project, event, rule, envelope, token, expires, run, reason
+      )
+      SELECT
+        workspace, project, event, rule, envelope, token, expires, run, reason
+      FROM automation_deliveries`,
+      `DROP TABLE automation_deliveries`,
+      `ALTER TABLE automation_deliveries_v11 RENAME TO automation_deliveries`,
+      `CREATE INDEX automation_pending ON automation_deliveries(workspace, expires, event, rule) WHERE run IS NULL AND reason IS NULL`,
+    ],
+    up: backfillV11Data,
   },
 ];

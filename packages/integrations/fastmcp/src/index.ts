@@ -158,10 +158,18 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
     status: number,
     code: ApiErrorCode,
     messageKey: string,
+    extra?: { currentVersion?: number },
   ): never {
     const payload: McpToolErrorPayload = {
       contractVersion: CONTRACT_VERSION,
-      error: { code, status, messageKey },
+      error: {
+        code,
+        status,
+        messageKey,
+        ...(extra?.currentVersion !== undefined
+          ? { currentVersion: extra.currentVersion }
+          : {}),
+      },
     };
     throw new UserError(JSON.stringify(payload));
   }
@@ -189,7 +197,9 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
 
   function unwrapWorkResult<T>(result: WorkUseCaseResult<T>): string {
     if (!result.ok) {
-      throwMcpToolError(result.status, result.code, result.messageKey);
+      throwMcpToolError(result.status, result.code, result.messageKey, {
+        currentVersion: result.currentVersion,
+      });
     }
     return JSON.stringify(result.data);
   }
@@ -458,6 +468,7 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
         taskId: z.string().min(1),
         statusId: z.string().nullable().optional(),
         assigneeId: z.string().nullable().optional(),
+        expectedVersion: z.number().int().positive().optional(),
       })
       .strict(),
     scopes: [MCP_WRITE_SCOPE],
@@ -479,6 +490,9 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
           : {}),
         ...(args.assigneeId !== undefined
           ? { assigneeId: args.assigneeId as UserId | null }
+          : {}),
+        ...(args.expectedVersion !== undefined
+          ? { expectedVersion: args.expectedVersion }
           : {}),
       });
       return unwrapWorkResult(result);

@@ -30,10 +30,68 @@ export type IdentityUseCases = ReturnType<typeof createIdentityUseCases>;
 export function errorBody(
   code: ApiErrorResponse["error"]["code"],
   messageKey: string,
+  extra?: { currentVersion?: number },
 ): ApiErrorResponse {
   return {
     contractVersion: CONTRACT_VERSION,
-    error: { code, messageKey },
+    error: {
+      code,
+      messageKey,
+      ...(extra?.currentVersion !== undefined
+        ? { currentVersion: extra.currentVersion }
+        : {}),
+    },
+  };
+}
+
+export function createMutatingApiGuardMiddleware(
+  recordAuthFailure: AuthFailureRecorder,
+): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    const method = c.req.method.toUpperCase();
+    if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+      return next();
+    }
+
+    const secFetchSite = c.req.header("sec-fetch-site");
+    if (secFetchSite !== undefined) {
+      const normalized = secFetchSite.trim().toLowerCase();
+      if (normalized !== "same-origin" && normalized !== "none") {
+        c.header("Cache-Control", "no-store");
+        await recordAuthFailure(
+          c.req.path,
+          "CROSS_SITE_REQUEST",
+          `Sec-Fetch-Site=${secFetchSite}`,
+        );
+        return c.json(errorBody("FORBIDDEN", "error.forbidden"), 403);
+      }
+    }
+
+    const rawContentType = c.req.header("content-type");
+    if (rawContentType !== undefined) {
+      const mediaType = rawContentType.split(";")[0]?.trim().toLowerCase() ?? "";
+      if (mediaType !== "application/json") {
+        c.header("Cache-Control", "no-store");
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+    } else {
+      const contentLengthHeader = c.req.header("content-length");
+      const hasBodyLength =
+        contentLengthHeader !== undefined &&
+        Number(contentLengthHeader) > 0;
+      const hasTransferEncoding = c.req.header("transfer-encoding") !== undefined;
+      if (
+        method === "PATCH" ||
+        method === "PUT" ||
+        hasBodyLength ||
+        hasTransferEncoding
+      ) {
+        c.header("Cache-Control", "no-store");
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+    }
+
+    return next();
   };
 }
 
@@ -199,7 +257,12 @@ export function sendWorkResult<T>(
   successStatus: 200 | 201 = 200,
 ): Response {
   if (!result.ok) {
-    return c.json(errorBody(result.code, result.messageKey), result.status);
+    return c.json(
+      errorBody(result.code, result.messageKey, {
+        currentVersion: result.currentVersion,
+      }),
+      result.status,
+    );
   }
   return c.json(result.data, successStatus);
 }
