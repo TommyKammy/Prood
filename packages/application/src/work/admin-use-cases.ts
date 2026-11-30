@@ -3226,6 +3226,17 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             disabledAt: updated.disabledAt,
           },
         });
+        for (const affectedWorkspaceId of workspaceIds) {
+          await appendRealtimeChange(repos, {
+            workspaceId: affectedWorkspaceId,
+            projectId: null,
+            eventType: "workspace.member.updated",
+            targetType: "user",
+            targetId: targetUserId,
+            actor,
+            payload: { userId: targetUserId, disabled },
+          });
+        }
         return {
           ok: true as const,
           response: {

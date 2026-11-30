@@ -2971,6 +2971,56 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         json: { token: reset2.data.token, newPassword: "new-password-two-123" },
       });
       expect([redeem1.status, redeem2.status].sort()).toEqual([200, 403]);
+
+      // 4) Disabling and re-enabling a user who belongs to both WS A and WS B
+      //    broadcasts workspace.member.updated to BOTH workspaces over SSE.
+      const sseACountBefore = sseA.stream.frames.length;
+      const sseBCountBefore = sseB.stream.frames.length;
+      const disableRes = await server.webJson<UpdateUserDisabledResponse>(
+        `/api/v1/workspaces/${wsA}/members/${joinedUserId}/disable`,
+        admin.jar,
+        { method: "POST", json: { disabled: true } },
+      );
+      expect(disableRes.status).toBe(200);
+
+      await sseA.stream.waitForFrame(
+        (f) =>
+          sseA.stream.frames.indexOf(f) >= sseACountBefore &&
+          f.event === "change" &&
+          (f.data as RealtimeChangeEventDto).eventType === "workspace.member.updated",
+        "wsA receives workspace.member.updated on user disable",
+      );
+      await sseB.stream.waitForFrame(
+        (f) =>
+          sseB.stream.frames.indexOf(f) >= sseBCountBefore &&
+          f.event === "change" &&
+          (f.data as RealtimeChangeEventDto).eventType === "workspace.member.updated",
+        "wsB receives workspace.member.updated on user disable",
+      );
+
+      const sseACountBeforeEnable = sseA.stream.frames.length;
+      const sseBCountBeforeEnable = sseB.stream.frames.length;
+      const enableRes = await server.webJson<UpdateUserDisabledResponse>(
+        `/api/v1/workspaces/${wsA}/members/${joinedUserId}/enable`,
+        admin.jar,
+        { method: "POST" },
+      );
+      expect(enableRes.status).toBe(200);
+
+      await sseA.stream.waitForFrame(
+        (f) =>
+          sseA.stream.frames.indexOf(f) >= sseACountBeforeEnable &&
+          f.event === "change" &&
+          (f.data as RealtimeChangeEventDto).eventType === "workspace.member.updated",
+        "wsA receives workspace.member.updated on user enable",
+      );
+      await sseB.stream.waitForFrame(
+        (f) =>
+          sseB.stream.frames.indexOf(f) >= sseBCountBeforeEnable &&
+          f.event === "change" &&
+          (f.data as RealtimeChangeEventDto).eventType === "workspace.member.updated",
+        "wsB receives workspace.member.updated on user enable",
+      );
     },
     60_000,
   );
