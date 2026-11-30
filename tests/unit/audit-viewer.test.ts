@@ -759,6 +759,177 @@ describe("audit viewer shell integration and shell chunk isolation", () => {
     expect(doc.body.textContent).toContain("task.created");
   });
 
+  it("refreshes the cached audit viewer when leaving and reopening the audit view", async () => {
+    vi.resetModules();
+    const win = installDom(
+      `http://127.0.0.1:3000/?workspace=${WKS_A}&project=${PRJ_PUBLIC}&view=audit`,
+    );
+    const doc = win.document as unknown as Document;
+    vi.stubGlobal("localStorage", win.localStorage);
+    vi.stubGlobal("customElements", win.customElements);
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      callback(0);
+      return 1;
+    });
+
+    const statusId = "sts_01aaaaaaaaaaaaaaaaaaaaaaaa" as StatusId;
+    const project: ProjectDto = {
+      id: PRJ_PUBLIC,
+      workspaceId: WKS_A,
+      name: "Public project",
+      description: "",
+      visibility: "workspace",
+      kind: "general",
+      createdAt: NOW,
+      updatedAt: NOW,
+      myRole: "admin",
+      devSettings: null,
+      statuses: [
+        {
+          id: statusId,
+          projectId: PRJ_PUBLIC,
+          name: "To Do",
+          category: "todo",
+          position: 0,
+        },
+      ],
+    };
+
+    let scopeAttempts = 0;
+    let eventsAttempts = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        if (url.pathname === "/api/v1/me") {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            user: {
+              id: USR_ADMIN,
+              email: "admin@example.com",
+              displayName: "Admin",
+            },
+            memberships: [
+              {
+                membershipId: "mbr_01aaaaaaaaaaaaaaaaaaaaaaaa",
+                workspaceId: WKS_A,
+                workspaceSlug: "ws-a",
+                workspaceName: "WS A",
+                role: "admin",
+              },
+            ],
+          } satisfies MeResponse);
+        }
+        if (url.pathname === `/api/v1/workspaces/${WKS_A}/projects`) {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            projects: [project],
+          });
+        }
+        if (url.pathname === `/api/v1/workspaces/${WKS_A}/settings`) {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            settings: {
+              workspaceId: WKS_A,
+              defaultLocale: "en",
+              devProjectsEnabled: false,
+              timezone: "UTC",
+              updatedAt: NOW,
+            } satisfies WorkspaceSettingsDto,
+          });
+        }
+        if (url.pathname === `/api/v1/projects/${PRJ_PUBLIC}/tasks`) {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            tasks: [],
+          });
+        }
+        if (url.pathname === `/api/v1/projects/${PRJ_PUBLIC}/dev-settings`) {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            allowed: false,
+            canManage: true,
+            dev: null,
+            statuses: project.statuses,
+          } satisfies ProjectDevSettingsResponse);
+        }
+        if (url.pathname === `/api/v1/workspaces/${WKS_A}/audit/scope`) {
+          scopeAttempts += 1;
+          if (scopeAttempts === 1) {
+            return jsonResponse(
+              { code: "AUDIT_UNAVAILABLE", messageKey: "error.auditUnavailable" },
+              503,
+            );
+          }
+          return jsonResponse(makeScope());
+        }
+        if (url.pathname === `/api/v1/workspaces/${WKS_A}/audit/events`) {
+          eventsAttempts += 1;
+          const events =
+            eventsAttempts === 1
+              ? [makeEvent({ id: "rte_first", eventId: "evt_first", action: "task.created" })]
+              : [
+                  makeEvent({ id: "rte_second", eventId: "evt_second", action: "task.started" }),
+                  makeEvent({ id: "rte_first", eventId: "evt_first", action: "task.created" }),
+                ];
+          return jsonResponse(makeSearchResponse(events));
+        }
+        throw new Error(`Unexpected request: ${url.pathname}`);
+      }),
+    );
+
+    const web = await import("@prood/web");
+    const shell = doc.createElement("prood-shell") as unknown as InstanceType<
+      typeof web.ProodShellElement
+    >;
+    doc.body.appendChild(
+      shell as unknown as Parameters<typeof doc.body.appendChild>[0],
+    );
+
+    const clickNav = (view: string): void => {
+      const btn = doc.querySelector(
+        `[data-nav-view="${view}"]`,
+      ) as unknown as HTMLElement | null;
+      expect(btn, `nav button ${view}`).not.toBeNull();
+      btn!.click();
+    };
+
+    // Initial open fails with 503.
+    await waitForCondition(
+      () =>
+        doc.querySelector("[data-audit-viewer] [role='alert']") !== null &&
+        scopeAttempts === 1,
+      "initial audit scope error",
+    );
+
+    // Switch away to List, then reopen Audit: viewer must refresh and recover.
+    clickNav("list");
+    expect(shell.getActiveView()).toBe("list");
+
+    clickNav("audit");
+    expect(shell.getActiveView()).toBe("audit");
+
+    await waitForCondition(
+      () =>
+        scopeAttempts === 2 &&
+        doc.querySelectorAll("[data-audit-event-id]").length === 1,
+      "recovered audit events after reopening",
+    );
+    expect(doc.body.textContent).toContain("task.created");
+
+    // Leave and return again: newly recorded events must be fetched.
+    clickNav("list");
+    clickNav("audit");
+
+    await waitForCondition(
+      () =>
+        scopeAttempts === 3 &&
+        doc.querySelectorAll("[data-audit-event-id]").length === 2,
+      "fresh audit events on subsequent reopen",
+    );
+    expect(doc.body.textContent).toContain("task.started");
+  });
+
   it("keeps audit-viewer code out of the eager shell graph and separates its lazy chunk", () => {
     const metafilePath = resolve(process.cwd(), "apps/web/dist/metafile.json");
     const metafile = JSON.parse(readFileSync(metafilePath, "utf8")) as {

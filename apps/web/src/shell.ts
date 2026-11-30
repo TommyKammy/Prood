@@ -545,8 +545,17 @@ export class ProodShellElement extends BaseElement {
     this.render();
   }
 
-  private ensureAuditViewer(): Promise<void> {
-    if (this.auditViewer) return Promise.resolve();
+  private ensureAuditViewer(refreshIfLoaded = false): Promise<void> {
+    if (this.auditViewer) {
+      if (refreshIfLoaded && this.activeWorkspaceId) {
+        this.auditViewer.setContext({
+          workspaceId: this.activeWorkspaceId,
+          activeProjectId: this.activeProjectId,
+        });
+        this.auditViewer.refresh();
+      }
+      return Promise.resolve();
+    }
     if (!this.auditViewerLoadPromise) {
       this.auditViewerLoadPromise = Promise.all([
         import("./audit-viewer.js"),
@@ -800,6 +809,7 @@ export class ProodShellElement extends BaseElement {
     const targetWs =
       memberships.find((m) => m.workspaceId === route.workspaceId)?.workspaceId ??
       memberships[0]!.workspaceId;
+    const previousView = this.activeView;
     this.activeView = route.view;
     if (targetWs !== this.activeWorkspaceId) {
       this.cancelPendingWorkspaceMutations();
@@ -815,7 +825,13 @@ export class ProodShellElement extends BaseElement {
       this.projects.some((p) => p.id === route.projectId)
     ) {
       void this.selectProject(route.projectId, false);
+      if (previousView !== "audit" && route.view === "audit") {
+        void this.ensureAuditViewer(true);
+      }
       return;
+    }
+    if (previousView !== "audit" && route.view === "audit") {
+      void this.ensureAuditViewer(true);
     }
     this.render();
   }
@@ -1015,6 +1031,9 @@ export class ProodShellElement extends BaseElement {
     this.clearFeedback();
     this.syncUrlState();
     this.syncRealtime();
+    if (view === "audit") {
+      void this.ensureAuditViewer(true);
+    }
     this.render();
     if (view === "settings") {
       void this.ensureSettingsPanel();
@@ -1025,9 +1044,7 @@ export class ProodShellElement extends BaseElement {
       if (this.activeWorkspaceId) {
         void this.loadWorkspaceData(this.activeWorkspaceId);
       }
-    } else if (view === "audit") {
-      void this.ensureAuditViewer();
-    } else {
+    } else if (view !== "audit") {
       void this.ensureTaskList();
     }
   }
