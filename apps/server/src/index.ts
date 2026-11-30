@@ -24,6 +24,7 @@ import {
 } from "@prood/application";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
+import { createRetracedOutboxDispatcherFromEnv } from "@prood/integration-retraced";
 import {
   isValidEntityId,
   isValidSignupMode,
@@ -1206,11 +1207,28 @@ export async function startNodeServer(): Promise<void> {
       throw error;
     }
   }
+
+  let embeddedOutboxDispatcher:
+    | ReturnType<typeof createRetracedOutboxDispatcherFromEnv>
+    | undefined;
+  if (embeddedWorkerEnabled) {
+    try {
+      embeddedOutboxDispatcher =
+        createRetracedOutboxDispatcherFromEnv(process.env);
+    } catch (error) {
+      await closePreServeResources();
+      throw error;
+    }
+  }
+
   const embeddedWorker = embeddedWorkerEnabled
     ? createProodWorker({
         uow: db.uow,
         clock,
         idGenerator,
+        ...(embeddedOutboxDispatcher
+          ? { outboxDispatcher: embeddedOutboxDispatcher }
+          : {}),
         ...(embeddedAutomationDispatcher
           ? { automationDispatcher: embeddedAutomationDispatcher }
           : {}),

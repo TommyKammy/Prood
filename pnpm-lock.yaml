@@ -26,6 +26,9 @@ importers:
       '@prood/integration-fastmcp':
         specifier: workspace:*
         version: link:packages/integrations/fastmcp
+      '@prood/integration-retraced':
+        specifier: workspace:*
+        version: link:packages/integrations/retraced
       '@prood/persistence-common':
         specifier: workspace:*
         version: link:packages/persistence/common
@@ -80,6 +83,9 @@ importers:
       '@prood/integration-fastmcp':
         specifier: workspace:*
         version: link:../../packages/integrations/fastmcp
+      '@prood/integration-retraced':
+        specifier: workspace:*
+        version: link:../../packages/integrations/retraced
       '@prood/persistence-common':
         specifier: workspace:*
         version: link:../../packages/persistence/common
@@ -120,6 +126,9 @@ importers:
       '@prood/domain':
         specifier: workspace:*
         version: link:../../packages/domain
+      '@prood/integration-retraced':
+        specifier: workspace:*
+        version: link:../../packages/integrations/retraced
       '@prood/persistence-common':
         specifier: workspace:*
         version: link:../../packages/persistence/common
@@ -188,6 +197,15 @@ importers:
       zod:
         specifier: ^4.1.13
         version: 4.6.7
+
+  packages/integrations/retraced:
+    dependencies:
+      '@prood/application':
+        specifier: workspace:*
+        version: link:../../application
+      '@prood/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
 
   packages/persistence/common:
     dependencies:

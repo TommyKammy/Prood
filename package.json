@@ -17,6 +17,8 @@
     "test:unit": "vitest run --project unit",
     "test:db:sqlite": "PROOD_TEST_DB=sqlite vitest run --project db-contracts && PROOD_TEST_DB=sqlite vitest run --project db-sla",
     "test:db:postgres": "PROOD_TEST_DB=postgres vitest run --project db-contracts && PROOD_TEST_DB=postgres vitest run --project db-sla",
+    "test:retraced:sqlite": "PROOD_TEST_DB=sqlite vitest run --project retraced-integration",
+    "test:retraced:postgres": "PROOD_TEST_DB=postgres vitest run --project retraced-integration",
     "admin": "node apps/server/dist/index.js admin",
     "restore": "node apps/server/dist/index.js restore",
     "worker": "node apps/worker/dist/index.js"
@@ -28,6 +30,7 @@
     "@prood/domain": "workspace:*",
     "@prood/integration-better-auth": "workspace:*",
     "@prood/integration-fastmcp": "workspace:*",
+    "@prood/integration-retraced": "workspace:*",
     "@prood/persistence-common": "workspace:*",
     "@prood/persistence-postgres": "workspace:*",
     "@prood/persistence-sqlite": "workspace:*",

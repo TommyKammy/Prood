@@ -28,6 +28,15 @@ export default defineConfig({
           testTimeout: 120000,
         },
       },
+      {
+        test: {
+          name: "retraced-integration",
+          include: ["tests/integration/retraced/**/*.test.ts"],
+          environment: "node",
+          fileParallelism: false,
+          testTimeout: 60000,
+        },
+      },
     ],
   },
 });

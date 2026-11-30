@@ -239,6 +239,7 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
         schemaVersion: OUTBOX_SCHEMA_VERSION,
         ...(workspaceId ? { workspaceId } : {}),
         ...(projectId ? { projectId } : {}),
+        ...(actor.userId ? { actorUserId: actor.userId } : {}),
       },
       occurredAt: nowIso,
     });
