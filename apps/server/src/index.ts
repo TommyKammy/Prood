@@ -377,18 +377,14 @@ export async function runAdminCli(
     const summaries = await db.uow.run((repos) =>
       repos.memberships.listSummariesForUser(targetUser.id),
     );
-    let workspaceId = summaries[0]?.workspaceId;
+    let workspaceId: WorkspaceId | null = summaries[0]?.workspaceId ?? null;
     if (!workspaceId) {
       const workspaceRow = await db.kysely
         .selectFrom("workspaces")
         .select("id")
         .orderBy("id", "asc")
         .executeTakeFirst();
-      workspaceId = (workspaceRow?.id as WorkspaceId | undefined) ?? undefined;
-    }
-    if (!workspaceId) {
-      writeLine(JSON.stringify({ error: "WORKSPACE_NOT_FOUND" }));
-      return 1;
+      workspaceId = (workspaceRow?.id as WorkspaceId | undefined) ?? null;
     }
     const actor: AuditActorContext = {
       userId: actorUserId,

@@ -38,6 +38,7 @@ import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 import { translateApiError } from "./i18n/messages.js";
 
 export interface AdminSettingsSectionOptions {
+  userId?: UserId;
   workspaceId: WorkspaceId;
   workspaceRole: WorkspaceRole | null;
   project: ProjectDto | null;
@@ -55,11 +56,20 @@ const ROLE_KEYS: Record<WorkspaceRole, MessageKey> = {
 const ROLES: WorkspaceRole[] = ["admin", "member", "viewer"];
 const CATEGORIES: StatusCategory[] = ["todo", "in_progress", "done"];
 
+function projectStatusesSignature(project: ProjectDto | null): string {
+  if (!project) return "";
+  return project.statuses
+    .map((status) => `${status.id}:${status.name}:${status.category}`)
+    .join("|");
+}
+
 class AdminSettingsSection {
   private readonly root: HTMLElement;
+  private readonly heading: HTMLElement;
   private readonly body: HTMLDivElement;
   private readonly status: HTMLDivElement;
-  private readonly i18n: I18nInstance;
+  private i18n: I18nInstance;
+  private renderedLocale: string;
   private loadSeq = 0;
   private busyCount = 0;
   private loading = true;
@@ -77,9 +87,24 @@ class AdminSettingsSection {
   private resetTokenEmail = "";
   private inviteToken = "";
   private inviteTokenEmail = "";
+  private wsNameDraft = "";
+  private wsSlugDraft = "";
+  private inviteEmailDraft = "";
+  private inviteRoleDraft: WorkspaceRole = "member";
+  private signupModeDraft: "invite_only" | "allowed_domains" | null = null;
+  private signupDomainsDraft: string | null = null;
+  private projectMemberUserDraft = "";
+  private projectMemberRoleDraft: ProjectRole = "member";
+  private statusNameDraft = "";
+  private statusCategoryDraft: StatusCategory = "todo";
 
-  constructor(private readonly options: AdminSettingsSectionOptions) {
+  constructor(private options: AdminSettingsSectionOptions) {
     this.i18n = options.i18n;
+    this.renderedLocale = options.i18n.getLocale();
+    this.heading = el("h2", {
+      cls: "prood-view-subtitle",
+      text: this.t("admin.heading"),
+    });
     this.status = el("div");
     this.body = el("div", { cls: "prood-admin-stack" });
     this.root = el(
@@ -88,7 +113,7 @@ class AdminSettingsSection {
         cls: "prood-panel prood-admin-panel",
         attrs: { "data-admin-settings-section": true },
       },
-      el("h2", { cls: "prood-view-subtitle", text: this.t("admin.heading") }),
+      this.heading,
       this.status,
       this.body,
     );
@@ -98,6 +123,50 @@ class AdminSettingsSection {
 
   get element(): HTMLElement {
     return this.root;
+  }
+
+  matchesScope(options: AdminSettingsSectionOptions): boolean {
+    return (
+      this.options.workspaceId === options.workspaceId &&
+      (this.options.userId ?? "") === (options.userId ?? "")
+    );
+  }
+
+  sync(options: AdminSettingsSectionOptions): void {
+    const prev = this.options;
+    const projectChanged = (prev.project?.id ?? null) !== (options.project?.id ?? null);
+    const statusesChanged =
+      projectStatusesSignature(prev.project) !==
+      projectStatusesSignature(options.project);
+    const permsChanged =
+      prev.workspaceRole !== options.workspaceRole ||
+      prev.isInstanceAdmin !== options.isInstanceAdmin ||
+      (prev.project?.myRole ?? null) !== (options.project?.myRole ?? null);
+    const nextLocale = options.i18n.getLocale();
+    const localeChanged = this.renderedLocale !== nextLocale;
+
+    this.options = options;
+    this.i18n = options.i18n;
+
+    if (localeChanged) {
+      this.renderedLocale = nextLocale;
+      this.heading.textContent = this.t("admin.heading");
+    }
+    if (projectChanged) {
+      this.projectMembers = null;
+      this.projectMembersError = "";
+      this.projectMemberUserDraft = "";
+      this.projectMemberRoleDraft = "member";
+      this.statusNameDraft = "";
+      this.statusCategoryDraft = "todo";
+    }
+    if (projectChanged || permsChanged) {
+      void this.load();
+      return;
+    }
+    if (statusesChanged || localeChanged) {
+      this.render();
+    }
   }
 
   private t(key: MessageKey, params?: Record<string, string | number>): string {
@@ -235,10 +304,16 @@ class AdminSettingsSection {
       required: true,
       cls: "prood-input",
       placeholder: this.t("workspace.namePlaceholder"),
+      val: this.wsNameDraft,
       attrs: {
         name: "name",
         maxlength: 200,
         "data-create-workspace-name": true,
+      },
+      on: {
+        input: () => {
+          this.wsNameDraft = nameInput.value;
+        },
       },
     });
     const slugInput = el("input", {
@@ -246,10 +321,16 @@ class AdminSettingsSection {
       type: "text",
       cls: "prood-input prood-mono",
       placeholder: "my-workspace",
+      val: this.wsSlugDraft,
       attrs: {
         name: "slug",
         maxlength: 64,
         "data-create-workspace-slug": true,
+      },
+      on: {
+        input: () => {
+          this.wsSlugDraft = slugInput.value;
+        },
       },
     });
     return el(
@@ -296,6 +377,8 @@ class AdminSettingsSection {
       createWorkspace({ name, ...(slug ? { slug } : {}) }),
     );
     if (!result) return;
+    this.wsNameDraft = "";
+    this.wsSlugDraft = "";
     this.notice = this.t("workspace.created", {
       name: result.data.workspace.name,
     });
@@ -502,7 +585,13 @@ class AdminSettingsSection {
       required: true,
       cls: "prood-input",
       placeholder: this.t("auth.emailPlaceholder"),
+      val: this.inviteEmailDraft,
       attrs: { name: "email", "data-invite-email": true },
+      on: {
+        input: () => {
+          this.inviteEmailDraft = emailInput.value;
+        },
+      },
     });
     const roleSelect = el(
       "select",
@@ -510,12 +599,17 @@ class AdminSettingsSection {
         id: roleId,
         cls: "prood-select",
         attrs: { name: "role", "data-invite-role": true },
+        on: {
+          change: () => {
+            this.inviteRoleDraft = roleSelect.value as WorkspaceRole;
+          },
+        },
       },
       ...ROLES.map((role) =>
         el("option", { val: role, text: this.t(ROLE_KEYS[role]) }),
       ),
     );
-    roleSelect.value = "member";
+    roleSelect.value = this.inviteRoleDraft;
 
     const panel = el(
       "section",
@@ -632,6 +726,7 @@ class AdminSettingsSection {
     if (!result) return;
     this.inviteToken = result.data.token;
     this.inviteTokenEmail = result.data.invitation.email;
+    this.inviteEmailDraft = "";
     emailInput.value = "";
     this.notice = this.t("admin.invitations.created");
     this.error = "";
@@ -674,6 +769,13 @@ class AdminSettingsSection {
         cls: "prood-select",
         disabled: this.busy,
         attrs: { name: "signupMode", "data-signup-mode": true },
+        on: {
+          change: () => {
+            this.signupModeDraft = modeSelect.value as
+              | "invite_only"
+              | "allowed_domains";
+          },
+        },
       },
       el("option", { val: "invite_only", text: this.t("admin.signup.inviteOnly") }),
       el("option", {
@@ -681,16 +783,21 @@ class AdminSettingsSection {
         text: this.t("admin.signup.allowedDomains"),
       }),
     );
-    modeSelect.value = this.policy.signupMode;
+    modeSelect.value = this.signupModeDraft ?? this.policy.signupMode;
     const domainsInput = el("input", {
       id: "prood-signup-domains",
       type: "text",
       cls: "prood-input prood-mono",
-      val: this.policy.allowedDomains.join(", "),
+      val: this.signupDomainsDraft ?? this.policy.allowedDomains.join(", "),
       attrs: {
         name: "allowedDomains",
         "data-signup-domains": true,
         placeholder: "example.com, team.example.org",
+      },
+      on: {
+        input: () => {
+          this.signupDomainsDraft = domainsInput.value;
+        },
       },
     });
     panel.append(
@@ -747,6 +854,8 @@ class AdminSettingsSection {
     );
     if (!result) return;
     this.policy = result.data.policy;
+    this.signupModeDraft = null;
+    this.signupDomainsDraft = null;
     this.notice = this.t("admin.signup.saved");
     this.error = "";
     this.render();
@@ -767,9 +876,15 @@ class AdminSettingsSection {
         required: true,
         cls: "prood-input prood-mono",
         placeholder: "usr_...",
+        val: this.projectMemberUserDraft,
         attrs: {
           name: "userId",
           "data-project-member-user-id": true,
+        },
+        on: {
+          input: () => {
+            this.projectMemberUserDraft = userIdInput.value;
+          },
         },
       });
       const roleSelect = el(
@@ -778,12 +893,17 @@ class AdminSettingsSection {
           id: "prood-project-member-add-role",
           cls: "prood-select",
           attrs: { name: "role", "data-project-member-add-role": true },
+          on: {
+            change: () => {
+              this.projectMemberRoleDraft = roleSelect.value as ProjectRole;
+            },
+          },
         },
         ...ROLES.map((role) =>
           el("option", { val: role, text: this.t(ROLE_KEYS[role]) }),
         ),
       );
-      roleSelect.value = "member";
+      roleSelect.value = this.projectMemberRoleDraft;
       panel.append(
         el(
           "form",
@@ -872,7 +992,7 @@ class AdminSettingsSection {
           select.addEventListener("change", () => {
             void this.changeProjectRole(
               projectId,
-              member.userId,
+              member,
               select.value as ProjectRole,
             );
           });
@@ -932,6 +1052,7 @@ class AdminSettingsSection {
   ): Promise<void> {
     const result = await this.run(() => addProjectMember(projectId, { userId, role }));
     if (!result) return;
+    this.projectMemberUserDraft = "";
     input.value = "";
     this.notice = this.t("admin.projectMembers.added");
     this.error = "";
@@ -940,11 +1061,13 @@ class AdminSettingsSection {
 
   private async changeProjectRole(
     projectId: ProjectId,
-    userId: UserId,
+    member: ProjectMemberDto,
     role: ProjectRole,
   ): Promise<void> {
     const result = await this.run(() =>
-      updateProjectMemberRole(projectId, userId, { role }),
+      member.projectRole === null
+        ? addProjectMember(projectId, { userId: member.userId, role })
+        : updateProjectMemberRole(projectId, member.userId, { role }),
     );
     if (!result) return;
     this.notice = this.t("admin.members.roleChanged");
@@ -1002,10 +1125,16 @@ class AdminSettingsSection {
         required: true,
         cls: "prood-input",
         placeholder: this.t("admin.projectStatuses.namePlaceholder"),
+        val: this.statusNameDraft,
         attrs: {
           name: "name",
           maxlength: 80,
           "data-project-status-name": true,
+        },
+        on: {
+          input: () => {
+            this.statusNameDraft = nameInput.value;
+          },
         },
       });
       const categorySelect = el(
@@ -1014,6 +1143,11 @@ class AdminSettingsSection {
           id: "prood-project-status-category",
           cls: "prood-select",
           attrs: { name: "category", "data-project-status-category": true },
+          on: {
+            change: () => {
+              this.statusCategoryDraft = categorySelect.value as StatusCategory;
+            },
+          },
         },
         ...CATEGORIES.map((category) =>
           el("option", {
@@ -1022,7 +1156,7 @@ class AdminSettingsSection {
           }),
         ),
       );
-      categorySelect.value = "todo";
+      categorySelect.value = this.statusCategoryDraft;
       panel.append(
         el(
           "form",
@@ -1080,6 +1214,7 @@ class AdminSettingsSection {
       createProjectStatus(projectId, { name, category }),
     );
     if (!result) return;
+    this.statusNameDraft = "";
     input.value = "";
     this.notice = this.t("admin.projectStatuses.created");
     this.error = "";
@@ -1135,8 +1270,21 @@ class AdminSettingsSection {
   }
 }
 
+const cachedSections = new WeakMap<Document, AdminSettingsSection>();
+
 export function renderAdminSettingsSection(
   options: AdminSettingsSectionOptions,
 ): HTMLElement {
-  return new AdminSettingsSection(options).element;
+  const doc = typeof document !== "undefined" ? document : null;
+  if (!doc) {
+    return new AdminSettingsSection(options).element;
+  }
+  const existing = cachedSections.get(doc);
+  if (existing && existing.matchesScope(options)) {
+    existing.sync(options);
+    return existing.element;
+  }
+  const next = new AdminSettingsSection(options);
+  cachedSections.set(doc, next);
+  return next.element;
 }

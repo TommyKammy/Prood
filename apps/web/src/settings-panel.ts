@@ -3,12 +3,13 @@ import type {
   ProjectDto,
   WorkspaceSettingsDto,
 } from "@prood/contracts";
-import type { StatusId, WorkspaceId, WorkspaceRole } from "@prood/domain";
+import type { StatusId, UserId, WorkspaceId, WorkspaceRole } from "@prood/domain";
 import { renderAdminSettingsSection } from "./admin-settings-section.js";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
 
 export interface SettingsPanelOptions {
+  userId?: UserId;
   workspaceRole: WorkspaceRole | null;
   workspaceId?: WorkspaceId;
   isInstanceAdmin?: boolean;
@@ -45,6 +46,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
     isWsAdmin && opts.workspaceSettings !== null && !opts.savingWorkspace;
   const adminSection = opts.workspaceId
     ? renderAdminSettingsSection({
+        userId: opts.userId,
         workspaceId: opts.workspaceId,
         workspaceRole: opts.workspaceRole,
         project: opts.project,

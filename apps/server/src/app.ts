@@ -218,22 +218,10 @@ export function createApp(deps: AppDeps): Hono {
           const authSubject = payload?.user?.id;
           const signUpEmail = payload?.user?.email;
           if (
-            identityUseCases &&
             typeof authSubject === "string" &&
             typeof signUpEmail === "string"
           ) {
-            const rawExpiresAt = payload?.session?.expiresAt;
-            const expiresAt =
-              rawExpiresAt instanceof Date
-                ? rawExpiresAt.toISOString()
-                : typeof rawExpiresAt === "string"
-                  ? rawExpiresAt
-                  : new Date(Date.now() + 86_400_000).toISOString();
-            const proodUser = await identityUseCases.resolveProodUser({
-              sessionId:
-                typeof payload?.session?.id === "string"
-                  ? payload.session.id
-                  : "sign-up",
+            const consumed = await workUseCases.completeInvitedSignUp({
               authProvider: "better-auth",
               authSubject,
               email: signUpEmail,
@@ -242,13 +230,8 @@ export function createApp(deps: AppDeps): Hono {
                 typeof payload?.user?.name === "string"
                   ? payload.user.name
                   : signUpEmail,
-              expiresAt,
-            });
-            const consumed = await workUseCases.consumeInvitationForUser(
-              proodUser.id,
-              signUpEmail,
               inviteToken,
-            );
+            });
             if (!consumed.ok) {
               await auth.deleteCredentialUser?.(authSubject).catch(() => undefined);
               await recordAuthFailure(path, "SIGNUP_RESTRICTED");

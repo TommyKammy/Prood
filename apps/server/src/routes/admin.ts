@@ -97,6 +97,13 @@ export function registerAdminRoutes(
     if (!body) {
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
     }
+    const requestInput: AcceptInvitationRequest = {
+      token: body.token,
+      ...(body.displayName !== undefined
+        ? { displayName: body.displayName }
+        : {}),
+      ...(body.password !== undefined ? { password: body.password } : {}),
+    };
     const session = await auth.getSession(c.req.raw.headers);
     if (session) {
       if (!identityUseCases) {
@@ -107,12 +114,12 @@ export function registerAdminRoutes(
         return actorResult.response;
       }
       const result = await workUseCases.acceptInvitation(
-        { ...body, existingActor: actorResult.actor },
+        { ...requestInput, existingActor: actorResult.actor },
         auth,
       );
       return sendWorkResult(c, result, 201);
     }
-    const result = await workUseCases.acceptInvitation(body, auth);
+    const result = await workUseCases.acceptInvitation(requestInput, auth);
     return sendWorkResult(c, result, 201);
   });
 

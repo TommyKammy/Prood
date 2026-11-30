@@ -2462,4 +2462,177 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
     },
     60_000,
   );
+
+  it(
+    "ignores caller-supplied existingActor on anonymous invitation acceptance, supports pre-workspace admin password reset, and rolls back Prood user on failed invited signup",
+    async () => {
+      const ctx = await createIsolatedDb();
+      const db = ctx.openClient();
+      await db.migrate();
+      const server = await startTestHttpServer(db);
+
+      // 1) Bootstrap initial admin WITHOUT creating any workspace yet, then recover password via CLI.
+      const bootstrap = await server.bootstrapAdmin();
+      const preWsReset = await server.runCli([
+        "admin",
+        "reset-password-token",
+        "--email",
+        ADMIN_EMAIL,
+      ]);
+      expect(preWsReset.code).toBe(0);
+      expect(typeof preWsReset.json.token).toBe("string");
+      const newAdminPassword = "recovered-before-workspace-123";
+      const resetComplete = await server.request(
+        "/api/v1/auth/password-reset/complete",
+        {
+          method: "POST",
+          json: {
+            token: preWsReset.json.token,
+            newPassword: newAdminPassword,
+          },
+        },
+      );
+      expect(resetComplete.status).toBe(200);
+      const recoveredSignIn = await server.signIn(ADMIN_EMAIL, newAdminPassword);
+      expect(recoveredSignIn.status).toBe(200);
+      const adminJar = recoveredSignIn.jar;
+
+      // Create workspace A and workspace B for the next checks.
+      const wsARes = await server.webJson<CreateWorkspaceResponse>(
+        "/api/v1/workspaces",
+        adminJar,
+        {
+          method: "POST",
+          json: { name: "WS Alpha", slug: "ws-alpha" },
+        },
+      );
+      expect(wsARes.status).toBe(201);
+      const wsA = wsARes.data.workspace.id;
+
+      const wsBRes = await server.webJson<CreateWorkspaceResponse>(
+        "/api/v1/workspaces",
+        adminJar,
+        {
+          method: "POST",
+          json: { name: "WS Beta", slug: "ws-beta" },
+        },
+      );
+      expect(wsBRes.status).toBe(201);
+      const wsB = wsBRes.data.workspace.id;
+
+      // 2) Existing user in WS Alpha is invited to WS Beta; an unauthenticated caller
+      //    sending spoofed existingActor must be rejected and leave the invitation intact.
+      const invAlpha = await server.webJson<CreateWorkspaceInvitationResponse>(
+        `/api/v1/workspaces/${wsA}/invitations`,
+        adminJar,
+        {
+          method: "POST",
+          json: { email: "victim@example.com", role: "member" },
+        },
+      );
+      expect(invAlpha.status).toBe(201);
+      const acceptAlpha = await server.request("/api/v1/invitations/accept", {
+        method: "POST",
+        json: {
+          token: invAlpha.data.token,
+          displayName: "Victim User",
+          password: MEMBER_PASSWORD,
+        },
+      });
+      expect(acceptAlpha.status).toBe(201);
+      const victimUserId = (
+        (await acceptAlpha.json()) as { user: { id: string } }
+      ).user.id;
+
+      const invBeta = await server.webJson<CreateWorkspaceInvitationResponse>(
+        `/api/v1/workspaces/${wsB}/invitations`,
+        adminJar,
+        {
+          method: "POST",
+          json: { email: "victim@example.com", role: "admin" },
+        },
+      );
+      expect(invBeta.status).toBe(201);
+
+      const spoofedAccept = await server.request("/api/v1/invitations/accept", {
+        method: "POST",
+        json: {
+          token: invBeta.data.token,
+          existingActor: {
+            userId: victimUserId,
+            actorType: "user",
+            channel: "web",
+          },
+        },
+      });
+      expect(spoofedAccept.status).toBe(400);
+
+      // Victim is NOT in WS Beta yet, and can still legitimately accept while signed in.
+      const betaMembersBefore = await server.webJson<WorkspaceMemberListResponse>(
+        `/api/v1/workspaces/${wsB}/members`,
+        adminJar,
+      );
+      expect(
+        betaMembersBefore.data.members.some((m) => m.userId === victimUserId),
+      ).toBe(false);
+
+      const victimSignIn = await server.signIn("victim@example.com");
+      expect(victimSignIn.status).toBe(200);
+      const legitimateAccept = await server.webJson(
+        "/api/v1/invitations/accept",
+        victimSignIn.jar,
+        {
+          method: "POST",
+          json: { token: invBeta.data.token },
+        },
+      );
+      expect(legitimateAccept.status).toBe(201);
+
+      // 3) In allowed_domains mode, signing up via /api/auth/sign-up/email with an
+      //    invalid inviteToken fails and leaves NO orphaned Prood user or auth_identity,
+      //    so subsequent anonymous invitation acceptance succeeds.
+      const policyRes = await server.webJson<InstanceSignupPolicyResponse>(
+        "/api/v1/admin/settings/signup-policy",
+        adminJar,
+        {
+          method: "PATCH",
+          json: { signupMode: "allowed_domains", allowedDomains: ["example.com"] },
+        },
+      );
+      expect(policyRes.status).toBe(200);
+
+      const failedSignUp = await server.signUp(
+        "rollback-user@example.com",
+        "Rollback User",
+        MEMBER_PASSWORD,
+        { inviteToken: "invalid-invite-token" },
+      );
+      expect(failedSignUp.status).toBe(403);
+
+      const orphanedUser = await db.uow.run((repos) =>
+        repos.users.findByEmail("rollback-user@example.com"),
+      );
+      expect(orphanedUser).toBeNull();
+
+      const validInv = await server.webJson<CreateWorkspaceInvitationResponse>(
+        `/api/v1/workspaces/${wsA}/invitations`,
+        adminJar,
+        {
+          method: "POST",
+          json: { email: "rollback-user@example.com", role: "member" },
+        },
+      );
+      expect(validInv.status).toBe(201);
+      const retryAccept = await server.request("/api/v1/invitations/accept", {
+        method: "POST",
+        json: {
+          token: validInv.data.token,
+          displayName: "Rollback User",
+          password: MEMBER_PASSWORD,
+        },
+      });
+      expect(retryAccept.status).toBe(201);
+    },
+    60_000,
+  );
 });

@@ -1520,6 +1520,7 @@ export class ProodShellElement extends BaseElement {
         } else {
           content.appendChild(
             this.renderSettingsFn({
+              userId: user.id,
               workspaceRole: activeMembership?.role ?? null,
               workspaceId: this.activeWorkspaceId ?? undefined,
               isInstanceAdmin: Boolean(user.isInstanceAdmin),

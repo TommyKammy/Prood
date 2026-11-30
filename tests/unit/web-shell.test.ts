@@ -4410,4 +4410,265 @@ describe("@prood/web authenticated invitation acceptance", () => {
       "signed-in user lands directly on the workspace shell instead of /invite",
     );
   });
+
+  it("upserts implicit project members via POST when changing role and preserves admin tokens & form drafts across shell rerenders", async () => {
+    const adminId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(141));
+    const implicitUserId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(142));
+    const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(143));
+    const projA = generateEntityId("prj", 1_795_000_000_000, new Uint8Array(10).fill(144));
+    const statusTodo = generateEntityId("sts", 1_795_000_000_000, new Uint8Array(10).fill(145));
+    const now = "2026-11-30T12:00:00.000Z";
+    let upsertCalls: Array<{ userId?: string; role?: string }> = [];
+    let patchCalls = 0;
+    let implicitPromoted = false;
+    let invitePosts = 0;
+
+    const { win, doc } = await mountMockedShell(async (path, init) => {
+      const method = init?.method ?? "GET";
+      if (path === "/api/v1/me") {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          user: {
+            id: adminId,
+            email: "admin@example.com",
+            displayName: "Admin",
+            isInstanceAdmin: true,
+          },
+          memberships: [
+            {
+              membershipId: makeMembershipId(221),
+              workspaceId: wksA,
+              workspaceSlug: "ws-a",
+              workspaceName: "WS A",
+              role: "admin",
+            },
+          ],
+        } satisfies MeResponse);
+      }
+      if (path === `/api/v1/workspaces/${wksA}/projects`) {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          projects: [
+            {
+              id: projA,
+              workspaceId: wksA,
+              kind: "general",
+              visibility: "workspace",
+              name: "Workspace Visible",
+              description: "",
+              myRole: "admin",
+              statuses: [
+                {
+                  id: statusTodo,
+                  projectId: projA,
+                  name: "Todo",
+                  category: "todo",
+                  position: 0,
+                },
+              ],
+              archivedAt: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          ],
+        });
+      }
+      if (path === `/api/v1/workspaces/${wksA}/settings`) {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          settings: {
+            workspaceId: wksA,
+            defaultLocale: "en",
+            devProjectsEnabled: false,
+            timezone: "UTC",
+            updatedAt: now,
+          } satisfies WorkspaceSettingsDto,
+        });
+      }
+      if (path === `/api/v1/projects/${projA}/tasks`) {
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, tasks: [] });
+      }
+      if (path === `/api/v1/projects/${projA}/dev-settings`) {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          allowed: false,
+          canManage: true,
+          dev: null,
+          statuses: [
+            {
+              id: statusTodo,
+              projectId: projA,
+              name: "Todo",
+              category: "todo",
+              position: 0,
+            },
+          ],
+        });
+      }
+      if (path === `/api/v1/workspaces/${wksA}/members` && method === "GET") {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          members: [
+            {
+              membershipId: makeMembershipId(221),
+              workspaceId: wksA,
+              userId: adminId,
+              email: "admin@example.com",
+              displayName: "Admin",
+              role: "admin",
+              disabledAt: null,
+              isInstanceAdmin: true,
+              createdAt: now,
+            },
+            {
+              membershipId: makeMembershipId(222),
+              workspaceId: wksA,
+              userId: implicitUserId,
+              email: "implicit@example.com",
+              displayName: "Implicit Member",
+              role: "member",
+              disabledAt: null,
+              isInstanceAdmin: false,
+              createdAt: now,
+            },
+          ],
+        });
+      }
+      if (path === `/api/v1/workspaces/${wksA}/invitations` && method === "GET") {
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, invitations: [] });
+      }
+      if (path === `/api/v1/workspaces/${wksA}/invitations` && method === "POST") {
+        invitePosts += 1;
+        return jsonResponse(
+          {
+            contractVersion: CONTRACT_VERSION,
+            token: "one-time-invite-secret-token",
+            invitation: {
+              id: generateEntityId("inv", 1_795_000_000_000, new Uint8Array(10).fill(146)),
+              workspaceId: wksA,
+              email: "fresh@example.com",
+              role: "member",
+              invitedBy: adminId,
+              expiresAt: now,
+              acceptedAt: null,
+              revokedAt: null,
+              createdAt: now,
+            },
+          },
+          201,
+        );
+      }
+      if (path === "/api/v1/admin/settings/signup-policy" && method === "GET") {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          policy: {
+            signupMode: "invite_only",
+            allowedDomains: [],
+            updatedAt: now,
+          },
+        });
+      }
+      if (path === `/api/v1/projects/${projA}/members` && method === "GET") {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          members: [
+            {
+              userId: implicitUserId,
+              email: "implicit@example.com",
+              displayName: "Implicit Member",
+              workspaceRole: "member",
+              projectRole: implicitPromoted ? "admin" : null,
+              effectiveRole: implicitPromoted ? "admin" : "member",
+            },
+          ],
+        });
+      }
+      if (path === `/api/v1/projects/${projA}/members` && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          userId?: string;
+          role?: string;
+        };
+        upsertCalls.push(body);
+        implicitPromoted = true;
+        return jsonResponse(
+          {
+            contractVersion: CONTRACT_VERSION,
+            member: {
+              userId: implicitUserId,
+              email: "implicit@example.com",
+              displayName: "Implicit Member",
+              workspaceRole: "member",
+              projectRole: body.role ?? "admin",
+              effectiveRole: body.role ?? "admin",
+            },
+          },
+          201,
+        );
+      }
+      if (
+        path === `/api/v1/projects/${projA}/members/${implicitUserId}` &&
+        method === "PATCH"
+      ) {
+        patchCalls += 1;
+        return jsonResponse({ error: "should not patch implicit member" }, 404);
+      }
+      throw new Error(`Unexpected request: ${method} ${path}`);
+    });
+
+    await waitForCondition(
+      () => doc.querySelector('[data-nav-view="settings"]') !== null,
+      "settings nav ready",
+    );
+    doc.querySelector<HTMLButtonElement>('[data-nav-view="settings"]')!.click();
+
+    await waitForCondition(
+      () =>
+        doc.querySelector<HTMLSelectElement>(
+          `[data-project-member-row="${implicitUserId}"] [data-project-member-role-select]`,
+        ) !== null,
+      "implicit project member row rendered",
+    );
+
+    // 1) Changing an implicit project member's role must use POST upsert, not PATCH.
+    const roleSelect = doc.querySelector<HTMLSelectElement>(
+      `[data-project-member-row="${implicitUserId}"] [data-project-member-role-select]`,
+    )!;
+    roleSelect.value = "admin";
+    roleSelect.dispatchEvent(new win.Event("change") as unknown as Event);
+
+    await waitForCondition(() => upsertCalls.length === 1, "implicit member upserted via POST");
+    expect(patchCalls).toBe(0);
+    expect(upsertCalls[0]).toEqual({ userId: implicitUserId, role: "admin" });
+
+    // 2) Create an invitation token and type a draft workspace name, then force a shell rerender.
+    const inviteEmail = doc.querySelector<HTMLInputElement>("[data-invite-email]")!;
+    inviteEmail.value = "fresh@example.com";
+    inviteEmail.dispatchEvent(new win.Event("input") as unknown as Event);
+    doc
+      .querySelector<HTMLFormElement>("[data-invite-form]")!
+      .dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+
+    await waitForCondition(
+      () =>
+        invitePosts === 1 &&
+        doc.querySelector("[data-onetime-invite-token]")?.textContent ===
+          "one-time-invite-secret-token",
+      "one-time invite token displayed",
+    );
+
+    const wsNameInput = doc.querySelector<HTMLInputElement>("[data-create-workspace-name]")!;
+    wsNameInput.value = "Draft Workspace Name";
+    wsNameInput.dispatchEvent(new win.Event("input") as unknown as Event);
+
+    // Trigger a shell rerender (e.g., theme toggle / shell.render()) while staying in settings.
+    const themeToggle = doc.querySelector<HTMLButtonElement>("[data-theme-toggle]")!;
+    themeToggle.click();
+
+    expect(doc.querySelector("[data-onetime-invite-token]")?.textContent).toBe(
+      "one-time-invite-secret-token",
+    );
+    expect(
+      doc.querySelector<HTMLInputElement>("[data-create-workspace-name]")?.value,
+    ).toBe("Draft Workspace Name");
+  });
 });

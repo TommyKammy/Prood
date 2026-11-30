@@ -2063,6 +2063,153 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       return result;
     },
 
+    async completeInvitedSignUp(input: {
+      authProvider: string;
+      authSubject: string;
+      email: string;
+      emailVerified: boolean;
+      name: string;
+      inviteToken: string;
+    }): Promise<WorkUseCaseResult<AcceptInvitationResponse>> {
+      const normalizedEmail = normalizeValidEmail(input.email);
+      const token =
+        typeof input.inviteToken === "string" ? input.inviteToken.trim() : "";
+      if (!normalizedEmail || !token) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const nowIso = deps.clock.now().toISOString();
+
+      const result = await runWorkTx(trackedUow, async (repos) => {
+        const invitation = await findUsableInvitationByToken(
+          repos,
+          token,
+          nowIso,
+        );
+        if (
+          !invitation ||
+          normalizeEmail(invitation.email) !== normalizedEmail
+        ) {
+          return fail(403, "FORBIDDEN", "error.invitationInvalid");
+        }
+        const workspace = await repos.workspaces.findById(
+          invitation.workspaceId,
+        );
+        if (!workspace) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        let user = await repos.users.findByAuthIdentity(
+          input.authProvider,
+          input.authSubject,
+        );
+        if (user) {
+          if (user.disabledAt != null) {
+            return fail(403, "FORBIDDEN", "error.forbidden");
+          }
+          if (normalizeEmail(user.email) !== normalizedEmail) {
+            return fail(403, "FORBIDDEN", "error.invitationEmailMismatch");
+          }
+        } else {
+          const existingByEmail = await repos.users.findByEmail(normalizedEmail);
+          if (existingByEmail) {
+            if (existingByEmail.disabledAt != null) {
+              return fail(403, "FORBIDDEN", "error.forbidden");
+            }
+            if (!input.emailVerified) {
+              return fail(403, "FORBIDDEN", "error.forbidden");
+            }
+            user = existingByEmail;
+          } else {
+            const displayName = input.name.trim() || normalizedEmail;
+            user = await repos.users.create({
+              id: deps.idGenerator.next("usr"),
+              email: normalizedEmail,
+              displayName,
+              createdAt: nowIso,
+            });
+          }
+          await repos.users.linkAuthIdentity({
+            authProvider: input.authProvider,
+            authSubject: input.authSubject,
+            userId: user.id,
+            createdAt: nowIso,
+          });
+        }
+
+        const existingMembership =
+          await repos.memberships.findByWorkspaceAndUser(
+            workspace.id,
+            user.id,
+          );
+        if (existingMembership) {
+          throw new RollbackWorkResultError(
+            fail(409, "CONFLICT", "error.alreadyWorkspaceMember"),
+          );
+        }
+        const consumed = await repos.workspaceInvitations.consumeById(
+          invitation.id,
+          nowIso,
+          user.id,
+        );
+        if (!consumed) {
+          throw new RollbackWorkResultError(
+            fail(403, "FORBIDDEN", "error.invitationInvalid"),
+          );
+        }
+        const membership = await repos.memberships.create({
+          id: deps.idGenerator.next("mbr"),
+          workspaceId: workspace.id,
+          userId: user.id,
+          role: invitation.role,
+          createdAt: nowIso,
+        });
+        await appendOutbox(repos, {
+          workspaceId: workspace.id,
+          projectId: null,
+          eventType: "workspace.invitation.accepted",
+          action: "workspace.invitation.accept",
+          outcome: "succeeded",
+          actor: actorForUser(user),
+          targetType: "invitation",
+          targetId: invitation.id,
+          reasonCode: null,
+          payload: {
+            invitationId: invitation.id,
+            workspaceId: workspace.id,
+            userId: user.id,
+            role: membership.role,
+          },
+        });
+        await appendRealtimeChange(repos, {
+          workspaceId: workspace.id,
+          projectId: null,
+          eventType: "workspace.member.updated",
+          targetType: "user",
+          targetId: user.id,
+          actor: actorForUser(user),
+          payload: { userId: user.id, role: membership.role },
+        });
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          workspace: {
+            id: workspace.id,
+            slug: workspace.slug,
+            name: workspace.name,
+          },
+          membership: {
+            id: membership.id,
+            role: membership.role,
+          },
+          user: toAuthUserSummary(user),
+        });
+      });
+
+      if (result.ok) {
+        deps.realtimeHub?.notify(result.data.workspace.id);
+      }
+      return result;
+    },
+
     async consumeInvitationForUser(
       userId: UserId,
       email: string,
@@ -2554,7 +2701,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
 
     async issuePasswordResetToken(
       actor: AuditActorContext,
-      workspaceId: WorkspaceId,
+      workspaceId: WorkspaceId | null,
       targetUserId: UserId,
       input: IssuePasswordResetTokenRequest = {},
     ): Promise<WorkUseCaseResult<IssuePasswordResetTokenResponse>> {
@@ -2582,9 +2729,13 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         if (!isActiveUser(actorUser)) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
-        const workspace = await repos.workspaces.findById(workspaceId);
-        if (!workspace) {
-          return fail(404, "NOT_FOUND", "error.notFound");
+        if (workspaceId !== null) {
+          const workspace = await repos.workspaces.findById(workspaceId);
+          if (!workspace) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+        } else if (!actorUser.isInstanceAdmin) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const targetUser = await repos.users.findById(targetUserId);
         if (!targetUser) {
@@ -2593,26 +2744,27 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         if (targetUser.disabledAt != null) {
           return fail(409, "CONFLICT", "error.userDisabled");
         }
-        const targetMembership =
-          await repos.memberships.findByWorkspaceAndUser(
-            workspaceId,
-            targetUserId,
-          );
         if (!actorUser.isInstanceAdmin) {
+          const scopedWorkspaceId = workspaceId!;
           const actorMembership =
             await repos.memberships.findByWorkspaceAndUser(
-              workspaceId,
+              scopedWorkspaceId,
               actorUser.id,
             );
           if (!actorMembership || actorMembership.role !== "admin") {
             return fail(403, "FORBIDDEN", "error.forbidden");
           }
+          const targetMembership =
+            await repos.memberships.findByWorkspaceAndUser(
+              scopedWorkspaceId,
+              targetUserId,
+            );
           if (!targetMembership) {
             return fail(404, "NOT_FOUND", "error.notFound");
           }
           if (targetUser.isInstanceAdmin) {
             await appendOutbox(repos, {
-              workspaceId,
+              workspaceId: scopedWorkspaceId,
               projectId: null,
               eventType: "user.password_reset_token.denied",
               action: "user.password_reset_token.issue",
