@@ -367,9 +367,13 @@ export function createShellRealtimeController(
           ev.task ? host.formatTaskNotice(ev.task.title) : undefined,
         );
       } else if (ev.eventType.indexOf("task.") !== 0) {
-        const wsId = host.getActiveWorkspaceId();
-        if (wsId) {
-          host.reloadWorkspace(wsId);
+        if (ev.eventType === "workspace.member.updated") {
+          host.refreshSession();
+        } else {
+          const wsId = host.getActiveWorkspaceId();
+          if (wsId) {
+            host.reloadWorkspace(wsId);
+          }
         }
       }
       if (applied.needsReload && activeProjectId) {

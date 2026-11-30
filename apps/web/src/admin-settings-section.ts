@@ -530,6 +530,10 @@ class AdminSettingsSection {
     if (!result) return;
     this.notice = this.t("admin.members.roleChanged");
     this.error = "";
+    if (userId === this.options.userId) {
+      this.options.onRefreshSession?.();
+      return;
+    }
     await this.load();
   }
 
@@ -561,6 +565,10 @@ class AdminSettingsSection {
     }
     this.notice = this.t("admin.members.removed");
     this.error = "";
+    if (member.userId === this.options.userId) {
+      this.options.onRefreshSession?.();
+      return;
+    }
     await this.load();
   }
 

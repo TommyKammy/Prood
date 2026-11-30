@@ -2459,6 +2459,59 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         repos.memberships.countActiveAdmins(workspaceId),
       );
       expect(remainingAfterRemoveVsDisable).toBe(1);
+
+      // 3) Disabled workspace admins do not count toward active admins, so they can be
+      //    demoted and removed while one active admin remains, whereas the sole active
+      //    admin still cannot be demoted or removed.
+      if (removeVsDisableResults[0]!.status === 200) {
+        // admin1 was removed while admin2 remained active: re-add admin1 as admin, then disable admin2.
+        const readd = await server.webJson(
+          `/api/v1/workspaces/${workspaceId}/members`,
+          admin2SignIn.jar,
+          { method: "POST", json: { userId: admin1UserId, role: "admin" } },
+        );
+        expect(readd.status).toBe(201);
+        const disableAdmin2 = await server.webJson(
+          `/api/v1/workspaces/${workspaceId}/members/${admin2UserId}/disable`,
+          bootstrap.jar,
+          { method: "POST", json: { disabled: true } },
+        );
+        expect(disableAdmin2.status).toBe(200);
+      }
+
+      // Active admin1 is now the sole active admin; demoting disabled admin2 must succeed.
+      const demoteDisabled = await server.webJson<WorkspaceMemberResponse>(
+        `/api/v1/workspaces/${workspaceId}/members/${admin2UserId}`,
+        admin1SignIn.jar,
+        { method: "PATCH", json: { role: "member" } },
+      );
+      expect(demoteDisabled.status).toBe(200);
+
+      // Promote disabled admin2 back to admin, then remove disabled admin2 -> must succeed.
+      const repromoteDisabled = await server.webJson<WorkspaceMemberResponse>(
+        `/api/v1/workspaces/${workspaceId}/members/${admin2UserId}`,
+        admin1SignIn.jar,
+        { method: "PATCH", json: { role: "admin" } },
+      );
+      expect(repromoteDisabled.status).toBe(200);
+
+      const removeDisabled = await server.webJson(
+        `/api/v1/workspaces/${workspaceId}/members/${admin2UserId}`,
+        admin1SignIn.jar,
+        { method: "DELETE" },
+      );
+      expect(removeDisabled.status).toBe(200);
+
+      // Sole active admin1 still cannot be demoted or removed.
+      const demoteLastActive = await server.webJson<ApiErrorResponse>(
+        `/api/v1/workspaces/${workspaceId}/members/${admin1UserId}`,
+        admin1SignIn.jar,
+        { method: "PATCH", json: { role: "member" } },
+      );
+      expect(demoteLastActive.status).toBe(409);
+      expect(demoteLastActive.data.error.messageKey).toBe(
+        "error.lastWorkspaceAdmin",
+      );
     },
     60_000,
   );

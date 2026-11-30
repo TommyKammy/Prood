@@ -4671,4 +4671,85 @@ describe("@prood/web authenticated invitation acceptance", () => {
       doc.querySelector<HTMLInputElement>("[data-create-workspace-name]")?.value,
     ).toBe("Draft Workspace Name");
   });
+
+  it("refreshes session memberships when realtime emits workspace.member.updated", async () => {
+    const { createShellRealtimeController } = await import(
+      "../../apps/web/src/realtime.js"
+    );
+    const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(151));
+    const projA = generateEntityId("prj", 1_795_000_000_000, new Uint8Array(10).fill(152));
+    const listeners = new Map<string, Array<(ev: unknown) => void>>();
+    const OriginalEventSource = globalThis.EventSource;
+    class FakeEventSource {
+      readyState = 1;
+      constructor(_url: string) {}
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
+
+    let refreshCount = 0;
+    let reloadCount = 0;
+    try {
+      const controller = createShellRealtimeController({
+        getActiveWorkspaceId: () => wksA,
+        getActiveProjectId: () => projA,
+        getTasks: () => [],
+        setTasks: () => undefined,
+        pushPendingEvent: () => undefined,
+        reloadWorkspace: () => {
+          reloadCount += 1;
+        },
+        reloadProject: () => undefined,
+        refreshSession: () => {
+          refreshCount += 1;
+        },
+        formatTaskNotice: (title) => title,
+      });
+      controller.connect(wksA);
+
+      for (const listener of listeners.get("change") ?? []) {
+        listener({
+          lastEventId: "1:1",
+          data: JSON.stringify({
+            cursor: "1:1",
+            workspaceId: wksA,
+            projectId: null,
+            eventType: "workspace.member.updated",
+            targetType: "user",
+            targetId: "usr_test",
+          }),
+        });
+      }
+      expect(refreshCount).toBe(1);
+      expect(reloadCount).toBe(0);
+
+      for (const listener of listeners.get("change") ?? []) {
+        listener({
+          lastEventId: "1:2",
+          data: JSON.stringify({
+            cursor: "1:2",
+            workspaceId: wksA,
+            projectId: projA,
+            eventType: "project.updated",
+            targetType: "project",
+            targetId: projA,
+          }),
+        });
+      }
+      expect(refreshCount).toBe(1);
+      expect(reloadCount).toBe(1);
+
+      controller.close();
+    } finally {
+      (globalThis as unknown as { EventSource: unknown }).EventSource =
+        OriginalEventSource;
+    }
+  });
 });

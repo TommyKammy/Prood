@@ -1366,7 +1366,15 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         if (!targetMembership) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (targetMembership.role === "admin" && role !== "admin") {
+        const targetUser = await repos.users.findById(targetUserId);
+        if (!targetUser) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (
+          targetMembership.role === "admin" &&
+          role !== "admin" &&
+          targetUser.disabledAt === null
+        ) {
           const activeAdmins = await repos.memberships.countActiveAdmins(
             workspaceId,
           );
@@ -1393,10 +1401,6 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           nowIso,
         );
         if (!updated) {
-          return fail(404, "NOT_FOUND", "error.notFound");
-        }
-        const targetUser = await repos.users.findById(targetUserId);
-        if (!targetUser) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         await appendOutbox(repos, {
@@ -1470,7 +1474,11 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         if (!targetMembership) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (targetMembership.role === "admin") {
+        const targetUser = await repos.users.findById(targetUserId);
+        if (
+          targetMembership.role === "admin" &&
+          targetUser?.disabledAt === null
+        ) {
           const activeAdmins = await repos.memberships.countActiveAdmins(
             workspaceId,
           );
