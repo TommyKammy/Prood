@@ -48,8 +48,11 @@ export const REALTIME_EVENT_TYPES = new Set<string>([
   "project.created",
   "project.dev_enabled",
   "project.dev_settings.updated",
+  "project.status.created",
   "project.status.updated",
   "project.status.deleted",
+  "project.member.updated",
+  "workspace.member.updated",
   "workspace.settings.updated",
 ]);
 
@@ -213,6 +216,26 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
     ): Promise<OpenSubscriptionResult> {
       const requestedProjectId = options.projectId ?? null;
       return deps.uow.run(async (repos) => {
+        if (actor.userId) {
+          const actorUser = await repos.users.findById(actor.userId);
+          if (!actorUser || actorUser.disabledAt != null) {
+            await recordSubscribeDenial(
+              repos,
+              null,
+              null,
+              actor,
+              "workspace",
+              workspaceId,
+              "FORBIDDEN",
+            );
+            return {
+              ok: false,
+              status: 403,
+              code: "FORBIDDEN",
+              messageKey: "error.forbidden",
+            };
+          }
+        }
         const wsMembership = actor.userId
           ? await repos.memberships.findByWorkspaceAndUser(workspaceId, actor.userId)
           : null;
@@ -322,6 +345,12 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
       const limit = Math.max(1, Math.min(200, Math.trunc(options.limit ?? DEFAULT_POLL_LIMIT)));
 
       return deps.uow.run(async (repos) => {
+        if (actor.userId) {
+          const actorUser = await repos.users.findById(actor.userId);
+          if (!actorUser || actorUser.disabledAt != null) {
+            return { status: "revoked" };
+          }
+        }
         const wsMembership = actor.userId
           ? await repos.memberships.findByWorkspaceAndUser(workspaceId, actor.userId)
           : null;
@@ -412,13 +441,13 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
           }
           const itemCursor = encodeRealtimeCursor(runningCursor);
 
-          if (ev.eventType === "workspace.settings.updated") {
+          if (ev.eventType === "workspace.settings.updated" || ev.eventType === "workspace.member.updated") {
             emitItem(
               {
                 contractVersion: CONTRACT_VERSION,
                 type: "change",
                 eventId: ev.eventId,
-                eventType: "workspace.settings.updated",
+                eventType: ev.eventType as RealtimeChangeKind,
                 workspaceId,
                 projectId: null,
                 occurredAt: ev.occurredAt,
@@ -433,8 +462,10 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             ev.eventType === "project.created" ||
             ev.eventType === "project.dev_enabled" ||
             ev.eventType === "project.dev_settings.updated" ||
+            ev.eventType === "project.status.created" ||
             ev.eventType === "project.status.updated" ||
-            ev.eventType === "project.status.deleted"
+            ev.eventType === "project.status.deleted" ||
+            ev.eventType === "project.member.updated"
           ) {
             const access = await getProjectAccess(ev.projectId);
             if (!access.readable || !access.project) {

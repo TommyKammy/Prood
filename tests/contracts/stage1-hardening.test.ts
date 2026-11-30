@@ -14,6 +14,7 @@ import {
 import type { AuditActorContext } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
+import { enableExampleDomainSignups } from "./v12-helpers.js";
 import {
   createPostgresDatabase,
   createPostgresSchema,
@@ -198,6 +199,7 @@ describe(`Stage 1 review hardening (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const { signUpUser, workUseCases, idGenerator, clock } = createServerHarness(db);
 
     const alice = await signUpUser("alice-oracle@example.com", "Alice");
@@ -405,6 +407,7 @@ describe(`Stage 1 review hardening (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const { signUpUser, workUseCases, idGenerator, clock } = createServerHarness(db);
 
     const alice = await signUpUser("alice-lock@example.com", "Alice Lock");
@@ -499,6 +502,7 @@ describe(`Stage 1 review hardening (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const { request, signUpUser, idGenerator, clock } = createServerHarness(db);
 
     const alice = await signUpUser("alice-http@example.com", "Alice HTTP");

@@ -4,7 +4,7 @@ import {
   type WorkspaceMembershipSummary,
 } from "@prood/contracts";
 import type { AuditActorContext, UserId } from "@prood/domain";
-import { createIdentityUseCases } from "./auth.js";
+import { createIdentityUseCases, UserDisabledError } from "./auth.js";
 import type { IdGenerator } from "./id.js";
 import type { Clock } from "./index.js";
 import type { UnitOfWork, UserRecord } from "./persistence.js";
@@ -72,6 +72,9 @@ export function createMcpIdentityUseCase(deps: McpIdentityUseCaseDeps) {
       if (!user) {
         return null;
       }
+      if (user.disabledAt != null) {
+        throw new UserDisabledError(user.id);
+      }
       const workspaces = includeWorkspaces
         ? await repos.memberships.listSummariesForUser(user.id)
         : [];
@@ -103,6 +106,8 @@ export function createMcpIdentityUseCase(deps: McpIdentityUseCaseDeps) {
         id: profile.user.id as UserId,
         email: profile.user.email,
         displayName: profile.user.displayName,
+        isInstanceAdmin: profile.user.isInstanceAdmin ?? false,
+        disabledAt: profile.user.disabledAt ?? null,
         createdAt: "",
         updatedAt: "",
       },

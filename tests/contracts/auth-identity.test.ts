@@ -12,6 +12,7 @@ import type {
 import { isValidEntityId } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
+import { enableExampleDomainSignups } from "./v12-helpers.js";
 import {
   createPostgresDatabase,
   createPostgresSchema,
@@ -190,8 +191,8 @@ describe(`Better Auth, Prood users & workspace memberships (${targetDb})`, () =>
 
     const v3 = await db.migrate();
     expect(v3).toEqual({
-      appliedVersions: [3, 4, 5, 6, 7, 8, 9, 10, 11],
-      currentVersion: 11,
+      appliedVersions: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+      currentVersion: 12,
     });
 
     const loaded = await db.uow.run((repos) => repos.workspaces.findById(wksId));
@@ -202,6 +203,7 @@ describe(`Better Auth, Prood users & workspace memberships (${targetDb})`, () =>
     const ctx = await createIsolatedAuthDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const { request } = buildTestServer(db);
 
     const jar1 = new CookieJar();
@@ -258,6 +260,7 @@ describe(`Better Auth, Prood users & workspace memberships (${targetDb})`, () =>
     const ctx = await createIsolatedAuthDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const ids = createSystemIdGenerator();
     const wksId = ids.next("wks");
     await db.uow.run((repos) =>
@@ -346,6 +349,7 @@ describe(`Better Auth, Prood users & workspace memberships (${targetDb})`, () =>
     const ctx = await createIsolatedAuthDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const ids = createSystemIdGenerator();
     const wksA = ids.next("wks");
     const wksB = ids.next("wks");
@@ -458,6 +462,7 @@ describe(`Better Auth, Prood users & workspace memberships (${targetDb})`, () =>
     const ctx = await createIsolatedAuthDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const ids = createSystemIdGenerator();
     const wksId = ids.next("wks");
     const preUserId = ids.next("usr");

@@ -48,12 +48,6 @@ const BaseElement =
 export type ShellAuthState = "loading" | "authenticated" | "unauthenticated";
 export type ShellView = "list" | "settings";
 
-const ROLE_LABEL_KEYS: Record<WorkspaceRole, "role.admin" | "role.member" | "role.viewer"> = {
-  admin: "role.admin",
-  member: "role.member",
-  viewer: "role.viewer",
-};
-
 declare const __PROOD_VIEWS_CSS_PATH__: string;
 
 /** Injects the hashed view stylesheet once per document, on demand (CSP-safe). */
@@ -1268,11 +1262,14 @@ export class ProodShellElement extends BaseElement {
     }
 
     const savedFocus = this.rtMod?.captureFocusState(root) ?? null;
-    const { t, formatTaskCount } = this.i18n;
+    const { t } = this.i18n;
     const isConsent = this.isConsentRoute();
     const memberships = this.sessionProfile?.memberships ?? [];
     const activeMembership =
       memberships.find((m) => m.workspaceId === this.activeWorkspaceId) ?? null;
+    const authed = this.authState === "authenticated";
+    const hasSession = authed && this.sessionProfile !== null;
+    const hasWorkspace = hasSession && !isConsent && memberships.length > 0;
 
     if (this.authState !== "loading") {
       ensureViewsStylesheet();
@@ -1281,7 +1278,7 @@ export class ProodShellElement extends BaseElement {
     root.innerHTML = "";
 
     const wsSelect =
-      this.authState === "authenticated" && !isConsent && memberships.length > 0
+      hasWorkspace
         ? el(
             "select",
             {
@@ -1304,7 +1301,7 @@ export class ProodShellElement extends BaseElement {
                 text: t("auth.workspaceItem", {
                   name: m.workspaceName,
                   slug: m.workspaceSlug,
-                  role: t(ROLE_LABEL_KEYS[m.role]),
+                  role: t(`role.${m.role}`),
                 }),
               }),
             ),
@@ -1314,7 +1311,7 @@ export class ProodShellElement extends BaseElement {
     const nav = el(
       "nav",
       { cls: "prood-nav", attrs: { "aria-label": t("aria.mainNavigation") } },
-      ...(this.authState === "authenticated" && !isConsent && memberships.length > 0
+      ...(hasWorkspace
         ? [
             ...(["list", "settings"] as const).map((view) =>
               el("button", {
@@ -1350,10 +1347,7 @@ export class ProodShellElement extends BaseElement {
     const actions = el(
       "div",
       { cls: "prood-actions" },
-      this.authState === "authenticated" &&
-        this.sessionProfile &&
-        !isConsent &&
-        memberships.length > 0
+      hasWorkspace
         ? el(
             "button",
             {
@@ -1366,21 +1360,12 @@ export class ProodShellElement extends BaseElement {
             el("kbd", { cls: "prood-kbd", text: t("nav.searchShortcut") }),
           )
         : null,
-      this.authState === "authenticated" && this.sessionProfile
+      hasSession
         ? el("button", {
             cls: "prood-btn-secondary",
             disabled: this.signingOut,
             text: this.signingOut ? t("auth.signingOut") : t("auth.signOutButton"),
             on: { click: () => void this.signOut() },
-          })
-        : null,
-      this.authState === "authenticated" &&
-        this.sessionProfile &&
-        !isConsent &&
-        memberships.length === 0
-        ? el("button", {
-            cls: "prood-btn-primary",
-            text: t("action.createTask"),
           })
         : null,
       themeToggle,
@@ -1487,7 +1472,14 @@ export class ProodShellElement extends BaseElement {
       if (memberships.length === 0) {
         main.setAttribute("aria-label", t("aria.taskList"));
         if (this.emptyViewMod) {
-          main.append(...this.emptyViewMod.renderEmptyWorkspaceView(this.i18n));
+          main.append(
+            ...this.emptyViewMod.renderEmptyWorkspaceView(this.i18n, {
+              canCreateWorkspace: Boolean(
+                this.sessionProfile?.user.isInstanceAdmin,
+              ),
+              onWorkspaceCreated: () => void this.refreshSession(),
+            }),
+          );
         } else {
           main.appendChild(
             el("p", { cls: "prood-count", text: t("auth.loading") }),
@@ -1513,6 +1505,14 @@ export class ProodShellElement extends BaseElement {
           content.appendChild(
             this.renderSettingsFn({
               workspaceRole: activeMembership?.role ?? null,
+              workspaceId: this.activeWorkspaceId ?? undefined,
+              isInstanceAdmin: Boolean(this.sessionProfile.user.isInstanceAdmin),
+              onRefreshSession: () => void this.refreshSession(),
+              onReloadWorkspace: () => {
+                if (this.activeWorkspaceId) {
+                  void this.loadWorkspaceData(this.activeWorkspaceId, true);
+                }
+              },
               workspaceSettings: this.workspaceSettings,
               project: activeProj,
               devSettings: this.activeDevSettings,

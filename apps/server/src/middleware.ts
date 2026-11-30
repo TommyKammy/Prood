@@ -2,6 +2,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import {
   createIdentityUseCases,
   isEmailVerificationRequiredError,
+  isUserDisabledError,
   type AuthPort,
   type AuthSessionInfo,
   type WorkUseCaseResult,
@@ -196,6 +197,16 @@ export function createActorResolver(
         },
       };
     } catch (error) {
+      if (isUserDisabledError(error)) {
+        await recordAuthFailure(c.req.path, "USER_DISABLED");
+        return {
+          ok: false,
+          response: c.json(
+            errorBody("UNAUTHORIZED", "error.userDisabled"),
+            401,
+          ),
+        };
+      }
       if (isEmailVerificationRequiredError(error)) {
         await recordAuthFailure(c.req.path, "EMAIL_VERIFICATION_REQUIRED");
         return {

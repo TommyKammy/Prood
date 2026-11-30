@@ -5,6 +5,7 @@ import {
   createRealtimeUseCases,
   createWorkUseCases,
   isEmailVerificationRequiredError,
+  isUserDisabledError,
   type AuthPort,
   type Clock,
   type DatabaseHealthPort,
@@ -23,6 +24,7 @@ import {
   errorBody,
   type AppEnv,
 } from "./middleware.js";
+import { registerAdminRoutes } from "./routes/admin.js";
 import { registerAutomationRoutes } from "./routes/automation.js";
 import { registerRealtimeRoutes } from "./routes/realtime.js";
 import { registerWorkRoutes } from "./routes/work.js";
@@ -113,6 +115,7 @@ export function createApp(deps: AppDeps): Hono {
           idGenerator: deps.idGenerator!,
           clock: deps.clock,
           realtimeHub: deps.realtimeHub,
+          auth,
         })
       : null;
     const realtimeUseCases = hasCoreDeps
@@ -156,18 +159,138 @@ export function createApp(deps: AppDeps): Hono {
     }
     api.use("/api/v1/*", createMutatingApiGuardMiddleware(recordAuthFailure));
 
+    async function readClonedJsonBody(
+      request: Request,
+    ): Promise<Record<string, unknown> | null> {
+      try {
+        const parsed = (await request.clone().json()) as unknown;
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return null;
+        }
+        return parsed as Record<string, unknown>;
+      } catch {
+        return null;
+      }
+    }
+
     api.all("/api/auth/*", async (c) => {
+      const method = c.req.method.toUpperCase();
+      const path = c.req.path;
+
+      if (method === "POST" && path === "/api/auth/sign-up/email") {
+        if (!workUseCases) {
+          return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
+        }
+        const body = await readClonedJsonBody(c.req.raw);
+        const email = typeof body?.email === "string" ? body.email : "";
+        const headerToken = c.req.header("x-prood-invite-token")?.trim() ?? "";
+        const bodyToken =
+          typeof body?.inviteToken === "string" ? body.inviteToken.trim() : "";
+        const inviteToken = headerToken || bodyToken;
+        const decision = await workUseCases.checkSignUpAllowed({
+          email,
+          ...(inviteToken ? { inviteToken } : {}),
+        });
+        if (!decision.allowed) {
+          await recordAuthFailure(path, "SIGNUP_RESTRICTED");
+          return c.json(
+            errorBody("FORBIDDEN", "error.signupRestricted"),
+            403,
+          );
+        }
+        const res = await auth.handler(c.req.raw);
+        if (res.ok && inviteToken) {
+          interface SignUpPayload {
+            user?: {
+              id?: unknown;
+              email?: unknown;
+              name?: unknown;
+              emailVerified?: unknown;
+            };
+            session?: { id?: unknown; expiresAt?: unknown };
+          }
+          let payload: SignUpPayload | null = null;
+          try {
+            payload = (await res.clone().json()) as SignUpPayload;
+          } catch {
+            payload = null;
+          }
+          const authSubject = payload?.user?.id;
+          const signUpEmail = payload?.user?.email;
+          if (
+            identityUseCases &&
+            typeof authSubject === "string" &&
+            typeof signUpEmail === "string"
+          ) {
+            const rawExpiresAt = payload?.session?.expiresAt;
+            const expiresAt =
+              rawExpiresAt instanceof Date
+                ? rawExpiresAt.toISOString()
+                : typeof rawExpiresAt === "string"
+                  ? rawExpiresAt
+                  : new Date(Date.now() + 86_400_000).toISOString();
+            const proodUser = await identityUseCases.resolveProodUser({
+              sessionId:
+                typeof payload?.session?.id === "string"
+                  ? payload.session.id
+                  : "sign-up",
+              authProvider: "better-auth",
+              authSubject,
+              email: signUpEmail,
+              emailVerified: Boolean(payload?.user?.emailVerified),
+              name:
+                typeof payload?.user?.name === "string"
+                  ? payload.user.name
+                  : signUpEmail,
+              expiresAt,
+            });
+            const consumed = await workUseCases.consumeInvitationForUser(
+              proodUser.id,
+              signUpEmail,
+              inviteToken,
+            );
+            if (!consumed.ok) {
+              await auth.deleteCredentialUser?.(authSubject).catch(() => undefined);
+              await recordAuthFailure(path, "SIGNUP_RESTRICTED");
+              return c.json(
+                errorBody("FORBIDDEN", "error.signupRestricted"),
+                403,
+              );
+            }
+          }
+        }
+        return res;
+      }
+
+      if (method === "POST" && path === "/api/auth/sign-in/email") {
+        if (workUseCases && deps.uow) {
+          const body = await readClonedJsonBody(c.req.raw);
+          const email = typeof body?.email === "string" ? body.email : "";
+          if (email) {
+            const user = await deps.uow.run((repos) =>
+              repos.users.findByEmail(email),
+            );
+            if (user && user.disabledAt != null) {
+              await recordAuthFailure(path, "USER_DISABLED");
+              return c.json(
+                errorBody("FORBIDDEN", "error.userDisabled"),
+                403,
+              );
+            }
+          }
+        }
+      }
+
       const res = await auth.handler(c.req.raw);
       if (
-        c.req.path.startsWith("/api/auth/sign-in/") &&
+        path.startsWith("/api/auth/sign-in/") &&
         res.status >= 400 &&
         res.status < 500
       ) {
-        await recordAuthFailure(
-          c.req.path,
-          "AUTH_SIGN_IN_FAILED",
-          `HTTP_${res.status}`,
-        );
+        await recordAuthFailure(path, "AUTH_SIGN_IN_FAILED", `HTTP_${res.status}`);
+      }
+      if (path === "/api/auth/oauth2/register" && res.status === 429) {
+        await recordAuthFailure(path, "DCR_LIMIT_EXCEEDED", "HTTP_429");
       }
       return res;
     });
@@ -193,6 +316,10 @@ export function createApp(deps: AppDeps): Hono {
         );
         return c.json(profile, 200);
       } catch (error) {
+        if (isUserDisabledError(error)) {
+          await recordAuthFailure(c.req.path, "USER_DISABLED");
+          return c.json(errorBody("UNAUTHORIZED", "error.userDisabled"), 401);
+        }
         if (isEmailVerificationRequiredError(error)) {
           await recordAuthFailure(c.req.path, "EMAIL_VERIFICATION_REQUIRED");
           return c.json(
@@ -225,6 +352,10 @@ export function createApp(deps: AppDeps): Hono {
           }
           return c.json(result, 200);
         } catch (error) {
+          if (isUserDisabledError(error)) {
+            await recordAuthFailure(c.req.path, "USER_DISABLED");
+            return c.json(errorBody("UNAUTHORIZED", "error.userDisabled"), 401);
+          }
           if (isEmailVerificationRequiredError(error)) {
             await recordAuthFailure(c.req.path, "EMAIL_VERIFICATION_REQUIRED");
             return c.json(
@@ -255,6 +386,14 @@ export function createApp(deps: AppDeps): Hono {
       realtimeUseCases,
       realtimeHub: deps.realtimeHub,
       realtime: deps.realtime,
+      requireSessionWithCore,
+      resolveActorOrRespond,
+    });
+
+    registerAdminRoutes(api, {
+      workUseCases,
+      identityUseCases,
+      auth,
       requireSessionWithCore,
       resolveActorOrRespond,
     });

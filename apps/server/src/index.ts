@@ -18,9 +18,18 @@ import {
   createRealtimeHub,
   createSystemIdGenerator,
   createWorkUseCases,
+  type Clock,
 } from "@prood/application";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
+import {
+  isValidSignupMode,
+  normalizeSignupDomain,
+  type AuditActorContext,
+  type SignupMode,
+  type UserId,
+  type WorkspaceId,
+} from "@prood/domain";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
 import { createPostgresDatabase } from "@prood/persistence-postgres";
 import { createSqliteDatabase } from "@prood/persistence-sqlite";
@@ -85,6 +94,338 @@ export function resolveServerConfig(
     secret,
     mcpResource,
   };
+}
+
+function parseOptionalPositiveInt(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === "") {
+    return undefined;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new RangeError(`Expected a positive integer, received: ${raw}`);
+  }
+  return Math.trunc(parsed);
+}
+
+function parseSignupDomains(raw: string | undefined): string[] | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const domains: string[] = [];
+  for (const part of raw.split(",")) {
+    if (part.trim() === "") {
+      continue;
+    }
+    const domain = normalizeSignupDomain(part);
+    if (!domain) {
+      throw new Error(`Invalid allowed sign-up domain: ${part}`);
+    }
+    if (!domains.includes(domain)) {
+      domains.push(domain);
+    }
+  }
+  return domains;
+}
+
+export async function applyStartupInstanceSettings(
+  db: KyselyBackedDatabaseClient,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  const rawMode = env.PROOD_SIGNUP_MODE?.trim();
+  const rawDomains = env.PROOD_ALLOWED_SIGNUP_DOMAINS;
+  if (!rawMode && rawDomains === undefined) {
+    return;
+  }
+  let signupMode: SignupMode | undefined;
+  if (rawMode) {
+    if (!isValidSignupMode(rawMode)) {
+      throw new Error(
+        `Invalid PROOD_SIGNUP_MODE: ${rawMode} (expected invite_only or allowed_domains)`,
+      );
+    }
+    signupMode = rawMode;
+  }
+  const domains = parseSignupDomains(rawDomains);
+  await db.uow.run(async (repos) => {
+    const current = await repos.instanceSettings.get();
+    const nextMode = signupMode ?? current.signupMode;
+    const nextDomains = domains ?? current.allowedDomains;
+    if (nextMode === "allowed_domains" && nextDomains.length === 0) {
+      throw new Error(
+        "PROOD_ALLOWED_SIGNUP_DOMAINS is required when signup mode is allowed_domains",
+      );
+    }
+    await repos.instanceSettings.update({
+      signupMode: nextMode,
+      allowedDomains: nextDomains,
+      updatedAt: new Date().toISOString(),
+    });
+  });
+}
+
+export interface AdminCliDeps {
+  db?: KyselyBackedDatabaseClient;
+  env?: NodeJS.ProcessEnv;
+  clock?: Clock;
+  writeLine?: (line: string) => void;
+}
+
+function parseCliArgs(argv: readonly string[]): {
+  command: string;
+  options: Map<string, string>;
+} {
+  const command = argv[0] ?? "";
+  const options = new Map<string, string>();
+  for (let index = 1; index < argv.length; index += 1) {
+    const arg = argv[index]!;
+    if (!arg.startsWith("--")) {
+      throw new Error(`Unexpected argument: ${arg}`);
+    }
+    const key = arg.slice(2);
+    const value = argv[index + 1];
+    if (value === undefined || value.startsWith("--")) {
+      throw new Error(`Missing value for --${key}`);
+    }
+    options.set(key, value);
+    index += 1;
+  }
+  return { command, options };
+}
+
+function parseTtlMinutes(raw: string | undefined): number | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    throw new Error(`Invalid --ttl-minutes value: ${raw}`);
+  }
+  return parsed;
+}
+
+/**
+ * Runs the short-lived admin CLI against the configured Prood database and
+ * returns a process exit code. It never starts the HTTP server.
+ */
+export async function runAdminCli(
+  argv: readonly string[],
+  deps: AdminCliDeps = {},
+): Promise<number> {
+  const env = deps.env ?? process.env;
+  const writeLine = deps.writeLine ?? ((line: string) => console.log(line));
+  const commandArgs = argv[0] === "admin" ? argv.slice(1) : argv;
+
+  let parsed: ReturnType<typeof parseCliArgs>;
+  try {
+    parsed = parseCliArgs(commandArgs);
+  } catch (error) {
+    writeLine(
+      JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    return 1;
+  }
+
+  if (
+    parsed.command !== "create" &&
+    parsed.command !== "bootstrap-token" &&
+    parsed.command !== "reset-password-token"
+  ) {
+    writeLine(
+      JSON.stringify({
+        error: `Unknown admin command: ${parsed.command || "(missing)"}`,
+      }),
+    );
+    return 1;
+  }
+
+  const ownsDb = deps.db === undefined;
+  let db: KyselyBackedDatabaseClient;
+  try {
+    db = deps.db ?? selectDatabaseClient(env);
+    await db.migrate();
+  } catch (error) {
+    writeLine(
+      JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    return 1;
+  }
+
+  try {
+    const clock = deps.clock ?? { now: () => new Date() };
+    const idGenerator = createSystemIdGenerator();
+    const config = resolveServerConfig(env);
+    const auth = createBetterAuthAdapter({
+      db,
+      secret: config.secret,
+      baseURL: config.baseURL,
+      mcpResource: config.mcpResource,
+      clock,
+    });
+    const workUseCases = createWorkUseCases({
+      uow: db.uow,
+      idGenerator,
+      clock,
+      auth,
+    });
+
+    if (parsed.command === "create") {
+      const email = parsed.options.get("email");
+      const name = parsed.options.get("name");
+      const password = parsed.options.get("password");
+      if (!email || !name || !password) {
+        writeLine(
+          JSON.stringify({
+            error:
+              "Usage: admin create --email <email> --name <name> --password <password>",
+          }),
+        );
+        return 1;
+      }
+      const result = await workUseCases.createInitialAdminDirect(
+        { email, displayName: name, password },
+        auth,
+      );
+      if (!result.ok) {
+        writeLine(
+          JSON.stringify({
+            error: result.code,
+            messageKey: result.messageKey,
+          }),
+        );
+        return 1;
+      }
+      writeLine(JSON.stringify(result.data));
+      return 0;
+    }
+
+    if (parsed.command === "bootstrap-token") {
+      let ttlMinutes: number | undefined;
+      try {
+        ttlMinutes = parseTtlMinutes(parsed.options.get("ttl-minutes"));
+      } catch (error) {
+        writeLine(
+          JSON.stringify({
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+        return 1;
+      }
+      const result = await workUseCases.issueBootstrapToken({
+        ...(ttlMinutes !== undefined ? { ttlMinutes } : {}),
+      });
+      if (!result.ok) {
+        writeLine(
+          JSON.stringify({
+            error: result.code,
+            messageKey: result.messageKey,
+          }),
+        );
+        return 1;
+      }
+      writeLine(JSON.stringify(result.data));
+      return 0;
+    }
+
+    const email = parsed.options.get("email");
+    if (!email) {
+      writeLine(
+        JSON.stringify({
+          error:
+            "Usage: admin reset-password-token --email <email> [--ttl-minutes <n>]",
+        }),
+      );
+      return 1;
+    }
+    let ttlMinutes: number | undefined;
+    try {
+      ttlMinutes = parseTtlMinutes(parsed.options.get("ttl-minutes"));
+    } catch (error) {
+      writeLine(
+        JSON.stringify({
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      return 1;
+    }
+    const targetUser = await db.uow.run((repos) =>
+      repos.users.findByEmail(email),
+    );
+    if (!targetUser) {
+      writeLine(JSON.stringify({ error: "USER_NOT_FOUND" }));
+      return 1;
+    }
+    let actorUserId: UserId | null = targetUser.isInstanceAdmin
+      ? targetUser.id
+      : null;
+    if (!actorUserId) {
+      const adminRow = await db.kysely
+        .selectFrom("users")
+        .select("id")
+        .where("is_instance_admin", "=", 1)
+        .where("disabled_at", "is", null)
+        .executeTakeFirst();
+      actorUserId = (adminRow?.id as UserId | undefined) ?? null;
+    }
+    if (!actorUserId) {
+      writeLine(JSON.stringify({ error: "INSTANCE_ADMIN_NOT_FOUND" }));
+      return 1;
+    }
+    const summaries = await db.uow.run((repos) =>
+      repos.memberships.listSummariesForUser(targetUser.id),
+    );
+    let workspaceId = summaries[0]?.workspaceId;
+    if (!workspaceId) {
+      const workspaceRow = await db.kysely
+        .selectFrom("workspaces")
+        .select("id")
+        .orderBy("id", "asc")
+        .executeTakeFirst();
+      workspaceId = (workspaceRow?.id as WorkspaceId | undefined) ?? undefined;
+    }
+    if (!workspaceId) {
+      writeLine(JSON.stringify({ error: "WORKSPACE_NOT_FOUND" }));
+      return 1;
+    }
+    const actor: AuditActorContext = {
+      userId: actorUserId,
+      actorType: "user",
+      channel: "system",
+    };
+    const result = await workUseCases.issuePasswordResetToken(
+      actor,
+      workspaceId,
+      targetUser.id,
+      {
+        ...(ttlMinutes !== undefined ? { ttlMinutes } : {}),
+      },
+    );
+    if (!result.ok) {
+      writeLine(
+        JSON.stringify({
+          error: result.code,
+          messageKey: result.messageKey,
+        }),
+      );
+      return 1;
+    }
+    writeLine(JSON.stringify(result.data));
+    return 0;
+  } catch (error) {
+    writeLine(
+      JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    return 1;
+  } finally {
+    if (ownsDb) {
+      await db.close();
+    }
+  }
 }
 
 export function createNodeAppListener(app: Hono) {
@@ -529,17 +870,38 @@ export async function startNodeServer(): Promise<void> {
   const config = resolveServerConfig();
   const db = selectDatabaseClient();
   await db.migrate();
+  await applyStartupInstanceSettings(db);
 
   const origin = new URL(config.baseURL).origin;
+  const clock = { now: () => new Date() };
   const auth = createBetterAuthAdapter({
     db,
     secret: config.secret,
     baseURL: config.baseURL,
     trustedOrigins: [origin],
     mcpResource: config.mcpResource,
+    clock,
+    dcrPolicy: {
+      ...(parseOptionalPositiveInt(
+        process.env.PROOD_DCR_MAX_UNAUTH_CLIENTS,
+      ) !== undefined
+        ? {
+            maxUnauthenticatedClients: parseOptionalPositiveInt(
+              process.env.PROOD_DCR_MAX_UNAUTH_CLIENTS,
+            )!,
+          }
+        : {}),
+      ...(parseOptionalPositiveInt(process.env.PROOD_DCR_UNUSED_TTL_MS) !==
+      undefined
+        ? {
+            unusedClientTtlMs: parseOptionalPositiveInt(
+              process.env.PROOD_DCR_UNUSED_TTL_MS,
+            )!,
+          }
+        : {}),
+    },
   });
 
-  const clock = { now: () => new Date() };
   const idGenerator = createSystemIdGenerator();
   const realtimeHub = createRealtimeHub();
   const realtimeShutdown = new AbortController();
@@ -548,6 +910,7 @@ export async function startNodeServer(): Promise<void> {
     idGenerator,
     clock,
     realtimeHub,
+    auth,
   });
 
   const mcpHandler = createProodMcpServer({
@@ -626,5 +989,11 @@ export async function startNodeServer(): Promise<void> {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  void startNodeServer();
+  if (process.argv[2] === "admin") {
+    void runAdminCli(process.argv.slice(2)).then((code) => {
+      process.exitCode = code;
+    });
+  } else {
+    void startNodeServer();
+  }
 }

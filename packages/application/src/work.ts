@@ -1,3 +1,4 @@
+import { createAdminUseCases } from "./work/admin-use-cases.js";
 import { createAutomationUseCases } from "./work/automation-use-cases.js";
 import {
   createIssueKeyHelpers,
@@ -14,6 +15,7 @@ import { createTaskStartUseCase } from "./work/task-start-use-case.js";
 import { createTaskUseCases } from "./work/tasks-use-cases.js";
 
 export { toOutboxEventDto, type WorkUseCaseDeps, type WorkUseCaseResult };
+export type { SignUpDecision } from "./work/admin-use-cases.js";
 
 /**
  * Work-item CRUD, effective permission resolution (including inherited subtask visibility),
@@ -25,6 +27,7 @@ export function createWorkUseCases(deps: WorkUseCaseDeps) {
 
   return {
     ...createAutomationUseCases(runtime),
+    ...createAdminUseCases(runtime),
     ...createProjectUseCases(runtime),
     ...createTaskUseCases(runtime, issueKeyHelpers),
     ...createIssueKeyUseCases(runtime),

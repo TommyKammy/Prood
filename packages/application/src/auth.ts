@@ -3,10 +3,14 @@ import {
   type MeResponse,
   type WorkspaceMembershipResponse,
 } from "@prood/contracts";
-import { normalizeEmail, type WorkspaceId } from "@prood/domain";
+import { normalizeEmail, type UserId, type WorkspaceId } from "@prood/domain";
 import type { IdGenerator } from "./id.js";
 import type { Clock } from "./index.js";
-import type { UnitOfWork, UserRecord } from "./persistence.js";
+import type {
+  AuthIdentityRecord,
+  UnitOfWork,
+  UserRecord,
+} from "./persistence.js";
 
 export interface AuthSessionInfo {
   sessionId: string;
@@ -16,6 +20,28 @@ export interface AuthSessionInfo {
   emailVerified?: boolean;
   name: string;
   expiresAt: string;
+}
+
+/**
+ * Thrown when a disabled Prood user attempts to authenticate through Web, MCP,
+ * SSE, or any other authenticated entry point.
+ */
+export class UserDisabledError extends Error {
+  readonly code = "USER_DISABLED" as const;
+
+  constructor(userId: string) {
+    super(`User ${userId} is disabled`);
+    this.name = "UserDisabledError";
+  }
+}
+
+export function isUserDisabledError(error: unknown): error is UserDisabledError {
+  return (
+    error instanceof UserDisabledError ||
+    (typeof error === "object" &&
+      error !== null &&
+      (error as { code?: unknown }).code === "USER_DISABLED")
+  );
 }
 
 /**
@@ -45,9 +71,35 @@ export function isEmailVerificationRequiredError(
 /**
  * Runtime-independent authentication port implemented by Better Auth adapter.
  */
+export interface AuthCredentialUserInput {
+  email: string;
+  displayName: string;
+  password: string;
+  emailVerified: boolean;
+}
+
+export interface AuthCredentialIdentity {
+  authProvider: string;
+  authSubject: string;
+}
+
+export interface AuthUserTarget {
+  userId: UserId;
+  email: string;
+  identities: readonly AuthIdentityRecord[];
+}
+
 export interface AuthPort {
   handler(request: Request): Promise<Response>;
   getSession(headers: Headers): Promise<AuthSessionInfo | null>;
+  createCredentialUser?(
+    input: AuthCredentialUserInput,
+  ): Promise<AuthCredentialIdentity>;
+  deleteCredentialUser?(authSubject: string): Promise<void>;
+  setUserPassword?(target: AuthUserTarget, newPassword: string): Promise<void>;
+  revokeUserSessions?(target: AuthUserTarget): Promise<void>;
+  pruneStaleUnauthenticatedDcrClients?(olderThan: string): Promise<number>;
+  countUnauthenticatedDcrClients?(): Promise<number>;
 }
 
 export interface IdentityUseCaseDeps {
@@ -76,6 +128,9 @@ export function createIdentityUseCases(deps: IdentityUseCaseDeps) {
             session.authSubject,
           );
           if (existingByIdentity) {
+            if (existingByIdentity.disabledAt != null) {
+              throw new UserDisabledError(existingByIdentity.id);
+            }
             return existingByIdentity;
           }
 
@@ -84,6 +139,9 @@ export function createIdentityUseCases(deps: IdentityUseCaseDeps) {
           const nowIso = deps.clock.now().toISOString();
 
           if (user) {
+            if (user.disabledAt != null) {
+              throw new UserDisabledError(user.id);
+            }
             if (session.emailVerified !== true) {
               // Under READ COMMITTED, a concurrent request for this exact identity
               // may have committed both users + auth_identities after our first lookup.
@@ -138,6 +196,8 @@ export function createIdentityUseCases(deps: IdentityUseCaseDeps) {
           id: user.id,
           email: user.email,
           displayName: user.displayName,
+          isInstanceAdmin: user.isInstanceAdmin,
+          disabledAt: user.disabledAt,
         },
         memberships,
       };

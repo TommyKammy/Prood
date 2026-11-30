@@ -27,6 +27,7 @@ import {
   isPersistenceError,
   type KyselyBackedDatabaseClient,
 } from "@prood/persistence-common";
+import { enableExampleDomainSignups } from "./v12-helpers.js";
 import {
   createPostgresDatabase,
   createPostgresSchema,
@@ -297,9 +298,10 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
 
     const upgraded = await db.migrate();
     expect(upgraded).toEqual({
-      appliedVersions: [6, 7, 8, 9, 10, 11],
-      currentVersion: 11,
+      appliedVersions: [6, 7, 8, 9, 10, 11, 12],
+      currentVersion: 12,
     });
+    await enableExampleDomainSignups(db);
 
     const harness = createServerHarness(db);
     const admin1 = await harness.signUpUser("admin1@example.com", "Admin One");
@@ -662,6 +664,7 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const setupDb = ctx.openClient();
     await setupDb.migrate();
+    await enableExampleDomainSignups(setupDb);
     const ids = createSystemIdGenerator();
 
     const wksId = ids.next("wks");
@@ -798,6 +801,7 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const setupDb = ctx.openClient();
     await setupDb.migrate();
+    await enableExampleDomainSignups(setupDb);
     const ids = createSystemIdGenerator();
 
     const wksId = ids.next("wks");
@@ -914,6 +918,7 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const ids = createSystemIdGenerator();
     const now = "2026-11-28T08:50:00.000Z";
     const wksId = ids.next("wks");
@@ -1086,6 +1091,7 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const setupDb = ctx.openClient();
     await setupDb.migrate();
+    await enableExampleDomainSignups(setupDb);
     const ids = createSystemIdGenerator();
 
     const wksExisting = ids.next("wks");

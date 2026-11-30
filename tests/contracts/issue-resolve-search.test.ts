@@ -19,6 +19,7 @@ import type {
 } from "@prood/contracts";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
+import { enableExampleDomainSignups } from "./v12-helpers.js";
 import {
   createPostgresDatabase,
   createPostgresSchema,
@@ -214,6 +215,7 @@ describe(`Issue resolution, move visibility & search (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const ids = createSystemIdGenerator();
     const harness = createServerHarness(db);
 
@@ -484,6 +486,7 @@ describe(`Issue resolution, move visibility & search (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const ids = createSystemIdGenerator();
     const harness = createServerHarness(db);
 
@@ -792,6 +795,7 @@ describe(`Issue resolution, move visibility & search (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const ids = createSystemIdGenerator();
     const harness = createServerHarness(db, "2026-11-28T10:00:00.000Z");
 
@@ -1112,6 +1116,7 @@ describe(`Issue resolution, move visibility & search (${targetDb})`, () => {
     const isolated = await createIsolatedDb();
     const db = isolated.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const harness = createServerHarness(db);
     const ids = createSystemIdGenerator();
 
@@ -1254,6 +1259,7 @@ describe(`Issue resolution, move visibility & search (${targetDb})`, () => {
     const isolated = await createIsolatedDb();
     const db = isolated.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const dbSecond = isolated.openClient();
     const ids = createSystemIdGenerator();
     let tick = Date.parse("2026-11-28T12:00:00.000Z");

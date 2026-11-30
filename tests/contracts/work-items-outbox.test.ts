@@ -30,6 +30,7 @@ import {
   isPersistenceError,
   type KyselyBackedDatabaseClient,
 } from "@prood/persistence-common";
+import { enableExampleDomainSignups, insertLegacyUser } from "./v12-helpers.js";
 import {
   createPostgresDatabase,
   createPostgresSchema,
@@ -250,18 +251,18 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
         name: "V4 Workspace",
         createdAt: now,
       });
-      await repos.users.create({
-        id: usrId,
-        email: "v4@example.com",
-        displayName: "V4 User",
-        createdAt: now,
-      });
+    });
+    await insertLegacyUser(db, {
+      id: usrId,
+      email: "v4@example.com",
+      displayName: "V4 User",
+      createdAt: now,
     });
 
     const v5 = await db.migrate();
     expect(v5).toEqual({
-      appliedVersions: [5, 6, 7, 8, 9, 10, 11],
-      currentVersion: 11,
+      appliedVersions: [5, 6, 7, 8, 9, 10, 11, 12],
+      currentVersion: 12,
     });
 
     const loaded = await db.uow.run(async (repos) => ({
@@ -278,6 +279,7 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const ids = createSystemIdGenerator();
     const harness = createServerHarness(db);
 
@@ -482,6 +484,7 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const ids = createSystemIdGenerator();
     const harness = createServerHarness(db);
 
@@ -773,6 +776,7 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const ids = createSystemIdGenerator();
     const harness = createServerHarness(db);
 
@@ -962,6 +966,7 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const ids = createSystemIdGenerator();
 
     const wksId = ids.next("wks");
@@ -1112,6 +1117,7 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const ids = createSystemIdGenerator();
     const h = createServerHarness(db);
     const workspace = ids.next("wks");
@@ -1434,13 +1440,17 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     const ctx = await createIsolatedDb(),
       db = ctx.openClient();
     await db.migrate({targetVersion:8});
-    const h = createServerHarness(db),
-      ids = createSystemIdGenerator();
-    const owner = await h.signUpUser("effects@example.com", "Manager"),
+    const ids = createSystemIdGenerator();
+    const ownerId = ids.next("usr");
+    await insertLegacyUser(db, {
+      id: ownerId,
+      email: "effects@example.com",
+      displayName: "Manager",
+      createdAt: new Date().toISOString(),
+    });
+    const owner = { userId: ownerId, email: "effects@example.com" },
       workspace = ids.next("wks");
     const actor = { userId: owner.userId, actorType: "user", channel: "web" } as const;
-    const deps = { uow: db.uow, idGenerator: ids, clock: { now: () => new Date() } };
-    const w = h.workUseCases;
     const projectId = ids.next("prj");
     const statusId = ids.next("sts");
     const taskId = ids.next("tsk");
@@ -1552,7 +1562,11 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
       await r.automation.save(legacyRule as never, 0);
       await r.automation.enqueue(legacyEnvelope as never, null);
     });
-    expect((await db.migrate()).appliedVersions).toEqual([9, 10, 11]);
+    expect((await db.migrate()).appliedVersions).toEqual([9, 10, 11, 12]);
+    await enableExampleDomainSignups(db);
+    const h = createServerHarness(db);
+    const deps = { uow: db.uow, idGenerator: ids, clock: { now: () => new Date() } };
+    const w = h.workUseCases;
     expect(await deliverNext(deps, workspace, () => "legacy-run")).toBe(true);
     expect((await w.prepareAutomation(workspace, legacyEventId, "legacy", "legacy-run", project.id, 1)).status).toBe("prepared");
     expect((await w.executeAutomation(workspace, legacyEventId, "legacy", "legacy-run", project.id, 1)).status).toBe("prepared");
@@ -1769,13 +1783,13 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     const outId = ids.next("out");
     const evtId = ids.next("evt");
 
+    await insertLegacyUser(db, {
+      id: usrId,
+      email: "v7-upgrade@example.com",
+      displayName: "V7 User",
+      createdAt: now,
+    });
     await db.uow.run(async (repos) => {
-      await repos.users.create({
-        id: usrId,
-        email: "v7-upgrade@example.com",
-        displayName: "V7 User",
-        createdAt: now,
-      });
       await repos.workspaces.create({
         id: wksId,
         slug: "v7-upgrade",
@@ -1870,8 +1884,8 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     });
 
     expect(await db.migrate()).toEqual({
-      appliedVersions: [8, 9, 10, 11],
-      currentVersion: 11,
+      appliedVersions: [8, 9, 10, 11, 12],
+      currentVersion: 12,
     });
 
     const loaded = await db.uow.run(async (repos) => ({

@@ -453,4 +453,58 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
     ],
     up: backfillV11Data,
   },
+  {
+    version: 12,
+    name: "0012_admin_members_invites_tokens",
+    statements: [
+      // Parent table `users`: strictly ALTER TABLE ADD COLUMN (never recreate).
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_at TEXT`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_instance_admin INTEGER NOT NULL DEFAULT 0 CHECK (is_instance_admin IN (0, 1))`,
+      `CREATE INDEX IF NOT EXISTS users_disabled_at_idx ON users (disabled_at)`,
+      `CREATE TABLE IF NOT EXISTS instance_settings (
+        id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+        signup_mode TEXT NOT NULL DEFAULT 'invite_only' CHECK (signup_mode IN ('invite_only', 'allowed_domains')),
+        allowed_domains_json TEXT NOT NULL DEFAULT '[]',
+        updated_at TEXT NOT NULL
+      )`,
+      `INSERT INTO instance_settings (id, signup_mode, allowed_domains_json, updated_at)
+       VALUES (1, 'invite_only', '[]', '1970-01-01T00:00:00.000Z')
+       ON CONFLICT (id) DO NOTHING`,
+      `CREATE TABLE IF NOT EXISTS bootstrap_tokens (
+        id TEXT NOT NULL PRIMARY KEY,
+        token_hash TEXT NOT NULL UNIQUE,
+        expires_at TEXT NOT NULL,
+        used_at TEXT,
+        used_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS workspace_invitations (
+        id TEXT NOT NULL PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        email TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('admin', 'member', 'viewer')),
+        token_hash TEXT NOT NULL UNIQUE,
+        invited_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        expires_at TEXT NOT NULL,
+        accepted_at TEXT,
+        accepted_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        revoked_at TEXT,
+        created_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS workspace_invitations_workspace_idx ON workspace_invitations (workspace_id, created_at, id)`,
+      `CREATE INDEX IF NOT EXISTS workspace_invitations_email_idx ON workspace_invitations (email)`,
+      `CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        id TEXT NOT NULL PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        issued_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        expires_at TEXT NOT NULL,
+        used_at TEXT,
+        revoked_at TEXT,
+        created_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS password_reset_tokens_user_idx ON password_reset_tokens (user_id, created_at)`,
+    ],
+  },
 ];

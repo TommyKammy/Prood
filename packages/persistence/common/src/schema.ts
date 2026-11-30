@@ -24,6 +24,8 @@ export interface UserTable {
   id: string;
   email: string;
   display_name: string;
+  disabled_at: string | null;
+  is_instance_admin: import("kysely").Generated<number>;
   created_at: string;
   updated_at: string;
 }
@@ -65,6 +67,82 @@ export interface AuthSessionTable {
   userId: string;
 }
 
+export interface AuthAccountTable {
+  id: string;
+  accountId: string;
+  providerId: string;
+  userId: string;
+  accessToken: string | null;
+  refreshToken: string | null;
+  idToken: string | null;
+  accessTokenExpiresAt: string | Date | null;
+  refreshTokenExpiresAt: string | Date | null;
+  scope: string | null;
+  password: string | null;
+  createdAt: string | Date;
+  updatedAt: string | Date;
+}
+
+export interface AuthVerificationTable {
+  id: string;
+  identifier: string;
+  value: string;
+  expiresAt: string | Date;
+  createdAt: string | Date;
+  updatedAt: string | Date;
+}
+
+export interface OAuthRefreshTokenTable {
+  id: string;
+  token: string;
+  clientId: string;
+  sessionId: string | null;
+  userId: string;
+  referenceId: string | null;
+  authorizationCodeId: string | null;
+  resources: string | null;
+  requestedUserInfoClaims: string | null;
+  expiresAt: string | Date;
+  createdAt: string | Date;
+  revoked: string | Date | null;
+  rotatedAt: string | Date | null;
+  rotationReplayResponse: string | null;
+  rotationReplayExpiresAt: string | Date | null;
+  authTime: string | Date | null;
+  confirmation: string | null;
+  scopes: string;
+}
+
+export interface OAuthAccessTokenTable {
+  id: string;
+  token: string;
+  clientId: string;
+  sessionId: string | null;
+  userId: string | null;
+  referenceId: string | null;
+  authorizationCodeId: string | null;
+  resources: string | null;
+  requestedUserInfoClaims: string | null;
+  refreshId: string | null;
+  expiresAt: string | Date;
+  createdAt: string | Date;
+  revoked: string | Date | null;
+  confirmation: string | null;
+  scopes: string;
+}
+
+export interface OAuthConsentTable {
+  id: string;
+  clientId: string;
+  userId: string | null;
+  referenceId: string | null;
+  resources: string | null;
+  requestedUserInfoClaims: string | null;
+  scopes: string;
+  createdAt: string | Date;
+  updatedAt: string | Date;
+}
+
 export interface JwksTable {
   id: string;
   publicKey: string;
@@ -79,6 +157,8 @@ export interface OAuthClientTable {
   id: string;
   clientId: string;
   disabled: number | boolean | null;
+  userId: string | null;
+  createdAt: string | Date | null;
   name: string | null;
 }
 
@@ -228,6 +308,48 @@ export interface RealtimeRetentionStateTable {
   updated_at: string;
 }
 
+export interface InstanceSettingsTable {
+  id: number;
+  signup_mode: string;
+  allowed_domains_json: string;
+  updated_at: string;
+}
+
+export interface BootstrapTokenTable {
+  id: string;
+  token_hash: string;
+  expires_at: string;
+  used_at: string | null;
+  used_by_user_id: string | null;
+  created_at: string;
+}
+
+export interface WorkspaceInvitationTable {
+  id: string;
+  workspace_id: string;
+  email: string;
+  role: string;
+  token_hash: string;
+  invited_by: string | null;
+  expires_at: string;
+  accepted_at: string | null;
+  accepted_by_user_id: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+export interface PasswordResetTokenTable {
+  id: string;
+  user_id: string;
+  workspace_id: string | null;
+  token_hash: string;
+  issued_by: string | null;
+  expires_at: string;
+  used_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
 export interface ProodDatabase {
   automation_receipts: {
     workspace: string;
@@ -266,8 +388,13 @@ export interface ProodDatabase {
   workspace_memberships: WorkspaceMembershipTable;
   auth_user: AuthUserTable;
   auth_session: AuthSessionTable;
+  auth_account: AuthAccountTable;
+  auth_verification: AuthVerificationTable;
   jwks: JwksTable;
   oauthClient: OAuthClientTable;
+  oauthRefreshToken: OAuthRefreshTokenTable;
+  oauthAccessToken: OAuthAccessTokenTable;
+  oauthConsent: OAuthConsentTable;
   projects: ProjectTable;
   project_memberships: ProjectMembershipTable;
   project_statuses: ProjectStatusTable;
@@ -280,4 +407,8 @@ export interface ProodDatabase {
   idempotency_records: IdempotencyRecordTable;
   realtime_events: RealtimeEventTable;
   realtime_retention_state: RealtimeRetentionStateTable;
+  instance_settings: InstanceSettingsTable;
+  bootstrap_tokens: BootstrapTokenTable;
+  workspace_invitations: WorkspaceInvitationTable;
+  password_reset_tokens: PasswordResetTokenTable;
 }
