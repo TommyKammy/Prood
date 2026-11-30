@@ -1,0 +1,377 @@
+import type { OutboxEventRecord } from "@prood/application";
+
+export const SYSTEM_ENTRY_AUDIT_GROUP_ID = "sys:entry";
+
+export type AuditScopeKind = "project" | "workspace" | "system_entry";
+
+export interface AuditScope {
+  kind: AuditScopeKind;
+  groupId: string;
+}
+
+export interface ResolvedAuditScope extends AuditScope {
+  workspaceId: string | null;
+  projectId: string | null;
+}
+
+export type RetracedCrud = "c" | "r" | "u" | "d";
+
+export interface RetracedAuditActor {
+  id: string;
+  name: string;
+  fields: Record<string, string>;
+}
+
+export interface RetracedAuditTarget {
+  id: string;
+  type: string;
+  name: string;
+}
+
+export interface RetracedAuditGroup {
+  id: string;
+  name: string;
+}
+
+/**
+ * Strict subset of Retraced v1.13.1
+ * `POST /publisher/v1/project/:projectId/event` accepted by
+ * `createEventRequestSchema` (Joi).
+ */
+export interface RetracedCreateEventInput {
+  action: string;
+  crud: RetracedCrud;
+  created: string;
+  external_id: string;
+  group: RetracedAuditGroup;
+  is_failure: boolean;
+  is_anonymous: boolean;
+  actor?: RetracedAuditActor;
+  target?: RetracedAuditTarget;
+  fields: Record<string, string>;
+}
+
+export function formatWorkspaceAuditGroupId(
+  workspaceId: string,
+): string {
+  return `ws:${workspaceId}`;
+}
+
+export function formatProjectAuditGroupId(
+  workspaceId: string,
+  projectId: string,
+): string {
+  return `ws:${workspaceId}:prj:${projectId}`;
+}
+
+function readRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function nonEmptyString(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
+/**
+ * Resolves the audit group while preserving the immutable `payload_json`
+ * snapshot as the authoritative source. `outbox_events.project_id` is
+ * `ON DELETE SET NULL`, so using the FK column first could silently move a
+ * deleted private project's events into the workspace-wide group.
+ */
+export function resolveAuditScopeWithIds(
+  event: OutboxEventRecord,
+): ResolvedAuditScope {
+  const payload = readRecord(event.payload);
+  const workspaceId =
+    nonEmptyString(payload.workspaceId) ?? nonEmptyString(event.workspaceId);
+  const projectId =
+    nonEmptyString(payload.projectId) ?? nonEmptyString(event.projectId);
+
+  if (!workspaceId) {
+    return {
+      kind: "system_entry",
+      groupId: SYSTEM_ENTRY_AUDIT_GROUP_ID,
+      workspaceId: null,
+      projectId: null,
+    };
+  }
+  if (!projectId) {
+    return {
+      kind: "workspace",
+      groupId: formatWorkspaceAuditGroupId(workspaceId),
+      workspaceId,
+      projectId: null,
+    };
+  }
+  return {
+    kind: "project",
+    groupId: formatProjectAuditGroupId(workspaceId, projectId),
+    workspaceId,
+    projectId,
+  };
+}
+
+export function resolveAuditScope(event: OutboxEventRecord): AuditScope {
+  const { kind, groupId } = resolveAuditScopeWithIds(event);
+  return { kind, groupId };
+}
+
+const READ_ACTION_TOKENS = new Set([
+  "read",
+  "list",
+  "search",
+  "lookup",
+  "view",
+  "authenticate",
+  "subscribe",
+]);
+
+const CREATE_ACTION_TOKENS = new Set([
+  "create",
+  "created",
+  "copy",
+  "add",
+  "added",
+  "issue",
+  "issued",
+  "accept",
+  "accepted",
+  "bootstrap",
+  "register",
+]);
+
+const DELETE_ACTION_TOKENS = new Set([
+  "delete",
+  "deleted",
+  "remove",
+  "removed",
+  "revoke",
+  "revoked",
+  "purge",
+  "destroy",
+]);
+
+function crudFromTokens(value: string): RetracedCrud | null {
+  const tokens = value
+    .toLowerCase()
+    .split(/[.:_\-/\s]+/)
+    .filter(Boolean);
+  if (tokens.some((token) => DELETE_ACTION_TOKENS.has(token))) {
+    return "d";
+  }
+  if (tokens.some((token) => CREATE_ACTION_TOKENS.has(token))) {
+    return "c";
+  }
+  if (tokens.some((token) => READ_ACTION_TOKENS.has(token))) {
+    return "r";
+  }
+  return null;
+}
+
+/**
+ * Deterministic CRUD classification. The explicit `action` wins, then the
+ * event type fallback keeps denied attempts aligned with their intent
+ * (for example `task.delete.denied` -> `d`, `task.read.denied` -> `r`).
+ */
+export function resolveRetracedCrud(event: OutboxEventRecord): RetracedCrud {
+  return (
+    crudFromTokens(event.action) ??
+    crudFromTokens(event.eventType) ??
+    "u"
+  );
+}
+
+const SECRET_PATTERN =
+  /(authorization|password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|token)\s*[:=]\s*[^\s,;]+/gi;
+const BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/g;
+const MAX_FIELD_VALUE_LENGTH = 1024;
+
+function redactSecrets(value: string): string {
+  return value
+    .replace(SECRET_PATTERN, "$1=[redacted]")
+    .replace(BEARER_PATTERN, "Bearer [redacted]");
+}
+
+function sanitizeAuditString(value: string): string | undefined {
+  const normalized = redactSecrets(
+    value.replace(CONTROL_CHAR_PATTERN, " ").trim(),
+  );
+  if (!normalized) {
+    return undefined;
+  }
+  return normalized.length > MAX_FIELD_VALUE_LENGTH
+    ? `${normalized.slice(0, MAX_FIELD_VALUE_LENGTH)}...`
+    : normalized;
+}
+
+function toSafeString(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    return sanitizeAuditString(value);
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return String(value);
+  }
+  if (typeof value === "boolean") {
+    return String(value);
+  }
+  return undefined;
+}
+
+function assignIfPresent(
+  fields: Record<string, string>,
+  key: string,
+  value: unknown,
+): void {
+  const text = toSafeString(value);
+  if (text !== undefined) {
+    fields[key] = text;
+  }
+}
+
+const AUTOMATION_FIELD_MAPPINGS = [
+  ["automation.rule", "rule"],
+  ["automation.run", "run"],
+  ["automation.revision", "revision"],
+  ["automation.delegate", "delegate"],
+  ["automation.origin", "origin"],
+  ["automation.cause", "cause"],
+  ["automation.parentRun", "parentRun"],
+  ["automation.taskId", "taskId"],
+] as const;
+
+function buildAuditFields(
+  event: OutboxEventRecord,
+  scope: ResolvedAuditScope,
+  payload: Record<string, unknown>,
+): Record<string, string> {
+  const fields: Record<string, string> = {
+    prood_event_id: event.eventId,
+    prood_outbox_id: event.id,
+    prood_schema_version: String(event.schemaVersion),
+    prood_action: event.action,
+    prood_outcome: event.outcome,
+    prood_channel: event.channel,
+    prood_actor_type: event.actorType,
+    prood_target_type: event.targetType,
+    prood_scope_kind: scope.kind,
+  };
+
+  if (scope.workspaceId) {
+    fields.prood_workspace_id = scope.workspaceId;
+  }
+  if (scope.projectId) {
+    fields.prood_project_id = scope.projectId;
+  }
+  const reasonCode = nonEmptyString(event.reasonCode);
+  if (reasonCode) {
+    fields.prood_reason_code = reasonCode;
+  }
+
+  const isAutomationEvent =
+    event.channel === "automation" ||
+    event.eventType.startsWith("automation.") ||
+    event.action.startsWith("automation.");
+  if (isAutomationEvent) {
+    for (const [fieldKey, payloadKey] of AUTOMATION_FIELD_MAPPINGS) {
+      assignIfPresent(fields, fieldKey, payload[payloadKey]);
+    }
+    // Rule/run events store the rule id in `target_id` while execute/prepare
+    // events store the task id there; preserve that context without copying
+    // the raw payload.
+    const targetId = nonEmptyString(event.targetId);
+    if (
+      targetId &&
+      fields["automation.rule"] === undefined &&
+      event.targetType === "rule"
+    ) {
+      fields["automation.rule"] = targetId;
+    }
+    if (
+      targetId &&
+      fields["automation.taskId"] === undefined &&
+      event.targetType === "task"
+    ) {
+      fields["automation.taskId"] = targetId;
+    }
+  }
+
+  if (event.eventType === "auth.failed" || event.eventType.startsWith("auth.")) {
+    assignIfPresent(fields, "auth.path", payload.path);
+    assignIfPresent(fields, "auth.detail", payload.detail);
+  }
+
+  return fields;
+}
+
+/**
+ * Maps a durable outbox row to the Retraced v1.13.1 publisher event body.
+ *
+ * Only explicitly allow-listed values are copied into `fields`; the raw
+ * payload is never serialized, and obvious credential shapes are redacted.
+ */
+export function mapOutboxEventToRetraced(
+  event: OutboxEventRecord,
+): RetracedCreateEventInput {
+  const payload = readRecord(event.payload);
+  const scope = resolveAuditScopeWithIds(event);
+  const mapped: RetracedCreateEventInput = {
+    action: event.eventType,
+    crud: resolveRetracedCrud(event),
+    created: event.occurredAt,
+    external_id: event.eventId,
+    group: { id: scope.groupId, name: scope.groupId },
+    is_failure: event.outcome === "denied",
+    is_anonymous: false,
+    fields: buildAuditFields(event, scope, payload),
+  };
+
+  const snapshotActorUserId =
+    typeof payload.actorUserId === "string" && payload.actorUserId.trim()
+      ? payload.actorUserId.trim()
+      : nonEmptyString(event.actorUserId);
+
+  if (snapshotActorUserId) {
+    mapped.actor = {
+      id: snapshotActorUserId,
+      name: snapshotActorUserId,
+      fields: {
+        actor_type: event.actorType,
+        channel: event.channel,
+      },
+    };
+    mapped.is_anonymous = false;
+  } else if (event.actorType === "anonymous") {
+    // Retraced requires actor.id whenever actor is present; omit it entirely
+    // and mark the event anonymous instead.
+    mapped.is_anonymous = true;
+  } else {
+    const systemActorId = `system:${event.channel}`;
+    mapped.actor = {
+      id: systemActorId,
+      name: systemActorId,
+      fields: {
+        actor_type: event.actorType,
+        channel: event.channel,
+      },
+    };
+    mapped.is_anonymous = false;
+  }
+
+  const targetId = nonEmptyString(event.targetId);
+  if (targetId) {
+    mapped.target = {
+      id: targetId,
+      type: event.targetType,
+      name: targetId,
+    };
+  }
+
+  return mapped;
+}

@@ -1,0 +1,160 @@
+name: prood-retraced
+
+x-retraced-environment: &retraced-environment
+  POSTGRES_HOST: retraced-postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_USER: retraced
+  POSTGRES_PASSWORD: password
+  POSTGRES_DATABASE: retraced
+  POSTGRES_POOL_SIZE: "10"
+  NSQD_HOST: retraced-nsqd
+  NSQD_TCP_PORT: "4150"
+  NSQD_HTTP_PORT: "4151"
+  API_BASE_URL_PATH: /auditlog
+  RETRACED_API_BASE: http://localhost:13000/auditlog
+  HMAC_SECRET_ADMIN: prood-test-admin-secret
+  HMAC_SECRET_VIEWER: prood-test-viewer-secret
+  ADMIN_ROOT_TOKEN: prood-admin-root-token
+  PG_SEARCH: "true"
+  DO_NOT_TRACK: "1"
+  LOG_LEVEL: warn
+
+services:
+  retraced-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: retraced
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: retraced
+    ports:
+      - "${PROOD_RETRACED_PG_PORT:-15434}:5432"
+    networks:
+      - retraced
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U retraced -d retraced"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  retraced-nsqd:
+    image: nsqio/nsq:v1.2.1
+    command: ["nsqd"]
+    networks:
+      - retraced
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -qO- http://127.0.0.1:4151/ping | grep -q OK",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  retraced-pg-migration:
+    image: retracedhq/retraced:1.13.1
+    command: ["node", "build/src/_db/runner-lite.js", "pg"]
+    environment: *retraced-environment
+    depends_on:
+      retraced-postgres:
+        condition: service_healthy
+    networks:
+      - retraced
+    restart: "no"
+
+  retraced-bootstrap:
+    image: retracedhq/retraced:1.13.1
+    command:
+      [
+        "./build/src/retracedctl",
+        "bootstrap",
+        "--projectName",
+        "prood",
+        "--projectId",
+        "${PROOD_RETRACED_PROJECT_ID:-prood}",
+        "--environmentId",
+        "prood",
+        "--apiKey",
+        "${PROOD_RETRACED_API_TOKEN:-prood-retraced-token}",
+      ]
+    environment: *retraced-environment
+    depends_on:
+      retraced-pg-migration:
+        condition: service_completed_successfully
+    networks:
+      - retraced
+    restart: "no"
+
+  retraced-api:
+    image: retracedhq/retraced:1.13.1
+    command: ["node", "build/src/index.js"]
+    environment: *retraced-environment
+    ports:
+      - "${PROOD_RETRACED_PORT:-13000}:3000"
+    depends_on:
+      retraced-bootstrap:
+        condition: service_completed_successfully
+      retraced-nsqd:
+        condition: service_healthy
+    networks:
+      - retraced
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 20s
+
+  retraced-processor:
+    image: retracedhq/retraced:1.13.1
+    command: ["node", "build/src/_processor/index.js"]
+    environment: *retraced-environment
+    depends_on:
+      retraced-bootstrap:
+        condition: service_completed_successfully
+      retraced-nsqd:
+        condition: service_healthy
+    networks:
+      - retraced
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 20s
+
+  retraced-cron:
+    image: retracedhq/retraced:1.13.1
+    # retracedhq/retraced:1.13.1 ships an amd64-only retraced-auditlog-cron
+    # binary even in its arm64 manifest. Publishing the `every_second` trigger
+    # to nsqd via Node works identically on both amd64 and arm64.
+    command:
+      [
+        "node",
+        "-e",
+        "process.on('SIGTERM', () => process.exit(0)); process.on('SIGINT', () => process.exit(0)); const url = 'http://' + process.env.NSQD_HOST + ':' + process.env.NSQD_HTTP_PORT + '/pub?topic=every_second'; const tick = () => fetch(url, { method: 'POST', body: '{}' }).catch(() => {}); tick(); setInterval(tick, 500);",
+      ]
+    environment: *retraced-environment
+    depends_on:
+      retraced-bootstrap:
+        condition: service_completed_successfully
+      retraced-nsqd:
+        condition: service_healthy
+    networks:
+      - retraced
+
+networks:
+  retraced:
+    driver: bridge

@@ -9,6 +9,7 @@
     { "path": "../../packages/contracts" },
     { "path": "../../packages/application" },
     { "path": "../../packages/persistence/common" },
+    { "path": "../../packages/integrations/retraced" },
     { "path": "../../packages/persistence/sqlite" },
     { "path": "../../packages/persistence/postgres" }
   ],

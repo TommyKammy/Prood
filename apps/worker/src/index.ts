@@ -6,6 +6,7 @@ import {
   type Clock,
   type PostgresTxidGuardMode,
 } from "@prood/application";
+import { createRetracedOutboxDispatcherFromEnv } from "@prood/integration-retraced";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
 import { createPostgresDatabase } from "@prood/persistence-postgres";
 import { createSqliteDatabase } from "@prood/persistence-sqlite";
@@ -150,19 +151,21 @@ export async function startWorkerProcess(
       processOptions.automationDispatcher ??
       createEnvironmentDraflowDispatcher(env, processOptions.fetch);
 
+    const outboxDispatcher =
+      processOptions.outboxDispatcher ??
+      createRetracedOutboxDispatcherFromEnv(env, processOptions.fetch);
+
     const worker = createProodWorker({
       uow: db.uow,
       ...(processOptions.clock ? { clock: processOptions.clock } : {}),
-      ...(processOptions.outboxDispatcher
-        ? { outboxDispatcher: processOptions.outboxDispatcher }
-        : {}),
+      ...(outboxDispatcher ? { outboxDispatcher } : {}),
       ...(automationDispatcher ? { automationDispatcher } : {}),
     });
     await worker.start();
     console.log(
       `[prood-worker] started ${worker.workerId} (${db.driver})${
-        automationDispatcher ? " with Draflow dispatch" : ""
-      }`,
+        outboxDispatcher ? " with Retraced dispatch" : ""
+      }${automationDispatcher ? " with Draflow dispatch" : ""}`,
     );
 
     let shuttingDown = false;

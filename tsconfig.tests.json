@@ -15,6 +15,7 @@
     { "path": "packages/persistence/postgres" },
     { "path": "packages/integrations/better-auth" },
     { "path": "packages/integrations/fastmcp" },
+    { "path": "packages/integrations/retraced" },
     { "path": "apps/worker" },
     { "path": "apps/server" },
     { "path": "apps/web" }

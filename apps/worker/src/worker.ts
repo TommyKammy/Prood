@@ -12,6 +12,7 @@ import {
   type TransactionRepositories,
   type UnitOfWork,
 } from "@prood/application";
+import { RetracedDispatchError } from "@prood/integration-retraced";
 import { DraflowDispatchError } from "./draflow-client.js";
 
 export type WorkerPhase =
@@ -323,7 +324,12 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
         }
       } catch (error) {
         counters.outboxFailed += 1;
-        const terminal = event.attempts >= maxOutboxAttempts;
+        // A deterministic Retraced client error (400/401/403/404, ...) will
+        // never succeed on retry. Stop it immediately instead of letting it
+        // occupy the queue until maxOutboxAttempts and block other events.
+        const nonRetryable =
+          error instanceof RetracedDispatchError && error.retryable === false;
+        const terminal = nonRetryable || event.attempts >= maxOutboxAttempts;
         const nextAttemptAt = new Date(
           clock.now().getTime() + retryDelayMs(event.attempts),
         ).toISOString();
