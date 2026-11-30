@@ -850,6 +850,86 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
     expect(project?.name).toBe("V12 Project");
     expect(task?.title).toBe("V12 Task");
 
+    // Rolling-upgrade safety: an older v12 process inserting without `created_at`
+    // after v13 migration must receive a current UTC ISO-8601 timestamp instead
+    // of the 1970 backfill sentinel, so retention does not purge fresh rows.
+    const beforeRollingInsertMs = Date.now() - 5_000;
+    const rollingEventId = ids.next("evt");
+    await dbV13.kysely
+      .insertInto("automation_deliveries")
+      .values({
+        workspace: workspaceId,
+        project: projectId,
+        event: rollingEventId,
+        rule: "rule-rolling-v12",
+        envelope: JSON.stringify({ proposal: { task: taskId } }),
+        token: null,
+        expires: null,
+        run: null,
+        reason: null,
+      } as never)
+      .execute();
+    await dbV13.kysely
+      .insertInto("automation_receipts")
+      .values({
+        workspace: workspaceId,
+        run: "run-rolling-v12",
+        event: rollingEventId,
+        rule: "rule-rolling-v12",
+        result: JSON.stringify({ status: "applied" }),
+        decision: null,
+      } as never)
+      .execute();
+
+    const rollingDelivery = await dbV13.kysely
+      .selectFrom("automation_deliveries")
+      .select(["created_at"])
+      .where("event", "=", rollingEventId)
+      .where("rule", "=", "rule-rolling-v12")
+      .executeTakeFirst();
+    const rollingReceipt = await dbV13.kysely
+      .selectFrom("automation_receipts")
+      .select(["created_at"])
+      .where("workspace", "=", workspaceId)
+      .where("run", "=", "run-rolling-v12")
+      .executeTakeFirst();
+    expect(rollingDelivery?.created_at).not.toBe("1970-01-01T00:00:00.000Z");
+    expect(rollingReceipt?.created_at).not.toBe("1970-01-01T00:00:00.000Z");
+    expect(rollingDelivery?.created_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect(rollingReceipt?.created_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect(Date.parse(rollingDelivery!.created_at)).toBeGreaterThanOrEqual(
+      beforeRollingInsertMs,
+    );
+    expect(Date.parse(rollingReceipt!.created_at)).toBeGreaterThanOrEqual(
+      beforeRollingInsertMs,
+    );
+
+    const rollingPurge = createRetentionPurgeUseCase({
+      uow: dbV13.uow,
+      clock: { now: () => new Date() },
+      windows: {
+        outboxDeliveredMs: 30 * DAY_MS,
+        automationUnconfirmedMs: 14 * DAY_MS,
+        automationReceiptsMs: 30 * DAY_MS,
+        realtimeEventsMs: 7 * DAY_MS,
+      },
+    });
+    await rollingPurge.purge();
+    const rollingDeliveryAfterPurge = await dbV13.kysely
+      .selectFrom("automation_deliveries")
+      .select(["event"])
+      .where("event", "=", rollingEventId)
+      .where("rule", "=", "rule-rolling-v12")
+      .executeTakeFirst();
+    const rollingReceiptAfterPurge = await dbV13.kysely
+      .selectFrom("automation_receipts")
+      .select(["run"])
+      .where("workspace", "=", workspaceId)
+      .where("run", "=", "run-rolling-v12")
+      .executeTakeFirst();
+    expect(rollingDeliveryAfterPurge?.event).toBe(rollingEventId);
+    expect(rollingReceiptAfterPurge?.run).toBe("run-rolling-v12");
+
     if (targetDb === "sqlite" && isolated.sqliteFilePath) {
       await dbV13.close();
       const native = openSqliteConnection(isolated.sqliteFilePath);
