@@ -99,7 +99,7 @@ const MAX_INVITATION_TTL_HOURS = 7 * 24;
 const DEFAULT_PASSWORD_RESET_TTL_MINUTES = 30;
 const MAX_PASSWORD_RESET_TTL_MINUTES = 24 * 60;
 const MIN_PASSWORD_LENGTH = 8;
-const MAX_PASSWORD_LENGTH = 200;
+const MAX_PASSWORD_LENGTH = 128;
 const MAX_NAME_LENGTH = 200;
 const MAX_EMAIL_LENGTH = 254;
 const BASE64_URL_ALPHABET =
@@ -2439,7 +2439,8 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const nowIso = deps.clock.now().toISOString();
-      return trackedUow.run(async (repos) => {
+      let notifyWorkspaceId: WorkspaceId | null = null;
+      const result = await trackedUow.run(async (repos) => {
         const resolved = await resolveManagedProject(
           repos,
           actor,
@@ -2489,6 +2490,20 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             previousRole: existing?.role ?? null,
           },
         });
+        await appendRealtimeChange(repos, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          eventType: "project.member.updated",
+          targetType: "user",
+          targetId: targetUserId,
+          actor,
+          payload: {
+            projectId: project.id,
+            userId: targetUserId,
+            role: membership.role,
+          },
+        });
+        notifyWorkspaceId = project.workspaceId;
         return ok({
           contractVersion: CONTRACT_VERSION,
           member: toProjectMemberDto({
@@ -2499,6 +2514,10 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           }),
         });
       });
+      if (result.ok && notifyWorkspaceId) {
+        deps.realtimeHub?.notify(notifyWorkspaceId);
+      }
+      return result;
     },
 
     async updateProjectMemberRole(
@@ -2515,7 +2534,8 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const nowIso = deps.clock.now().toISOString();
-      return trackedUow.run(async (repos) => {
+      let notifyWorkspaceId: WorkspaceId | null = null;
+      const result = await trackedUow.run(async (repos) => {
         const resolved = await resolveManagedProject(
           repos,
           actor,
@@ -2565,6 +2585,20 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             previousRole: existing.role,
           },
         });
+        await appendRealtimeChange(repos, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          eventType: "project.member.updated",
+          targetType: "user",
+          targetId: targetUserId,
+          actor,
+          payload: {
+            projectId: project.id,
+            userId: targetUserId,
+            role: membership.role,
+          },
+        });
+        notifyWorkspaceId = project.workspaceId;
         return ok({
           contractVersion: CONTRACT_VERSION,
           member: toProjectMemberDto({
@@ -2575,6 +2609,10 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           }),
         });
       });
+      if (result.ok && notifyWorkspaceId) {
+        deps.realtimeHub?.notify(notifyWorkspaceId);
+      }
+      return result;
     },
 
     async removeProjectMember(
@@ -2582,7 +2620,8 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       projectId: ProjectId,
       targetUserId: UserId,
     ): Promise<WorkUseCaseResult<RemoveProjectMemberResponse>> {
-      return trackedUow.run(async (repos) => {
+      let notifyWorkspaceId: WorkspaceId | null = null;
+      const result = await trackedUow.run(async (repos) => {
         const resolved = await resolveManagedProject(
           repos,
           actor,
@@ -2618,12 +2657,30 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             previousRole: existing.role,
           },
         });
+        await appendRealtimeChange(repos, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          eventType: "project.member.updated",
+          targetType: "user",
+          targetId: targetUserId,
+          actor,
+          payload: {
+            projectId: project.id,
+            userId: targetUserId,
+            removed: true,
+          },
+        });
+        notifyWorkspaceId = project.workspaceId;
         return ok({
           contractVersion: CONTRACT_VERSION,
           projectId: project.id,
           removedUserId: targetUserId,
         });
       });
+      if (result.ok && notifyWorkspaceId) {
+        deps.realtimeHub?.notify(notifyWorkspaceId);
+      }
+      return result;
     },
 
     async createProjectStatus(

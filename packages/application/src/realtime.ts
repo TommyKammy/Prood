@@ -469,6 +469,27 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
           ) {
             const access = await getProjectAccess(ev.projectId);
             if (!access.readable || !access.project) {
+              if (
+                ev.eventType === "project.member.updated" &&
+                !requestedProjectId &&
+                actor.userId !== null &&
+                ev.targetType === "user" &&
+                ev.targetId === actor.userId
+              ) {
+                emitItem(
+                  {
+                    contractVersion: CONTRACT_VERSION,
+                    type: "change",
+                    eventId: ev.eventId,
+                    eventType: "project.member.updated",
+                    workspaceId,
+                    projectId: null,
+                    occurredAt: ev.occurredAt,
+                    cursor: itemCursor,
+                  },
+                  runningCursor,
+                );
+              }
               continue;
             }
             if (requestedProjectId && access.project.id !== requestedProjectId) {

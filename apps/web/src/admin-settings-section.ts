@@ -1029,17 +1029,27 @@ class AdminSettingsSection {
 
     const actions: HTMLElement[] = [roleControl];
     if (this.canManageProject) {
-      const remove = el("button", {
-        type: "button",
-        cls: "prood-btn-secondary prood-btn-compact",
-        disabled: this.busy,
-        attrs: { "data-project-member-remove": true },
-        text: this.t("admin.members.remove"),
-      });
-      remove.addEventListener("click", () => {
-        void this.removeProjectMember(projectId, member);
-      });
-      actions.push(remove);
+      if (member.projectRole !== null) {
+        const remove = el("button", {
+          type: "button",
+          cls: "prood-btn-secondary prood-btn-compact",
+          disabled: this.busy,
+          attrs: { "data-project-member-remove": true },
+          text: this.t("admin.members.remove"),
+        });
+        remove.addEventListener("click", () => {
+          void this.removeProjectMember(projectId, member);
+        });
+        actions.push(remove);
+      } else {
+        actions.push(
+          el("span", {
+            cls: "prood-badge",
+            attrs: { "data-project-member-implicit": true },
+            text: this.t("admin.projectMembers.implicit"),
+          }),
+        );
+      }
     }
 
     return el(

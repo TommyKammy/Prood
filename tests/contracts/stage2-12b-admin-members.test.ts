@@ -2738,4 +2738,115 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
     },
     60_000,
   );
+
+  it(
+    "enforces Better Auth 128-character password max and notifies removed private-project members via workspace SSE",
+    async () => {
+      const ctx = await createIsolatedDb();
+      const db = ctx.openClient();
+      await db.migrate();
+      const server = await startTestHttpServer(db);
+
+      // 1) 129-character password rejected; 128-character password succeeds and can sign in.
+      const tok = await server.runCli(["admin", "bootstrap-token"]);
+      expect(tok.code).toBe(0);
+      const tooLong = await server.request("/api/v1/bootstrap/admin", {
+        method: "POST",
+        json: {
+          token: tok.json.token,
+          email: ADMIN_EMAIL,
+          displayName: "Admin",
+          password: "a".repeat(129),
+        },
+      });
+      expect(tooLong.status).toBe(400);
+
+      const password128 = "b".repeat(128);
+      const exact128 = await server.request("/api/v1/bootstrap/admin", {
+        method: "POST",
+        json: {
+          token: tok.json.token,
+          email: ADMIN_EMAIL,
+          displayName: "Admin",
+          password: password128,
+        },
+      });
+      expect(exact128.status).toBe(201);
+      const adminSignIn = await server.signIn(ADMIN_EMAIL, password128);
+      expect(adminSignIn.status).toBe(200);
+      const adminJar = adminSignIn.jar;
+
+      // 2) Create workspace, invite a regular member, add them to a private project,
+      //    subscribe to workspace-wide SSE, then remove them from the private project.
+      const wsRes = await server.webJson<CreateWorkspaceResponse>(
+        "/api/v1/workspaces",
+        adminJar,
+        { method: "POST", json: { name: "SSE Private WS", slug: "sse-private-ws" } },
+      );
+      expect(wsRes.status).toBe(201);
+      const wsId = wsRes.data.workspace.id;
+
+      const invRes = await server.webJson<CreateWorkspaceInvitationResponse>(
+        `/api/v1/workspaces/${wsId}/invitations`,
+        adminJar,
+        { method: "POST", json: { email: "private-member@example.com", role: "member" } },
+      );
+      expect(invRes.status).toBe(201);
+      const accRes = await server.request("/api/v1/invitations/accept", {
+        method: "POST",
+        json: {
+          token: invRes.data.token,
+          displayName: "Private Member",
+          password: MEMBER_PASSWORD,
+        },
+      });
+      expect(accRes.status).toBe(201);
+      const memberUserId = ((await accRes.json()) as { user: { id: string } }).user.id;
+      const memberSignIn = await server.signIn("private-member@example.com");
+      expect(memberSignIn.status).toBe(200);
+
+      const projRes = await server.webJson<ProjectResponse>(
+        `/api/v1/workspaces/${wsId}/projects`,
+        adminJar,
+        {
+          method: "POST",
+          json: { name: "Secret Project", visibility: "private", kind: "general" },
+        },
+      );
+      expect(projRes.status).toBe(201);
+      const privateProjId = projRes.data.project.id;
+
+      const addProjMem = await server.webJson(
+        `/api/v1/projects/${privateProjId}/members`,
+        adminJar,
+        { method: "POST", json: { userId: memberUserId, role: "member" } },
+      );
+      expect(addProjMem.status).toBe(201);
+
+      const sse = await connectSseClient(
+        `${server.baseURL}/api/v1/workspaces/${wsId}/events`,
+        { jar: memberSignIn.jar },
+      );
+      expect(sse.status).toBe(200);
+      await sse.stream.waitForFrame((f) => f.event === "ready", "ready");
+
+      const removeProjMem = await server.webJson(
+        `/api/v1/projects/${privateProjId}/members/${memberUserId}`,
+        adminJar,
+        { method: "DELETE" },
+      );
+      expect(removeProjMem.status).toBe(200);
+
+      const changeFrame = await sse.stream.waitForFrame(
+        (f) =>
+          f.event === "change" &&
+          (f.data as RealtimeChangeEventDto).eventType === "project.member.updated",
+        "removed member receives project.member.updated",
+      );
+      const payload = changeFrame.data as RealtimeChangeEventDto;
+      expect(payload.workspaceId).toBe(wsId);
+      expect(payload.projectId).toBeNull();
+    },
+    60_000,
+  );
 });

@@ -4629,7 +4629,19 @@ describe("@prood/web authenticated invitation acceptance", () => {
       "implicit project member row rendered",
     );
 
-    // 1) Changing an implicit project member's role must use POST upsert, not PATCH.
+    // 1) Implicit project member has no Remove button (shows implicit badge instead)
+    //    and changing their role must use POST upsert, not PATCH.
+    expect(
+      doc.querySelector(
+        `[data-project-member-row="${implicitUserId}"] [data-project-member-remove]`,
+      ),
+    ).toBeNull();
+    expect(
+      doc.querySelector(
+        `[data-project-member-row="${implicitUserId}"] [data-project-member-implicit]`,
+      ),
+    ).not.toBeNull();
+
     const roleSelect = doc.querySelector<HTMLSelectElement>(
       `[data-project-member-row="${implicitUserId}"] [data-project-member-role-select]`,
     )!;
@@ -4639,6 +4651,13 @@ describe("@prood/web authenticated invitation acceptance", () => {
     await waitForCondition(() => upsertCalls.length === 1, "implicit member upserted via POST");
     expect(patchCalls).toBe(0);
     expect(upsertCalls[0]).toEqual({ userId: implicitUserId, role: "admin" });
+    await waitForCondition(
+      () =>
+        doc.querySelector(
+          `[data-project-member-row="${implicitUserId}"] [data-project-member-remove]`,
+        ) !== null,
+      "explicit member now shows Remove button",
+    );
 
     // 2) Create an invitation token and type a draft workspace name, then force a shell rerender.
     const inviteEmail = doc.querySelector<HTMLInputElement>("[data-invite-email]")!;
