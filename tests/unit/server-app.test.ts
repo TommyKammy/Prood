@@ -242,6 +242,7 @@ describe("@prood/server Web-Standard app", () => {
             lockByIdsForUpdate: async () => [],
             listByProject: async () => [],
             listTopLevelByProject: async () => [],
+            listFilteredByProject: async () => [],
             listSubtasks: async () => [],
             listSubtasksByParentIds: async () => [],
             searchInWorkspace: async () => [],

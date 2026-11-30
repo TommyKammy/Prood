@@ -15,6 +15,7 @@ import type {
   ProjectKind,
   ProjectRole,
   ProjectVisibility,
+  ResolvedTaskFilter,
   SignupMode,
   StatusCategory,
   StatusId,
@@ -541,6 +542,10 @@ export interface TaskRepository {
   lockByIdsForUpdate(ids: readonly TaskPublicId[]): Promise<TaskRecord[]>;
   listByProject(projectId: ProjectId): Promise<TaskRecord[]>;
   listTopLevelByProject(projectId: ProjectId): Promise<TaskRecord[]>;
+  listFilteredByProject(
+    projectId: ProjectId,
+    filter: ResolvedTaskFilter,
+  ): Promise<TaskRecord[]>;
   listSubtasks(parentTaskId: TaskPublicId): Promise<TaskRecord[]>;
   listSubtasksByParentIds(
     parentTaskIds: readonly TaskPublicId[],

@@ -17,6 +17,7 @@ import {
   canWriteProjectTasks,
   canonicalizeIdempotencyPayload,
   compareSortOrder,
+  DEFAULT_WORKSPACE_TIMEZONE,
   formatIssueKey,
   generateInitialSortOrders,
   generateSortOrderBetween,
@@ -24,9 +25,11 @@ import {
   needsRebalance,
   normalizeIdempotencyKey,
   parseIssueKey,
+  resolveTaskFilter,
   type AuditActorContext,
   type ProjectId,
   type ProjectRole,
+  type RawTaskFilterInput,
   type StatusId,
   type TaskPublicId,
   type UserId,
@@ -44,6 +47,7 @@ import {
   resolveActorProjectRole,
   resolveAssigneeDisplayNames,
   resolveTaskEffectiveProject,
+  toAppliedTaskFilterDto,
   toTaskDto,
 } from "../work-helpers.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
@@ -766,6 +770,60 @@ export function createTaskUseCases(
     throw new Error("Idempotency race retry budget exceeded");
   }
 
+  async function buildFilteredProjectTaskListInTx(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    project: ProjectRecord,
+    rawFilter: RawTaskFilterInput,
+  ): Promise<WorkUseCaseResult<TaskListResponse>> {
+    const settings = await repos.workspaceSettings.findByWorkspaceId(
+      project.workspaceId,
+    );
+    const resolvedFilter = resolveTaskFilter(rawFilter, {
+      now: deps.clock.now(),
+      timezone: settings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE,
+      actorUserId: actor.userId,
+    });
+    if (!resolvedFilter.ok) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+
+    const filteredTasks = await repos.tasks.listFilteredByProject(
+      project.id,
+      resolvedFilter.filter,
+    );
+    const activeNamespace = await repos.issueKeys.findNamespaceByProjectId(
+      project.id,
+    );
+    const showKeys = activeNamespace !== null;
+    const issueKeysByTaskId = showKeys
+      ? await repos.issueKeys.findByTaskIds(filteredTasks.map((t) => t.id))
+      : new Map<TaskPublicId, TaskIssueKeyView>();
+    const assigneeNames = await resolveAssigneeDisplayNames(
+      repos,
+      filteredTasks,
+    );
+
+    return {
+      ok: true,
+      data: {
+        contractVersion: CONTRACT_VERSION,
+        tasks: filteredTasks.map((t) =>
+          toTaskDto(
+            t,
+            project.id,
+            issueKeysByTaskId.get(t.id) ?? null,
+            showKeys,
+            t.assigneeId
+              ? (assigneeNames.get(t.assigneeId) ?? null)
+              : undefined,
+          ),
+        ),
+        filter: toAppliedTaskFilterDto(resolvedFilter.filter),
+      },
+    };
+  }
+
   return {
     async createTask(
       actor: AuditActorContext,
@@ -867,6 +925,7 @@ export function createTaskUseCases(
     async listProjectTasks(
       actor: AuditActorContext,
       projectId: ProjectId,
+      rawFilter?: RawTaskFilterInput,
     ): Promise<WorkUseCaseResult<TaskListResponse>> {
       return trackedUow.run(async (repos) => {
         const project = await repos.projects.findById(projectId);
@@ -891,6 +950,15 @@ export function createTaskUseCases(
           return fail(404, "NOT_FOUND", "error.notFound");
         }
 
+        if (rawFilter !== undefined) {
+          return buildFilteredProjectTaskListInTx(
+            repos,
+            actor,
+            project,
+            rawFilter,
+          );
+        }
+
         return {
           ok: true,
           data: await buildProjectTaskListInTx(repos, project),
@@ -901,7 +969,7 @@ export function createTaskUseCases(
     async listProjectTasksByRef(
       actor: AuditActorContext,
       projectRef: string,
-      options?: { workspaceId?: WorkspaceId },
+      options?: { workspaceId?: WorkspaceId; filter?: RawTaskFilterInput },
     ): Promise<WorkUseCaseResult<TaskListResponse>> {
       return trackedUow.run(async (repos) => {
         const resolved = await resolveReadableProjectRefInTx<TaskListResponse>(
@@ -926,6 +994,15 @@ export function createTaskUseCases(
             });
           }
           return resolved.failure;
+        }
+
+        if (options?.filter !== undefined) {
+          return buildFilteredProjectTaskListInTx(
+            repos,
+            actor,
+            resolved.project,
+            options.filter,
+          );
         }
 
         return {

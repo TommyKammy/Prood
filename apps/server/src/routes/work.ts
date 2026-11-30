@@ -14,7 +14,12 @@ import type {
   UpdateTaskRequest,
   UpdateWorkspaceSettingsRequest,
 } from "@prood/contracts";
-import { isValidEntityId, type StatusId, type WorkspaceId } from "@prood/domain";
+import {
+  isValidEntityId,
+  type RawTaskFilterInput,
+  type StatusId,
+  type WorkspaceId,
+} from "@prood/domain";
 import {
   errorBody,
   parseJsonBody,
@@ -37,6 +42,24 @@ export function registerWorkRoutes(
   deps: WorkRouteDeps,
 ): void {
   const { workUseCases, requireSessionWithCore, resolveActorOrRespond } = deps;
+
+  function parseTaskFilterQuery(c: AppContext): RawTaskFilterInput | undefined {
+    const status = c.req.queries("status");
+    const assignee = c.req.queries("assignee");
+    const dueBucket = c.req.queries("dueBucket");
+    const asOfDate = c.req.queries("asOfDate");
+    const completion = c.req.queries("completion");
+    const includeSubtasks = c.req.queries("includeSubtasks");
+    const filter: RawTaskFilterInput = {
+      ...(status !== undefined ? { status } : {}),
+      ...(assignee !== undefined ? { assignee } : {}),
+      ...(dueBucket !== undefined ? { dueBucket } : {}),
+      ...(asOfDate !== undefined ? { asOfDate } : {}),
+      ...(completion !== undefined ? { completion } : {}),
+      ...(includeSubtasks !== undefined ? { includeSubtasks } : {}),
+    };
+    return Object.keys(filter).length > 0 ? filter : undefined;
+  }
 
   app.post(
     "/api/v1/workspaces/:workspaceId/projects",
@@ -141,6 +164,7 @@ export function registerWorkRoutes(
       const result = await workUseCases!.listProjectTasks(
         actorResult.actor,
         projectId,
+        parseTaskFilterQuery(c),
       );
       return sendWorkResult(c, result);
     },

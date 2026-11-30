@@ -1,0 +1,590 @@
+import type { StatusCategory } from "./access.js";
+import {
+  isValidEntityId,
+  type StatusId,
+  type TaskPublicId,
+  type UserId,
+} from "./id.js";
+import {
+  DEFAULT_WORKSPACE_TIMEZONE,
+  isValidIanaTimezone,
+} from "./timezone.js";
+
+export const TASK_DUE_BUCKETS = [
+  "overdue",
+  "today",
+  "next_7_days",
+  "later",
+  "none",
+] as const;
+
+export type TaskDueBucket = (typeof TASK_DUE_BUCKETS)[number];
+
+export const TASK_COMPLETION_FILTERS = [
+  "all",
+  "incomplete",
+  "completed",
+] as const;
+
+export type TaskCompletionFilter = (typeof TASK_COMPLETION_FILTERS)[number];
+
+/** Filter token selecting tasks whose `status_id IS NULL`. */
+export const TASK_STATUS_NONE_TOKEN = "none" as const;
+
+/** Filter token selecting tasks whose `assignee_id IS NULL`. */
+export const TASK_ASSIGNEE_UNASSIGNED_TOKEN = "unassigned" as const;
+
+/** Filter token resolving to the requesting actor's `userId`. */
+export const TASK_ASSIGNEE_ME_TOKEN = "me" as const;
+
+const TASK_DUE_BUCKET_SET = new Set<string>(TASK_DUE_BUCKETS);
+const TASK_COMPLETION_FILTER_SET = new Set<string>(TASK_COMPLETION_FILTERS);
+
+const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MS_PER_DAY = 86_400_000;
+
+function isLeapYear(year: number): boolean {
+  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+}
+
+function daysInMonth(year: number, month: number): number {
+  switch (month) {
+    case 2:
+      return isLeapYear(year) ? 29 : 28;
+    case 4:
+    case 6:
+    case 9:
+    case 11:
+      return 30;
+    default:
+      return 31;
+  }
+}
+
+/**
+ * Validates a `YYYY-MM-DD` calendar date. Rejects malformed strings and
+ * impossible dates such as `2026-02-29` or `2026-04-31`.
+ */
+export function isValidIsoDate(value: string): boolean {
+  if (typeof value !== "string") {
+    return false;
+  }
+  const match = ISO_DATE_PATTERN.exec(value);
+  if (!match) {
+    return false;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12) {
+    return false;
+  }
+  if (day < 1 || day > daysInMonth(year, month)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Formats the calendar date of `now` in a workspace IANA time zone as
+ * `YYYY-MM-DD`. Invalid or missing IANA names fall back to UTC so filter
+ * resolution can never depend on host-local time.
+ */
+export function formatDateInTimezone(
+  now: Date,
+  timeZone?: string | null,
+): string {
+  const effectiveTimeZone =
+    typeof timeZone === "string" && isValidIanaTimezone(timeZone)
+      ? timeZone
+      : DEFAULT_WORKSPACE_TIMEZONE;
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: effectiveTimeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  let year = "";
+  let month = "";
+  let day = "";
+  for (const part of parts) {
+    if (part.type === "year") {
+      year = part.value;
+    } else if (part.type === "month") {
+      month = part.value;
+    } else if (part.type === "day") {
+      day = part.value;
+    }
+  }
+  if (!year || !month || !day) {
+    throw new Error("Unable to format date parts for time zone");
+  }
+  return `${year.padStart(4, "0")}-${month}-${day}`;
+}
+
+/**
+ * Adds calendar days to an ISO date using UTC day arithmetic, so the result is
+ * independent of DST transitions in any local time zone.
+ */
+export function addDaysToIsoDate(isoDate: string, days: number): string {
+  if (!isValidIsoDate(isoDate)) {
+    throw new RangeError(`Invalid ISO date: ${String(isoDate)}`);
+  }
+  if (!Number.isSafeInteger(days)) {
+    throw new RangeError(`Days must be a safe integer: ${String(days)}`);
+  }
+  const year = Number(isoDate.slice(0, 4));
+  const month = Number(isoDate.slice(5, 7));
+  const day = Number(isoDate.slice(8, 10));
+  const base = new Date(0);
+  base.setUTCHours(0, 0, 0, 0);
+  base.setUTCFullYear(year, month - 1, day);
+  const shifted = new Date(base.getTime() + days * MS_PER_DAY);
+  const shiftedYear = shifted.getUTCFullYear();
+  const shiftedMonth = shifted.getUTCMonth() + 1;
+  const shiftedDay = shifted.getUTCDate();
+  const yearText =
+    shiftedYear >= 0 && shiftedYear <= 9999
+      ? String(shiftedYear).padStart(4, "0")
+      : String(shiftedYear);
+  return `${yearText}-${String(shiftedMonth).padStart(2, "0")}-${String(
+    shiftedDay,
+  ).padStart(2, "0")}`;
+}
+
+/**
+ * Shared completion definition: a task is completed when it has an explicit
+ * `completedAt` timestamp or when its status category is `done`.
+ */
+export function isTaskCompleted(
+  task: { completedAt: string | null },
+  statusCategory: StatusCategory | null,
+): boolean {
+  return task.completedAt !== null || statusCategory === "done";
+}
+
+/**
+ * Returns the exclusive due-date bounds used by both the domain predicate and
+ * the SQL filter: `today` is the as-of date and `next7DaysEnd` is as-of + 7.
+ */
+export function getDueBucketDateBounds(asOfDate: string): {
+  today: string;
+  next7DaysEnd: string;
+} {
+  return {
+    today: asOfDate,
+    next7DaysEnd: addDaysToIsoDate(asOfDate, 7),
+  };
+}
+
+/**
+ * Classifies a task due date into exactly one of the five buckets. Dates are
+ * compared as ISO strings so the result matches SQL lexicographic comparison
+ * on both SQLite and PostgreSQL.
+ */
+export function classifyTaskDueBucket(
+  dueOn: string | null,
+  asOfDate: string,
+): TaskDueBucket {
+  if (dueOn === null) {
+    return "none";
+  }
+  if (!isValidIsoDate(asOfDate)) {
+    throw new RangeError(`Invalid as-of ISO date: ${String(asOfDate)}`);
+  }
+  if (dueOn < asOfDate) {
+    return "overdue";
+  }
+  if (dueOn === asOfDate) {
+    return "today";
+  }
+  const { next7DaysEnd } = getDueBucketDateBounds(asOfDate);
+  if (dueOn <= next7DaysEnd) {
+    return "next_7_days";
+  }
+  return "later";
+}
+
+export type TaskFilterValidationError =
+  | "invalid_status"
+  | "invalid_assignee"
+  | "invalid_due_bucket"
+  | "invalid_as_of_date"
+  | "invalid_completion"
+  | "invalid_include_subtasks";
+
+export interface ResolvedStatusFilter {
+  statusIds: StatusId[];
+  includeNoStatus: boolean;
+}
+
+export interface ResolvedAssigneeFilter {
+  assigneeIds: UserId[];
+  includeUnassigned: boolean;
+}
+
+/**
+ * Normalized task filter contract shared by HTTP, application, domain, and SQL.
+ * Empty arrays mean "no restriction" for that dimension.
+ */
+export interface ResolvedTaskFilter {
+  asOfDate: string;
+  timezone: string;
+  status: ResolvedStatusFilter | null;
+  assignee: ResolvedAssigneeFilter | null;
+  dueBuckets: TaskDueBucket[];
+  completion: TaskCompletionFilter;
+  includeSubtasks: boolean;
+}
+
+export type RawTaskFilterValue =
+  | string
+  | boolean
+  | readonly (string | boolean)[]
+  | null
+  | undefined;
+
+/**
+ * Untrusted filter input as received from query parameters or callers. Each
+ * scalar dimension accepts repeated values; comma-separated tokens are split
+ * as well.
+ */
+export interface RawTaskFilterInput {
+  status?: RawTaskFilterValue;
+  assignee?: RawTaskFilterValue;
+  dueBucket?: RawTaskFilterValue;
+  asOfDate?: RawTaskFilterValue;
+  completion?: RawTaskFilterValue;
+  includeSubtasks?: RawTaskFilterValue;
+}
+
+export interface ResolveTaskFilterContext {
+  now: Date;
+  timezone?: string | null;
+  actorUserId: UserId | null;
+}
+
+export type ResolveTaskFilterResult =
+  | { ok: true; filter: ResolvedTaskFilter }
+  | { ok: false; reason: TaskFilterValidationError };
+
+type TokenParseResult =
+  | { ok: true; tokens: string[] }
+  | { ok: false };
+
+function collectTokens(value: RawTaskFilterValue): TokenParseResult {
+  if (value === undefined || value === null) {
+    return { ok: true, tokens: [] };
+  }
+  const entries = Array.isArray(value) ? value : [value];
+  const tokens: string[] = [];
+  for (const entry of entries) {
+    if (typeof entry !== "string") {
+      return { ok: false };
+    }
+    for (const piece of entry.split(",")) {
+      const trimmed = piece.trim();
+      if (trimmed !== "") {
+        tokens.push(trimmed);
+      }
+    }
+  }
+  return { ok: true, tokens };
+}
+
+function resolveAsOfDate(
+  value: RawTaskFilterValue,
+  now: Date,
+  timezone: string,
+): { ok: true; asOfDate: string } | { ok: false } {
+  const parsed = collectTokens(value);
+  if (!parsed.ok) {
+    return { ok: false };
+  }
+  const unique = Array.from(new Set(parsed.tokens));
+  if (unique.length === 0) {
+    return { ok: true, asOfDate: formatDateInTimezone(now, timezone) };
+  }
+  if (unique.length > 1) {
+    return { ok: false };
+  }
+  const asOfDate = unique[0]!;
+  if (!isValidIsoDate(asOfDate)) {
+    return { ok: false };
+  }
+  return { ok: true, asOfDate };
+}
+
+function resolveCompletion(
+  value: RawTaskFilterValue,
+): { ok: true; completion: TaskCompletionFilter } | { ok: false } {
+  const parsed = collectTokens(value);
+  if (!parsed.ok) {
+    return { ok: false };
+  }
+  const unique = Array.from(new Set(parsed.tokens));
+  if (unique.length === 0) {
+    return { ok: true, completion: "all" };
+  }
+  if (unique.length > 1) {
+    return { ok: false };
+  }
+  const completion = unique[0]!;
+  if (!TASK_COMPLETION_FILTER_SET.has(completion)) {
+    return { ok: false };
+  }
+  return { ok: true, completion: completion as TaskCompletionFilter };
+}
+
+function resolveIncludeSubtasks(
+  value: RawTaskFilterValue,
+): { ok: true; includeSubtasks: boolean } | { ok: false } {
+  if (value === undefined || value === null) {
+    return { ok: true, includeSubtasks: true };
+  }
+  const entries = Array.isArray(value) ? value : [value];
+  let resolved: boolean | null = null;
+  for (const entry of entries) {
+    let candidate: boolean;
+    if (typeof entry === "boolean") {
+      candidate = entry;
+    } else if (typeof entry === "string") {
+      const trimmed = entry.trim();
+      if (trimmed === "true") {
+        candidate = true;
+      } else if (trimmed === "false") {
+        candidate = false;
+      } else {
+        return { ok: false };
+      }
+    } else {
+      return { ok: false };
+    }
+    if (resolved !== null && resolved !== candidate) {
+      return { ok: false };
+    }
+    resolved = candidate;
+  }
+  return { ok: true, includeSubtasks: resolved ?? true };
+}
+
+function resolveStatusFilter(
+  value: RawTaskFilterValue,
+): { ok: true; status: ResolvedStatusFilter | null } | { ok: false } {
+  const parsed = collectTokens(value);
+  if (!parsed.ok) {
+    return { ok: false };
+  }
+  const statusIds: StatusId[] = [];
+  const seen = new Set<string>();
+  let includeNoStatus = false;
+  for (const token of parsed.tokens) {
+    if (token === TASK_STATUS_NONE_TOKEN) {
+      includeNoStatus = true;
+      continue;
+    }
+    if (!isValidEntityId("sts", token)) {
+      return { ok: false };
+    }
+    if (!seen.has(token)) {
+      seen.add(token);
+      statusIds.push(token);
+    }
+  }
+  if (statusIds.length === 0 && !includeNoStatus) {
+    return { ok: true, status: null };
+  }
+  return { ok: true, status: { statusIds, includeNoStatus } };
+}
+
+function resolveAssigneeFilter(
+  value: RawTaskFilterValue,
+  actorUserId: UserId | null,
+): { ok: true; assignee: ResolvedAssigneeFilter | null } | { ok: false } {
+  const parsed = collectTokens(value);
+  if (!parsed.ok) {
+    return { ok: false };
+  }
+  const assigneeIds: UserId[] = [];
+  const seen = new Set<string>();
+  let includeUnassigned = false;
+  for (const token of parsed.tokens) {
+    if (token === TASK_ASSIGNEE_UNASSIGNED_TOKEN) {
+      includeUnassigned = true;
+      continue;
+    }
+    if (token === TASK_ASSIGNEE_ME_TOKEN) {
+      if (actorUserId === null) {
+        return { ok: false };
+      }
+      if (!seen.has(actorUserId)) {
+        seen.add(actorUserId);
+        assigneeIds.push(actorUserId);
+      }
+      continue;
+    }
+    if (!isValidEntityId("usr", token)) {
+      return { ok: false };
+    }
+    if (!seen.has(token)) {
+      seen.add(token);
+      assigneeIds.push(token);
+    }
+  }
+  if (assigneeIds.length === 0 && !includeUnassigned) {
+    return { ok: true, assignee: null };
+  }
+  return { ok: true, assignee: { assigneeIds, includeUnassigned } };
+}
+
+function resolveDueBuckets(
+  value: RawTaskFilterValue,
+): { ok: true; dueBuckets: TaskDueBucket[] } | { ok: false } {
+  const parsed = collectTokens(value);
+  if (!parsed.ok) {
+    return { ok: false };
+  }
+  const selected = new Set<TaskDueBucket>();
+  for (const token of parsed.tokens) {
+    if (!TASK_DUE_BUCKET_SET.has(token)) {
+      return { ok: false };
+    }
+    selected.add(token as TaskDueBucket);
+  }
+  return {
+    ok: true,
+    dueBuckets: TASK_DUE_BUCKETS.filter((bucket) => selected.has(bucket)),
+  };
+}
+
+/**
+ * Normalizes and validates untrusted filter input. The workspace time zone
+ * determines the default `asOfDate`; explicit `asOfDate` values must be real
+ * calendar dates. Repeated `asOfDate`, `completion`, and `includeSubtasks`
+ * values are accepted only when they agree.
+ */
+export function resolveTaskFilter(
+  raw: RawTaskFilterInput | undefined,
+  context: ResolveTaskFilterContext,
+): ResolveTaskFilterResult {
+  const timezone =
+    typeof context.timezone === "string" &&
+    isValidIanaTimezone(context.timezone)
+      ? context.timezone
+      : DEFAULT_WORKSPACE_TIMEZONE;
+
+  const resolvedAsOfDate = resolveAsOfDate(raw?.asOfDate, context.now, timezone);
+  if (!resolvedAsOfDate.ok) {
+    return { ok: false, reason: "invalid_as_of_date" };
+  }
+
+  const resolvedCompletion = resolveCompletion(raw?.completion);
+  if (!resolvedCompletion.ok) {
+    return { ok: false, reason: "invalid_completion" };
+  }
+
+  const resolvedIncludeSubtasks = resolveIncludeSubtasks(raw?.includeSubtasks);
+  if (!resolvedIncludeSubtasks.ok) {
+    return { ok: false, reason: "invalid_include_subtasks" };
+  }
+
+  const resolvedStatus = resolveStatusFilter(raw?.status);
+  if (!resolvedStatus.ok) {
+    return { ok: false, reason: "invalid_status" };
+  }
+
+  const resolvedAssignee = resolveAssigneeFilter(
+    raw?.assignee,
+    context.actorUserId,
+  );
+  if (!resolvedAssignee.ok) {
+    return { ok: false, reason: "invalid_assignee" };
+  }
+
+  const resolvedDueBuckets = resolveDueBuckets(raw?.dueBucket);
+  if (!resolvedDueBuckets.ok) {
+    return { ok: false, reason: "invalid_due_bucket" };
+  }
+
+  return {
+    ok: true,
+    filter: {
+      asOfDate: resolvedAsOfDate.asOfDate,
+      timezone,
+      status: resolvedStatus.status,
+      assignee: resolvedAssignee.assignee,
+      dueBuckets: resolvedDueBuckets.dueBuckets,
+      completion: resolvedCompletion.completion,
+      includeSubtasks: resolvedIncludeSubtasks.includeSubtasks,
+    },
+  };
+}
+
+/**
+ * Minimal task shape required by the pure filter predicate. `statusCategory`
+ * is the joined project status category (`null` when the task has no status).
+ */
+export interface TaskFilterableTask {
+  statusId: StatusId | null;
+  assigneeId: UserId | null;
+  dueOn: string | null;
+  completedAt: string | null;
+  parentTaskId: TaskPublicId | null;
+  deletedAt: string | null;
+  statusCategory?: StatusCategory | null;
+}
+
+/**
+ * Pure predicate that mirrors the SQL filter one-to-one. Always excludes
+ * soft-deleted tasks, never performs project-scope resolution (that belongs to
+ * the repository SQL), and treats an empty filter dimension as unrestricted.
+ */
+export function matchesTaskFilter(
+  task: TaskFilterableTask,
+  filter: ResolvedTaskFilter,
+): boolean {
+  if (task.deletedAt !== null) {
+    return false;
+  }
+  if (!filter.includeSubtasks && task.parentTaskId !== null) {
+    return false;
+  }
+
+  const completed = isTaskCompleted(task, task.statusCategory ?? null);
+  if (filter.completion === "completed" && !completed) {
+    return false;
+  }
+  if (filter.completion === "incomplete" && completed) {
+    return false;
+  }
+
+  if (filter.status !== null) {
+    const matchesStatusId =
+      task.statusId !== null && filter.status.statusIds.includes(task.statusId);
+    const matchesNoStatus =
+      filter.status.includeNoStatus && task.statusId === null;
+    if (!matchesStatusId && !matchesNoStatus) {
+      return false;
+    }
+  }
+
+  if (filter.assignee !== null) {
+    const matchesAssigneeId =
+      task.assigneeId !== null &&
+      filter.assignee.assigneeIds.includes(task.assigneeId);
+    const matchesUnassigned =
+      filter.assignee.includeUnassigned && task.assigneeId === null;
+    if (!matchesAssigneeId && !matchesUnassigned) {
+      return false;
+    }
+  }
+
+  if (filter.dueBuckets.length > 0) {
+    const bucket = classifyTaskDueBucket(task.dueOn, filter.asOfDate);
+    if (!filter.dueBuckets.includes(bucket)) {
+      return false;
+    }
+  }
+
+  return true;
+}

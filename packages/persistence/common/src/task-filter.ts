@@ -1,0 +1,214 @@
+import { sql, type RawBuilder, type SqlBool } from "kysely";
+import {
+  getDueBucketDateBounds,
+  type ProjectId,
+  type ResolvedTaskFilter,
+} from "@prood/domain";
+import type { DbDriverKind } from "@prood/contracts";
+
+/**
+ * Maximum descendant traversal depth resolved by the recursive scope CTE.
+ * Kept deeper than the application's write-path parent cap so read-side
+ * filters remain a superset for all values the write path can create.
+ */
+export const MAX_PARENT_HOPS = 64;
+
+/** Table alias used by every generated task-filter SQL fragment. */
+export const TASK_FILTER_TASK_ALIAS = "tasks";
+
+/** Table alias used by every generated task-filter SQL fragment. */
+export const TASK_FILTER_STATUS_ALIAS = "project_statuses";
+
+function bindList(values: readonly string[]): RawBuilder<unknown> {
+  return sql`(${sql.join(
+    values.map((value) => sql`${value}`),
+    sql`, `,
+  )})`;
+}
+
+function joinOr(parts: readonly RawBuilder<unknown>[]): RawBuilder<unknown> {
+  return sql`(${sql.join(parts, sql` OR `)})`;
+}
+
+function dueBucketConditions(
+  filter: ResolvedTaskFilter,
+): RawBuilder<unknown>[] {
+  const { today, next7DaysEnd } = getDueBucketDateBounds(filter.asOfDate);
+  const conditions: RawBuilder<unknown>[] = [];
+  for (const bucket of filter.dueBuckets) {
+    switch (bucket) {
+      case "overdue":
+        conditions.push(
+          sql`(${sql.ref(
+            `${TASK_FILTER_TASK_ALIAS}.due_on`,
+          )} IS NOT NULL AND ${sql.ref(
+            `${TASK_FILTER_TASK_ALIAS}.due_on`,
+          )} < ${today})`,
+        );
+        break;
+      case "today":
+        conditions.push(
+          sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.due_on`)} = ${today}`,
+        );
+        break;
+      case "next_7_days":
+        conditions.push(
+          sql`(${sql.ref(
+            `${TASK_FILTER_TASK_ALIAS}.due_on`,
+          )} > ${today} AND ${sql.ref(
+            `${TASK_FILTER_TASK_ALIAS}.due_on`,
+          )} <= ${next7DaysEnd})`,
+        );
+        break;
+      case "later":
+        conditions.push(
+          sql`${sql.ref(
+            `${TASK_FILTER_TASK_ALIAS}.due_on`,
+          )} > ${next7DaysEnd}`,
+        );
+        break;
+      case "none":
+        conditions.push(
+          sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.due_on`)} IS NULL`,
+        );
+        break;
+    }
+  }
+  return conditions;
+}
+
+/**
+ * Builds the driver-independent WHERE fragment shared by the task list and the
+ * dashboard aggregate. It always enforces `tasks.deleted_at IS NULL`, resolves
+ * completion through the joined `project_statuses` row, and combines each
+ * requested dimension with OR semantics.
+ *
+ * Callers must LEFT JOIN `project_statuses` on `project_statuses.id =
+ * tasks.status_id` (or the equivalent aliased join) when `completion` is not
+ * `"all"`.
+ */
+export function buildTaskFilterCondition(
+  filter: ResolvedTaskFilter,
+): RawBuilder<SqlBool> {
+  const conditions: RawBuilder<unknown>[] = [
+    sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.deleted_at`)} IS NULL`,
+  ];
+
+  if (!filter.includeSubtasks) {
+    conditions.push(
+      sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.parent_task_id`)} IS NULL`,
+    );
+  }
+
+  if (filter.completion === "completed") {
+    conditions.push(
+      sql`(${sql.ref(
+        `${TASK_FILTER_TASK_ALIAS}.completed_at`,
+      )} IS NOT NULL OR ${sql.ref(
+        `${TASK_FILTER_STATUS_ALIAS}.category`,
+      )} = 'done')`,
+    );
+  } else if (filter.completion === "incomplete") {
+    conditions.push(
+      sql`(${sql.ref(
+        `${TASK_FILTER_TASK_ALIAS}.completed_at`,
+      )} IS NULL AND (${sql.ref(
+        `${TASK_FILTER_STATUS_ALIAS}.category`,
+      )} IS NULL OR ${sql.ref(
+        `${TASK_FILTER_STATUS_ALIAS}.category`,
+      )} != 'done'))`,
+    );
+  }
+
+  if (filter.status !== null) {
+    const statusParts: RawBuilder<unknown>[] = [];
+    if (filter.status.statusIds.length > 0) {
+      statusParts.push(
+        sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.status_id`)} IN ${bindList(
+          filter.status.statusIds,
+        )}`,
+      );
+    }
+    if (filter.status.includeNoStatus) {
+      statusParts.push(
+        sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.status_id`)} IS NULL`,
+      );
+    }
+    if (statusParts.length > 0) {
+      conditions.push(joinOr(statusParts));
+    }
+  }
+
+  if (filter.assignee !== null) {
+    const assigneeParts: RawBuilder<unknown>[] = [];
+    if (filter.assignee.assigneeIds.length > 0) {
+      assigneeParts.push(
+        sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.assignee_id`)} IN ${bindList(
+          filter.assignee.assigneeIds,
+        )}`,
+      );
+    }
+    if (filter.assignee.includeUnassigned) {
+      assigneeParts.push(
+        sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.assignee_id`)} IS NULL`,
+      );
+    }
+    if (assigneeParts.length > 0) {
+      conditions.push(joinOr(assigneeParts));
+    }
+  }
+
+  if (filter.dueBuckets.length > 0) {
+    conditions.push(joinOr(dueBucketConditions(filter)));
+  }
+
+  return sql<SqlBool>`(${sql.join(conditions, sql` AND `)})`;
+}
+
+/**
+ * Builds the project-scope predicate for a task list.
+ *
+ * - Without subtasks: direct, top-level, non-deleted tasks only.
+ * - With subtasks: direct tasks plus descendants that inherit the project
+ *   (`project_id IS NULL`) or explicitly belong to it, stopping at children
+ *   owned by another project, cycles, deleted rows, and `MAX_PARENT_HOPS`.
+ *   This mirrors `collectProjectTasksInTx` exactly.
+ */
+export function buildProjectTaskScopeCondition(
+  projectId: ProjectId,
+  includeSubtasks: boolean,
+  driver: DbDriverKind,
+): RawBuilder<SqlBool> {
+  if (!includeSubtasks) {
+    return sql<SqlBool>`(${sql.ref(
+      `${TASK_FILTER_TASK_ALIAS}.project_id`,
+    )} = ${projectId} AND ${sql.ref(
+      `${TASK_FILTER_TASK_ALIAS}.parent_task_id`,
+    )} IS NULL)`;
+  }
+
+  const cycleGuard =
+    driver === "postgres"
+      ? sql`strpos(scope.path, '|' || child.id || '|') = 0`
+      : sql`instr(scope.path, '|' || child.id || '|') = 0`;
+
+  return sql<SqlBool>`(${sql.ref(
+    `${TASK_FILTER_TASK_ALIAS}.id`,
+  )} IN (
+    WITH RECURSIVE project_scope(id, depth, path) AS (
+      SELECT base.id, 0, '|' || base.id || '|'
+      FROM tasks base
+      WHERE base.project_id = ${projectId}
+        AND base.deleted_at IS NULL
+      UNION ALL
+      SELECT child.id, scope.depth + 1, scope.path || child.id || '|'
+      FROM tasks child
+      INNER JOIN project_scope scope ON child.parent_task_id = scope.id
+      WHERE scope.depth < ${MAX_PARENT_HOPS}
+        AND child.deleted_at IS NULL
+        AND child.project_id IS NULL
+        AND ${cycleGuard}
+    )
+    SELECT id FROM project_scope
+  ))`;
+}
