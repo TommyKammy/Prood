@@ -156,6 +156,20 @@ export interface RetracedClient {
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_BODY_SUMMARY_LENGTH = 500;
 const AUTHORIZED_CURSOR_PREFIX = "p1:";
+const VIEWER_CURSOR_PREFIX = "v1:";
+// Keep continuation cursors bounded so a long filtered scan cannot produce a
+// URL that exceeds common HTTP header limits. Dedupe within the recent window
+// (including adjacent duplicates) is preserved.
+const MAX_CURSOR_SEEN_EXTERNAL_IDS = 256;
+
+function cursorSeenExternalIds(
+  seenExternalIds: ReadonlySet<string>,
+): string[] {
+  const values = [...seenExternalIds];
+  return values.length > MAX_CURSOR_SEEN_EXTERNAL_IDS
+    ? values.slice(values.length - MAX_CURSOR_SEEN_EXTERNAL_IDS)
+    : values;
+}
 
 interface DecodedAuthorizedCursor {
   upstreamCursor: string;
@@ -192,46 +206,74 @@ function encodeAuthorizedCursor(
 ): string {
   const payload =
     deduplicate && seenExternalIds.size > 0
-      ? { c: upstreamCursor, s: [...seenExternalIds] }
+      ? { c: upstreamCursor, s: cursorSeenExternalIds(seenExternalIds) }
       : { c: upstreamCursor };
   return `${AUTHORIZED_CURSOR_PREFIX}${toBase64Url(JSON.stringify(payload))}`;
 }
 
-function decodeAuthorizedCursor(raw: string): DecodedAuthorizedCursor {
-  if (!raw.startsWith(AUTHORIZED_CURSOR_PREFIX)) {
+/**
+ * Viewer continuation cursor used by the audit adapter. It carries both the
+ * Retraced `before` cursor and the external ids already emitted, so dedupe
+ * survives page boundaries where Retraced repeats an event.
+ */
+export function encodeViewerCursor(
+  upstreamCursor: string,
+  seenExternalIds: ReadonlySet<string>,
+): string {
+  const payload =
+    seenExternalIds.size > 0
+      ? { c: upstreamCursor, s: cursorSeenExternalIds(seenExternalIds) }
+      : { c: upstreamCursor };
+  return `${VIEWER_CURSOR_PREFIX}${toBase64Url(JSON.stringify(payload))}`;
+}
+
+function decodeCursor(
+  prefix: string,
+  raw: string,
+  label: string,
+): DecodedAuthorizedCursor {
+  if (!raw.startsWith(prefix)) {
     return { upstreamCursor: raw, seenExternalIds: [] };
   }
-  const encoded = raw.slice(AUTHORIZED_CURSOR_PREFIX.length);
+  const encoded = raw.slice(prefix.length);
   let parsed: unknown;
   try {
     parsed = JSON.parse(fromBase64Url(encoded)) as unknown;
   } catch (error) {
-    throw new RangeError("Invalid Retraced authorized continuation cursor", {
+    throw new RangeError(`Invalid Retraced ${label} continuation cursor`, {
       cause: error,
     });
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new RangeError("Invalid Retraced authorized continuation cursor");
+    throw new RangeError(`Invalid Retraced ${label} continuation cursor`);
   }
   const record = parsed as Record<string, unknown>;
   const upstreamCursor =
     typeof record.c === "string" && record.c.trim() ? record.c.trim() : null;
   if (!upstreamCursor) {
-    throw new RangeError("Invalid Retraced authorized continuation cursor");
+    throw new RangeError(`Invalid Retraced ${label} continuation cursor`);
   }
   const seenExternalIds: string[] = [];
   if (record.s !== undefined) {
     if (!Array.isArray(record.s)) {
-      throw new RangeError("Invalid Retraced authorized continuation cursor");
+      throw new RangeError(`Invalid Retraced ${label} continuation cursor`);
     }
     for (const entry of record.s) {
       if (typeof entry !== "string" || !entry.trim()) {
-        throw new RangeError("Invalid Retraced authorized continuation cursor");
+        throw new RangeError(`Invalid Retraced ${label} continuation cursor`);
       }
       seenExternalIds.push(entry.trim());
     }
   }
   return { upstreamCursor, seenExternalIds };
+}
+
+function decodeAuthorizedCursor(raw: string): DecodedAuthorizedCursor {
+  return decodeCursor(AUTHORIZED_CURSOR_PREFIX, raw, "authorized");
+}
+
+export function decodeViewerCursor(raw: string): DecodedAuthorizedCursor {
+  return decodeCursor(VIEWER_CURSOR_PREFIX, raw, "viewer");
 }
 
 export const RETRACED_SEARCH_QUERY = `query ProodSearch($query: String, $first: Int, $last: Int, $after: String, $before: String) {

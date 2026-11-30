@@ -60,3 +60,9 @@ export {
   type RetracedEnv,
   type RetracedEnvConfig,
 } from "./env.js";
+
+export {
+  RETRACED_VIEWER_TOKEN_TTL_SECONDS,
+  createRetracedAuditLogPort,
+  normalizeRetracedNodeToAuditEvent,
+} from "./adapter.js";

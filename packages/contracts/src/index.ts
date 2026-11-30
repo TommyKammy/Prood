@@ -32,7 +32,11 @@ export type ApiErrorCode =
   | "CONFLICT"
   | "VERSION_CONFLICT"
   | "UNAUTHORIZED"
-  | "INTERNAL_ERROR";
+  | "INTERNAL_ERROR"
+  | "SERVICE_UNAVAILABLE"
+  | "AUDIT_UNAVAILABLE";
+
+export * from "./audit.js";
 
 export type DbDriverKind = "postgres" | "sqlite";
 

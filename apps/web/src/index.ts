@@ -17,6 +17,12 @@ export {
   registerProodLoginForm,
 } from "./login-form.js";
 export {
+  AuditViewerController,
+  renderAuditViewer,
+  type AuditViewerContext,
+  type AuditViewerOptions,
+} from "./audit-viewer.js";
+export {
   ProodShellElement,
   registerProodShell,
   type ShellAuthState,

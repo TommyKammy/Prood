@@ -24,7 +24,11 @@ import {
 } from "@prood/application";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
-import { createRetracedOutboxDispatcherFromEnv } from "@prood/integration-retraced";
+import {
+  createRetracedAuditLogPort,
+  createRetracedClientFromEnv,
+  type RetracedClient,
+} from "@prood/integration-retraced";
 import {
   isValidEntityId,
   isValidSignupMode,
@@ -1150,6 +1154,18 @@ export async function startNodeServer(): Promise<void> {
     await closePreServeResources();
     throw error;
   }
+
+  // One Retraced client serves both the outbox dispatcher and the audit read
+  // port, so env validation and connection settings cannot drift between the
+  // write and read paths.
+  let retracedClient: RetracedClient | undefined;
+  try {
+    retracedClient = createRetracedClientFromEnv(process.env);
+  } catch (error) {
+    await closePreServeResources();
+    throw error;
+  }
+
   const apiApp = createApp({
     operatorConsole:operatorConsole?.href,
     clock,
@@ -1164,6 +1180,9 @@ export async function startNodeServer(): Promise<void> {
     realtime: {
       shutdownSignal: realtimeShutdown.signal,
     },
+    ...(retracedClient
+      ? { auditLog: createRetracedAuditLogPort(retracedClient) }
+      : {}),
   });
 
   const rootApp = new Hono();
@@ -1209,16 +1228,10 @@ export async function startNodeServer(): Promise<void> {
   }
 
   let embeddedOutboxDispatcher:
-    | ReturnType<typeof createRetracedOutboxDispatcherFromEnv>
+    | ReturnType<RetracedClient["createOutboxDispatcher"]>
     | undefined;
-  if (embeddedWorkerEnabled) {
-    try {
-      embeddedOutboxDispatcher =
-        createRetracedOutboxDispatcherFromEnv(process.env);
-    } catch (error) {
-      await closePreServeResources();
-      throw error;
-    }
+  if (embeddedWorkerEnabled && retracedClient) {
+    embeddedOutboxDispatcher = retracedClient.createOutboxDispatcher();
   }
 
   const embeddedWorker = embeddedWorkerEnabled
