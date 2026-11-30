@@ -639,4 +639,200 @@ describe("Board, List and TaskPane review regression guards", () => {
 
     pane.destroy();
   });
+
+  it("refreshes same-project status metadata, reconciles subtasks on child SSE without losing parent draft, and saves draft before moving", async () => {
+    const win = installDom();
+    const stsANew = "sts_00000000000000000000000009" as StatusId;
+    let currentProjects: ProjectDto[] = [
+      makeProject(prjAId, "A", [
+        { id: stsATodo, projectId: prjAId, name: "To Do", category: "todo", position: 0 },
+      ]),
+      makeProject(prjBId, "B", [
+        { id: stsBDoing, projectId: prjBId, name: "Doing B", category: "in_progress", position: 0 },
+      ]),
+    ];
+    const parentTask = task("tsk_00000000000000000000000020", "a", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      statusId: stsATodo,
+      title: "Parent",
+      version: 1,
+    });
+    const childTask = task("tsk_00000000000000000000000021", "b", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      parentTaskId: parentTask.id,
+      statusId: stsATodo,
+      title: "Remote Child",
+      version: 1,
+    });
+
+    let serverSubtasks: TaskDto[] = [];
+    const callOrder: string[] = [];
+    const moveVersions: number[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        const method = init?.method ?? "GET";
+        if (method === "GET" && url.pathname === `/api/v1/tasks/${parentTask.id}`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, task: parentTask });
+        }
+        if (method === "GET" && url.pathname.endsWith("/tasks")) {
+          return jsonRes({
+            contractVersion: CONTRACT_VERSION,
+            tasks: [parentTask, ...serverSubtasks],
+          });
+        }
+        if (method === "GET" && url.pathname.endsWith("/members")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, members: [] });
+        }
+        if (method === "PATCH" && url.pathname === `/api/v1/tasks/${parentTask.id}`) {
+          const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          callOrder.push(`PATCH:${String(body.title)}:${String(body.statusId)}`);
+          return jsonRes({
+            contractVersion: CONTRACT_VERSION,
+            task: {
+              ...parentTask,
+              title: String(body.title ?? parentTask.title),
+              statusId: (body.statusId as StatusId | null) ?? null,
+              version: Number(body.expectedVersion) + 1,
+            },
+          });
+        }
+        if (method === "POST" && url.pathname === `/api/v1/tasks/${parentTask.id}/move`) {
+          const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          callOrder.push(`MOVE:${String(body.projectId)}`);
+          moveVersions.push(Number(body.expectedVersion));
+          return jsonRes({
+            contractVersion: CONTRACT_VERSION,
+            task: {
+              ...parentTask,
+              projectId: prjBId,
+              effectiveProjectId: prjBId,
+              statusId: stsBDoing,
+              title: "Unsaved Before Move",
+              version: Number(body.expectedVersion) + 1,
+            },
+          });
+        }
+        throw new Error(`Unexpected request: ${method} ${url.pathname}`);
+      }),
+    );
+
+    const pane = new TaskPaneController({
+      taskId: parentTask.id,
+      project: currentProjects[0]!,
+      projects: currentProjects,
+      getProjects: () => currentProjects,
+      i18n: createI18n(),
+      canWrite: true,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(pane.element);
+    try {
+      await vi.waitFor(() =>
+        expect(pane.element.querySelector("[data-task-pane-title]")).not.toBeNull(),
+      );
+
+      // 1. Same-project status added remotely and assigned to the open task
+      currentProjects = [
+        makeProject(prjAId, "A", [
+          { id: stsATodo, projectId: prjAId, name: "To Do", category: "todo", position: 0 },
+          { id: stsANew, projectId: prjAId, name: "QA", category: "in_progress", position: 1 },
+        ]),
+        currentProjects[1]!,
+      ];
+      pane.handleRealtimeEvent({
+        contractVersion: CONTRACT_VERSION,
+        type: "change",
+        eventId: "evt_new_status",
+        eventType: "task.updated",
+        workspaceId: parentTask.workspaceId,
+        projectId: prjAId,
+        taskId: parentTask.id,
+        task: { ...parentTask, statusId: stsANew, version: 2 },
+        occurredAt: "2026-11-30T00:02:00.000Z",
+        cursor: "3",
+      });
+      expect(
+        pane.element.querySelector<HTMLSelectElement>("[data-task-pane-status]")?.value,
+      ).toBe(stsANew);
+
+      // 2. Edit parent title (dirty draft), then receive remote child created/deleted SSE:
+      //    subtasks list must reconcile while preserving parent title draft.
+      const titleInput = pane.element.querySelector<HTMLInputElement>(
+        "[data-task-pane-title]",
+      )!;
+      titleInput.value = "Unsaved Before Move";
+      titleInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+
+      serverSubtasks = [childTask];
+      pane.handleRealtimeEvent({
+        contractVersion: CONTRACT_VERSION,
+        type: "change",
+        eventId: "evt_child_create",
+        eventType: "task.created",
+        workspaceId: parentTask.workspaceId,
+        projectId: prjAId,
+        taskId: childTask.id,
+        task: childTask,
+        occurredAt: "2026-11-30T00:03:00.000Z",
+        cursor: "4",
+      });
+      await vi.waitFor(() =>
+        expect(
+          pane.element.querySelector(`[data-task-pane-subtask="${childTask.id}"]`),
+        ).not.toBeNull(),
+      );
+      expect(titleInput.value).toBe("Unsaved Before Move");
+
+      serverSubtasks = [];
+      pane.handleRealtimeEvent({
+        contractVersion: CONTRACT_VERSION,
+        type: "change",
+        eventId: "evt_child_del",
+        eventType: "task.deleted",
+        workspaceId: parentTask.workspaceId,
+        projectId: prjAId,
+        taskId: childTask.id,
+        occurredAt: "2026-11-30T00:04:00.000Z",
+        cursor: "5",
+      });
+      await vi.waitFor(() =>
+        expect(
+          pane.element.querySelector(`[data-task-pane-subtask="${childTask.id}"]`),
+        ).toBeNull(),
+      );
+      expect(titleInput.value).toBe("Unsaved Before Move");
+
+      // 3. Submit project move while dirty: must PATCH the draft (preserving stsANew)
+      //    first, then POST /move with the new version 3.
+      const moveSelect = pane.element.querySelector<HTMLSelectElement>(
+        "[data-task-pane-move-project]",
+      )!;
+      moveSelect.value = prjBId;
+      const moveForm = pane.element.querySelector<HTMLFormElement>(
+        "[data-task-pane-move-form]",
+      )!;
+      moveForm.dispatchEvent(
+        new win.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event,
+      );
+
+      await vi.waitFor(() => expect(callOrder).toHaveLength(2));
+      expect(callOrder).toEqual([
+        `PATCH:Unsaved Before Move:${stsANew}`,
+        `MOVE:${prjBId}`,
+      ]);
+      expect(moveVersions).toEqual([3]);
+    } finally {
+      pane.destroy();
+    }
+  });
 });

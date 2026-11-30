@@ -71,6 +71,7 @@ function appendAssigneeOptions(
     options.push(el("option", { val: selected, text: selected, selected: true }));
   }
   select.replaceChildren(...options);
+  select.value = selected;
   void projectId;
 }
 

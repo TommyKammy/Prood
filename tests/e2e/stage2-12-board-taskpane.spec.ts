@@ -315,16 +315,16 @@ test("2. List filters survive URL reload and match the 15a contract", async () =
 
   await page.locator('[data-task-filter="status"]').selectOption(statusTodo);
   await expect.poll(async () => queryParam(page, "status")).toBe(statusTodo);
-  await expect.poll(async () => {
-    const cells = page.locator("[data-task-row] [data-task-status]");
-    const count = await cells.count();
-    for (let index = 0; index < count; index += 1) {
-      if ((await cells.nth(index).getAttribute("data-task-status")) !== statusTodo) {
-        return false;
-      }
-    }
-    return count > 0;
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      const statuses = await page
+        .locator("[data-task-row] [data-task-status]")
+        .evaluateAll((nodes) =>
+          nodes.map((node) => node.getAttribute("data-task-status") ?? ""),
+        );
+      return statuses.length > 0 && statuses.every((id) => id === statusTodo);
+    })
+    .toBe(true);
 
   const sseMove = await patchTask(server, adminJar, fLater.id, {
     statusId: statusInProgress,
@@ -344,19 +344,33 @@ test("2. List filters survive URL reload and match the 15a contract", async () =
       Boolean(document.querySelector(`[data-task-filter="assignee"] option[value="${id}"]`)),
     memberId,
   );
+  const filteredResPromise = page.waitForResponse(
+    (res) =>
+      res.url().includes(`/api/v1/projects/${alpha.id}/tasks`) &&
+      res.url().includes(`assignee=${encodeURIComponent(memberId)}`),
+  );
   await page.locator('[data-task-filter="assignee"]').selectOption(memberId);
   await expect(page.locator('[data-task-filter="assignee"]')).toHaveValue(memberId);
   await expect.poll(async () => queryParam(page, "assignee")).toBe(memberId);
-  await expect.poll(async () => {
-    const cells = page.locator("[data-task-row] [data-task-assignee]");
-    const count = await cells.count();
-    for (let index = 0; index < count; index += 1) {
-      if ((await cells.nth(index).getAttribute("data-task-assignee")) !== memberId) {
-        return false;
-      }
-    }
-    return count > 0;
-  }).toBe(true);
+  const filteredRes = await filteredResPromise;
+  expect(
+    filteredRes.status(),
+    `filtered tasks response ${filteredRes.url()}`,
+  ).toBe(200);
+  await expect
+    .poll(async () => {
+      const assignees = await page
+        .locator("[data-task-row] [data-task-assignee]")
+        .evaluateAll((nodes) =>
+          nodes.map((node) => node.getAttribute("data-task-assignee") ?? ""),
+        );
+      return {
+        ok: assignees.length > 0 && assignees.every((id) => id === memberId),
+        assignees,
+        url: page.url(),
+      };
+    })
+    .toEqual(expect.objectContaining({ ok: true }));
 
   await page.locator('[data-task-filter="assignee"]').selectOption("");
   await page.locator('[data-task-filter="dueBucket"]').selectOption("today");

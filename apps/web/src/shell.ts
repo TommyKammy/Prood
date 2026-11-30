@@ -340,7 +340,15 @@ export class ProodShellElement extends BaseElement {
           } else if (lower === "j" || lower === "k") {
             event.preventDefault();
             this.moveTaskSelection(lower === "j" ? 1 : -1);
-          } else if (key === "Enter" && this.activeTaskId) {
+          } else if (
+            key === "Enter" &&
+            !keydown.defaultPrevented &&
+            this.activeTaskId &&
+            !this.taskPane &&
+            !(keydown.target as Element | null)?.closest?.(
+              'button, a, summary, [role="button"], [role="link"], [data-task-row], [data-board-card]',
+            )
+          ) {
             event.preventDefault();
             void this.openTaskPane(this.activeTaskId);
           }
