@@ -2596,6 +2596,24 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           if (!targetMembership) {
             return fail(404, "NOT_FOUND", "error.notFound");
           }
+          if (targetUser.isInstanceAdmin) {
+            await appendOutbox(repos, {
+              workspaceId,
+              projectId: null,
+              eventType: "user.password_reset_token.denied",
+              action: "user.password_reset_token.issue",
+              outcome: "denied",
+              actor,
+              targetType: "user",
+              targetId: targetUserId,
+              reasonCode: "FORBIDDEN",
+              payload: {
+                userId: targetUserId,
+                reasonCode: "INSTANCE_ADMIN_TARGET",
+              },
+            });
+            return fail(403, "FORBIDDEN", "error.forbidden");
+          }
         }
         await repos.passwordResetTokens.revokeUnusedForUser(
           targetUserId,
@@ -2701,6 +2719,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         if (!consumed) {
           return deny(record.workspaceId, "ALREADY_CONSUMED");
         }
+        await repos.users.setTokensValidAfter(user.id, nowIso, nowIso);
         const identities = await repos.users.listAuthIdentitiesForUser(user.id);
         await appendOutbox(repos, {
           workspaceId: record.workspaceId,
@@ -2835,6 +2854,9 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             ),
           };
         }
+        const summaries = await repos.memberships.listSummariesForUser(
+          targetUserId,
+        );
         if (disabled) {
           if (targetUser.isInstanceAdmin) {
             const activeInstanceAdmins =
@@ -2850,9 +2872,12 @@ export function createAdminUseCases(runtime: WorkRuntime) {
               };
             }
           }
-          if (targetWorkspaceMembership?.role === "admin") {
+          for (const summary of summaries) {
+            if (summary.role !== "admin") {
+              continue;
+            }
             const activeWorkspaceAdmins =
-              await repos.memberships.countActiveAdmins(workspaceId);
+              await repos.memberships.countActiveAdmins(summary.workspaceId);
             if (activeWorkspaceAdmins <= 1) {
               return {
                 ok: false as const,
@@ -2880,10 +2905,14 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             ),
           };
         }
+        if (disabled) {
+          await repos.users.setTokensValidAfter(
+            targetUserId,
+            nowIso,
+            nowIso,
+          );
+        }
         const identities = await repos.users.listAuthIdentitiesForUser(
-          targetUserId,
-        );
-        const summaries = await repos.memberships.listSummariesForUser(
           targetUserId,
         );
         const workspaceIds = new Set<WorkspaceId>([workspaceId]);

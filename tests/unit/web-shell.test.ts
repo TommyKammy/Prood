@@ -356,9 +356,10 @@ async function waitForCondition(predicate: () => boolean, label: string): Promis
 
 async function mountMockedShell(
   fetchImpl: (url: string, init?: RequestInit) => Promise<Response> | Response,
+  url = "http://127.0.0.1:3000/",
 ) {
   vi.resetModules();
-  const win = new Window({ url: "http://127.0.0.1:3000/" });
+  const win = new Window({ url });
   const doc = win.document as unknown as Document;
 
   vi.stubGlobal("window", win);
@@ -4137,5 +4138,160 @@ describe("@prood/web 12b bootstrap, admin settings, and auth modes", () => {
         ) ?? false,
       "password reset success notice displayed",
     );
+  });
+});
+
+describe("@prood/web authenticated invitation acceptance", () => {
+  function inviteMembership(workspaceId: WorkspaceId, slug: string, name: string, byte: number) {
+    return {
+      membershipId: makeMembershipId(byte),
+      workspaceId,
+      workspaceSlug: slug,
+      workspaceName: name,
+      role: "member" as const,
+    };
+  }
+
+  it("keeps the invite token, accepts with the existing session, and refreshes workspace choices", async () => {
+    const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(111));
+    const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(112));
+    const wksB = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(113));
+    const now = "2026-11-30T12:00:00.000Z";
+    let accepted = false;
+    let acceptPosts = 0;
+    let acceptBody: unknown = null;
+
+    const { win, doc } = await mountMockedShell(
+      async (path, init) => {
+        if (path === "/api/v1/me") {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            user: { id: userId, email: "member@example.com", displayName: "Member" },
+            memberships: accepted
+              ? [
+                  inviteMembership(wksA, "ws-a", "WS A", 216),
+                  inviteMembership(wksB, "ws-b", "WS B", 217),
+                ]
+              : [inviteMembership(wksA, "ws-a", "WS A", 216)],
+          } satisfies MeResponse);
+        }
+        if (path === "/api/v1/invitations/accept" && init?.method === "POST") {
+          acceptPosts += 1;
+          acceptBody = JSON.parse(String(init.body ?? "{}"));
+          accepted = true;
+          return jsonResponse(
+            {
+              contractVersion: CONTRACT_VERSION,
+              workspace: { id: wksB, slug: "ws-b", name: "WS B" },
+              membership: { id: makeMembershipId(218), role: "member" },
+              user: {
+                id: userId,
+                email: "member@example.com",
+                displayName: "Member",
+              },
+            },
+            201,
+          );
+        }
+        if (path === `/api/v1/workspaces/${wksA}/projects`) {
+          return jsonResponse({ contractVersion: CONTRACT_VERSION, projects: [] });
+        }
+        if (path === `/api/v1/workspaces/${wksA}/settings`) {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            settings: {
+              workspaceId: wksA,
+              defaultLocale: "en",
+              devProjectsEnabled: false,
+              timezone: "UTC",
+              updatedAt: now,
+            } satisfies WorkspaceSettingsDto,
+          });
+        }
+        throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${path}`);
+      },
+      "http://127.0.0.1:3000/invite?token=inv-token-123",
+    );
+
+    await waitForCondition(
+      () => doc.querySelector("[data-authenticated-invite-form]") !== null,
+      "authenticated invite form rendered",
+    );
+    expect(win.location.pathname).toBe("/invite");
+    expect(win.location.search).toBe("?token=inv-token-123");
+    const tokenInput = doc.querySelector<HTMLInputElement>("[data-auth-invite-token]")!;
+    expect(tokenInput.value).toBe("inv-token-123");
+
+    doc
+      .querySelector<HTMLFormElement>("[data-authenticated-invite-form]")!
+      .dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+
+    await waitForCondition(() => acceptPosts === 1, "invitation accepted");
+    expect(acceptBody).toEqual({ token: "inv-token-123" });
+
+    await waitForCondition(
+      () =>
+        win.location.pathname === "/" &&
+        Array.from(doc.querySelectorAll<HTMLOptionElement>("[data-workspace-select] option"))
+          .some((option) => option.value === wksB),
+      "URL reset and the new workspace appears in the selector",
+    );
+    expect(doc.querySelector("[data-authenticated-invite-form]")).toBeNull();
+  });
+
+  it("keeps the invite screen and shows a translated error when acceptance is rejected", async () => {
+    const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(121));
+    const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(122));
+    let acceptPosts = 0;
+
+    const { win, doc } = await mountMockedShell(
+      async (path, init) => {
+        if (path === "/api/v1/me") {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            user: { id: userId, email: "member@example.com", displayName: "Member" },
+            memberships: [inviteMembership(wksA, "ws-a", "WS A", 219)],
+          } satisfies MeResponse);
+        }
+        if (path === "/api/v1/invitations/accept" && init?.method === "POST") {
+          acceptPosts += 1;
+          return jsonResponse(
+            {
+              contractVersion: CONTRACT_VERSION,
+              error: {
+                code: "FORBIDDEN",
+                messageKey: "error.invitationInvalid",
+                message: "Invalid invitation",
+              },
+            },
+            403,
+          );
+        }
+        throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${path}`);
+      },
+      "http://127.0.0.1:3000/invite?token=bad-token",
+    );
+
+    await waitForCondition(
+      () => doc.querySelector("[data-authenticated-invite-form]") !== null,
+      "authenticated invite form rendered",
+    );
+    const tokenInput = doc.querySelector<HTMLInputElement>("[data-auth-invite-token]")!;
+    expect(tokenInput.value).toBe("bad-token");
+    doc
+      .querySelector<HTMLFormElement>("[data-authenticated-invite-form]")!
+      .dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+
+    await waitForCondition(
+      () =>
+        doc
+          .querySelector("[data-auth-invite-feedback]")
+          ?.textContent?.includes("invalid") ?? false,
+      "invitation rejection error rendered",
+    );
+    expect(acceptPosts).toBe(1);
+    expect(doc.querySelector("[data-authenticated-invite-form]")).not.toBeNull();
+    expect(win.location.pathname).toBe("/invite");
+    expect(win.location.search).toBe("?token=bad-token");
   });
 });

@@ -217,7 +217,7 @@ export class ProodShellElement extends BaseElement {
           if (isImeComposing(event as KeyboardEvent)) return;
           if (
             this.authState !== "authenticated" ||
-            this.isConsentRoute() ||
+            this.isSpecialRoute() ||
             !this.activeWorkspaceId
           ) {
             return;
@@ -265,7 +265,7 @@ export class ProodShellElement extends BaseElement {
   }
 
   private syncDocumentLocale(): void {
-    if (typeof document !== "undefined" && document.documentElement) {
+    if (typeof document !== "undefined") {
       document.documentElement.lang = this.i18n.getLocale();
     }
   }
@@ -319,7 +319,7 @@ export class ProodShellElement extends BaseElement {
   async openSearch(): Promise<void> {
     if (
       this.authState !== "authenticated" ||
-      this.isConsentRoute() ||
+      this.isSpecialRoute() ||
       !this.activeWorkspaceId
     ) {
       return;
@@ -331,7 +331,7 @@ export class ProodShellElement extends BaseElement {
 
   private syncRealtime(): void {
     const wsId =
-      this.authState === "authenticated" && !this.isConsentRoute()
+      this.authState === "authenticated" && !this.isSpecialRoute()
         ? this.activeWorkspaceId
         : null;
     if (!wsId) {
@@ -606,6 +606,17 @@ export class ProodShellElement extends BaseElement {
     this.devStartStatusDirty = false;
   }
 
+  private resetNewProjectDraft(): void {
+    this.newProjectOpen = false;
+    this.newProjectError = "";
+    this.pendingDevProjectId = null;
+    this.pendingDevWorkspaceId = null;
+    this.newProjectName = "";
+    this.newProjectPrefix = "";
+    this.newProjectEnableDev = false;
+    this.newProjectVisibility = "workspace";
+  }
+
   private clearWorkspaceScopedData(): void {
     this.projectDataSeq += 1;
     this.pendingRtEvents = null;
@@ -617,11 +628,7 @@ export class ProodShellElement extends BaseElement {
     this.loadingWorkspace = false;
     this.workspaceLoadError = "";
     this.taskLoadError = "";
-    this.newProjectOpen = false;
-    this.newProjectName = "";
-    this.newProjectPrefix = "";
-    this.newProjectEnableDev = false;
-    this.newProjectVisibility = "workspace";
+    this.resetNewProjectDraft();
     this.taskTitleDraft = "";
     this.taskStatusDraft = "";
     this.highlightedTaskId = null;
@@ -669,7 +676,7 @@ export class ProodShellElement extends BaseElement {
     }
 
     const memberships = this.sessionProfile?.memberships ?? [];
-    if (memberships.length > 0 && !this.isConsentRoute()) {
+    if (memberships.length > 0 && !this.isSpecialRoute()) {
       const initial = parseRouteState();
       const validWs = memberships.find((m) => m.workspaceId === initial.workspaceId);
       if (
@@ -757,10 +764,9 @@ export class ProodShellElement extends BaseElement {
   private syncUrlState(): void {
     if (
       typeof window === "undefined" ||
-      this.isConsentRoute() ||
+      this.isSpecialRoute() ||
       !this.activeWorkspaceId ||
-      !window.history ||
-      typeof window.history.replaceState !== "function"
+      !window.history?.replaceState
     ) {
       return;
     }
@@ -1031,13 +1037,7 @@ export class ProodShellElement extends BaseElement {
 
     this.creatingProject = false;
     this.cancelPendingProjectMutations();
-    this.pendingDevProjectId = null;
-    this.pendingDevWorkspaceId = null;
-    this.newProjectOpen = false;
-    this.newProjectName = "";
-    this.newProjectPrefix = "";
-    this.newProjectEnableDev = false;
-    this.newProjectVisibility = "workspace";
+    this.resetNewProjectDraft();
     this.activeProjectId = targetProjectId;
     this.activeView = "list";
     this.tasks = [];
@@ -1162,12 +1162,15 @@ export class ProodShellElement extends BaseElement {
     await this.loadWorkspaceData(workspaceId);
   }
 
-  private isConsentRoute(): boolean {
-    if (typeof window === "undefined") return false;
-    return (
-      window.location.pathname === "/oauth/consent" ||
-      window.location.pathname === "/oauth/consent/"
-    );
+  private routeKind(): "consent" | "invite" | "" {
+    if (typeof window === "undefined") return "";
+    const p = window.location.pathname;
+    if (p === "/oauth/consent" || p === "/oauth/consent/") return "consent";
+    return p === "/invite" || p === "/invite/" ? "invite" : "";
+  }
+
+  private isSpecialRoute(): boolean {
+    return this.routeKind() !== "";
   }
 
   async submitConsent(accept: boolean): Promise<void> {
@@ -1263,13 +1266,19 @@ export class ProodShellElement extends BaseElement {
 
     const savedFocus = this.rtMod?.captureFocusState(root) ?? null;
     const { t } = this.i18n;
-    const isConsent = this.isConsentRoute();
+    const route = this.routeKind();
+    const isInvite = route === "invite";
+    const isConsent = route === "consent";
     const memberships = this.sessionProfile?.memberships ?? [];
     const activeMembership =
       memberships.find((m) => m.workspaceId === this.activeWorkspaceId) ?? null;
-    const authed = this.authState === "authenticated";
-    const hasSession = authed && this.sessionProfile !== null;
-    const hasWorkspace = hasSession && !isConsent && memberships.length > 0;
+    const hasSession =
+      this.authState === "authenticated" && this.sessionProfile !== null;
+    const hasWorkspace =
+      hasSession &&
+      !isConsent &&
+      !isInvite &&
+      memberships.length > 0;
 
     if (this.authState !== "loading") {
       ensureViewsStylesheet();
@@ -1337,9 +1346,7 @@ export class ProodShellElement extends BaseElement {
               text: "Automation",
             }),
           ]
-        : (["nav.list", "nav.board", "nav.search"] as const).map((k) =>
-            el("span", { cls: "prood-nav-item", text: t(k) }),
-          )),
+        : []),
     );
 
     const themeToggle = this.createThemeToggle();
@@ -1408,6 +1415,7 @@ export class ProodShellElement extends BaseElement {
     }
 
     if (this.sessionProfile) {
+      const user = this.sessionProfile.user;
       if (this.signOutError) {
         main.appendChild(
           el("p", {
@@ -1463,23 +1471,31 @@ export class ProodShellElement extends BaseElement {
         el("p", {
           cls: "prood-identity-bar",
           text: t("auth.signedInAs", {
-            name: this.sessionProfile.user.displayName,
-            email: this.sessionProfile.user.email,
+            name: user.displayName,
+            email: user.email,
           }),
         }),
       );
 
-      if (memberships.length === 0) {
+      if (memberships.length === 0 || isInvite) {
         main.setAttribute("aria-label", t("aria.taskList"));
         if (this.emptyViewMod) {
-          main.append(
-            ...this.emptyViewMod.renderEmptyWorkspaceView(this.i18n, {
-              canCreateWorkspace: Boolean(
-                this.sessionProfile?.user.isInstanceAdmin,
-              ),
-              onWorkspaceCreated: () => void this.refreshSession(),
-            }),
-          );
+          if (isInvite) {
+            main.appendChild(
+              this.emptyViewMod.renderAuthenticatedInviteRoute({
+                i18n: this.i18n,
+                userEmail: user.email,
+                onLeave: () => void this.refreshSession(),
+              }),
+            );
+          } else {
+            main.append(
+              ...this.emptyViewMod.renderEmptyWorkspaceView(this.i18n, {
+                canCreateWorkspace: Boolean(user.isInstanceAdmin),
+                onWorkspaceCreated: () => void this.refreshSession(),
+              }),
+            );
+          }
         } else {
           main.appendChild(
             el("p", { cls: "prood-count", text: t("auth.loading") }),
@@ -1506,7 +1522,7 @@ export class ProodShellElement extends BaseElement {
             this.renderSettingsFn({
               workspaceRole: activeMembership?.role ?? null,
               workspaceId: this.activeWorkspaceId ?? undefined,
-              isInstanceAdmin: Boolean(this.sessionProfile.user.isInstanceAdmin),
+              isInstanceAdmin: Boolean(user.isInstanceAdmin),
               onRefreshSession: () => void this.refreshSession(),
               onReloadWorkspace: () => {
                 if (this.activeWorkspaceId) {
@@ -1645,14 +1661,7 @@ export class ProodShellElement extends BaseElement {
       onSelectProject: (projectId) => void this.selectProject(projectId, false),
       onNewProjectSubmit: () => void this.handleCreateProject(),
       onCancelNewProject: () => {
-        this.newProjectOpen = false;
-        this.newProjectError = "";
-        this.pendingDevProjectId = null;
-        this.pendingDevWorkspaceId = null;
-        this.newProjectName = "";
-        this.newProjectPrefix = "";
-        this.newProjectEnableDev = false;
-        this.newProjectVisibility = "workspace";
+        this.resetNewProjectDraft();
         this.render();
       },
       onNameChange: (name) => {

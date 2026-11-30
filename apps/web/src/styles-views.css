@@ -139,6 +139,23 @@
   color: var(--prood-muted);
 }
 
+.prood-invite-view {
+  display: flex;
+  justify-content: center;
+  padding: 1rem 0;
+}
+
+.prood-invite-form {
+  max-width: 460px;
+}
+
+.prood-invite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
 .prood-sidebar {
   background: var(--prood-surface-subtle);
   border: 1px solid var(--prood-border);

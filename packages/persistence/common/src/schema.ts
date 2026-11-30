@@ -26,6 +26,7 @@ export interface UserTable {
   display_name: string;
   disabled_at: string | null;
   is_instance_admin: import("kysely").Generated<number>;
+  tokens_valid_after: string | null;
   created_at: string;
   updated_at: string;
 }

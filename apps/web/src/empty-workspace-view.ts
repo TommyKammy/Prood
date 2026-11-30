@@ -1,4 +1,4 @@
-import { createWorkspace } from "./admin-api.js";
+import { acceptInvitation, createWorkspace } from "./admin-api.js";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
 import { translateApiError } from "./i18n/messages.js";
@@ -7,6 +7,163 @@ export interface EmptyWorkspaceViewOptions {
   canCreateWorkspace?: boolean;
   onWorkspaceCreated?: () => void;
 }
+
+export interface AuthenticatedInviteViewOptions {
+  i18n: I18nInstance;
+  userEmail: string;
+  initialToken: string;
+  onAccepted: () => void;
+  onCancel: () => void;
+}
+
+export interface AuthenticatedInviteRouteOptions {
+  i18n: I18nInstance;
+  userEmail: string;
+  onLeave: () => void;
+}
+
+/**
+ * Route-level wrapper: resolves the token from the current URL and sends both
+ * acceptance and cancellation back through the shell.
+ */
+export function renderAuthenticatedInviteRoute(
+  options: AuthenticatedInviteRouteOptions,
+): HTMLElement {
+  const leave = (): void => {
+    if (typeof window !== "undefined") {
+      window.history.replaceState(null, "", "/");
+    }
+    options.onLeave();
+  };
+  const initialToken =
+    typeof window === "undefined"
+      ? ""
+      : new URLSearchParams(window.location.search).get("token") ?? "";
+  return renderAuthenticatedInviteView({
+    i18n: options.i18n,
+    userEmail: options.userEmail,
+    initialToken,
+    onAccepted: leave,
+    onCancel: leave,
+  });
+}
+
+/**
+ * Invitation acceptance screen for users who are already signed in. Uses the
+ * existing session cookie, so only the invitation token is submitted.
+ */
+export function renderAuthenticatedInviteView(
+  options: AuthenticatedInviteViewOptions,
+): HTMLElement {
+  const { i18n } = options;
+  const { t } = i18n;
+  const tokenId = "prood-authenticated-invite-token";
+  let busy = false;
+  let error = "";
+  let notice = "";
+  const feedback = el("div");
+
+  const tokenInput = el("input", {
+    id: tokenId,
+    type: "password",
+    required: true,
+    cls: "prood-input prood-mono",
+    placeholder: t("auth.tokenPlaceholder"),
+    val: options.initialToken,
+    attrs: {
+      name: "token",
+      autocomplete: "off",
+      "data-auth-invite-token": true,
+    },
+  });
+  const submit = el("button", {
+    type: "submit",
+    cls: "prood-btn-primary",
+    attrs: { "data-auth-invite-submit": true },
+    text: t("auth.invite.acceptButton"),
+  });
+  const cancel = el("button", {
+    type: "button",
+    cls: "prood-btn-secondary",
+    attrs: { "data-auth-invite-cancel": true },
+    text: t("auth.invite.back"),
+    on: { click: () => options.onCancel() },
+  });
+
+  const renderFeedback = (): void => {
+    feedback.textContent = "";
+    const banner = alertBanner(error, notice);
+    if (banner) {
+      banner.setAttribute("data-auth-invite-feedback", "");
+      feedback.append(banner);
+    }
+  };
+
+  const form = el(
+    "form",
+    {
+      cls: "prood-login-form prood-invite-form",
+      attrs: {
+        "data-authenticated-invite-form": true,
+        "aria-label": t("aria.inviteForm"),
+      },
+      on: {
+        submit: (event) => {
+          event.preventDefault();
+          if (busy) return;
+          const token = tokenInput.value.trim();
+          if (!token) {
+            error = i18n.t("error.validation");
+            notice = "";
+            renderFeedback();
+            return;
+          }
+          busy = true;
+          error = "";
+          notice = "";
+          renderFeedback();
+          submit.disabled = true;
+          submit.textContent = t("auth.invite.accepting");
+          void acceptInvitation({ token }).then((res) => {
+            busy = false;
+            submit.disabled = false;
+            submit.textContent = t("auth.invite.acceptButton");
+            if (!res.ok) {
+              error = translateApiError(i18n, res.messageKey);
+              renderFeedback();
+              return;
+            }
+            notice = t("auth.invite.accepted");
+            renderFeedback();
+            options.onAccepted();
+          });
+        },
+      },
+    },
+    el(
+      "div",
+      {},
+      el("h1", {
+        cls: "prood-login-title",
+        text: t("auth.invite.authenticatedTitle"),
+      }),
+      el("p", {
+        cls: "prood-login-subtitle",
+        text: t("auth.invite.authenticatedSubtitle"),
+      }),
+    ),
+    el("p", {
+      cls: "prood-count",
+      text: t("auth.invite.authenticatedEmail", { email: options.userEmail }),
+    }),
+    fieldGroup(tokenId, t("auth.invite.token"), tokenInput),
+    feedback,
+    el("div", { cls: "prood-invite-actions" }, cancel, submit),
+  );
+
+  return el("section", { cls: "prood-invite-view" }, form);
+}
+
 
 /**
  * Zero-membership empty state. Kept in its own lazy chunk because it is only

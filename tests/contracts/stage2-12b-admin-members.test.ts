@@ -708,6 +708,7 @@ async function startTestHttpServer(
     key: SigningKey,
     subject: string,
     scope = `openid profile email ${MCP_READ_SCOPE} ${MCP_WRITE_SCOPE}`,
+    issuedAtSeconds = Math.floor(Date.now() / 1000),
   ): string {
     const header = { alg: "EdDSA", typ: "at+jwt", kid: key.kid };
     const payload = {
@@ -715,8 +716,8 @@ async function startTestHttpServer(
       aud: mcpResource,
       sub: subject,
       scope,
-      iat: Math.floor(Date.now() / 1000),
-      exp: Math.floor(Date.now() / 1000) + 3600,
+      iat: issuedAtSeconds,
+      exp: issuedAtSeconds + 3600,
     };
     const encoded = `${Buffer.from(JSON.stringify(header)).toString("base64url")}.${Buffer.from(
       JSON.stringify(payload),
@@ -1696,6 +1697,339 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
   );
 
   it(
+    "prevents workspace admins from resetting instance-admin passwords",
+    async () => {
+      const ctx = await createIsolatedDb();
+      const db = ctx.openClient();
+      await db.migrate();
+      const server = await startTestHttpServer(db);
+      const admin = await server.bootstrapAdmin();
+
+      const workspace = await server.webJson<CreateWorkspaceResponse>(
+        "/api/v1/workspaces",
+        admin.jar,
+        { method: "POST", json: { name: "Reset Guard WS", slug: "reset-guard" } },
+      );
+      const workspaceId = workspace.data.workspace.id;
+
+      const wsAdminInvitation =
+        await server.webJson<CreateWorkspaceInvitationResponse>(
+          `/api/v1/workspaces/${workspaceId}/invitations`,
+          admin.jar,
+          {
+            method: "POST",
+            json: { email: "workspace-admin@example.com", role: "admin" },
+          },
+        );
+      const wsAdminAccept = await server.request("/api/v1/invitations/accept", {
+        method: "POST",
+        json: {
+          token: wsAdminInvitation.data.token,
+          displayName: "Workspace Admin",
+          password: MEMBER_PASSWORD,
+        },
+      });
+      expect(wsAdminAccept.status).toBe(201);
+      const wsAdminId = ((await wsAdminAccept.json()) as {
+        user: AuthUserSummary;
+      }).user.id;
+      const wsAdminSignIn = await server.signIn(
+        "workspace-admin@example.com",
+        MEMBER_PASSWORD,
+      );
+      expect(wsAdminSignIn.status).toBe(200);
+
+      const denied = await server.webJson<ApiErrorResponse>(
+        `/api/v1/workspaces/${workspaceId}/members/${admin.userId}/password-reset-token`,
+        wsAdminSignIn.jar,
+        { method: "POST", json: {} },
+      );
+      expect(denied.status).toBe(403);
+      expect(denied.data.error.code).toBe("FORBIDDEN");
+      expect(denied.data.error.messageKey).toBe("error.forbidden");
+
+      const deniedOutbox = await db.kysely
+        .selectFrom("outbox_events")
+        .select(["event_type", "outcome", "payload_json"])
+        .where("event_type", "=", "user.password_reset_token.denied")
+        .execute();
+      expect(deniedOutbox.length).toBeGreaterThan(0);
+      expect(deniedOutbox[0]!.outcome).toBe("denied");
+      expect(deniedOutbox[0]!.payload_json).toContain("INSTANCE_ADMIN_TARGET");
+
+      // The instance admin can reset their own password in a workspace.
+      const selfReset = await server.webJson<IssuePasswordResetTokenResponse>(
+        `/api/v1/workspaces/${workspaceId}/members/${admin.userId}/password-reset-token`,
+        admin.jar,
+        { method: "POST", json: {} },
+      );
+      expect(selfReset.status).toBe(201);
+
+      // A second instance admin can reset another instance admin.
+      await db.uow.run((repos) =>
+        repos.users.setInstanceAdmin(
+          wsAdminId as never,
+          true,
+          new Date().toISOString(),
+        ),
+      );
+      const otherAdminReset =
+        await server.webJson<IssuePasswordResetTokenResponse>(
+          `/api/v1/workspaces/${workspaceId}/members/${admin.userId}/password-reset-token`,
+          wsAdminSignIn.jar,
+          { method: "POST", json: {} },
+        );
+      expect(otherAdminReset.status).toBe(201);
+    },
+    30_000,
+  );
+
+  it(
+    "revokes sessionless MCP bearer JWTs immediately after a password reset",
+    async () => {
+      const ctx = await createIsolatedDb();
+      const db = ctx.openClient();
+      await db.migrate();
+      const server = await startTestHttpServer(db);
+      const admin = await server.bootstrapAdmin();
+
+      const workspace = await server.webJson<CreateWorkspaceResponse>(
+        "/api/v1/workspaces",
+        admin.jar,
+        { method: "POST", json: { name: "Sessionless WS", slug: "sessionless" } },
+      );
+      const workspaceId = workspace.data.workspace.id;
+      const invitation = await server.webJson<CreateWorkspaceInvitationResponse>(
+        `/api/v1/workspaces/${workspaceId}/invitations`,
+        admin.jar,
+        { method: "POST", json: { email: "sessionless@example.com" } },
+      );
+      const accepted = await server.request("/api/v1/invitations/accept", {
+        method: "POST",
+        json: {
+          token: invitation.data.token,
+          displayName: "Sessionless User",
+          password: MEMBER_PASSWORD,
+        },
+      });
+      expect(accepted.status).toBe(201);
+      const memberId = ((await accepted.json()) as {
+        user: AuthUserSummary;
+      }).user.id;
+      const authSubject = await server.authSubjectForUser(memberId);
+      const signingKey = await server.insertNoSidSigningKey();
+      const scope = `openid profile email ${MCP_READ_SCOPE} ${MCP_WRITE_SCOPE}`;
+      const oldToken = server.signNoSidJwt(
+        signingKey,
+        authSubject,
+        scope,
+        Math.floor(Date.now() / 1000) - 5,
+      );
+
+      const mcpRequest = (token: string) =>
+        server.request("/mcp", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${token}`,
+            accept: "application/json, text/event-stream",
+            "content-type": "application/json",
+          },
+          json: {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "whoami", arguments: {} },
+          },
+        });
+
+      const beforeReset = await mcpRequest(oldToken);
+      expect(beforeReset.status).not.toBe(401);
+
+      const resetToken = await server.webJson<IssuePasswordResetTokenResponse>(
+        `/api/v1/workspaces/${workspaceId}/members/${memberId}/password-reset-token`,
+        admin.jar,
+        { method: "POST", json: {} },
+      );
+      expect(resetToken.status).toBe(201);
+      const newPassword = "sessionless-new-password-456";
+      const complete = await server.request(
+        "/api/v1/auth/password-reset/complete",
+        {
+          method: "POST",
+          json: { token: resetToken.data.token, newPassword },
+        },
+      );
+      expect(complete.status).toBe(200);
+
+      const afterReset = await mcpRequest(oldToken);
+      expect(afterReset.status).toBe(401);
+      const afterResetBody = (await afterReset.json()) as {
+        error: string;
+        error_description: string;
+      };
+      expect(afterResetBody.error).toBe("invalid_token");
+      expect(afterResetBody.error_description).toBe(
+        "Access token has been revoked",
+      );
+
+      const userRow = await db.uow.run((repos) =>
+        repos.users.findById(memberId as never),
+      );
+      expect(userRow?.tokensValidAfter).toBeTruthy();
+      const newIssuedAt =
+        Math.ceil(Date.parse(userRow!.tokensValidAfter!) / 1000) + 1;
+      const newToken = server.signNoSidJwt(
+        signingKey,
+        authSubject,
+        scope,
+        newIssuedAt,
+      );
+      const afterNewToken = await mcpRequest(newToken);
+      expect(afterNewToken.status).not.toBe(401);
+    },
+    30_000,
+  );
+
+  it(
+    "checks every workspace where the target is an active admin before disabling",
+    async () => {
+      const ctx = await createIsolatedDb();
+      const db = ctx.openClient();
+      await db.migrate();
+      const server = await startTestHttpServer(db);
+      const admin = await server.bootstrapAdmin();
+
+      const workspaceA = await server.webJson<CreateWorkspaceResponse>(
+        "/api/v1/workspaces",
+        admin.jar,
+        { method: "POST", json: { name: "Admin A", slug: "admin-a" } },
+      );
+      const workspaceB = await server.webJson<CreateWorkspaceResponse>(
+        "/api/v1/workspaces",
+        admin.jar,
+        { method: "POST", json: { name: "Admin B", slug: "admin-b" } },
+      );
+      const workspaceAId = workspaceA.data.workspace.id;
+      const workspaceBId = workspaceB.data.workspace.id;
+
+      const adminAInvitation = await server.webJson<CreateWorkspaceInvitationResponse>(
+        `/api/v1/workspaces/${workspaceAId}/invitations`,
+        admin.jar,
+        {
+          method: "POST",
+          json: { email: "admin-a@example.com", role: "admin" },
+        },
+      );
+      const adminAAccept = await server.request("/api/v1/invitations/accept", {
+        method: "POST",
+        json: {
+          token: adminAInvitation.data.token,
+          displayName: "Admin A",
+          password: MEMBER_PASSWORD,
+        },
+      });
+      expect(adminAAccept.status).toBe(201);
+      const adminASignIn = await server.signIn(
+        "admin-a@example.com",
+        MEMBER_PASSWORD,
+      );
+      expect(adminASignIn.status).toBe(200);
+
+      const targetInvitation = await server.webJson<CreateWorkspaceInvitationResponse>(
+        `/api/v1/workspaces/${workspaceAId}/invitations`,
+        admin.jar,
+        { method: "POST", json: { email: "target@example.com", role: "member" } },
+      );
+      const targetAccept = await server.request("/api/v1/invitations/accept", {
+        method: "POST",
+        json: {
+          token: targetInvitation.data.token,
+          displayName: "Target User",
+          password: MEMBER_PASSWORD,
+        },
+      });
+      expect(targetAccept.status).toBe(201);
+      const targetUserId = ((await targetAccept.json()) as {
+        user: AuthUserSummary;
+      }).user.id;
+
+      const addTargetToB = await server.webJson<WorkspaceMemberResponse>(
+        `/api/v1/workspaces/${workspaceBId}/members`,
+        admin.jar,
+        { method: "POST", json: { userId: targetUserId, role: "admin" } },
+      );
+      expect(addTargetToB.status).toBe(201);
+
+      // Remove the bootstrap admin from B so the target is B's sole admin.
+      const removeBootstrapFromB = await server.webJson(
+        `/api/v1/workspaces/${workspaceBId}/members/${admin.userId}`,
+        admin.jar,
+        { method: "DELETE" },
+      );
+      expect(removeBootstrapFromB.status).toBe(200);
+
+      const secondAdminInvitation =
+        await server.webJson<CreateWorkspaceInvitationResponse>(
+          `/api/v1/workspaces/${workspaceAId}/invitations`,
+          admin.jar,
+          {
+            method: "POST",
+            json: { email: "admin-b@example.com", role: "member" },
+          },
+        );
+      const secondAdminAccept = await server.request(
+        "/api/v1/invitations/accept",
+        {
+          method: "POST",
+          json: {
+            token: secondAdminInvitation.data.token,
+            displayName: "Second B Admin",
+            password: MEMBER_PASSWORD,
+          },
+        },
+      );
+      expect(secondAdminAccept.status).toBe(201);
+      const secondAdminId = ((await secondAdminAccept.json()) as {
+        user: AuthUserSummary;
+      }).user.id;
+
+      const denied = await server.webJson<ApiErrorResponse>(
+        `/api/v1/workspaces/${workspaceAId}/members/${targetUserId}/disable`,
+        adminASignIn.jar,
+        { method: "POST", json: {} },
+      );
+      expect(denied.status).toBe(409);
+      expect(denied.data.error.code).toBe("CONFLICT");
+      expect(denied.data.error.messageKey).toBe("error.lastWorkspaceAdmin");
+      const stillActive = await db.uow.run((repos) =>
+        repos.users.findById(targetUserId as never),
+      );
+      expect(stillActive?.disabledAt).toBeNull();
+
+      const targetSignIn = await server.signIn(
+        "target@example.com",
+        MEMBER_PASSWORD,
+      );
+      expect(targetSignIn.status).toBe(200);
+      const addSecondAdminToB = await server.webJson<WorkspaceMemberResponse>(
+        `/api/v1/workspaces/${workspaceBId}/members`,
+        targetSignIn.jar,
+        { method: "POST", json: { userId: secondAdminId, role: "admin" } },
+      );
+      expect(addSecondAdminToB.status).toBe(201);
+
+      const allowed = await server.webJson<UpdateUserDisabledResponse>(
+        `/api/v1/workspaces/${workspaceAId}/members/${targetUserId}/disable`,
+        adminASignIn.jar,
+        { method: "POST", json: {} },
+      );
+      expect(allowed.status).toBe(200);
+      expect(allowed.data.disabledAt).toBeTruthy();
+    },
+    30_000,
+  );
+
+  it(
     "enforces unauthenticated DCR limits, records auth.dcr.denied, prunes stale unused clients, and retains consented clients",
     async () => {
       const ctx = await createIsolatedDb();
@@ -1921,13 +2255,20 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
 
       const userRow = await dbV12.kysely
         .selectFrom("users")
-        .select(["id", "email", "disabled_at", "is_instance_admin"])
+        .select([
+          "id",
+          "email",
+          "disabled_at",
+          "is_instance_admin",
+          "tokens_valid_after",
+        ])
         .where("id", "=", usrId)
         .executeTakeFirstOrThrow();
       expect(userRow.id).toBe(usrId);
       expect(userRow.email).toBe("legacy-v11@example.com");
       expect(userRow.disabled_at).toBeNull();
       expect(Number(userRow.is_instance_admin)).toBe(0);
+      expect(userRow.tokens_valid_after).toBeNull();
 
       const settings = await dbV12.uow.run((repos) =>
         repos.instanceSettings.get(),

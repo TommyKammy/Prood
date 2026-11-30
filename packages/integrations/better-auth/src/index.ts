@@ -169,25 +169,50 @@ export function createBetterAuthAdapter(
     return Array.from(subjects);
   }
 
+  interface ProodUserAccess {
+    userId: string;
+    disabledAt: string | null;
+    tokensValidAfter: string | null;
+  }
+
+  async function findProodUserAccess(
+    authSubject: string,
+    email: string,
+  ): Promise<ProodUserAccess | null> {
+    const linked = await options.db.kysely
+      .selectFrom("auth_identities")
+      .innerJoin("users", "users.id", "auth_identities.user_id")
+      .select([
+        "users.id",
+        "users.disabled_at",
+        "users.tokens_valid_after",
+      ])
+      .where("auth_identities.auth_provider", "=", "better-auth")
+      .where("auth_identities.auth_subject", "=", authSubject)
+      .executeTakeFirst();
+    const row =
+      linked ??
+      (await options.db.kysely
+        .selectFrom("users")
+        .select(["id", "disabled_at", "tokens_valid_after"])
+        .where("email", "=", normalizeCredentialEmail(email))
+        .executeTakeFirst());
+    if (!row) {
+      return null;
+    }
+    return {
+      userId: row.id,
+      disabledAt: row.disabled_at ?? null,
+      tokensValidAfter: row.tokens_valid_after ?? null,
+    };
+  }
+
   async function isProodUserDisabled(
     authSubject: string,
     email: string,
   ): Promise<boolean> {
-    const linked = await options.db.kysely
-      .selectFrom("auth_identities")
-      .innerJoin("users", "users.id", "auth_identities.user_id")
-      .select("users.disabled_at")
-      .where("auth_identities.auth_subject", "=", authSubject)
-      .executeTakeFirst();
-    if (linked) {
-      return linked.disabled_at !== null;
-    }
-    const byEmail = await options.db.kysely
-      .selectFrom("users")
-      .select("disabled_at")
-      .where("email", "=", normalizeCredentialEmail(email))
-      .executeTakeFirst();
-    return Boolean(byEmail && byEmail.disabled_at !== null);
+    const access = await findProodUserAccess(authSubject, email);
+    return Boolean(access && access.disabledAt !== null);
   }
 
   async function pruneStaleUnauthenticatedDcrClients(
@@ -591,6 +616,11 @@ export function createBetterAuthAdapter(
         .deleteFrom("auth_session")
         .where("userId", "in", subjects)
         .execute();
+      await options.db.kysely
+        .updateTable("users")
+        .set({ tokens_valid_after: nowIso, updated_at: nowIso })
+        .where("id", "=", target.userId)
+        .execute();
     },
 
     pruneStaleUnauthenticatedDcrClients,
@@ -734,7 +764,11 @@ export function createBetterAuthAdapter(
           };
         }
 
-        if (await isProodUserDisabled(subject, authUser.email)) {
+        const proodUser = await findProodUserAccess(
+          subject,
+          authUser.email,
+        );
+        if (proodUser?.disabledAt != null) {
           return {
             ok: false,
             status: 401,
@@ -748,7 +782,7 @@ export function createBetterAuthAdapter(
         if (tokenSid) {
           const authSession = await options.db.kysely
             .selectFrom("auth_session")
-            .select(["id", "expiresAt"])
+            .select(["id", "expiresAt", "createdAt"])
             .where("id", "=", tokenSid)
             .executeTakeFirst();
           if (
@@ -762,6 +796,46 @@ export function createBetterAuthAdapter(
               description: "Session has been revoked or expired",
             };
           }
+          if (
+            proodUser?.tokensValidAfter != null &&
+            new Date(authSession.createdAt).getTime() <
+              Date.parse(proodUser.tokensValidAfter)
+          ) {
+            return {
+              ok: false,
+              status: 401,
+              error: "invalid_token",
+              description: "Access token has been revoked",
+            };
+          }
+        } else if (proodUser?.tokensValidAfter != null) {
+          const issuedAt = verifiedPayload.iat;
+          if (
+            typeof issuedAt !== "number" ||
+            !Number.isFinite(issuedAt) ||
+            issuedAt * 1000 <= Date.parse(proodUser.tokensValidAfter)
+          ) {
+            return {
+              ok: false,
+              status: 401,
+              error: "invalid_token",
+              description: "Access token has been revoked",
+            };
+          }
+        }
+
+        const oauthAccessToken = await options.db.kysely
+          .selectFrom("oauthAccessToken")
+          .select(["revoked"])
+          .where("token", "=", rawToken)
+          .executeTakeFirst();
+        if (oauthAccessToken && oauthAccessToken.revoked != null) {
+          return {
+            ok: false,
+            status: 401,
+            error: "invalid_token",
+            description: "Access token has been revoked",
+          };
         }
 
         const clientIdForLookup =

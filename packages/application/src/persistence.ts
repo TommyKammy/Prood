@@ -46,6 +46,7 @@ export interface UserRecord {
   displayName: string;
   disabledAt: string | null;
   isInstanceAdmin: boolean;
+  tokensValidAfter?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -458,6 +459,11 @@ export interface UserRepository {
   setDisabled(
     id: UserId,
     disabledAt: string | null,
+    updatedAt: string,
+  ): Promise<UserRecord | null>;
+  setTokensValidAfter(
+    id: UserId,
+    tokensValidAfter: string | null,
     updatedAt: string,
   ): Promise<UserRecord | null>;
   setInstanceAdmin(

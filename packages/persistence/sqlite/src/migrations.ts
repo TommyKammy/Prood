@@ -528,6 +528,7 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       // Parent table `users`: strictly ALTER TABLE ADD COLUMN (never recreate).
       `ALTER TABLE users ADD COLUMN disabled_at TEXT`,
       `ALTER TABLE users ADD COLUMN is_instance_admin INTEGER NOT NULL DEFAULT 0 CHECK (is_instance_admin IN (0, 1))`,
+      `ALTER TABLE users ADD COLUMN tokens_valid_after TEXT`,
       `CREATE INDEX IF NOT EXISTS users_disabled_at_idx ON users (disabled_at)`,
       `CREATE TABLE IF NOT EXISTS instance_settings (
         id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),

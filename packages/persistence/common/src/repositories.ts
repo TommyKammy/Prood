@@ -160,6 +160,7 @@ function toUserRecord(row: import("kysely").Selectable<UserTable>): UserRecord {
     displayName: row.display_name,
     disabledAt: row.disabled_at ?? null,
     isInstanceAdmin: Number(row.is_instance_admin) === 1,
+    tokensValidAfter: row.tokens_valid_after ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -691,6 +692,7 @@ export function createKyselyRepositories(
               "users.display_name",
               "users.disabled_at",
               "users.is_instance_admin",
+              "users.tokens_valid_after",
               "users.created_at",
               "users.updated_at",
             ])
@@ -775,6 +777,28 @@ export function createKyselyRepositories(
           executor
             .updateTable("users")
             .set({ disabled_at: disabledAt, updated_at: updatedAt })
+            .where("id", "=", id)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toUserRecord(row) : null;
+    },
+
+    async setTokensValidAfter(
+      id: UserId,
+      tokensValidAfter: string | null,
+      updatedAt: string,
+    ): Promise<UserRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("users")
+            .set({
+              tokens_valid_after: tokensValidAfter,
+              updated_at: updatedAt,
+            })
             .where("id", "=", id)
             .returningAll()
             .executeTakeFirst(),
