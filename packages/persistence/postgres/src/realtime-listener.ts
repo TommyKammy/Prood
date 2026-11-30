@@ -14,6 +14,7 @@ export interface PostgresRealtimeListenerOptions {
 }
 
 export interface PostgresRealtimeListener {
+  isConnected(): boolean;
   close(): Promise<void>;
 }
 
@@ -47,6 +48,7 @@ export async function createPostgresRealtimeListener(
   };
 
   let closed = false;
+  let connected = false;
   let activeClient: Client | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let generation = 0;
@@ -132,8 +134,10 @@ export async function createPostgresRealtimeListener(
         return;
       }
       await client.query(`LISTEN ${quoteIdentifier(channel)}`);
+      connected = true;
       backoffMs = INITIAL_BACKOFF_MS;
     } catch (error) {
+      connected = false;
       if (activeClient === client) {
         activeClient = null;
       }
@@ -146,6 +150,7 @@ export async function createPostgresRealtimeListener(
     client: Client,
     attemptGeneration: number,
   ): Promise<void> => {
+    connected = false;
     // Bump the generation so late notifications from this client are ignored.
     if (attemptGeneration === generation) {
       generation += 1;
@@ -173,11 +178,15 @@ export async function createPostgresRealtimeListener(
   }
 
   return {
+    isConnected(): boolean {
+      return connected && !closed;
+    },
     async close(): Promise<void> {
       if (closed) {
         return;
       }
       closed = true;
+      connected = false;
       generation += 1;
       clearReconnectTimer();
       const client = activeClient;

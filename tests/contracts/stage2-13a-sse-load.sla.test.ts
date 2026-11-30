@@ -234,7 +234,7 @@ describe(`Stage 2 PR 13a SSE 50-connection write latency SLA (${targetDb})`, () 
         connectionString,
         schema,
         maxPoolSize: 10,
-        readMaxPoolSize: 16,
+        readMaxPoolSize: 8,
         maxRetryAttempts: 10,
         retryBaseDelayMs: 25,
         lockTimeoutMs: 15_000,
@@ -291,14 +291,6 @@ describe(`Stage 2 PR 13a SSE 50-connection write latency SLA (${targetDb})`, () 
       mcpResource: `${baseUrl}/mcp`,
       clock,
     });
-    const workUseCases = createWorkUseCases({
-      uow: probeUow,
-      idGenerator: ids,
-      clock,
-      realtimeHub,
-      auth,
-    });
-
     const listener =
       targetDb === "postgres"
         ? await createPostgresRealtimeListener({
@@ -313,13 +305,32 @@ describe(`Stage 2 PR 13a SSE 50-connection write latency SLA (${targetDb})`, () 
           })
         : undefined;
 
+    const writeRealtimeHub = listener
+      ? {
+          subscribe: realtimeHub.subscribe,
+          notify: (workspaceId: WorkspaceId) => {
+            if (!listener.isConnected()) {
+              realtimeHub.notify(workspaceId);
+            }
+          },
+        }
+      : realtimeHub;
+
+    const workUseCases = createWorkUseCases({
+      uow: probeUow,
+      idGenerator: ids,
+      clock,
+      realtimeHub: writeRealtimeHub,
+      auth,
+    });
+
     const app = createApp({
       clock,
       dbHealth: db,
       auth,
       uow: probeUow,
       idGenerator: ids,
-      realtimeHub,
+      realtimeHub: writeRealtimeHub,
       realtime: {
         // PostgreSQL uses LISTEN/NOTIFY for immediate wakeups; a longer poll is
         // the safety net, not the primary delivery path.

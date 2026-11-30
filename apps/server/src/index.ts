@@ -1081,11 +1081,25 @@ export async function startNodeServer(): Promise<void> {
       },
     });
   }
+  // When PostgreSQL LISTEN/NOTIFY is actively connected, commit-time pg_notify
+  // already wakes this process as well as peers; avoid double-waking every SSE
+  // stream on the same commit while keeping immediate local fallback if LISTEN
+  // is temporarily reconnecting.
+  const writeRealtimeHub = postgresRealtimeListener
+    ? {
+        subscribe: realtimeHub.subscribe,
+        notify: (workspaceId: WorkspaceId) => {
+          if (!postgresRealtimeListener?.isConnected()) {
+            realtimeHub.notify(workspaceId);
+          }
+        },
+      }
+    : realtimeHub;
   const workUseCases = createWorkUseCases({
     uow: db.uow,
     idGenerator,
     clock,
-    realtimeHub,
+    realtimeHub: writeRealtimeHub,
     auth,
   });
 
@@ -1095,7 +1109,7 @@ export async function startNodeServer(): Promise<void> {
     uow: db.uow,
     idGenerator,
     clock,
-    realtimeHub,
+    realtimeHub: writeRealtimeHub,
     trustedOrigins: [origin],
     onAuthFailure: (info) =>
       workUseCases.recordEntryAuthFailure({
@@ -1145,7 +1159,7 @@ export async function startNodeServer(): Promise<void> {
     mcpAuth: auth,
     mcpHandler,
     trustedOrigins: [origin],
-    realtimeHub,
+    realtimeHub: writeRealtimeHub,
     realtime: {
       shutdownSignal: realtimeShutdown.signal,
     },

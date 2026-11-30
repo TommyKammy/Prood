@@ -117,25 +117,39 @@ export function createPostgresDatabase(
   };
 
   const writeMaxPoolSize = options.maxPoolSize ?? 10;
-  const readMaxPoolSize = options.readMaxPoolSize ?? Math.min(writeMaxPoolSize, 10);
+  const readMaxPoolSize = options.readMaxPoolSize ?? Math.min(writeMaxPoolSize, 8);
+
+  const schemaOption =
+    options.schema !== undefined ? `-c search_path=${options.schema}` : "";
+  const writeSessionOptions = [
+    schemaOption,
+    `-c lock_timeout=${lockTimeoutMs}ms`,
+    `-c statement_timeout=${statementTimeoutMs}ms`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const readSessionOptions = [
+    schemaOption,
+    "-c default_transaction_read_only=on",
+    `-c statement_timeout=${statementTimeoutMs}ms`,
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   const pool = new Pool({
     connectionString: options.connectionString,
     max: writeMaxPoolSize,
-    ...(options.schema !== undefined
-      ? { options: `-c search_path=${options.schema}` }
-      : {}),
+    options: writeSessionOptions,
   });
   attachPoolErrorHandler(pool, options.onPoolError);
 
-  // Separate read-only pool prevents high-fanout SSE reads from queueing behind
-  // or starving write transactions on the primary pool.
+  // Separate read-only pool enforces READ ONLY and statement_timeout at session
+  // startup so SSE fan-out reads avoid per-transaction SET round-trips and never
+  // queue behind or starve write transactions on the primary pool.
   const readPool = new Pool({
     connectionString: options.connectionString,
     max: readMaxPoolSize,
-    ...(options.schema !== undefined
-      ? { options: `-c search_path=${options.schema}` }
-      : {}),
+    options: readSessionOptions,
   });
   attachPoolErrorHandler(readPool, options.onPoolError);
 
@@ -147,19 +161,6 @@ export function createPostgresDatabase(
   });
   const txStorage = new AsyncLocalStorage<boolean>();
   let closePromise: Promise<void> | null = null;
-
-  async function applyLocalTimeouts(executor: Kysely<ProodDatabase>): Promise<void> {
-    try {
-      await sql
-        .raw(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`)
-        .execute(executor);
-      await sql
-        .raw(`SET LOCAL statement_timeout = '${statementTimeoutMs}ms'`)
-        .execute(executor);
-    } catch (error) {
-      mapPostgresError(error);
-    }
-  }
 
   const uow: UnitOfWork = {
     async run<T>(fn: (repos: TransactionRepositories) => Promise<T>): Promise<T> {
@@ -176,8 +177,6 @@ export function createPostgresDatabase(
         let businessError: unknown;
         try {
           return await db.transaction().execute(async (trx) => {
-            await applyLocalTimeouts(trx);
-
             return txStorage.run(true, async () => {
               try {
                 return await fn(
@@ -217,17 +216,6 @@ export function createPostgresDatabase(
         let businessError: unknown;
         try {
           return await readDb.transaction().execute(async (trx) => {
-            try {
-              // READ ONLY forbids writes at the server, while a dedicated
-              // transaction keeps lock/statement timeouts local to the read.
-              await sql`SET TRANSACTION READ ONLY`.execute(trx);
-              await sql
-                .raw(`SET LOCAL statement_timeout = '${statementTimeoutMs}ms'`)
-                .execute(trx);
-            } catch (error) {
-              mapPostgresError(error);
-            }
-
             return txStorage.run(true, async () => {
               try {
                 return await fn(
@@ -313,7 +301,6 @@ export function createPostgresDatabase(
       return executeWithTransientRetry(retryPolicy, async () => {
         try {
           return await db.transaction().execute(async (trx) => {
-            await applyLocalTimeouts(trx);
             await sql`SELECT pg_advisory_xact_lock(hashtext('prood_migrations:' || current_schema())::bigint)`.execute(
               trx,
             );
