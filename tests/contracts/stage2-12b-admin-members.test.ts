@@ -2124,11 +2124,16 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         },
       });
 
-      const first = await server.registerDcrClient("DCR Cap First");
-      expect(first.status).toBeLessThan(300);
-      const overCap = await server.registerDcrClient("DCR Cap Second");
-      expect(overCap.status).toBe(429);
+      const [capA, capB] = await Promise.all([
+        server.registerDcrClient("DCR Cap First"),
+        server.registerDcrClient("DCR Cap Second"),
+      ]);
+      const statuses = [capA.status, capB.status].sort((a, b) => a - b);
+      expect(statuses[0]).toBeLessThan(300);
+      expect(statuses[1]).toBe(429);
+      const overCap = capA.status === 429 ? capA : capB;
       expect(overCap.retryAfter).toBeTruthy();
+      expect(await server.auth.countUnauthenticatedDcrClients?.()).toBe(1);
       const deniedOutbox = await db.kysely
         .selectFrom("outbox_events")
         .select(["event_type", "reason_code"])

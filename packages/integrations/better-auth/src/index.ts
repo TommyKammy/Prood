@@ -145,7 +145,21 @@ export function createBetterAuthAdapter(
     ),
   };
   const unauthenticatedRegistrationTimes: number[] = [];
-  let prunePromise: Promise<number> | null = null;
+  let dcrQueue: Promise<void> = Promise.resolve();
+
+  async function withDcrLock<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = dcrQueue;
+    let release!: () => void;
+    dcrQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
 
   async function resolveAuthSubjects(
     target: AuthUserTarget,
@@ -283,6 +297,7 @@ export function createBetterAuthAdapter(
 
   async function handleUnauthenticatedDcr(
     request: Request,
+    executeRegistration: () => Promise<Response>,
   ): Promise<Response | null> {
     if (request.method !== "POST") {
       return null;
@@ -311,51 +326,48 @@ export function createBetterAuthAdapter(
       return null;
     }
 
-    const nowMs = clock.now().getTime();
-    if (!prunePromise) {
-      prunePromise = pruneStaleUnauthenticatedDcrClients(
+    return withDcrLock(async () => {
+      const nowMs = clock.now().getTime();
+      await pruneStaleUnauthenticatedDcrClients(
         new Date(nowMs - dcrPolicy.unusedClientTtlMs).toISOString(),
-      ).finally(() => {
-        prunePromise = null;
-      });
-    }
-    await prunePromise;
-
-    const windowStartMs = nowMs - dcrPolicy.windowMs;
-    while (
-      unauthenticatedRegistrationTimes.length > 0 &&
-      unauthenticatedRegistrationTimes[0]! <= windowStartMs
-    ) {
-      unauthenticatedRegistrationTimes.shift();
-    }
-    const activeClients = await countUnauthenticatedDcrClients();
-    const rateLimited =
-      unauthenticatedRegistrationTimes.length >=
-        dcrPolicy.maxRegistrationsPerWindow ||
-      activeClients >= dcrPolicy.maxUnauthenticatedClients;
-    if (rateLimited) {
-      const oldest = unauthenticatedRegistrationTimes[0];
-      const retryAfterSeconds =
-        oldest === undefined
-          ? Math.max(1, Math.ceil(dcrPolicy.windowMs / 1000))
-          : Math.max(1, Math.ceil((oldest + dcrPolicy.windowMs - nowMs) / 1000));
-      return new Response(
-        JSON.stringify({
-          error: "too_many_requests",
-          error_description:
-            "Unauthenticated dynamic client registration limit exceeded",
-        }),
-        {
-          status: 429,
-          headers: {
-            "content-type": "application/json",
-            "retry-after": String(retryAfterSeconds),
-          },
-        },
       );
-    }
-    unauthenticatedRegistrationTimes.push(nowMs);
-    return null;
+
+      const windowStartMs = nowMs - dcrPolicy.windowMs;
+      while (
+        unauthenticatedRegistrationTimes.length > 0 &&
+        unauthenticatedRegistrationTimes[0]! <= windowStartMs
+      ) {
+        unauthenticatedRegistrationTimes.shift();
+      }
+      const activeClients = await countUnauthenticatedDcrClients();
+      const rateLimited =
+        unauthenticatedRegistrationTimes.length >=
+          dcrPolicy.maxRegistrationsPerWindow ||
+        activeClients >= dcrPolicy.maxUnauthenticatedClients;
+      if (rateLimited) {
+        const oldest = unauthenticatedRegistrationTimes[0];
+        const retryAfterSeconds =
+          oldest === undefined
+            ? Math.max(1, Math.ceil(dcrPolicy.windowMs / 1000))
+            : Math.max(1, Math.ceil((oldest + dcrPolicy.windowMs - nowMs) / 1000));
+        return new Response(
+          JSON.stringify({
+            error: "too_many_requests",
+            error_description:
+              "Unauthenticated dynamic client registration limit exceeded",
+          }),
+          {
+            status: 429,
+            headers: {
+              "content-type": "application/json",
+              "retry-after": String(retryAfterSeconds),
+            },
+          },
+        );
+      }
+      unauthenticatedRegistrationTimes.push(nowMs);
+      return executeRegistration();
+    });
   }
 
   const auth = betterAuth({
@@ -456,9 +468,11 @@ export function createBetterAuthAdapter(
 
   return {
     async handler(request: Request): Promise<Response> {
-      const limited = await handleUnauthenticatedDcr(request);
-      if (limited) {
-        return limited;
+      const dcrResponse = await handleUnauthenticatedDcr(request, () =>
+        auth.handler(request),
+      );
+      if (dcrResponse) {
+        return dcrResponse;
       }
       return auth.handler(request);
     },
