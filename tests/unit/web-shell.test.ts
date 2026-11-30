@@ -3038,14 +3038,18 @@ describe("@prood/web shell header, theme, and IME shortcuts", () => {
 
     const { doc, shell } = await mountAuthenticatedShell();
     await waitForCondition(
-      () => doc.querySelector('[data-nav-view="list"]') !== null,
-      "authenticated shell ready",
+      () =>
+        doc.querySelector('[data-nav-view="list"]') !== null &&
+        doc.querySelector("[data-task-title-input]") !== null,
+      "authenticated shell and task list ready",
     );
     await shell.setLocale("ja");
     await waitForCondition(
       () =>
-        doc.querySelector('[data-nav-view="list"]')?.textContent?.trim() === "一覧",
-      "shell navigation switched to Japanese",
+        doc.querySelector('[data-nav-view="list"]')?.textContent?.trim() === "一覧" &&
+        doc.querySelector<HTMLInputElement>("[data-task-title-input]")?.placeholder ===
+          "タスク名を入力...",
+      "shell navigation and task list switched to Japanese",
     );
     expect(doc.documentElement.lang).toBe("ja");
     expect(
