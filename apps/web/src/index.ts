@@ -42,6 +42,7 @@ export {
   groupBoardColumns,
   renderBoardView,
 } from "./task-board.js";
+export { renderTaskListView } from "./task-list.js";
 export { isEditableTarget, isImeComposing } from "./ime.js";
 export {
   DEFAULT_THEME,

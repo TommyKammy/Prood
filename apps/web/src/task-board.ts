@@ -223,7 +223,12 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       });
       if (!patched.ok) return patched;
       applyTask(patched.data.task);
-      if (!dropIndex) return patched;
+      if (
+        !dropIndex ||
+        (dropIndex.beforeTaskId === null && dropIndex.afterTaskId === null)
+      ) {
+        return patched;
+      }
       return reorderTask(task.id, dropIndex);
     });
   }
@@ -426,6 +431,12 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
           );
           if (!neighbors) return;
           if (dragged.statusId === column.statusId) {
+            if (
+              neighbors.beforeTaskId === null &&
+              neighbors.afterTaskId === null
+            ) {
+              return;
+            }
             void runMutation(dragged.id, () => reorderTask(dragged.id, neighbors));
           } else {
             moveToStatus(dragged, column.statusId, neighbors);

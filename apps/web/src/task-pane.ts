@@ -95,6 +95,7 @@ export interface TaskPaneOptions {
   taskId: TaskPublicId;
   project: ProjectDto;
   projects: ProjectDto[];
+  getProjects?: () => ProjectDto[];
   i18n: I18nInstance;
   canWrite: boolean;
   onClose: () => void;
@@ -118,8 +119,11 @@ export class TaskPaneController {
   readonly element: HTMLElement;
   private readonly opts: TaskPaneOptions;
   private readonly t: (key: MessageKey, params?: Record<string, string | number>) => string;
+  private project: ProjectDto;
+  private canWrite: boolean;
   private state: TaskPaneState | null = null;
   private draftDirty = false;
+  private editSeq = 0;
   private remoteUpdate = false;
   private deleted = false;
   private conflictVersion: number | null = null;
@@ -134,6 +138,8 @@ export class TaskPaneController {
 
   constructor(options: TaskPaneOptions) {
     this.opts = options;
+    this.project = options.project;
+    this.canWrite = options.canWrite;
     this.t = options.i18n.t.bind(options.i18n);
     this.element = el("aside", {
       cls: "prood-task-pane",
@@ -151,9 +157,38 @@ export class TaskPaneController {
     this.element.remove();
   }
 
+  private getAvailableProjects(): ProjectDto[] {
+    return this.opts.getProjects?.() ?? this.opts.projects;
+  }
+
+  private rebindProject(effectiveProjectId: ProjectId): { ok: boolean; changed: boolean } {
+    if (effectiveProjectId === this.project.id) {
+      return { ok: true, changed: false };
+    }
+    const target = this.getAvailableProjects().find(
+      (project) => project.id === effectiveProjectId,
+    );
+    if (!target) {
+      return { ok: false, changed: false };
+    }
+    this.project = target;
+    this.canWrite = target.myRole !== "viewer";
+    this.subtasks = [];
+    this.subtasksLoaded = false;
+    return { ok: true, changed: true };
+  }
+
   /** Called by the shell for every workspace SSE change event. */
   handleRealtimeEvent(event: RealtimeChangeEventDto): void {
     if (this.destroyed || !this.state) return;
+    if (
+      event.eventType === "task.removed" &&
+      eventTargetsTask(event, this.opts.taskId)
+    ) {
+      this.error = this.t("error.notFound");
+      this.disableForm();
+      return;
+    }
     const currentState: TaskPaneState = {
       task: this.state.task,
       baseVersion: this.state.baseVersion,
@@ -179,7 +214,16 @@ export class TaskPaneController {
       return;
     }
     if (wasCleanAndUpdated) {
+      const bound = this.rebindProject(next.task.effectiveProjectId);
+      if (!bound.ok) {
+        this.error = this.t("error.notFound");
+        this.renderError();
+        return;
+      }
       this.renderForm();
+      if (bound.changed) {
+        void this.loadSubtasks();
+      }
     } else {
       this.renderBanners();
     }
@@ -193,15 +237,20 @@ export class TaskPaneController {
       this.renderError();
       return;
     }
+    const bound = this.rebindProject(res.data.task.effectiveProjectId);
+    if (!bound.ok) {
+      this.error = this.t("error.notFound");
+      this.renderError();
+      return;
+    }
     this.state = initialTaskPaneState(res.data.task);
     this.renderForm();
     void this.loadSubtasks();
-    void this.populateAssignees();
   }
 
   private async loadSubtasks(): Promise<void> {
     if (!this.state) return;
-    const res = await listProjectTasks(this.opts.project.id);
+    const res = await listProjectTasks(this.project.id);
     if (this.destroyed || !this.state) return;
     this.subtasksLoaded = true;
     this.subtasks = res.ok
@@ -223,7 +272,7 @@ export class TaskPaneController {
   private async populateAssignees(): Promise<void> {
     const select = this.fields?.assignee;
     if (!select) return;
-    const members = await loadProjectMembersCached(this.opts.project.id);
+    const members = await loadProjectMembersCached(this.project.id);
     if (this.destroyed || select !== this.fields?.assignee) return;
     const current = this.draftDirty
       ? (select.value || null)
@@ -384,6 +433,7 @@ export class TaskPaneController {
   }
 
   private markDirty(): void {
+    this.editSeq += 1;
     if (!this.draftDirty) {
       this.draftDirty = true;
     }
@@ -392,7 +442,8 @@ export class TaskPaneController {
   private renderForm(): void {
     const task = this.state?.task;
     if (!task) return;
-    const readOnly = !this.opts.canWrite || this.deleted;
+    this.deleteArmed = false;
+    const readOnly = !this.canWrite || this.deleted;
     const title = el("input", {
       id: "prood-task-pane-title",
       cls: "prood-input",
@@ -421,7 +472,7 @@ export class TaskPaneController {
         text: this.t("taskPane.statusNone"),
         selected: task.statusId === null,
       }),
-      ...this.opts.project.statuses.map((item) =>
+      ...this.project.statuses.map((item) =>
         el("option", {
           val: item.id,
           text: item.name,
@@ -498,7 +549,7 @@ export class TaskPaneController {
       },
     });
 
-    const saveButton = this.opts.canWrite
+    const saveButton = this.canWrite
       ? el("button", {
           type: "button",
           cls: "prood-btn-primary",
@@ -559,15 +610,15 @@ export class TaskPaneController {
       attrs: { "data-task-pane-subtasks": true },
     });
     const subtaskForm =
-      this.opts.canWrite && !this.deleted
+      this.canWrite && !this.deleted
         ? this.renderSubtaskForm()
         : null;
 
     const moveForm =
-      this.opts.canWrite && !this.deleted ? this.renderMoveForm() : null;
+      this.canWrite && !this.deleted ? this.renderMoveForm() : null;
 
     const deleteButton =
-      this.opts.canWrite && !this.deleted
+      this.canWrite && !this.deleted
         ? el("button", {
             type: "button",
             cls: "prood-btn-danger prood-btn-compact",
@@ -582,7 +633,7 @@ export class TaskPaneController {
     }
 
     const copyButton =
-      this.opts.canWrite && !this.deleted
+      this.canWrite && !this.deleted
         ? el("button", {
             type: "button",
             cls: "prood-btn-secondary prood-btn-compact",
@@ -597,14 +648,14 @@ export class TaskPaneController {
         "div",
         { cls: "prood-task-pane-inner" },
         header,
-        readOnly && this.opts.canWrite
+        readOnly && this.canWrite
           ? el("p", {
               cls: "prood-notice",
               attrs: { "data-task-pane-readonly": true },
               text: this.t("taskPane.deleted"),
             })
           : null,
-        this.opts.canWrite
+        this.canWrite
           ? null
           : el("p", {
               cls: "prood-notice",
@@ -727,7 +778,7 @@ export class TaskPaneController {
             if (!title || this.saving) return;
             button.disabled = true;
             button.textContent = this.t("taskPane.addingSubtask");
-            void createTask(this.opts.project.id, {
+            void createTask(this.project.id, {
               title,
               parentTaskId: this.opts.taskId,
             }).then((res) => {
@@ -753,9 +804,9 @@ export class TaskPaneController {
   }
 
   private renderMoveForm(): HTMLFormElement {
-    const candidates = this.opts.projects.filter(
+    const candidates = this.getAvailableProjects().filter(
       (project) =>
-        project.id !== this.opts.project.id &&
+        project.id !== this.project.id &&
         (project.myRole === "admin" || project.myRole === "member"),
     );
     const select = el(
@@ -801,9 +852,18 @@ export class TaskPaneController {
               this.notice = this.t("taskPane.moved");
               this.opts.onTaskSaved(res.data.task);
               if (this.destroyed) return;
+              const bound = this.rebindProject(res.data.task.effectiveProjectId);
+              if (!bound.ok) {
+                this.error = this.t("error.notFound");
+                this.renderError();
+                return;
+              }
               this.state = initialTaskPaneState(res.data.task);
               this.draftDirty = false;
               this.renderForm();
+              if (bound.changed) {
+                void this.loadSubtasks();
+              }
             });
           },
         },
@@ -840,7 +900,7 @@ export class TaskPaneController {
 
   private async save(): Promise<void> {
     if (!this.state || !this.fields || this.saving || this.deleted) return;
-    if (!this.opts.canWrite) return;
+    if (!this.canWrite) return;
     const completedAt = this.fields.completedAt.value.trim();
     if (completedAt !== "" && !isValidIsoTimestamp(completedAt)) {
       this.error = this.t("taskPane.invalidCompletedAt");
@@ -850,6 +910,7 @@ export class TaskPaneController {
     this.saving = true;
     this.error = "";
     this.notice = "";
+    const saveEditSeq = this.editSeq;
     const saveButton = this.element.querySelector<HTMLButtonElement>(
       "[data-task-pane-save]",
     );
@@ -876,13 +937,41 @@ export class TaskPaneController {
       this.handleFailure(res);
       return;
     }
-    this.state = initialTaskPaneState(res.data.task);
-    this.draftDirty = false;
+    const hasPostSubmitEdits = this.editSeq !== saveEditSeq;
+    this.state = {
+      ...initialTaskPaneState(res.data.task),
+      isDirty: hasPostSubmitEdits,
+    };
+    this.draftDirty = hasPostSubmitEdits;
     this.remoteUpdate = false;
     this.conflictVersion = null;
     this.notice = this.t("taskPane.saved");
     this.opts.onTaskSaved(res.data.task);
-    if (!this.destroyed) this.renderForm();
+    if (this.destroyed) return;
+    if (hasPostSubmitEdits) {
+      if (saveButton) {
+        saveButton.disabled = false;
+        saveButton.textContent = this.t("taskPane.save");
+      }
+      const versionBadge = this.element.querySelector("[data-task-pane-version]");
+      if (versionBadge) {
+        versionBadge.textContent = this.t("taskPane.version", {
+          version: this.state.baseVersion,
+        });
+      }
+      this.renderBanners();
+      return;
+    }
+    const bound = this.rebindProject(res.data.task.effectiveProjectId);
+    if (!bound.ok) {
+      this.error = this.t("error.notFound");
+      this.renderError();
+      return;
+    }
+    this.renderForm();
+    if (bound.changed) {
+      void this.loadSubtasks();
+    }
   }
 
   private async reloadLatest(): Promise<void> {
@@ -893,6 +982,12 @@ export class TaskPaneController {
       this.renderBanners();
       return;
     }
+    const bound = this.rebindProject(res.data.task.effectiveProjectId);
+    if (!bound.ok) {
+      this.error = this.t("error.notFound");
+      this.renderError();
+      return;
+    }
     this.state = initialTaskPaneState(res.data.task);
     this.draftDirty = false;
     this.remoteUpdate = false;
@@ -900,7 +995,12 @@ export class TaskPaneController {
     this.error = "";
     this.notice = "";
     this.opts.onTaskSaved(res.data.task);
-    if (!this.destroyed) this.renderForm();
+    if (!this.destroyed) {
+      this.renderForm();
+      if (bound.changed) {
+        void this.loadSubtasks();
+      }
+    }
   }
 
   private handleCopy(): void {

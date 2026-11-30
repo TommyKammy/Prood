@@ -336,6 +336,7 @@ test("2. List filters survive URL reload and match the 15a contract", async () =
   await page.reload();
   await page.locator("[data-task-filter-bar]").waitFor();
   await expect(page.locator('[data-task-filter="status"]')).toHaveValue(statusTodo);
+  await expect(page.getByText("Filter Today")).toBeVisible();
   await expect(page.getByText("Filter No Status")).toHaveCount(0);
 
   await page.waitForFunction(
@@ -344,6 +345,7 @@ test("2. List filters survive URL reload and match the 15a contract", async () =
     memberId,
   );
   await page.locator('[data-task-filter="assignee"]').selectOption(memberId);
+  await expect(page.locator('[data-task-filter="assignee"]')).toHaveValue(memberId);
   await expect.poll(async () => queryParam(page, "assignee")).toBe(memberId);
   await expect.poll(async () => {
     const cells = page.locator("[data-task-row] [data-task-assignee]");

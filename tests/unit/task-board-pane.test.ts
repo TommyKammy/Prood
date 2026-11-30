@@ -1,10 +1,17 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
-import type { ProjectDto, RealtimeChangeEventDto, TaskDto } from "@prood/contracts";
+import { Window } from "happy-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  CONTRACT_VERSION,
+  type ProjectDto,
+  type RealtimeChangeEventDto,
+  type TaskDto,
+} from "@prood/contracts";
 import {
   isValidIsoDate,
   isValidIsoTimestamp,
+  type ProjectId,
   type StatusId,
   type TaskPublicId,
   type WorkspaceId,
@@ -14,10 +21,14 @@ import {
   applyTaskPaneRealtimeState,
   computeBoardDropNeighbors,
   computeBoardReorder,
+  createI18n,
   groupBoardColumns,
   initialTaskPaneState,
   isEditableTarget,
   isImeComposing,
+  renderBoardView,
+  renderTaskListView,
+  TaskPaneController,
 } from "@prood/web";
 
 function task(
@@ -301,5 +312,331 @@ describe("web shell lazy chunk budget", () => {
         `${name} must be bundled in a chunk`,
       ).toBe(true);
     }
+  });
+});
+
+describe("Board, List and TaskPane review regression guards", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function installDom() {
+    const win = new Window({ url: "http://127.0.0.1:3000/" });
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("document", win.document);
+    vi.stubGlobal("HTMLElement", win.HTMLElement);
+    vi.stubGlobal("Element", win.Element);
+    vi.stubGlobal("Node", win.Node);
+    vi.stubGlobal("Event", win.Event);
+    vi.stubGlobal("KeyboardEvent", win.KeyboardEvent);
+    return win;
+  }
+
+  function jsonRes(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  }
+
+  const prjAId = "prj_00000000000000000000000001" as ProjectId;
+  const prjBId = "prj_00000000000000000000000002" as ProjectId;
+  const stsATodo = "sts_00000000000000000000000001" as StatusId;
+  const stsADone = "sts_00000000000000000000000002" as StatusId;
+  const stsBDoing = "sts_00000000000000000000000003" as StatusId;
+
+  function makeProject(
+    id: ProjectId,
+    name: string,
+    statuses: ProjectDto["statuses"],
+  ): ProjectDto {
+    return {
+      id,
+      workspaceId: "wks_00000000000000000000000000" as WorkspaceId,
+      name,
+      description: "",
+      kind: "general",
+      visibility: "workspace",
+      createdAt: "2026-11-30T00:00:00.000Z",
+      updatedAt: "2026-11-30T00:00:00.000Z",
+      myRole: "admin",
+      devSettings: null,
+      statuses,
+    };
+  }
+
+  it("skips POST /reorder when dropping a card into an empty Board column", async () => {
+    const win = installDom();
+    const projectA = makeProject(prjAId, "A", [
+      { id: stsATodo, projectId: prjAId, name: "To Do", category: "todo", position: 0 },
+      { id: stsADone, projectId: prjAId, name: "Done", category: "done", position: 1 },
+    ]);
+    const t1 = task("tsk_00000000000000000000000010", "a", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      statusId: stsATodo,
+      version: 1,
+    });
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        calls.push(`${init?.method ?? "GET"} ${url.pathname}`);
+        if (init?.method === "PATCH" && url.pathname === `/api/v1/tasks/${t1.id}`) {
+          return jsonRes({
+            contractVersion: CONTRACT_VERSION,
+            task: { ...t1, statusId: stsADone, version: 2 },
+          });
+        }
+        throw new Error(`Unexpected request: ${init?.method} ${url.pathname}`);
+      }),
+    );
+
+    const onRefresh = vi.fn();
+    const board = renderBoardView({
+      project: projectA,
+      tasks: [t1],
+      i18n: createI18n(),
+      selectedTaskId: null,
+      onSelectTask: vi.fn(),
+      onRefresh,
+    });
+    (win.document as unknown as Document).body.appendChild(board);
+
+    const card = board.querySelector(`[data-board-card="${t1.id}"]`)!;
+    const emptyCol = board.querySelector(`[data-board-column="${stsADone}"]`)!;
+    card.dispatchEvent(new win.Event("dragstart", { bubbles: true }) as unknown as Event);
+    emptyCol.dispatchEvent(new win.Event("drop", { bubbles: true, cancelable: true }) as unknown as Event);
+
+    await vi.waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
+    expect(calls).toEqual([`PATCH /api/v1/tasks/${t1.id}`]);
+    expect(board.querySelector("[data-board-error]")?.hasAttribute("hidden")).toBe(true);
+  });
+
+  it("does not open TaskPane when Enter/Space is pressed on a List row's Copy button", async () => {
+    const win = installDom();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonRes({ contractVersion: CONTRACT_VERSION, members: [] })),
+    );
+    const projectA = makeProject(prjAId, "A", [
+      { id: stsATodo, projectId: prjAId, name: "To Do", category: "todo", position: 0 },
+    ]);
+    const t1 = task("tsk_00000000000000000000000011", "a", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      statusId: stsATodo,
+    });
+    const onSelectTask = vi.fn();
+    const list = renderTaskListView({
+      project: projectA,
+      tasks: [t1],
+      i18n: createI18n(),
+      draftTitle: "",
+      draftStatusId: stsATodo,
+      creating: false,
+      createError: "",
+      createNotice: "",
+      loadError: "",
+      highlightedTaskId: null,
+      onDraftChange: vi.fn(),
+      onSubmitCreate: vi.fn(),
+      onSelectTask,
+    });
+    (win.document as unknown as Document).body.appendChild(list);
+
+    const copyBtn = list.querySelector(`[data-task-row="${t1.id}"] button`)!;
+    expect(copyBtn).not.toBeNull();
+    const btnEvent = new win.KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    copyBtn.dispatchEvent(btnEvent as unknown as Event);
+    expect(onSelectTask).not.toHaveBeenCalled();
+    expect(btnEvent.defaultPrevented).toBe(false);
+
+    const row = list.querySelector(`[data-task-row="${t1.id}"]`)!;
+    const rowEvent = new win.KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    row.dispatchEvent(rowEvent as unknown as Event);
+    expect(onSelectTask).toHaveBeenCalledWith(t1.id);
+    list.remove();
+    await Promise.resolve();
+  });
+
+  it("preserves edits made during an in-flight save, resets delete confirmation on rerender, and rebinds project on remote move", async () => {
+    const win = installDom();
+    const projectA = makeProject(prjAId, "A", [
+      { id: stsATodo, projectId: prjAId, name: "To Do", category: "todo", position: 0 },
+    ]);
+    const projectB = makeProject(prjBId, "B", [
+      { id: stsBDoing, projectId: prjBId, name: "Doing B", category: "in_progress", position: 0 },
+    ]);
+    const t1 = task("tsk_00000000000000000000000012", "a", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      statusId: stsATodo,
+      title: "Initial",
+      version: 1,
+    });
+
+    let resolvePatch!: (res: Response) => void;
+    let patchCount = 0;
+    const patchBodies: Array<Record<string, unknown>> = [];
+    const deleteCalls: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        const method = init?.method ?? "GET";
+        if (method === "GET" && url.pathname === `/api/v1/tasks/${t1.id}`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, task: t1 });
+        }
+        if (method === "GET" && url.pathname.endsWith("/tasks")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, tasks: [] });
+        }
+        if (method === "GET" && url.pathname.endsWith("/members")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, members: [] });
+        }
+        if (method === "PATCH" && url.pathname === `/api/v1/tasks/${t1.id}`) {
+          patchCount += 1;
+          const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          patchBodies.push(body);
+          if (patchCount === 1) {
+            return new Promise<Response>((resolveResponse) => {
+              resolvePatch = resolveResponse;
+            });
+          }
+          return jsonRes({
+            contractVersion: CONTRACT_VERSION,
+            task: {
+              ...t1,
+              effectiveProjectId: prjBId,
+              projectId: prjBId,
+              title: String(body.title ?? t1.title),
+              statusId: (body.statusId as StatusId | null) ?? null,
+              version: Number(body.expectedVersion) + 1,
+            },
+          });
+        }
+        if (method === "DELETE" && url.pathname === `/api/v1/tasks/${t1.id}`) {
+          deleteCalls.push(url.pathname);
+          return jsonRes({ contractVersion: CONTRACT_VERSION, deletedTaskId: t1.id });
+        }
+        throw new Error(`Unexpected request: ${method} ${url.pathname}`);
+      }),
+    );
+
+    const pane = new TaskPaneController({
+      taskId: t1.id,
+      project: projectA,
+      projects: [projectA, projectB],
+      getProjects: () => [projectA, projectB],
+      i18n: createI18n(),
+      canWrite: true,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(pane.element);
+
+    await vi.waitFor(() =>
+      expect(pane.element.querySelector("[data-task-pane-title]")).not.toBeNull(),
+    );
+
+    // 1. Arm delete once, then trigger a clean SSE remote move to project B:
+    //    - deleteArmed must reset (1 click after rerender must NOT fire DELETE)
+    //    - status dropdown must rebind to project B's statuses and select stsBDoing
+    const deleteBtnBefore = pane.element.querySelector<HTMLButtonElement>(
+      "[data-task-pane-delete]",
+    )!;
+    deleteBtnBefore.click();
+    expect(deleteBtnBefore.hasAttribute("data-task-pane-delete-confirm")).toBe(true);
+
+    const movedTask: TaskDto = {
+      ...t1,
+      projectId: prjBId,
+      effectiveProjectId: prjBId,
+      statusId: stsBDoing,
+      version: 2,
+    };
+    pane.handleRealtimeEvent({
+      contractVersion: CONTRACT_VERSION,
+      type: "change",
+      eventId: "evt_move",
+      eventType: "task.moved",
+      workspaceId: t1.workspaceId,
+      projectId: prjBId,
+      fromProjectId: prjAId,
+      taskId: t1.id,
+      task: movedTask,
+      occurredAt: "2026-11-30T00:01:00.000Z",
+      cursor: "2",
+    });
+
+    const statusSelectAfterMove = pane.element.querySelector<HTMLSelectElement>(
+      "[data-task-pane-status]",
+    )!;
+    expect(statusSelectAfterMove.value).toBe(stsBDoing);
+
+    const deleteBtnAfter = pane.element.querySelector<HTMLButtonElement>(
+      "[data-task-pane-delete]",
+    )!;
+    expect(deleteBtnAfter.hasAttribute("data-task-pane-delete-confirm")).toBe(false);
+    deleteBtnAfter.click();
+    expect(deleteCalls).toHaveLength(0);
+    expect(deleteBtnAfter.hasAttribute("data-task-pane-delete-confirm")).toBe(true);
+
+    // 2. Edit title, click Save, and type more while the PATCH is still pending:
+    //    - First PATCH must send stsBDoing (not null!)
+    //    - Post-submit edits must NOT be clobbered when PATCH resolves
+    const titleInput = pane.element.querySelector<HTMLInputElement>(
+      "[data-task-pane-title]",
+    )!;
+    titleInput.value = "First edit";
+    titleInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+    pane.element.querySelector<HTMLButtonElement>("[data-task-pane-save]")!.click();
+
+    await vi.waitFor(() => expect(patchCount).toBe(1));
+    expect(patchBodies[0]?.statusId).toBe(stsBDoing);
+    expect(patchBodies[0]?.expectedVersion).toBe(2);
+
+    titleInput.value = "Second edit while saving";
+    titleInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+
+    resolvePatch(
+      jsonRes({
+        contractVersion: CONTRACT_VERSION,
+        task: { ...movedTask, title: "First edit", version: 3 },
+      }),
+    );
+
+    await vi.waitFor(() =>
+      expect(
+        pane.element.querySelector("[data-task-pane-version]")?.textContent,
+      ).toContain("3"),
+    );
+    expect(
+      pane.element.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value,
+    ).toBe("Second edit while saving");
+
+    // Subsequent save submits the preserved draft against the new version 3
+    pane.element.querySelector<HTMLButtonElement>("[data-task-pane-save]")!.click();
+    await vi.waitFor(() => expect(patchCount).toBe(2));
+    expect(patchBodies[1]?.title).toBe("Second edit while saving");
+    expect(patchBodies[1]?.expectedVersion).toBe(3);
+    expect(patchBodies[1]?.statusId).toBe(stsBDoing);
+
+    pane.destroy();
   });
 });

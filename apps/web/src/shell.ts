@@ -670,6 +670,7 @@ export class ProodShellElement extends BaseElement {
       taskId,
       project,
       projects: this.projects,
+      getProjects: () => this.projects,
       i18n: this.i18n,
       canWrite: project.myRole !== "viewer",
       onClose: () => this.closeTaskPane(),

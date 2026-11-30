@@ -4,6 +4,7 @@ import type { TaskFilterState } from "./api.js";
 import { createCopyControl } from "./clipboard.js";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
+import { isImeComposing } from "./ime.js";
 import { loadProjectMembersCached } from "./task-api.js";
 
 export interface TaskListViewOptions {
@@ -128,7 +129,9 @@ function renderFilterBar(opts: TaskListViewOptions): HTMLElement {
   appendAssigneeOptions(assignee, project.id, cached ?? [], current.assignee, t);
   if (!cached) {
     void loadProjectMembersCached(project.id).then((members) => {
-      memberOptionsCache.set(project.id, members);
+      if (members.length > 0) {
+        memberOptionsCache.set(project.id, members);
+      }
       if (assignee.isConnected) {
         appendAssigneeOptions(
           assignee,
@@ -448,6 +451,12 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                 opts.onSelectTask!(task.id);
               },
               keydown: (event) => {
+                if (
+                  isImeComposing(event as KeyboardEvent) ||
+                  event.target !== event.currentTarget
+                ) {
+                  return;
+                }
                 const key = (event as KeyboardEvent).key;
                 if (key === "Enter" || key === " ") {
                   event.preventDefault();
