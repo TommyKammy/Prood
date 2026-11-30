@@ -3,6 +3,7 @@ import type { ProjectId, WorkspaceId } from "@prood/domain";
 import { searchTasks } from "./api.js";
 import { createCopyControl } from "./clipboard.js";
 import { el } from "./dom.js";
+import { isImeComposing } from "./ime.js";
 import { translateApiError, type I18nInstance } from "./i18n/messages.js";
 
 export interface SearchPaletteCallbacks {
@@ -54,7 +55,13 @@ export class SearchPaletteController {
         input: () => this.scheduleSearch(),
         keydown: (raw) => {
           const event = raw as KeyboardEvent;
-          if (event.key === "ArrowDown" && this.items.length > 0) {
+          // Never react to Enter/Escape/arrow keys while an IME composition is
+          // active: the first keypress confirms the conversion instead.
+          if (isImeComposing(event)) return;
+          if (event.key === "Escape") {
+            event.preventDefault();
+            this.close();
+          } else if (event.key === "ArrowDown" && this.items.length > 0) {
             event.preventDefault();
             this.activeIndex = (this.activeIndex + 1) % this.items.length;
             this.renderResults();

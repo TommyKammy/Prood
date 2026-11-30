@@ -1,8 +1,19 @@
 import { getRequestListener, serve } from "@hono/node-server";
-import { Hono } from "hono";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { Hono, type Context } from "hono";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+} from "node:fs";
+import { dirname, extname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  brotliCompressSync,
+  constants as zlibConstants,
+  gzipSync,
+} from "node:zlib";
 import {
   createRealtimeHub,
   createSystemIdGenerator,
@@ -98,111 +109,357 @@ export function selectDatabaseClient(
   throw new Error(`Unsupported PROOD_DB_DRIVER: ${driver}`);
 }
 
+const MAX_CACHED_WEB_ASSETS = 512;
+const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
+const HTML_CONTENT_TYPE = "text/html; charset=utf-8";
+const JS_CONTENT_TYPE = "application/javascript; charset=utf-8";
+const CSS_CONTENT_TYPE = "text/css; charset=utf-8";
+const HASHED_ASSET_FILENAME_PATTERN =
+  /^[a-zA-Z0-9_-]+-[a-zA-Z0-9]+\.(?:js|css)$/;
+const SAFE_ASSET_FILENAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*\.(?:js|css)$/;
+const SAFE_CHUNK_FILENAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*\.js$/;
+
+interface CachedAsset {
+  raw: Buffer;
+  gzip: Buffer;
+  brotli: Buffer;
+  contentType: string;
+  etag: string;
+  cacheControl: string;
+  isHtml: boolean;
+}
+
+interface AssetMeta {
+  contentType: string;
+  cacheControl: string;
+  isHtml: boolean;
+}
+
+function contentTypeForAssetFile(fileName: string): string | null {
+  if (fileName.endsWith(".js")) {
+    return JS_CONTENT_TYPE;
+  }
+  if (fileName.endsWith(".css")) {
+    return CSS_CONTENT_TYPE;
+  }
+  if (fileName.endsWith(".html")) {
+    return HTML_CONTENT_TYPE;
+  }
+  return null;
+}
+
+function cacheControlForAssetFile(fileName: string): string {
+  return HASHED_ASSET_FILENAME_PATTERN.test(fileName)
+    ? IMMUTABLE_CACHE_CONTROL
+    : "no-store";
+}
+
+function assetMetaForFile(fileName: string): AssetMeta {
+  return {
+    contentType: contentTypeForAssetFile(fileName) ?? "application/octet-stream",
+    cacheControl: cacheControlForAssetFile(fileName),
+    isHtml: false,
+  };
+}
+
+function htmlAssetMeta(): AssetMeta {
+  return {
+    contentType: HTML_CONTENT_TYPE,
+    cacheControl: "no-store",
+    isHtml: true,
+  };
+}
+
+function createCachedAsset(raw: Buffer, meta: AssetMeta): CachedAsset {
+  const digest = createHash("sha256").update(raw).digest("hex").slice(0, 16);
+  return {
+    raw,
+    gzip: gzipSync(raw),
+    brotli: brotliCompressSync(raw, {
+      params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 5 },
+    }),
+    contentType: meta.contentType,
+    etag: `W/"${digest}"`,
+    cacheControl: meta.cacheControl,
+    isHtml: meta.isHtml,
+  };
+}
+
+function selectContentEncoding(
+  acceptEncoding: string | undefined,
+): "br" | "gzip" | "identity" {
+  if (!acceptEncoding) {
+    return "identity";
+  }
+  const weights = new Map<string, number>();
+  for (const part of acceptEncoding.split(",")) {
+    const [rawName, ...rawParams] = part.trim().split(";");
+    const name = rawName?.trim().toLowerCase();
+    if (!name) {
+      continue;
+    }
+    let quality = 1;
+    for (const rawParam of rawParams) {
+      const [rawKey, rawValue] = rawParam.trim().split("=");
+      if (rawKey?.trim().toLowerCase() !== "q") {
+        continue;
+      }
+      const parsed = Number(rawValue);
+      if (Number.isFinite(parsed)) {
+        quality = Math.min(1, Math.max(0, parsed));
+      }
+    }
+    weights.set(name, quality);
+  }
+  const weightFor = (name: string): number => {
+    const direct = weights.get(name);
+    if (direct !== undefined) {
+      return direct;
+    }
+    return weights.get("*") ?? 0;
+  };
+  const brWeight = weightFor("br");
+  const gzipWeight = weightFor("gzip");
+  if (brWeight > 0 && brWeight >= gzipWeight) {
+    return "br";
+  }
+  if (gzipWeight > 0) {
+    return "gzip";
+  }
+  return "identity";
+}
+
+function toResponseBody(buffer: Buffer): Uint8Array<ArrayBuffer> {
+  return new Uint8Array(
+    buffer.buffer,
+    buffer.byteOffset,
+    buffer.byteLength,
+  ) as Uint8Array<ArrayBuffer>;
+}
+
+function etagMatches(ifNoneMatch: string | undefined, etag: string): boolean {
+  if (!ifNoneMatch) {
+    return false;
+  }
+  if (ifNoneMatch.trim() === "*") {
+    return true;
+  }
+  const opaque = etag.replace(/^W\//, "");
+  return ifNoneMatch.split(",").some((candidate) => {
+    return candidate.trim().replace(/^W\//, "") === opaque;
+  });
+}
+
 export function mountWebShellAssets(rootApp: Hono, customWebDistDir?: string): void {
   const currentDir = dirname(fileURLToPath(import.meta.url));
   const webDistDir = customWebDistDir ?? resolve(currentDir, "../../web/dist");
+  const cache = new Map<string, CachedAsset>();
 
-  const assets: Array<{
-    route: string;
-    file: string;
-    contentType: string;
-    isHtml: boolean;
+  const setCachedAsset = (key: string, asset: CachedAsset): CachedAsset => {
+    if (cache.has(key)) {
+      cache.delete(key);
+    } else if (cache.size >= MAX_CACHED_WEB_ASSETS) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey !== undefined) {
+        cache.delete(oldestKey);
+      }
+    }
+    cache.set(key, asset);
+    return asset;
+  };
+
+  const resolveAssetPath = (key: string): string | null => {
+    if (key.includes("..") || key.includes("\\")) {
+      return null;
+    }
+    const fullPath = resolve(webDistDir, key);
+    const relativePath = relative(webDistDir, fullPath);
+    if (relativePath.startsWith("..") || isAbsolute(relativePath)) {
+      return null;
+    }
+    return fullPath;
+  };
+
+  const loadAssetFromDisk = (key: string, meta: AssetMeta): CachedAsset | null => {
+    const fullPath = resolveAssetPath(key);
+    if (!fullPath) {
+      return null;
+    }
+    try {
+      if (!statSync(fullPath).isFile()) {
+        return null;
+      }
+      return setCachedAsset(key, createCachedAsset(readFileSync(fullPath), meta));
+    } catch {
+      return null;
+    }
+  };
+
+  const getAsset = (key: string, meta: AssetMeta): CachedAsset | null => {
+    const cached = cache.get(key);
+    if (cached) {
+      // Refresh insertion order so the 512-entry cap evicts cold entries first.
+      cache.delete(key);
+      cache.set(key, cached);
+      return cached;
+    }
+    return loadAssetFromDisk(key, meta);
+  };
+
+  const preloadAsset = (key: string, meta: AssetMeta): void => {
+    if (cache.has(key)) {
+      return;
+    }
+    const fullPath = resolveAssetPath(key);
+    if (!fullPath || !existsSync(fullPath)) {
+      return;
+    }
+    try {
+      if (!statSync(fullPath).isFile()) {
+        return;
+      }
+      setCachedAsset(key, createCachedAsset(readFileSync(fullPath), meta));
+    } catch {
+      // Optional assets that vanish during startup are retried on demand.
+    }
+  };
+
+  const sendAsset = (c: Context, asset: CachedAsset): Response => {
+    const headers: Record<string, string> = {
+      "Content-Type": asset.contentType,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": asset.cacheControl,
+      ETag: asset.etag,
+      Vary: "Accept-Encoding",
+    };
+    if (asset.isHtml) {
+      headers["X-Frame-Options"] = "DENY";
+      headers["Content-Security-Policy"] =
+        "default-src 'self'; frame-ancestors 'none'";
+      headers["Referrer-Policy"] = "no-referrer";
+      headers["Cache-Control"] = "no-store";
+    }
+    if (etagMatches(c.req.header("if-none-match"), asset.etag)) {
+      return c.body(null, 304, headers);
+    }
+    const encoding = selectContentEncoding(c.req.header("accept-encoding"));
+    if (encoding === "br") {
+      headers["Content-Encoding"] = "br";
+      return c.body(toResponseBody(asset.brotli), 200, headers);
+    }
+    if (encoding === "gzip") {
+      headers["Content-Encoding"] = "gzip";
+      return c.body(toResponseBody(asset.gzip), 200, headers);
+    }
+    return c.body(toResponseBody(asset.raw), 200, headers);
+  };
+
+  for (const fileName of [
+    "index.html",
+    "studio.html",
+    "automation.html",
+  ]) {
+    preloadAsset(fileName, htmlAssetMeta());
+  }
+  for (const fileName of [
+    "shell.js",
+    "shell.css",
+    "automation.js",
+    "studio.js",
+  ]) {
+    preloadAsset(fileName, assetMetaForFile(fileName));
+  }
+
+  const hydratedAssetDirectories: Array<{
+    directory: string;
+    extensions: readonly string[];
   }> = [
-    ...["/automation", "/projects/:projectId/automation"].map((route) => ({
-      route,
-      file: "studio.html",
-      contentType: "text/html; charset=utf-8",
-      isHtml: true,
-    })),
-    {
-      route: "/automation/studio.js",
-      file: "studio.js",
-      contentType: "text/javascript; charset=utf-8",
-      isHtml: false,
-    },
-    {
-      route: "/automation/review",
-      file: "automation.html",
-      contentType: "text/html; charset=utf-8",
-      isHtml: true,
-    },
-    {
-      route: "/automation/review.js",
-      file: "automation.js",
-      contentType: "text/javascript; charset=utf-8",
-      isHtml: false,
-    },
-    {
-      route: "/",
-      file: "index.html",
-      contentType: "text/html; charset=utf-8",
-      isHtml: true,
-    },
-    {
-      route: "/oauth/consent",
-      file: "index.html",
-      contentType: "text/html; charset=utf-8",
-      isHtml: true,
-    },
-    {
-      route: "/oauth/consent/",
-      file: "index.html",
-      contentType: "text/html; charset=utf-8",
-      isHtml: true,
-    },
-    {
-      route: "/shell.js",
-      file: "shell.js",
-      contentType: "application/javascript; charset=utf-8",
-      isHtml: false,
-    },
-    {
-      route: "/shell.css",
-      file: "shell.css",
-      contentType: "text/css; charset=utf-8",
-      isHtml: false,
-    },
+    { directory: "assets", extensions: [".js", ".css"] },
+    { directory: "chunks", extensions: [".js"] },
   ];
+  for (const { directory, extensions } of hydratedAssetDirectories) {
+    let entries;
+    try {
+      entries = readdirSync(resolve(webDistDir, directory), {
+        withFileTypes: true,
+      });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (
+        !entry.isFile() ||
+        !extensions.includes(extname(entry.name)) ||
+        !resolveAssetPath(`${directory}/${entry.name}`)
+      ) {
+        continue;
+      }
+      preloadAsset(
+        `${directory}/${entry.name}`,
+        assetMetaForFile(entry.name),
+      );
+    }
+  }
 
-  for (const asset of assets) {
-    rootApp.get(asset.route, (c) => {
-      const fullPath = resolve(webDistDir, asset.file);
-      if (!existsSync(fullPath)) {
+  const htmlRoutes: Array<{ route: string; file: string }> = [
+    { route: "/", file: "index.html" },
+    { route: "/oauth/consent", file: "index.html" },
+    { route: "/oauth/consent/", file: "index.html" },
+    { route: "/automation", file: "studio.html" },
+    {
+      route: "/projects/:projectId/automation",
+      file: "studio.html",
+    },
+    { route: "/automation/review", file: "automation.html" },
+  ];
+  for (const { route, file } of htmlRoutes) {
+    rootApp.get(route, (c) => {
+      const asset = getAsset(file, htmlAssetMeta());
+      if (!asset) {
         return c.text("Web assets not built. Run pnpm build:web.", 404);
       }
-      const headers: Record<string, string> = {
-        "Content-Type": asset.contentType,
-        "X-Content-Type-Options": "nosniff",
-      };
-      if (asset.isHtml) {
-        headers["X-Frame-Options"] = "DENY";
-        headers["Content-Security-Policy"] =
-          "default-src 'self'; frame-ancestors 'none'";
-        headers["Referrer-Policy"] = "no-referrer";
-        headers["Cache-Control"] = "no-store";
-      }
-      return c.body(readFileSync(fullPath), 200, headers);
+      return sendAsset(c, asset);
     });
   }
 
-  const chunkFilenamePattern = /^[a-zA-Z0-9_-]+-[a-zA-Z0-9]+\.js$/;
+  const compatibilityRoutes: Array<{ route: string; file: string }> = [
+    { route: "/shell.js", file: "shell.js" },
+    { route: "/shell.css", file: "shell.css" },
+    { route: "/automation/studio.js", file: "studio.js" },
+    { route: "/automation/review.js", file: "automation.js" },
+  ];
+  for (const { route, file } of compatibilityRoutes) {
+    rootApp.get(route, (c) => {
+      const asset = getAsset(file, assetMetaForFile(file));
+      if (!asset) {
+        return c.text("Not found", 404);
+      }
+      return sendAsset(c, asset);
+    });
+  }
+
+  rootApp.get("/assets/:file", (c) => {
+    const file = c.req.param("file") ?? "";
+    if (!SAFE_ASSET_FILENAME_PATTERN.test(file) || file.includes("..")) {
+      return c.text("Not found", 404);
+    }
+    const asset = getAsset(`assets/${file}`, assetMetaForFile(file));
+    if (!asset) {
+      return c.text("Not found", 404);
+    }
+    return sendAsset(c, asset);
+  });
+
   rootApp.get("/chunks/:file", (c) => {
     const file = c.req.param("file") ?? "";
-    if (!/^[a-zA-Z0-9._-]+\.js$/.test(file) || file.includes("..")) {
+    if (!SAFE_CHUNK_FILENAME_PATTERN.test(file) || file.includes("..")) {
       return c.text("Not found", 404);
     }
-    const fullPath = resolve(webDistDir, "chunks", file);
-    if (!existsSync(fullPath)) {
+    const asset = getAsset(`chunks/${file}`, assetMetaForFile(file));
+    if (!asset) {
       return c.text("Not found", 404);
     }
-    const cacheHeader = chunkFilenamePattern.test(file)
-      ? "public, max-age=31536000, immutable"
-      : "no-store";
-    return c.body(readFileSync(fullPath), 200, {
-      "Content-Type": "application/javascript; charset=utf-8",
-      "X-Content-Type-Options": "nosniff",
-      "Cache-Control": cacheHeader,
-    });
+    return sendAsset(c, asset);
   });
 }
 

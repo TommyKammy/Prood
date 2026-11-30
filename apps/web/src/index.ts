@@ -1,4 +1,9 @@
 export * from "./i18n/messages.js";
+export { shellEnMessages, type ShellMessageKey } from "./i18n/shell-en.js";
+export { viewsEnMessages, type ViewMessageKey } from "./i18n/views-en.js";
+export { shellJaMessages } from "./i18n/shell-ja.js";
+export { viewsJaMessages } from "./i18n/views-ja.js";
+export { jaMessages } from "./i18n/ja.js";
 export {
   copyFromTarget,
   createCopyControl,
@@ -17,6 +22,19 @@ export {
   type ShellAuthState,
   type ShellView,
 } from "./shell.js";
+export { isEditableTarget, isImeComposing } from "./ime.js";
+export {
+  DEFAULT_THEME,
+  THEME_STORAGE_KEY,
+  applyStoredTheme,
+  applyTheme,
+  getStoredTheme,
+  getTheme,
+  isProodTheme,
+  setTheme,
+  toggleTheme,
+  type ProodTheme,
+} from "./theme.js";
 import { registerProodLoginForm } from "./login-form.js";
 import { registerProodShell } from "./shell.js";
 

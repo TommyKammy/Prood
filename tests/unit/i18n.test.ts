@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createI18n } from "@prood/web/i18n";
+import { createI18n, createShellI18n } from "@prood/web/i18n";
+import { shellEnMessages, viewsEnMessages } from "@prood/web";
 
 describe("@prood/web i18n", () => {
   it("uses English as default locale and interpolates parameters", () => {
@@ -106,5 +107,61 @@ describe("@prood/web i18n", () => {
     });
     expect(portuguese.getLocale()).toBe("pt-BR");
     expect(portuguese.t("action.createTask")).toBe("Criar tarefa");
+  });
+});
+
+describe("@prood/web shell i18n split", () => {
+  it("keeps shell messages eager and merges view catalogs on demand", () => {
+    const shell = createShellI18n();
+    expect(shell.getLocale()).toBe("en");
+    expect(shell.t("nav.list")).toBe(shellEnMessages["nav.list"]);
+    expect(shell.t("auth.signInTitle")).toBe("auth.signInTitle");
+
+    shell.registerCatalog("en", viewsEnMessages);
+    expect(shell.t("auth.signInTitle")).toBe("Sign in to Prood");
+    expect(shell.t("settings.saved")).toBe("Settings saved.");
+  });
+
+  it("loads the Japanese catalog dynamically and falls back to English plural rules before it arrives", async () => {
+    const shell = createShellI18n({ locale: "ja" });
+    expect(shell.formatTaskCount(1)).toBe("1 task");
+    await shell.ready();
+    expect(shell.getLocale()).toBe("ja");
+    expect(shell.t("nav.list")).toBe("一覧");
+    expect(shell.t("auth.signInTitle")).toBe("Prood にサインイン");
+    expect(shell.formatTaskCount(2)).toBe("2 件のタスク");
+  });
+
+  it("falls back to registered English view catalogs for partial non-English locales", async () => {
+    const shell = createShellI18n({
+      locale: "ja",
+      catalogs: {
+        ja: {
+          "nav.list": "一覧（部分）",
+        },
+      },
+    });
+    shell.registerCatalog("en", viewsEnMessages);
+
+    expect(shell.t("nav.list")).toBe("一覧（部分）");
+    expect(shell.t("auth.signInTitle")).toBe(viewsEnMessages["auth.signInTitle"]);
+    expect(shell.t("settings.saved")).toBe(viewsEnMessages["settings.saved"]);
+    await shell.ready();
+  });
+
+  it("loads the dynamic locale catalog even when a partial catalog was registered first", async () => {
+    const shell = createShellI18n();
+    shell.registerCatalog("ja", {
+      "nav.list": "一覧（先登録）",
+    });
+
+    await shell.loadLocale("ja");
+
+    expect(shell.getLocale()).toBe("ja");
+    // The explicitly registered partial entry keeps precedence over loaded copy.
+    expect(shell.t("nav.list")).toBe("一覧（先登録）");
+    // Keys only present in ja.js prove the dynamic loader actually ran.
+    expect(shell.t("auth.signInTitle")).toBe("Prood にサインイン");
+    expect(shell.formatTaskCount(2)).toBe("2 件のタスク");
   });
 });
