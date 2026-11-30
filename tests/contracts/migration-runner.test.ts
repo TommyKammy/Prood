@@ -719,4 +719,71 @@ describe(`Migration runner extensions (${targetDb})`, () => {
       .execute();
     expect(logRows).toHaveLength(1);
   });
+
+  it("exempts PostgreSQL migrations from write-pool session timeouts while preserving timeouts for normal queries", async () => {
+    if (targetDb !== "postgres") {
+      return;
+    }
+
+    const env = await createIsolatedMigrationDb();
+    const slowMigration: MigrationDefinition = {
+      version: maxBaseVersion + 1,
+      name: "9200_slow_migration_timeout_exemption",
+      statements: [
+        "SELECT pg_sleep(0.15)",
+        "CREATE TABLE mig_timeout_exempt_check (id TEXT PRIMARY KEY)",
+      ],
+    };
+
+    const client = createPostgresDatabase({
+      connectionString: env.connectionString!,
+      schema: env.schema!,
+      maxPoolSize: 1,
+      lockTimeoutMs: 50,
+      statementTimeoutMs: 50,
+      maxRetryAttempts: 0,
+      migrations: [...baseMigrations, slowMigration],
+    });
+    cleanups.push(() => client.close());
+
+    // Must complete even though pg_sleep(0.15) exceeds statementTimeoutMs (50ms).
+    const res = await client.migrate();
+    expect(res.appliedVersions).toContain(maxBaseVersion + 1);
+    expect(res.currentVersion).toBe(maxBaseVersion + 1);
+
+    // After the migration transaction commits, the same pooled connection must
+    // automatically restore its session lock_timeout and statement_timeout.
+    const timeouts = await client.kysely.executeQuery<{
+      lock_timeout: string;
+      statement_timeout: string;
+    }>({
+      queryId: { queryId: "check-session-timeouts" },
+      sql: "SELECT current_setting('lock_timeout') AS lock_timeout, current_setting('statement_timeout') AS statement_timeout",
+      parameters: [],
+      query: {
+        kind: "RawNode",
+        sqlFragments: [
+          "SELECT current_setting('lock_timeout') AS lock_timeout, current_setting('statement_timeout') AS statement_timeout",
+        ],
+        parameters: [],
+      },
+    });
+    expect(timeouts.rows[0]).toEqual({
+      lock_timeout: "50ms",
+      statement_timeout: "50ms",
+    });
+
+    await expect(
+      client.kysely.executeQuery({
+        queryId: { queryId: "check-statement-timeout-active" },
+        sql: "SELECT pg_sleep(0.15)",
+        parameters: [],
+        query: {
+          kind: "RawNode",
+          sqlFragments: ["SELECT pg_sleep(0.15)"],
+          parameters: [],
+        },
+      }),
+    ).rejects.toThrow(/statement timeout|canceling statement/i);
+  });
 });

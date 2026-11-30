@@ -301,6 +301,15 @@ export function createPostgresDatabase(
       return executeWithTransientRetry(retryPolicy, async () => {
         try {
           return await db.transaction().execute(async (trx) => {
+            // Migrations (DDL, index builds, data backfills, and advisory-lock
+            // waits) must not be aborted by the transactional write-pool session
+            // timeouts. Override them locally for the migration transaction so
+            // PostgreSQL restores the session defaults when the transaction ends.
+            await sql`
+              SELECT
+                set_config('lock_timeout', '0', true),
+                set_config('statement_timeout', '0', true)
+            `.execute(trx);
             await sql`SELECT pg_advisory_xact_lock(hashtext('prood_migrations:' || current_schema())::bigint)`.execute(
               trx,
             );
