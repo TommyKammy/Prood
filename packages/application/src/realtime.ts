@@ -1,6 +1,7 @@
 import {
   CONTRACT_VERSION,
   type ApiErrorCode,
+  type DbDriverKind,
   type RealtimeChangeEventDto,
   type RealtimeChangeKind,
 } from "@prood/contracts";
@@ -17,6 +18,7 @@ import type { IdGenerator } from "./id.js";
 import type { Clock } from "./index.js";
 import type {
   ProjectRecord,
+  RealtimeSnapshotState,
   TransactionRepositories,
   UnitOfWork,
 } from "./persistence.js";
@@ -152,6 +154,24 @@ export type PollSubscriptionResult =
       hasMore: boolean;
     };
 
+export interface FinalizeRealtimeRestoreResult {
+  driver: DbDriverKind;
+  epoch: string;
+  prunedThroughSeq: number;
+  finalizedAt: string;
+}
+
+export type PostgresTxidGuardMode = "refuse" | "auto-finalize";
+
+export interface PostgresTxidGuardResult {
+  ok: boolean;
+  driver: DbDriverKind;
+  maxTxid: string;
+  xmax: string;
+  action: "none" | "refused" | "finalized";
+  epoch?: string;
+}
+
 /**
  * Application use cases for authorized cursor-based SSE subscriptions, commit-order
  * safe polling, live re-authorization, and retention pruning.
@@ -172,6 +192,22 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
       keepLast,
       nowIso: now.toISOString(),
     };
+  }
+
+  function hasInlinePrune(): boolean {
+    return deps.retentionMs !== undefined || deps.maxEvents !== undefined;
+  }
+
+  function runReadOrWrite<T>(
+    fn: (repos: TransactionRepositories) => Promise<T>,
+  ): Promise<T> {
+    if (hasInlinePrune()) {
+      return deps.uow.run(fn);
+    }
+    if (deps.uow.runReadOnly) {
+      return deps.uow.runReadOnly(fn);
+    }
+    return deps.uow.run(fn);
   }
 
   async function recordSubscribeDenial(
@@ -208,6 +244,26 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
     });
   }
 
+  async function finalizeRestoreInternal(): Promise<FinalizeRealtimeRestoreResult> {
+    const nowIso = deps.clock.now().toISOString();
+    const epoch = deps.idGenerator.next("epc");
+    let driver: DbDriverKind = "sqlite";
+    await deps.uow.run(async (repos) => {
+      driver = repos.driver ?? "sqlite";
+      if (repos.realtimeEvents.finalizeRestore) {
+        await repos.realtimeEvents.finalizeRestore(epoch, nowIso);
+      } else {
+        await repos.realtimeEvents.rotateEpoch(epoch, nowIso);
+      }
+    });
+    return {
+      driver,
+      epoch,
+      prunedThroughSeq: 0,
+      finalizedAt: nowIso,
+    };
+  }
+
   return {
     async openSubscription(
       actor: AuditActorContext,
@@ -215,124 +271,181 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
       options: { projectId?: ProjectId | null; cursor?: string | null } = {},
     ): Promise<OpenSubscriptionResult> {
       const requestedProjectId = options.projectId ?? null;
-      return deps.uow.run(async (repos) => {
-        if (actor.userId) {
-          const actorUser = await repos.users.findById(actor.userId);
-          if (!actorUser || actorUser.disabledAt != null) {
-            await recordSubscribeDenial(
-              repos,
-              null,
-              null,
-              actor,
-              "workspace",
-              workspaceId,
-              "FORBIDDEN",
-            );
+      const inlinePrune = hasInlinePrune();
+      const runRead = <T>(
+        fn: (repos: TransactionRepositories) => Promise<T>,
+      ): Promise<T> =>
+        deps.uow.runReadOnly ? deps.uow.runReadOnly(fn) : deps.uow.run(fn);
+
+      type DenialRecord = {
+        workspaceId: WorkspaceId | null;
+        projectId: ProjectId | null;
+        targetType: "workspace" | "project";
+        targetId: string;
+      };
+      const inspected = await runRead(
+        async (
+          repos,
+        ): Promise<
+          | {
+              kind: "denied";
+              status: 403 | 404;
+              code: ApiErrorCode;
+              messageKey: string;
+              denial: DenialRecord | null;
+            }
+          | { kind: "ok" }
+        > => {
+          if (actor.userId) {
+            const actorUser = await repos.users.findById(actor.userId);
+            if (!actorUser || actorUser.disabledAt != null) {
+              return {
+                kind: "denied",
+                status: 403,
+                code: "FORBIDDEN",
+                messageKey: "error.forbidden",
+                denial: {
+                  workspaceId: null,
+                  projectId: null,
+                  targetType: "workspace",
+                  targetId: workspaceId,
+                },
+              };
+            }
+          }
+          const wsMembership = actor.userId
+            ? await repos.memberships.findByWorkspaceAndUser(
+                workspaceId,
+                actor.userId,
+              )
+            : null;
+          if (!wsMembership) {
             return {
-              ok: false,
+              kind: "denied",
               status: 403,
               code: "FORBIDDEN",
               messageKey: "error.forbidden",
+              denial: {
+                workspaceId: null,
+                projectId: null,
+                targetType: "workspace",
+                targetId: workspaceId,
+              },
             };
           }
-        }
-        const wsMembership = actor.userId
-          ? await repos.memberships.findByWorkspaceAndUser(workspaceId, actor.userId)
-          : null;
-        if (!wsMembership) {
-          await recordSubscribeDenial(
-            repos,
-            null,
-            null,
-            actor,
-            "workspace",
-            workspaceId,
-            "FORBIDDEN",
-          );
-          return {
-            ok: false,
-            status: 403,
-            code: "FORBIDDEN",
-            messageKey: "error.forbidden",
-          };
-        }
 
-        if (requestedProjectId) {
-          const project = await repos.projects.findById(requestedProjectId);
-          if (!project || project.workspaceId !== workspaceId) {
-            return {
-              ok: false,
-              status: 404,
-              code: "NOT_FOUND",
-              messageKey: "error.notFound",
-            };
-          }
-          const role = await resolveActorProjectRole(repos, actor.userId, project);
-          if (!canReadProject(role)) {
-            await recordSubscribeDenial(
+          if (requestedProjectId) {
+            const project = await repos.projects.findById(requestedProjectId);
+            if (!project || project.workspaceId !== workspaceId) {
+              return {
+                kind: "denied",
+                status: 404,
+                code: "NOT_FOUND",
+                messageKey: "error.notFound",
+                denial: null,
+              };
+            }
+            const role = await resolveActorProjectRole(
               repos,
-              workspaceId,
-              project.id,
-              actor,
-              "project",
-              project.id,
-              "FORBIDDEN",
+              actor.userId,
+              project,
             );
-            return {
-              ok: false,
-              status: 404,
-              code: "NOT_FOUND",
-              messageKey: "error.notFound",
-            };
+            if (!canReadProject(role)) {
+              return {
+                kind: "denied",
+                status: 404,
+                code: "NOT_FOUND",
+                messageKey: "error.notFound",
+                denial: {
+                  workspaceId,
+                  projectId: project.id,
+                  targetType: "project",
+                  targetId: project.id,
+                },
+              };
+            }
+          }
+          return { kind: "ok" };
+        },
+      );
+
+      if (inspected.kind === "denied") {
+        if (inspected.denial) {
+          const denial = inspected.denial;
+          await deps.uow.run((repos) =>
+            recordSubscribeDenial(
+              repos,
+              denial.workspaceId,
+              denial.projectId,
+              actor,
+              denial.targetType,
+              denial.targetId,
+              "FORBIDDEN",
+            ),
+          );
+        }
+        return {
+          ok: false,
+          status: inspected.status,
+          code: inspected.code,
+          messageKey: inspected.messageKey,
+        };
+      }
+
+      const readSnapshot = async (repos: TransactionRepositories) => {
+        if (inlinePrune) {
+          const pruneInput = buildPruneInput();
+          if (
+            pruneInput.beforeCreatedAt !== undefined ||
+            pruneInput.keepLast !== undefined
+          ) {
+            await repos.realtimeEvents.prune(pruneInput);
           }
         }
+        return repos.realtimeEvents.readSnapshotState(workspaceId);
+      };
+      const snapshot = inlinePrune
+        ? await deps.uow.run(readSnapshot)
+        : await runRead(readSnapshot);
+      const freshCursor = buildInitialCursor(workspaceId, snapshot);
+      const freshEncoded = encodeRealtimeCursor(freshCursor);
 
-        const pruneInput = buildPruneInput();
-        if (pruneInput.beforeCreatedAt !== undefined || pruneInput.keepLast !== undefined) {
-          await repos.realtimeEvents.prune(pruneInput);
-        }
-
-        const snapshot = await repos.realtimeEvents.readSnapshotState(workspaceId);
-        const freshCursor = buildInitialCursor(workspaceId, snapshot);
-        const freshEncoded = encodeRealtimeCursor(freshCursor);
-
-        if (!options.cursor || options.cursor.trim() === "") {
-          return {
-            ok: true,
-            mode: "ready",
-            cursor: freshEncoded,
-            parsedCursor: freshCursor,
-          };
-        }
-
-        const parsed = parseRealtimeCursor(options.cursor, snapshot.driver, workspaceId);
-        if (!parsed) {
-          return {
-            ok: true,
-            mode: "resync",
-            reason: "cursor_invalid",
-            cursor: freshEncoded,
-            parsedCursor: freshCursor,
-          };
-        }
-
-        if (isCursorExpired(parsed, snapshot)) {
-          return {
-            ok: true,
-            mode: "resync",
-            reason: "cursor_expired",
-            cursor: freshEncoded,
-            parsedCursor: freshCursor,
-          };
-        }
-
+      if (!options.cursor || options.cursor.trim() === "") {
         return {
           ok: true,
-          mode: "resume",
-          cursor: encodeRealtimeCursor(parsed),
-          parsedCursor: parsed,
+          mode: "ready",
+          cursor: freshEncoded,
+          parsedCursor: freshCursor,
         };
-      });
+      }
+
+      const parsed = parseRealtimeCursor(options.cursor, snapshot.driver, workspaceId);
+      if (!parsed) {
+        return {
+          ok: true,
+          mode: "resync",
+          reason: "cursor_invalid",
+          cursor: freshEncoded,
+          parsedCursor: freshCursor,
+        };
+      }
+
+      if (isCursorExpired(parsed, snapshot)) {
+        return {
+          ok: true,
+          mode: "resync",
+          reason: "cursor_expired",
+          cursor: freshEncoded,
+          parsedCursor: freshCursor,
+        };
+      }
+
+      return {
+        ok: true,
+        mode: "resume",
+        cursor: encodeRealtimeCursor(parsed),
+        parsedCursor: parsed,
+      };
     },
 
     async pollSubscription(
@@ -344,7 +457,7 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
       const requestedProjectId = options.projectId ?? null;
       const limit = Math.max(1, Math.min(200, Math.trunc(options.limit ?? DEFAULT_POLL_LIMIT)));
 
-      return deps.uow.run(async (repos) => {
+      return runReadOrWrite(async (repos) => {
         if (actor.userId) {
           const actorUser = await repos.users.findById(actor.userId);
           if (!actorUser || actorUser.disabledAt != null) {
@@ -391,9 +504,64 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
           }
         }
 
-        const pruneInput = buildPruneInput();
-        if (pruneInput.beforeCreatedAt !== undefined || pruneInput.keepLast !== undefined) {
-          await repos.realtimeEvents.prune(pruneInput);
+        if (hasInlinePrune()) {
+          const pruneInput = buildPruneInput();
+          if (
+            pruneInput.beforeCreatedAt !== undefined ||
+            pruneInput.keepLast !== undefined
+          ) {
+            await repos.realtimeEvents.prune(pruneInput);
+          }
+        }
+
+        const resyncFromSnapshot = (snapshot: RealtimeSnapshotState) => {
+          const fresh = buildInitialCursor(workspaceId, snapshot);
+          return {
+            status: "resync" as const,
+            reason: "cursor_expired" as const,
+            cursor: encodeRealtimeCursor(fresh),
+            parsedCursor: fresh,
+          };
+        };
+
+        const head =
+          parsedCursor.driver === "sqlite" && repos.realtimeEvents.readHeadState
+            ? await repos.realtimeEvents.readHeadState(workspaceId)
+            : null;
+
+        if (head && head.driver === "sqlite") {
+          const horizonSeq = Math.max(
+            head.maxSeq,
+            head.retention.prunedThroughSeq,
+          );
+          const epochMismatch =
+            !parsedCursor.epoch ||
+            parsedCursor.epoch !== head.retention.epoch;
+          const seqRewound = parsedCursor.watermarkSeq > horizonSeq || horizonSeq < 0;
+          const pruned =
+            head.retention.prunedThroughSeq > 0 &&
+            parsedCursor.watermarkSeq < head.retention.prunedThroughSeq;
+          if (epochMismatch || seqRewound || pruned) {
+            return resyncFromSnapshot({
+              driver: "sqlite",
+              xmin: "0",
+              xmax: "0",
+              maxSeq: horizonSeq,
+              activeXips: [],
+              retention: head.retention,
+            });
+          }
+          if (parsedCursor.watermarkSeq === head.maxSeq) {
+            // The MAX(seq) head probe proves there is nothing new to read.
+            return {
+              status: "ok",
+              items: [],
+              itemCursors: [],
+              nextCursor: parsedCursor,
+              nextCursorEncoded: encodeRealtimeCursor(parsedCursor),
+              hasMore: false,
+            };
+          }
         }
 
         const { snapshot, events } = await repos.realtimeEvents.listAfterPosition({
@@ -407,14 +575,21 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
           limit,
         });
 
+        if (
+          snapshot.driver === "postgres" &&
+          snapshot.pgMaxTxid !== undefined &&
+          snapshot.pgMaxTxid !== "0" &&
+          BigInt(snapshot.pgMaxTxid) >= BigInt(snapshot.xmax)
+        ) {
+          // The single listAfterPosition CTE observed MAX(txid) at or beyond the
+          // snapshot xmax. An unrestored/downgraded txid horizon would silently
+          // skip commits, so force a safe full resync instead of trusting the
+          // cursor. No separate head probe is needed on PostgreSQL.
+          return resyncFromSnapshot(snapshot);
+        }
+
         if (isCursorExpired(parsedCursor, snapshot)) {
-          const fresh = buildInitialCursor(workspaceId, snapshot);
-          return {
-            status: "resync",
-            reason: "cursor_expired",
-            cursor: encodeRealtimeCursor(fresh),
-            parsedCursor: fresh,
-          };
+          return resyncFromSnapshot(snapshot);
         }
 
         const items: RealtimeChangeEventDto[] = [];
@@ -710,6 +885,60 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
           nowIso: deps.clock.now().toISOString(),
         }),
       );
+    },
+
+    finalizeRestore(): Promise<FinalizeRealtimeRestoreResult> {
+      return finalizeRestoreInternal();
+    },
+
+    async checkPostgresTxidGuard(input: {
+      mode: PostgresTxidGuardMode;
+    }): Promise<PostgresTxidGuardResult> {
+      const probe = async (
+        repos: TransactionRepositories,
+      ): Promise<{ ok: boolean; driver: DbDriverKind; maxTxid: string; xmax: string }> => {
+        if (!repos.realtimeEvents.checkPostgresTxidHealth) {
+          return {
+            ok: true,
+            driver: repos.driver ?? "sqlite",
+            maxTxid: "0",
+            xmax: "0",
+          };
+        }
+        return repos.realtimeEvents.checkPostgresTxidHealth();
+      };
+
+      const health = deps.uow.runReadOnly
+        ? await deps.uow.runReadOnly(probe)
+        : await deps.uow.run(probe);
+
+      if (health.ok) {
+        return {
+          ok: true,
+          driver: health.driver,
+          maxTxid: health.maxTxid,
+          xmax: health.xmax,
+          action: "none",
+        };
+      }
+      if (input.mode === "refuse") {
+        return {
+          ok: false,
+          driver: health.driver,
+          maxTxid: health.maxTxid,
+          xmax: health.xmax,
+          action: "refused",
+        };
+      }
+      const finalized = await finalizeRestoreInternal();
+      return {
+        ok: true,
+        driver: finalized.driver,
+        maxTxid: health.maxTxid,
+        xmax: health.xmax,
+        action: "finalized",
+        epoch: finalized.epoch,
+      };
     },
   };
 }

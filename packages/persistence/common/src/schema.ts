@@ -359,6 +359,7 @@ export interface ProodDatabase {
     rule: string;
     result: string;
     decision: "undo" | "keep" | null;
+    created_at: string;
   };
   automation_checks: { event: string; rule: string; run: string; status: string };
   automation_rules: {
@@ -380,6 +381,7 @@ export interface ProodDatabase {
     expires: string | null;
     run: string | null;
     reason: string | null;
+    created_at: string;
   };
   prood_schema_migrations: SchemaMigrationTable;
   workspaces: WorkspaceTable;

@@ -73,6 +73,10 @@ export function registerRealtimeRoutes(
       }
 
       const authHeaders = new Headers(c.req.raw.headers);
+      const sessionCacheTtlMs = Math.max(
+        0,
+        Math.trunc(deps.realtime?.sessionCacheTtlMs ?? 1000),
+      );
       const pollIntervalMs = Math.max(
         25,
         Math.trunc(deps.realtime?.pollIntervalMs ?? 250),
@@ -108,6 +112,8 @@ export function registerRealtimeRoutes(
       let pausedForBackpressure = false;
       let streamController: ReadableStreamDefaultController<Uint8Array> | null =
         null;
+      let cachedSession: Awaited<ReturnType<AuthPort["getSession"]>> = null;
+      let cachedSessionAtMs = 0;
       let pollTimer: ReturnType<typeof setTimeout> | undefined;
       let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
       let backpressureTimer: ReturnType<typeof setTimeout> | undefined;
@@ -234,6 +240,21 @@ export function registerRealtimeRoutes(
             };
             schedulePollFn = schedulePollTimer;
 
+            const revalidateSession = async (): Promise<boolean> => {
+              const nowMs = Date.now();
+              if (
+                cachedSession !== null &&
+                sessionCacheTtlMs > 0 &&
+                nowMs - cachedSessionAtMs < sessionCacheTtlMs
+              ) {
+                return true;
+              }
+              const liveSession = await auth.getSession(authHeaders);
+              cachedSession = liveSession;
+              cachedSessionAtMs = nowMs;
+              return liveSession !== null;
+            };
+
             const drainPending = async () => {
               if (closed || streamSignal.aborted) {
                 cleanup();
@@ -263,8 +284,7 @@ export function registerRealtimeRoutes(
                     armBackpressureTimeout();
                     return;
                   }
-                  const liveSession = await auth.getSession(authHeaders);
-                  if (!liveSession) {
+                  if (!(await revalidateSession())) {
                     emitRevokedAndClose();
                     return;
                   }
@@ -404,6 +424,9 @@ export function registerRealtimeRoutes(
             }
 
             unsubscribeHub = deps.realtimeHub?.subscribe(workspaceId, () => {
+              // Keep the short-lived session cache intact across task fan-out
+              // bursts; membership removal and user disable are still enforced
+              // immediately inside `pollSubscription` on every wake.
               if (isBackpressured()) {
                 pausedForBackpressure = true;
                 dirty = true;

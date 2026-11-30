@@ -109,8 +109,31 @@ export function createSqliteDatabase(
   const db = new Kysely<ProodDatabase>({
     dialect: new SqliteDialect({ database: nativeDb }),
   });
+
+  // Dedicated WAL reader used by SSE polling. A separate connection keeps
+  // `BEGIN IMMEDIATE` writers (and their fsync/lock latency) off the read path.
+  // `:memory:` databases cannot be shared across connections, so they fall back
+  // to the writer connection without `query_only` (still without BEGIN IMMEDIATE).
+  const isInMemory = options.filePath === ":memory:";
+  const readNativeDb = isInMemory
+    ? nativeDb
+    : openSqliteConnection(options.filePath, busyTimeoutMs);
+  if (readNativeDb !== nativeDb) {
+    readNativeDb.pragma("query_only = ON");
+  }
+  const readDb =
+    readNativeDb === nativeDb
+      ? db
+      : new Kysely<ProodDatabase>({
+          dialect: new SqliteDialect({ database: readNativeDb }),
+        });
   const txStorage = new AsyncLocalStorage<boolean>();
   let closePromise: Promise<void> | null = null;
+
+  function isSqliteDriverError(error: unknown): boolean {
+    const code = (error as { code?: unknown } | null)?.code;
+    return typeof code === "string" && code.startsWith("SQLITE_");
+  }
 
   async function runImmediateTx<T>(
     conn: Kysely<ProodDatabase>,
@@ -131,6 +154,53 @@ export function createSqliteDatabase(
     try {
       try {
         await sql`BEGIN IMMEDIATE`.execute(conn);
+        inTx = true;
+      } catch (error) {
+        mapSqliteError(error);
+      }
+
+      const result = await fn(conn, assertActive);
+      txActive = false;
+
+      try {
+        await sql`COMMIT`.execute(conn);
+        inTx = false;
+      } catch (error) {
+        mapSqliteError(error);
+      }
+      return result;
+    } catch (error) {
+      txActive = false;
+      if (inTx) {
+        try {
+          await sql`ROLLBACK`.execute(conn);
+        } catch {
+          // Preserve original error if rollback also fails
+        }
+      }
+      throw error;
+    }
+  }
+
+  async function runDeferredReadTx<T>(
+    conn: Kysely<ProodDatabase>,
+    fn: (txConn: Kysely<ProodDatabase>, assertActive: () => void) => Promise<T>,
+  ): Promise<T> {
+    let inTx = false;
+    let txActive = true;
+    const assertActive = (): void => {
+      if (!txActive) {
+        throw new PersistenceError("Transaction is already finished", {
+          code: "UNKNOWN_DB_ERROR",
+          driver: "sqlite",
+          retryable: false,
+        });
+      }
+    };
+
+    try {
+      try {
+        await sql`BEGIN DEFERRED`.execute(conn);
         inTx = true;
       } catch (error) {
         mapSqliteError(error);
@@ -202,6 +272,56 @@ export function createSqliteDatabase(
           return mapSqliteError(error);
         }
       });
+    },
+
+    async runReadOnly<T>(
+      fn: (repos: TransactionRepositories) => Promise<T>,
+    ): Promise<T> {
+      if (txStorage.getStore() === true) {
+        throw new PersistenceError("Reentrant UnitOfWork.runReadOnly() is not supported", {
+          code: "UNKNOWN_DB_ERROR",
+          driver: "sqlite",
+          retryable: false,
+        });
+      }
+      let hasBusinessError = false;
+      let businessError: unknown;
+      try {
+        // A DEFERRED read transaction on the dedicated query_only WAL reader
+        // pins a single snapshot across all queries without acquiring the
+        // writer lock.
+        return await readDb.connection().execute(async (conn) =>
+          runDeferredReadTx(conn, async (txConn, assertActive) =>
+            txStorage.run(true, async () => {
+              try {
+                return await fn(
+                  createKyselyRepositories(
+                    txConn,
+                    mapSqliteError,
+                    assertActive,
+                    "sqlite",
+                  ),
+                );
+              } catch (error) {
+                if (!isPersistenceError(error) && !isSqliteDriverError(error)) {
+                  hasBusinessError = true;
+                  businessError = error;
+                }
+                throw error;
+              }
+            }),
+          ),
+        );
+      } catch (error) {
+        if (
+          (hasBusinessError && error === businessError) ||
+          isPersistenceError(error) ||
+          !isSqliteDriverError(error)
+        ) {
+          throw error;
+        }
+        return mapSqliteError(error);
+      }
     },
   };
 
@@ -456,6 +576,12 @@ export function createSqliteDatabase(
     close(): Promise<void> {
       if (!closePromise) {
         closePromise = (async () => {
+          if (readDb !== db) {
+            await readDb.destroy();
+          }
+          if (readNativeDb !== nativeDb && readNativeDb.open) {
+            readNativeDb.close();
+          }
           await db.destroy();
           if (nativeDb.open) {
             nativeDb.close();

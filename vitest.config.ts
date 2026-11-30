@@ -14,8 +14,18 @@ export default defineConfig({
         test: {
           name: "db-contracts",
           include: ["tests/contracts/**/*.test.ts"],
+          exclude: ["tests/contracts/**/*.sla.test.ts"],
           environment: "node",
           testTimeout: 15000,
+        },
+      },
+      {
+        test: {
+          name: "db-sla",
+          include: ["tests/contracts/**/*.sla.test.ts"],
+          environment: "node",
+          fileParallelism: false,
+          testTimeout: 120000,
         },
       },
     ],

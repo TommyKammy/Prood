@@ -16,13 +16,16 @@ import {
 } from "node:zlib";
 import {
   createRealtimeHub,
+  createRealtimeUseCases,
   createSystemIdGenerator,
   createWorkUseCases,
   type Clock,
+  type PostgresTxidGuardMode,
 } from "@prood/application";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
 import {
+  isValidEntityId,
   isValidSignupMode,
   normalizeSignupDomain,
   type AuditActorContext,
@@ -31,8 +34,15 @@ import {
   type WorkspaceId,
 } from "@prood/domain";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
-import { createPostgresDatabase } from "@prood/persistence-postgres";
+import {
+  createPostgresDatabase,
+  createPostgresRealtimeListener,
+} from "@prood/persistence-postgres";
 import { createSqliteDatabase } from "@prood/persistence-sqlite";
+import {
+  createDraflowHttpDispatcher,
+  createProodWorker,
+} from "@prood/worker";
 import { createApp } from "./app.js";
 
 export { createApp, type AppDeps, type RealtimeAppOptions } from "./app.js";
@@ -424,6 +434,123 @@ export async function runAdminCli(
   }
 }
 
+export interface RestoreCliDeps {
+  db?: KyselyBackedDatabaseClient;
+  env?: NodeJS.ProcessEnv;
+  clock?: Clock;
+  writeLine?: (line: string) => void;
+}
+
+/**
+ * Runs `prood restore finalize`: clears realtime history and rotates the epoch
+ * so every existing SSE cursor safely resyncs. Returns a process exit code.
+ */
+export async function runRestoreCli(
+  argv: readonly string[],
+  deps: RestoreCliDeps = {},
+): Promise<number> {
+  const env = deps.env ?? process.env;
+  const writeLine = deps.writeLine ?? ((line: string) => console.log(line));
+  const commandArgs = argv[0] === "restore" ? argv.slice(1) : argv;
+
+  let parsed: ReturnType<typeof parseCliArgs>;
+  try {
+    parsed = parseCliArgs(commandArgs);
+  } catch (error) {
+    writeLine(
+      JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    return 1;
+  }
+
+  if (parsed.command !== "finalize" || parsed.options.size > 0) {
+    writeLine(
+      JSON.stringify({
+        error: `Usage: restore finalize (received: ${parsed.command || "(missing)"})`,
+      }),
+    );
+    return 1;
+  }
+
+  const ownsDb = deps.db === undefined;
+  let db: KyselyBackedDatabaseClient;
+  try {
+    db = deps.db ?? selectDatabaseClient(env);
+    await db.migrate();
+  } catch (error) {
+    writeLine(
+      JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    return 1;
+  }
+
+  try {
+    const clock = deps.clock ?? { now: () => new Date() };
+    const realtimeUseCases = createRealtimeUseCases({
+      uow: db.uow,
+      clock,
+      idGenerator: createSystemIdGenerator(),
+    });
+    const result = await realtimeUseCases.finalizeRestore();
+    writeLine(JSON.stringify({ restored: true, ...result }));
+    return 0;
+  } catch (error) {
+    writeLine(
+      JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    return 1;
+  } finally {
+    if (ownsDb) {
+      await db.close();
+    }
+  }
+}
+
+export function resolvePostgresTxidGuardMode(
+  env: NodeJS.ProcessEnv = process.env,
+): PostgresTxidGuardMode {
+  const raw = env.PROOD_PG_TXID_GUARD_MODE?.trim();
+  if (!raw) {
+    return "refuse";
+  }
+  if (raw === "refuse" || raw === "auto-finalize") {
+    return raw;
+  }
+  throw new Error(
+    `Invalid PROOD_PG_TXID_GUARD_MODE: ${raw} (expected refuse or auto-finalize)`,
+  );
+}
+
+/**
+ * SQLite installs embed the unified worker by default; PostgreSQL deployments
+ * run `pnpm worker` as one or more separate processes. PROOD_EMBEDDED_WORKER
+ * explicitly overrides either default.
+ */
+export function resolveEmbeddedWorkerEnabled(
+  driver: "sqlite" | "postgres",
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const raw = env.PROOD_EMBEDDED_WORKER?.trim().toLowerCase();
+  if (raw === undefined || raw === "") {
+    return driver === "sqlite";
+  }
+  if (raw === "true" || raw === "1") {
+    return true;
+  }
+  if (raw === "false" || raw === "0") {
+    return false;
+  }
+  throw new Error(
+    `Invalid PROOD_EMBEDDED_WORKER: ${env.PROOD_EMBEDDED_WORKER} (expected true or false)`,
+  );
+}
+
 export function createNodeAppListener(app: Hono) {
   return getRequestListener(app.fetch);
 }
@@ -437,7 +564,11 @@ export function selectDatabaseClient(
     if (!url) {
       throw new Error("DATABASE_URL is required when PROOD_DB_DRIVER=postgres");
     }
-    return createPostgresDatabase({ connectionString: url });
+    const schema = env.PROOD_PG_SCHEMA?.trim();
+    return createPostgresDatabase({
+      connectionString: url,
+      ...(schema ? { schema } : {}),
+    });
   }
   if (driver === "sqlite") {
     const dbPath = env.PROOD_SQLITE_PATH ?? resolve(process.cwd(), "prood.sqlite");
@@ -808,6 +939,8 @@ export interface ShutdownServerOptions {
   };
   closeMcp?: () => Promise<void>;
   closeRealtime?: () => void;
+  closeRealtimeListener?: () => Promise<void>;
+  closeWorker?: () => Promise<void>;
   closeDb: () => Promise<void>;
   timeoutMs?: number;
 }
@@ -826,8 +959,16 @@ export async function shutdownServerResources(
   });
 
   options.closeRealtime?.();
+  if (options.closeRealtimeListener) {
+    await Promise.allSettled([options.closeRealtimeListener()]);
+  }
   if (options.closeMcp) {
     await Promise.allSettled([options.closeMcp()]);
+  }
+  if (options.closeWorker) {
+    // Finish the in-flight worker tick before the HTTP drain and, critically,
+    // before closeDb(). A worker tick must never race a closing DB handle.
+    await Promise.allSettled([options.closeWorker()]);
   }
   options.server.closeIdleConnections?.();
 
@@ -870,6 +1011,23 @@ export async function startNodeServer(): Promise<void> {
 
   const origin = new URL(config.baseURL).origin;
   const clock = { now: () => new Date() };
+  const idGenerator = createSystemIdGenerator();
+
+  if (db.driver === "postgres") {
+    const guardMode = resolvePostgresTxidGuardMode(process.env);
+    const guard = await createRealtimeUseCases({
+      uow: db.uow,
+      clock,
+      idGenerator,
+    }).checkPostgresTxidGuard({ mode: guardMode });
+    if (!guard.ok) {
+      await db.close();
+      throw new Error(
+        `PostgreSQL realtime txid guard refused startup: MAX(txid)=${guard.maxTxid} >= pg_snapshot_xmax=${guard.xmax}; run "prood restore finalize" or set PROOD_PG_TXID_GUARD_MODE=auto-finalize`,
+      );
+    }
+  }
+
   const auth = createBetterAuthAdapter({
     db,
     secret: config.secret,
@@ -898,14 +1056,50 @@ export async function startNodeServer(): Promise<void> {
     },
   });
 
-  const idGenerator = createSystemIdGenerator();
   const realtimeHub = createRealtimeHub();
   const realtimeShutdown = new AbortController();
+  let postgresRealtimeListener:
+    | Awaited<ReturnType<typeof createPostgresRealtimeListener>>
+    | undefined;
+  if (db.driver === "postgres") {
+    const url = process.env.DATABASE_URL;
+    if (!url) {
+      await db.close();
+      throw new Error("DATABASE_URL is required for PostgreSQL LISTEN/NOTIFY");
+    }
+    const schema = process.env.PROOD_PG_SCHEMA?.trim();
+    postgresRealtimeListener = await createPostgresRealtimeListener({
+      connectionString: url,
+      ...(schema ? { schema } : {}),
+      onNotify: (notifiedWorkspaceId) => {
+        if (isValidEntityId("wks", notifiedWorkspaceId)) {
+          realtimeHub.notify(notifiedWorkspaceId as WorkspaceId);
+        }
+      },
+      onError: (error) => {
+        console.error("[prood:postgres] realtime LISTEN error:", error);
+      },
+    });
+  }
+  // When PostgreSQL LISTEN/NOTIFY is actively connected, commit-time pg_notify
+  // already wakes this process as well as peers; avoid double-waking every SSE
+  // stream on the same commit while keeping immediate local fallback if LISTEN
+  // is temporarily reconnecting.
+  const writeRealtimeHub = postgresRealtimeListener
+    ? {
+        subscribe: realtimeHub.subscribe,
+        notify: (workspaceId: WorkspaceId) => {
+          if (!postgresRealtimeListener?.isConnected()) {
+            realtimeHub.notify(workspaceId);
+          }
+        },
+      }
+    : realtimeHub;
   const workUseCases = createWorkUseCases({
     uow: db.uow,
     idGenerator,
     clock,
-    realtimeHub,
+    realtimeHub: writeRealtimeHub,
     auth,
   });
 
@@ -915,7 +1109,7 @@ export async function startNodeServer(): Promise<void> {
     uow: db.uow,
     idGenerator,
     clock,
-    realtimeHub,
+    realtimeHub: writeRealtimeHub,
     trustedOrigins: [origin],
     onAuthFailure: (info) =>
       workUseCases.recordEntryAuthFailure({
@@ -926,15 +1120,35 @@ export async function startNodeServer(): Promise<void> {
       }),
   });
 
-  const operatorBase = process.env.PROOD_DRAFLOW_OPERATOR_URL;
-  const operatorConsole = operatorBase ? new URL("/operator/", operatorBase) : undefined;
-  if (
-    operatorConsole &&
-    (!["https:", "http:"].includes(operatorConsole.protocol) ||
-      operatorConsole.username ||
-      operatorConsole.password)
-  )
-    throw Error("Invalid Draflow operator URL");
+  // Any failure between opening DB/realtime resources and `serve()` must release
+  // them; otherwise a bad optional integration variable leaks a DB pool,
+  // LISTEN connection, and MCP transport until the process exits.
+  const closePreServeResources = async (): Promise<void> => {
+    if (mcpHandler.close) {
+      await mcpHandler.close().catch(() => undefined);
+    }
+    if (postgresRealtimeListener) {
+      await postgresRealtimeListener.close().catch(() => undefined);
+    }
+    await db.close().catch(() => undefined);
+  };
+
+  let operatorConsole: URL | undefined;
+  try {
+    const operatorBase = process.env.PROOD_DRAFLOW_OPERATOR_URL;
+    operatorConsole = operatorBase ? new URL("/operator/", operatorBase) : undefined;
+    if (
+      operatorConsole &&
+      (!["https:", "http:"].includes(operatorConsole.protocol) ||
+        operatorConsole.username ||
+        operatorConsole.password)
+    ) {
+      throw new Error("Invalid Draflow operator URL");
+    }
+  } catch (error) {
+    await closePreServeResources();
+    throw error;
+  }
   const apiApp = createApp({
     operatorConsole:operatorConsole?.href,
     clock,
@@ -945,7 +1159,7 @@ export async function startNodeServer(): Promise<void> {
     mcpAuth: auth,
     mcpHandler,
     trustedOrigins: [origin],
-    realtimeHub,
+    realtimeHub: writeRealtimeHub,
     realtime: {
       shutdownSignal: realtimeShutdown.signal,
     },
@@ -955,12 +1169,87 @@ export async function startNodeServer(): Promise<void> {
   rootApp.route("/", apiApp);
   mountWebShellAssets(rootApp);
 
-  const server = serve(
-    { fetch: rootApp.fetch, port: config.port, hostname: config.hostname },
-    () => {
-      console.log(`Prood server listening on ${config.baseURL} (${db.driver})`);
-    },
-  );
+  let embeddedWorkerEnabled: boolean;
+  try {
+    embeddedWorkerEnabled = resolveEmbeddedWorkerEnabled(
+      db.driver,
+      process.env,
+    );
+  } catch (error) {
+    await closePreServeResources();
+    throw error;
+  }
+  const draflowBaseUrl = process.env.PROOD_DRAFLOW_URL?.trim();
+  let embeddedAutomationDispatcher:
+    | ReturnType<typeof createDraflowHttpDispatcher>
+    | undefined;
+  if (embeddedWorkerEnabled && draflowBaseUrl) {
+    try {
+      const serviceToken = process.env.PROOD_DRAFLOW_SERVICE_TOKEN?.trim();
+      if (!serviceToken) {
+        throw new Error(
+          "PROOD_DRAFLOW_SERVICE_TOKEN is required when PROOD_DRAFLOW_URL is set",
+        );
+      }
+      const deliveryPath = process.env.PROOD_DRAFLOW_DELIVERY_PATH?.trim();
+      const timeoutMs = parseOptionalPositiveInt(
+        process.env.PROOD_DRAFLOW_TIMEOUT_MS,
+      );
+      embeddedAutomationDispatcher = createDraflowHttpDispatcher({
+        baseUrl: draflowBaseUrl,
+        serviceToken,
+        ...(deliveryPath ? { path: deliveryPath } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      });
+    } catch (error) {
+      await closePreServeResources();
+      throw error;
+    }
+  }
+  const embeddedWorker = embeddedWorkerEnabled
+    ? createProodWorker({
+        uow: db.uow,
+        clock,
+        idGenerator,
+        ...(embeddedAutomationDispatcher
+          ? { automationDispatcher: embeddedAutomationDispatcher }
+          : {}),
+      })
+    : undefined;
+
+  let server: ReturnType<typeof serve>;
+  try {
+    server = serve(
+      { fetch: rootApp.fetch, port: config.port, hostname: config.hostname },
+      () => {
+        console.log(`Prood server listening on ${config.baseURL} (${db.driver})`);
+      },
+    );
+  } catch (error) {
+    await closePreServeResources();
+    throw error;
+  }
+
+  if (embeddedWorker) {
+    try {
+      await embeddedWorker.start();
+      console.log(
+        `[prood-worker] embedded ${embeddedWorker.workerId} started (${db.driver})`,
+      );
+    } catch (error) {
+      await shutdownServerResources({
+        server,
+        closeMcp: mcpHandler.close,
+        closeRealtime: () => realtimeShutdown.abort(),
+        closeRealtimeListener: postgresRealtimeListener
+          ? () => postgresRealtimeListener!.close()
+          : undefined,
+        closeWorker: () => embeddedWorker.stop(),
+        closeDb: () => db.close(),
+      });
+      throw error;
+    }
+  }
 
   let shuttingDown = false;
   const shutdown = async () => {
@@ -972,6 +1261,12 @@ export async function startNodeServer(): Promise<void> {
       server,
       closeMcp: mcpHandler.close,
       closeRealtime: () => realtimeShutdown.abort(),
+      closeRealtimeListener: postgresRealtimeListener
+        ? () => postgresRealtimeListener!.close()
+        : undefined,
+      ...(embeddedWorker
+        ? { closeWorker: () => embeddedWorker.stop() }
+        : {}),
       closeDb: () => db.close(),
     });
   };
@@ -987,6 +1282,10 @@ export async function startNodeServer(): Promise<void> {
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   if (process.argv[2] === "admin") {
     void runAdminCli(process.argv.slice(2)).then((code) => {
+      process.exitCode = code;
+    });
+  } else if (process.argv[2] === "restore") {
+    void runRestoreCli(process.argv.slice(2)).then((code) => {
       process.exitCode = code;
     });
   } else {

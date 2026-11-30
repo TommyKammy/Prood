@@ -22,6 +22,7 @@ export interface PostgresDatabaseOptions {
   connectionString: string;
   schema?: string;
   maxPoolSize?: number;
+  readMaxPoolSize?: number;
   lockTimeoutMs?: number;
   statementTimeoutMs?: number;
   maxRetryAttempts?: number;
@@ -115,33 +116,51 @@ export function createPostgresDatabase(
     ),
   };
 
+  const writeMaxPoolSize = options.maxPoolSize ?? 10;
+  const readMaxPoolSize = options.readMaxPoolSize ?? Math.min(writeMaxPoolSize, 8);
+
+  const schemaOption =
+    options.schema !== undefined ? `-c search_path=${options.schema}` : "";
+  const writeSessionOptions = [
+    schemaOption,
+    `-c lock_timeout=${lockTimeoutMs}ms`,
+    `-c statement_timeout=${statementTimeoutMs}ms`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const readSessionOptions = [
+    schemaOption,
+    "-c default_transaction_read_only=on",
+    `-c statement_timeout=${statementTimeoutMs}ms`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   const pool = new Pool({
     connectionString: options.connectionString,
-    ...(options.maxPoolSize !== undefined ? { max: options.maxPoolSize } : {}),
-    ...(options.schema !== undefined
-      ? { options: `-c search_path=${options.schema}` }
-      : {}),
+    max: writeMaxPoolSize,
+    options: writeSessionOptions,
   });
   attachPoolErrorHandler(pool, options.onPoolError);
+
+  // Separate read-only pool enforces READ ONLY and statement_timeout at session
+  // startup so SSE fan-out reads avoid per-transaction SET round-trips and never
+  // queue behind or starve write transactions on the primary pool.
+  const readPool = new Pool({
+    connectionString: options.connectionString,
+    max: readMaxPoolSize,
+    options: readSessionOptions,
+  });
+  attachPoolErrorHandler(readPool, options.onPoolError);
 
   const db = new Kysely<ProodDatabase>({
     dialect: new PostgresDialect({ pool }),
   });
+  const readDb = new Kysely<ProodDatabase>({
+    dialect: new PostgresDialect({ pool: readPool }),
+  });
   const txStorage = new AsyncLocalStorage<boolean>();
   let closePromise: Promise<void> | null = null;
-
-  async function applyLocalTimeouts(executor: Kysely<ProodDatabase>): Promise<void> {
-    try {
-      await sql
-        .raw(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`)
-        .execute(executor);
-      await sql
-        .raw(`SET LOCAL statement_timeout = '${statementTimeoutMs}ms'`)
-        .execute(executor);
-    } catch (error) {
-      mapPostgresError(error);
-    }
-  }
 
   const uow: UnitOfWork = {
     async run<T>(fn: (repos: TransactionRepositories) => Promise<T>): Promise<T> {
@@ -158,8 +177,45 @@ export function createPostgresDatabase(
         let businessError: unknown;
         try {
           return await db.transaction().execute(async (trx) => {
-            await applyLocalTimeouts(trx);
+            return txStorage.run(true, async () => {
+              try {
+                return await fn(
+                  createKyselyRepositories(trx, mapPostgresError, undefined, "postgres"),
+                );
+              } catch (error) {
+                if (!isPersistenceError(error)) {
+                  hasBusinessError = true;
+                  businessError = error;
+                }
+                throw error;
+              }
+            });
+          });
+        } catch (error) {
+          if ((hasBusinessError && error === businessError) || isPersistenceError(error)) {
+            throw error;
+          }
+          return mapPostgresError(error);
+        }
+      });
+    },
 
+    async runReadOnly<T>(
+      fn: (repos: TransactionRepositories) => Promise<T>,
+    ): Promise<T> {
+      if (txStorage.getStore() === true) {
+        throw new PersistenceError("Reentrant UnitOfWork.runReadOnly() is not supported", {
+          code: "UNKNOWN_DB_ERROR",
+          driver: "postgres",
+          retryable: false,
+        });
+      }
+
+      return executeWithTransientRetry(retryPolicy, async () => {
+        let hasBusinessError = false;
+        let businessError: unknown;
+        try {
+          return await readDb.transaction().execute(async (trx) => {
             return txStorage.run(true, async () => {
               try {
                 return await fn(
@@ -245,7 +301,15 @@ export function createPostgresDatabase(
       return executeWithTransientRetry(retryPolicy, async () => {
         try {
           return await db.transaction().execute(async (trx) => {
-            await applyLocalTimeouts(trx);
+            // Migrations (DDL, index builds, data backfills, and advisory-lock
+            // waits) must not be aborted by the transactional write-pool session
+            // timeouts. Override them locally for the migration transaction so
+            // PostgreSQL restores the session defaults when the transaction ends.
+            await sql`
+              SELECT
+                set_config('lock_timeout', '0', true),
+                set_config('statement_timeout', '0', true)
+            `.execute(trx);
             await sql`SELECT pg_advisory_xact_lock(hashtext('prood_migrations:' || current_schema())::bigint)`.execute(
               trx,
             );
@@ -323,7 +387,10 @@ export function createPostgresDatabase(
     close(): Promise<void> {
       if (!closePromise) {
         closePromise = (async () => {
-          await db.destroy();
+          await Promise.allSettled([readDb.destroy(), db.destroy()]);
+          if (!readPool.ended) {
+            await readPool.end().catch(() => undefined);
+          }
           if (!pool.ended) {
             await pool.end();
           }

@@ -386,8 +386,8 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
 
     const v4 = await db.migrate();
     expect(v4).toEqual({
-      appliedVersions: [4, 5, 6, 7, 8, 9, 10, 11, 12],
-      currentVersion: 12,
+      appliedVersions: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+      currentVersion: 13,
     });
 
     const loaded = await db.uow.run(async (repos) => ({

@@ -26,6 +26,7 @@
     "@prood/persistence-common": "workspace:*",
     "@prood/persistence-postgres": "workspace:*",
     "@prood/persistence-sqlite": "workspace:*",
+    "@prood/worker": "workspace:*",
     "hono": "^4.13.23"
   }
 }

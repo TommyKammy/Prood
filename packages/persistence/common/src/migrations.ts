@@ -4,6 +4,7 @@ import {
   PostgresQueryCompiler,
   SqliteIntrospector,
   SqliteQueryCompiler,
+  sql,
   type CompiledQuery,
   type DatabaseConnection,
   type QueryResult,
@@ -229,6 +230,82 @@ export const effectMigration: MigrationDefinition = {
  * 2. Initializes `realtime_retention_state.epoch` with a fresh opaque ULID epoch
  *    if empty.
  */
+export const RETENTION_CREATED_AT_DEFAULT = "1970-01-01T00:00:00.000Z";
+
+/**
+ * Shared v13 data migration executed inside the migration transaction on both
+ * SQLite and PostgreSQL. Best-effort backfill of automation delivery/receipt
+ * timestamps from the immutable `outbox_events.occurred_at` snapshot, then
+ * switches future inserts that omit `created_at` (e.g. from a rolling-upgrade
+ * v12 server) to stamp the current UTC ISO-8601 timestamp instead of the 1970
+ * backfill sentinel.
+ */
+export async function backfillV13Data(ctx: MigrationContext): Promise<void> {
+  await sql`
+    UPDATE automation_deliveries
+    SET created_at = (
+      SELECT o.occurred_at
+      FROM outbox_events o
+      WHERE o.event_id = automation_deliveries.event
+    )
+    WHERE created_at = ${RETENTION_CREATED_AT_DEFAULT}
+      AND EXISTS (
+        SELECT 1
+        FROM outbox_events o
+        WHERE o.event_id = automation_deliveries.event
+      )
+  `.execute(ctx.db);
+
+  await sql`
+    UPDATE automation_receipts
+    SET created_at = (
+      SELECT o.occurred_at
+      FROM outbox_events o
+      WHERE o.event_id = automation_receipts.event
+    )
+    WHERE created_at = ${RETENTION_CREATED_AT_DEFAULT}
+      AND EXISTS (
+        SELECT 1
+        FROM outbox_events o
+        WHERE o.event_id = automation_receipts.event
+      )
+  `.execute(ctx.db);
+
+  if (ctx.driver === "postgres") {
+    await sql.raw(
+      `ALTER TABLE automation_deliveries ALTER COLUMN created_at SET DEFAULT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+    ).execute(ctx.db);
+    await sql.raw(
+      `ALTER TABLE automation_receipts ALTER COLUMN created_at SET DEFAULT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+    ).execute(ctx.db);
+    return;
+  }
+
+  // SQLite ALTER TABLE ADD COLUMN forbids non-constant defaults, so replace the
+  // 1970 sentinel with the current UTC ISO-8601 timestamp on subsequent inserts
+  // that omit `created_at` (while leaving explicit historical timestamps alone).
+  await sql.raw(
+    `CREATE TRIGGER IF NOT EXISTS automation_deliveries_default_created_at
+     AFTER INSERT ON automation_deliveries
+     WHEN NEW.created_at = '${RETENTION_CREATED_AT_DEFAULT}'
+     BEGIN
+       UPDATE automation_deliveries
+       SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+       WHERE event = NEW.event AND rule = NEW.rule;
+     END`,
+  ).execute(ctx.db);
+  await sql.raw(
+    `CREATE TRIGGER IF NOT EXISTS automation_receipts_default_created_at
+     AFTER INSERT ON automation_receipts
+     WHEN NEW.created_at = '${RETENTION_CREATED_AT_DEFAULT}'
+     BEGIN
+       UPDATE automation_receipts
+       SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+       WHERE workspace = NEW.workspace AND run = NEW.run;
+     END`,
+  ).execute(ctx.db);
+}
+
 export async function backfillV11Data(ctx: MigrationContext): Promise<void> {
   const existingTasks = await ctx.db
     .selectFrom("tasks")

@@ -817,8 +817,8 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
     const dbV10 = isolated.openClient();
     const upgrade = await dbV10.migrate();
     expect(upgrade).toEqual({
-      appliedVersions: [10, 11, 12],
-      currentVersion: 12,
+      appliedVersions: [10, 11, 12, 13],
+      currentVersion: 13,
     });
 
     const existing = await dbV10.uow.run((repos) => repos.tasks.findById(tskId));

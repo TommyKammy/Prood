@@ -41,6 +41,9 @@ importers:
       '@prood/web':
         specifier: workspace:*
         version: link:apps/web
+      '@prood/worker':
+        specifier: workspace:*
+        version: link:apps/worker
       '@types/node':
         specifier: ^22.15.0
         version: 22.20.7
@@ -86,6 +89,9 @@ importers:
       '@prood/persistence-sqlite':
         specifier: workspace:*
         version: link:../../packages/persistence/sqlite
+      '@prood/worker':
+        specifier: workspace:*
+        version: link:../worker
       hono:
         specifier: ^4.13.23
         version: 4.13.23
@@ -102,6 +108,27 @@ importers:
       esbuild:
         specifier: ^0.25.0
         version: 0.25.12
+
+  apps/worker:
+    dependencies:
+      '@prood/application':
+        specifier: workspace:*
+        version: link:../../packages/application
+      '@prood/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@prood/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
+      '@prood/persistence-common':
+        specifier: workspace:*
+        version: link:../../packages/persistence/common
+      '@prood/persistence-postgres':
+        specifier: workspace:*
+        version: link:../../packages/persistence/postgres
+      '@prood/persistence-sqlite':
+        specifier: workspace:*
+        version: link:../../packages/persistence/sqlite
 
   packages/application:
     dependencies:
