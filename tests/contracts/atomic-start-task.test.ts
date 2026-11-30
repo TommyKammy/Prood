@@ -28,6 +28,7 @@ import {
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
+import { enableExampleDomainSignups } from "./v12-helpers.js";
 import {
   createPostgresDatabase,
   createPostgresSchema,
@@ -454,6 +455,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startTestHttpServer(db);
     const ids = createSystemIdGenerator();
     const now = "2026-11-28T10:00:00.000Z";
@@ -720,6 +722,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startTestHttpServer(db);
     const ids = createSystemIdGenerator();
     const now = "2026-11-28T10:00:00.000Z";
@@ -896,6 +899,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startTestHttpServer(db);
     const ids = createSystemIdGenerator();
     const now = "2026-11-28T10:00:00.000Z";
@@ -1092,6 +1096,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startTestHttpServer(db);
     const ids = createSystemIdGenerator();
     const now = "2026-11-28T10:00:00.000Z";
@@ -1368,6 +1373,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startTestHttpServer(db);
     const ids = createSystemIdGenerator();
     const now = "2026-11-28T10:00:00.000Z";

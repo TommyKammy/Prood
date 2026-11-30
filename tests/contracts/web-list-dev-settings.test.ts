@@ -19,6 +19,7 @@ import type {
 } from "@prood/contracts";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
+import { enableExampleDomainSignups } from "./v12-helpers.js";
 import {
   createPostgresDatabase,
   createPostgresSchema,
@@ -310,6 +311,7 @@ describe(`PR 09: Web List, Dev Settings & ⌘K Search (${targetDb})`, () => {
     const isolated = await createIsolatedDb();
     const db = isolated.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const ids = createSystemIdGenerator();
     const harness = createServerHarness(db);
 
@@ -758,6 +760,7 @@ describe(`PR 09: Web List, Dev Settings & ⌘K Search (${targetDb})`, () => {
     const isolated = await createIsolatedDb();
     const db = isolated.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const ids = createSystemIdGenerator();
     const harness = createServerHarness(db);
 

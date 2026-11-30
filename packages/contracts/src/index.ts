@@ -1,16 +1,20 @@
 import type {
   ActorType,
+  BootstrapTokenId,
   EventChannel,
   EventId,
   EventOutcome,
+  InvitationId,
   LocaleCode,
   MembershipId,
   NamespaceId,
   OutboxId,
+  PasswordResetTokenId,
   ProjectId,
   ProjectKind,
   ProjectRole,
   ProjectVisibility,
+  SignupMode,
   StatusCategory,
   StatusId,
   TaskPublicId,
@@ -44,6 +48,8 @@ export interface AuthUserSummary {
   id: UserId;
   email: string;
   displayName: string;
+  isInstanceAdmin?: boolean;
+  disabledAt?: string | null;
 }
 
 export interface WorkspaceMembershipSummary {
@@ -71,6 +77,241 @@ export interface WorkspaceMembershipResponse {
     id: MembershipId;
     role: WorkspaceRole;
   };
+}
+
+export interface InstanceSignupPolicyDto {
+  signupMode: SignupMode;
+  allowedDomains: string[];
+  updatedAt: string;
+}
+
+export interface InstanceSignupPolicyResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  policy: InstanceSignupPolicyDto;
+}
+
+export interface UpdateInstanceSignupPolicyRequest {
+  signupMode: SignupMode;
+  allowedDomains?: string[];
+}
+
+export interface BootstrapStatusResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  initialized: boolean;
+}
+
+export interface BootstrapAdminRequest {
+  token: string;
+  email: string;
+  displayName: string;
+  password: string;
+}
+
+export interface BootstrapAdminResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  user: AuthUserSummary;
+}
+
+export interface IssueBootstrapTokenRequest {
+  ttlMinutes?: number;
+}
+
+export interface IssueBootstrapTokenResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  bootstrapTokenId: BootstrapTokenId;
+  expiresAt: string;
+  token: string;
+}
+
+export interface CreateWorkspaceRequest {
+  name: string;
+  slug?: string;
+  defaultLocale?: LocaleCode;
+  timezone?: string;
+}
+
+export interface CreateWorkspaceResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  workspace: {
+    id: WorkspaceId;
+    slug: string;
+    name: string;
+  };
+  membership: {
+    id: MembershipId;
+    role: WorkspaceRole;
+  };
+  settings: WorkspaceSettingsDto;
+}
+
+export interface WorkspaceMemberDto {
+  userId: UserId;
+  email: string;
+  displayName: string;
+  role: WorkspaceRole;
+  disabledAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceMemberListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  workspaceId: WorkspaceId;
+  members: WorkspaceMemberDto[];
+}
+
+export interface AddWorkspaceMemberRequest {
+  userId?: UserId;
+  email?: string;
+  role?: WorkspaceRole;
+}
+
+export interface UpdateWorkspaceMemberRoleRequest {
+  role: WorkspaceRole;
+}
+
+export interface WorkspaceMemberResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  member: WorkspaceMemberDto;
+}
+
+export interface RemoveWorkspaceMemberResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  workspaceId: WorkspaceId;
+  removedUserId: UserId;
+}
+
+export interface WorkspaceInvitationDto {
+  id: InvitationId;
+  workspaceId: WorkspaceId;
+  email: string;
+  role: WorkspaceRole;
+  invitedBy: UserId | null;
+  expiresAt: string;
+  acceptedAt: string | null;
+  acceptedByUserId: UserId | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface WorkspaceInvitationListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  workspaceId: WorkspaceId;
+  invitations: WorkspaceInvitationDto[];
+}
+
+export interface CreateWorkspaceInvitationRequest {
+  email: string;
+  role?: WorkspaceRole;
+  ttlHours?: number;
+}
+
+export interface CreateWorkspaceInvitationResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  invitation: WorkspaceInvitationDto;
+  token: string;
+}
+
+export interface RevokeWorkspaceInvitationResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  invitationId: InvitationId;
+  revoked: true;
+}
+
+export interface AcceptInvitationRequest {
+  token: string;
+  displayName?: string;
+  password?: string;
+}
+
+export interface AcceptInvitationResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  workspace: {
+    id: WorkspaceId;
+    slug: string;
+    name: string;
+  };
+  membership: {
+    id: MembershipId;
+    role: WorkspaceRole;
+  };
+  user: AuthUserSummary;
+}
+
+export interface ProjectMemberDto {
+  userId: UserId;
+  email: string;
+  displayName: string;
+  workspaceRole: WorkspaceRole | null;
+  projectRole: ProjectRole | null;
+  effectiveRole: ProjectRole | null;
+  assignable: boolean;
+}
+
+export interface ProjectMemberListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  projectId: ProjectId;
+  visibility: ProjectVisibility;
+  members: ProjectMemberDto[];
+}
+
+export interface UpsertProjectMemberRequest {
+  userId: UserId;
+  role: ProjectRole;
+}
+
+export interface UpdateProjectMemberRoleRequest {
+  role: ProjectRole;
+}
+
+export interface ProjectMemberResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  member: ProjectMemberDto;
+}
+
+export interface RemoveProjectMemberResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  projectId: ProjectId;
+  removedUserId: UserId;
+}
+
+export interface CreateProjectStatusRequest {
+  name: string;
+  category: StatusCategory;
+  position?: number;
+}
+
+export interface CreateProjectStatusResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  status: ProjectStatusDto;
+}
+
+export interface IssuePasswordResetTokenRequest {
+  ttlMinutes?: number;
+}
+
+export interface IssuePasswordResetTokenResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  resetTokenId: PasswordResetTokenId;
+  userId: UserId;
+  expiresAt: string;
+  token: string;
+}
+
+export interface CompletePasswordResetRequest {
+  token: string;
+  newPassword: string;
+}
+
+export interface CompletePasswordResetResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  reset: true;
+}
+
+export interface UpdateUserDisabledResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  userId: UserId;
+  disabledAt: string | null;
 }
 
 export interface ApiErrorResponse {
@@ -357,8 +598,11 @@ export type RealtimeChangeKind =
   | "project.created"
   | "project.dev_enabled"
   | "project.dev_settings.updated"
+  | "project.status.created"
   | "project.status.updated"
   | "project.status.deleted"
+  | "project.member.updated"
+  | "workspace.member.updated"
   | "workspace.settings.updated";
 
 export interface RealtimeReadyEventDto {

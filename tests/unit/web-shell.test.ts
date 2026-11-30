@@ -356,9 +356,10 @@ async function waitForCondition(predicate: () => boolean, label: string): Promis
 
 async function mountMockedShell(
   fetchImpl: (url: string, init?: RequestInit) => Promise<Response> | Response,
+  url = "http://127.0.0.1:3000/",
 ) {
   vi.resetModules();
-  const win = new Window({ url: "http://127.0.0.1:3000/" });
+  const win = new Window({ url });
   const doc = win.document as unknown as Document;
 
   vi.stubGlobal("window", win);
@@ -3357,6 +3358,1437 @@ describe("@prood/web theme with unavailable localStorage (PR #18 review)", () =>
       } else {
         delete (globalThis as { localStorage?: unknown }).localStorage;
       }
+    }
+  });
+});
+
+describe("@prood/web 12b bootstrap, admin settings, and auth modes", () => {
+  it("creates a workspace from the instance-admin empty state and refreshes the session", async () => {
+    const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(81));
+    const wksNew = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(82));
+    const now = "2026-11-30T12:00:00.000Z";
+    let created = false;
+    let meCalls = 0;
+    let workspacePosts = 0;
+
+    const { win, doc, shell } = await mountMockedShell(async (path, init) => {
+      if (path === "/api/v1/me") {
+        meCalls += 1;
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          user: {
+            id: userId,
+            email: "admin@example.com",
+            displayName: "Instance Admin",
+            isInstanceAdmin: true,
+          },
+          memberships: created
+            ? [
+                {
+                  membershipId: makeMembershipId(211),
+                  workspaceId: wksNew,
+                  workspaceSlug: "new-workspace",
+                  workspaceName: "New Workspace",
+                  role: "admin",
+                },
+              ]
+            : [],
+        } satisfies MeResponse);
+      }
+      if (path === "/api/v1/workspaces" && init?.method === "POST") {
+        workspacePosts += 1;
+        const body = JSON.parse(String(init.body ?? "{}")) as {
+          name?: string;
+          slug?: string;
+        };
+        expect(body.name).toBe("New Workspace");
+        expect(body.slug).toBe("new-workspace");
+        created = true;
+        return jsonResponse(
+          {
+            contractVersion: CONTRACT_VERSION,
+            workspace: {
+              id: wksNew,
+              slug: "new-workspace",
+              name: "New Workspace",
+            },
+            membership: { id: makeMembershipId(212), role: "admin" },
+            settings: {
+              workspaceId: wksNew,
+              defaultLocale: "en",
+              devProjectsEnabled: false,
+              timezone: "UTC",
+              updatedAt: now,
+            } satisfies WorkspaceSettingsDto,
+          },
+          201,
+        );
+      }
+      if (path === `/api/v1/workspaces/${wksNew}/projects`) {
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, projects: [] });
+      }
+      if (path === `/api/v1/workspaces/${wksNew}/settings`) {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          settings: {
+            workspaceId: wksNew,
+            defaultLocale: "en",
+            devProjectsEnabled: false,
+            timezone: "UTC",
+            updatedAt: now,
+          } satisfies WorkspaceSettingsDto,
+        });
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${path}`);
+    });
+
+    await waitForCondition(
+      () => doc.querySelector("[data-create-workspace-form]") !== null,
+      "instance admin sees the workspace creation form",
+    );
+    const nameInput = doc.querySelector<HTMLInputElement>("[data-create-workspace-name]")!;
+    const slugInput = doc.querySelector<HTMLInputElement>("[data-create-workspace-slug]")!;
+    nameInput.value = "New Workspace";
+    nameInput.dispatchEvent(new win.Event("input") as unknown as Event);
+    slugInput.value = "new-workspace";
+    slugInput.dispatchEvent(new win.Event("input") as unknown as Event);
+    doc
+      .querySelector<HTMLFormElement>("[data-create-workspace-form]")!
+      .dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+
+    await waitForCondition(
+      () => meCalls >= 2 && shell.getActiveWorkspaceId() === wksNew,
+      "session refreshed and the new workspace activated",
+    );
+    expect(workspacePosts).toBe(1);
+    expect(doc.querySelector("[data-create-workspace-form]")).toBeNull();
+    expect(doc.body.textContent).toContain("New Workspace");
+  });
+
+  it("manages workspace members, one-time tokens, invitations, and the signup policy", async () => {
+    const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(83));
+    const bobId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(84));
+    const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(85));
+    const projA = generateEntityId("prj", 1_795_000_000_000, new Uint8Array(10).fill(86));
+    const statusA = generateEntityId("sts", 1_795_000_000_000, new Uint8Array(10).fill(87));
+    const invInitial = generateEntityId("inv", 1_795_000_000_000, new Uint8Array(10).fill(88));
+    const invCreated = generateEntityId("inv", 1_795_000_000_000, new Uint8Array(10).fill(89));
+    const resetToken = "reset-onetime-token-value";
+    const inviteToken = "invite-onetime-token-value";
+    const now = "2026-11-30T12:00:00.000Z";
+    const projectA = makeProject(wksA, projA, statusA, "Admin Project");
+
+    let bobRole: "admin" | "member" | "viewer" = "member";
+    let rolePatches = 0;
+    let resetPosts = 0;
+    let invitePosts = 0;
+    let revokeDeletes = 0;
+    let policyPatches = 0;
+    let signupMode = "invite_only";
+    let allowedDomains = ["example.com"];
+    const invitations = [
+      {
+        id: invInitial,
+        workspaceId: wksA,
+        email: "pending@example.com",
+        role: "member",
+        invitedBy: userId,
+        expiresAt: "2026-12-02T12:00:00.000Z",
+        acceptedAt: null,
+        acceptedByUserId: null,
+        revokedAt: null,
+        createdAt: now,
+      },
+    ];
+
+    const { win, doc } = await mountMockedShell(async (path, init) => {
+      const method = init?.method ?? "GET";
+      if (path === "/api/v1/me") {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          user: {
+            id: userId,
+            email: "alice@example.com",
+            displayName: "Alice",
+            isInstanceAdmin: true,
+          },
+          memberships: [
+            {
+              membershipId: makeMembershipId(213),
+              workspaceId: wksA,
+              workspaceSlug: "ws-a",
+              workspaceName: "WS A",
+              role: "admin",
+            },
+          ],
+        } satisfies MeResponse);
+      }
+      if (path === `/api/v1/workspaces/${wksA}/projects`) {
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, projects: [projectA] });
+      }
+      if (path === `/api/v1/workspaces/${wksA}/settings`) {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          settings: {
+            workspaceId: wksA,
+            defaultLocale: "en",
+            devProjectsEnabled: false,
+            timezone: "UTC",
+            updatedAt: now,
+          } satisfies WorkspaceSettingsDto,
+        });
+      }
+      if (path === `/api/v1/projects/${projA}/tasks`) {
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, tasks: [] });
+      }
+      if (path === `/api/v1/projects/${projA}/dev-settings`) {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          allowed: false,
+          canManage: true,
+          dev: null,
+          statuses: projectA.statuses,
+        } satisfies ProjectDevSettingsResponse);
+      }
+      if (path === `/api/v1/workspaces/${wksA}/members` && method === "GET") {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          workspaceId: wksA,
+          members: [
+            {
+              userId,
+              email: "alice@example.com",
+              displayName: "Alice",
+              role: "admin",
+              disabledAt: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+            {
+              userId: bobId,
+              email: "bob@example.com",
+              displayName: "Bob",
+              role: bobRole,
+              disabledAt: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          ],
+        });
+      }
+      if (path === `/api/v1/workspaces/${wksA}/members/${bobId}` && method === "PATCH") {
+        rolePatches += 1;
+        bobRole = (JSON.parse(String(init?.body ?? "{}")) as { role: typeof bobRole }).role;
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          member: {
+            userId: bobId,
+            email: "bob@example.com",
+            displayName: "Bob",
+            role: bobRole,
+            disabledAt: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+      }
+      if (
+        path === `/api/v1/workspaces/${wksA}/members/${bobId}/password-reset-token` &&
+        method === "POST"
+      ) {
+        resetPosts += 1;
+        return jsonResponse(
+          {
+            contractVersion: CONTRACT_VERSION,
+            resetTokenId: generateEntityId("prt", 1_795_000_000_000, new Uint8Array(10).fill(90)),
+            userId: bobId,
+            expiresAt: "2026-11-30T12:30:00.000Z",
+            token: resetToken,
+          },
+          201,
+        );
+      }
+      if (path === `/api/v1/workspaces/${wksA}/invitations` && method === "GET") {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          workspaceId: wksA,
+          invitations,
+        });
+      }
+      if (path === `/api/v1/workspaces/${wksA}/invitations` && method === "POST") {
+        invitePosts += 1;
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          email?: string;
+          role?: string;
+        };
+        expect(body.email).toBe("new@example.com");
+        const invitation = {
+          id: invCreated,
+          workspaceId: wksA,
+          email: body.email!,
+          role: (body.role ?? "member") as "member",
+          invitedBy: userId,
+          expiresAt: "2026-12-02T12:00:00.000Z",
+          acceptedAt: null,
+          acceptedByUserId: null,
+          revokedAt: null,
+          createdAt: now,
+        };
+        invitations.push(invitation);
+        return jsonResponse(
+          {
+            contractVersion: CONTRACT_VERSION,
+            invitation,
+            token: inviteToken,
+          },
+          201,
+        );
+      }
+      if (
+        path === `/api/v1/workspaces/${wksA}/invitations/${invInitial}` &&
+        method === "DELETE"
+      ) {
+        revokeDeletes += 1;
+        const index = invitations.findIndex((inv) => inv.id === invInitial);
+        if (index >= 0) invitations.splice(index, 1);
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          invitationId: invInitial,
+          revoked: true,
+        });
+      }
+      if (path === "/api/v1/admin/settings/signup-policy" && method === "GET") {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          policy: { signupMode, allowedDomains, updatedAt: now },
+        });
+      }
+      if (path === "/api/v1/admin/settings/signup-policy" && method === "PATCH") {
+        policyPatches += 1;
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          signupMode: typeof signupMode;
+          allowedDomains?: string[];
+        };
+        signupMode = body.signupMode;
+        allowedDomains = body.allowedDomains ?? allowedDomains;
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          policy: { signupMode, allowedDomains, updatedAt: now },
+        });
+      }
+      if (path === `/api/v1/projects/${projA}/members` && method === "GET") {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          projectId: projA,
+          visibility: "workspace",
+          members: [
+            {
+              userId,
+              email: "alice@example.com",
+              displayName: "Alice",
+              workspaceRole: "admin",
+              projectRole: "admin",
+              effectiveRole: "admin",
+              assignable: true,
+            },
+          ],
+        });
+      }
+      throw new Error(`Unexpected request: ${method} ${path}`);
+    });
+
+    await waitForCondition(
+      () => doc.querySelector('[data-nav-view="settings"]') !== null,
+      "settings navigation ready",
+    );
+    doc.querySelector<HTMLButtonElement>('[data-nav-view="settings"]')!.click();
+    await waitForCondition(
+      () =>
+        doc.querySelector("[data-ws-members-panel]")?.textContent?.includes("Bob") ??
+        false,
+      "workspace members loaded",
+    );
+
+    const bobRow = doc.querySelector(`[data-ws-member-row="${bobId}"]`)!;
+    const roleSelect = bobRow.querySelector<HTMLSelectElement>(
+      "[data-ws-member-role-select]",
+    )!;
+    roleSelect.value = "admin";
+    roleSelect.dispatchEvent(new win.Event("change") as unknown as Event);
+    await waitForCondition(() => rolePatches === 1, "workspace role PATCH sent");
+    expect(bobRole).toBe("admin");
+    await waitForCondition(
+      () =>
+        doc.querySelector<HTMLButtonElement>(
+          `[data-ws-member-row="${bobId}"] [data-ws-member-reset-token]`,
+        )?.disabled === false,
+      "workspace role update settled",
+    );
+
+    doc
+      .querySelector(`[data-ws-member-row="${bobId}"] [data-ws-member-reset-token]`)!
+      .dispatchEvent(new win.Event("click") as unknown as Event);
+    await waitForCondition(
+      () =>
+        doc.querySelector("[data-onetime-reset-token]")?.textContent === resetToken,
+      "one-time reset token displayed",
+    );
+    expect(resetPosts).toBe(1);
+
+    await waitForCondition(
+      () => doc.querySelector("[data-ws-invitations-panel]") !== null,
+      "workspace invitations panel loaded",
+    );
+    const inviteEmail = doc.querySelector<HTMLInputElement>("[data-invite-email]")!;
+    inviteEmail.value = "new@example.com";
+    inviteEmail.dispatchEvent(new win.Event("input") as unknown as Event);
+    doc
+      .querySelector<HTMLFormElement>("[data-invite-form]")!
+      .dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+    await waitForCondition(
+      () =>
+        doc.querySelector("[data-onetime-invite-token]")?.textContent === inviteToken,
+      "one-time invitation token displayed",
+    );
+    expect(invitePosts).toBe(1);
+
+    await waitForCondition(
+      () => doc.querySelector(`[data-invitation-revoke="${invInitial}"]`) !== null,
+      "pending invitation revoke control rendered",
+    );
+    doc
+      .querySelector<HTMLButtonElement>(`[data-invitation-revoke="${invInitial}"]`)!
+      .click();
+    await waitForCondition(() => revokeDeletes === 1, "invitation revoked");
+    await waitForCondition(
+      () =>
+        doc.querySelector<HTMLButtonElement>("[data-signup-policy-save]")?.disabled ===
+        false,
+      "invitation revoke settled",
+    );
+
+    await waitForCondition(
+      () => doc.querySelector("[data-signup-policy-panel] [data-signup-mode]") !== null,
+      "signup policy panel loaded",
+    );
+    const modeSelect = doc.querySelector<HTMLSelectElement>("[data-signup-mode]")!;
+    modeSelect.value = "allowed_domains";
+    modeSelect.dispatchEvent(new win.Event("change") as unknown as Event);
+    const domainsInput = doc.querySelector<HTMLInputElement>("[data-signup-domains]")!;
+    domainsInput.value = "example.com, team.example.org";
+    domainsInput.dispatchEvent(new win.Event("input") as unknown as Event);
+    doc
+      .querySelector<HTMLFormElement>("[data-signup-policy-form]")!
+      .dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+    await waitForCondition(() => policyPatches === 1, "signup policy PATCH sent");
+    expect(signupMode).toBe("allowed_domains");
+    expect(allowedDomains).toEqual(["example.com", "team.example.org"]);
+  });
+
+  it("renders project members and creates a project status with a workspace reload", async () => {
+    const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(91));
+    const otherId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(92));
+    const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(93));
+    const projA = generateEntityId("prj", 1_795_000_000_000, new Uint8Array(10).fill(94));
+    const statusA = generateEntityId("sts", 1_795_000_000_000, new Uint8Array(10).fill(95));
+    const statusNew = generateEntityId("sts", 1_795_000_000_000, new Uint8Array(10).fill(96));
+    const now = "2026-11-30T12:00:00.000Z";
+    const projectA = makeProject(wksA, projA, statusA, "Status Project");
+    let projectMemberGets = 0;
+    let memberPosts = 0;
+    let statusPosts = 0;
+    let projectGets = 0;
+
+    const { win, doc } = await mountMockedShell(async (path, init) => {
+      const method = init?.method ?? "GET";
+      if (path === "/api/v1/me") {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          user: {
+            id: userId,
+            email: "alice@example.com",
+            displayName: "Alice",
+            isInstanceAdmin: true,
+          },
+          memberships: [
+            {
+              membershipId: makeMembershipId(214),
+              workspaceId: wksA,
+              workspaceSlug: "ws-a",
+              workspaceName: "WS A",
+              role: "admin",
+            },
+          ],
+        } satisfies MeResponse);
+      }
+      if (path === `/api/v1/workspaces/${wksA}/projects`) {
+        projectGets += 1;
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, projects: [projectA] });
+      }
+      if (path === `/api/v1/workspaces/${wksA}/settings`) {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          settings: {
+            workspaceId: wksA,
+            defaultLocale: "en",
+            devProjectsEnabled: false,
+            timezone: "UTC",
+            updatedAt: now,
+          } satisfies WorkspaceSettingsDto,
+        });
+      }
+      if (path === `/api/v1/projects/${projA}/tasks`) {
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, tasks: [] });
+      }
+      if (path === `/api/v1/projects/${projA}/dev-settings`) {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          allowed: false,
+          canManage: true,
+          dev: null,
+          statuses: projectA.statuses,
+        } satisfies ProjectDevSettingsResponse);
+      }
+      if (path === `/api/v1/workspaces/${wksA}/members`) {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          workspaceId: wksA,
+          members: [
+            {
+              userId,
+              email: "alice@example.com",
+              displayName: "Alice",
+              role: "admin",
+              disabledAt: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          ],
+        });
+      }
+      if (path === `/api/v1/workspaces/${wksA}/invitations`) {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          workspaceId: wksA,
+          invitations: [],
+        });
+      }
+      if (path === "/api/v1/admin/settings/signup-policy") {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          policy: { signupMode: "invite_only", allowedDomains: [], updatedAt: now },
+        });
+      }
+      if (path === `/api/v1/projects/${projA}/members` && method === "GET") {
+        projectMemberGets += 1;
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          projectId: projA,
+          visibility: "workspace",
+          members: [
+            {
+              userId,
+              email: "alice@example.com",
+              displayName: "Alice",
+              workspaceRole: "admin",
+              projectRole: "admin",
+              effectiveRole: "admin",
+              assignable: true,
+            },
+          ],
+        });
+      }
+      if (path === `/api/v1/projects/${projA}/members` && method === "POST") {
+        memberPosts += 1;
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          userId?: string;
+          role?: string;
+        };
+        expect(body.userId).toBe(otherId);
+        expect(body.role).toBe("viewer");
+        return jsonResponse(
+          {
+            contractVersion: CONTRACT_VERSION,
+            member: {
+              userId: otherId,
+              email: "other@example.com",
+              displayName: "Other",
+              workspaceRole: "member",
+              projectRole: "viewer",
+              effectiveRole: "viewer",
+              assignable: true,
+            },
+          },
+          201,
+        );
+      }
+      if (path === `/api/v1/projects/${projA}/statuses` && method === "POST") {
+        statusPosts += 1;
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          name?: string;
+          category?: string;
+        };
+        expect(body.name).toBe("In review");
+        expect(body.category).toBe("in_progress");
+        return jsonResponse(
+          {
+            contractVersion: CONTRACT_VERSION,
+            status: {
+              id: statusNew,
+              projectId: projA,
+              name: body.name,
+              category: body.category,
+              position: 1,
+            },
+          },
+          201,
+        );
+      }
+      throw new Error(`Unexpected request: ${method} ${path}`);
+    });
+
+    await waitForCondition(
+      () => doc.querySelector('[data-nav-view="settings"]') !== null,
+      "settings navigation ready",
+    );
+    doc.querySelector<HTMLButtonElement>('[data-nav-view="settings"]')!.click();
+    await waitForCondition(
+      () => projectMemberGets > 0 && doc.querySelector("[data-project-members-panel]") !== null,
+      "project members GET issued",
+    );
+    await waitForCondition(
+      () => doc.querySelector("[data-project-statuses-panel]") !== null,
+      "project statuses panel rendered",
+    );
+
+    const memberInput = doc.querySelector<HTMLInputElement>(
+      "[data-project-member-user-id]",
+    )!;
+    memberInput.value = otherId;
+    memberInput.dispatchEvent(new win.Event("input") as unknown as Event);
+    const addRole = doc.querySelector<HTMLSelectElement>(
+      "[data-project-member-add-role]",
+    )!;
+    addRole.value = "viewer";
+    addRole.dispatchEvent(new win.Event("change") as unknown as Event);
+    doc
+      .querySelector<HTMLFormElement>("[data-project-member-add-form]")!
+      .dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+    await waitForCondition(() => memberPosts === 1, "project member POST sent");
+    await waitForCondition(
+      () =>
+        doc.querySelector<HTMLButtonElement>(
+          "[data-project-member-add-submit]",
+        )?.disabled === false,
+      "project member update settled",
+    );
+
+    const statusName = doc.querySelector<HTMLInputElement>(
+      "[data-project-status-name]",
+    )!;
+    statusName.value = "In review";
+    statusName.dispatchEvent(new win.Event("input") as unknown as Event);
+    const category = doc.querySelector<HTMLSelectElement>(
+      "[data-project-status-category]",
+    )!;
+    category.value = "in_progress";
+    category.dispatchEvent(new win.Event("change") as unknown as Event);
+    const projectsBefore = projectGets;
+    doc
+      .querySelector<HTMLFormElement>("[data-project-status-form]")!
+      .dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+    await waitForCondition(() => statusPosts === 1, "project status POST sent");
+    await waitForCondition(
+      () => projectGets > projectsBefore,
+      "workspace reloaded after status creation",
+    );
+  });
+
+  it("submits the bootstrap, invitation, and password-reset modes through the admin API", async () => {
+    const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(97));
+    const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(98));
+    const calls: Array<{ path: string; method: string; body: unknown }> = [];
+
+    const { win, doc } = await mountMockedShell(async (path, init) => {
+      if (path === "/api/v1/me") {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+      if (path === "/api/v1/bootstrap/admin" && init?.method === "POST") {
+        calls.push({
+          path,
+          method: init.method,
+          body: JSON.parse(String(init.body ?? "{}")),
+        });
+        return jsonResponse(
+          {
+            contractVersion: CONTRACT_VERSION,
+            user: {
+              id: userId,
+              email: "admin@example.com",
+              displayName: "Admin",
+              isInstanceAdmin: true,
+            },
+          },
+          201,
+        );
+      }
+      if (path === "/api/v1/invitations/accept" && init?.method === "POST") {
+        calls.push({
+          path,
+          method: init.method,
+          body: JSON.parse(String(init.body ?? "{}")),
+        });
+        return jsonResponse(
+          {
+            contractVersion: CONTRACT_VERSION,
+            workspace: { id: wksA, slug: "ws-a", name: "WS A" },
+            membership: { id: makeMembershipId(215), role: "member" },
+            user: {
+              id: userId,
+              email: "invited@example.com",
+              displayName: "Invited",
+            },
+          },
+          201,
+        );
+      }
+      if (path === "/api/v1/auth/password-reset/complete" && init?.method === "POST") {
+        calls.push({
+          path,
+          method: init.method,
+          body: JSON.parse(String(init.body ?? "{}")),
+        });
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, reset: true });
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${path}`);
+    });
+
+    await waitForCondition(
+      () => doc.querySelector("[data-login-form]") !== null,
+      "login form rendered",
+    );
+
+    doc
+      .querySelector<HTMLButtonElement>('[data-auth-mode-tab="bootstrap"]')!
+      .click();
+    let form = doc.querySelector<HTMLFormElement>("[data-login-form]")!;
+    let token = form.querySelector<HTMLInputElement>('input[name="token"]')!;
+    let email = form.querySelector<HTMLInputElement>('input[name="email"]')!;
+    let name = form.querySelector<HTMLInputElement>('input[name="displayName"]')!;
+    let password = form.querySelector<HTMLInputElement>('input[name="password"]')!;
+    token.value = "bootstrap-token";
+    email.value = "admin@example.com";
+    name.value = "Admin";
+    password.value = "strong-password";
+    form.dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+    await waitForCondition(() => calls.length === 1, "bootstrap POST sent");
+    expect(calls[0]!.body).toEqual({
+      token: "bootstrap-token",
+      email: "admin@example.com",
+      displayName: "Admin",
+      password: "strong-password",
+    });
+    await waitForCondition(
+      () =>
+        doc.querySelector("[data-auth-notice]")?.textContent?.includes(
+          "Initial administrator created",
+        ) ?? false,
+      "bootstrap success notice displayed",
+    );
+
+    doc.querySelector<HTMLButtonElement>('[data-auth-mode-tab="invite"]')!.click();
+    form = doc.querySelector<HTMLFormElement>("[data-login-form]")!;
+    token = form.querySelector<HTMLInputElement>('input[name="token"]')!;
+    name = form.querySelector<HTMLInputElement>('input[name="displayName"]')!;
+    password = form.querySelector<HTMLInputElement>('input[name="password"]')!;
+    token.value = "invite-token";
+    name.value = "Invited";
+    password.value = "invited-password";
+    form.dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+    await waitForCondition(() => calls.length === 2, "invitation POST sent");
+    expect(calls[1]!.body).toEqual({
+      token: "invite-token",
+      displayName: "Invited",
+      password: "invited-password",
+    });
+    await waitForCondition(
+      () =>
+        doc.querySelector("[data-auth-notice]")?.textContent?.includes(
+          "Invitation accepted",
+        ) ?? false,
+      "invitation success notice displayed",
+    );
+
+    doc.querySelector<HTMLButtonElement>('[data-auth-mode-tab="reset"]')!.click();
+    form = doc.querySelector<HTMLFormElement>("[data-login-form]")!;
+    token = form.querySelector<HTMLInputElement>('input[name="token"]')!;
+    password = form.querySelector<HTMLInputElement>('input[name="password"]')!;
+    token.value = "reset-token";
+    password.value = "new-password";
+    form.dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+    await waitForCondition(() => calls.length === 3, "password reset POST sent");
+    expect(calls[2]!.body).toEqual({
+      token: "reset-token",
+      newPassword: "new-password",
+    });
+    await waitForCondition(
+      () =>
+        doc.querySelector("[data-auth-notice]")?.textContent?.includes(
+          "Password reset complete",
+        ) ?? false,
+      "password reset success notice displayed",
+    );
+  });
+});
+
+describe("@prood/web authenticated invitation acceptance", () => {
+  function inviteMembership(workspaceId: WorkspaceId, slug: string, name: string, byte: number) {
+    return {
+      membershipId: makeMembershipId(byte),
+      workspaceId,
+      workspaceSlug: slug,
+      workspaceName: name,
+      role: "member" as const,
+    };
+  }
+
+  it("keeps the invite token, accepts with the existing session, and refreshes workspace choices", async () => {
+    const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(111));
+    const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(112));
+    const wksB = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(113));
+    const now = "2026-11-30T12:00:00.000Z";
+    let accepted = false;
+    let acceptPosts = 0;
+    let acceptBody: unknown = null;
+
+    const { win, doc } = await mountMockedShell(
+      async (path, init) => {
+        if (path === "/api/v1/me") {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            user: { id: userId, email: "member@example.com", displayName: "Member" },
+            memberships: accepted
+              ? [
+                  inviteMembership(wksA, "ws-a", "WS A", 216),
+                  inviteMembership(wksB, "ws-b", "WS B", 217),
+                ]
+              : [inviteMembership(wksA, "ws-a", "WS A", 216)],
+          } satisfies MeResponse);
+        }
+        if (path === "/api/v1/invitations/accept" && init?.method === "POST") {
+          acceptPosts += 1;
+          acceptBody = JSON.parse(String(init.body ?? "{}"));
+          accepted = true;
+          return jsonResponse(
+            {
+              contractVersion: CONTRACT_VERSION,
+              workspace: { id: wksB, slug: "ws-b", name: "WS B" },
+              membership: { id: makeMembershipId(218), role: "member" },
+              user: {
+                id: userId,
+                email: "member@example.com",
+                displayName: "Member",
+              },
+            },
+            201,
+          );
+        }
+        if (path === `/api/v1/workspaces/${wksA}/projects`) {
+          return jsonResponse({ contractVersion: CONTRACT_VERSION, projects: [] });
+        }
+        if (path === `/api/v1/workspaces/${wksA}/settings`) {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            settings: {
+              workspaceId: wksA,
+              defaultLocale: "en",
+              devProjectsEnabled: false,
+              timezone: "UTC",
+              updatedAt: now,
+            } satisfies WorkspaceSettingsDto,
+          });
+        }
+        throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${path}`);
+      },
+      "http://127.0.0.1:3000/invite?token=inv-token-123",
+    );
+
+    await waitForCondition(
+      () => doc.querySelector("[data-authenticated-invite-form]") !== null,
+      "authenticated invite form rendered",
+    );
+    expect(win.location.pathname).toBe("/invite");
+    expect(win.location.search).toBe("?token=inv-token-123");
+    const tokenInput = doc.querySelector<HTMLInputElement>("[data-auth-invite-token]")!;
+    expect(tokenInput.value).toBe("inv-token-123");
+
+    doc
+      .querySelector<HTMLFormElement>("[data-authenticated-invite-form]")!
+      .dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+
+    await waitForCondition(() => acceptPosts === 1, "invitation accepted");
+    expect(acceptBody).toEqual({ token: "inv-token-123" });
+
+    await waitForCondition(
+      () =>
+        win.location.pathname === "/" &&
+        Array.from(doc.querySelectorAll<HTMLOptionElement>("[data-workspace-select] option"))
+          .some((option) => option.value === wksB),
+      "URL reset and the new workspace appears in the selector",
+    );
+    expect(doc.querySelector("[data-authenticated-invite-form]")).toBeNull();
+  });
+
+  it("keeps the invite screen and shows a translated error when acceptance is rejected", async () => {
+    const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(121));
+    const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(122));
+    let acceptPosts = 0;
+
+    const { win, doc } = await mountMockedShell(
+      async (path, init) => {
+        if (path === "/api/v1/me") {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            user: { id: userId, email: "member@example.com", displayName: "Member" },
+            memberships: [inviteMembership(wksA, "ws-a", "WS A", 219)],
+          } satisfies MeResponse);
+        }
+        if (path === "/api/v1/invitations/accept" && init?.method === "POST") {
+          acceptPosts += 1;
+          return jsonResponse(
+            {
+              contractVersion: CONTRACT_VERSION,
+              error: {
+                code: "FORBIDDEN",
+                messageKey: "error.invitationInvalid",
+                message: "Invalid invitation",
+              },
+            },
+            403,
+          );
+        }
+        throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${path}`);
+      },
+      "http://127.0.0.1:3000/invite?token=bad-token",
+    );
+
+    await waitForCondition(
+      () => doc.querySelector("[data-authenticated-invite-form]") !== null,
+      "authenticated invite form rendered",
+    );
+    const tokenInput = doc.querySelector<HTMLInputElement>("[data-auth-invite-token]")!;
+    expect(tokenInput.value).toBe("bad-token");
+    doc
+      .querySelector<HTMLFormElement>("[data-authenticated-invite-form]")!
+      .dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+
+    await waitForCondition(
+      () =>
+        doc
+          .querySelector("[data-auth-invite-feedback]")
+          ?.textContent?.includes("invalid") ?? false,
+      "invitation rejection error rendered",
+    );
+    expect(acceptPosts).toBe(1);
+    expect(doc.querySelector("[data-authenticated-invite-form]")).not.toBeNull();
+    expect(win.location.pathname).toBe("/invite");
+    expect(win.location.search).toBe("?token=bad-token");
+  });
+
+  it("clears /invite?token=... after anonymous invitation acceptance so subsequent sign-in opens the workspace", async () => {
+    const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(131));
+    const wksNew = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(132));
+    const now = "2026-11-30T12:00:00.000Z";
+    let signedIn = false;
+    let acceptPosts = 0;
+
+    const { win, doc } = await mountMockedShell(
+      async (path, init) => {
+        if (path === "/api/v1/me") {
+          if (!signedIn) {
+            return jsonResponse(
+              {
+                contractVersion: CONTRACT_VERSION,
+                error: {
+                  code: "UNAUTHORIZED",
+                  messageKey: "error.unauthorized",
+                  message: "Unauthorized",
+                },
+              },
+              401,
+            );
+          }
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            user: { id: userId, email: "newbie@example.com", displayName: "Newbie" },
+            memberships: [inviteMembership(wksNew, "ws-new", "WS New", 220)],
+          } satisfies MeResponse);
+        }
+        if (path === "/api/v1/bootstrap/status") {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            initialized: true,
+            signupMode: "invite_only",
+          });
+        }
+        if (path === "/api/v1/invitations/accept" && init?.method === "POST") {
+          acceptPosts += 1;
+          return jsonResponse(
+            {
+              contractVersion: CONTRACT_VERSION,
+              workspace: { id: wksNew, slug: "ws-new", name: "WS New" },
+              membership: { id: makeMembershipId(220), role: "member" },
+              user: {
+                id: userId,
+                email: "newbie@example.com",
+                displayName: "Newbie",
+              },
+            },
+            201,
+          );
+        }
+        if (path === "/api/auth/sign-in/email" && init?.method === "POST") {
+          signedIn = true;
+          return jsonResponse({ user: { id: userId, email: "newbie@example.com" } });
+        }
+        if (path === `/api/v1/workspaces/${wksNew}/projects`) {
+          return jsonResponse({ contractVersion: CONTRACT_VERSION, projects: [] });
+        }
+        if (path === `/api/v1/workspaces/${wksNew}/settings`) {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            settings: {
+              workspaceId: wksNew,
+              defaultLocale: "en",
+              devProjectsEnabled: false,
+              timezone: "UTC",
+              updatedAt: now,
+            } satisfies WorkspaceSettingsDto,
+          });
+        }
+        throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${path}`);
+      },
+      "http://127.0.0.1:3000/invite?token=new-user-token",
+    );
+
+    await waitForCondition(
+      () => doc.querySelector<HTMLInputElement>('[data-login-form] input[name="token"]') !== null,
+      "anonymous invite form rendered",
+    );
+    const inviteForm = doc.querySelector<HTMLFormElement>("[data-login-form]")!;
+    expect(inviteForm.querySelector<HTMLInputElement>('input[name="token"]')!.value).toBe(
+      "new-user-token",
+    );
+    inviteForm.querySelector<HTMLInputElement>('input[name="displayName"]')!.value = "Newbie";
+    inviteForm.querySelector<HTMLInputElement>('input[name="password"]')!.value =
+      "newbie-password-123";
+    inviteForm.dispatchEvent(
+      new win.Event("submit", { cancelable: true }) as unknown as Event,
+    );
+
+    await waitForCondition(
+      () =>
+        acceptPosts === 1 &&
+        win.location.pathname === "/" &&
+        win.location.search === "" &&
+        doc.querySelector<HTMLInputElement>('[data-login-form] input[name="email"]')?.value ===
+          "newbie@example.com",
+      "anonymous invite accepted and URL cleared to /",
+    );
+
+    const signInForm = doc.querySelector<HTMLFormElement>("[data-login-form]")!;
+    signInForm.querySelector<HTMLInputElement>('input[name="password"]')!.value =
+      "newbie-password-123";
+    signInForm.dispatchEvent(
+      new win.Event("submit", { cancelable: true }) as unknown as Event,
+    );
+
+    await waitForCondition(
+      () =>
+        doc.querySelector("[data-workspace-select]") !== null &&
+        doc.querySelector("[data-authenticated-invite-form]") === null,
+      "signed-in user lands directly on the workspace shell instead of /invite",
+    );
+  });
+
+  it("upserts implicit project members via POST when changing role and preserves admin tokens & form drafts across shell rerenders", async () => {
+    const adminId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(141));
+    const implicitUserId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(142));
+    const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(143));
+    const projA = generateEntityId("prj", 1_795_000_000_000, new Uint8Array(10).fill(144));
+    const statusTodo = generateEntityId("sts", 1_795_000_000_000, new Uint8Array(10).fill(145));
+    const now = "2026-11-30T12:00:00.000Z";
+    let upsertCalls: Array<{ userId?: string; role?: string }> = [];
+    let patchCalls = 0;
+    let implicitPromoted = false;
+    let invitePosts = 0;
+
+    const { win, doc } = await mountMockedShell(async (path, init) => {
+      const method = init?.method ?? "GET";
+      if (path === "/api/v1/me") {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          user: {
+            id: adminId,
+            email: "admin@example.com",
+            displayName: "Admin",
+            isInstanceAdmin: true,
+          },
+          memberships: [
+            {
+              membershipId: makeMembershipId(221),
+              workspaceId: wksA,
+              workspaceSlug: "ws-a",
+              workspaceName: "WS A",
+              role: "admin",
+            },
+          ],
+        } satisfies MeResponse);
+      }
+      if (path === `/api/v1/workspaces/${wksA}/projects`) {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          projects: [
+            {
+              id: projA,
+              workspaceId: wksA,
+              kind: "general",
+              visibility: "workspace",
+              name: "Workspace Visible",
+              description: "",
+              myRole: "admin",
+              statuses: [
+                {
+                  id: statusTodo,
+                  projectId: projA,
+                  name: "Todo",
+                  category: "todo",
+                  position: 0,
+                },
+              ],
+              archivedAt: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          ],
+        });
+      }
+      if (path === `/api/v1/workspaces/${wksA}/settings`) {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          settings: {
+            workspaceId: wksA,
+            defaultLocale: "en",
+            devProjectsEnabled: false,
+            timezone: "UTC",
+            updatedAt: now,
+          } satisfies WorkspaceSettingsDto,
+        });
+      }
+      if (path === `/api/v1/projects/${projA}/tasks`) {
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, tasks: [] });
+      }
+      if (path === `/api/v1/projects/${projA}/dev-settings`) {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          allowed: false,
+          canManage: true,
+          dev: null,
+          statuses: [
+            {
+              id: statusTodo,
+              projectId: projA,
+              name: "Todo",
+              category: "todo",
+              position: 0,
+            },
+          ],
+        });
+      }
+      if (path === `/api/v1/workspaces/${wksA}/members` && method === "GET") {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          members: [
+            {
+              membershipId: makeMembershipId(221),
+              workspaceId: wksA,
+              userId: adminId,
+              email: "admin@example.com",
+              displayName: "Admin",
+              role: "admin",
+              disabledAt: null,
+              isInstanceAdmin: true,
+              createdAt: now,
+            },
+            {
+              membershipId: makeMembershipId(222),
+              workspaceId: wksA,
+              userId: implicitUserId,
+              email: "implicit@example.com",
+              displayName: "Implicit Member",
+              role: "member",
+              disabledAt: null,
+              isInstanceAdmin: false,
+              createdAt: now,
+            },
+          ],
+        });
+      }
+      if (path === `/api/v1/workspaces/${wksA}/invitations` && method === "GET") {
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, invitations: [] });
+      }
+      if (path === `/api/v1/workspaces/${wksA}/invitations` && method === "POST") {
+        invitePosts += 1;
+        return jsonResponse(
+          {
+            contractVersion: CONTRACT_VERSION,
+            token: "one-time-invite-secret-token",
+            invitation: {
+              id: generateEntityId("inv", 1_795_000_000_000, new Uint8Array(10).fill(146)),
+              workspaceId: wksA,
+              email: "fresh@example.com",
+              role: "member",
+              invitedBy: adminId,
+              expiresAt: now,
+              acceptedAt: null,
+              revokedAt: null,
+              createdAt: now,
+            },
+          },
+          201,
+        );
+      }
+      if (path === "/api/v1/admin/settings/signup-policy" && method === "GET") {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          policy: {
+            signupMode: "invite_only",
+            allowedDomains: [],
+            updatedAt: now,
+          },
+        });
+      }
+      if (path === `/api/v1/projects/${projA}/members` && method === "GET") {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          members: [
+            {
+              userId: implicitUserId,
+              email: "implicit@example.com",
+              displayName: "Implicit Member",
+              workspaceRole: "member",
+              projectRole: implicitPromoted ? "admin" : null,
+              effectiveRole: implicitPromoted ? "admin" : "member",
+            },
+          ],
+        });
+      }
+      if (path === `/api/v1/projects/${projA}/members` && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          userId?: string;
+          role?: string;
+        };
+        upsertCalls.push(body);
+        implicitPromoted = true;
+        return jsonResponse(
+          {
+            contractVersion: CONTRACT_VERSION,
+            member: {
+              userId: implicitUserId,
+              email: "implicit@example.com",
+              displayName: "Implicit Member",
+              workspaceRole: "member",
+              projectRole: body.role ?? "admin",
+              effectiveRole: body.role ?? "admin",
+            },
+          },
+          201,
+        );
+      }
+      if (
+        path === `/api/v1/projects/${projA}/members/${implicitUserId}` &&
+        method === "PATCH"
+      ) {
+        patchCalls += 1;
+        return jsonResponse({ error: "should not patch implicit member" }, 404);
+      }
+      throw new Error(`Unexpected request: ${method} ${path}`);
+    });
+
+    await waitForCondition(
+      () => doc.querySelector('[data-nav-view="settings"]') !== null,
+      "settings nav ready",
+    );
+    doc.querySelector<HTMLButtonElement>('[data-nav-view="settings"]')!.click();
+
+    await waitForCondition(
+      () =>
+        doc.querySelector<HTMLSelectElement>(
+          `[data-project-member-row="${implicitUserId}"] [data-project-member-role-select]`,
+        ) !== null,
+      "implicit project member row rendered",
+    );
+
+    // 1) Implicit project member has no Remove button (shows implicit badge instead)
+    //    and changing their role must use POST upsert, not PATCH.
+    expect(
+      doc.querySelector(
+        `[data-project-member-row="${implicitUserId}"] [data-project-member-remove]`,
+      ),
+    ).toBeNull();
+    expect(
+      doc.querySelector(
+        `[data-project-member-row="${implicitUserId}"] [data-project-member-implicit]`,
+      ),
+    ).not.toBeNull();
+
+    const roleSelect = doc.querySelector<HTMLSelectElement>(
+      `[data-project-member-row="${implicitUserId}"] [data-project-member-role-select]`,
+    )!;
+    roleSelect.value = "admin";
+    roleSelect.dispatchEvent(new win.Event("change") as unknown as Event);
+
+    await waitForCondition(() => upsertCalls.length === 1, "implicit member upserted via POST");
+    expect(patchCalls).toBe(0);
+    expect(upsertCalls[0]).toEqual({ userId: implicitUserId, role: "admin" });
+    await waitForCondition(
+      () =>
+        doc.querySelector(
+          `[data-project-member-row="${implicitUserId}"] [data-project-member-remove]`,
+        ) !== null,
+      "explicit member now shows Remove button",
+    );
+
+    // 2) Create an invitation token and type a draft workspace name, then force a shell rerender.
+    const inviteEmail = doc.querySelector<HTMLInputElement>("[data-invite-email]")!;
+    inviteEmail.value = "fresh@example.com";
+    inviteEmail.dispatchEvent(new win.Event("input") as unknown as Event);
+    doc
+      .querySelector<HTMLFormElement>("[data-invite-form]")!
+      .dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+
+    await waitForCondition(
+      () =>
+        invitePosts === 1 &&
+        doc.querySelector("[data-onetime-invite-token]")?.textContent ===
+          "one-time-invite-secret-token",
+      "one-time invite token displayed",
+    );
+
+    const wsNameInput = doc.querySelector<HTMLInputElement>("[data-create-workspace-name]")!;
+    wsNameInput.value = "Draft Workspace Name";
+    wsNameInput.dispatchEvent(new win.Event("input") as unknown as Event);
+
+    // Trigger a shell rerender (e.g., theme toggle / shell.render()) while staying in settings.
+    const themeToggle = doc.querySelector<HTMLButtonElement>("[data-theme-toggle]")!;
+    themeToggle.click();
+
+    expect(doc.querySelector("[data-onetime-invite-token]")?.textContent).toBe(
+      "one-time-invite-secret-token",
+    );
+    expect(
+      doc.querySelector<HTMLInputElement>("[data-create-workspace-name]")?.value,
+    ).toBe("Draft Workspace Name");
+
+    // 3) Receiving a refresh signal (e.g., from realtime membership event) refreshes
+    //    cached projectMembers while STILL preserving the one-time token and form draft.
+    implicitPromoted = false;
+    doc.dispatchEvent(new win.Event("prood:admin-refresh") as unknown as Event);
+    await waitForCondition(
+      () =>
+        doc
+          .querySelector<HTMLSelectElement>(
+            `[data-project-member-row="${implicitUserId}"] [data-project-member-role-select]`,
+          )
+          ?.getAttribute("data-project-member-role") === "",
+      "cached project members refreshed after prood:admin-refresh",
+    );
+    expect(doc.querySelector("[data-onetime-invite-token]")?.textContent).toBe(
+      "one-time-invite-secret-token",
+    );
+    expect(
+      doc.querySelector<HTMLInputElement>("[data-create-workspace-name]")?.value,
+    ).toBe("Draft Workspace Name");
+  });
+
+  it("refreshes session memberships when realtime emits workspace.member.updated", async () => {
+    const { createShellRealtimeController } = await import(
+      "../../apps/web/src/realtime.js"
+    );
+    const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(151));
+    const projA = generateEntityId("prj", 1_795_000_000_000, new Uint8Array(10).fill(152));
+    const listeners = new Map<string, Array<(ev: unknown) => void>>();
+    const OriginalEventSource = globalThis.EventSource;
+    class FakeEventSource {
+      readyState = 1;
+      constructor(_url: string) {}
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
+
+    let refreshCount = 0;
+    let reloadCount = 0;
+    try {
+      const controller = createShellRealtimeController({
+        getActiveWorkspaceId: () => wksA,
+        getActiveProjectId: () => projA,
+        getTasks: () => [],
+        setTasks: () => undefined,
+        pushPendingEvent: () => undefined,
+        reloadWorkspace: () => {
+          reloadCount += 1;
+        },
+        reloadProject: () => undefined,
+        refreshSession: () => {
+          refreshCount += 1;
+        },
+        formatTaskNotice: (title) => title,
+      });
+      controller.connect(wksA);
+
+      for (const listener of listeners.get("change") ?? []) {
+        listener({
+          lastEventId: "1:1",
+          data: JSON.stringify({
+            cursor: "1:1",
+            workspaceId: wksA,
+            projectId: null,
+            eventType: "workspace.member.updated",
+            targetType: "user",
+            targetId: "usr_test",
+          }),
+        });
+      }
+      expect(refreshCount).toBe(1);
+      expect(reloadCount).toBe(0);
+
+      for (const listener of listeners.get("change") ?? []) {
+        listener({
+          lastEventId: "1:2",
+          data: JSON.stringify({
+            cursor: "1:2",
+            workspaceId: wksA,
+            projectId: projA,
+            eventType: "project.updated",
+            targetType: "project",
+            targetId: projA,
+          }),
+        });
+      }
+      expect(refreshCount).toBe(1);
+      expect(reloadCount).toBe(1);
+
+      controller.close();
+    } finally {
+      (globalThis as unknown as { EventSource: unknown }).EventSource =
+        OriginalEventSource;
     }
   });
 });

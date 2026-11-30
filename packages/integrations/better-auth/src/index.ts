@@ -1,4 +1,5 @@
 import { betterAuth } from "better-auth";
+import { hashPassword } from "better-auth/crypto";
 import { jwt } from "better-auth/plugins";
 import {
   oauthProvider,
@@ -6,8 +7,11 @@ import {
 } from "@better-auth/oauth-provider";
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
 import type {
+  AuthCredentialIdentity,
+  AuthCredentialUserInput,
   AuthPort,
   AuthSessionInfo,
+  AuthUserTarget,
   McpTokenVerificationResult,
   McpTokenVerifier,
 } from "@prood/application";
@@ -23,6 +27,17 @@ export const DEFAULT_OAUTH_SCOPES = [
 ] as const;
 
 const JWKS_CACHE_TTL_MS = 60_000;
+const DEFAULT_MAX_UNAUTHENTICATED_CLIENTS = 100;
+const DEFAULT_UNUSED_CLIENT_TTL_MS = 86_400_000;
+const DEFAULT_MAX_REGISTRATIONS_PER_WINDOW = 20;
+const DEFAULT_DCR_WINDOW_MS = 900_000;
+
+export interface DcrPolicyOptions {
+  maxUnauthenticatedClients?: number;
+  unusedClientTtlMs?: number;
+  maxRegistrationsPerWindow?: number;
+  windowMs?: number;
+}
 
 export interface BetterAuthAdapterOptions {
   db: KyselyBackedDatabaseClient;
@@ -33,9 +48,47 @@ export interface BetterAuthAdapterOptions {
   extraValidAudiences?: string[];
   scopes?: string[];
   accessTokenExpiresIn?: number;
+  clock?: { now(): Date };
+  dcrPolicy?: DcrPolicyOptions;
 }
 
 export type BetterAuthCombinedAdapter = AuthPort & McpTokenVerifier;
+
+function normalizeCredentialEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+function createUniqueViolationError(message: string): Error & { code: string } {
+  const error = new Error(message) as Error & { code: string };
+  error.code = "UNIQUE_VIOLATION";
+  return error;
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  if (typeof error === "object" && error !== null) {
+    const code = (error as { code?: unknown }).code;
+    if (
+      code === "UNIQUE_VIOLATION" ||
+      code === "SQLITE_CONSTRAINT_UNIQUE" ||
+      code === "SQLITE_CONSTRAINT_PRIMARYKEY" ||
+      code === "23505"
+    ) {
+      return true;
+    }
+  }
+  return (
+    error instanceof Error &&
+    /(?:unique|duplicate|already exists)/i.test(error.message)
+  );
+}
+
+function positiveIntegerOr(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return fallback;
+  }
+  const normalized = Math.trunc(value);
+  return normalized > 0 ? normalized : fallback;
+}
 
 function parseScopes(rawScope: unknown): string[] {
   if (typeof rawScope === "string") {
@@ -72,6 +125,250 @@ export function createBetterAuthAdapter(
     new Set([mcpResource, ...(options.extraValidAudiences ?? [])]),
   );
   const issuer = `${normalizedBaseUrl}/api/auth`;
+  const clock = options.clock ?? { now: () => new Date() };
+  const dcrPolicy = {
+    maxUnauthenticatedClients: positiveIntegerOr(
+      options.dcrPolicy?.maxUnauthenticatedClients,
+      DEFAULT_MAX_UNAUTHENTICATED_CLIENTS,
+    ),
+    unusedClientTtlMs: positiveIntegerOr(
+      options.dcrPolicy?.unusedClientTtlMs,
+      DEFAULT_UNUSED_CLIENT_TTL_MS,
+    ),
+    maxRegistrationsPerWindow: positiveIntegerOr(
+      options.dcrPolicy?.maxRegistrationsPerWindow,
+      DEFAULT_MAX_REGISTRATIONS_PER_WINDOW,
+    ),
+    windowMs: positiveIntegerOr(
+      options.dcrPolicy?.windowMs,
+      DEFAULT_DCR_WINDOW_MS,
+    ),
+  };
+  const unauthenticatedRegistrationTimes: number[] = [];
+  let dcrQueue: Promise<void> = Promise.resolve();
+
+  async function withDcrLock<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = dcrQueue;
+    let release!: () => void;
+    dcrQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  async function resolveAuthSubjects(
+    target: AuthUserTarget,
+  ): Promise<string[]> {
+    const subjects = new Set<string>();
+    for (const identity of target.identities) {
+      if (identity.authSubject) {
+        subjects.add(identity.authSubject);
+      }
+    }
+    if (subjects.size === 0 && target.email) {
+      const user = await options.db.kysely
+        .selectFrom("auth_user")
+        .select("id")
+        .where("email", "=", normalizeCredentialEmail(target.email))
+        .executeTakeFirst();
+      if (user) {
+        subjects.add(user.id);
+      }
+    }
+    return Array.from(subjects);
+  }
+
+  interface ProodUserAccess {
+    userId: string;
+    disabledAt: string | null;
+    tokensValidAfter: string | null;
+  }
+
+  async function findProodUserAccess(
+    authSubject: string,
+    email: string,
+  ): Promise<ProodUserAccess | null> {
+    const linked = await options.db.kysely
+      .selectFrom("auth_identities")
+      .innerJoin("users", "users.id", "auth_identities.user_id")
+      .select([
+        "users.id",
+        "users.disabled_at",
+        "users.tokens_valid_after",
+      ])
+      .where("auth_identities.auth_provider", "=", "better-auth")
+      .where("auth_identities.auth_subject", "=", authSubject)
+      .executeTakeFirst();
+    const row =
+      linked ??
+      (await options.db.kysely
+        .selectFrom("users")
+        .select(["id", "disabled_at", "tokens_valid_after"])
+        .where("email", "=", normalizeCredentialEmail(email))
+        .executeTakeFirst());
+    if (!row) {
+      return null;
+    }
+    return {
+      userId: row.id,
+      disabledAt: row.disabled_at ?? null,
+      tokensValidAfter: row.tokens_valid_after ?? null,
+    };
+  }
+
+  async function isProodUserDisabled(
+    authSubject: string,
+    email: string,
+  ): Promise<boolean> {
+    const access = await findProodUserAccess(authSubject, email);
+    return Boolean(access && access.disabledAt !== null);
+  }
+
+  async function pruneStaleUnauthenticatedDcrClients(
+    olderThanIso: string,
+  ): Promise<number> {
+    const cutoffMs = new Date(olderThanIso).getTime();
+    const candidates = await options.db.kysely
+      .selectFrom("oauthClient")
+      .select(["clientId", "createdAt"])
+      .where("userId", "is", null)
+      .execute();
+    const staleClientIds: string[] = [];
+    for (const candidate of candidates) {
+      if (candidate.createdAt === null || candidate.createdAt === undefined) {
+        continue;
+      }
+      const createdAtMs = new Date(candidate.createdAt).getTime();
+      if (Number.isNaN(createdAtMs) || createdAtMs > cutoffMs) {
+        continue;
+      }
+      staleClientIds.push(candidate.clientId);
+    }
+    if (staleClientIds.length === 0) {
+      return 0;
+    }
+    const [consents, accessTokens, refreshTokens] = await Promise.all([
+      options.db.kysely
+        .selectFrom("oauthConsent")
+        .select("clientId")
+        .where("clientId", "in", staleClientIds)
+        .execute(),
+      options.db.kysely
+        .selectFrom("oauthAccessToken")
+        .select("clientId")
+        .where("clientId", "in", staleClientIds)
+        .execute(),
+      options.db.kysely
+        .selectFrom("oauthRefreshToken")
+        .select("clientId")
+        .where("clientId", "in", staleClientIds)
+        .execute(),
+    ]);
+    const referenced = new Set<string>();
+    for (const row of [...consents, ...accessTokens, ...refreshTokens]) {
+      referenced.add(row.clientId);
+    }
+    const deletable = staleClientIds.filter((id) => !referenced.has(id));
+    if (deletable.length === 0) {
+      return 0;
+    }
+    const deleted = await options.db.kysely
+      .deleteFrom("oauthClient")
+      .where("clientId", "in", deletable)
+      .where("userId", "is", null)
+      .returning("clientId")
+      .execute();
+    return deleted.length;
+  }
+
+  async function countUnauthenticatedDcrClients(): Promise<number> {
+    const row = await options.db.kysely
+      .selectFrom("oauthClient")
+      .select((eb) => eb.fn.countAll<number>().as("count"))
+      .where("userId", "is", null)
+      .executeTakeFirst();
+    return Number(row?.count ?? 0);
+  }
+
+  async function handleUnauthenticatedDcr(
+    request: Request,
+    executeRegistration: () => Promise<Response>,
+  ): Promise<Response | null> {
+    if (request.method !== "POST") {
+      return null;
+    }
+    let pathname: string;
+    try {
+      pathname = new URL(request.url).pathname.replace(/\/+$/, "");
+    } catch {
+      return null;
+    }
+    if (pathname !== "/api/auth/oauth2/register") {
+      return null;
+    }
+    if (request.headers.get("authorization")) {
+      return null;
+    }
+    let session: Awaited<
+      ReturnType<typeof auth.api.getSession>
+    > | null = null;
+    try {
+      session = await auth.api.getSession({ headers: request.headers });
+    } catch {
+      session = null;
+    }
+    if (session?.session) {
+      return null;
+    }
+
+    return withDcrLock(async () => {
+      const nowMs = clock.now().getTime();
+      await pruneStaleUnauthenticatedDcrClients(
+        new Date(nowMs - dcrPolicy.unusedClientTtlMs).toISOString(),
+      );
+
+      const windowStartMs = nowMs - dcrPolicy.windowMs;
+      while (
+        unauthenticatedRegistrationTimes.length > 0 &&
+        unauthenticatedRegistrationTimes[0]! <= windowStartMs
+      ) {
+        unauthenticatedRegistrationTimes.shift();
+      }
+      const activeClients = await countUnauthenticatedDcrClients();
+      const rateLimited =
+        unauthenticatedRegistrationTimes.length >=
+          dcrPolicy.maxRegistrationsPerWindow ||
+        activeClients >= dcrPolicy.maxUnauthenticatedClients;
+      if (rateLimited) {
+        const oldest = unauthenticatedRegistrationTimes[0];
+        const retryAfterSeconds =
+          oldest === undefined
+            ? Math.max(1, Math.ceil(dcrPolicy.windowMs / 1000))
+            : Math.max(1, Math.ceil((oldest + dcrPolicy.windowMs - nowMs) / 1000));
+        return new Response(
+          JSON.stringify({
+            error: "too_many_requests",
+            error_description:
+              "Unauthenticated dynamic client registration limit exceeded",
+          }),
+          {
+            status: 429,
+            headers: {
+              "content-type": "application/json",
+              "retry-after": String(retryAfterSeconds),
+            },
+          },
+        );
+      }
+      unauthenticatedRegistrationTimes.push(nowMs);
+      return executeRegistration();
+    });
+  }
 
   const auth = betterAuth({
     database: {
@@ -171,12 +468,23 @@ export function createBetterAuthAdapter(
 
   return {
     async handler(request: Request): Promise<Response> {
+      const dcrResponse = await handleUnauthenticatedDcr(request, () =>
+        auth.handler(request),
+      );
+      if (dcrResponse) {
+        return dcrResponse;
+      }
       return auth.handler(request);
     },
 
     async getSession(headers: Headers): Promise<AuthSessionInfo | null> {
       const result = await auth.api.getSession({ headers });
       if (!result || !result.session || !result.user) {
+        return null;
+      }
+      if (
+        await isProodUserDisabled(result.user.id, result.user.email)
+      ) {
         return null;
       }
       const rawExpiresAt = result.session.expiresAt as Date | string;
@@ -195,6 +503,143 @@ export function createBetterAuthAdapter(
         expiresAt,
       };
     },
+
+    async createCredentialUser(
+      input: AuthCredentialUserInput,
+    ): Promise<AuthCredentialIdentity> {
+      const email = normalizeCredentialEmail(input.email);
+      const nowIso = clock.now().toISOString();
+      const userId = globalThis.crypto.randomUUID();
+      const passwordHash = await hashPassword(input.password);
+      const emailVerified = options.db.driver === "sqlite" ? 1 : true;
+      try {
+        await options.db.kysely
+          .insertInto("auth_user")
+          .values({
+            id: userId,
+            name: input.displayName,
+            email,
+            emailVerified,
+            image: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          })
+          .execute();
+        await options.db.kysely
+          .insertInto("auth_account")
+          .values({
+            id: globalThis.crypto.randomUUID(),
+            accountId: userId,
+            providerId: "credential",
+            userId,
+            accessToken: null,
+            refreshToken: null,
+            idToken: null,
+            accessTokenExpiresAt: null,
+            refreshTokenExpiresAt: null,
+            scope: null,
+            password: passwordHash,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          })
+          .execute();
+      } catch (error) {
+        try {
+          await options.db.kysely
+            .deleteFrom("auth_user")
+            .where("id", "=", userId)
+            .execute();
+        } catch {
+          // Best-effort rollback of the partially created auth user.
+        }
+        if (isUniqueViolation(error)) {
+          throw createUniqueViolationError(
+            `Credential user already exists for ${email}`,
+          );
+        }
+        throw error;
+      }
+      return { authProvider: "better-auth", authSubject: userId };
+    },
+
+    async deleteCredentialUser(authSubject: string): Promise<void> {
+      await options.db.kysely
+        .deleteFrom("auth_user")
+        .where("id", "=", authSubject)
+        .execute();
+    },
+
+    async setUserPassword(
+      target: AuthUserTarget,
+      newPassword: string,
+    ): Promise<void> {
+      const subjects = await resolveAuthSubjects(target);
+      if (subjects.length === 0) {
+        return;
+      }
+      const nowIso = clock.now().toISOString();
+      const passwordHash = await hashPassword(newPassword);
+      for (const subject of subjects) {
+        const updated = await options.db.kysely
+          .updateTable("auth_account")
+          .set({ password: passwordHash, updatedAt: nowIso })
+          .where("userId", "=", subject)
+          .where("providerId", "=", "credential")
+          .returning("id")
+          .execute();
+        if (updated.length === 0) {
+          await options.db.kysely
+            .insertInto("auth_account")
+            .values({
+              id: globalThis.crypto.randomUUID(),
+              accountId: subject,
+              providerId: "credential",
+              userId: subject,
+              accessToken: null,
+              refreshToken: null,
+              idToken: null,
+              accessTokenExpiresAt: null,
+              refreshTokenExpiresAt: null,
+              scope: null,
+              password: passwordHash,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            })
+            .execute();
+        }
+      }
+    },
+
+    async revokeUserSessions(target: AuthUserTarget): Promise<void> {
+      const subjects = await resolveAuthSubjects(target);
+      if (subjects.length === 0) {
+        return;
+      }
+      const nowIso = clock.now().toISOString();
+      await options.db.kysely
+        .updateTable("oauthRefreshToken")
+        .set({ revoked: nowIso })
+        .where("userId", "in", subjects)
+        .execute();
+      await options.db.kysely
+        .updateTable("oauthAccessToken")
+        .set({ revoked: nowIso })
+        .where("userId", "in", subjects)
+        .execute();
+      await options.db.kysely
+        .deleteFrom("auth_session")
+        .where("userId", "in", subjects)
+        .execute();
+      await options.db.kysely
+        .updateTable("users")
+        .set({ tokens_valid_after: nowIso, updated_at: nowIso })
+        .where("id", "=", target.userId)
+        .execute();
+    },
+
+    pruneStaleUnauthenticatedDcrClients,
+
+    countUnauthenticatedDcrClients,
 
     getProtectedResourceMetadata(): Record<string, unknown> {
       return {
@@ -333,12 +778,25 @@ export function createBetterAuthAdapter(
           };
         }
 
+        const proodUser = await findProodUserAccess(
+          subject,
+          authUser.email,
+        );
+        if (proodUser?.disabledAt != null) {
+          return {
+            ok: false,
+            status: 401,
+            error: "invalid_token",
+            description: "User account is disabled",
+          };
+        }
+
         const tokenSid =
           typeof verifiedPayload.sid === "string" ? verifiedPayload.sid : "";
         if (tokenSid) {
           const authSession = await options.db.kysely
             .selectFrom("auth_session")
-            .select(["id", "expiresAt"])
+            .select(["id", "expiresAt", "createdAt"])
             .where("id", "=", tokenSid)
             .executeTakeFirst();
           if (
@@ -352,6 +810,46 @@ export function createBetterAuthAdapter(
               description: "Session has been revoked or expired",
             };
           }
+          if (
+            proodUser?.tokensValidAfter != null &&
+            new Date(authSession.createdAt).getTime() <
+              Date.parse(proodUser.tokensValidAfter)
+          ) {
+            return {
+              ok: false,
+              status: 401,
+              error: "invalid_token",
+              description: "Access token has been revoked",
+            };
+          }
+        } else if (proodUser?.tokensValidAfter != null) {
+          const issuedAt = verifiedPayload.iat;
+          if (
+            typeof issuedAt !== "number" ||
+            !Number.isFinite(issuedAt) ||
+            issuedAt * 1000 <= Date.parse(proodUser.tokensValidAfter)
+          ) {
+            return {
+              ok: false,
+              status: 401,
+              error: "invalid_token",
+              description: "Access token has been revoked",
+            };
+          }
+        }
+
+        const oauthAccessToken = await options.db.kysely
+          .selectFrom("oauthAccessToken")
+          .select(["revoked"])
+          .where("token", "=", rawToken)
+          .executeTakeFirst();
+        if (oauthAccessToken && oauthAccessToken.revoked != null) {
+          return {
+            ok: false,
+            status: 401,
+            error: "invalid_token",
+            description: "Access token has been revoked",
+          };
         }
 
         const clientIdForLookup =

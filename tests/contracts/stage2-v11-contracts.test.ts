@@ -33,6 +33,7 @@ import { compareSortOrder, type ProjectId } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
+import { enableExampleDomainSignups } from "./v12-helpers.js";
 import {
   createPostgresDatabase,
   createPostgresSchema,
@@ -622,7 +623,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
 
     const dbV11 = ctx.openClient();
     const upgraded = await dbV11.migrate();
-    expect(upgraded).toEqual({ appliedVersions: [11], currentVersion: 11 });
+    expect(upgraded).toEqual({ appliedVersions: [11, 12], currentVersion: 12 });
 
     const { topTasks, subtasks, settings, retention } = await dbV11.uow.run(
       async (repos) => ({
@@ -660,6 +661,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startTestHttpServer(db);
 
     const admin = await server.signUpUser("del-admin@example.com", "Del Admin");
@@ -823,6 +825,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startTestHttpServer(db);
 
     const admin = await server.signUpUser("lock-admin@example.com", "Lock Admin");
@@ -1005,6 +1008,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startTestHttpServer(db);
 
     const admin = await server.signUpUser("sort-admin@example.com", "Sort Admin");
@@ -1262,6 +1266,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startTestHttpServer(db);
 
     const admin = await server.signUpUser("tz-admin@example.com", "TZ Admin");
@@ -1348,6 +1353,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const ids = createSystemIdGenerator();
     const now = "2026-11-29T12:00:00.000Z";
 
@@ -1480,6 +1486,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startTestHttpServer(db);
     const admin = await server.signUpUser("sec-admin@example.com", "Sec Admin");
     const wksId = server.ids.next("wks");
@@ -1569,6 +1576,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startTestHttpServer(db);
 
     const admin = await server.signUpUser("deep-admin@example.com", "Deep Admin");
@@ -1640,6 +1648,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startTestHttpServer(db);
 
     const admin = await server.signUpUser("move-del-admin@example.com", "Move Del Admin");

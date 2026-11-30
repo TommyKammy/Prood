@@ -160,6 +160,9 @@ describe("@prood/server Web-Standard app", () => {
               id: usr1,
               email: "alice@example.com",
               displayName: "Alice",
+              disabledAt: null,
+              isInstanceAdmin: false,
+              tokensValidAfter: null,
               createdAt: "2026-11-27T00:00:00.000Z",
               updatedAt: "2026-11-27T00:00:00.000Z",
             }),
@@ -169,6 +172,11 @@ describe("@prood/server Web-Standard app", () => {
             linkAuthIdentity: async () => {
               throw new Error("not implemented");
             },
+            listAuthIdentitiesForUser: async () => [],
+            setDisabled: async () => null,
+            setTokensValidAfter: async () => null,
+            setInstanceAdmin: async () => null,
+            countActiveInstanceAdmins: async () => 0,
           },
           memberships: {
             create: async () => {
@@ -195,6 +203,9 @@ describe("@prood/server Web-Standard app", () => {
               },
             ],
             deleteByWorkspaceAndUser: async () => false,
+            listByWorkspace: async () => [],
+            updateRole: async () => null,
+            countActiveAdmins: async () => 0,
           },
           projects: {
             create: async () => {
@@ -210,6 +221,8 @@ describe("@prood/server Web-Standard app", () => {
             },
             findMembership: async () => null,
             deleteMembership: async () => false,
+            listMemberships: async () => [],
+            deleteMembershipsForUserInWorkspace: async () => 0,
           },
           statuses: {
             create: async () => {
@@ -312,6 +325,41 @@ describe("@prood/server Web-Standard app", () => {
             }),
             rotateEpoch: async () => {},
           },
+          instanceSettings: {
+            get: async () => ({
+              signupMode: "invite_only",
+              allowedDomains: [],
+              updatedAt: "1970-01-01T00:00:00.000Z",
+            }),
+            update: async () => {
+              throw new Error("not implemented");
+            },
+          },
+          bootstrapTokens: {
+            create: async () => {
+              throw new Error("not implemented");
+            },
+            findByHash: async () => null,
+            consumeByHash: async () => null,
+          },
+          workspaceInvitations: {
+            create: async () => {
+              throw new Error("not implemented");
+            },
+            findById: async () => null,
+            findByHash: async () => null,
+            listByWorkspace: async () => [],
+            revokeById: async () => null,
+            consumeById: async () => null,
+          },
+          passwordResetTokens: {
+            create: async () => {
+              throw new Error("not implemented");
+            },
+            findByHash: async () => null,
+            revokeUnusedForUser: async () => 0,
+            consumeById: async () => null,
+          },
         }),
     };
 
@@ -332,7 +380,13 @@ describe("@prood/server Web-Standard app", () => {
     expect(meRes.status).toBe(200);
     expect(await meRes.json()).toEqual({
       contractVersion: CONTRACT_VERSION,
-      user: { id: usr1, email: "alice@example.com", displayName: "Alice" },
+      user: {
+        id: usr1,
+        email: "alice@example.com",
+        displayName: "Alice",
+        isInstanceAdmin: false,
+        disabledAt: null,
+      },
       memberships: [
         {
           membershipId: mbr1,

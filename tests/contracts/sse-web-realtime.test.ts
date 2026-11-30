@@ -30,6 +30,7 @@ import type { TaskPublicId, WorkspaceId } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
+import { enableExampleDomainSignups } from "./v12-helpers.js";
 import {
   createPostgresDatabase,
   createPostgresSchema,
@@ -816,8 +817,8 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
     const dbV10 = isolated.openClient();
     const upgrade = await dbV10.migrate();
     expect(upgrade).toEqual({
-      appliedVersions: [10, 11],
-      currentVersion: 11,
+      appliedVersions: [10, 11, 12],
+      currentVersion: 12,
     });
 
     const existing = await dbV10.uow.run((repos) => repos.tasks.findById(tskId));
@@ -838,6 +839,7 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
     const isolated = await createIsolatedDb();
     const db = isolated.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startRealtimeTestServer(db);
     const ids = createSystemIdGenerator();
     const now = server.clock.now().toISOString();
@@ -931,6 +933,7 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
     const isolated = await createIsolatedDb();
     const db = isolated.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startRealtimeTestServer(db, {
       realtime: { pollIntervalMs: 40, retentionMs: 60_000 },
     });
@@ -1044,6 +1047,7 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
     const isolated = await createIsolatedDb();
     const db = isolated.openClient({ maxPoolSize: 10 });
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startRealtimeTestServer(db, {
       realtime: { pollIntervalMs: 40 },
     });
@@ -1226,6 +1230,7 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
     const db1 = isolated.openClient({ maxPoolSize: 10 });
     const db2 = isolated.openClient({ maxPoolSize: 10 });
     await db1.migrate();
+    await enableExampleDomainSignups(db1);
 
     const server = await startRealtimeTestServer(db1, {
       realtime: { pollIntervalMs: 30 },
@@ -1449,6 +1454,7 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
     const isolated = await createIsolatedDb();
     const db = isolated.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startRealtimeTestServer(db, {
       realtime: { pollIntervalMs: 40 },
     });
@@ -1618,6 +1624,7 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
     const isolated = await createIsolatedDb();
     const db = isolated.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startRealtimeTestServer(db);
     const ids = createSystemIdGenerator();
     const now = server.clock.now().toISOString();
@@ -1658,6 +1665,7 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
     const isolated = await createIsolatedDb();
     const db = isolated.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startRealtimeTestServer(db, {
       realtime: { pollIntervalMs: 40 },
     });
@@ -1980,6 +1988,7 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
     const isolated = await createIsolatedDb();
     const db = isolated.openClient({ maxPoolSize: 8 });
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startRealtimeTestServer(db, {
       realtime: {
         pollIntervalMs: 25,

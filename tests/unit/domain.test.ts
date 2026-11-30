@@ -3,13 +3,17 @@ import {
   createMonotonicIdGenerator,
   decodeEntityIdTimestamp,
   DEFAULT_LOCALE,
+  extractEmailDomain,
   formatBranchName,
   formatIssueKey,
   generateEntityId,
   isValidEntityId,
   isValidIssueKeyFormat,
+  isValidSignupMode,
   isValidTaskPublicIdFormat,
   normalizeDevPrefix,
+  normalizeSignupDomain,
+  normalizeWorkspaceSlug,
   parseIssueKey,
 } from "@prood/domain";
 
@@ -141,5 +145,51 @@ describe("@prood/domain", () => {
     const insId = generateEntityId("ins", 1_795_000_000_000, new Uint8Array(10).fill(9));
     expect(isValidEntityId("ins", insId)).toBe(true);
     expect(isValidEntityId("tsk", insId)).toBe(false);
+  });
+
+  it("supports invitation, bootstrap token, and password reset token prefixes", () => {
+    const fixedTime = 1_795_000_000_000;
+    const bytes = new Uint8Array(10).fill(11);
+    const invId = generateEntityId("inv", fixedTime, bytes);
+    const btkId = generateEntityId("btk", fixedTime, bytes);
+    const prtId = generateEntityId("prt", fixedTime, bytes);
+
+    expect(isValidEntityId("inv", invId)).toBe(true);
+    expect(isValidEntityId("btk", btkId)).toBe(true);
+    expect(isValidEntityId("prt", prtId)).toBe(true);
+    expect(isValidEntityId("usr", invId)).toBe(false);
+  });
+
+  it("validates signup modes, domains, email domains, and workspace slugs", () => {
+    expect(isValidSignupMode("invite_only")).toBe(true);
+    expect(isValidSignupMode("allowed_domains")).toBe(true);
+    expect(isValidSignupMode("open")).toBe(false);
+
+    expect(normalizeSignupDomain(" Example.COM ")).toBe("example.com");
+    expect(normalizeSignupDomain("sub.example.co.jp")).toBe("sub.example.co.jp");
+    expect(normalizeSignupDomain("*.example.com")).toBeNull();
+    expect(normalizeSignupDomain(".example.com")).toBeNull();
+    expect(normalizeSignupDomain("example..com")).toBeNull();
+    expect(normalizeSignupDomain("example .com")).toBeNull();
+    expect(normalizeSignupDomain("example")).toBeNull();
+    expect(normalizeSignupDomain("-example.com")).toBeNull();
+    expect(normalizeSignupDomain("example-.com")).toBeNull();
+
+    expect(extractEmailDomain(" Alice@Example.COM ")).toBe("example.com");
+    expect(extractEmailDomain("alice@sub.example.com")).toBe("sub.example.com");
+    expect(extractEmailDomain("alice@localhost")).toBeNull();
+    expect(extractEmailDomain("alice@@example.com")).toBeNull();
+    expect(extractEmailDomain("alice@")).toBeNull();
+    expect(extractEmailDomain("@example.com")).toBeNull();
+    expect(extractEmailDomain("alice example.com")).toBeNull();
+
+    expect(normalizeWorkspaceSlug(" My-Workspace ")).toBe("my-workspace");
+    expect(normalizeWorkspaceSlug("ab")).toBe("ab");
+    expect(normalizeWorkspaceSlug("a")).toBeNull();
+    expect(normalizeWorkspaceSlug("-ab")).toBeNull();
+    expect(normalizeWorkspaceSlug("ab-")).toBeNull();
+    expect(normalizeWorkspaceSlug("ab--cd")).toBeNull();
+    expect(normalizeWorkspaceSlug("ab_cd")).toBeNull();
+    expect(normalizeWorkspaceSlug("a".repeat(65))).toBeNull();
   });
 });

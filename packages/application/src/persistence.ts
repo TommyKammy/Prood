@@ -1,17 +1,21 @@
 import type { DbDriverKind, WorkspaceMembershipSummary } from "@prood/contracts";
 import type {
   ActorType,
+  BootstrapTokenId,
   EventChannel,
   EventId,
   EventOutcome,
+  InvitationId,
   LocaleCode,
   MembershipId,
   NamespaceId,
   OutboxId,
+  PasswordResetTokenId,
   ProjectId,
   ProjectKind,
   ProjectRole,
   ProjectVisibility,
+  SignupMode,
   StatusCategory,
   StatusId,
   TaskPublicId,
@@ -40,6 +44,9 @@ export interface UserRecord {
   id: UserId;
   email: string;
   displayName: string;
+  disabledAt: string | null;
+  isInstanceAdmin: boolean;
+  tokensValidAfter?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -221,6 +228,7 @@ export interface CreateUserInput {
   id: UserId;
   email: string;
   displayName: string;
+  isInstanceAdmin?: boolean;
   createdAt: string;
 }
 
@@ -345,9 +353,85 @@ export interface AppendOutboxEventInput {
   occurredAt: string;
 }
 
+export interface InstanceSettingsRecord {
+  signupMode: SignupMode;
+  allowedDomains: string[];
+  updatedAt: string;
+}
+
+export interface UpdateInstanceSettingsInput {
+  signupMode: SignupMode;
+  allowedDomains: readonly string[];
+  updatedAt: string;
+}
+
+export interface BootstrapTokenRecord {
+  id: BootstrapTokenId;
+  tokenHash: string;
+  expiresAt: string;
+  usedAt: string | null;
+  usedByUserId: UserId | null;
+  createdAt: string;
+}
+
+export interface CreateBootstrapTokenInput {
+  id: BootstrapTokenId;
+  tokenHash: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface WorkspaceInvitationRecord {
+  id: InvitationId;
+  workspaceId: WorkspaceId;
+  email: string;
+  role: WorkspaceRole;
+  tokenHash: string;
+  invitedBy: UserId | null;
+  expiresAt: string;
+  acceptedAt: string | null;
+  acceptedByUserId: UserId | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface CreateWorkspaceInvitationInput {
+  id: InvitationId;
+  workspaceId: WorkspaceId;
+  email: string;
+  role: WorkspaceRole;
+  tokenHash: string;
+  invitedBy: UserId | null;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface PasswordResetTokenRecord {
+  id: PasswordResetTokenId;
+  userId: UserId;
+  workspaceId: WorkspaceId | null;
+  tokenHash: string;
+  issuedBy: UserId | null;
+  expiresAt: string;
+  usedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface CreatePasswordResetTokenInput {
+  id: PasswordResetTokenId;
+  userId: UserId;
+  workspaceId: WorkspaceId | null;
+  tokenHash: string;
+  issuedBy: UserId | null;
+  expiresAt: string;
+  createdAt: string;
+}
+
 export interface WorkspaceRepository {
   create(input: CreateWorkspaceInput): Promise<WorkspaceRecord>;
   findById(id: WorkspaceId): Promise<WorkspaceRecord | null>;
+  findByIdForUpdate?(id: WorkspaceId): Promise<WorkspaceRecord | null>;
   findBySlug(slug: string): Promise<WorkspaceRecord | null>;
   updateName(
     id: WorkspaceId,
@@ -364,6 +448,7 @@ export interface WorkspaceSettingsRepository {
 
 export interface UserRepository {
   findById(id: UserId): Promise<UserRecord | null>;
+  findByIdForUpdate?(id: UserId): Promise<UserRecord | null>;
   findByIds(ids: readonly UserId[]): Promise<Map<UserId, UserRecord>>;
   findByEmail(email: string): Promise<UserRecord | null>;
   findByAuthIdentity(
@@ -372,6 +457,23 @@ export interface UserRepository {
   ): Promise<UserRecord | null>;
   create(input: CreateUserInput): Promise<UserRecord>;
   linkAuthIdentity(input: LinkAuthIdentityInput): Promise<AuthIdentityRecord>;
+  listAuthIdentitiesForUser(userId: UserId): Promise<AuthIdentityRecord[]>;
+  setDisabled(
+    id: UserId,
+    disabledAt: string | null,
+    updatedAt: string,
+  ): Promise<UserRecord | null>;
+  setTokensValidAfter(
+    id: UserId,
+    tokensValidAfter: string | null,
+    updatedAt: string,
+  ): Promise<UserRecord | null>;
+  setInstanceAdmin(
+    id: UserId,
+    isInstanceAdmin: boolean,
+    updatedAt: string,
+  ): Promise<UserRecord | null>;
+  countActiveInstanceAdmins(): Promise<number>;
 }
 
 export interface WorkspaceMembershipRepository {
@@ -380,6 +482,14 @@ export interface WorkspaceMembershipRepository {
     workspaceId: WorkspaceId,
     userId: UserId,
   ): Promise<WorkspaceMembershipRecord | null>;
+  listByWorkspace(workspaceId: WorkspaceId): Promise<WorkspaceMembershipRecord[]>;
+  updateRole(
+    workspaceId: WorkspaceId,
+    userId: UserId,
+    role: WorkspaceRole,
+    updatedAt: string,
+  ): Promise<WorkspaceMembershipRecord | null>;
+  countActiveAdmins(workspaceId: WorkspaceId): Promise<number>;
   deleteByWorkspaceAndUser(
     workspaceId: WorkspaceId,
     userId: UserId,
@@ -405,7 +515,12 @@ export interface ProjectRepository {
     projectId: ProjectId,
     userId: UserId,
   ): Promise<ProjectMembershipRecord | null>;
+  listMemberships(projectId: ProjectId): Promise<ProjectMembershipRecord[]>;
   deleteMembership(projectId: ProjectId, userId: UserId): Promise<boolean>;
+  deleteMembershipsForUserInWorkspace(
+    workspaceId: WorkspaceId,
+    userId: UserId,
+  ): Promise<number>;
 }
 
 export interface ProjectStatusRepository {
@@ -544,6 +659,52 @@ export interface IdempotencyRepository {
   ): Promise<IdempotencyRecord | null>;
 }
 
+export interface InstanceSettingsRepository {
+  get(): Promise<InstanceSettingsRecord>;
+  lockForUpdate?(): Promise<void>;
+  update(input: UpdateInstanceSettingsInput): Promise<InstanceSettingsRecord>;
+}
+
+export interface BootstrapTokenRepository {
+  create(input: CreateBootstrapTokenInput): Promise<BootstrapTokenRecord>;
+  findByHash(tokenHash: string): Promise<BootstrapTokenRecord | null>;
+  consumeByHash(
+    tokenHash: string,
+    usedAt: string,
+    usedByUserId: UserId,
+  ): Promise<BootstrapTokenRecord | null>;
+}
+
+export interface WorkspaceInvitationRepository {
+  create(
+    input: CreateWorkspaceInvitationInput,
+  ): Promise<WorkspaceInvitationRecord>;
+  findById(id: InvitationId): Promise<WorkspaceInvitationRecord | null>;
+  findByHash(tokenHash: string): Promise<WorkspaceInvitationRecord | null>;
+  listByWorkspace(workspaceId: WorkspaceId): Promise<WorkspaceInvitationRecord[]>;
+  revokeById(
+    id: InvitationId,
+    revokedAt: string,
+  ): Promise<WorkspaceInvitationRecord | null>;
+  consumeById(
+    id: InvitationId,
+    acceptedAt: string,
+    acceptedByUserId: UserId,
+  ): Promise<WorkspaceInvitationRecord | null>;
+}
+
+export interface PasswordResetTokenRepository {
+  create(
+    input: CreatePasswordResetTokenInput,
+  ): Promise<PasswordResetTokenRecord>;
+  findByHash(tokenHash: string): Promise<PasswordResetTokenRecord | null>;
+  revokeUnusedForUser(userId: UserId, revokedAt: string): Promise<number>;
+  consumeById(
+    id: PasswordResetTokenId,
+    usedAt: string,
+  ): Promise<PasswordResetTokenRecord | null>;
+}
+
 export interface RealtimeEventRecord {
   seq: number;
   txid: string;
@@ -624,6 +785,10 @@ export interface TransactionRepositories {
   readonly outbox: OutboxRepository;
   readonly idempotency: IdempotencyRepository;
   readonly realtimeEvents: RealtimeEventsRepository;
+  readonly instanceSettings: InstanceSettingsRepository;
+  readonly bootstrapTokens: BootstrapTokenRepository;
+  readonly workspaceInvitations: WorkspaceInvitationRepository;
+  readonly passwordResetTokens: PasswordResetTokenRepository;
 }
 
 /**

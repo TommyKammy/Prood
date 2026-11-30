@@ -3,12 +3,18 @@ import type {
   ProjectDto,
   WorkspaceSettingsDto,
 } from "@prood/contracts";
-import type { StatusId, WorkspaceRole } from "@prood/domain";
+import type { StatusId, UserId, WorkspaceId, WorkspaceRole } from "@prood/domain";
+import { renderAdminSettingsSection } from "./admin-settings-section.js";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
 
 export interface SettingsPanelOptions {
+  userId?: UserId;
   workspaceRole: WorkspaceRole | null;
+  workspaceId?: WorkspaceId;
+  isInstanceAdmin?: boolean;
+  onRefreshSession?: () => void;
+  onReloadWorkspace?: () => void;
   workspaceSettings: WorkspaceSettingsDto | null;
   project: ProjectDto | null;
   devSettings: ProjectDevSettingsResponse | null;
@@ -38,6 +44,18 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
   const isWsAdmin = opts.workspaceRole === "admin";
   const canEditWs =
     isWsAdmin && opts.workspaceSettings !== null && !opts.savingWorkspace;
+  const adminSection = opts.workspaceId
+    ? renderAdminSettingsSection({
+        userId: opts.userId,
+        workspaceId: opts.workspaceId,
+        workspaceRole: opts.workspaceRole,
+        project: opts.project,
+        isInstanceAdmin: opts.isInstanceAdmin === true,
+        i18n: opts.i18n,
+        onRefreshSession: opts.onRefreshSession,
+        onReloadWorkspace: opts.onReloadWorkspace,
+      })
+    : null;
 
   const wsToggle = el("input", {
     type: "checkbox",
@@ -115,6 +133,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
       { cls: "prood-settings-stack", attrs: { "aria-label": t("nav.settings") } },
       wsSection,
       projSection,
+      adminSection,
     );
   }
 
@@ -267,5 +286,6 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
     { cls: "prood-settings-stack", attrs: { "aria-label": t("nav.settings") } },
     wsSection,
     projSection,
+    adminSection,
   );
 }

@@ -31,6 +31,7 @@ import {
 } from "@prood/domain";
 import type { IdGenerator } from "../id.js";
 import type { Clock } from "../index.js";
+import type { AuthPort } from "../auth.js";
 import type {
   IssueKeyNamespaceRecord,
   IssueKeyPrefixRecord,
@@ -67,6 +68,7 @@ export interface WorkUseCaseDeps {
   idGenerator: IdGenerator;
   clock: Clock;
   realtimeHub?: RealtimeHub;
+  auth?: AuthPort;
 }
 
 export const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;

@@ -18,6 +18,7 @@ import { isValidEntityId } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
 import { sleep, type KyselyBackedDatabaseClient } from "@prood/persistence-common";
+import { enableExampleDomainSignups, insertLegacyUser } from "./v12-helpers.js";
 import {
   createPostgresDatabase,
   createPostgresSchema,
@@ -375,18 +376,18 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
         name: "V3 Workspace",
         createdAt: now,
       });
-      await repos.users.create({
-        id: usrId,
-        email: "v3@example.com",
-        displayName: "V3 User",
-        createdAt: now,
-      });
+    });
+    await insertLegacyUser(db, {
+      id: usrId,
+      email: "v3@example.com",
+      displayName: "V3 User",
+      createdAt: now,
     });
 
     const v4 = await db.migrate();
     expect(v4).toEqual({
-      appliedVersions: [4, 5, 6, 7, 8, 9, 10, 11],
-      currentVersion: 11,
+      appliedVersions: [4, 5, 6, 7, 8, 9, 10, 11, 12],
+      currentVersion: 12,
     });
 
     const loaded = await db.uow.run(async (repos) => ({
@@ -401,6 +402,7 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
     const ctx = await createIsolatedOAuthDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
 
     const ids = createSystemIdGenerator();
     const wksId = ids.next("wks");
@@ -644,6 +646,7 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
     const ctx = await createIsolatedOAuthDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
 
     const server = await startTestHttpServer(db, {
       accessTokenExpiresIn: 5,
@@ -751,6 +754,7 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
     const ctx = await createIsolatedOAuthDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
 
     const ids = createSystemIdGenerator();
     const wksId = ids.next("wks");
@@ -988,6 +992,7 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
     const ctx = await createIsolatedOAuthDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startTestHttpServer(db);
 
     const jar = new CookieJar();

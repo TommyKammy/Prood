@@ -3,23 +3,32 @@ import type {
   AppendOutboxEventInput,
   AppendRealtimeEventInput,
   AuthIdentityRecord,
+  BootstrapTokenRecord,
+  BootstrapTokenRepository,
+  CreateBootstrapTokenInput,
   CreateIdempotencyRecordInput,
   CreateIssueKeyNamespaceInput,
   CreateMembershipInput,
+  CreatePasswordResetTokenInput,
   CreateProjectInput,
   CreateProjectStatusInput,
   CreateTaskInput,
   CreateTaskIssueKeyInput,
   CreateUserInput,
   CreateWorkspaceInput,
+  CreateWorkspaceInvitationInput,
   IdempotencyRecord,
   IdempotencyRepository,
+  InstanceSettingsRecord,
+  InstanceSettingsRepository,
   IssueKeyNamespaceRecord,
   IssueKeyPrefixRecord,
   IssueKeyRepository,
   LinkAuthIdentityInput,
   OutboxEventRecord,
   OutboxRepository,
+  PasswordResetTokenRecord,
+  PasswordResetTokenRepository,
   PatchWorkspaceSettingsInput,
   ProjectMembershipRecord,
   ProjectRecord,
@@ -33,6 +42,7 @@ import type {
   TaskRecord,
   TaskRepository,
   TransactionRepositories,
+  UpdateInstanceSettingsInput,
   UpdateIssueKeyNamespaceInput,
   UpdateProjectStatusInput,
   UpdateTaskInput,
@@ -40,6 +50,8 @@ import type {
   UpsertWorkspaceSettingsInput,
   UserRecord,
   UserRepository,
+  WorkspaceInvitationRecord,
+  WorkspaceInvitationRepository,
   WorkspaceMembershipRecord,
   WorkspaceMembershipRepository,
   WorkspaceRecord,
@@ -54,17 +66,21 @@ import {
   DEFAULT_WORKSPACE_TIMEZONE,
   normalizeEmail,
   type ActorType,
+  type BootstrapTokenId,
   type EventChannel,
   type EventId,
   type EventOutcome,
+  type InvitationId,
   type LocaleCode,
   type MembershipId,
   type NamespaceId,
   type OutboxId,
+  type PasswordResetTokenId,
   type ProjectId,
   type ProjectKind,
   type ProjectRole,
   type ProjectVisibility,
+  type SignupMode,
   type StatusCategory,
   type StatusId,
   type TaskPublicId,
@@ -74,10 +90,13 @@ import {
 } from "@prood/domain";
 import type {
   AuthIdentityTable,
+  BootstrapTokenTable,
   IdempotencyRecordTable,
+  InstanceSettingsTable,
   IssueKeyNamespaceTable,
   IssueKeyPrefixTable,
   OutboxEventTable,
+  PasswordResetTokenTable,
   ProodDatabase,
   ProjectMembershipTable,
   ProjectStatusTable,
@@ -85,6 +104,7 @@ import type {
   RealtimeEventTable,
   TaskTable,
   UserTable,
+  WorkspaceInvitationTable,
   WorkspaceMembershipTable,
   WorkspaceSettingsTable,
   WorkspaceTable,
@@ -133,11 +153,14 @@ function toWorkspaceSettingsRecord(
   };
 }
 
-function toUserRecord(row: UserTable): UserRecord {
+function toUserRecord(row: import("kysely").Selectable<UserTable>): UserRecord {
   return {
     id: row.id as UserId,
     email: row.email,
     displayName: row.display_name,
+    disabledAt: row.disabled_at ?? null,
+    isInstanceAdmin: Number(row.is_instance_admin) === 1,
+    tokensValidAfter: row.tokens_valid_after ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -314,6 +337,75 @@ function toIssueKeyPrefixRecord(
   };
 }
 
+const DEFAULT_INSTANCE_SETTINGS_UPDATED_AT = "1970-01-01T00:00:00.000Z";
+
+function parseAllowedDomains(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter((entry): entry is string => typeof entry === "string");
+  } catch {
+    return [];
+  }
+}
+
+function toInstanceSettingsRecord(
+  row: InstanceSettingsTable,
+): InstanceSettingsRecord {
+  return {
+    signupMode: row.signup_mode as SignupMode,
+    allowedDomains: parseAllowedDomains(row.allowed_domains_json),
+    updatedAt: row.updated_at,
+  };
+}
+
+function toBootstrapTokenRecord(row: BootstrapTokenTable): BootstrapTokenRecord {
+  return {
+    id: row.id as BootstrapTokenId,
+    tokenHash: row.token_hash,
+    expiresAt: row.expires_at,
+    usedAt: row.used_at,
+    usedByUserId: row.used_by_user_id as UserId | null,
+    createdAt: row.created_at,
+  };
+}
+
+function toWorkspaceInvitationRecord(
+  row: WorkspaceInvitationTable,
+): WorkspaceInvitationRecord {
+  return {
+    id: row.id as InvitationId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    email: row.email,
+    role: row.role as WorkspaceRole,
+    tokenHash: row.token_hash,
+    invitedBy: row.invited_by as UserId | null,
+    expiresAt: row.expires_at,
+    acceptedAt: row.accepted_at,
+    acceptedByUserId: row.accepted_by_user_id as UserId | null,
+    revokedAt: row.revoked_at,
+    createdAt: row.created_at,
+  };
+}
+
+function toPasswordResetTokenRecord(
+  row: PasswordResetTokenTable,
+): PasswordResetTokenRecord {
+  return {
+    id: row.id as PasswordResetTokenId,
+    userId: row.user_id as UserId,
+    workspaceId: row.workspace_id as WorkspaceId | null,
+    tokenHash: row.token_hash,
+    issuedBy: row.issued_by as UserId | null,
+    expiresAt: row.expires_at,
+    usedAt: row.used_at,
+    revokedAt: row.revoked_at,
+    createdAt: row.created_at,
+  };
+}
+
 function normalizeSlug(slug: string): string {
   return slug.trim().toLowerCase();
 }
@@ -372,6 +464,21 @@ export function createKyselyRepositories(
             .selectAll()
             .where("id", "=", id)
             .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toWorkspaceRecord(row) : null;
+    },
+
+    async findByIdForUpdate(id: WorkspaceId): Promise<WorkspaceRecord | null> {
+      const row = await runQuery(
+        () => {
+          const base = executor
+            .selectFrom("workspaces")
+            .selectAll()
+            .where("id", "=", id);
+          return (driver === "postgres" ? base.forUpdate() : base).executeTakeFirst();
+        },
         mapError,
         assertActive,
       );
@@ -546,6 +653,21 @@ export function createKyselyRepositories(
       return row ? toUserRecord(row) : null;
     },
 
+    async findByIdForUpdate(id: UserId): Promise<UserRecord | null> {
+      const row = await runQuery(
+        () => {
+          const base = executor
+            .selectFrom("users")
+            .selectAll()
+            .where("id", "=", id);
+          return (driver === "postgres" ? base.forUpdate() : base).executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? toUserRecord(row) : null;
+    },
+
     async findByIds(ids: readonly UserId[]): Promise<Map<UserId, UserRecord>> {
       const uniqueIds = Array.from(new Set(ids));
       const result = new Map<UserId, UserRecord>();
@@ -598,6 +720,9 @@ export function createKyselyRepositories(
               "users.id",
               "users.email",
               "users.display_name",
+              "users.disabled_at",
+              "users.is_instance_admin",
+              "users.tokens_valid_after",
               "users.created_at",
               "users.updated_at",
             ])
@@ -620,6 +745,8 @@ export function createKyselyRepositories(
               id: input.id,
               email,
               display_name: input.displayName,
+              disabled_at: null,
+              is_instance_admin: input.isInstanceAdmin ? 1 : 0,
               created_at: input.createdAt,
               updated_at: input.createdAt,
             })
@@ -650,6 +777,102 @@ export function createKyselyRepositories(
         assertActive,
       );
       return toAuthIdentityRecord(row);
+    },
+
+    async listAuthIdentitiesForUser(
+      userId: UserId,
+    ): Promise<AuthIdentityRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("auth_identities")
+            .selectAll()
+            .where("user_id", "=", userId)
+            .orderBy("auth_provider", "asc")
+            .orderBy("auth_subject", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toAuthIdentityRecord);
+    },
+
+    async setDisabled(
+      id: UserId,
+      disabledAt: string | null,
+      updatedAt: string,
+    ): Promise<UserRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("users")
+            .set({ disabled_at: disabledAt, updated_at: updatedAt })
+            .where("id", "=", id)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toUserRecord(row) : null;
+    },
+
+    async setTokensValidAfter(
+      id: UserId,
+      tokensValidAfter: string | null,
+      updatedAt: string,
+    ): Promise<UserRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("users")
+            .set({
+              tokens_valid_after: tokensValidAfter,
+              updated_at: updatedAt,
+            })
+            .where("id", "=", id)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toUserRecord(row) : null;
+    },
+
+    async setInstanceAdmin(
+      id: UserId,
+      isInstanceAdmin: boolean,
+      updatedAt: string,
+    ): Promise<UserRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("users")
+            .set({
+              is_instance_admin: isInstanceAdmin ? 1 : 0,
+              updated_at: updatedAt,
+            })
+            .where("id", "=", id)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toUserRecord(row) : null;
+    },
+
+    async countActiveInstanceAdmins(): Promise<number> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("users")
+            .select((eb) => eb.fn.countAll<number>().as("count"))
+            .where("is_instance_admin", "=", 1)
+            .where("disabled_at", "is", null)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(row?.count ?? 0);
     },
   };
 
@@ -693,6 +916,62 @@ export function createKyselyRepositories(
         assertActive,
       );
       return row ? toWorkspaceMembershipRecord(row) : null;
+    },
+
+    async listByWorkspace(
+      workspaceId: WorkspaceId,
+    ): Promise<WorkspaceMembershipRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("workspace_memberships")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .orderBy("created_at", "asc")
+            .orderBy("id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toWorkspaceMembershipRecord);
+    },
+
+    async updateRole(
+      workspaceId: WorkspaceId,
+      userId: UserId,
+      role: WorkspaceRole,
+      updatedAt: string,
+    ): Promise<WorkspaceMembershipRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("workspace_memberships")
+            .set({ role, updated_at: updatedAt })
+            .where("workspace_id", "=", workspaceId)
+            .where("user_id", "=", userId)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toWorkspaceMembershipRecord(row) : null;
+    },
+
+    async countActiveAdmins(workspaceId: WorkspaceId): Promise<number> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("workspace_memberships")
+            .innerJoin("users", "users.id", "workspace_memberships.user_id")
+            .select((eb) => eb.fn.countAll<number>().as("count"))
+            .where("workspace_memberships.workspace_id", "=", workspaceId)
+            .where("workspace_memberships.role", "=", "admin")
+            .where("users.disabled_at", "is", null)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(row?.count ?? 0);
     },
 
     async deleteByWorkspaceAndUser(
@@ -910,6 +1189,47 @@ export function createKyselyRepositories(
         assertActive,
       );
       return row ? toProjectMembershipRecord(row) : null;
+    },
+
+    async listMemberships(
+      projectId: ProjectId,
+    ): Promise<ProjectMembershipRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("project_memberships")
+            .selectAll()
+            .where("project_id", "=", projectId)
+            .orderBy("created_at", "asc")
+            .orderBy("id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toProjectMembershipRecord);
+    },
+
+    async deleteMembershipsForUserInWorkspace(
+      workspaceId: WorkspaceId,
+      userId: UserId,
+    ): Promise<number> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .deleteFrom("project_memberships")
+            .where("user_id", "=", userId)
+            .where("project_id", "in", (eb) =>
+              eb
+                .selectFrom("projects")
+                .select("id")
+                .where("workspace_id", "=", workspaceId),
+            )
+            .returning("id")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.length;
     },
 
     async deleteMembership(
@@ -3049,6 +3369,338 @@ export function createKyselyRepositories(
     },
   };
 
+  const instanceSettings: InstanceSettingsRepository = {
+    async lockForUpdate(): Promise<void> {
+      if (driver !== "postgres") {
+        return;
+      }
+      await runQuery(
+        () =>
+          executor
+            .selectFrom("instance_settings")
+            .select("id")
+            .where("id", "=", 1)
+            .forUpdate()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+    },
+
+    async get(): Promise<InstanceSettingsRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("instance_settings")
+            .selectAll()
+            .where("id", "=", 1)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (!row) {
+        return {
+          signupMode: "invite_only",
+          allowedDomains: [],
+          updatedAt: DEFAULT_INSTANCE_SETTINGS_UPDATED_AT,
+        };
+      }
+      return toInstanceSettingsRecord(row);
+    },
+
+    async update(
+      input: UpdateInstanceSettingsInput,
+    ): Promise<InstanceSettingsRecord> {
+      const values = {
+        signup_mode: input.signupMode,
+        allowed_domains_json: JSON.stringify(Array.from(input.allowedDomains)),
+        updated_at: input.updatedAt,
+      };
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("instance_settings")
+            .values({ id: 1, ...values })
+            .onConflict((oc) => oc.column("id").doUpdateSet(values))
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toInstanceSettingsRecord(row);
+    },
+  };
+
+  const bootstrapTokens: BootstrapTokenRepository = {
+    async create(
+      input: CreateBootstrapTokenInput,
+    ): Promise<BootstrapTokenRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("bootstrap_tokens")
+            .values({
+              id: input.id,
+              token_hash: input.tokenHash,
+              expires_at: input.expiresAt,
+              used_at: null,
+              used_by_user_id: null,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toBootstrapTokenRecord(row);
+    },
+
+    async findByHash(tokenHash: string): Promise<BootstrapTokenRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("bootstrap_tokens")
+            .selectAll()
+            .where("token_hash", "=", tokenHash)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toBootstrapTokenRecord(row) : null;
+    },
+
+    async consumeByHash(
+      tokenHash: string,
+      usedAt: string,
+      usedByUserId: UserId,
+    ): Promise<BootstrapTokenRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("bootstrap_tokens")
+            .set({ used_at: usedAt, used_by_user_id: usedByUserId })
+            .where("token_hash", "=", tokenHash)
+            .where("used_at", "is", null)
+            .where("expires_at", ">", usedAt)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toBootstrapTokenRecord(row) : null;
+    },
+  };
+
+  const workspaceInvitations: WorkspaceInvitationRepository = {
+    async create(
+      input: CreateWorkspaceInvitationInput,
+    ): Promise<WorkspaceInvitationRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("workspace_invitations")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              email: normalizeEmail(input.email),
+              role: input.role,
+              token_hash: input.tokenHash,
+              invited_by: input.invitedBy,
+              expires_at: input.expiresAt,
+              accepted_at: null,
+              accepted_by_user_id: null,
+              revoked_at: null,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toWorkspaceInvitationRecord(row);
+    },
+
+    async findById(
+      id: InvitationId,
+    ): Promise<WorkspaceInvitationRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("workspace_invitations")
+            .selectAll()
+            .where("id", "=", id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toWorkspaceInvitationRecord(row) : null;
+    },
+
+    async findByHash(
+      tokenHash: string,
+    ): Promise<WorkspaceInvitationRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("workspace_invitations")
+            .selectAll()
+            .where("token_hash", "=", tokenHash)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toWorkspaceInvitationRecord(row) : null;
+    },
+
+    async listByWorkspace(
+      workspaceId: WorkspaceId,
+    ): Promise<WorkspaceInvitationRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("workspace_invitations")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .orderBy("created_at", "desc")
+            .orderBy("id", "desc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toWorkspaceInvitationRecord);
+    },
+
+    async revokeById(
+      id: InvitationId,
+      revokedAt: string,
+    ): Promise<WorkspaceInvitationRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("workspace_invitations")
+            .set({ revoked_at: revokedAt })
+            .where("id", "=", id)
+            .where("accepted_at", "is", null)
+            .where("revoked_at", "is", null)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toWorkspaceInvitationRecord(row) : null;
+    },
+
+    async consumeById(
+      id: InvitationId,
+      acceptedAt: string,
+      acceptedByUserId: UserId,
+    ): Promise<WorkspaceInvitationRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("workspace_invitations")
+            .set({
+              accepted_at: acceptedAt,
+              accepted_by_user_id: acceptedByUserId,
+            })
+            .where("id", "=", id)
+            .where("accepted_at", "is", null)
+            .where("revoked_at", "is", null)
+            .where("expires_at", ">", acceptedAt)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toWorkspaceInvitationRecord(row) : null;
+    },
+  };
+
+  const passwordResetTokens: PasswordResetTokenRepository = {
+    async create(
+      input: CreatePasswordResetTokenInput,
+    ): Promise<PasswordResetTokenRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("password_reset_tokens")
+            .values({
+              id: input.id,
+              user_id: input.userId,
+              workspace_id: input.workspaceId,
+              token_hash: input.tokenHash,
+              issued_by: input.issuedBy,
+              expires_at: input.expiresAt,
+              used_at: null,
+              revoked_at: null,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toPasswordResetTokenRecord(row);
+    },
+
+    async findByHash(
+      tokenHash: string,
+    ): Promise<PasswordResetTokenRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("password_reset_tokens")
+            .selectAll()
+            .where("token_hash", "=", tokenHash)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toPasswordResetTokenRecord(row) : null;
+    },
+
+    async revokeUnusedForUser(
+      userId: UserId,
+      revokedAt: string,
+    ): Promise<number> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .updateTable("password_reset_tokens")
+            .set({ revoked_at: revokedAt })
+            .where("user_id", "=", userId)
+            .where("used_at", "is", null)
+            .where("revoked_at", "is", null)
+            .returning("id")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.length;
+    },
+
+    async consumeById(
+      id: PasswordResetTokenId,
+      usedAt: string,
+    ): Promise<PasswordResetTokenRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("password_reset_tokens")
+            .set({ used_at: usedAt })
+            .where("id", "=", id)
+            .where("used_at", "is", null)
+            .where("revoked_at", "is", null)
+            .where("expires_at", ">", usedAt)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toPasswordResetTokenRecord(row) : null;
+    },
+  };
+
   return {
     automation,
     driver,
@@ -3063,5 +3715,9 @@ export function createKyselyRepositories(
     outbox,
     idempotency,
     realtimeEvents,
+    instanceSettings,
+    bootstrapTokens,
+    workspaceInvitations,
+    passwordResetTokens,
   };
 }

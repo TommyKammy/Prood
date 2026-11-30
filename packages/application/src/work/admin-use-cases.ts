@@ -1,0 +1,3273 @@
+import {
+  CONTRACT_VERSION,
+  type AcceptInvitationRequest,
+  type AcceptInvitationResponse,
+  type AddWorkspaceMemberRequest,
+  type AuthUserSummary,
+  type BootstrapAdminRequest,
+  type BootstrapAdminResponse,
+  type BootstrapStatusResponse,
+  type CompletePasswordResetRequest,
+  type CompletePasswordResetResponse,
+  type CreateProjectStatusRequest,
+  type CreateProjectStatusResponse,
+  type CreateWorkspaceInvitationRequest,
+  type CreateWorkspaceInvitationResponse,
+  type CreateWorkspaceRequest,
+  type CreateWorkspaceResponse,
+  type InstanceSignupPolicyResponse,
+  type IssueBootstrapTokenRequest,
+  type IssueBootstrapTokenResponse,
+  type IssuePasswordResetTokenRequest,
+  type IssuePasswordResetTokenResponse,
+  type ProjectMemberDto,
+  type ProjectMemberListResponse,
+  type ProjectMemberResponse,
+  type RemoveProjectMemberResponse,
+  type RemoveWorkspaceMemberResponse,
+  type RevokeWorkspaceInvitationResponse,
+  type UpdateInstanceSignupPolicyRequest,
+  type UpdateProjectMemberRoleRequest,
+  type UpdateUserDisabledResponse,
+  type UpdateWorkspaceMemberRoleRequest,
+  type UpsertProjectMemberRequest,
+  type WorkspaceInvitationDto,
+  type WorkspaceInvitationListResponse,
+  type WorkspaceMemberDto,
+  type WorkspaceMemberListResponse,
+  type WorkspaceMemberResponse,
+} from "@prood/contracts";
+import {
+  canManageProject,
+  canReadProject,
+  canWriteProjectTasks,
+  DEFAULT_LOCALE,
+  DEFAULT_WORKSPACE_TIMEZONE,
+  extractEmailDomain,
+  isValidEntityId,
+  isValidIanaTimezone,
+  isValidProjectRole,
+  isValidSignupMode,
+  isValidStatusCategory,
+  isValidWorkspaceRole,
+  normalizeEmail,
+  normalizeSignupDomain,
+  normalizeWorkspaceSlug,
+  OUTBOX_SCHEMA_VERSION,
+  resolveEffectiveProjectRole,
+  type AuditActorContext,
+  type BootstrapTokenId,
+  type InvitationId,
+  type PasswordResetTokenId,
+  type ProjectId,
+  type ProjectRole,
+  type SignupMode,
+  type StatusCategory,
+  type UserId,
+  type WorkspaceId,
+  type WorkspaceRole,
+} from "@prood/domain";
+import type {
+  AuthCredentialIdentity,
+  AuthCredentialUserInput,
+  AuthPort,
+  AuthUserTarget,
+} from "../auth.js";
+import type {
+  ProjectRecord,
+  TransactionRepositories,
+  UserRecord,
+  WorkspaceInvitationRecord,
+  WorkspaceMembershipRecord,
+} from "../persistence.js";
+import { resolveActorProjectRole } from "../work-helpers.js";
+import {
+  fail,
+  isPlainObject,
+  RollbackWorkResultError,
+  runWorkTx,
+  toStatusDto,
+  toWorkspaceSettingsDto,
+  type WorkRuntime,
+  type WorkUseCaseResult,
+} from "./shared.js";
+
+const DEFAULT_BOOTSTRAP_TTL_MINUTES = 15;
+const MAX_BOOTSTRAP_TTL_MINUTES = 60;
+const DEFAULT_INVITATION_TTL_HOURS = 24;
+const MAX_INVITATION_TTL_HOURS = 7 * 24;
+const DEFAULT_PASSWORD_RESET_TTL_MINUTES = 30;
+const MAX_PASSWORD_RESET_TTL_MINUTES = 24 * 60;
+const MIN_PASSWORD_LENGTH = 8;
+const MAX_PASSWORD_LENGTH = 128;
+const MAX_NAME_LENGTH = 200;
+const MAX_EMAIL_LENGTH = 254;
+const BASE64_URL_ALPHABET =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+const SYSTEM_ACTOR: AuditActorContext = {
+  userId: null,
+  actorType: "system",
+  channel: "system",
+};
+
+const ANONYMOUS_ACTOR: AuditActorContext = {
+  userId: null,
+  actorType: "anonymous",
+  channel: "web",
+};
+
+export type SignUpDecision =
+  | {
+      allowed: true;
+      reason: "domain" | "invitation";
+      invitationId?: InvitationId;
+    }
+  | {
+      allowed: false;
+      reason:
+        | "invalid_email"
+        | "user_disabled"
+        | "invite_required"
+        | "domain_not_allowed";
+    };
+
+function ok<T>(data: T): WorkUseCaseResult<T> {
+  return { ok: true, data };
+}
+
+function encodeBase64Url(bytes: Uint8Array): string {
+  let result = "";
+  let index = 0;
+  for (; index + 2 < bytes.length; index += 3) {
+    const chunk =
+      (bytes[index]! << 16) | (bytes[index + 1]! << 8) | bytes[index + 2]!;
+    result += BASE64_URL_ALPHABET[(chunk >> 18) & 63]!;
+    result += BASE64_URL_ALPHABET[(chunk >> 12) & 63]!;
+    result += BASE64_URL_ALPHABET[(chunk >> 6) & 63]!;
+    result += BASE64_URL_ALPHABET[chunk & 63]!;
+  }
+  const remaining = bytes.length - index;
+  if (remaining === 1) {
+    const chunk = bytes[index]! << 16;
+    result += BASE64_URL_ALPHABET[(chunk >> 18) & 63]!;
+    result += BASE64_URL_ALPHABET[(chunk >> 12) & 63]!;
+  } else if (remaining === 2) {
+    const chunk = (bytes[index]! << 16) | (bytes[index + 1]! << 8);
+    result += BASE64_URL_ALPHABET[(chunk >> 18) & 63]!;
+    result += BASE64_URL_ALPHABET[(chunk >> 12) & 63]!;
+    result += BASE64_URL_ALPHABET[(chunk >> 6) & 63]!;
+  }
+  return result;
+}
+
+function generateOpaqueToken(): string {
+  const bytes = new Uint8Array(32);
+  globalThis.crypto.getRandomValues(bytes);
+  return encodeBase64Url(bytes);
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  const bytes = new Uint8Array(digest);
+  let hex = "";
+  for (const byte of bytes) {
+    hex += byte.toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+function normalizeValidEmail(raw: unknown): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const email = normalizeEmail(raw);
+  if (email.length === 0 || email.length > MAX_EMAIL_LENGTH) {
+    return null;
+  }
+  return extractEmailDomain(email) ? email : null;
+}
+
+function normalizeName(raw: unknown): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const value = raw.trim();
+  if (value.length === 0 || value.length > MAX_NAME_LENGTH) {
+    return null;
+  }
+  return value;
+}
+
+function normalizePassword(raw: unknown): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  if (
+    raw.length < MIN_PASSWORD_LENGTH ||
+    raw.length > MAX_PASSWORD_LENGTH
+  ) {
+    return null;
+  }
+  return raw;
+}
+
+function normalizeTtl(
+  raw: unknown,
+  defaultValue: number,
+  max: number,
+): number | null {
+  if (raw === undefined || raw === null) {
+    return defaultValue;
+  }
+  if (
+    typeof raw !== "number" ||
+    !Number.isInteger(raw) ||
+    raw < 1 ||
+    raw > max
+  ) {
+    return null;
+  }
+  return raw;
+}
+
+function isoAfterMs(now: Date, milliseconds: number): string {
+  return new Date(now.getTime() + milliseconds).toISOString();
+}
+
+function toAuthUserSummary(user: UserRecord): AuthUserSummary {
+  return {
+    id: user.id,
+    email: user.email,
+    displayName: user.displayName,
+    isInstanceAdmin: user.isInstanceAdmin,
+    disabledAt: user.disabledAt,
+  };
+}
+
+function isActiveUser(user: UserRecord | null): user is UserRecord {
+  return user !== null && user.disabledAt == null;
+}
+
+function isUsableInvitation(
+  invitation: WorkspaceInvitationRecord,
+  nowIso: string,
+): boolean {
+  return (
+    invitation.acceptedAt === null &&
+    invitation.revokedAt === null &&
+    invitation.expiresAt > nowIso
+  );
+}
+
+function toWorkspaceMemberDto(
+  membership: WorkspaceMembershipRecord,
+  user: UserRecord,
+): WorkspaceMemberDto {
+  return {
+    userId: user.id,
+    email: user.email,
+    displayName: user.displayName,
+    role: membership.role,
+    disabledAt: user.disabledAt,
+    createdAt: membership.createdAt,
+    updatedAt: membership.updatedAt,
+  };
+}
+
+function toWorkspaceInvitationDto(
+  invitation: WorkspaceInvitationRecord,
+): WorkspaceInvitationDto {
+  return {
+    id: invitation.id,
+    workspaceId: invitation.workspaceId,
+    email: invitation.email,
+    role: invitation.role,
+    invitedBy: invitation.invitedBy,
+    expiresAt: invitation.expiresAt,
+    acceptedAt: invitation.acceptedAt,
+    acceptedByUserId: invitation.acceptedByUserId,
+    revokedAt: invitation.revokedAt,
+    createdAt: invitation.createdAt,
+  };
+}
+
+function toProjectMemberDto(input: {
+  user: UserRecord;
+  workspaceRole: WorkspaceRole | null;
+  projectRole: ProjectRole | null;
+  projectVisibility: ProjectRecord["visibility"];
+}): ProjectMemberDto {
+  const effectiveRole = resolveEffectiveProjectRole({
+    workspaceRole: input.workspaceRole,
+    projectVisibility: input.projectVisibility,
+    projectMembershipRole: input.projectRole,
+  });
+  return {
+    userId: input.user.id,
+    email: input.user.email,
+    displayName: input.user.displayName,
+    workspaceRole: input.workspaceRole,
+    projectRole: input.projectRole,
+    effectiveRole,
+    assignable: canWriteProjectTasks(effectiveRole),
+  };
+}
+
+function actorForUser(user: UserRecord): AuditActorContext {
+  return {
+    userId: user.id,
+    actorType: "user",
+    channel: "web",
+  };
+}
+
+export function createAdminUseCases(runtime: WorkRuntime) {
+  const { deps, trackedUow, appendOutbox } = runtime;
+
+  function requireAuth(explicit?: AuthPort): AuthPort {
+    const auth = explicit ?? deps.auth;
+    if (!auth) {
+      throw new Error("AuthPort is required for this admin use case");
+    }
+    return auth;
+  }
+
+  function requireCreateCredentialUser(
+    auth: AuthPort,
+  ): (input: AuthCredentialUserInput) => Promise<AuthCredentialIdentity> {
+    if (!auth.createCredentialUser) {
+      throw new Error("AuthPort.createCredentialUser is not implemented");
+    }
+    return (input) => auth.createCredentialUser!(input);
+  }
+
+  function requireSetUserPassword(
+    auth: AuthPort,
+  ): (target: AuthUserTarget, newPassword: string) => Promise<void> {
+    if (!auth.setUserPassword) {
+      throw new Error("AuthPort.setUserPassword is not implemented");
+    }
+    return (target, newPassword) =>
+      auth.setUserPassword!(target, newPassword);
+  }
+
+  function requireRevokeUserSessions(
+    auth: AuthPort,
+  ): (target: AuthUserTarget) => Promise<void> {
+    if (!auth.revokeUserSessions) {
+      throw new Error("AuthPort.revokeUserSessions is not implemented");
+    }
+    return (target) => auth.revokeUserSessions!(target);
+  }
+
+  function isUniqueViolationError(error: unknown): boolean {
+    if (typeof error === "object" && error !== null) {
+      const code = (error as { code?: unknown }).code;
+      if (
+        code === "UNIQUE_VIOLATION" ||
+        code === "SQLITE_CONSTRAINT_UNIQUE" ||
+        code === "23505"
+      ) {
+        return true;
+      }
+    }
+    return (
+      error instanceof Error &&
+      /(?:unique|duplicate|already exists)/i.test(error.message)
+    );
+  }
+
+  async function deleteCredentialBestEffort(
+    auth: AuthPort,
+    identity: AuthCredentialIdentity,
+  ): Promise<void> {
+    if (!auth.deleteCredentialUser) {
+      return;
+    }
+    try {
+      await auth.deleteCredentialUser(identity.authSubject);
+    } catch {
+      // Best-effort orphan cleanup; the primary transaction already failed.
+    }
+  }
+
+  async function findUsableInvitationByToken(
+    repos: TransactionRepositories,
+    token: string,
+    nowIso: string,
+  ): Promise<WorkspaceInvitationRecord | null> {
+    const tokenHash = await sha256Hex(token);
+    const invitation = await repos.workspaceInvitations.findByHash(tokenHash);
+    if (!invitation || !isUsableInvitation(invitation, nowIso)) {
+      return null;
+    }
+    return invitation;
+  }
+
+  async function appendRealtimeChange(
+    repos: TransactionRepositories,
+    input: {
+      workspaceId: WorkspaceId;
+      projectId: ProjectId | null;
+      eventType: string;
+      targetType: string;
+      targetId: string | null;
+      actor: AuditActorContext;
+      payload: Record<string, unknown>;
+    },
+  ): Promise<void> {
+    const nowIso = deps.clock.now().toISOString();
+    await repos.realtimeEvents.append({
+      workspaceId: input.workspaceId,
+      projectId: input.projectId,
+      eventId: deps.idGenerator.next("evt"),
+      eventType: input.eventType,
+      targetType: input.targetType,
+      targetId: input.targetId,
+      payload: {
+        schemaVersion: OUTBOX_SCHEMA_VERSION,
+        workspaceId: input.workspaceId,
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+        ...(input.actor.userId ? { actorUserId: input.actor.userId } : {}),
+        ...input.payload,
+      },
+      occurredAt: nowIso,
+      createdAt: nowIso,
+    });
+  }
+
+  type WorkFailure = Extract<WorkUseCaseResult<unknown>, { ok: false }>;
+
+  async function resolveManagedProject(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    projectId: ProjectId,
+    deniedEventType: string,
+  ): Promise<
+    | { ok: true; project: ProjectRecord }
+    | { ok: false; failure: WorkFailure }
+  > {
+    if (!isValidEntityId("prj", projectId)) {
+      return { ok: false, failure: fail<unknown>(404, "NOT_FOUND", "error.notFound") };
+    }
+    const project = await repos.projects.findById(projectId);
+    if (!project) {
+      return { ok: false, failure: fail<unknown>(404, "NOT_FOUND", "error.notFound") };
+    }
+    const role = await resolveActorProjectRole(repos, actor.userId, project);
+    if (!canReadProject(role)) {
+      return { ok: false, failure: fail<unknown>(404, "NOT_FOUND", "error.notFound") };
+    }
+    if (!canManageProject(role)) {
+      await appendOutbox(repos, {
+        workspaceId: project.workspaceId,
+        projectId: project.id,
+        eventType: deniedEventType,
+        action: deniedEventType,
+        outcome: "denied",
+        actor,
+        targetType: "project",
+        targetId: project.id,
+        reasonCode: "FORBIDDEN",
+        payload: { projectId: project.id },
+      });
+      return { ok: false, failure: fail<unknown>(403, "FORBIDDEN", "error.forbidden") };
+    }
+    return { ok: true, project };
+  }
+
+  return {
+    async getBootstrapStatus(): Promise<BootstrapStatusResponse> {
+      const activeAdmins = await deps.uow.run((repos) =>
+        repos.users.countActiveInstanceAdmins(),
+      );
+      return {
+        contractVersion: CONTRACT_VERSION,
+        initialized: activeAdmins > 0,
+      };
+    },
+
+    async issueBootstrapToken(
+      input: IssueBootstrapTokenRequest = {},
+    ): Promise<WorkUseCaseResult<IssueBootstrapTokenResponse>> {
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const ttlMinutes = normalizeTtl(
+        input.ttlMinutes,
+        DEFAULT_BOOTSTRAP_TTL_MINUTES,
+        MAX_BOOTSTRAP_TTL_MINUTES,
+      );
+      if (ttlMinutes === null) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const now = deps.clock.now();
+      const nowIso = now.toISOString();
+      const token = generateOpaqueToken();
+      const tokenHash = await sha256Hex(token);
+      const expiresAt = isoAfterMs(now, ttlMinutes * 60_000);
+
+      return trackedUow.run(async (repos) => {
+        const activeAdmins = await repos.users.countActiveInstanceAdmins();
+        if (activeAdmins > 0) {
+          await appendOutbox(repos, {
+            workspaceId: null,
+            projectId: null,
+            eventType: "admin.bootstrap_token.denied",
+            action: "admin.bootstrap_token",
+            outcome: "denied",
+            actor: SYSTEM_ACTOR,
+            targetType: "instance",
+            targetId: null,
+            reasonCode: "CONFLICT",
+            payload: { reasonCode: "ALREADY_INITIALIZED" },
+          });
+          return fail(409, "CONFLICT", "error.bootstrapAlreadyInitialized");
+        }
+        const record = await repos.bootstrapTokens.create({
+          id: deps.idGenerator.next("btk") as BootstrapTokenId,
+          tokenHash,
+          expiresAt,
+          createdAt: nowIso,
+        });
+        await appendOutbox(repos, {
+          workspaceId: null,
+          projectId: null,
+          eventType: "admin.bootstrap_token.issued",
+          action: "admin.bootstrap_token",
+          outcome: "succeeded",
+          actor: SYSTEM_ACTOR,
+          targetType: "bootstrap_token",
+          targetId: record.id,
+          reasonCode: null,
+          payload: {
+            bootstrapTokenId: record.id,
+            expiresAt: record.expiresAt,
+          },
+        });
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          bootstrapTokenId: record.id,
+          expiresAt: record.expiresAt,
+          token,
+        });
+      });
+    },
+
+    async bootstrapInitialAdmin(
+      input: BootstrapAdminRequest,
+      authInput?: AuthPort,
+    ): Promise<WorkUseCaseResult<BootstrapAdminResponse>> {
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const token =
+        typeof input.token === "string" ? input.token.trim() : "";
+      const email = normalizeValidEmail(input.email);
+      const displayName = normalizeName(input.displayName);
+      const password = normalizePassword(input.password);
+      if (!token || !email || !displayName || !password) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const auth = requireAuth(authInput);
+      const createCredentialUser = requireCreateCredentialUser(auth);
+      const tokenHash = await sha256Hex(token);
+      const nowIso = deps.clock.now().toISOString();
+
+      const validation = await trackedUow.run(async (repos) => {
+        const activeAdmins = await repos.users.countActiveInstanceAdmins();
+        if (activeAdmins > 0) {
+          await appendOutbox(repos, {
+            workspaceId: null,
+            projectId: null,
+            eventType: "admin.bootstrap.denied",
+            action: "admin.bootstrap",
+            outcome: "denied",
+            actor: ANONYMOUS_ACTOR,
+            targetType: "instance",
+            targetId: null,
+            reasonCode: "CONFLICT",
+            payload: { reasonCode: "ALREADY_INITIALIZED" },
+          });
+          return {
+            ok: false as const,
+            failure: fail<BootstrapAdminResponse>(
+              409,
+              "CONFLICT",
+              "error.bootstrapAlreadyInitialized",
+            ),
+          };
+        }
+        const existingToken = await repos.bootstrapTokens.findByHash(tokenHash);
+        if (
+          !existingToken ||
+          existingToken.usedAt !== null ||
+          existingToken.expiresAt <= nowIso
+        ) {
+          await appendOutbox(repos, {
+            workspaceId: null,
+            projectId: null,
+            eventType: "admin.bootstrap.denied",
+            action: "admin.bootstrap",
+            outcome: "denied",
+            actor: ANONYMOUS_ACTOR,
+            targetType: "bootstrap_token",
+            targetId: existingToken?.id ?? null,
+            reasonCode: "FORBIDDEN",
+            payload: { reasonCode: "INVALID_BOOTSTRAP_TOKEN" },
+          });
+          return {
+            ok: false as const,
+            failure: fail<BootstrapAdminResponse>(
+              403,
+              "FORBIDDEN",
+              "error.invalidBootstrapToken",
+            ),
+          };
+        }
+        const existingUser = await repos.users.findByEmail(email);
+        if (existingUser) {
+          await appendOutbox(repos, {
+            workspaceId: null,
+            projectId: null,
+            eventType: "admin.bootstrap.denied",
+            action: "admin.bootstrap",
+            outcome: "denied",
+            actor: ANONYMOUS_ACTOR,
+            targetType: "user",
+            targetId: existingUser.id,
+            reasonCode: "CONFLICT",
+            payload: { reasonCode: "USER_ALREADY_EXISTS" },
+          });
+          return {
+            ok: false as const,
+            failure: fail<BootstrapAdminResponse>(
+              409,
+              "CONFLICT",
+              "error.userExists",
+            ),
+          };
+        }
+        return { ok: true as const };
+      });
+      if (!validation.ok) {
+        return validation.failure;
+      }
+
+      // AuthPort may write through the same SQLite connection, so it must run
+      // strictly outside the UnitOfWork transaction to avoid deadlocking.
+      let identity: AuthCredentialIdentity;
+      try {
+        identity = await createCredentialUser({
+          email,
+          displayName,
+          password,
+          emailVerified: true,
+        });
+      } catch (error) {
+        if (isUniqueViolationError(error)) {
+          return fail(409, "CONFLICT", "error.userExists");
+        }
+        throw error;
+      }
+
+      let result: WorkUseCaseResult<BootstrapAdminResponse>;
+      try {
+        result = await runWorkTx<BootstrapAdminResponse>(
+          trackedUow,
+          async (repos) => {
+            await repos.instanceSettings.lockForUpdate?.();
+            const activeAdmins = await repos.users.countActiveInstanceAdmins();
+            if (activeAdmins > 0) {
+              return fail<BootstrapAdminResponse>(
+                409,
+                "CONFLICT",
+                "error.bootstrapAlreadyInitialized",
+              );
+            }
+            const existingToken =
+              await repos.bootstrapTokens.findByHash(tokenHash);
+            if (
+              !existingToken ||
+              existingToken.usedAt !== null ||
+              existingToken.expiresAt <= nowIso
+            ) {
+              return fail<BootstrapAdminResponse>(
+                403,
+                "FORBIDDEN",
+                "error.invalidBootstrapToken",
+              );
+            }
+            const userId = deps.idGenerator.next("usr");
+            const user = await repos.users.create({
+              id: userId,
+              email,
+              displayName,
+              isInstanceAdmin: true,
+              createdAt: nowIso,
+            });
+            const consumed = await repos.bootstrapTokens.consumeByHash(
+              tokenHash,
+              nowIso,
+              user.id,
+            );
+            if (!consumed) {
+              throw new RollbackWorkResultError(
+                fail<BootstrapAdminResponse>(
+                  403,
+                  "FORBIDDEN",
+                  "error.invalidBootstrapToken",
+                ),
+              );
+            }
+            await repos.users.linkAuthIdentity({
+              authProvider: identity.authProvider,
+              authSubject: identity.authSubject,
+              userId: user.id,
+              createdAt: nowIso,
+            });
+            await appendOutbox(repos, {
+              workspaceId: null,
+              projectId: null,
+              eventType: "admin.bootstrap.completed",
+              action: "admin.bootstrap",
+              outcome: "succeeded",
+              actor: actorForUser(user),
+              targetType: "user",
+              targetId: user.id,
+              reasonCode: null,
+              payload: {
+                userId: user.id,
+                isInstanceAdmin: true,
+              },
+            });
+            return ok<BootstrapAdminResponse>({
+              contractVersion: CONTRACT_VERSION,
+              user: toAuthUserSummary(user),
+            });
+          },
+        );
+      } catch (error) {
+        await deleteCredentialBestEffort(auth, identity);
+        if (isUniqueViolationError(error)) {
+          return fail(409, "CONFLICT", "error.userExists");
+        }
+        throw error;
+      }
+      if (!result.ok) {
+        await deleteCredentialBestEffort(auth, identity);
+        return result;
+      }
+      return result;
+    },
+
+    async createInitialAdminDirect(
+      input: Omit<BootstrapAdminRequest, "token"> & { token?: string },
+      authInput?: AuthPort,
+    ): Promise<WorkUseCaseResult<BootstrapAdminResponse>> {
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const email = normalizeValidEmail(input.email);
+      const displayName = normalizeName(input.displayName);
+      const password = normalizePassword(input.password);
+      if (!email || !displayName || !password) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const auth = requireAuth(authInput);
+      const createCredentialUser = requireCreateCredentialUser(auth);
+      const nowIso = deps.clock.now().toISOString();
+
+      const validation = await trackedUow.run(async (repos) => {
+        const activeAdmins = await repos.users.countActiveInstanceAdmins();
+        if (activeAdmins > 0) {
+          return {
+            ok: false as const,
+            failure: fail<BootstrapAdminResponse>(
+              409,
+              "CONFLICT",
+              "error.bootstrapAlreadyInitialized",
+            ),
+          };
+        }
+        const existingUser = await repos.users.findByEmail(email);
+        if (existingUser) {
+          return {
+            ok: false as const,
+            failure: fail<BootstrapAdminResponse>(
+              409,
+              "CONFLICT",
+              "error.userExists",
+            ),
+          };
+        }
+        return { ok: true as const };
+      });
+      if (!validation.ok) {
+        return validation.failure;
+      }
+
+      // AuthPort must run outside the transaction (single-connection SQLite).
+      let identity: AuthCredentialIdentity;
+      try {
+        identity = await createCredentialUser({
+          email,
+          displayName,
+          password,
+          emailVerified: true,
+        });
+      } catch (error) {
+        if (isUniqueViolationError(error)) {
+          return fail(409, "CONFLICT", "error.userExists");
+        }
+        throw error;
+      }
+
+      let result: WorkUseCaseResult<BootstrapAdminResponse>;
+      try {
+        result = await runWorkTx<BootstrapAdminResponse>(
+          trackedUow,
+          async (repos) => {
+            await repos.instanceSettings.lockForUpdate?.();
+            const activeAdmins = await repos.users.countActiveInstanceAdmins();
+            if (activeAdmins > 0) {
+              return fail<BootstrapAdminResponse>(
+                409,
+                "CONFLICT",
+                "error.bootstrapAlreadyInitialized",
+              );
+            }
+            const existingUser = await repos.users.findByEmail(email);
+            if (existingUser) {
+              return fail<BootstrapAdminResponse>(
+                409,
+                "CONFLICT",
+                "error.userExists",
+              );
+            }
+            const user = await repos.users.create({
+              id: deps.idGenerator.next("usr"),
+              email,
+              displayName,
+              isInstanceAdmin: true,
+              createdAt: nowIso,
+            });
+            await repos.users.linkAuthIdentity({
+              authProvider: identity.authProvider,
+              authSubject: identity.authSubject,
+              userId: user.id,
+              createdAt: nowIso,
+            });
+            await appendOutbox(repos, {
+              workspaceId: null,
+              projectId: null,
+              eventType: "admin.created",
+              action: "admin.create",
+              outcome: "succeeded",
+              actor: actorForUser(user),
+              targetType: "user",
+              targetId: user.id,
+              reasonCode: null,
+              payload: { userId: user.id, isInstanceAdmin: true },
+            });
+            return ok<BootstrapAdminResponse>({
+              contractVersion: CONTRACT_VERSION,
+              user: toAuthUserSummary(user),
+            });
+          },
+        );
+      } catch (error) {
+        await deleteCredentialBestEffort(auth, identity);
+        if (isUniqueViolationError(error)) {
+          return fail(409, "CONFLICT", "error.userExists");
+        }
+        throw error;
+      }
+      if (!result.ok) {
+        await deleteCredentialBestEffort(auth, identity);
+        return result;
+      }
+      return result;
+    },
+
+    async getInstanceSignupPolicy(
+      _actor?: AuditActorContext,
+    ): Promise<InstanceSignupPolicyResponse> {
+      const settings = await deps.uow.run((repos) =>
+        repos.instanceSettings.get(),
+      );
+      return {
+        contractVersion: CONTRACT_VERSION,
+        policy: {
+          signupMode: settings.signupMode,
+          allowedDomains: settings.allowedDomains,
+          updatedAt: settings.updatedAt,
+        },
+      };
+    },
+
+    async updateInstanceSignupPolicy(
+      actor: AuditActorContext,
+      input: UpdateInstanceSignupPolicyRequest,
+    ): Promise<WorkUseCaseResult<InstanceSignupPolicyResponse>> {
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const signupMode = input.signupMode;
+      if (typeof signupMode !== "string" || !isValidSignupMode(signupMode)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const rawDomains = input.allowedDomains;
+      if (rawDomains !== undefined && !Array.isArray(rawDomains)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      let requestedDomains: string[] | undefined;
+      if (Array.isArray(rawDomains)) {
+        const normalized: string[] = [];
+        for (const entry of rawDomains) {
+          if (typeof entry !== "string") {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          const domain = normalizeSignupDomain(entry);
+          if (!domain) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          if (!normalized.includes(domain)) {
+            normalized.push(domain);
+          }
+        }
+        requestedDomains = normalized;
+      }
+      const nowIso = deps.clock.now().toISOString();
+
+      return trackedUow.run(async (repos) => {
+        const actorUser = actor.userId
+          ? await repos.users.findById(actor.userId)
+          : null;
+        if (!isActiveUser(actorUser) || !actorUser.isInstanceAdmin) {
+          await appendOutbox(repos, {
+            workspaceId: null,
+            projectId: null,
+            eventType: "instance.signup_policy.update.denied",
+            action: "instance.signup_policy.update",
+            outcome: "denied",
+            actor,
+            targetType: "instance",
+            targetId: null,
+            reasonCode: "FORBIDDEN",
+            payload: { reasonCode: "FORBIDDEN" },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const current = await repos.instanceSettings.get();
+        const allowedDomains =
+          requestedDomains ?? current.allowedDomains;
+        if (signupMode === "allowed_domains" && allowedDomains.length === 0) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        const updated = await repos.instanceSettings.update({
+          signupMode: signupMode as SignupMode,
+          allowedDomains,
+          updatedAt: nowIso,
+        });
+        await appendOutbox(repos, {
+          workspaceId: null,
+          projectId: null,
+          eventType: "instance.signup_policy.updated",
+          action: "instance.signup_policy.update",
+          outcome: "succeeded",
+          actor,
+          targetType: "instance",
+          targetId: null,
+          reasonCode: null,
+          payload: {
+            signupMode: updated.signupMode,
+            allowedDomains: updated.allowedDomains,
+          },
+        });
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          policy: {
+            signupMode: updated.signupMode,
+            allowedDomains: updated.allowedDomains,
+            updatedAt: updated.updatedAt,
+          },
+        });
+      });
+    },
+
+    async checkSignUpAllowed(input: {
+      email: string;
+      inviteToken?: string;
+    }): Promise<SignUpDecision> {
+      if (!isPlainObject(input)) {
+        return { allowed: false, reason: "invalid_email" };
+      }
+      const email = normalizeValidEmail(input.email);
+      if (!email) {
+        return { allowed: false, reason: "invalid_email" };
+      }
+      const nowIso = deps.clock.now().toISOString();
+      return deps.uow.run(async (repos) => {
+        const existingUser = await repos.users.findByEmail(email);
+        if (existingUser && existingUser.disabledAt != null) {
+          return { allowed: false, reason: "user_disabled" } as const;
+        }
+        const settings = await repos.instanceSettings.get();
+        const inviteToken =
+          typeof input.inviteToken === "string"
+            ? input.inviteToken.trim()
+            : "";
+        const invitation = inviteToken
+          ? await findUsableInvitationByToken(repos, inviteToken, nowIso)
+          : null;
+        const invitationMatches =
+          invitation !== null &&
+          normalizeEmail(invitation.email) === email;
+
+        if (
+          settings.signupMode === "allowed_domains" &&
+          settings.allowedDomains.includes(extractEmailDomain(email)!)
+        ) {
+          return { allowed: true, reason: "domain" } as const;
+        }
+        if (invitation && invitationMatches) {
+          return {
+            allowed: true,
+            reason: "invitation",
+            invitationId: invitation.id,
+          } as const;
+        }
+        return {
+          allowed: false,
+          reason:
+            settings.signupMode === "invite_only"
+              ? ("invite_required" as const)
+              : ("domain_not_allowed" as const),
+        };
+      });
+    },
+
+    async createWorkspace(
+      actor: AuditActorContext,
+      input: CreateWorkspaceRequest,
+    ): Promise<WorkUseCaseResult<CreateWorkspaceResponse>> {
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const name = normalizeName(input.name);
+      if (!name) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const rawSlug =
+        typeof input.slug === "string" && input.slug.trim().length > 0
+          ? input.slug
+          : name
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, "-")
+              .replace(/^-+|-+$/g, "");
+      const slug = normalizeWorkspaceSlug(rawSlug);
+      if (!slug) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (input.defaultLocale !== undefined && typeof input.defaultLocale !== "string") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const defaultLocale =
+        typeof input.defaultLocale === "string" && input.defaultLocale.trim()
+          ? input.defaultLocale
+          : DEFAULT_LOCALE;
+      if (input.timezone !== undefined && typeof input.timezone !== "string") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const timezone =
+        typeof input.timezone === "string" && input.timezone.trim()
+          ? input.timezone
+          : DEFAULT_WORKSPACE_TIMEZONE;
+      if (!isValidIanaTimezone(timezone)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const nowIso = deps.clock.now().toISOString();
+
+      return trackedUow.run(async (repos) => {
+        const actorUser = actor.userId
+          ? await repos.users.findById(actor.userId)
+          : null;
+        if (!isActiveUser(actorUser)) {
+          await appendOutbox(repos, {
+            workspaceId: null,
+            projectId: null,
+            eventType: "workspace.create.denied",
+            action: "workspace.create",
+            outcome: "denied",
+            actor,
+            targetType: "workspace",
+            targetId: null,
+            reasonCode: "FORBIDDEN",
+            payload: { name, slug },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const summaries = await repos.memberships.listSummariesForUser(
+          actorUser.id,
+        );
+        const existingWorkspaceAdmin = summaries.some(
+          (membership) => membership.role === "admin",
+        );
+        if (!actorUser.isInstanceAdmin && !existingWorkspaceAdmin) {
+          await appendOutbox(repos, {
+            workspaceId: null,
+            projectId: null,
+            eventType: "workspace.create.denied",
+            action: "workspace.create",
+            outcome: "denied",
+            actor,
+            targetType: "workspace",
+            targetId: null,
+            reasonCode: "FORBIDDEN",
+            payload: { name, slug },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const duplicate = await repos.workspaces.findBySlug(slug);
+        if (duplicate) {
+          return fail(409, "CONFLICT", "error.workspaceSlugTaken");
+        }
+
+        const workspace = await repos.workspaces.create({
+          id: deps.idGenerator.next("wks"),
+          slug,
+          name,
+          createdAt: nowIso,
+        });
+        const settings = await repos.workspaceSettings.upsert({
+          workspaceId: workspace.id,
+          defaultLocale,
+          devProjectsEnabled: false,
+          timezone,
+          updatedAt: nowIso,
+        });
+        const membership = await repos.memberships.create({
+          id: deps.idGenerator.next("mbr"),
+          workspaceId: workspace.id,
+          userId: actorUser.id,
+          role: "admin",
+          createdAt: nowIso,
+        });
+        await appendOutbox(repos, {
+          workspaceId: workspace.id,
+          projectId: null,
+          eventType: "workspace.created",
+          action: "workspace.create",
+          outcome: "succeeded",
+          actor,
+          targetType: "workspace",
+          targetId: workspace.id,
+          reasonCode: null,
+          payload: {
+            workspaceId: workspace.id,
+            slug: workspace.slug,
+            name: workspace.name,
+          },
+        });
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          workspace: {
+            id: workspace.id,
+            slug: workspace.slug,
+            name: workspace.name,
+          },
+          membership: { id: membership.id, role: membership.role },
+          settings: toWorkspaceSettingsDto(
+            workspace.id,
+            settings,
+            nowIso,
+          ),
+        });
+      });
+    },
+
+    async listWorkspaceMembers(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+    ): Promise<WorkUseCaseResult<WorkspaceMemberListResponse>> {
+      if (!isValidEntityId("wks", workspaceId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      return trackedUow.run(async (repos) => {
+        const actorUser = actor.userId
+          ? await repos.users.findById(actor.userId)
+          : null;
+        if (!isActiveUser(actorUser)) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const actorMembership = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          actorUser.id,
+        );
+        if (!actorMembership) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const memberships = await repos.memberships.listByWorkspace(workspaceId);
+        const usersById = await repos.users.findByIds(
+          memberships.map((membership) => membership.userId),
+        );
+        const members: WorkspaceMemberDto[] = [];
+        for (const membership of memberships) {
+          const user = usersById.get(membership.userId);
+          if (user) {
+            members.push(toWorkspaceMemberDto(membership, user));
+          }
+        }
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          workspaceId,
+          members,
+        });
+      });
+    },
+
+    async addWorkspaceMember(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      input: AddWorkspaceMemberRequest,
+    ): Promise<WorkUseCaseResult<WorkspaceMemberResponse>> {
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const role = input.role ?? "member";
+      if (typeof role !== "string" || !isValidWorkspaceRole(role)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const rawUserId =
+        typeof input.userId === "string" ? input.userId.trim() : "";
+      const rawEmail =
+        typeof input.email === "string" ? input.email.trim() : "";
+      if (!rawUserId && !rawEmail) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (rawUserId && !isValidEntityId("usr", rawUserId)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const email = rawEmail ? normalizeValidEmail(rawEmail) : null;
+      if (rawEmail && !email) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const nowIso = deps.clock.now().toISOString();
+
+      const result = await runWorkTx(trackedUow, async (repos) => {
+        const actorUser = actor.userId
+          ? await repos.users.findById(actor.userId)
+          : null;
+        if (!isActiveUser(actorUser)) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const actorMembership = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          actorUser.id,
+        );
+        if (!actorMembership || actorMembership.role !== "admin") {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const targetUser = rawUserId
+          ? await repos.users.findById(rawUserId as UserId)
+          : await repos.users.findByEmail(email!);
+        if (!targetUser) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (!isActiveUser(targetUser)) {
+          return fail(409, "CONFLICT", "error.userDisabled");
+        }
+        const existing = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          targetUser.id,
+        );
+        if (existing) {
+          return fail(409, "CONFLICT", "error.alreadyWorkspaceMember");
+        }
+        const membership = await repos.memberships.create({
+          id: deps.idGenerator.next("mbr"),
+          workspaceId,
+          userId: targetUser.id,
+          role,
+          createdAt: nowIso,
+        });
+        await appendOutbox(repos, {
+          workspaceId,
+          projectId: null,
+          eventType: "workspace.member.added",
+          action: "workspace.member.add",
+          outcome: "succeeded",
+          actor,
+          targetType: "user",
+          targetId: targetUser.id,
+          reasonCode: null,
+          payload: {
+            workspaceId,
+            userId: targetUser.id,
+            role: membership.role,
+          },
+        });
+        await appendRealtimeChange(repos, {
+          workspaceId,
+          projectId: null,
+          eventType: "workspace.member.updated",
+          targetType: "user",
+          targetId: targetUser.id,
+          actor,
+          payload: { userId: targetUser.id, role: membership.role },
+        });
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          member: toWorkspaceMemberDto(membership, targetUser),
+        });
+      });
+      if (result.ok) {
+        deps.realtimeHub?.notify(workspaceId);
+      }
+      return result;
+    },
+
+    async updateWorkspaceMemberRole(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      targetUserId: UserId,
+      input: UpdateWorkspaceMemberRoleRequest,
+    ): Promise<WorkUseCaseResult<WorkspaceMemberResponse>> {
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const role = input.role;
+      if (typeof role !== "string" || !isValidWorkspaceRole(role)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const nowIso = deps.clock.now().toISOString();
+
+      const result = await trackedUow.run(async (repos) => {
+        // Lock the workspace row so concurrent admin demotions/removals/disables serialize.
+        const lockedWorkspace = await (repos.workspaces.findByIdForUpdate
+          ? repos.workspaces.findByIdForUpdate(workspaceId)
+          : repos.workspaces.findById(workspaceId));
+        if (!lockedWorkspace) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const actorUser = actor.userId
+          ? await repos.users.findById(actor.userId)
+          : null;
+        if (!isActiveUser(actorUser)) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const actorMembership = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          actorUser.id,
+        );
+        if (!actorMembership || actorMembership.role !== "admin") {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const targetMembership =
+          await repos.memberships.findByWorkspaceAndUser(
+            workspaceId,
+            targetUserId,
+          );
+        if (!targetMembership) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const targetUser = await repos.users.findById(targetUserId);
+        if (!targetUser) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (
+          targetMembership.role === "admin" &&
+          role !== "admin" &&
+          targetUser.disabledAt === null
+        ) {
+          const activeAdmins = await repos.memberships.countActiveAdmins(
+            workspaceId,
+          );
+          if (activeAdmins <= 1) {
+            await appendOutbox(repos, {
+              workspaceId,
+              projectId: null,
+              eventType: "workspace.member.updated",
+              action: "workspace.member.role_update",
+              outcome: "denied",
+              actor,
+              targetType: "user",
+              targetId: targetUserId,
+              reasonCode: "CONFLICT",
+              payload: { reasonCode: "LAST_WORKSPACE_ADMIN" },
+            });
+            return fail(409, "CONFLICT", "error.lastWorkspaceAdmin");
+          }
+        }
+        const updated = await repos.memberships.updateRole(
+          workspaceId,
+          targetUserId,
+          role,
+          nowIso,
+        );
+        if (!updated) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        await appendOutbox(repos, {
+          workspaceId,
+          projectId: null,
+          eventType: "workspace.member.role_updated",
+          action: "workspace.member.role_update",
+          outcome: "succeeded",
+          actor,
+          targetType: "user",
+          targetId: targetUserId,
+          reasonCode: null,
+          payload: {
+            workspaceId,
+            userId: targetUserId,
+            role: updated.role,
+            previousRole: targetMembership.role,
+          },
+        });
+        await appendRealtimeChange(repos, {
+          workspaceId,
+          projectId: null,
+          eventType: "workspace.member.updated",
+          targetType: "user",
+          targetId: targetUserId,
+          actor,
+          payload: { userId: targetUserId, role: updated.role },
+        });
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          member: toWorkspaceMemberDto(updated, targetUser),
+        });
+      });
+      if (result.ok) {
+        deps.realtimeHub?.notify(workspaceId);
+      }
+      return result;
+    },
+
+    async removeWorkspaceMember(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      targetUserId: UserId,
+    ): Promise<WorkUseCaseResult<RemoveWorkspaceMemberResponse>> {
+      const result = await trackedUow.run(async (repos) => {
+        // Lock the workspace row so concurrent admin removals/demotions/disables serialize.
+        const lockedWorkspace = await (repos.workspaces.findByIdForUpdate
+          ? repos.workspaces.findByIdForUpdate(workspaceId)
+          : repos.workspaces.findById(workspaceId));
+        if (!lockedWorkspace) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const actorUser = actor.userId
+          ? await repos.users.findById(actor.userId)
+          : null;
+        if (!isActiveUser(actorUser)) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const actorMembership = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          actorUser.id,
+        );
+        if (!actorMembership || actorMembership.role !== "admin") {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const targetMembership =
+          await repos.memberships.findByWorkspaceAndUser(
+            workspaceId,
+            targetUserId,
+          );
+        if (!targetMembership) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const targetUser = await repos.users.findById(targetUserId);
+        if (
+          targetMembership.role === "admin" &&
+          targetUser?.disabledAt === null
+        ) {
+          const activeAdmins = await repos.memberships.countActiveAdmins(
+            workspaceId,
+          );
+          if (activeAdmins <= 1) {
+            await appendOutbox(repos, {
+              workspaceId,
+              projectId: null,
+              eventType: "workspace.member.updated",
+              action: "workspace.member.remove",
+              outcome: "denied",
+              actor,
+              targetType: "user",
+              targetId: targetUserId,
+              reasonCode: "CONFLICT",
+              payload: { reasonCode: "LAST_WORKSPACE_ADMIN" },
+            });
+            return fail(409, "CONFLICT", "error.lastWorkspaceAdmin");
+          }
+        }
+        const removed = await repos.memberships.deleteByWorkspaceAndUser(
+          workspaceId,
+          targetUserId,
+        );
+        if (!removed) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const removedProjectMemberships =
+          await repos.projects.deleteMembershipsForUserInWorkspace(
+            workspaceId,
+            targetUserId,
+          );
+        await appendOutbox(repos, {
+          workspaceId,
+          projectId: null,
+          eventType: "workspace.member.removed",
+          action: "workspace.member.remove",
+          outcome: "succeeded",
+          actor,
+          targetType: "user",
+          targetId: targetUserId,
+          reasonCode: null,
+          payload: {
+            workspaceId,
+            userId: targetUserId,
+            removedProjectMemberships,
+          },
+        });
+        await appendRealtimeChange(repos, {
+          workspaceId,
+          projectId: null,
+          eventType: "workspace.member.updated",
+          targetType: "user",
+          targetId: targetUserId,
+          actor,
+          payload: {
+            userId: targetUserId,
+            removed: true,
+            removedProjectMemberships,
+          },
+        });
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          workspaceId,
+          removedUserId: targetUserId,
+        });
+      });
+      if (result.ok) {
+        deps.realtimeHub?.notify(workspaceId);
+      }
+      return result;
+    },
+
+    async createWorkspaceInvitation(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      input: CreateWorkspaceInvitationRequest,
+    ): Promise<WorkUseCaseResult<CreateWorkspaceInvitationResponse>> {
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const email = normalizeValidEmail(input.email);
+      if (!email) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const role = input.role ?? "member";
+      if (typeof role !== "string" || !isValidWorkspaceRole(role)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const ttlHours = normalizeTtl(
+        input.ttlHours,
+        DEFAULT_INVITATION_TTL_HOURS,
+        MAX_INVITATION_TTL_HOURS,
+      );
+      if (ttlHours === null) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const now = deps.clock.now();
+      const nowIso = now.toISOString();
+      const expiresAt = isoAfterMs(now, ttlHours * 60 * 60_000);
+      const token = generateOpaqueToken();
+      const tokenHash = await sha256Hex(token);
+
+      return trackedUow.run(async (repos) => {
+        const actorUser = actor.userId
+          ? await repos.users.findById(actor.userId)
+          : null;
+        if (!isActiveUser(actorUser)) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const actorMembership = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          actorUser.id,
+        );
+        if (!actorMembership || actorMembership.role !== "admin") {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const invitation = await repos.workspaceInvitations.create({
+          id: deps.idGenerator.next("inv") as InvitationId,
+          workspaceId,
+          email,
+          role,
+          tokenHash,
+          invitedBy: actorUser.id,
+          expiresAt,
+          createdAt: nowIso,
+        });
+        await appendOutbox(repos, {
+          workspaceId,
+          projectId: null,
+          eventType: "workspace.invitation.created",
+          action: "workspace.invitation.create",
+          outcome: "succeeded",
+          actor,
+          targetType: "invitation",
+          targetId: invitation.id,
+          reasonCode: null,
+          payload: {
+            invitationId: invitation.id,
+            email: invitation.email,
+            role: invitation.role,
+            expiresAt: invitation.expiresAt,
+          },
+        });
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          invitation: toWorkspaceInvitationDto(invitation),
+          token,
+        });
+      });
+    },
+
+    async listWorkspaceInvitations(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+    ): Promise<WorkUseCaseResult<WorkspaceInvitationListResponse>> {
+      return trackedUow.run(async (repos) => {
+        const actorUser = actor.userId
+          ? await repos.users.findById(actor.userId)
+          : null;
+        if (!isActiveUser(actorUser)) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const actorMembership = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          actorUser.id,
+        );
+        if (!actorMembership || actorMembership.role !== "admin") {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const invitations =
+          await repos.workspaceInvitations.listByWorkspace(workspaceId);
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          workspaceId,
+          invitations: invitations.map(toWorkspaceInvitationDto),
+        });
+      });
+    },
+
+    async revokeWorkspaceInvitation(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      invitationId: InvitationId,
+    ): Promise<WorkUseCaseResult<RevokeWorkspaceInvitationResponse>> {
+      const nowIso = deps.clock.now().toISOString();
+      return trackedUow.run(async (repos) => {
+        const actorUser = actor.userId
+          ? await repos.users.findById(actor.userId)
+          : null;
+        if (!isActiveUser(actorUser)) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const actorMembership = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          actorUser.id,
+        );
+        if (!actorMembership || actorMembership.role !== "admin") {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const invitation =
+          await repos.workspaceInvitations.findById(invitationId);
+        if (!invitation || invitation.workspaceId !== workspaceId) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const revoked = await repos.workspaceInvitations.revokeById(
+          invitationId,
+          nowIso,
+        );
+        if (!revoked) {
+          return fail(409, "CONFLICT", "error.invitationNotRevocable");
+        }
+        await appendOutbox(repos, {
+          workspaceId,
+          projectId: null,
+          eventType: "workspace.invitation.revoked",
+          action: "workspace.invitation.revoke",
+          outcome: "succeeded",
+          actor,
+          targetType: "invitation",
+          targetId: revoked.id,
+          reasonCode: null,
+          payload: { invitationId: revoked.id, email: revoked.email },
+        });
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          invitationId: revoked.id,
+          revoked: true,
+        });
+      });
+    },
+
+    async acceptInvitation(
+      input: AcceptInvitationRequest & { existingActor?: AuditActorContext },
+      authInput?: AuthPort,
+    ): Promise<WorkUseCaseResult<AcceptInvitationResponse>> {
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const token =
+        typeof input.token === "string" ? input.token.trim() : "";
+      if (!token) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const nowIso = deps.clock.now().toISOString();
+
+      if (input.existingActor) {
+        const actor = input.existingActor;
+        const result = await runWorkTx(trackedUow, async (repos) => {
+          const actorUser = actor.userId
+            ? await repos.users.findById(actor.userId)
+            : null;
+          if (!isActiveUser(actorUser)) {
+            return fail(403, "FORBIDDEN", "error.forbidden");
+          }
+          const invitation = await findUsableInvitationByToken(
+            repos,
+            token,
+            nowIso,
+          );
+          if (!invitation) {
+            await appendOutbox(repos, {
+              workspaceId: null,
+              projectId: null,
+              eventType: "workspace.invitation.denied",
+              action: "workspace.invitation.accept",
+              outcome: "denied",
+              actor,
+              targetType: "invitation",
+              targetId: null,
+              reasonCode: "FORBIDDEN",
+              payload: { reasonCode: "INVALID_OR_EXPIRED" },
+            });
+            return fail(403, "FORBIDDEN", "error.invitationInvalid");
+          }
+          if (normalizeEmail(invitation.email) !== normalizeEmail(actorUser.email)) {
+            await appendOutbox(repos, {
+              workspaceId: invitation.workspaceId,
+              projectId: null,
+              eventType: "workspace.invitation.denied",
+              action: "workspace.invitation.accept",
+              outcome: "denied",
+              actor,
+              targetType: "invitation",
+              targetId: invitation.id,
+              reasonCode: "FORBIDDEN",
+              payload: { reasonCode: "EMAIL_MISMATCH" },
+            });
+            return fail(403, "FORBIDDEN", "error.invitationEmailMismatch");
+          }
+          const workspace = await repos.workspaces.findById(
+            invitation.workspaceId,
+          );
+          if (!workspace) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          const existingMembership =
+            await repos.memberships.findByWorkspaceAndUser(
+              workspace.id,
+              actorUser.id,
+            );
+          if (existingMembership) {
+            return fail(409, "CONFLICT", "error.alreadyWorkspaceMember");
+          }
+          const consumed = await repos.workspaceInvitations.consumeById(
+            invitation.id,
+            nowIso,
+            actorUser.id,
+          );
+          if (!consumed) {
+            return fail(403, "FORBIDDEN", "error.invitationInvalid");
+          }
+          const membership = await repos.memberships.create({
+            id: deps.idGenerator.next("mbr"),
+            workspaceId: workspace.id,
+            userId: actorUser.id,
+            role: consumed.role,
+            createdAt: nowIso,
+          });
+          await appendOutbox(repos, {
+            workspaceId: workspace.id,
+            projectId: null,
+            eventType: "workspace.invitation.accepted",
+            action: "workspace.invitation.accept",
+            outcome: "succeeded",
+            actor,
+            targetType: "invitation",
+            targetId: consumed.id,
+            reasonCode: null,
+            payload: {
+              invitationId: consumed.id,
+              workspaceId: workspace.id,
+              userId: actorUser.id,
+              role: consumed.role,
+            },
+          });
+          await appendOutbox(repos, {
+            workspaceId: workspace.id,
+            projectId: null,
+            eventType: "workspace.member.added",
+            action: "workspace.member.add",
+            outcome: "succeeded",
+            actor,
+            targetType: "user",
+            targetId: actorUser.id,
+            reasonCode: null,
+            payload: {
+              workspaceId: workspace.id,
+              userId: actorUser.id,
+              role: membership.role,
+              invitationId: consumed.id,
+            },
+          });
+          await appendRealtimeChange(repos, {
+            workspaceId: workspace.id,
+            projectId: null,
+            eventType: "workspace.member.updated",
+            targetType: "user",
+            targetId: actorUser.id,
+            actor,
+            payload: { userId: actorUser.id, role: membership.role },
+          });
+          return ok({
+            contractVersion: CONTRACT_VERSION,
+            workspace: {
+              id: workspace.id,
+              slug: workspace.slug,
+              name: workspace.name,
+            },
+            membership: { id: membership.id, role: membership.role },
+            user: toAuthUserSummary(actorUser),
+          });
+        });
+        if (result.ok) {
+          deps.realtimeHub?.notify(result.data.workspace.id);
+        }
+        return result;
+      }
+
+      const displayName = normalizeName(input.displayName);
+      const password = normalizePassword(input.password);
+      if (!displayName || !password) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const auth = requireAuth(authInput);
+      const createCredentialUser = requireCreateCredentialUser(auth);
+
+      const precheck = await trackedUow.run(async (repos) => {
+        const invitation = await findUsableInvitationByToken(
+          repos,
+          token,
+          nowIso,
+        );
+        if (!invitation) {
+          await appendOutbox(repos, {
+            workspaceId: null,
+            projectId: null,
+            eventType: "workspace.invitation.denied",
+            action: "workspace.invitation.accept",
+            outcome: "denied",
+            actor: ANONYMOUS_ACTOR,
+            targetType: "invitation",
+            targetId: null,
+            reasonCode: "FORBIDDEN",
+            payload: { reasonCode: "INVALID_OR_EXPIRED" },
+          });
+          return {
+            ok: false as const,
+            failure: fail<AcceptInvitationResponse>(
+              403,
+              "FORBIDDEN",
+              "error.invitationInvalid",
+            ),
+          };
+        }
+        const workspace = await repos.workspaces.findById(
+          invitation.workspaceId,
+        );
+        if (!workspace) {
+          return {
+            ok: false as const,
+            failure: fail<AcceptInvitationResponse>(
+              404,
+              "NOT_FOUND",
+              "error.notFound",
+            ),
+          };
+        }
+        const existingUser = await repos.users.findByEmail(invitation.email);
+        if (existingUser) {
+          await appendOutbox(repos, {
+            workspaceId: workspace.id,
+            projectId: null,
+            eventType: "workspace.invitation.denied",
+            action: "workspace.invitation.accept",
+            outcome: "denied",
+            actor: ANONYMOUS_ACTOR,
+            targetType: "invitation",
+            targetId: invitation.id,
+            reasonCode: "CONFLICT",
+            payload: { reasonCode: "USER_ALREADY_EXISTS" },
+          });
+          return {
+            ok: false as const,
+            failure: fail<AcceptInvitationResponse>(
+              409,
+              "CONFLICT",
+              "error.userExists",
+            ),
+          };
+        }
+        return { ok: true as const, invitation };
+      });
+      if (!precheck.ok) {
+        return precheck.failure;
+      }
+
+      // AuthPort must run outside the transaction (single-connection SQLite).
+      let identity: AuthCredentialIdentity;
+      try {
+        identity = await createCredentialUser({
+          email: precheck.invitation.email,
+          displayName,
+          password,
+          emailVerified: true,
+        });
+      } catch (error) {
+        if (isUniqueViolationError(error)) {
+          return fail(409, "CONFLICT", "error.userExists");
+        }
+        throw error;
+      }
+
+      let result: WorkUseCaseResult<AcceptInvitationResponse>;
+      try {
+        result = await runWorkTx<AcceptInvitationResponse>(
+          trackedUow,
+          async (repos) => {
+            const invitation = await repos.workspaceInvitations.findById(
+              precheck.invitation.id,
+            );
+            if (!invitation || !isUsableInvitation(invitation, nowIso)) {
+              return fail<AcceptInvitationResponse>(
+                403,
+                "FORBIDDEN",
+                "error.invitationInvalid",
+              );
+            }
+            const workspace = await repos.workspaces.findById(
+              invitation.workspaceId,
+            );
+            if (!workspace) {
+              return fail<AcceptInvitationResponse>(
+                404,
+                "NOT_FOUND",
+                "error.notFound",
+              );
+            }
+            const existingUser = await repos.users.findByEmail(
+              invitation.email,
+            );
+            if (existingUser) {
+              return fail<AcceptInvitationResponse>(
+                409,
+                "CONFLICT",
+                "error.userExists",
+              );
+            }
+            const user = await repos.users.create({
+              id: deps.idGenerator.next("usr"),
+              email: invitation.email,
+              displayName,
+              createdAt: nowIso,
+            });
+            await repos.users.linkAuthIdentity({
+              authProvider: identity.authProvider,
+              authSubject: identity.authSubject,
+              userId: user.id,
+              createdAt: nowIso,
+            });
+            const consumed = await repos.workspaceInvitations.consumeById(
+              invitation.id,
+              nowIso,
+              user.id,
+            );
+            if (!consumed) {
+              throw new RollbackWorkResultError(
+                fail<AcceptInvitationResponse>(
+                  403,
+                  "FORBIDDEN",
+                  "error.invitationInvalid",
+                ),
+              );
+            }
+            const membership = await repos.memberships.create({
+              id: deps.idGenerator.next("mbr"),
+              workspaceId: workspace.id,
+              userId: user.id,
+              role: consumed.role,
+              createdAt: nowIso,
+            });
+            await appendOutbox(repos, {
+              workspaceId: workspace.id,
+              projectId: null,
+              eventType: "workspace.invitation.accepted",
+              action: "workspace.invitation.accept",
+              outcome: "succeeded",
+              actor: actorForUser(user),
+              targetType: "invitation",
+              targetId: consumed.id,
+              reasonCode: null,
+              payload: {
+                invitationId: consumed.id,
+                workspaceId: workspace.id,
+                userId: user.id,
+                role: consumed.role,
+              },
+            });
+            await appendOutbox(repos, {
+              workspaceId: workspace.id,
+              projectId: null,
+              eventType: "workspace.member.added",
+              action: "workspace.member.add",
+              outcome: "succeeded",
+              actor: actorForUser(user),
+              targetType: "user",
+              targetId: user.id,
+              reasonCode: null,
+              payload: {
+                workspaceId: workspace.id,
+                userId: user.id,
+                role: membership.role,
+                invitationId: consumed.id,
+              },
+            });
+            await appendRealtimeChange(repos, {
+              workspaceId: workspace.id,
+              projectId: null,
+              eventType: "workspace.member.updated",
+              targetType: "user",
+              targetId: user.id,
+              actor: actorForUser(user),
+              payload: { userId: user.id, role: membership.role },
+            });
+            return ok<AcceptInvitationResponse>({
+              contractVersion: CONTRACT_VERSION,
+              workspace: {
+                id: workspace.id,
+                slug: workspace.slug,
+                name: workspace.name,
+              },
+              membership: { id: membership.id, role: membership.role },
+              user: toAuthUserSummary(user),
+            });
+          },
+        );
+      } catch (error) {
+        await deleteCredentialBestEffort(auth, identity);
+        if (isUniqueViolationError(error)) {
+          return fail(409, "CONFLICT", "error.userExists");
+        }
+        throw error;
+      }
+      if (!result.ok) {
+        await deleteCredentialBestEffort(auth, identity);
+        return result;
+      }
+      deps.realtimeHub?.notify(result.data.workspace.id);
+      return result;
+    },
+
+    async completeInvitedSignUp(input: {
+      authProvider: string;
+      authSubject: string;
+      email: string;
+      emailVerified: boolean;
+      name: string;
+      inviteToken: string;
+    }): Promise<WorkUseCaseResult<AcceptInvitationResponse>> {
+      const normalizedEmail = normalizeValidEmail(input.email);
+      const token =
+        typeof input.inviteToken === "string" ? input.inviteToken.trim() : "";
+      if (!normalizedEmail || !token) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const nowIso = deps.clock.now().toISOString();
+
+      const result = await runWorkTx(trackedUow, async (repos) => {
+        const invitation = await findUsableInvitationByToken(
+          repos,
+          token,
+          nowIso,
+        );
+        if (
+          !invitation ||
+          normalizeEmail(invitation.email) !== normalizedEmail
+        ) {
+          return fail(403, "FORBIDDEN", "error.invitationInvalid");
+        }
+        const workspace = await repos.workspaces.findById(
+          invitation.workspaceId,
+        );
+        if (!workspace) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        let user = await repos.users.findByAuthIdentity(
+          input.authProvider,
+          input.authSubject,
+        );
+        if (user) {
+          if (user.disabledAt != null) {
+            return fail(403, "FORBIDDEN", "error.forbidden");
+          }
+          if (normalizeEmail(user.email) !== normalizedEmail) {
+            return fail(403, "FORBIDDEN", "error.invitationEmailMismatch");
+          }
+        } else {
+          const existingByEmail = await repos.users.findByEmail(normalizedEmail);
+          if (existingByEmail) {
+            if (existingByEmail.disabledAt != null) {
+              return fail(403, "FORBIDDEN", "error.forbidden");
+            }
+            if (!input.emailVerified) {
+              return fail(403, "FORBIDDEN", "error.forbidden");
+            }
+            user = existingByEmail;
+          } else {
+            const displayName = input.name.trim() || normalizedEmail;
+            user = await repos.users.create({
+              id: deps.idGenerator.next("usr"),
+              email: normalizedEmail,
+              displayName,
+              createdAt: nowIso,
+            });
+          }
+          await repos.users.linkAuthIdentity({
+            authProvider: input.authProvider,
+            authSubject: input.authSubject,
+            userId: user.id,
+            createdAt: nowIso,
+          });
+        }
+
+        const existingMembership =
+          await repos.memberships.findByWorkspaceAndUser(
+            workspace.id,
+            user.id,
+          );
+        if (existingMembership) {
+          throw new RollbackWorkResultError(
+            fail(409, "CONFLICT", "error.alreadyWorkspaceMember"),
+          );
+        }
+        const consumed = await repos.workspaceInvitations.consumeById(
+          invitation.id,
+          nowIso,
+          user.id,
+        );
+        if (!consumed) {
+          throw new RollbackWorkResultError(
+            fail(403, "FORBIDDEN", "error.invitationInvalid"),
+          );
+        }
+        const membership = await repos.memberships.create({
+          id: deps.idGenerator.next("mbr"),
+          workspaceId: workspace.id,
+          userId: user.id,
+          role: invitation.role,
+          createdAt: nowIso,
+        });
+        await appendOutbox(repos, {
+          workspaceId: workspace.id,
+          projectId: null,
+          eventType: "workspace.invitation.accepted",
+          action: "workspace.invitation.accept",
+          outcome: "succeeded",
+          actor: actorForUser(user),
+          targetType: "invitation",
+          targetId: invitation.id,
+          reasonCode: null,
+          payload: {
+            invitationId: invitation.id,
+            workspaceId: workspace.id,
+            userId: user.id,
+            role: membership.role,
+          },
+        });
+        await appendRealtimeChange(repos, {
+          workspaceId: workspace.id,
+          projectId: null,
+          eventType: "workspace.member.updated",
+          targetType: "user",
+          targetId: user.id,
+          actor: actorForUser(user),
+          payload: { userId: user.id, role: membership.role },
+        });
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          workspace: {
+            id: workspace.id,
+            slug: workspace.slug,
+            name: workspace.name,
+          },
+          membership: {
+            id: membership.id,
+            role: membership.role,
+          },
+          user: toAuthUserSummary(user),
+        });
+      });
+
+      if (result.ok) {
+        deps.realtimeHub?.notify(result.data.workspace.id);
+      }
+      return result;
+    },
+
+    async consumeInvitationForUser(
+      userId: UserId,
+      email: string,
+      inviteToken: string,
+    ): Promise<WorkUseCaseResult<AcceptInvitationResponse>> {
+      const normalizedEmail = normalizeValidEmail(email);
+      const token =
+        typeof inviteToken === "string" ? inviteToken.trim() : "";
+      if (!normalizedEmail || !token) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const nowIso = deps.clock.now().toISOString();
+
+      const result = await trackedUow.run(async (repos) => {
+        const user = await repos.users.findById(userId);
+        if (!isActiveUser(user)) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        if (normalizeEmail(user.email) !== normalizedEmail) {
+          return fail(403, "FORBIDDEN", "error.invitationEmailMismatch");
+        }
+        const invitation = await findUsableInvitationByToken(
+          repos,
+          token,
+          nowIso,
+        );
+        if (
+          !invitation ||
+          normalizeEmail(invitation.email) !== normalizedEmail
+        ) {
+          await appendOutbox(repos, {
+            workspaceId: invitation?.workspaceId ?? null,
+            projectId: null,
+            eventType: "workspace.invitation.denied",
+            action: "workspace.invitation.accept",
+            outcome: "denied",
+            actor: actorForUser(user),
+            targetType: "invitation",
+            targetId: invitation?.id ?? null,
+            reasonCode: "FORBIDDEN",
+            payload: { reasonCode: "INVALID_OR_EMAIL_MISMATCH" },
+          });
+          return fail(403, "FORBIDDEN", "error.invitationInvalid");
+        }
+        const workspace = await repos.workspaces.findById(
+          invitation.workspaceId,
+        );
+        if (!workspace) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const existingMembership =
+          await repos.memberships.findByWorkspaceAndUser(
+            workspace.id,
+            user.id,
+          );
+        if (existingMembership) {
+          return fail(409, "CONFLICT", "error.alreadyWorkspaceMember");
+        }
+        const consumed = await repos.workspaceInvitations.consumeById(
+          invitation.id,
+          nowIso,
+          user.id,
+        );
+        if (!consumed) {
+          return fail(403, "FORBIDDEN", "error.invitationInvalid");
+        }
+        const membership = await repos.memberships.create({
+          id: deps.idGenerator.next("mbr"),
+          workspaceId: workspace.id,
+          userId: user.id,
+          role: consumed.role,
+          createdAt: nowIso,
+        });
+        await appendOutbox(repos, {
+          workspaceId: workspace.id,
+          projectId: null,
+          eventType: "workspace.invitation.accepted",
+          action: "workspace.invitation.accept",
+          outcome: "succeeded",
+          actor: actorForUser(user),
+          targetType: "invitation",
+          targetId: consumed.id,
+          reasonCode: null,
+          payload: {
+            invitationId: consumed.id,
+            workspaceId: workspace.id,
+            userId: user.id,
+            role: consumed.role,
+          },
+        });
+        await appendOutbox(repos, {
+          workspaceId: workspace.id,
+          projectId: null,
+          eventType: "workspace.member.added",
+          action: "workspace.member.add",
+          outcome: "succeeded",
+          actor: actorForUser(user),
+          targetType: "user",
+          targetId: user.id,
+          reasonCode: null,
+          payload: {
+            workspaceId: workspace.id,
+            userId: user.id,
+            role: membership.role,
+            invitationId: consumed.id,
+          },
+        });
+        await appendRealtimeChange(repos, {
+          workspaceId: workspace.id,
+          projectId: null,
+          eventType: "workspace.member.updated",
+          targetType: "user",
+          targetId: user.id,
+          actor: actorForUser(user),
+          payload: { userId: user.id, role: membership.role },
+        });
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          workspace: {
+            id: workspace.id,
+            slug: workspace.slug,
+            name: workspace.name,
+          },
+          membership: { id: membership.id, role: membership.role },
+          user: toAuthUserSummary(user),
+        });
+      });
+      if (result.ok) {
+        deps.realtimeHub?.notify(result.data.workspace.id);
+      }
+      return result;
+    },
+
+    async listProjectMembers(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+    ): Promise<WorkUseCaseResult<ProjectMemberListResponse>> {
+      if (!isValidEntityId("prj", projectId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      return trackedUow.run(async (repos) => {
+        const project = await repos.projects.findById(projectId);
+        if (!project) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const actorRole = await resolveActorProjectRole(repos, actor.userId, project);
+        if (!canReadProject(actorRole)) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const workspaceMemberships =
+          await repos.memberships.listByWorkspace(project.workspaceId);
+        const projectMemberships = await repos.projects.listMemberships(
+          project.id,
+        );
+        const workspaceRoles = new Map<UserId, WorkspaceRole>();
+        for (const membership of workspaceMemberships) {
+          workspaceRoles.set(membership.userId, membership.role);
+        }
+        const projectRoles = new Map<UserId, ProjectRole>();
+        for (const membership of projectMemberships) {
+          projectRoles.set(membership.userId, membership.role);
+        }
+        const candidateIds = new Set<UserId>();
+        for (const membership of workspaceMemberships) {
+          if (project.visibility === "workspace") {
+            candidateIds.add(membership.userId);
+          } else if (membership.role === "admin") {
+            candidateIds.add(membership.userId);
+          }
+        }
+        for (const userId of projectRoles.keys()) {
+          candidateIds.add(userId);
+        }
+        const usersById = await repos.users.findByIds(
+          Array.from(candidateIds),
+        );
+        const members: ProjectMemberDto[] = [];
+        for (const userId of candidateIds) {
+          const user = usersById.get(userId);
+          const workspaceRole = workspaceRoles.get(userId) ?? null;
+          if (!user || user.disabledAt != null || workspaceRole === null) {
+            continue;
+          }
+          const projectRole = projectRoles.get(userId) ?? null;
+          const dto = toProjectMemberDto({
+            user,
+            workspaceRole,
+            projectRole,
+            projectVisibility: project.visibility,
+          });
+          if (dto.effectiveRole === null) {
+            continue;
+          }
+          members.push(dto);
+        }
+        members.sort((a, b) => {
+          if (a.displayName !== b.displayName) {
+            return a.displayName < b.displayName ? -1 : 1;
+          }
+          return a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0;
+        });
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          projectId: project.id,
+          visibility: project.visibility,
+          members,
+        });
+      });
+    },
+
+    async upsertProjectMember(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      input: UpsertProjectMemberRequest,
+    ): Promise<WorkUseCaseResult<ProjectMemberResponse>> {
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const targetUserId =
+        typeof input.userId === "string" ? input.userId.trim() : "";
+      if (!isValidEntityId("usr", targetUserId)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const role = input.role;
+      if (typeof role !== "string" || !isValidProjectRole(role)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const nowIso = deps.clock.now().toISOString();
+      let notifyWorkspaceId: WorkspaceId | null = null;
+      const result = await trackedUow.run(async (repos) => {
+        const resolved = await resolveManagedProject(
+          repos,
+          actor,
+          projectId,
+          "project.member.updated",
+        );
+        if (!resolved.ok) {
+          return resolved.failure;
+        }
+        const { project } = resolved;
+        const targetMembership = await repos.memberships.findByWorkspaceAndUser(
+          project.workspaceId,
+          targetUserId,
+        );
+        if (!targetMembership) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        const targetUser = await repos.users.findById(targetUserId);
+        if (!isActiveUser(targetUser)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        const existing = await repos.projects.findMembership(
+          project.id,
+          targetUserId,
+        );
+        const membership = await repos.projects.upsertMembership({
+          id: existing?.id ?? deps.idGenerator.next("mbr"),
+          projectId: project.id,
+          userId: targetUserId,
+          role,
+          createdAt: nowIso,
+        });
+        await appendOutbox(repos, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          eventType: "project.member.updated",
+          action: "project.member.upsert",
+          outcome: "succeeded",
+          actor,
+          targetType: "user",
+          targetId: targetUserId,
+          reasonCode: null,
+          payload: {
+            projectId: project.id,
+            userId: targetUserId,
+            role: membership.role,
+            previousRole: existing?.role ?? null,
+          },
+        });
+        await appendRealtimeChange(repos, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          eventType: "project.member.updated",
+          targetType: "user",
+          targetId: targetUserId,
+          actor,
+          payload: {
+            projectId: project.id,
+            userId: targetUserId,
+            role: membership.role,
+          },
+        });
+        notifyWorkspaceId = project.workspaceId;
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          member: toProjectMemberDto({
+            user: targetUser,
+            workspaceRole: targetMembership.role,
+            projectRole: membership.role,
+            projectVisibility: project.visibility,
+          }),
+        });
+      });
+      if (result.ok && notifyWorkspaceId) {
+        deps.realtimeHub?.notify(notifyWorkspaceId);
+      }
+      return result;
+    },
+
+    async updateProjectMemberRole(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      targetUserId: UserId,
+      input: UpdateProjectMemberRoleRequest,
+    ): Promise<WorkUseCaseResult<ProjectMemberResponse>> {
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const role = input.role;
+      if (typeof role !== "string" || !isValidProjectRole(role)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const nowIso = deps.clock.now().toISOString();
+      let notifyWorkspaceId: WorkspaceId | null = null;
+      const result = await trackedUow.run(async (repos) => {
+        const resolved = await resolveManagedProject(
+          repos,
+          actor,
+          projectId,
+          "project.member.updated",
+        );
+        if (!resolved.ok) {
+          return resolved.failure;
+        }
+        const { project } = resolved;
+        const existing = await repos.projects.findMembership(
+          project.id,
+          targetUserId,
+        );
+        if (!existing) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const targetMembership = await repos.memberships.findByWorkspaceAndUser(
+          project.workspaceId,
+          targetUserId,
+        );
+        const targetUser = await repos.users.findById(targetUserId);
+        if (!targetMembership || !isActiveUser(targetUser)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        const membership = await repos.projects.upsertMembership({
+          id: existing.id,
+          projectId: project.id,
+          userId: targetUserId,
+          role,
+          createdAt: nowIso,
+        });
+        await appendOutbox(repos, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          eventType: "project.member.updated",
+          action: "project.member.role_update",
+          outcome: "succeeded",
+          actor,
+          targetType: "user",
+          targetId: targetUserId,
+          reasonCode: null,
+          payload: {
+            projectId: project.id,
+            userId: targetUserId,
+            role: membership.role,
+            previousRole: existing.role,
+          },
+        });
+        await appendRealtimeChange(repos, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          eventType: "project.member.updated",
+          targetType: "user",
+          targetId: targetUserId,
+          actor,
+          payload: {
+            projectId: project.id,
+            userId: targetUserId,
+            role: membership.role,
+          },
+        });
+        notifyWorkspaceId = project.workspaceId;
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          member: toProjectMemberDto({
+            user: targetUser,
+            workspaceRole: targetMembership.role,
+            projectRole: membership.role,
+            projectVisibility: project.visibility,
+          }),
+        });
+      });
+      if (result.ok && notifyWorkspaceId) {
+        deps.realtimeHub?.notify(notifyWorkspaceId);
+      }
+      return result;
+    },
+
+    async removeProjectMember(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      targetUserId: UserId,
+    ): Promise<WorkUseCaseResult<RemoveProjectMemberResponse>> {
+      let notifyWorkspaceId: WorkspaceId | null = null;
+      const result = await trackedUow.run(async (repos) => {
+        const resolved = await resolveManagedProject(
+          repos,
+          actor,
+          projectId,
+          "project.member.updated",
+        );
+        if (!resolved.ok) {
+          return resolved.failure;
+        }
+        const { project } = resolved;
+        const existing = await repos.projects.findMembership(
+          project.id,
+          targetUserId,
+        );
+        if (!existing) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        await repos.projects.deleteMembership(project.id, targetUserId);
+        await appendOutbox(repos, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          eventType: "project.member.updated",
+          action: "project.member.remove",
+          outcome: "succeeded",
+          actor,
+          targetType: "user",
+          targetId: targetUserId,
+          reasonCode: null,
+          payload: {
+            projectId: project.id,
+            userId: targetUserId,
+            removed: true,
+            previousRole: existing.role,
+          },
+        });
+        await appendRealtimeChange(repos, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          eventType: "project.member.updated",
+          targetType: "user",
+          targetId: targetUserId,
+          actor,
+          payload: {
+            projectId: project.id,
+            userId: targetUserId,
+            removed: true,
+          },
+        });
+        notifyWorkspaceId = project.workspaceId;
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          projectId: project.id,
+          removedUserId: targetUserId,
+        });
+      });
+      if (result.ok && notifyWorkspaceId) {
+        deps.realtimeHub?.notify(notifyWorkspaceId);
+      }
+      return result;
+    },
+
+    async createProjectStatus(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      input: CreateProjectStatusRequest,
+    ): Promise<WorkUseCaseResult<CreateProjectStatusResponse>> {
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const name = typeof input.name === "string" ? input.name.trim() : "";
+      if (name.length === 0 || name.length > 80) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const category = input.category;
+      if (
+        typeof category !== "string" ||
+        !isValidStatusCategory(category)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        input.position !== undefined &&
+        (typeof input.position !== "number" ||
+          !Number.isInteger(input.position) ||
+          input.position < 0)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const nowIso = deps.clock.now().toISOString();
+      return trackedUow.run(async (repos) => {
+        const resolved = await resolveManagedProject(
+          repos,
+          actor,
+          projectId,
+          "project.status.created",
+        );
+        if (!resolved.ok) {
+          return resolved.failure;
+        }
+        const { project } = resolved;
+        const existing = await repos.statuses.listByProject(project.id);
+        if (existing.some((status) => status.name === name)) {
+          return fail(409, "CONFLICT", "error.statusNameTaken");
+        }
+        const position =
+          input.position ??
+          existing.reduce(
+            (max, status) => Math.max(max, status.position),
+            -1,
+          ) + 1;
+        const status = await repos.statuses.create({
+          id: deps.idGenerator.next("sts"),
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          name,
+          category: category as StatusCategory,
+          position,
+          createdAt: nowIso,
+        });
+        await appendOutbox(repos, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          eventType: "project.status.created",
+          action: "project.status.create",
+          outcome: "succeeded",
+          actor,
+          targetType: "status",
+          targetId: status.id,
+          reasonCode: null,
+          payload: {
+            projectId: project.id,
+            statusId: status.id,
+            name: status.name,
+            category: status.category,
+            position: status.position,
+          },
+        });
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          status: toStatusDto(status),
+        });
+      });
+    },
+
+    async issuePasswordResetToken(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId | null,
+      targetUserId: UserId,
+      input: IssuePasswordResetTokenRequest = {},
+    ): Promise<WorkUseCaseResult<IssuePasswordResetTokenResponse>> {
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const ttlMinutes = normalizeTtl(
+        input.ttlMinutes,
+        DEFAULT_PASSWORD_RESET_TTL_MINUTES,
+        MAX_PASSWORD_RESET_TTL_MINUTES,
+      );
+      if (ttlMinutes === null) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const now = deps.clock.now();
+      const nowIso = now.toISOString();
+      const expiresAt = isoAfterMs(now, ttlMinutes * 60_000);
+      const token = generateOpaqueToken();
+      const tokenHash = await sha256Hex(token);
+
+      return trackedUow.run(async (repos) => {
+        const actorUser = actor.userId
+          ? await repos.users.findById(actor.userId)
+          : null;
+        if (!isActiveUser(actorUser)) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        if (workspaceId !== null) {
+          const workspace = await repos.workspaces.findById(workspaceId);
+          if (!workspace) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+        } else if (!actorUser.isInstanceAdmin) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        // Lock the target user row so concurrent reset-token issuances serialize
+        // revoking previous unused tokens with inserting the replacement token.
+        const targetUser = await (repos.users.findByIdForUpdate
+          ? repos.users.findByIdForUpdate(targetUserId)
+          : repos.users.findById(targetUserId));
+        if (!targetUser) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (targetUser.disabledAt != null) {
+          return fail(409, "CONFLICT", "error.userDisabled");
+        }
+        if (!actorUser.isInstanceAdmin) {
+          const scopedWorkspaceId = workspaceId!;
+          const actorMembership =
+            await repos.memberships.findByWorkspaceAndUser(
+              scopedWorkspaceId,
+              actorUser.id,
+            );
+          if (!actorMembership || actorMembership.role !== "admin") {
+            return fail(403, "FORBIDDEN", "error.forbidden");
+          }
+          const targetMembership =
+            await repos.memberships.findByWorkspaceAndUser(
+              scopedWorkspaceId,
+              targetUserId,
+            );
+          if (!targetMembership) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          if (targetUser.isInstanceAdmin) {
+            await appendOutbox(repos, {
+              workspaceId: scopedWorkspaceId,
+              projectId: null,
+              eventType: "user.password_reset_token.denied",
+              action: "user.password_reset_token.issue",
+              outcome: "denied",
+              actor,
+              targetType: "user",
+              targetId: targetUserId,
+              reasonCode: "FORBIDDEN",
+              payload: {
+                userId: targetUserId,
+                reasonCode: "INSTANCE_ADMIN_TARGET",
+              },
+            });
+            return fail(403, "FORBIDDEN", "error.forbidden");
+          }
+        }
+        await repos.passwordResetTokens.revokeUnusedForUser(
+          targetUserId,
+          nowIso,
+        );
+        const record = await repos.passwordResetTokens.create({
+          id: deps.idGenerator.next("prt") as PasswordResetTokenId,
+          userId: targetUserId,
+          workspaceId,
+          tokenHash,
+          issuedBy: actorUser.id,
+          expiresAt,
+          createdAt: nowIso,
+        });
+        await appendOutbox(repos, {
+          workspaceId,
+          projectId: null,
+          eventType: "user.password_reset_token.issued",
+          action: "user.password_reset_token.issue",
+          outcome: "succeeded",
+          actor,
+          targetType: "user",
+          targetId: targetUserId,
+          reasonCode: null,
+          payload: {
+            resetTokenId: record.id,
+            userId: targetUserId,
+            expiresAt: record.expiresAt,
+          },
+        });
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          resetTokenId: record.id,
+          userId: targetUserId,
+          expiresAt: record.expiresAt,
+          token,
+        });
+      });
+    },
+
+    async completePasswordReset(
+      input: CompletePasswordResetRequest,
+      authInput?: AuthPort,
+    ): Promise<WorkUseCaseResult<CompletePasswordResetResponse>> {
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const token =
+        typeof input.token === "string" ? input.token.trim() : "";
+      const newPassword = normalizePassword(input.newPassword);
+      if (!token || !newPassword) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const auth = requireAuth(authInput);
+      const setUserPassword = requireSetUserPassword(auth);
+      const revokeUserSessions = requireRevokeUserSessions(auth);
+      const tokenHash = await sha256Hex(token);
+      const nowIso = deps.clock.now().toISOString();
+
+      const precheck = await trackedUow.run(async (repos) => {
+        const record = await repos.passwordResetTokens.findByHash(tokenHash);
+        const deny = async (
+          workspaceId: WorkspaceId | null,
+          reasonCode: string,
+        ) => {
+          await appendOutbox(repos, {
+            workspaceId,
+            projectId: null,
+            eventType: "user.password_reset.denied",
+            action: "user.password_reset.complete",
+            outcome: "denied",
+            actor: ANONYMOUS_ACTOR,
+            targetType: "password_reset_token",
+            targetId: record?.id ?? null,
+            reasonCode: "FORBIDDEN",
+            payload: { reasonCode },
+          });
+          return {
+            ok: false as const,
+            failure: fail<CompletePasswordResetResponse>(
+              403,
+              "FORBIDDEN",
+              "error.invalidResetToken",
+            ),
+          };
+        };
+        if (
+          !record ||
+          record.usedAt !== null ||
+          record.revokedAt !== null ||
+          record.expiresAt <= nowIso
+        ) {
+          return deny(record?.workspaceId ?? null, "INVALID_OR_EXPIRED");
+        }
+        const user = await repos.users.findById(record.userId);
+        if (!isActiveUser(user)) {
+          return deny(record.workspaceId, "USER_DISABLED");
+        }
+        const consumed = await repos.passwordResetTokens.consumeById(
+          record.id,
+          nowIso,
+        );
+        if (!consumed) {
+          return deny(record.workspaceId, "ALREADY_CONSUMED");
+        }
+        await repos.users.setTokensValidAfter(user.id, nowIso, nowIso);
+        const identities = await repos.users.listAuthIdentitiesForUser(user.id);
+        await appendOutbox(repos, {
+          workspaceId: record.workspaceId,
+          projectId: null,
+          eventType: "user.password_reset.completed",
+          action: "user.password_reset.complete",
+          outcome: "succeeded",
+          actor: actorForUser(user),
+          targetType: "user",
+          targetId: user.id,
+          reasonCode: null,
+          payload: { userId: user.id, resetTokenId: record.id },
+        });
+        return {
+          ok: true as const,
+          target: {
+            userId: user.id,
+            email: user.email,
+            identities,
+          },
+        };
+      });
+      if (!precheck.ok) {
+        return precheck.failure;
+      }
+
+      // AuthPort must run after the consuming transaction commits so Better Auth
+      // never queries the same single SQLite connection while BEGIN IMMEDIATE holds.
+      await setUserPassword(precheck.target, newPassword);
+      await revokeUserSessions(precheck.target);
+      return ok<CompletePasswordResetResponse>({
+        contractVersion: CONTRACT_VERSION,
+        reset: true,
+      });
+    },
+
+    async setUserDisabled(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      targetUserId: UserId,
+      disabled: boolean,
+      authInput?: AuthPort,
+    ): Promise<WorkUseCaseResult<UpdateUserDisabledResponse>> {
+      if (typeof disabled !== "boolean") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const auth = requireAuth(authInput);
+      const revokeUserSessions = disabled
+        ? requireRevokeUserSessions(auth)
+        : null;
+      const nowIso = deps.clock.now().toISOString();
+
+      const result = await trackedUow.run(async (repos) => {
+        const workspace = await repos.workspaces.findById(workspaceId);
+        if (!workspace) {
+          return {
+            ok: false as const,
+            failure: fail<UpdateUserDisabledResponse>(
+              404,
+              "NOT_FOUND",
+              "error.notFound",
+            ),
+          };
+        }
+        const actorUser = actor.userId
+          ? await repos.users.findById(actor.userId)
+          : null;
+        if (!isActiveUser(actorUser)) {
+          return {
+            ok: false as const,
+            failure: fail<UpdateUserDisabledResponse>(
+              403,
+              "FORBIDDEN",
+              "error.forbidden",
+            ),
+          };
+        }
+        const targetUser = await repos.users.findById(targetUserId);
+        if (!targetUser) {
+          return {
+            ok: false as const,
+            failure: fail<UpdateUserDisabledResponse>(
+              404,
+              "NOT_FOUND",
+              "error.notFound",
+            ),
+          };
+        }
+        const actorWorkspaceMembership =
+          await repos.memberships.findByWorkspaceAndUser(
+            workspaceId,
+            actorUser.id,
+          );
+        const targetWorkspaceMembership =
+          await repos.memberships.findByWorkspaceAndUser(
+            workspaceId,
+            targetUserId,
+          );
+        const actorIsInstanceAdmin = actorUser.isInstanceAdmin;
+        if (!actorIsInstanceAdmin) {
+          if (
+            !actorWorkspaceMembership ||
+            actorWorkspaceMembership.role !== "admin"
+          ) {
+            return {
+              ok: false as const,
+              failure: fail<UpdateUserDisabledResponse>(
+                403,
+                "FORBIDDEN",
+                "error.forbidden",
+              ),
+            };
+          }
+          if (!targetWorkspaceMembership || targetUser.isInstanceAdmin) {
+            return {
+              ok: false as const,
+              failure: fail<UpdateUserDisabledResponse>(
+                403,
+                "FORBIDDEN",
+                "error.forbidden",
+              ),
+            };
+          }
+        }
+        if (disabled && actor.userId === targetUserId) {
+          return {
+            ok: false as const,
+            failure: fail<UpdateUserDisabledResponse>(
+              409,
+              "CONFLICT",
+              "error.cannotDisableSelf",
+            ),
+          };
+        }
+        let summaries = await repos.memberships.listSummariesForUser(
+          targetUserId,
+        );
+        if (disabled) {
+          // Canonical lock order: instance_settings -> workspaces (sorted ascending by id)
+          // to serialize concurrent last-admin checks without deadlocks on PostgreSQL.
+          if (targetUser.isInstanceAdmin) {
+            await repos.instanceSettings.lockForUpdate?.();
+          }
+          const workspaceIdsToLock = Array.from(
+            new Set<WorkspaceId>([
+              workspaceId,
+              ...summaries.map((s) => s.workspaceId),
+            ]),
+          ).sort();
+          for (const wsIdToLock of workspaceIdsToLock) {
+            await repos.workspaces.findByIdForUpdate?.(wsIdToLock);
+          }
+          summaries = await repos.memberships.listSummariesForUser(targetUserId);
+
+          const latestTarget = await repos.users.findById(targetUserId);
+          if (latestTarget && latestTarget.disabledAt === null) {
+            if (latestTarget.isInstanceAdmin) {
+              const activeInstanceAdmins =
+                await repos.users.countActiveInstanceAdmins();
+              if (activeInstanceAdmins <= 1) {
+                return {
+                  ok: false as const,
+                  failure: fail<UpdateUserDisabledResponse>(
+                    409,
+                    "CONFLICT",
+                    "error.lastInstanceAdmin",
+                  ),
+                };
+              }
+            }
+            for (const summary of summaries) {
+              if (summary.role !== "admin") {
+                continue;
+              }
+              const activeWorkspaceAdmins =
+                await repos.memberships.countActiveAdmins(summary.workspaceId);
+              if (activeWorkspaceAdmins <= 1) {
+                return {
+                  ok: false as const,
+                  failure: fail<UpdateUserDisabledResponse>(
+                    409,
+                    "CONFLICT",
+                    "error.lastWorkspaceAdmin",
+                  ),
+                };
+              }
+            }
+          }
+        }
+        const updated = await repos.users.setDisabled(
+          targetUserId,
+          disabled ? nowIso : null,
+          nowIso,
+        );
+        if (!updated) {
+          return {
+            ok: false as const,
+            failure: fail<UpdateUserDisabledResponse>(
+              404,
+              "NOT_FOUND",
+              "error.notFound",
+            ),
+          };
+        }
+        if (disabled) {
+          await repos.users.setTokensValidAfter(
+            targetUserId,
+            nowIso,
+            nowIso,
+          );
+        }
+        const identities = await repos.users.listAuthIdentitiesForUser(
+          targetUserId,
+        );
+        const workspaceIds = new Set<WorkspaceId>([workspaceId]);
+        for (const summary of summaries) {
+          workspaceIds.add(summary.workspaceId);
+        }
+        await appendOutbox(repos, {
+          workspaceId,
+          projectId: null,
+          eventType: disabled ? "user.disabled" : "user.enabled",
+          action: disabled ? "user.disable" : "user.enable",
+          outcome: "succeeded",
+          actor,
+          targetType: "user",
+          targetId: targetUserId,
+          reasonCode: null,
+          payload: {
+            userId: targetUserId,
+            disabledAt: updated.disabledAt,
+          },
+        });
+        for (const affectedWorkspaceId of workspaceIds) {
+          await appendRealtimeChange(repos, {
+            workspaceId: affectedWorkspaceId,
+            projectId: null,
+            eventType: "workspace.member.updated",
+            targetType: "user",
+            targetId: targetUserId,
+            actor,
+            payload: { userId: targetUserId, disabled },
+          });
+        }
+        return {
+          ok: true as const,
+          response: {
+            contractVersion: CONTRACT_VERSION,
+            userId: targetUserId,
+            disabledAt: updated.disabledAt,
+          } satisfies UpdateUserDisabledResponse,
+          target: {
+            userId: targetUserId,
+            email: targetUser.email,
+            identities,
+          },
+          workspaceIds: Array.from(workspaceIds),
+        };
+      });
+      if (!result.ok) {
+        return result.failure;
+      }
+
+      // AuthPort and realtime notification run strictly after the transaction
+      // commits so Better Auth never shares the single SQLite write connection.
+      try {
+        if (disabled && revokeUserSessions) {
+          await revokeUserSessions(result.target);
+        }
+      } finally {
+        for (const id of result.workspaceIds) {
+          deps.realtimeHub?.notify(id);
+        }
+      }
+      return ok<UpdateUserDisabledResponse>(result.response);
+    },
+  };
+}

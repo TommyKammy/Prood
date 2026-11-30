@@ -139,6 +139,23 @@
   color: var(--prood-muted);
 }
 
+.prood-invite-view {
+  display: flex;
+  justify-content: center;
+  padding: 1rem 0;
+}
+
+.prood-invite-form {
+  max-width: 460px;
+}
+
+.prood-invite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
 .prood-sidebar {
   background: var(--prood-surface-subtle);
   border: 1px solid var(--prood-border);
@@ -467,6 +484,123 @@ dialog.prood-search-dialog::backdrop {
   font-weight: 600;
   cursor: pointer;
   text-align: left;
+}
+
+.prood-auth-mode-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding: 0.25rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 8px;
+  background: var(--prood-surface-subtle);
+}
+
+.prood-auth-mode-tab {
+  flex: 1 1 auto;
+  padding: 0.35rem 0.55rem;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--prood-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.prood-auth-mode-tab:hover {
+  color: var(--prood-fg);
+}
+
+.prood-auth-mode-tab.is-active {
+  background: var(--prood-surface);
+  border-color: var(--prood-border);
+  color: var(--prood-fg);
+  font-weight: 600;
+}
+
+.prood-admin-panel {
+  gap: 0.85rem;
+}
+
+.prood-admin-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.prood-admin-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.85rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 8px;
+  background: var(--prood-surface-subtle);
+}
+
+.prood-admin-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.prood-admin-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 6px;
+  background: var(--prood-surface);
+}
+
+.prood-admin-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.6rem;
+  min-width: 0;
+}
+
+.prood-admin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.prood-select-compact {
+  width: auto;
+  min-inline-size: 7.5rem;
+}
+
+.prood-admin-token {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.65rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 6px;
+  background: var(--prood-surface);
+}
+
+.prood-admin-token .prood-notice {
+  flex: 1 1 100%;
+}
+
+.prood-onetime-token {
+  overflow-wrap: anywhere;
+  padding: 0.25rem 0.4rem;
+  border-radius: 4px;
+  background: var(--prood-accent-tint);
+  color: var(--prood-fg);
 }
 
 @media (prefers-reduced-motion: reduce) {

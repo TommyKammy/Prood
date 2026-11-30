@@ -28,6 +28,10 @@ export async function resolveActorProjectRole(
   if (!userId) {
     return null;
   }
+  const user = await repos.users.findById(userId);
+  if (!user || user.disabledAt != null) {
+    return null;
+  }
   const workspaceMembership = await repos.memberships.findByWorkspaceAndUser(
     project.workspaceId,
     userId,

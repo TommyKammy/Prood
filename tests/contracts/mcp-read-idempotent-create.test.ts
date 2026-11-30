@@ -30,6 +30,7 @@ import {
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
+import { enableExampleDomainSignups, insertLegacyUser } from "./v12-helpers.js";
 import {
   createPostgresDatabase,
   createPostgresSchema,
@@ -455,12 +456,14 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
         name: "V6 Workspace",
         createdAt: now,
       });
-      await repos.users.create({
-        id: usrId,
-        email: "v6-admin@example.com",
-        displayName: "V6 Admin",
-        createdAt: now,
-      });
+    });
+    await insertLegacyUser(db, {
+      id: usrId,
+      email: "v6-admin@example.com",
+      displayName: "V6 Admin",
+      createdAt: now,
+    });
+    await db.uow.run(async (repos) => {
       await repos.memberships.create({
         id: ids.next("mbr"),
         workspaceId: wksId,
@@ -545,8 +548,8 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
 
     const upgrade = await db.migrate();
     expect(upgrade).toEqual({
-      appliedVersions: [7, 8, 9, 10, 11],
-      currentVersion: 11,
+      appliedVersions: [7, 8, 9, 10, 11, 12],
+      currentVersion: 12,
     });
 
     const fetched = await work.getTask(actor, "LEG-1", { workspaceId: wksId });
@@ -571,6 +574,7 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startTestHttpServer(db);
     const ids = createSystemIdGenerator();
     const now = "2026-11-28T10:00:00.000Z";
@@ -862,6 +866,7 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startTestHttpServer(db);
     const ids = createSystemIdGenerator();
     const now = "2026-11-28T10:00:00.000Z";
@@ -1029,6 +1034,7 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();
     await db.migrate();
+    await enableExampleDomainSignups(db);
     const server = await startTestHttpServer(db);
     const ids = createSystemIdGenerator();
     const now = "2026-11-28T10:00:00.000Z";

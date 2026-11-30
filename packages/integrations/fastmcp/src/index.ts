@@ -5,6 +5,7 @@ import {
   createMcpIdentityUseCase,
   createWorkUseCases,
   isEmailVerificationRequiredError,
+  isUserDisabledError,
   type Clock,
   type IdGenerator,
   type McpHttpHandler,
@@ -188,6 +189,9 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
     try {
       return await identityUseCase.resolveActor(sessionAuth);
     } catch (error) {
+      if (isUserDisabledError(error)) {
+        throwMcpToolError(401, "UNAUTHORIZED", "error.userDisabled");
+      }
       if (isEmailVerificationRequiredError(error)) {
         throwMcpToolError(403, "FORBIDDEN", "error.emailVerificationRequired");
       }
@@ -271,6 +275,9 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
         const profile = await identityUseCase.whoami(sessionAuth, deps.resource);
         return JSON.stringify(profile);
       } catch (error) {
+        if (isUserDisabledError(error)) {
+          throwMcpToolError(401, "UNAUTHORIZED", "error.userDisabled");
+        }
         if (isEmailVerificationRequiredError(error)) {
           throwMcpToolError(403, "FORBIDDEN", "error.emailVerificationRequired");
         }
