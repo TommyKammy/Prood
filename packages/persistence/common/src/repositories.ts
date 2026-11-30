@@ -3063,6 +3063,9 @@ export function createKyselyRepositories(
             .where((eb) =>
               eb.or([eb("expires", "is", null), eb("expires", "<=", now)]),
             )
+            // Prefer untouched deliveries (expires IS NULL) and earlier retry
+            // deadlines so a deferred failing delivery cannot starve newer work.
+            .orderBy(sql`COALESCE(expires, '')`, "asc")
             .orderBy("event")
             .orderBy("rule")
             .limit(1);
@@ -3091,12 +3094,30 @@ export function createKyselyRepositories(
       );
       return JSON.parse(row.envelope);
     },
-    async releaseLease(d, token) {
+    async releaseLease(d, token, nextAttemptAt = null) {
       const row = await runQuery(
         () =>
           executor
             .updateTable("automation_deliveries")
-            .set({ token: null, expires: null })
+            .set({ token: null, expires: nextAttemptAt })
+            .where("workspace", "=", d.organization)
+            .where("event", "=", d.event)
+            .where("rule", "=", d.rule)
+            .where("run", "is", null)
+            .where("token", "=", token)
+            .returning("event")
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row !== undefined;
+    },
+    async failLease(d, token, reason) {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("automation_deliveries")
+            .set({ token: null, expires: null, reason })
             .where("workspace", "=", d.organization)
             .where("event", "=", d.event)
             .where("rule", "=", d.rule)
@@ -3117,12 +3138,14 @@ export function createKyselyRepositories(
             leased: number | string;
             expired_leases: number | string;
             confirmed: number | string;
+            failed: number | string;
           }>`
             SELECT
               COALESCE(SUM(CASE WHEN run IS NULL AND reason IS NULL AND token IS NULL THEN 1 ELSE 0 END), 0) AS pending,
               COALESCE(SUM(CASE WHEN run IS NULL AND reason IS NULL AND token IS NOT NULL THEN 1 ELSE 0 END), 0) AS leased,
               COALESCE(SUM(CASE WHEN run IS NULL AND reason IS NULL AND token IS NOT NULL AND expires IS NOT NULL AND expires <= ${nowIso} THEN 1 ELSE 0 END), 0) AS expired_leases,
-              COALESCE(SUM(CASE WHEN run IS NOT NULL THEN 1 ELSE 0 END), 0) AS confirmed
+              COALESCE(SUM(CASE WHEN run IS NOT NULL THEN 1 ELSE 0 END), 0) AS confirmed,
+              COALESCE(SUM(CASE WHEN run IS NULL AND reason IS NOT NULL AND reason LIKE 'dispatch_failed:%' THEN 1 ELSE 0 END), 0) AS failed
             FROM automation_deliveries
           `.execute(executor),
         mapError,
@@ -3134,9 +3157,10 @@ export function createKyselyRepositories(
         leased: Number(row?.leased ?? 0),
         expiredLeases: Number(row?.expired_leases ?? 0),
         confirmed: Number(row?.confirmed ?? 0),
+        failed: Number(row?.failed ?? 0),
       };
     },
-    async purgeUnconfirmedBefore(beforeIso, limit) {
+    async purgeUnconfirmedBefore(beforeIso, limit, nowIso) {
       const bounded =
         limit === undefined
           ? undefined
@@ -3144,7 +3168,10 @@ export function createKyselyRepositories(
       if (bounded === 0) {
         return 0;
       }
+      const effectiveNow = nowIso ?? new Date().toISOString();
       const limitClause = bounded === undefined ? sql`` : sql`LIMIT ${bounded}`;
+      const lockClause =
+        driver === "postgres" ? sql`FOR UPDATE OF d SKIP LOCKED` : sql``;
       const candidateRes = await runQuery(
         () =>
           sql<{ event: string; rule: string }>`
@@ -3152,6 +3179,7 @@ export function createKyselyRepositories(
             FROM automation_deliveries d
             WHERE d.run IS NULL
               AND d.created_at < ${beforeIso}
+              AND (d.token IS NULL OR d.expires IS NULL OR d.expires <= ${effectiveNow})
               AND NOT EXISTS (
                 SELECT 1
                 FROM automation_receipts r
@@ -3159,6 +3187,7 @@ export function createKyselyRepositories(
               )
             ORDER BY d.created_at ASC, d.event ASC, d.rule ASC
             ${limitClause}
+            ${lockClause}
           `.execute(executor),
         mapError,
         assertActive,
@@ -3188,6 +3217,7 @@ export function createKyselyRepositories(
               WHERE (event, rule) IN (${pairs})
                 AND run IS NULL
                 AND created_at < ${beforeIso}
+                AND (token IS NULL OR expires IS NULL OR expires <= ${effectiveNow})
                 AND NOT EXISTS (
                   SELECT 1
                   FROM automation_receipts r

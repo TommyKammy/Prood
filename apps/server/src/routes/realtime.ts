@@ -114,7 +114,6 @@ export function registerRealtimeRoutes(
         null;
       let cachedSession: Awaited<ReturnType<AuthPort["getSession"]>> = null;
       let cachedSessionAtMs = 0;
-      let sessionCacheInvalidated = true;
       let pollTimer: ReturnType<typeof setTimeout> | undefined;
       let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
       let backpressureTimer: ReturnType<typeof setTimeout> | undefined;
@@ -246,7 +245,6 @@ export function registerRealtimeRoutes(
               if (
                 cachedSession !== null &&
                 sessionCacheTtlMs > 0 &&
-                !sessionCacheInvalidated &&
                 nowMs - cachedSessionAtMs < sessionCacheTtlMs
               ) {
                 return true;
@@ -254,7 +252,6 @@ export function registerRealtimeRoutes(
               const liveSession = await auth.getSession(authHeaders);
               cachedSession = liveSession;
               cachedSessionAtMs = nowMs;
-              sessionCacheInvalidated = false;
               return liveSession !== null;
             };
 
@@ -427,9 +424,9 @@ export function registerRealtimeRoutes(
             }
 
             unsubscribeHub = deps.realtimeHub?.subscribe(workspaceId, () => {
-              // A member/permission/session change wakes the same hub; never
-              // serve a cached session across an explicit change signal.
-              sessionCacheInvalidated = true;
+              // Keep the short-lived session cache intact across task fan-out
+              // bursts; membership removal and user disable are still enforced
+              // immediately inside `pollSubscription` on every wake.
               if (isBackpressured()) {
                 pausedForBackpressure = true;
                 dirty = true;

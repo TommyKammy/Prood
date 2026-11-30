@@ -68,6 +68,7 @@ export interface AutomationDeliveryStats {
   leased: number;
   expiredLeases: number;
   confirmed: number;
+  failed?: number;
 }
 
 export interface AutomationReceiptPurgeResult {
@@ -110,9 +111,18 @@ export interface AutomationRepository {
   firstCheck(d: Delivery, run: string, status: string): Promise<boolean>;
   lookup(workspace: WorkspaceId, run: string): Promise<Delivery | null>;
   claimAny?(token: string, now: string, expires: string): Promise<Delivery | null>;
-  releaseLease?(d: Delivery, token: string): Promise<boolean>;
+  releaseLease?(
+    d: Delivery,
+    token: string,
+    nextAttemptAt?: string | null,
+  ): Promise<boolean>;
+  failLease?(d: Delivery, token: string, reason: string): Promise<boolean>;
   getDeliveryStats?(nowIso: string): Promise<AutomationDeliveryStats>;
-  purgeUnconfirmedBefore?(beforeIso: string, limit?: number): Promise<number>;
+  purgeUnconfirmedBefore?(
+    beforeIso: string,
+    limit?: number,
+    nowIso?: string,
+  ): Promise<number>;
   purgeReceiptsBefore?(
     beforeIso: string,
     limit?: number,

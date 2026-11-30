@@ -12,6 +12,7 @@ import {
   type TransactionRepositories,
   type UnitOfWork,
 } from "@prood/application";
+import { DraflowDispatchError } from "./draflow-client.js";
 
 export type WorkerPhase =
   | "outbox"
@@ -360,10 +361,21 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       return false;
     } catch (error) {
       counters.automationFailed += 1;
+      const terminal =
+        error instanceof DraflowDispatchError && !error.retryable;
+      const nextAttemptAt =
+        !terminal && retryBaseDelayMs > 0
+          ? new Date(clock.now().getTime() + retryBaseDelayMs).toISOString()
+          : null;
+      const terminalReason = `dispatch_failed:${errorMessage(error).slice(0, 200)}`;
       try {
         await options.uow.run(async (repos) => {
+          if (terminal && repos.automation.failLease) {
+            await repos.automation.failLease(delivery, token, terminalReason);
+            return;
+          }
           if (repos.automation.releaseLease) {
-            await repos.automation.releaseLease(delivery, token);
+            await repos.automation.releaseLease(delivery, token, nextAttemptAt);
           }
         });
       } catch (releaseError) {

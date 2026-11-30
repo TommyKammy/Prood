@@ -22,6 +22,7 @@ export interface PostgresDatabaseOptions {
   connectionString: string;
   schema?: string;
   maxPoolSize?: number;
+  readMaxPoolSize?: number;
   lockTimeoutMs?: number;
   statementTimeoutMs?: number;
   maxRetryAttempts?: number;
@@ -115,17 +116,34 @@ export function createPostgresDatabase(
     ),
   };
 
+  const writeMaxPoolSize = options.maxPoolSize ?? 10;
+  const readMaxPoolSize = options.readMaxPoolSize ?? Math.min(writeMaxPoolSize, 10);
+
   const pool = new Pool({
     connectionString: options.connectionString,
-    ...(options.maxPoolSize !== undefined ? { max: options.maxPoolSize } : {}),
+    max: writeMaxPoolSize,
     ...(options.schema !== undefined
       ? { options: `-c search_path=${options.schema}` }
       : {}),
   });
   attachPoolErrorHandler(pool, options.onPoolError);
 
+  // Separate read-only pool prevents high-fanout SSE reads from queueing behind
+  // or starving write transactions on the primary pool.
+  const readPool = new Pool({
+    connectionString: options.connectionString,
+    max: readMaxPoolSize,
+    ...(options.schema !== undefined
+      ? { options: `-c search_path=${options.schema}` }
+      : {}),
+  });
+  attachPoolErrorHandler(readPool, options.onPoolError);
+
   const db = new Kysely<ProodDatabase>({
     dialect: new PostgresDialect({ pool }),
+  });
+  const readDb = new Kysely<ProodDatabase>({
+    dialect: new PostgresDialect({ pool: readPool }),
   });
   const txStorage = new AsyncLocalStorage<boolean>();
   let closePromise: Promise<void> | null = null;
@@ -198,7 +216,7 @@ export function createPostgresDatabase(
         let hasBusinessError = false;
         let businessError: unknown;
         try {
-          return await db.transaction().execute(async (trx) => {
+          return await readDb.transaction().execute(async (trx) => {
             try {
               // READ ONLY forbids writes at the server, while a dedicated
               // transaction keeps lock/statement timeouts local to the read.
@@ -373,7 +391,10 @@ export function createPostgresDatabase(
     close(): Promise<void> {
       if (!closePromise) {
         closePromise = (async () => {
-          await db.destroy();
+          await Promise.allSettled([readDb.destroy(), db.destroy()]);
+          if (!readPool.ended) {
+            await readPool.end().catch(() => undefined);
+          }
           if (!pool.ended) {
             await pool.end();
           }

@@ -56,7 +56,7 @@ import {
   shutdownServerResources,
   type RealtimeAppOptions,
 } from "@prood/server";
-import { createProodWorker } from "@prood/worker";
+import { createProodWorker, DraflowDispatchError } from "@prood/worker";
 import { enableExampleDomainSignups } from "./v12-helpers.js";
 
 const targetDb = process.env.PROOD_TEST_DB as DbDriverKind | undefined;
@@ -81,6 +81,7 @@ interface IsolatedDb {
     maxRetryAttempts?: number;
     retryBaseDelayMs?: number;
     maxPoolSize?: number;
+    readMaxPoolSize?: number;
   }): KyselyBackedDatabaseClient;
   sqliteFilePath?: string;
   connectionString?: string;
@@ -144,6 +145,9 @@ async function createIsolatedDb(): Promise<IsolatedDb> {
         schema,
         ...(opts?.maxPoolSize !== undefined
           ? { maxPoolSize: opts.maxPoolSize }
+          : {}),
+        ...(opts?.readMaxPoolSize !== undefined
+          ? { readMaxPoolSize: opts.readMaxPoolSize }
           : {}),
         maxRetryAttempts: opts?.maxRetryAttempts ?? 10,
         retryBaseDelayMs: opts?.retryBaseDelayMs ?? 25,
@@ -1114,49 +1118,110 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
     expect(metrics.outbox?.leased).toBe(0);
   });
 
-  it("releases a transient automation dispatch failure for a different worker to confirm", async () => {
+  it("defers transient automation failures, quarantines terminal failures, and never starves other deliveries", async () => {
     const isolated = await createIsolatedDb();
     const db = isolated.openClient();
     await db.migrate();
     const ids = createSystemIdGenerator();
-    const workspaceId = await seedWorkspace(db, ids, { slug: "transient-automation-ws" });
-    const projectId = await seedProject(db, ids, workspaceId, "Transient Automation");
-    const eventId = ids.next("evt");
-    await db.uow.run((repos) =>
-      enqueueAutomationDelivery(repos, ids, {
-        workspaceId,
-        projectId,
-        eventId,
-        rule: "rule-transient",
+    const workspaceA = await seedWorkspace(db, ids, { slug: "transient-automation-a" });
+    const workspaceB = await seedWorkspace(db, ids, { slug: "transient-automation-b" });
+    const projectA = await seedProject(db, ids, workspaceA, "Transient A");
+    const projectB = await seedProject(db, ids, workspaceB, "Transient B");
+    const eventTerminal = "evt_000_terminal";
+    const eventTransient = "evt_001_transient";
+    const eventHealthy = "evt_002_healthy";
+    await db.uow.run(async (repos) => {
+      await enqueueAutomationDelivery(repos, ids, {
+        workspaceId: workspaceA,
+        projectId: projectA,
+        eventId: eventTerminal,
+        rule: "rule-terminal",
         createdAt: new Date(RETENTION_NOW_MS - 60_000).toISOString(),
-      }),
-    );
+      });
+      await enqueueAutomationDelivery(repos, ids, {
+        workspaceId: workspaceA,
+        projectId: projectA,
+        eventId: eventTransient,
+        rule: "rule-transient",
+        createdAt: new Date(RETENTION_NOW_MS - 50_000).toISOString(),
+      });
+      await enqueueAutomationDelivery(repos, ids, {
+        workspaceId: workspaceB,
+        projectId: projectB,
+        eventId: eventHealthy,
+        rule: "rule-healthy",
+        createdAt: new Date(RETENTION_NOW_MS - 40_000).toISOString(),
+      });
+    });
 
+    const clock = createTestClock();
     const workerA = createProodWorker({
       uow: db.uow,
       workerId: "wrk_automation_fail_a",
-      clock: createTestClock(),
-      automationDispatcher: async () => {
-        throw new Error("draflow capacity 503");
+      clock,
+      retryBaseDelayMs: 5_000,
+      automationDispatcher: async (delivery) => {
+        if (delivery.event === eventTerminal) {
+          throw new DraflowDispatchError("schema rejected", {
+            retryable: false,
+            status: 422,
+            code: "DRAFLOW_TERMINAL",
+          });
+        }
+        if (delivery.event === eventTransient) {
+          throw new DraflowDispatchError("draflow capacity 503", {
+            retryable: true,
+            status: 503,
+            code: "DRAFLOW_RETRYABLE",
+          });
+        }
+        return "run_healthy_ws_b";
       },
       onError: () => {},
     });
+
+    // 1. Terminal 422 is quarantined (reason set) so it never starves later deliveries.
+    await expect(workerA.runAutomationOnce()).resolves.toBe(false);
+    // 2. Transient 503 is deferred via backoff (expires = now + 5s) instead of looping immediately.
+    await expect(workerA.runAutomationOnce()).resolves.toBe(false);
+    // 3. Healthy delivery in workspace B is claimed and confirmed immediately.
+    await expect(workerA.runAutomationOnce()).resolves.toBe(true);
+    // 4. Nothing else is eligible before the backoff deadline expires.
     await expect(workerA.runAutomationOnce()).resolves.toBe(false);
 
-    const released = await db.kysely
+    const terminalRow = await db.kysely
       .selectFrom("automation_deliveries")
-      .select(["run", "token", "expires"])
-      .where("event", "=", eventId)
+      .select(["run", "token", "expires", "reason"])
+      .where("event", "=", eventTerminal)
+      .where("rule", "=", "rule-terminal")
+      .executeTakeFirst();
+    expect(terminalRow?.run).toBeNull();
+    expect(terminalRow?.token).toBeNull();
+    expect(terminalRow?.expires).toBeNull();
+    expect(terminalRow?.reason).toContain("dispatch_failed:");
+
+    const deferredRow = await db.kysely
+      .selectFrom("automation_deliveries")
+      .select(["run", "token", "expires", "reason"])
+      .where("event", "=", eventTransient)
       .where("rule", "=", "rule-transient")
       .executeTakeFirst();
-    expect(released?.run).toBeNull();
-    expect(released?.token).toBeNull();
-    expect(released?.expires).toBeNull();
+    expect(deferredRow?.run).toBeNull();
+    expect(deferredRow?.token).toBeNull();
+    expect(deferredRow?.reason).toBeNull();
+    expect(deferredRow?.expires).toBe(new Date(RETENTION_NOW_MS + 5_000).toISOString());
 
+    const metricsBeforeRetry = await workerA.getMetrics();
+    expect(metricsBeforeRetry.automation?.confirmed).toBe(1);
+    expect(metricsBeforeRetry.automation?.failed).toBe(1);
+    expect(metricsBeforeRetry.automation?.pending).toBe(1);
+
+    // 5. After advancing past the retry backoff, another worker confirms the transient delivery.
+    clock.advanceMs(5_000);
     const workerB = createProodWorker({
       uow: db.uow,
       workerId: "wrk_automation_success_b",
-      clock: createTestClock(),
+      clock,
       automationDispatcher: async () => "run_after_retry_1",
       onError: () => {},
     });
@@ -1165,7 +1230,7 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
     const confirmed = await db.kysely
       .selectFrom("automation_deliveries")
       .select(["run", "token", "expires"])
-      .where("event", "=", eventId)
+      .where("event", "=", eventTransient)
       .where("rule", "=", "rule-transient")
       .executeTakeFirst();
     expect(confirmed?.run).toBe("run_after_retry_1");
@@ -1555,6 +1620,42 @@ describe(`Stage 2 PR 13a retention windows (${targetDb})`, () => {
       .execute();
     expect(chunkChecks).toEqual([]);
 
+    // Active unexpired leases on aged unconfirmed deliveries must never be purged
+    // while dispatch is in flight; once the lease expires, retention can purge them.
+    await db.uow.run((repos) =>
+      enqueueAutomationDelivery(repos, ids, {
+        workspaceId: workspaceA,
+        projectId: projectA,
+        eventId: "evt-active-lease-aged",
+        rule: "rule-active-lease",
+        createdAt: OLD,
+      }),
+    );
+    await db.kysely
+      .updateTable("automation_deliveries")
+      .set({
+        token: "active-lease-token",
+        expires: new Date(RETENTION_NOW_MS + 60_000).toISOString(),
+      })
+      .where("event", "=", "evt-active-lease-aged")
+      .where("rule", "=", "rule-active-lease")
+      .execute();
+
+    const duringLeasePurge = await purge.purge({ nowIso: RETENTION_NOW });
+    expect(duringLeasePurge.automationDeliveriesPurged).toBe(0);
+    const stillLeased = await db.kysely
+      .selectFrom("automation_deliveries")
+      .select(["token"])
+      .where("event", "=", "evt-active-lease-aged")
+      .where("rule", "=", "rule-active-lease")
+      .executeTakeFirst();
+    expect(stillLeased?.token).toBe("active-lease-token");
+
+    const afterLeaseExpiryPurge = await purge.purge({
+      nowIso: new Date(RETENTION_NOW_MS + 120_000).toISOString(),
+    });
+    expect(afterLeaseExpiryPurge.automationDeliveriesPurged).toBe(1);
+
     if (targetDb === "sqlite" && isolated.sqliteFilePath) {
       await db.close();
       const native = openSqliteConnection(isolated.sqliteFilePath);
@@ -1695,6 +1796,35 @@ describe(`Stage 2 PR 13a read-only reads & restore guards (${targetDb})`, () => 
       expect(changed.items).toHaveLength(1);
       expect(changed.items[0]?.eventType).toBe("workspace.settings.updated");
       expect(listAfterPositionCalls).toBe(1);
+
+      // Snapshot consistency check: inside a single runReadOnly (BEGIN DEFERRED),
+      // a concurrent prune committed on another connection must not change what
+      // subsequent queries in the same read callback observe.
+      const writerDb = isolated.openClient();
+      const snapshotEvents = await db.uow.runReadOnly!(async (repos) => {
+        const beforePrune = await repos.realtimeEvents.readSnapshotState(workspaceId);
+        await writerDb.uow.run((writeRepos) =>
+          writeRepos.realtimeEvents.prune({
+            keepLast: 0,
+            nowIso: RETENTION_NOW,
+          }),
+        );
+        const afterPrune = await repos.realtimeEvents.listAfterPosition({
+          workspaceId,
+          watermarkTxid: "0",
+          watermarkSeq: 0,
+          pendingTxids: [],
+          limit: 10,
+        });
+        return {
+          beforePrunedSeq: beforePrune.retention.prunedThroughSeq,
+          afterPrunedSeq: afterPrune.snapshot.retention.prunedThroughSeq,
+          eventCount: afterPrune.events.length,
+        };
+      });
+      expect(snapshotEvents.beforePrunedSeq).toBe(0);
+      expect(snapshotEvents.afterPrunedSeq).toBe(0);
+      expect(snapshotEvents.eventCount).toBe(1);
     }
   });
 
@@ -2096,7 +2226,8 @@ describe(`Stage 2 PR 13a SSE 50-connection write latency (${targetDb})`, () => {
   it("keeps p95 write transaction latency <= 50 ms while 50 SSE streams are live", async () => {
     const isolated = await createIsolatedDb();
     const db = isolated.openClient({
-      maxPoolSize: targetDb === "postgres" ? 80 : undefined,
+      maxPoolSize: targetDb === "postgres" ? 10 : undefined,
+      readMaxPoolSize: targetDb === "postgres" ? 16 : undefined,
     });
     await db.migrate();
     await enableExampleDomainSignups(db);

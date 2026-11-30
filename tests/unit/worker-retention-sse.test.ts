@@ -351,20 +351,30 @@ describe("createProodWorker (unit)", () => {
       pending = null;
       return next;
     });
-    const releaseLease = vi.fn(async (_delivery: Delivery, _token: string) => {
-      pending = delivery;
-      return true;
-    });
+    const releaseLease = vi.fn(
+      async (
+        _delivery: Delivery,
+        _token: string,
+        _nextAttemptAt?: string | null,
+      ) => {
+        pending = delivery;
+        return true;
+      },
+    );
+    const failLease = vi.fn(
+      async (_delivery: Delivery, _token: string, _reason: string) => true,
+    );
     const confirm = vi.fn(async () => true);
     const uow = createFakeUow(
       createFakeRepos({
-        automation: { claimAny, releaseLease, confirm },
+        automation: { claimAny, releaseLease, failLease, confirm },
       }),
     );
 
     const failingWorker = createProodWorker({
       uow,
       clock: fixedClock(),
+      retryBaseDelayMs: 2500,
       automationDispatcher: async () => {
         throw new Error("draflow 503");
       },
@@ -373,8 +383,29 @@ describe("createProodWorker (unit)", () => {
     await expect(failingWorker.runAutomationOnce()).resolves.toBe(false);
     expect(claimAny).toHaveBeenCalledTimes(1);
     expect(releaseLease).toHaveBeenCalledTimes(1);
+    expect(releaseLease.mock.calls[0]?.[2]).toBe(
+      new Date(NOW_MS + 2500).toISOString(),
+    );
+    expect(failLease).not.toHaveBeenCalled();
     expect(confirm).not.toHaveBeenCalled();
 
+    const terminalWorker = createProodWorker({
+      uow,
+      clock: fixedClock(),
+      automationDispatcher: async () => {
+        throw new DraflowDispatchError("invalid payload", {
+          retryable: false,
+          status: 422,
+          code: "DRAFLOW_TERMINAL",
+        });
+      },
+      onError: () => {},
+    });
+    await expect(terminalWorker.runAutomationOnce()).resolves.toBe(false);
+    expect(failLease).toHaveBeenCalledTimes(1);
+    expect(failLease.mock.calls[0]?.[2]).toContain("dispatch_failed:");
+
+    pending = delivery;
     const succeedingWorker = createProodWorker({
       uow,
       clock: fixedClock(),
@@ -382,7 +413,7 @@ describe("createProodWorker (unit)", () => {
       onError: () => {},
     });
     await expect(succeedingWorker.runAutomationOnce()).resolves.toBe(true);
-    expect(claimAny).toHaveBeenCalledTimes(2);
+    expect(claimAny).toHaveBeenCalledTimes(3);
     expect(confirm).toHaveBeenCalledTimes(1);
   });
 });
@@ -466,6 +497,40 @@ describe("createDraflowHttpDispatcher (unit)", () => {
     expect(error).toBeInstanceOf(DraflowDispatchError);
     expect(error.retryable).toBe(true);
     expect(error.code).toBe("DRAFLOW_TIMEOUT");
+  });
+
+  it("keeps the timeout active when headers resolve but response body reading stalls", async () => {
+    let signalAborted = false;
+    const dispatcher = createDraflowHttpDispatcher({
+      baseUrl: "http://draflow.test",
+      serviceToken: "token",
+      timeoutMs: 25,
+      fetch: async (_url, init) => {
+        init.signal?.addEventListener("abort", () => {
+          signalAborted = true;
+        });
+        const stalledBody = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"run":'));
+            // Never close to simulate a stalled server after sending headers.
+          },
+        });
+        return new Response(stalledBody, {
+          status: 202,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    const started = performance.now();
+    const error = await dispatcher(makeDelivery("evt_stalled_body")).catch(
+      (e) => e,
+    );
+    const elapsed = performance.now() - started;
+    expect(error).toBeInstanceOf(DraflowDispatchError);
+    expect(error.retryable).toBe(true);
+    expect(error.code).toBe("DRAFLOW_TIMEOUT");
+    expect(signalAborted).toBe(true);
+    expect(elapsed).toBeLessThan(1_000);
   });
 
   it("rejects invalid configuration and accepted responses without a durable run id", async () => {

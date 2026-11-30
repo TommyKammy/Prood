@@ -182,6 +182,53 @@ export function createSqliteDatabase(
     }
   }
 
+  async function runDeferredReadTx<T>(
+    conn: Kysely<ProodDatabase>,
+    fn: (txConn: Kysely<ProodDatabase>, assertActive: () => void) => Promise<T>,
+  ): Promise<T> {
+    let inTx = false;
+    let txActive = true;
+    const assertActive = (): void => {
+      if (!txActive) {
+        throw new PersistenceError("Transaction is already finished", {
+          code: "UNKNOWN_DB_ERROR",
+          driver: "sqlite",
+          retryable: false,
+        });
+      }
+    };
+
+    try {
+      try {
+        await sql`BEGIN DEFERRED`.execute(conn);
+        inTx = true;
+      } catch (error) {
+        mapSqliteError(error);
+      }
+
+      const result = await fn(conn, assertActive);
+      txActive = false;
+
+      try {
+        await sql`COMMIT`.execute(conn);
+        inTx = false;
+      } catch (error) {
+        mapSqliteError(error);
+      }
+      return result;
+    } catch (error) {
+      txActive = false;
+      if (inTx) {
+        try {
+          await sql`ROLLBACK`.execute(conn);
+        } catch {
+          // Preserve original error if rollback also fails
+        }
+      }
+      throw error;
+    }
+  }
+
   const uow: UnitOfWork = {
     async run<T>(fn: (repos: TransactionRepositories) => Promise<T>): Promise<T> {
       if (txStorage.getStore() === true) {
@@ -237,12 +284,40 @@ export function createSqliteDatabase(
           retryable: false,
         });
       }
+      let hasBusinessError = false;
+      let businessError: unknown;
       try {
-        return await fn(
-          createKyselyRepositories(readDb, mapSqliteError, undefined, "sqlite"),
+        // A DEFERRED read transaction on the dedicated query_only WAL reader
+        // pins a single snapshot across all queries without acquiring the
+        // writer lock.
+        return await readDb.connection().execute(async (conn) =>
+          runDeferredReadTx(conn, async (txConn, assertActive) =>
+            txStorage.run(true, async () => {
+              try {
+                return await fn(
+                  createKyselyRepositories(
+                    txConn,
+                    mapSqliteError,
+                    assertActive,
+                    "sqlite",
+                  ),
+                );
+              } catch (error) {
+                if (!isPersistenceError(error) && !isSqliteDriverError(error)) {
+                  hasBusinessError = true;
+                  businessError = error;
+                }
+                throw error;
+              }
+            }),
+          ),
         );
       } catch (error) {
-        if (isPersistenceError(error) || !isSqliteDriverError(error)) {
+        if (
+          (hasBusinessError && error === businessError) ||
+          isPersistenceError(error) ||
+          !isSqliteDriverError(error)
+        ) {
           throw error;
         }
         return mapSqliteError(error);

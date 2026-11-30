@@ -195,9 +195,10 @@ export function createDraflowHttpDispatcher(
     });
 
     let response: Response;
+    let text: string;
     try {
-      response = await Promise.race([
-        fetchImpl(url, {
+      const requestPromise = (async () => {
+        const res = await fetchImpl(url, {
           method: "POST",
           headers: {
             Authorization: `Bearer ${serviceToken}`,
@@ -206,9 +207,18 @@ export function createDraflowHttpDispatcher(
           },
           body: JSON.stringify(delivery),
           signal: controller.signal,
-        }),
-        timeoutError,
-      ]);
+        });
+        // Keep the abort timer armed while reading the response body so a
+        // stalled server that flushed headers cannot hang the worker or stop().
+        const bodyText = await res.text();
+        return { res, bodyText };
+      })();
+      // Prevent late unhandled rejections if the timeout wins the race.
+      void requestPromise.catch(() => undefined);
+
+      const completed = await Promise.race([requestPromise, timeoutError]);
+      response = completed.res;
+      text = completed.bodyText;
     } catch (error) {
       if (error instanceof DraflowDispatchError) {
         throw error;
@@ -234,7 +244,6 @@ export function createDraflowHttpDispatcher(
       }
     }
 
-    const text = await response.text().catch(() => "");
     if (!response.ok) {
       const retryable =
         isRetryableStatus(response.status) || bodyMentionsQueueFull(text);

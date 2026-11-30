@@ -130,6 +130,7 @@ export function createRetentionPurgeUseCase(deps: RetentionPurgeDeps) {
             return repos.automation.purgeUnconfirmedBefore(
               automationBefore,
               limit,
+              nowIso,
             );
           });
 
