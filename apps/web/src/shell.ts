@@ -955,6 +955,10 @@ export class ProodShellElement extends BaseElement {
     this.render();
     if (view === "settings") {
       void this.ensureSettingsPanel();
+      if (typeof document !== "undefined") {
+        const EventCtor = document.defaultView?.Event ?? Event;
+        document.dispatchEvent(new EventCtor("prood:admin-refresh"));
+      }
       if (this.activeWorkspaceId) {
         void this.loadWorkspaceData(this.activeWorkspaceId);
       }

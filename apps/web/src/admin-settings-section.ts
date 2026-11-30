@@ -203,14 +203,20 @@ class AdminSettingsSection {
     this.render();
   }
 
-  private async load(): Promise<void> {
+  refresh(): void {
+    void this.load(true);
+  }
+
+  private async load(silent = false): Promise<void> {
     const seq = ++this.loadSeq;
-    this.loading = true;
-    this.membersError = "";
-    this.invitationsError = "";
-    this.policyError = "";
-    this.projectMembersError = "";
-    this.render();
+    if (!silent) {
+      this.loading = true;
+      this.membersError = "";
+      this.invitationsError = "";
+      this.policyError = "";
+      this.projectMembersError = "";
+      this.render();
+    }
 
     const { workspaceId, project, isInstanceAdmin } = this.options;
     const [members, invitations, policy, projectMembers] = await Promise.all([
@@ -224,14 +230,18 @@ class AdminSettingsSection {
     if (seq !== this.loadSeq) return;
 
     this.loading = false;
-    if (members.ok) this.members = members.data.members;
-    else {
+    if (members.ok) {
+      this.members = members.data.members;
+      this.membersError = "";
+    } else {
       this.members = null;
       this.membersError = translateApiError(this.i18n, members.messageKey);
     }
     if (invitations) {
-      if (invitations.ok) this.invitations = invitations.data.invitations;
-      else {
+      if (invitations.ok) {
+        this.invitations = invitations.data.invitations;
+        this.invitationsError = "";
+      } else {
         this.invitations = null;
         this.invitationsError = translateApiError(
           this.i18n,
@@ -240,15 +250,19 @@ class AdminSettingsSection {
       }
     }
     if (policy) {
-      if (policy.ok) this.policy = policy.data.policy;
-      else {
+      if (policy.ok) {
+        this.policy = policy.data.policy;
+        this.policyError = "";
+      } else {
         this.policy = null;
         this.policyError = translateApiError(this.i18n, policy.messageKey);
       }
     }
     if (projectMembers) {
-      if (projectMembers.ok) this.projectMembers = projectMembers.data.members;
-      else {
+      if (projectMembers.ok) {
+        this.projectMembers = projectMembers.data.members;
+        this.projectMembersError = "";
+      } else {
         this.projectMembers = null;
         this.projectMembersError = translateApiError(
           this.i18n,
@@ -1278,7 +1292,10 @@ class AdminSettingsSection {
   }
 }
 
+export const ADMIN_SETTINGS_REFRESH_EVENT = "prood:admin-refresh";
+
 const cachedSections = new WeakMap<Document, AdminSettingsSection>();
+const listeningDocs = new WeakSet<Document>();
 
 export function renderAdminSettingsSection(
   options: AdminSettingsSectionOptions,
@@ -1286,6 +1303,12 @@ export function renderAdminSettingsSection(
   const doc = typeof document !== "undefined" ? document : null;
   if (!doc) {
     return new AdminSettingsSection(options).element;
+  }
+  if (!listeningDocs.has(doc)) {
+    listeningDocs.add(doc);
+    doc.addEventListener(ADMIN_SETTINGS_REFRESH_EVENT, () => {
+      cachedSections.get(doc)?.refresh();
+    });
   }
   const existing = cachedSections.get(doc);
   if (existing && existing.matchesScope(options)) {

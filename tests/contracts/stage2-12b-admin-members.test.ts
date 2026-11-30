@@ -2688,4 +2688,54 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
     },
     60_000,
   );
+
+  it(
+    "serializes concurrent initial admin bootstrap requests with distinct tokens so only one initial admin is created",
+    async () => {
+      const ctx = await createIsolatedDb();
+      const db = ctx.openClient();
+      await db.migrate();
+      const server = await startTestHttpServer(db);
+
+      const tok1 = await server.runCli(["admin", "bootstrap-token"]);
+      const tok2 = await server.runCli(["admin", "bootstrap-token"]);
+      expect(tok1.code).toBe(0);
+      expect(tok2.code).toBe(0);
+
+      const results = await Promise.all([
+        server.request("/api/v1/bootstrap/admin", {
+          method: "POST",
+          json: {
+            token: tok1.json.token,
+            email: "first-admin@example.com",
+            displayName: "First Admin",
+            password: ADMIN_PASSWORD,
+          },
+        }),
+        server.request("/api/v1/bootstrap/admin", {
+          method: "POST",
+          json: {
+            token: tok2.json.token,
+            email: "second-admin@example.com",
+            displayName: "Second Admin",
+            password: ADMIN_PASSWORD,
+          },
+        }),
+      ]);
+
+      const statuses = results.map((r) => r.status).sort();
+      expect(statuses).toEqual([201, 409]);
+      const conflictRes = results.find((r) => r.status === 409)!;
+      const conflictBody = (await conflictRes.json()) as ApiErrorResponse;
+      expect(conflictBody.error.messageKey).toBe(
+        "error.bootstrapAlreadyInitialized",
+      );
+
+      const adminCount = await db.uow.run((repos) =>
+        repos.users.countActiveInstanceAdmins(),
+      );
+      expect(adminCount).toBe(1);
+    },
+    60_000,
+  );
 });

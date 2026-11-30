@@ -680,6 +680,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         result = await runWorkTx<BootstrapAdminResponse>(
           trackedUow,
           async (repos) => {
+            await repos.instanceSettings.lockForUpdate?.();
             const activeAdmins = await repos.users.countActiveInstanceAdmins();
             if (activeAdmins > 0) {
               return fail<BootstrapAdminResponse>(
@@ -831,6 +832,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         result = await runWorkTx<BootstrapAdminResponse>(
           trackedUow,
           async (repos) => {
+            await repos.instanceSettings.lockForUpdate?.();
             const activeAdmins = await repos.users.countActiveInstanceAdmins();
             if (activeAdmins > 0) {
               return fail<BootstrapAdminResponse>(

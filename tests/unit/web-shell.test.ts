@@ -4670,6 +4670,26 @@ describe("@prood/web authenticated invitation acceptance", () => {
     expect(
       doc.querySelector<HTMLInputElement>("[data-create-workspace-name]")?.value,
     ).toBe("Draft Workspace Name");
+
+    // 3) Receiving a refresh signal (e.g., from realtime membership event) refreshes
+    //    cached projectMembers while STILL preserving the one-time token and form draft.
+    implicitPromoted = false;
+    doc.dispatchEvent(new win.Event("prood:admin-refresh") as unknown as Event);
+    await waitForCondition(
+      () =>
+        doc
+          .querySelector<HTMLSelectElement>(
+            `[data-project-member-row="${implicitUserId}"] [data-project-member-role-select]`,
+          )
+          ?.getAttribute("data-project-member-role") === "",
+      "cached project members refreshed after prood:admin-refresh",
+    );
+    expect(doc.querySelector("[data-onetime-invite-token]")?.textContent).toBe(
+      "one-time-invite-secret-token",
+    );
+    expect(
+      doc.querySelector<HTMLInputElement>("[data-create-workspace-name]")?.value,
+    ).toBe("Draft Workspace Name");
   });
 
   it("refreshes session memberships when realtime emits workspace.member.updated", async () => {
