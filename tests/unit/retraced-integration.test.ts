@@ -528,6 +528,46 @@ describe("mapOutboxEventToRetraced", () => {
     expect(serialized).not.toContain("super-secret-token");
   });
 
+  it("redacts Bearer and Basic credentials inside Authorization headers completely", () => {
+    const bearerEvent = mapOutboxEventToRetraced(
+      makeEvent({
+        workspaceId: null,
+        projectId: null,
+        eventType: "auth.failed",
+        action: "auth.authenticate",
+        outcome: "denied",
+        actorUserId: null,
+        actorType: "anonymous",
+        payload: {
+          path: "/api/v1/tasks",
+          detail: "Authorization: Bearer top-secret-credential",
+        },
+      }),
+    );
+    expect(bearerEvent.fields["auth.detail"]).not.toContain(
+      "top-secret-credential",
+    );
+    expect(bearerEvent.fields["auth.detail"]).toContain("[redacted]");
+
+    const basicEvent = mapOutboxEventToRetraced(
+      makeEvent({
+        workspaceId: null,
+        projectId: null,
+        eventType: "auth.failed",
+        action: "auth.authenticate",
+        outcome: "denied",
+        actorUserId: null,
+        actorType: "anonymous",
+        payload: {
+          path: "/api/v1/tasks",
+          detail: "Authorization: Basic dXNlcjpwYXNz",
+        },
+      }),
+    );
+    expect(basicEvent.fields["auth.detail"]).not.toContain("dXNlcjpwYXNz");
+    expect(basicEvent.fields["auth.detail"]).toContain("[redacted]");
+  });
+
   it("never emits the raw payload as a field", () => {
     const mapped = mapOutboxEventToRetraced(
       makeEvent({
@@ -1020,9 +1060,129 @@ describe("Retraced HTTP client", () => {
       after: "cursor_2",
     });
     expect(result.totalCount).toBe(1);
+    expect(result.nextCursor).toBeNull();
     expect(result.edges.map((edge) => edge.node.id)).toEqual([
       "rte_ws_a_page2",
     ]);
+  });
+
+  it("exposes nextCursor so a capped empty-filtered scan and mid-page limit cutoff can resume without rescanning", async () => {
+    const pages = [
+      {
+        edges: [
+          {
+            cursor: "cur_p1_1",
+            node: makeNode({
+              id: "rte_other_1",
+              external_id: "evt_other_1",
+              group: { id: formatWorkspaceAuditGroupId(WKS_B), name: "ws-b" },
+            }),
+          },
+          {
+            cursor: "cur_p1_2",
+            node: makeNode({
+              id: "rte_other_2",
+              external_id: "evt_other_2",
+              group: { id: SYSTEM_ENTRY_AUDIT_GROUP_ID, name: "sys:entry" },
+            }),
+          },
+        ],
+        pageInfo: { hasNextPage: true, hasPreviousPage: false },
+        totalCount: 4,
+      },
+      {
+        edges: [
+          {
+            cursor: "cur_p2_1",
+            node: makeNode({
+              id: "rte_ws_a_1",
+              external_id: "evt_ws_a_1",
+              group: {
+                id: formatProjectAuditGroupId(WKS_A, PRJ_A),
+                name: "prj-a",
+              },
+            }),
+          },
+          {
+            cursor: "cur_p2_2",
+            node: makeNode({
+              id: "rte_ws_a_2",
+              external_id: "evt_ws_a_2",
+              group: {
+                id: formatProjectAuditGroupId(WKS_A, PRJ_A),
+                name: "prj-a",
+              },
+            }),
+          },
+        ],
+        pageInfo: { hasNextPage: false, hasPreviousPage: false },
+        totalCount: 4,
+      },
+    ];
+
+    const { fetchImpl, calls } = createFetchMock((_url, init) => {
+      const vars = JSON.parse(String(init.body)).variables as {
+        after?: string;
+      };
+      if (!vars.after) {
+        return jsonResponse({ data: { search: pages[0] } });
+      }
+      if (vars.after === "cur_p1_2") {
+        return jsonResponse({ data: { search: pages[1] } });
+      }
+      if (vars.after === "cur_p2_1") {
+        return jsonResponse({
+          data: {
+            search: {
+              edges: [pages[1]!.edges[1]!],
+              pageInfo: { hasNextPage: false, hasPreviousPage: false },
+              totalCount: 4,
+            },
+          },
+        });
+      }
+      throw new Error(`Unexpected cursor: ${vars.after}`);
+    });
+
+    const client = createClient(fetchImpl);
+    const scope = {
+      allowedGroupIds: [formatWorkspaceAuditGroupId(WKS_A)],
+      allowedWorkspacePrefix: `${formatWorkspaceAuditGroupId(WKS_A)}:prj:`,
+    };
+
+    // First call hits maxPages=1 on an unrelated-tenant page and must expose nextCursor.
+    const firstBatch = await client.queryAuthorizedEvents({
+      ...scope,
+      limit: 1,
+      maxPages: 1,
+    });
+    expect(firstBatch.edges).toEqual([]);
+    expect(firstBatch.pageInfo.hasNextPage).toBe(true);
+    expect(firstBatch.nextCursor).toBe("cur_p1_2");
+
+    // Resuming from nextCursor reaches page 2, returns limit=1, and exposes the
+    // emitted edge cursor so the remaining event on page 2 is not skipped.
+    const secondBatch = await client.queryAuthorizedEvents({
+      ...scope,
+      limit: 1,
+      maxPages: 1,
+      cursor: firstBatch.nextCursor!,
+    });
+    expect(secondBatch.edges.map((e) => e.node.id)).toEqual(["rte_ws_a_1"]);
+    expect(secondBatch.pageInfo.hasNextPage).toBe(true);
+    expect(secondBatch.nextCursor).toBe("cur_p2_1");
+
+    // Final resume picks up the second authorized event and terminates cleanly.
+    const thirdBatch = await client.queryAuthorizedEvents({
+      ...scope,
+      limit: 1,
+      maxPages: 1,
+      cursor: secondBatch.nextCursor!,
+    });
+    expect(thirdBatch.edges.map((e) => e.node.id)).toEqual(["rte_ws_a_2"]);
+    expect(thirdBatch.pageInfo.hasNextPage).toBe(false);
+    expect(thirdBatch.nextCursor).toBeNull();
+    expect(calls).toHaveLength(3);
   });
 
   it("fails closed when no authorized group scope is provided", async () => {
@@ -1037,6 +1197,7 @@ describe("Retraced HTTP client", () => {
       totalCount: 0,
       pageInfo: { hasNextPage: false, hasPreviousPage: false },
       edges: [],
+      nextCursor: null,
     });
   });
 });

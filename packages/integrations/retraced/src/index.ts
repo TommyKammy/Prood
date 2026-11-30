@@ -36,6 +36,7 @@ export {
   RETRACED_SEARCH_QUERY,
   createRetracedClient,
   type RetracedAuditField,
+  type RetracedAuthorizedSearchResult,
   type RetracedClient,
   type RetracedClientOptions,
   type RetracedEventActor,

@@ -60,6 +60,13 @@ export interface RetracedQueryAuthorizedEventsInput
   query?: string;
   limit?: number;
   order?: "asc" | "desc";
+  /**
+   * Continuation cursor returned by a previous `queryAuthorizedEvents` call
+   * (`nextCursor`), allowing capped scans to resume without rescanning already
+   * inspected upstream pages (even when the previous batch filtered out every
+   * row as belonging to other tenants).
+   */
+  cursor?: string;
   maxPages?: number;
   deduplicateByExternalId?: boolean;
 }
@@ -113,6 +120,15 @@ export interface RetracedSearchResult {
   edges: RetracedEventEdge[];
 }
 
+export interface RetracedAuthorizedSearchResult extends RetracedSearchResult {
+  /**
+   * Opaque upstream cursor to pass back as `cursor` to resume scanning when
+   * more pages remain (including when a capped scan returned zero authorized
+   * edges). `null` when the scan reached the end of the upstream result set.
+   */
+  nextCursor: string | null;
+}
+
 export interface RetracedClient {
   ingestEvent(
     event: RetracedCreateEventInput,
@@ -134,7 +150,7 @@ export interface RetracedClient {
   ): Promise<RetracedSearchResult>;
   queryAuthorizedEvents(
     input: RetracedQueryAuthorizedEventsInput,
-  ): Promise<RetracedSearchResult>;
+  ): Promise<RetracedAuthorizedSearchResult>;
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -784,7 +800,7 @@ export function createRetracedClient(
 
   async function queryAuthorizedEvents(
     input: RetracedQueryAuthorizedEventsInput,
-  ): Promise<RetracedSearchResult> {
+  ): Promise<RetracedAuthorizedSearchResult> {
     const scope: AuditGroupScope = {
       ...(input.allowedGroupIds
         ? { allowedGroupIds: input.allowedGroupIds }
@@ -800,7 +816,7 @@ export function createRetracedClient(
       !hasExplicitGroups &&
       normalizeAuditGroupPrefix(input.allowedWorkspacePrefix) === null
     ) {
-      return emptySearchResult();
+      return { ...emptySearchResult(), nextCursor: null };
     }
 
     const limit = input.limit;
@@ -819,9 +835,10 @@ export function createRetracedClient(
     const seenExternalIds = new Set<string>();
     const edges: RetracedEventEdge[] = [];
 
-    let cursor: string | undefined;
+    let cursor: string | undefined = nonEmpty(input.cursor) ?? undefined;
     let hasMoreUpstream = false;
     let hasPreviousPage = false;
+    let nextCursor: string | null = null;
 
     for (let page = 0; page < maxPages; page += 1) {
       const searchInput: RetracedSearchInput = {
@@ -859,15 +876,20 @@ export function createRetracedClient(
           ? result.pageInfo.hasPreviousPage
           : result.pageInfo.hasNextPage;
 
-      if (hitLimitWithRemainder) {
-        hasMoreUpstream = true;
-        break;
-      }
-
       const lastCursor =
         result.edges.length > 0
           ? nonEmpty(result.edges[result.edges.length - 1]!.cursor)
           : null;
+
+      if (hitLimitWithRemainder) {
+        // Resume immediately after the last emitted authorized edge so
+        // remaining authorized events on this same upstream page are not skipped.
+        const resumeCursor =
+          edges.length > 0 ? nonEmpty(edges[edges.length - 1]!.cursor) : lastCursor;
+        hasMoreUpstream = resumeCursor !== null;
+        nextCursor = resumeCursor;
+        break;
+      }
 
       if (
         !upstreamHasMore ||
@@ -876,16 +898,19 @@ export function createRetracedClient(
         lastCursor === cursor
       ) {
         hasMoreUpstream = false;
+        nextCursor = null;
         break;
       }
 
       if (limit !== undefined && edges.length >= limit) {
         hasMoreUpstream = upstreamHasMore;
+        nextCursor = upstreamHasMore ? lastCursor : null;
         break;
       }
 
       cursor = lastCursor;
       hasMoreUpstream = upstreamHasMore;
+      nextCursor = upstreamHasMore ? lastCursor : null;
     }
 
     return {
@@ -895,6 +920,7 @@ export function createRetracedClient(
         hasPreviousPage: order === "desc" ? hasMoreUpstream : hasPreviousPage,
       },
       edges,
+      nextCursor,
     };
   }
 

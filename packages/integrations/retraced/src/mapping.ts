@@ -187,16 +187,20 @@ export function resolveRetracedCrud(event: OutboxEventRecord): RetracedCrud {
   );
 }
 
+const AUTH_SCHEME_PATTERN =
+  /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]+/gi;
 const SECRET_PATTERN =
   /(authorization|password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|token)\s*[:=]\s*[^\s,;]+/gi;
-const BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/g;
 const MAX_FIELD_VALUE_LENGTH = 1024;
 
 function redactSecrets(value: string): string {
+  // Redact two-token auth schemes (e.g. `Authorization: Bearer <secret>`)
+  // before generic key/value replacement; otherwise `SECRET_PATTERN` would
+  // consume only `Authorization: Bearer` and leave `<secret>` unredacted.
   return value
-    .replace(SECRET_PATTERN, "$1=[redacted]")
-    .replace(BEARER_PATTERN, "Bearer [redacted]");
+    .replace(AUTH_SCHEME_PATTERN, "$1 [redacted]")
+    .replace(SECRET_PATTERN, "$1=[redacted]");
 }
 
 function sanitizeAuditString(value: string): string | undefined {
