@@ -19,14 +19,17 @@ import {
   createShellI18n,
   ensureCopyCommandListener,
   extractSignedOAuthQuery,
+  getStoredTheme,
   isEditableTarget,
   isImeComposing,
   isSafeRedirectUrl,
   jaMessages,
   ProodLoginFormElement,
   ProodShellElement,
+  setTheme,
   shellEnMessages,
   shellJaMessages,
+  toggleTheme,
   translateApiError,
   viewsEnMessages,
   viewsJaMessages,
@@ -3267,5 +3270,93 @@ describe("@prood/web login form preservation across theme changes (PR #18 review
       doc.querySelector<HTMLInputElement>('input[name="password"]')!.value,
     ).toBe("");
     expect(doc.querySelector("[data-auth-feedback]")).toBeNull();
+  });
+});
+
+describe("@prood/web theme with unavailable localStorage (PR #18 review)", () => {
+  it("survives a throwing localStorage getter in helpers and during shell mount", async () => {
+    vi.resetModules();
+    const win = new Window({ url: "http://127.0.0.1:3000/" });
+    const doc = win.document as unknown as Document;
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("HTMLElement", win.HTMLElement);
+    vi.stubGlobal("HTMLInputElement", win.HTMLInputElement);
+    vi.stubGlobal("HTMLTextAreaElement", win.HTMLTextAreaElement);
+    vi.stubGlobal("HTMLSelectElement", win.HTMLSelectElement);
+    vi.stubGlobal("HTMLDialogElement", win.HTMLDialogElement);
+    vi.stubGlobal("Element", win.Element);
+    vi.stubGlobal("Node", win.Node);
+    vi.stubGlobal("Event", win.Event);
+    vi.stubGlobal("KeyboardEvent", win.KeyboardEvent);
+    vi.stubGlobal("CustomEvent", win.CustomEvent);
+    vi.stubGlobal("customElements", win.customElements);
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const raw = typeof input === "string" ? input : input.toString();
+      const path = new URL(raw, "http://127.0.0.1:3000").pathname;
+      if (path === "/api/v1/me") {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+      throw new Error(`Unexpected request: GET ${path}`);
+    });
+
+    const originalStorage = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "localStorage",
+    );
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      get() {
+        throw new DOMException("Storage access denied", "SecurityError");
+      },
+    });
+
+    try {
+      expect(() => getStoredTheme()).not.toThrow();
+      expect(getStoredTheme()).toBeNull();
+
+      expect(() => applyStoredTheme()).not.toThrow();
+      expect(applyStoredTheme()).toBe("light");
+      expect(doc.documentElement.dataset.theme).toBe("light");
+
+      expect(() => setTheme("dark")).not.toThrow();
+      expect(doc.documentElement.dataset.theme).toBe("dark");
+
+      expect(() => toggleTheme()).not.toThrow();
+      expect(doc.documentElement.dataset.theme).toBe("light");
+
+      const web = await import("@prood/web");
+      const shell = doc.createElement("prood-shell") as unknown as InstanceType<
+        typeof web.ProodShellElement
+      >;
+      expect(() => doc.body.appendChild(shell as unknown as Node)).not.toThrow();
+
+      await waitForCondition(
+        () =>
+          doc.querySelector("[data-theme-toggle]") !== null &&
+          shell.getAuthState() === "unauthenticated",
+        "shell mounted without storage access",
+      );
+
+      const toggle = doc.querySelector<HTMLButtonElement>("[data-theme-toggle]")!;
+      expect(toggle.getAttribute("data-theme-state")).toBe("light");
+      expect(() => toggle.click()).not.toThrow();
+      expect(doc.documentElement.dataset.theme).toBe("dark");
+      expect(toggle.getAttribute("data-theme-state")).toBe("dark");
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      expect(toggle.getAttribute("aria-label")).toBe("Switch to light theme");
+
+      shell.remove();
+    } finally {
+      if (originalStorage) {
+        Object.defineProperty(globalThis, "localStorage", originalStorage);
+      } else {
+        delete (globalThis as { localStorage?: unknown }).localStorage;
+      }
+    }
   });
 });

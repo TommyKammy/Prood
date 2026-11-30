@@ -14,8 +14,8 @@ export function isProodTheme(value: unknown): value is ProodTheme {
 }
 
 export function getStoredTheme(): ProodTheme | null {
-  if (typeof localStorage === "undefined") return null;
   try {
+    if (typeof localStorage === "undefined") return null;
     const raw = localStorage.getItem(THEME_STORAGE_KEY);
     return isProodTheme(raw) ? raw : null;
   } catch {
@@ -44,8 +44,9 @@ export function applyStoredTheme(): ProodTheme {
 
 export function setTheme(theme: ProodTheme, persist = true): void {
   applyTheme(theme);
-  if (!persist || typeof localStorage === "undefined") return;
+  if (!persist) return;
   try {
+    if (typeof localStorage === "undefined") return;
     localStorage.setItem(THEME_STORAGE_KEY, theme);
   } catch {
     // Storage can be unavailable (private mode); the applied theme still works.
