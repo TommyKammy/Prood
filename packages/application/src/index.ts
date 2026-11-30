@@ -45,4 +45,5 @@ export function createHealthCheckUseCase(deps: HealthCheckDeps) {
   };
 }
 
+export * from "./audit.js";
 export * from "./automation.js";

@@ -10,6 +10,7 @@ export const shellJaMessages = {
   "nav.board": "ボード",
   "nav.search": "検索",
   "nav.settings": "設定",
+  "nav.audit": "監査",
   "nav.searchShortcut": "⌘K",
   "action.createTask": "タスクを作成",
   "auth.loading": "セッションを読み込み中...",

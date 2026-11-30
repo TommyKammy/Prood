@@ -11,6 +11,7 @@ export const shellEnMessages = {
   "nav.board": "Board",
   "nav.search": "Search",
   "nav.settings": "Settings",
+  "nav.audit": "Audit",
   "nav.searchShortcut": "⌘K",
   "action.createTask": "Create task",
   "auth.loading": "Loading session...",

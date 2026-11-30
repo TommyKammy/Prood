@@ -1,11 +1,13 @@
 import { Hono } from "hono";
 import {
+  createAuditUseCases,
   createHealthCheckUseCase,
   createIdentityUseCases,
   createRealtimeUseCases,
   createWorkUseCases,
   isEmailVerificationRequiredError,
   isUserDisabledError,
+  type AuditLogReaderPort,
   type AuthPort,
   type Clock,
   type DatabaseHealthPort,
@@ -25,6 +27,7 @@ import {
   type AppEnv,
 } from "./middleware.js";
 import { registerAdminRoutes } from "./routes/admin.js";
+import { registerAuditRoutes } from "./routes/audit.js";
 import { registerAutomationRoutes } from "./routes/automation.js";
 import { registerRealtimeRoutes } from "./routes/realtime.js";
 import { registerWorkRoutes } from "./routes/work.js";
@@ -55,6 +58,12 @@ export interface AppDeps {
   trustedOrigins?: string[];
   realtimeHub?: RealtimeHub;
   realtime?: RealtimeAppOptions;
+  /**
+   * Pure audit read port injected from the Node entrypoint. It is deliberately
+   * typed as an application port so this module never imports the Retraced
+   * integration (Cloudflare Workers portability boundary).
+   */
+  auditLog?: AuditLogReaderPort;
 }
 
 /**
@@ -127,6 +136,14 @@ export function createApp(deps: AppDeps): Hono {
           clock: deps.clock,
           retentionMs: deps.realtime?.retentionMs,
           maxEvents: deps.realtime?.maxEvents,
+        })
+      : null;
+    const auditUseCases = hasCoreDeps
+      ? createAuditUseCases({
+          uow: deps.uow!,
+          idGenerator: deps.idGenerator!,
+          clock: deps.clock,
+          ...(deps.auditLog ? { auditLog: deps.auditLog } : {}),
         })
       : null;
 
@@ -362,6 +379,12 @@ export function createApp(deps: AppDeps): Hono {
 
     registerWorkRoutes(api, {
       workUseCases,
+      requireSessionWithCore,
+      resolveActorOrRespond,
+    });
+
+    registerAuditRoutes(api, {
+      auditUseCases,
       requireSessionWithCore,
       resolveActorOrRespond,
     });

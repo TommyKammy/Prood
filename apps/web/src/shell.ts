@@ -27,6 +27,7 @@ import {
   updateDevProjectSettings,
   updateWorkspaceSettings,
 } from "./api.js";
+import type { AuditViewerController } from "./audit-viewer.js";
 import { alertBanner, el } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 import {
@@ -46,7 +47,7 @@ const BaseElement =
   typeof HTMLElement !== "undefined" ? HTMLElement : (class {} as typeof HTMLElement);
 
 export type ShellAuthState = "loading" | "authenticated" | "unauthenticated";
-export type ShellView = "list" | "settings";
+export type ShellView = "list" | "settings" | "audit";
 
 declare const __PROOD_VIEWS_CSS_PATH__: string;
 
@@ -87,7 +88,12 @@ function parseRouteState(): {
   return {
     workspaceId: (params.get("workspace") as WorkspaceId | null) || null,
     projectId: (params.get("project") as ProjectId | null) || null,
-    view: params.get("view") === "settings" ? "settings" : "list",
+    view:
+      params.get("view") === "settings"
+        ? "settings"
+        : params.get("view") === "audit"
+          ? "audit"
+          : "list",
   };
 }
 
@@ -156,6 +162,8 @@ export class ProodShellElement extends BaseElement {
   private searchPalettePromise: Promise<SearchPaletteController | null> | null = null;
   private renderSettingsFn: typeof renderSettingsPanel | null = null;
   private settingsLoadPromise: Promise<void> | null = null;
+  private auditViewerLoadPromise: Promise<void> | null = null;
+  private auditViewer: AuditViewerController | null = null;
   private renderTaskListFn: typeof renderTaskListView | null = null;
   private taskListLoadPromise: Promise<void> | null = null;
   private loginFormMod: typeof import("./login-form.js") | null = null;
@@ -260,6 +268,8 @@ export class ProodShellElement extends BaseElement {
     this.realtime?.close();
     this.searchPalette?.destroy();
     this.searchPalette = null;
+    this.auditViewer?.destroy();
+    this.auditViewer = null;
     this.loginFormEl = null;
     this.shellRoot = null;
   }
@@ -535,6 +545,53 @@ export class ProodShellElement extends BaseElement {
     this.render();
   }
 
+  private ensureAuditViewer(): Promise<void> {
+    if (this.auditViewer) return Promise.resolve();
+    if (!this.auditViewerLoadPromise) {
+      this.auditViewerLoadPromise = Promise.all([
+        import("./audit-viewer.js"),
+        this.ensureViewMessages(),
+      ])
+        .then(([mod]) => {
+          ensureViewsStylesheet();
+          if (
+            this.activeView !== "audit" ||
+            !this.activeWorkspaceId ||
+            this.auditViewer
+          ) {
+            return;
+          }
+          this.auditViewer = mod.renderAuditViewer({
+            i18n: this.i18n,
+            workspaceId: this.activeWorkspaceId,
+            activeProjectId: this.activeProjectId,
+          });
+        })
+        .finally(() => {
+          this.auditViewerLoadPromise = null;
+        })
+        .then(() => {
+          if (this.activeView === "audit") this.render();
+        });
+    }
+    return this.auditViewerLoadPromise;
+  }
+
+  private mountAuditViewer(): HTMLElement | null {
+    if (!this.auditViewer) {
+      void this.ensureAuditViewer();
+      return null;
+    }
+    if (this.activeWorkspaceId) {
+      this.auditViewer.setContext({
+        workspaceId: this.activeWorkspaceId,
+        activeProjectId: this.activeProjectId,
+      });
+    }
+    this.auditViewer.setI18n(this.i18n);
+    return this.auditViewer.element;
+  }
+
   private async ensureSearchPalette(): Promise<SearchPaletteController | null> {
     if (this.searchPalette) return this.searchPalette;
     if (!this.searchPalettePromise) {
@@ -619,6 +676,8 @@ export class ProodShellElement extends BaseElement {
 
   private clearWorkspaceScopedData(): void {
     this.projectDataSeq += 1;
+    this.auditViewer?.destroy();
+    this.auditViewer = null;
     this.pendingRtEvents = null;
     this.activeProjectId = null;
     this.projects = [];
@@ -798,7 +857,11 @@ export class ProodShellElement extends BaseElement {
       listProjects(workspaceId),
       getWorkspaceSettings(workspaceId),
       this.ensureViewMessages(),
-      this.activeView === "settings" ? this.ensureSettingsPanel() : this.ensureTaskList(),
+      this.activeView === "settings"
+        ? this.ensureSettingsPanel()
+        : this.activeView === "audit"
+          ? this.ensureAuditViewer()
+          : this.ensureTaskList(),
     ]);
     if (seq !== this.workspaceDataSeq || this.activeWorkspaceId !== workspaceId) {
       return;
@@ -962,6 +1025,8 @@ export class ProodShellElement extends BaseElement {
       if (this.activeWorkspaceId) {
         void this.loadWorkspaceData(this.activeWorkspaceId);
       }
+    } else if (view === "audit") {
+      void this.ensureAuditViewer();
     } else {
       void this.ensureTaskList();
     }
@@ -1326,7 +1391,7 @@ export class ProodShellElement extends BaseElement {
       { cls: "prood-nav", attrs: { "aria-label": t("aria.mainNavigation") } },
       ...(hasWorkspace
         ? [
-            ...(["list", "settings"] as const).map((view) =>
+            ...(["list", "settings", "audit"] as const).map((view) =>
               el("button", {
                 cls:
                   this.activeView === view
@@ -1515,6 +1580,12 @@ export class ProodShellElement extends BaseElement {
         content.appendChild(alertBanner(this.workspaceLoadError)!);
       } else if (this.loadingWorkspace && this.projects.length === 0) {
         content.appendChild(el("p", { cls: "prood-count", text: t("auth.loading") }));
+      } else if (this.activeView === "audit") {
+        const auditViewer = this.mountAuditViewer();
+        content.appendChild(
+          auditViewer ??
+            el("p", { cls: "prood-count", text: t("auth.loading") }),
+        );
       } else if (this.activeView === "settings") {
         const activeProj =
           this.projects.find((p) => p.id === this.activeProjectId) ?? null;
