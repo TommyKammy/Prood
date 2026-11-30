@@ -8,3 +8,5 @@ coverage/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+test-results/
+playwright-report/

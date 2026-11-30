@@ -28,6 +28,20 @@ export {
   type ShellAuthState,
   type ShellView,
 } from "./shell.js";
+export type { TaskFilterState } from "./api.js";
+export {
+  applyTaskPaneConflictState,
+  applyTaskPaneRealtimeState,
+  initialTaskPaneState,
+  TaskPaneController,
+  type TaskPaneState,
+} from "./task-pane.js";
+export {
+  computeBoardDropNeighbors,
+  computeBoardReorder,
+  groupBoardColumns,
+  renderBoardView,
+} from "./task-board.js";
 export { isEditableTarget, isImeComposing } from "./ime.js";
 export {
   DEFAULT_THEME,

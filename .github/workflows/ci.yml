@@ -47,6 +47,58 @@ jobs:
       - run: pnpm build
       - run: pnpm test:db:sqlite
 
+  e2e-sqlite:
+    name: e2e sqlite (real browser)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:e2e:sqlite
+
+  e2e-postgres:
+    name: e2e postgres ${{ matrix.pg_version }} (real browser)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        pg_version: ["16", "18"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.pg_version }}-alpine
+        env:
+          POSTGRES_USER: prood
+          POSTGRES_PASSWORD: prood
+          POSTGRES_DB: prood_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U prood -d prood_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:e2e:postgres
+        env:
+          DATABASE_URL: postgres://prood:prood@127.0.0.1:5432/prood_test
+
   postgres:
     name: postgres ${{ matrix.pg_version }} (real server & FK)
     runs-on: ubuntu-latest

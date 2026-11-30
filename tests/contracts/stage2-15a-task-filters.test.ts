@@ -1448,4 +1448,84 @@ describe(`stage2 15a task filters (${targetDb})`, () => {
     });
     assertDomainSqlParity(res.data, expectation);
   });
+
+  it("rejects non-ISO completedAt values and impossible calendar due dates", async () => {
+    const ctx = await createIsolatedDb();
+    const db = ctx.openClient();
+    await db.migrate();
+    await enableExampleDomainSignups(db);
+    const server = await startTestServer(db);
+    const scenario = await seedScenario(db, server, "validation");
+    const target = scenario.tasks.incomplete!;
+    const taskId = target.id;
+    const taskPath = `/api/v1/tasks/${taskId}`;
+
+    const patch = async (body: Record<string, unknown>) =>
+      fetch(`${server.baseURL}${taskPath}`, {
+        method: "PATCH",
+        headers: {
+          "content-type": "application/json",
+          origin: server.baseURL,
+          cookie: scenario.admin.jar.toHeader(),
+        },
+        body: JSON.stringify(body),
+      });
+
+    for (const invalid of [
+      "not-a-date",
+      "2026-02-30T12:00:00Z",
+      "2026-11-30T12:00:00",
+      "2026-11-30T24:00:00Z",
+      "2026-11-30T12:00:00+24:00",
+    ]) {
+      const res = await patch({
+        completedAt: invalid,
+        expectedVersion: target.version,
+      });
+      expect(res.status, invalid).toBe(400);
+      const body = (await res.json()) as ApiErrorResponse;
+      expect(body.error.code).toBe("VALIDATION_ERROR");
+    }
+
+    const validCompleted = await patch({
+      completedAt: "2026-02-28T12:00:00+09:00",
+      expectedVersion: target.version,
+    });
+    expect(validCompleted.status).toBe(200);
+    const completedBody = (await validCompleted.json()) as {
+      task: { completedAt: string; version: number };
+    };
+    expect(completedBody.task.completedAt).toBe("2026-02-28T12:00:00+09:00");
+    const versionAfterCompleted = completedBody.task.version;
+
+    const invalidDue = await patch({
+      dueOn: "2026-02-30",
+      expectedVersion: versionAfterCompleted,
+    });
+    expect(invalidDue.status).toBe(400);
+
+    const validDue = await patch({
+      dueOn: "2028-02-29",
+      expectedVersion: versionAfterCompleted,
+    });
+    expect(validDue.status).toBe(200);
+    const dueBody = (await validDue.json()) as {
+      task: { dueOn: string };
+    };
+    expect(dueBody.task.dueOn).toBe("2028-02-29");
+
+    const createInvalid = await fetch(
+      `${server.baseURL}/api/v1/projects/${scenario.main.id}/tasks`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: server.baseURL,
+          cookie: scenario.admin.jar.toHeader(),
+        },
+        body: JSON.stringify({ title: "Invalid due", dueOn: "2026-04-31" }),
+      },
+    );
+    expect(createInvalid.status).toBe(400);
+  });
 });

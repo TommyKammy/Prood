@@ -1,8 +1,10 @@
-import type { ProjectDto, TaskDto } from "@prood/contracts";
+import type { ProjectDto, ProjectMemberDto, TaskDto } from "@prood/contracts";
 import type { StatusId, TaskPublicId } from "@prood/domain";
+import type { TaskFilterState } from "./api.js";
 import { createCopyControl } from "./clipboard.js";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
+import { loadProjectMembersCached } from "./task-api.js";
 
 export interface TaskListViewOptions {
   project: ProjectDto;
@@ -15,8 +17,210 @@ export interface TaskListViewOptions {
   createNotice: string;
   loadError: string;
   highlightedTaskId: TaskPublicId | null;
+  filters?: TaskFilterState;
+  selectedTaskId?: TaskPublicId | null;
   onDraftChange: (title: string, statusId: StatusId | "") => void;
   onSubmitCreate: (title: string, statusId: StatusId | null) => void;
+  onFiltersChange?: (filters: TaskFilterState) => void;
+  onResetFilters?: () => void;
+  onSelectTask?: (taskId: TaskPublicId) => void;
+}
+
+const memberOptionsCache = new Map<string, ProjectMemberDto[]>();
+
+function appendAssigneeOptions(
+  select: HTMLSelectElement,
+  projectId: string,
+  members: ProjectMemberDto[],
+  selected: string,
+  t: I18nInstance["t"],
+): void {
+  const options: HTMLOptionElement[] = [
+    el("option", {
+      val: "",
+      text: t("filter.assigneeAll"),
+      selected: selected === "",
+    }),
+    el("option", {
+      val: "me",
+      text: t("filter.assigneeMe"),
+      selected: selected === "me",
+    }),
+    el("option", {
+      val: "unassigned",
+      text: t("filter.assigneeUnassigned"),
+      selected: selected === "unassigned",
+    }),
+  ];
+  for (const member of members) {
+    options.push(
+      el("option", {
+        val: member.userId,
+        text: `${member.displayName} (${member.email})`,
+        selected: selected === member.userId,
+      }),
+    );
+  }
+  if (
+    selected !== "" &&
+    selected !== "me" &&
+    selected !== "unassigned" &&
+    !members.some((member) => member.userId === selected)
+  ) {
+    options.push(el("option", { val: selected, text: selected, selected: true }));
+  }
+  select.replaceChildren(...options);
+  void projectId;
+}
+
+function renderFilterBar(opts: TaskListViewOptions): HTMLElement {
+  const { project, i18n, filters } = opts;
+  const { t } = i18n;
+  const current: TaskFilterState = filters ?? {
+    status: "",
+    assignee: "",
+    dueBucket: "",
+    completion: "all",
+    includeSubtasks: true,
+    asOfDate: "",
+  };
+  const emit = () => {
+    opts.onFiltersChange?.({
+      status: status.value,
+      assignee: assignee.value,
+      dueBucket: dueBucket.value,
+      completion: completion.value as TaskFilterState["completion"],
+      includeSubtasks: includeSubtasks.checked,
+      asOfDate: current.asOfDate,
+    });
+  };
+  const status = el(
+    "select",
+    {
+      id: "prood-filter-status",
+      cls: "prood-select",
+      attrs: { "data-task-filter": "status" },
+    },
+    el("option", {
+      val: "",
+      text: t("filter.statusAll"),
+      selected: current.status === "",
+    }),
+    ...project.statuses.map((item) =>
+      el("option", {
+        val: item.id,
+        text: item.name,
+        selected: current.status === item.id,
+      }),
+    ),
+    el("option", {
+      val: "none",
+      text: t("taskPane.statusNone"),
+      selected: current.status === "none",
+    }),
+  );
+  const assignee = el("select", {
+    id: "prood-filter-assignee",
+    cls: "prood-select",
+    attrs: { "data-task-filter": "assignee" },
+  });
+  const cached = memberOptionsCache.get(project.id);
+  appendAssigneeOptions(assignee, project.id, cached ?? [], current.assignee, t);
+  if (!cached) {
+    void loadProjectMembersCached(project.id).then((members) => {
+      memberOptionsCache.set(project.id, members);
+      if (assignee.isConnected) {
+        appendAssigneeOptions(
+          assignee,
+          project.id,
+          members,
+          assignee.value,
+          t,
+        );
+      }
+    });
+  }
+  const dueBucket = el(
+    "select",
+    {
+      id: "prood-filter-due",
+      cls: "prood-select",
+      attrs: { "data-task-filter": "dueBucket" },
+    },
+    el("option", {
+      val: "",
+      text: t("filter.dueAll"),
+      selected: current.dueBucket === "",
+    }),
+    ...(["overdue", "today", "next_7_days", "later", "none"] as const).map(
+      (bucket) =>
+        el("option", {
+          val: bucket,
+          text: t(`filter.due.${bucket}`),
+          selected: current.dueBucket === bucket,
+        }),
+    ),
+  );
+  const completion = el(
+    "select",
+    {
+      id: "prood-filter-completion",
+      cls: "prood-select",
+      attrs: { "data-task-filter": "completion" },
+    },
+    el("option", {
+      val: "all",
+      text: t("filter.completionAll"),
+      selected: current.completion === "all",
+    }),
+    el("option", {
+      val: "incomplete",
+      text: t("filter.completionIncomplete"),
+      selected: current.completion === "incomplete",
+    }),
+    el("option", {
+      val: "completed",
+      text: t("filter.completionCompleted"),
+      selected: current.completion === "completed",
+    }),
+  );
+  const includeSubtasks = el("input", {
+    id: "prood-filter-subtasks",
+    type: "checkbox",
+    checked: current.includeSubtasks,
+    attrs: { "data-task-filter": "includeSubtasks" },
+  });
+  for (const control of [status, assignee, dueBucket, completion, includeSubtasks]) {
+    control.addEventListener("change", emit);
+  }
+  return el(
+    "form",
+    {
+      cls: "prood-task-filters",
+      attrs: {
+        "data-task-filter-bar": true,
+        "aria-label": t("aria.taskFilters"),
+      },
+      on: { submit: (event) => event.preventDefault() },
+    },
+    fieldGroup("prood-filter-status", t("filter.status"), status),
+    fieldGroup("prood-filter-assignee", t("filter.assignee"), assignee),
+    fieldGroup("prood-filter-due", t("filter.dueBucket"), dueBucket),
+    fieldGroup("prood-filter-completion", t("filter.completion"), completion),
+    el(
+      "label",
+      { cls: "prood-checkbox-row" },
+      includeSubtasks,
+      el("span", { text: t("filter.includeSubtasks") }),
+    ),
+    el("button", {
+      type: "button",
+      cls: "prood-btn-secondary prood-btn-compact",
+      attrs: { "data-task-filter-reset": true },
+      text: t("filter.reset"),
+      on: { click: () => opts.onResetFilters?.() },
+    }),
+  );
 }
 
 export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
@@ -66,6 +270,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     { cls: "prood-panel", attrs: { "aria-label": t("aria.taskList") } },
     el("div", { cls: "prood-view-header" }, titleRow, countEl),
   );
+
+  container.appendChild(renderFilterBar(opts));
 
   if (project.myRole !== "viewer") {
     const titleInput = el("input", {
@@ -221,8 +427,35 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     return el(
       "tr",
       {
-        cls: opts.highlightedTaskId === task.id ? "prood-row-highlight" : undefined,
-        attrs: { "data-task-row": task.id },
+        cls:
+          opts.highlightedTaskId === task.id || opts.selectedTaskId === task.id
+            ? "prood-row-highlight"
+            : undefined,
+        attrs: {
+          "data-task-row": task.id,
+          ...(opts.onSelectTask
+            ? {
+                tabindex: 0,
+                "aria-label": t("aria.taskRow", { title: task.title }),
+              }
+            : {}),
+        },
+        on: opts.onSelectTask
+          ? {
+              click: (event) => {
+                const target = event.target as Element | null;
+                if (target?.closest("button, a, input, select, textarea")) return;
+                opts.onSelectTask!(task.id);
+              },
+              keydown: (event) => {
+                const key = (event as KeyboardEvent).key;
+                if (key === "Enter" || key === " ") {
+                  event.preventDefault();
+                  opts.onSelectTask!(task.id);
+                }
+              },
+            }
+          : undefined,
       },
       keyCell,
       el("th", { attrs: { scope: "row" }, text: task.title }),

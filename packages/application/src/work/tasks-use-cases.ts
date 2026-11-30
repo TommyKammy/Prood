@@ -22,6 +22,8 @@ import {
   generateInitialSortOrders,
   generateSortOrderBetween,
   isValidEntityId,
+  isValidIsoDate,
+  isValidIsoTimestamp,
   needsRebalance,
   normalizeIdempotencyKey,
   parseIssueKey,
@@ -54,7 +56,6 @@ import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
 import {
   fail,
   IdempotencyRaceRollbackError,
-  ISO_DATE_REGEX,
   isPlainObject,
   MAX_IDEMPOTENCY_RACE_RETRIES,
   MAX_START_LOCK_RETRIES,
@@ -343,7 +344,7 @@ export function createTaskUseCases(
     if (
       input.dueOn !== undefined &&
       input.dueOn !== null &&
-      (typeof input.dueOn !== "string" || !ISO_DATE_REGEX.test(input.dueOn))
+      (typeof input.dueOn !== "string" || !isValidIsoDate(input.dueOn))
     ) {
       return fail(400, "VALIDATION_ERROR", "error.validation");
     }
@@ -1069,14 +1070,15 @@ export function createTaskUseCases(
       if (
         patch.dueOn !== undefined &&
         patch.dueOn !== null &&
-        (typeof patch.dueOn !== "string" || !ISO_DATE_REGEX.test(patch.dueOn))
+        (typeof patch.dueOn !== "string" || !isValidIsoDate(patch.dueOn))
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       if (
         patch.completedAt !== undefined &&
         patch.completedAt !== null &&
-        typeof patch.completedAt !== "string"
+        (typeof patch.completedAt !== "string" ||
+          !isValidIsoTimestamp(patch.completedAt))
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }

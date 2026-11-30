@@ -1,0 +1,955 @@
+import type {
+  ProjectDto,
+  RealtimeChangeEventDto,
+  TaskDto,
+} from "@prood/contracts";
+import {
+  isValidIsoTimestamp,
+  type ProjectId,
+  type StatusId,
+  type TaskPublicId,
+  type UserId,
+} from "@prood/domain";
+import { createTask, listProjectTasks } from "./api.js";
+import { createCopyControl } from "./clipboard.js";
+import { el, fieldGroup } from "./dom.js";
+import type { I18nInstance, MessageKey } from "./i18n/messages.js";
+import {
+  copyTask,
+  deleteTask,
+  getTask,
+  loadProjectMembersCached,
+  moveTask,
+  updateTask,
+} from "./task-api.js";
+
+/** Pure draft/version state used by the SSE and conflict unit tests. */
+export interface TaskPaneState {
+  task: TaskDto;
+  baseVersion: number;
+  isDirty: boolean;
+  remoteUpdate: boolean;
+  deleted: boolean;
+  conflictCurrentVersion: number | null;
+}
+
+export function initialTaskPaneState(task: TaskDto): TaskPaneState {
+  return {
+    task,
+    baseVersion: task.version,
+    isDirty: false,
+    remoteUpdate: false,
+    deleted: false,
+    conflictCurrentVersion: null,
+  };
+}
+
+function eventTargetsTask(
+  event: Pick<RealtimeChangeEventDto, "taskId" | "task">,
+  taskId: TaskPublicId,
+): boolean {
+  const targetId = event.taskId ?? event.task?.id;
+  return targetId !== undefined && targetId === taskId;
+}
+
+/**
+ * Applies a realtime task event to pane state. Clean panes accept the latest
+ * task and version; dirty panes keep both the draft and `baseVersion` intact
+ * and only raise the remote-update banner.
+ */
+export function applyTaskPaneRealtimeState(
+  state: TaskPaneState,
+  event: Pick<RealtimeChangeEventDto, "eventType" | "taskId" | "task">,
+  taskId: TaskPublicId,
+): TaskPaneState {
+  if (!eventTargetsTask(event, taskId)) return state;
+  if (event.eventType === "task.deleted") {
+    return { ...state, deleted: true };
+  }
+  if (
+    event.eventType !== "task.updated" &&
+    event.eventType !== "task.started" &&
+    event.eventType !== "task.moved"
+  ) {
+    return state;
+  }
+  if (state.isDirty) {
+    return state.remoteUpdate ? state : { ...state, remoteUpdate: true };
+  }
+  if (!event.task || event.task.id !== taskId) return state;
+  return {
+    ...initialTaskPaneState(event.task),
+    deleted: state.deleted,
+  };
+}
+
+/** Marks a version conflict without touching the unsaved draft. */
+export function applyTaskPaneConflictState(
+  state: TaskPaneState,
+  currentVersion: number,
+): TaskPaneState {
+  return { ...state, conflictCurrentVersion: currentVersion };
+}
+
+export interface TaskPaneOptions {
+  taskId: TaskPublicId;
+  project: ProjectDto;
+  projects: ProjectDto[];
+  i18n: I18nInstance;
+  canWrite: boolean;
+  onClose: () => void;
+  onTaskSaved: (task: TaskDto) => void;
+  onTaskDeleted: (taskId: TaskPublicId) => void;
+  onOpenTask: (taskId: TaskPublicId) => void;
+  onCopyCreated: (task: TaskDto) => void;
+  onSubtaskCreated: (task: TaskDto) => void;
+}
+
+interface PaneFields {
+  title: HTMLInputElement;
+  description: HTMLTextAreaElement;
+  status: HTMLSelectElement;
+  assignee: HTMLSelectElement;
+  due: HTMLInputElement;
+  completedAt: HTMLInputElement;
+}
+
+export class TaskPaneController {
+  readonly element: HTMLElement;
+  private readonly opts: TaskPaneOptions;
+  private readonly t: (key: MessageKey, params?: Record<string, string | number>) => string;
+  private state: TaskPaneState | null = null;
+  private draftDirty = false;
+  private remoteUpdate = false;
+  private deleted = false;
+  private conflictVersion: number | null = null;
+  private fields: PaneFields | null = null;
+  private notice = "";
+  private error = "";
+  private saving = false;
+  private subtasks: TaskDto[] = [];
+  private subtasksLoaded = false;
+  private deleteArmed = false;
+  private destroyed = false;
+
+  constructor(options: TaskPaneOptions) {
+    this.opts = options;
+    this.t = options.i18n.t.bind(options.i18n);
+    this.element = el("aside", {
+      cls: "prood-task-pane",
+      attrs: {
+        "data-task-pane": true,
+        "aria-label": this.t("taskPane.label"),
+      },
+    });
+    this.renderLoading();
+    void this.load();
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    this.element.remove();
+  }
+
+  /** Called by the shell for every workspace SSE change event. */
+  handleRealtimeEvent(event: RealtimeChangeEventDto): void {
+    if (this.destroyed || !this.state) return;
+    const currentState: TaskPaneState = {
+      task: this.state.task,
+      baseVersion: this.state.baseVersion,
+      isDirty: this.draftDirty,
+      remoteUpdate: this.remoteUpdate,
+      deleted: this.deleted,
+      conflictCurrentVersion: this.conflictVersion,
+    };
+    const next = applyTaskPaneRealtimeState(
+      currentState,
+      event,
+      this.opts.taskId,
+    );
+    if (next === currentState) return;
+    const wasCleanAndUpdated =
+      next.task !== this.state.task && !this.draftDirty && !this.deleted;
+    this.state = next;
+    this.remoteUpdate = next.remoteUpdate;
+    this.deleted = next.deleted;
+    if (next.deleted) {
+      this.disableForm();
+      this.renderBanners();
+      return;
+    }
+    if (wasCleanAndUpdated) {
+      this.renderForm();
+    } else {
+      this.renderBanners();
+    }
+  }
+
+  private async load(): Promise<void> {
+    const res = await getTask(this.opts.taskId);
+    if (this.destroyed) return;
+    if (!res.ok) {
+      this.error = res.code === "NOT_FOUND" ? this.t("error.notFound") : this.t("taskPane.loadError");
+      this.renderError();
+      return;
+    }
+    this.state = initialTaskPaneState(res.data.task);
+    this.renderForm();
+    void this.loadSubtasks();
+    void this.populateAssignees();
+  }
+
+  private async loadSubtasks(): Promise<void> {
+    if (!this.state) return;
+    const res = await listProjectTasks(this.opts.project.id);
+    if (this.destroyed || !this.state) return;
+    this.subtasksLoaded = true;
+    this.subtasks = res.ok
+      ? res.data.tasks
+          .filter((task) => task.parentTaskId === this.opts.taskId)
+          .sort((a, b) =>
+            a.sortOrder === b.sortOrder
+              ? a.id < b.id
+                ? -1
+                : 1
+              : a.sortOrder < b.sortOrder
+                ? -1
+                : 1,
+          )
+      : [];
+    this.renderSubtasks();
+  }
+
+  private async populateAssignees(): Promise<void> {
+    const select = this.fields?.assignee;
+    if (!select) return;
+    const members = await loadProjectMembersCached(this.opts.project.id);
+    if (this.destroyed || select !== this.fields?.assignee) return;
+    const current = this.draftDirty
+      ? (select.value || null)
+      : (this.state?.task.assigneeId ?? null);
+    const options: HTMLOptionElement[] = [
+      el("option", {
+        val: "",
+        text: this.t("taskPane.unassigned"),
+        selected: current === null,
+      }),
+    ];
+    let currentFound = current === null;
+    for (const member of members) {
+      if (!member.assignable && member.userId !== current) continue;
+      if (member.userId === current) currentFound = true;
+      options.push(
+        el("option", {
+          val: member.userId,
+          text: `${member.displayName} (${member.email})`,
+          selected: member.userId === current,
+        }),
+      );
+    }
+    if (!currentFound && current) {
+      options.push(
+        el("option", {
+          val: current,
+          text: this.state?.task.assigneeDisplayName ?? current,
+          selected: true,
+        }),
+      );
+    }
+    select.replaceChildren(...options);
+  }
+
+  private renderLoading(): void {
+    this.element.replaceChildren(
+      el("p", { cls: "prood-count", text: this.t("auth.loading") }),
+    );
+  }
+
+  private renderError(): void {
+    this.element.replaceChildren(
+      el(
+        "div",
+        { cls: "prood-task-pane-inner" },
+        this.closeButton(),
+        el("p", {
+          cls: "prood-auth-feedback",
+          attrs: { role: "alert", "data-task-pane-error": true },
+          text: this.error,
+        }),
+      ),
+    );
+  }
+
+  private closeButton(): HTMLButtonElement {
+    return el("button", {
+      type: "button",
+      cls: "prood-btn-secondary prood-btn-compact",
+      attrs: {
+        "data-task-pane-close": true,
+        "aria-label": this.t("taskPane.close"),
+      },
+      text: "✕",
+      on: { click: () => this.opts.onClose() },
+    });
+  }
+
+  private versionEl(): HTMLElement {
+    return el("span", {
+      cls: "prood-badge",
+      attrs: { "data-task-pane-version": true },
+      text: this.t("taskPane.version", {
+        version: this.state?.baseVersion ?? 0,
+      }),
+    });
+  }
+
+  private banner(
+    attr: string,
+    text: string,
+    withReload: boolean,
+  ): HTMLElement {
+    const node = el("div", {
+      cls: "prood-task-pane-banner",
+      attrs: {
+        "data-task-pane-banner": attr,
+        ...(attr === "remote" ? { "data-task-pane-remote-update": "true" } : {}),
+      },
+      text,
+    });
+    if (withReload) {
+      node.appendChild(
+        el("button", {
+          cls: "prood-btn-secondary prood-btn-compact",
+          attrs: { "data-task-pane-reload-latest": true },
+          text: this.t("taskPane.reloadLatest"),
+          on: { click: () => void this.reloadLatest() },
+        }),
+      );
+    }
+    return node;
+  }
+
+  private renderBanners(): void {
+    const host = this.element.querySelector("[data-task-pane-banners]");
+    if (!host) return;
+    const banners: HTMLElement[] = [];
+    if (this.deleted) {
+      banners.push(
+        el("p", {
+          cls: "prood-auth-feedback",
+          attrs: { role: "alert", "data-task-pane-deleted": true },
+          text: this.t("taskPane.deleted"),
+        }),
+      );
+    }
+    if (this.conflictVersion !== null) {
+      banners.push(
+        el("p", {
+          cls: "prood-auth-feedback",
+          attrs: { role: "alert", "data-task-pane-conflict": true },
+          text: this.t("taskPane.conflict", {
+            version: this.conflictVersion,
+          }),
+        }),
+      );
+      banners.push(this.banner("conflict-reload", "", true));
+    } else if (this.remoteUpdate) {
+      banners.push(
+        this.banner(
+          "remote",
+          this.t("taskPane.remoteUpdate"),
+          true,
+        ),
+      );
+    }
+    if (this.notice) {
+      banners.push(
+        el("p", {
+          cls: "prood-status-banner",
+          attrs: { role: "status" },
+          text: this.notice,
+        }),
+      );
+    }
+    if (this.error) {
+      banners.push(
+        el("p", {
+          cls: "prood-auth-feedback",
+          attrs: { role: "alert" },
+          text: this.error,
+        }),
+      );
+    }
+    host.replaceChildren(...banners);
+  }
+
+  private markDirty(): void {
+    if (!this.draftDirty) {
+      this.draftDirty = true;
+    }
+  }
+
+  private renderForm(): void {
+    const task = this.state?.task;
+    if (!task) return;
+    const readOnly = !this.opts.canWrite || this.deleted;
+    const title = el("input", {
+      id: "prood-task-pane-title",
+      cls: "prood-input",
+      type: "text",
+      val: task.title,
+      disabled: readOnly,
+      attrs: { "data-task-pane-title": true },
+    });
+    const description = el("textarea", {
+      id: "prood-task-pane-description",
+      cls: "prood-input",
+      val: task.description,
+      disabled: readOnly,
+      attrs: { "data-task-pane-description": true, rows: 4 },
+    });
+    const status = el(
+      "select",
+      {
+        id: "prood-task-pane-status",
+        cls: "prood-select",
+        disabled: readOnly,
+        attrs: { "data-task-pane-status": true },
+      },
+      el("option", {
+        val: "",
+        text: this.t("taskPane.statusNone"),
+        selected: task.statusId === null,
+      }),
+      ...this.opts.project.statuses.map((item) =>
+        el("option", {
+          val: item.id,
+          text: item.name,
+          selected: item.id === task.statusId,
+        }),
+      ),
+    );
+    const currentAssignee = task.assigneeId;
+    const assignee = el(
+      "select",
+      {
+        id: "prood-task-pane-assignee",
+        cls: "prood-select",
+        disabled: readOnly,
+        attrs: { "data-task-pane-assignee": true },
+      },
+      el("option", {
+        val: "",
+        text: this.t("taskPane.unassigned"),
+        selected: currentAssignee === null,
+      }),
+      ...(currentAssignee
+        ? [
+            el("option", {
+              val: currentAssignee,
+              text: task.assigneeDisplayName ?? currentAssignee,
+              selected: true,
+            }),
+          ]
+        : []),
+    );
+    const due = el("input", {
+      id: "prood-task-pane-due",
+      cls: "prood-input",
+      type: "date",
+      val: task.dueOn ?? "",
+      disabled: readOnly,
+      attrs: { "data-task-pane-due": true },
+    });
+    const completedAt = el("input", {
+      id: "prood-task-pane-completed-at",
+      cls: "prood-input",
+      type: "text",
+      val: task.completedAt ?? "",
+      placeholder: this.t("taskPane.completedAtPlaceholder"),
+      disabled: readOnly,
+      attrs: { "data-task-pane-completed-at": true },
+    });
+
+    this.fields = { title, description, status, assignee, due, completedAt };
+    for (const control of [title, description, status, assignee, due, completedAt]) {
+      control.addEventListener("input", () => this.markDirty());
+      control.addEventListener("change", () => this.markDirty());
+    }
+
+    const completeToggle = el("button", {
+      type: "button",
+      cls: "prood-btn-secondary prood-btn-compact",
+      disabled: readOnly,
+      attrs: { "data-task-pane-complete-toggle": true },
+      text: task.completedAt
+        ? this.t("taskPane.markIncomplete")
+        : this.t("taskPane.markComplete"),
+      on: {
+        click: () => {
+          completedAt.value = completedAt.value
+            ? ""
+            : new Date().toISOString();
+          completeToggle.textContent = completedAt.value
+            ? this.t("taskPane.markIncomplete")
+            : this.t("taskPane.markComplete");
+          this.markDirty();
+        },
+      },
+    });
+
+    const saveButton = this.opts.canWrite
+      ? el("button", {
+          type: "button",
+          cls: "prood-btn-primary",
+          disabled: readOnly || this.saving,
+          attrs: { "data-task-pane-save": true },
+          text: this.saving ? this.t("taskPane.saving") : this.t("taskPane.save"),
+          on: { click: () => void this.save() },
+        })
+      : null;
+
+    const header = el(
+      "div",
+      { cls: "prood-task-pane-head" },
+      el(
+        "div",
+        { cls: "prood-task-pane-ids" },
+        task.issueKey
+          ? el(
+              "span",
+              { cls: "prood-id-cell" },
+              el("code", {
+                id: "prood-task-pane-key",
+                cls: "prood-key-badge",
+                attrs: { "data-task-pane-key": task.issueKey },
+                text: task.issueKey,
+              }),
+              createCopyControl({
+                targetId: "prood-task-pane-key",
+                buttonText: this.t("action.copyKey"),
+                screenReaderSuffix: task.issueKey,
+                copyKind: "key",
+              }),
+            )
+          : null,
+        el(
+          "span",
+          { cls: "prood-id-cell" },
+          el("code", {
+            id: "prood-task-pane-public-id",
+            cls: "prood-mono",
+            attrs: { "data-task-pane-public-id": task.id },
+            text: task.id,
+          }),
+          createCopyControl({
+            targetId: "prood-task-pane-public-id",
+            buttonText: this.t("action.copyId"),
+            screenReaderSuffix: task.id,
+            copyKind: "id",
+          }),
+        ),
+        this.versionEl(),
+      ),
+      this.closeButton(),
+    );
+
+    const subtaskList = el("div", {
+      cls: "prood-task-pane-subtasks",
+      attrs: { "data-task-pane-subtasks": true },
+    });
+    const subtaskForm =
+      this.opts.canWrite && !this.deleted
+        ? this.renderSubtaskForm()
+        : null;
+
+    const moveForm =
+      this.opts.canWrite && !this.deleted ? this.renderMoveForm() : null;
+
+    const deleteButton =
+      this.opts.canWrite && !this.deleted
+        ? el("button", {
+            type: "button",
+            cls: "prood-btn-danger prood-btn-compact",
+            attrs: { "data-task-pane-delete": true },
+            text: this.t("taskPane.delete"),
+          })
+        : null;
+    if (deleteButton) {
+      deleteButton.addEventListener("click", () =>
+        this.handleDelete(deleteButton),
+      );
+    }
+
+    const copyButton =
+      this.opts.canWrite && !this.deleted
+        ? el("button", {
+            type: "button",
+            cls: "prood-btn-secondary prood-btn-compact",
+            attrs: { "data-task-pane-copy": true },
+            text: this.t("taskPane.copy"),
+            on: { click: () => void this.handleCopy() },
+          })
+        : null;
+
+    this.element.replaceChildren(
+      el(
+        "div",
+        { cls: "prood-task-pane-inner" },
+        header,
+        readOnly && this.opts.canWrite
+          ? el("p", {
+              cls: "prood-notice",
+              attrs: { "data-task-pane-readonly": true },
+              text: this.t("taskPane.deleted"),
+            })
+          : null,
+        this.opts.canWrite
+          ? null
+          : el("p", {
+              cls: "prood-notice",
+              attrs: { "data-task-pane-viewer": true },
+              text: this.t("taskPane.viewerNotice"),
+            }),
+        el("div", { attrs: { "data-task-pane-banners": true } }),
+        fieldGroup("prood-task-pane-title", this.t("taskPane.title"), title),
+        fieldGroup(
+          "prood-task-pane-description",
+          this.t("taskPane.description"),
+          description,
+        ),
+        el(
+          "div",
+          { cls: "prood-task-pane-grid" },
+          fieldGroup("prood-task-pane-status", this.t("taskPane.status"), status),
+          fieldGroup(
+            "prood-task-pane-assignee",
+            this.t("taskPane.assignee"),
+            assignee,
+          ),
+        ),
+        el(
+          "div",
+          { cls: "prood-task-pane-grid" },
+          fieldGroup("prood-task-pane-due", this.t("taskPane.dueOn"), due),
+          fieldGroup(
+            "prood-task-pane-completed-at",
+            this.t("taskPane.completedAt"),
+            completedAt,
+            "prood-field",
+            el("div", { cls: "prood-task-pane-row" }, completeToggle),
+          ),
+        ),
+        el(
+          "div",
+          { cls: "prood-task-pane-row" },
+          el("button", {
+            type: "button",
+            cls: "prood-btn-secondary prood-btn-compact",
+            disabled: readOnly,
+            text: this.t("taskPane.clearDue"),
+            on: {
+              click: () => {
+                due.value = "";
+                this.markDirty();
+              },
+            },
+          }),
+          saveButton,
+        ),
+        el("div", { cls: "prood-task-pane-row" }, copyButton, deleteButton),
+        moveForm,
+        el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.subtasks") }),
+        subtaskList,
+        subtaskForm,
+      ),
+    );
+    this.renderBanners();
+    this.renderSubtasks();
+    void this.populateAssignees();
+  }
+
+  private renderSubtasks(): void {
+    const host = this.element.querySelector("[data-task-pane-subtasks]");
+    if (!host) return;
+    if (!this.subtasksLoaded) {
+      host.replaceChildren();
+      return;
+    }
+    if (this.subtasks.length === 0) {
+      host.replaceChildren(
+        el("p", { cls: "prood-count", text: this.t("taskPane.subtasksEmpty") }),
+      );
+      return;
+    }
+    host.replaceChildren(
+      ...this.subtasks.map((subtask) =>
+        el(
+          "button",
+          {
+            type: "button",
+            cls: "prood-task-pane-subtask",
+            attrs: { "data-task-pane-subtask": subtask.id },
+            on: { click: () => this.opts.onOpenTask(subtask.id) },
+          },
+          subtask.issueKey
+            ? el("code", { cls: "prood-key-badge", text: subtask.issueKey })
+            : null,
+          el("span", { text: subtask.title }),
+        ),
+      ),
+    );
+  }
+
+  private renderSubtaskForm(): HTMLFormElement {
+    const input = el("input", {
+      id: "prood-task-pane-subtask-title",
+      cls: "prood-input",
+      type: "text",
+      placeholder: this.t("taskPane.subtaskTitle"),
+      attrs: { "data-task-pane-subtask-title": true },
+    });
+    const button = el("button", {
+      type: "submit",
+      cls: "prood-btn-secondary prood-btn-compact",
+      attrs: { "data-task-pane-subtask-create": true },
+      text: this.t("taskPane.addSubtask"),
+    });
+    return el(
+      "form",
+      {
+        cls: "prood-task-pane-row",
+        attrs: { "data-task-pane-subtask-form": true },
+        on: {
+          submit: (event) => {
+            event.preventDefault();
+            const title = input.value.trim();
+            if (!title || this.saving) return;
+            button.disabled = true;
+            button.textContent = this.t("taskPane.addingSubtask");
+            void createTask(this.opts.project.id, {
+              title,
+              parentTaskId: this.opts.taskId,
+            }).then((res) => {
+              button.disabled = false;
+              button.textContent = this.t("taskPane.addSubtask");
+              if (!res.ok) {
+                this.error = this.t("error.generic");
+                this.renderBanners();
+                return;
+              }
+              input.value = "";
+              this.notice = this.t("taskPane.subtaskAdded");
+              this.opts.onSubtaskCreated(res.data.task);
+              void this.loadSubtasks();
+              this.renderBanners();
+            });
+          },
+        },
+      },
+      input,
+      button,
+    );
+  }
+
+  private renderMoveForm(): HTMLFormElement {
+    const candidates = this.opts.projects.filter(
+      (project) =>
+        project.id !== this.opts.project.id &&
+        (project.myRole === "admin" || project.myRole === "member"),
+    );
+    const select = el(
+      "select",
+      {
+        id: "prood-task-pane-move-project",
+        cls: "prood-select",
+        attrs: { "data-task-pane-move-project": true },
+      },
+      el("option", { val: "", text: this.t("taskPane.selectProject") }),
+      ...candidates.map((project) =>
+        el("option", { val: project.id, text: project.name }),
+      ),
+    );
+    const button = el("button", {
+      type: "submit",
+      cls: "prood-btn-secondary prood-btn-compact",
+      attrs: { "data-task-pane-move-submit": true },
+      text: this.t("taskPane.move"),
+    });
+    return el(
+      "form",
+      {
+        cls: "prood-task-pane-row",
+        attrs: { "data-task-pane-move-form": true },
+        on: {
+          submit: (event) => {
+            event.preventDefault();
+            const target = select.value as ProjectId | "";
+            if (!target || this.saving || !this.state) return;
+            button.disabled = true;
+            button.textContent = this.t("taskPane.moving");
+            void moveTask(this.opts.taskId, {
+              projectId: target,
+              expectedVersion: this.state.baseVersion,
+            }).then((res) => {
+              button.disabled = false;
+              button.textContent = this.t("taskPane.move");
+              if (!res.ok) {
+                this.handleFailure(res);
+                return;
+              }
+              this.notice = this.t("taskPane.moved");
+              this.opts.onTaskSaved(res.data.task);
+              if (this.destroyed) return;
+              this.state = initialTaskPaneState(res.data.task);
+              this.draftDirty = false;
+              this.renderForm();
+            });
+          },
+        },
+      },
+      fieldGroup(
+        "prood-task-pane-move-project",
+        this.t("taskPane.moveTo"),
+        select,
+      ),
+      button,
+    );
+  }
+
+  private handleFailure(res: {
+    code: string;
+    messageKey: string;
+    currentVersion?: number;
+  }): void {
+    if (res.code === "VERSION_CONFLICT") {
+      const latestVersion = res.currentVersion ?? (this.state?.baseVersion ?? 0);
+      this.conflictVersion = latestVersion;
+      if (this.state) {
+        this.state = applyTaskPaneConflictState(this.state, latestVersion);
+      }
+    } else {
+      this.error = this.t(
+        res.messageKey === "error.versionConflict"
+          ? "taskPane.saveError"
+          : ("error.generic" as MessageKey),
+      );
+    }
+    this.renderBanners();
+  }
+
+  private async save(): Promise<void> {
+    if (!this.state || !this.fields || this.saving || this.deleted) return;
+    if (!this.opts.canWrite) return;
+    const completedAt = this.fields.completedAt.value.trim();
+    if (completedAt !== "" && !isValidIsoTimestamp(completedAt)) {
+      this.error = this.t("taskPane.invalidCompletedAt");
+      this.renderBanners();
+      return;
+    }
+    this.saving = true;
+    this.error = "";
+    this.notice = "";
+    const saveButton = this.element.querySelector<HTMLButtonElement>(
+      "[data-task-pane-save]",
+    );
+    if (saveButton) {
+      saveButton.disabled = true;
+      saveButton.textContent = this.t("taskPane.saving");
+    }
+    const res = await updateTask(this.opts.taskId, {
+      title: this.fields.title.value,
+      description: this.fields.description.value,
+      statusId: (this.fields.status.value || null) as StatusId | null,
+      assigneeId: (this.fields.assignee.value || null) as UserId | null,
+      dueOn: this.fields.due.value || null,
+      completedAt: completedAt || null,
+      expectedVersion: this.state.baseVersion,
+    });
+    this.saving = false;
+    if (this.destroyed) return;
+    if (!res.ok) {
+      if (saveButton) {
+        saveButton.disabled = false;
+        saveButton.textContent = this.t("taskPane.save");
+      }
+      this.handleFailure(res);
+      return;
+    }
+    this.state = initialTaskPaneState(res.data.task);
+    this.draftDirty = false;
+    this.remoteUpdate = false;
+    this.conflictVersion = null;
+    this.notice = this.t("taskPane.saved");
+    this.opts.onTaskSaved(res.data.task);
+    if (!this.destroyed) this.renderForm();
+  }
+
+  private async reloadLatest(): Promise<void> {
+    const res = await getTask(this.opts.taskId);
+    if (this.destroyed) return;
+    if (!res.ok) {
+      this.error = this.t("taskPane.loadError");
+      this.renderBanners();
+      return;
+    }
+    this.state = initialTaskPaneState(res.data.task);
+    this.draftDirty = false;
+    this.remoteUpdate = false;
+    this.conflictVersion = null;
+    this.error = "";
+    this.notice = "";
+    this.opts.onTaskSaved(res.data.task);
+    if (!this.destroyed) this.renderForm();
+  }
+
+  private handleCopy(): void {
+    if (this.saving || this.deleted) return;
+    void copyTask(this.opts.taskId).then((res) => {
+      if (this.destroyed) return;
+      if (!res.ok) {
+        this.error = this.t("error.generic");
+        this.renderBanners();
+        return;
+      }
+      this.notice = this.t("taskPane.copied");
+      this.opts.onCopyCreated(res.data.task);
+      this.renderBanners();
+    });
+  }
+
+  private handleDelete(button: HTMLButtonElement): void {
+    if (this.saving || this.deleted) return;
+    if (!this.deleteArmed) {
+      this.deleteArmed = true;
+      button.textContent = this.t("taskPane.deleteConfirm");
+      button.setAttribute("data-task-pane-delete-confirm", "");
+      return;
+    }
+    button.disabled = true;
+    void deleteTask(this.opts.taskId).then((res) => {
+      if (this.destroyed) return;
+      if (!res.ok) {
+        button.disabled = false;
+        this.error = this.t("taskPane.deleteError");
+        this.renderBanners();
+        return;
+      }
+      this.deleted = true;
+      this.notice = this.t("taskPane.deletedNotice");
+      this.disableForm();
+      this.opts.onTaskDeleted(this.opts.taskId);
+    });
+  }
+
+  private disableForm(): void {
+    for (const control of this.element.querySelectorAll<
+      HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement
+    >("input, textarea, select, button")) {
+      if (control.hasAttribute("data-task-pane-close")) continue;
+      if (control.hasAttribute("data-task-pane-reload-latest")) continue;
+      control.disabled = true;
+    }
+    this.renderBanners();
+  }
+}

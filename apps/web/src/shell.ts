@@ -7,6 +7,8 @@ import type {
   WorkspaceSettingsDto,
 } from "@prood/contracts";
 import {
+  isValidEntityId,
+  isValidIsoDate,
   normalizeDevPrefix,
   type LocaleCode,
   type ProjectId,
@@ -26,6 +28,7 @@ import {
   listProjectTasks,
   updateDevProjectSettings,
   updateWorkspaceSettings,
+  type TaskFilterState,
 } from "./api.js";
 import type { AuditViewerController } from "./audit-viewer.js";
 import { alertBanner, el } from "./dom.js";
@@ -40,14 +43,16 @@ import { extractSignedOAuthQuery } from "./oauth-utils.js";
 import type { RealtimeController } from "./realtime.js";
 import type { SearchPaletteController } from "./search-dialog.js";
 import type { renderSettingsPanel } from "./settings-panel.js";
+import type { renderBoardView } from "./task-board.js";
 import type { renderTaskListView } from "./task-list.js";
+import type { TaskPaneController } from "./task-pane.js";
 import { applyStoredTheme, getTheme, toggleTheme } from "./theme.js";
 
 const BaseElement =
   typeof HTMLElement !== "undefined" ? HTMLElement : (class {} as typeof HTMLElement);
 
 export type ShellAuthState = "loading" | "authenticated" | "unauthenticated";
-export type ShellView = "list" | "settings" | "audit";
+export type ShellView = "list" | "board" | "settings" | "audit";
 
 declare const __PROOD_VIEWS_CSS_PATH__: string;
 
@@ -76,24 +81,89 @@ function translateApiError(i18n: I18nInstance, messageKey: string): string {
   return translated === messageKey ? i18n.t("error.generic") : translated;
 }
 
+const DEFAULT_TASK_FILTERS: TaskFilterState = {
+  status: "",
+  assignee: "",
+  dueBucket: "",
+  completion: "all",
+  includeSubtasks: true,
+  asOfDate: "",
+};
+
+const DUE_BUCKETS = new Set(["overdue", "today", "next_7_days", "later", "none"]);
+
+/**
+ * Parses list filters from the URL, rejecting malformed identifiers so a
+ * hand-edited URL can never send an invalid `15a` filter to the server.
+ */
+function parseTaskFilters(params: URLSearchParams): TaskFilterState {
+  const status = params.get("status") ?? "";
+  const assignee = params.get("assignee") ?? "";
+  const dueBucket = params.get("dueBucket") ?? "";
+  const completion = params.get("completion") ?? "";
+  const asOfDate = params.get("asOfDate") ?? "";
+  return {
+    status:
+      status === "none" || isValidEntityId("sts", status) ? status : "",
+    assignee:
+      assignee === "me" ||
+      assignee === "unassigned" ||
+      isValidEntityId("usr", assignee)
+        ? assignee
+        : "",
+    dueBucket: DUE_BUCKETS.has(dueBucket) ? dueBucket : "",
+    completion:
+      completion === "incomplete" || completion === "completed"
+        ? completion
+        : "all",
+    includeSubtasks: params.get("includeSubtasks") !== "false",
+    asOfDate: isValidIsoDate(asOfDate) ? asOfDate : "",
+  };
+}
+
+function hasActiveTaskFilters(filters: TaskFilterState): boolean {
+  return (
+    filters.status !== "" ||
+    filters.assignee !== "" ||
+    filters.dueBucket !== "" ||
+    filters.completion !== "all" ||
+    !filters.includeSubtasks ||
+    filters.asOfDate !== ""
+  );
+}
+
 function parseRouteState(): {
   workspaceId: WorkspaceId | null;
   projectId: ProjectId | null;
   view: ShellView;
+  taskId: TaskPublicId | null;
+  filters: TaskFilterState;
 } {
   if (typeof window === "undefined") {
-    return { workspaceId: null, projectId: null, view: "list" };
+    return {
+      workspaceId: null,
+      projectId: null,
+      view: "list",
+      taskId: null,
+      filters: { ...DEFAULT_TASK_FILTERS },
+    };
   }
   const params = new URLSearchParams(window.location.search);
+  const taskId = params.get("task") ?? "";
+  const rawView = params.get("view");
   return {
     workspaceId: (params.get("workspace") as WorkspaceId | null) || null,
     projectId: (params.get("project") as ProjectId | null) || null,
     view:
-      params.get("view") === "settings"
+      rawView === "settings"
         ? "settings"
-        : params.get("view") === "audit"
+        : rawView === "audit"
           ? "audit"
-          : "list",
+          : rawView === "board"
+            ? "board"
+            : "list",
+    taskId: isValidEntityId("tsk", taskId) ? (taskId as TaskPublicId) : null,
+    filters: parseTaskFilters(params),
   };
 }
 
@@ -122,6 +192,8 @@ export class ProodShellElement extends BaseElement {
   private activeWorkspaceId: WorkspaceId | null = null;
   private activeProjectId: ProjectId | null = null;
   private activeView: ShellView = "list";
+  private activeTaskId: TaskPublicId | null = null;
+  private taskFilters: TaskFilterState = { ...DEFAULT_TASK_FILTERS };
   private projects: ProjectDto[] = [];
   private workspaceSettings: WorkspaceSettingsDto | null = null;
   private tasks: TaskDto[] = [];
@@ -166,6 +238,11 @@ export class ProodShellElement extends BaseElement {
   private auditViewer: AuditViewerController | null = null;
   private renderTaskListFn: typeof renderTaskListView | null = null;
   private taskListLoadPromise: Promise<void> | null = null;
+  private renderBoardFn: typeof renderBoardView | null = null;
+  private boardLoadPromise: Promise<void> | null = null;
+  private taskPane: TaskPaneController | null = null;
+  private taskPaneTaskId: TaskPublicId | null = null;
+  private taskPaneSeq = 0;
   private loginFormMod: typeof import("./login-form.js") | null = null;
   private loginFormLoadPromise: Promise<void> | null = null;
   private loginFormEl: import("./login-form.js").ProodLoginFormElement | null = null;
@@ -231,24 +308,41 @@ export class ProodShellElement extends BaseElement {
             return;
           }
           const keydown = event as KeyboardEvent;
+          const key = keydown.key;
           const isPlainShortcut =
             !keydown.metaKey && !keydown.ctrlKey && !keydown.altKey;
           if (
             (keydown.metaKey || keydown.ctrlKey) &&
             !keydown.altKey &&
-            keydown.key.toLowerCase() === "k"
+            key.toLowerCase() === "k"
           ) {
             event.preventDefault();
             void this.openSearch();
             return;
           }
-          if (
-            isPlainShortcut &&
-            keydown.key === "/" &&
-            !isEditableTarget(keydown.target)
-          ) {
+          if (isPlainShortcut && key === "Escape" && this.taskPane) {
+            event.preventDefault();
+            this.closeTaskPane();
+            return;
+          }
+          if (isEditableTarget(keydown.target)) return;
+          if (!isPlainShortcut) return;
+          const lower = key.toLowerCase();
+          if (key === "/") {
             event.preventDefault();
             void this.openSearch();
+          } else if (lower === "b") {
+            event.preventDefault();
+            this.switchView("board");
+          } else if (lower === "l") {
+            event.preventDefault();
+            this.switchView("list");
+          } else if (lower === "j" || lower === "k") {
+            event.preventDefault();
+            this.moveTaskSelection(lower === "j" ? 1 : -1);
+          } else if (key === "Enter" && this.activeTaskId) {
+            event.preventDefault();
+            void this.openTaskPane(this.activeTaskId);
           }
         },
         { signal: controller.signal },
@@ -266,6 +360,7 @@ export class ProodShellElement extends BaseElement {
     this.listenersController?.abort();
     this.listenersController = null;
     this.realtime?.close();
+    this.disposeTaskPane();
     this.searchPalette?.destroy();
     this.searchPalette = null;
     this.auditViewer?.destroy();
@@ -378,6 +473,14 @@ export class ProodShellElement extends BaseElement {
             refreshSession: () => void this.refreshSession(),
             formatTaskNotice: (title) =>
               this.i18n.t("realtime.taskUpdated", { title }),
+            onTaskChange: (ev) => {
+              this.taskPane?.handleRealtimeEvent(ev);
+              return ev.eventType.indexOf("task.") === 0 &&
+                this.activeView === "list" &&
+                hasActiveTaskFilters(this.taskFilters)
+                ? "reload"
+                : undefined;
+            },
           });
           if (this.authState === "authenticated" && this.activeWorkspaceId) {
             this.realtime.connect(this.activeWorkspaceId);
@@ -526,8 +629,160 @@ export class ProodShellElement extends BaseElement {
     this.render();
   }
 
-  private async ensureSettingsPanel(): Promise<void> {
-    if (this.renderSettingsFn) return;
+  private async ensureBoard(): Promise<void> {
+    if (this.renderBoardFn) return;
+    if (!this.boardLoadPromise) {
+      this.boardLoadPromise = Promise.all([
+        import("./task-board.js"),
+        this.ensureViewMessages(),
+        this.ensureSidebar(),
+      ])
+        .then(([mod]) => {
+          this.renderBoardFn = mod.renderBoardView;
+        })
+        .finally(() => {
+          this.boardLoadPromise = null;
+        });
+    }
+    await this.boardLoadPromise;
+    this.render();
+  }
+
+  private async ensureTaskPane(taskId: TaskPublicId): Promise<void> {
+    const project = this.projects.find((p) => p.id === this.activeProjectId);
+    if (!project || this.activeTaskId !== taskId) return;
+    if (this.taskPane && this.taskPaneTaskId === taskId) return;
+    const seq = ++this.taskPaneSeq;
+    const [mod] = await Promise.all([
+      import("./task-pane.js"),
+      this.ensureViewMessages(),
+      this.ensureCopySupport(),
+    ]);
+    if (
+      seq !== this.taskPaneSeq ||
+      this.activeTaskId !== taskId ||
+      this.activeProjectId !== project.id
+    ) {
+      return;
+    }
+    this.disposeTaskPane();
+    this.taskPane = new mod.TaskPaneController({
+      taskId,
+      project,
+      projects: this.projects,
+      i18n: this.i18n,
+      canWrite: project.myRole !== "viewer",
+      onClose: () => this.closeTaskPane(),
+      onTaskSaved: (task) => void this.handlePaneTaskSaved(task),
+      onTaskDeleted: (deletedId) => void this.handlePaneTaskDeleted(deletedId),
+      onOpenTask: (nextId) => void this.openTaskPane(nextId),
+      onCopyCreated: (task) => void this.handlePaneCopyCreated(task),
+      onSubtaskCreated: () => {
+        if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
+      },
+    });
+    this.taskPaneTaskId = taskId;
+    this.appendChild(this.taskPane.element);
+  }
+
+  private disposeTaskPane(): void {
+    this.taskPaneSeq += 1;
+    this.taskPane?.destroy();
+    this.taskPane = null;
+    this.taskPaneTaskId = null;
+  }
+
+  async openTaskPane(taskId: TaskPublicId): Promise<void> {
+    if (this.activeTaskId !== taskId) {
+      this.activeTaskId = taskId;
+      this.syncUrlState();
+      this.render();
+    }
+    await this.ensureTaskPane(taskId);
+  }
+
+  private closeTaskPane(): void {
+    this.disposeTaskPane();
+    if (this.activeTaskId) {
+      this.activeTaskId = null;
+      this.syncUrlState();
+      this.render();
+    }
+  }
+
+  private moveTaskSelection(delta: number): void {
+    if (this.tasks.length === 0) return;
+    const current = this.tasks.findIndex((task) => task.id === this.activeTaskId);
+    const next =
+      current < 0
+        ? delta > 0
+          ? 0
+          : this.tasks.length - 1
+        : Math.min(this.tasks.length - 1, Math.max(0, current + delta));
+    this.activeTaskId = this.tasks[next]!.id;
+    this.syncUrlState();
+    this.render();
+  }
+
+  private async handlePaneTaskSaved(task: TaskDto): Promise<void> {
+    const index = this.tasks.findIndex((item) => item.id === task.id);
+    if (index >= 0) this.tasks[index] = task;
+    else this.tasks.push(task);
+    this.highlightedTaskId = task.id;
+    if (
+      task.effectiveProjectId !== this.activeProjectId &&
+      this.projects.some((project) => project.id === task.effectiveProjectId)
+    ) {
+      const targetProjectId = task.effectiveProjectId;
+      this.activeTaskId = null;
+      this.disposeTaskPane();
+      await this.selectProject(targetProjectId, false);
+      await this.openTaskPane(task.id);
+      return;
+    }
+    if (
+      this.activeView === "list" &&
+      this.activeProjectId &&
+      hasActiveTaskFilters(this.taskFilters)
+    ) {
+      await this.loadProjectData(this.activeProjectId);
+      return;
+    }
+    this.render();
+  }
+
+  private async handlePaneCopyCreated(task: TaskDto): Promise<void> {
+    const targetProjectId = task.effectiveProjectId;
+    if (targetProjectId !== this.activeProjectId) {
+      this.activeTaskId = null;
+      this.disposeTaskPane();
+      await this.selectProject(targetProjectId, false);
+    } else if (this.activeProjectId) {
+      await this.loadProjectData(this.activeProjectId);
+    }
+    await this.openTaskPane(task.id);
+  }
+
+  private async handlePaneTaskDeleted(taskId: TaskPublicId): Promise<void> {
+    this.tasks = this.tasks.filter(
+      (task) => task.id !== taskId && task.parentTaskId !== taskId,
+    );
+    this.highlightedTaskId = null;
+    this.closeTaskPane();
+    if (this.activeProjectId) await this.loadProjectData(this.activeProjectId);
+  }
+
+  private setTaskFilters(filters: TaskFilterState): void {
+    this.taskFilters = filters;
+    this.syncUrlState();
+    if (this.activeView === "list" && this.activeProjectId) {
+      void this.loadProjectData(this.activeProjectId);
+    } else {
+      this.render();
+    }
+  }
+
+  private async ensureSettingsPanel(): Promise<void> {    if (this.renderSettingsFn) return;
     if (!this.settingsLoadPromise) {
       this.settingsLoadPromise = Promise.all([
         import("./settings-panel.js"),
@@ -687,6 +942,9 @@ export class ProodShellElement extends BaseElement {
     this.projectDataSeq += 1;
     this.auditViewer?.destroy();
     this.auditViewer = null;
+    this.disposeTaskPane();
+    this.activeTaskId = null;
+    this.taskFilters = { ...DEFAULT_TASK_FILTERS };
     this.pendingRtEvents = null;
     this.activeProjectId = null;
     this.projects = [];
@@ -759,6 +1017,8 @@ export class ProodShellElement extends BaseElement {
           : memberships[0]!.workspaceId;
         if (initial.projectId) this.activeProjectId = initial.projectId;
         this.activeView = initial.view;
+        this.taskFilters = initial.filters;
+        this.activeTaskId = initial.taskId;
       }
       this.render();
       await this.loadWorkspaceData(this.activeWorkspaceId);
@@ -810,13 +1070,21 @@ export class ProodShellElement extends BaseElement {
       memberships.find((m) => m.workspaceId === route.workspaceId)?.workspaceId ??
       memberships[0]!.workspaceId;
     const previousView = this.activeView;
+    const previousTaskId = this.activeTaskId;
     this.activeView = route.view;
+    this.taskFilters = route.filters;
+    this.activeTaskId = route.taskId;
     if (targetWs !== this.activeWorkspaceId) {
       this.cancelPendingWorkspaceMutations();
       this.clearWorkspaceScopedData();
       this.activeWorkspaceId = targetWs;
       this.activeProjectId = route.projectId;
-      void this.loadWorkspaceData(targetWs);
+      this.activeTaskId = route.taskId;
+      this.taskFilters = route.filters;
+      const taskToOpen = route.taskId;
+      void this.loadWorkspaceData(targetWs).then(() => {
+        if (taskToOpen) void this.openTaskPane(taskToOpen);
+      });
       return;
     }
     if (
@@ -824,16 +1092,30 @@ export class ProodShellElement extends BaseElement {
       route.projectId !== this.activeProjectId &&
       this.projects.some((p) => p.id === route.projectId)
     ) {
-      void this.selectProject(route.projectId, false);
+      const taskToOpen = route.taskId;
+      this.taskFilters = route.filters;
+      void this.selectProject(route.projectId, false, false, true).then(() => {
+        this.taskFilters = route.filters;
+        if (taskToOpen) void this.openTaskPane(taskToOpen);
+      });
       if (previousView !== "audit" && route.view === "audit") {
         void this.ensureAuditViewer(true);
       }
       return;
     }
+    if (this.activeView === "board") void this.ensureBoard();
+    else if (this.activeView === "list") void this.ensureTaskList();
     if (previousView !== "audit" && route.view === "audit") {
       void this.ensureAuditViewer(true);
     }
-    this.render();
+    if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
+    if (route.taskId && route.taskId !== previousTaskId) {
+      void this.openTaskPane(route.taskId);
+    } else if (!route.taskId && previousTaskId) {
+      this.closeTaskPane();
+    } else {
+      this.render();
+    }
   }
 
   private syncUrlState(): void {
@@ -850,6 +1132,20 @@ export class ProodShellElement extends BaseElement {
     if (this.activeProjectId) params.set("project", this.activeProjectId);
     else params.delete("project");
     params.set("view", this.activeView);
+    if (this.activeTaskId) params.set("task", this.activeTaskId);
+    else params.delete("task");
+    const filters = this.taskFilters;
+    const setOrDelete = (key: string, value: string) => {
+      if (value === "") params.delete(key);
+      else params.set(key, value);
+    };
+    setOrDelete("status", filters.status);
+    setOrDelete("assignee", filters.assignee);
+    setOrDelete("dueBucket", filters.dueBucket);
+    setOrDelete("completion", filters.completion === "all" ? "" : filters.completion);
+    if (filters.includeSubtasks) params.delete("includeSubtasks");
+    else params.set("includeSubtasks", "false");
+    setOrDelete("asOfDate", filters.asOfDate);
     const nextHref = `${window.location.pathname}?${params.toString()}`;
     if (`${window.location.pathname}${window.location.search}` !== nextHref) {
       window.history.replaceState(null, "", nextHref);
@@ -877,7 +1173,9 @@ export class ProodShellElement extends BaseElement {
         ? this.ensureSettingsPanel()
         : this.activeView === "audit"
           ? this.ensureAuditViewer()
-          : this.ensureTaskList(),
+          : this.activeView === "board"
+            ? this.ensureBoard()
+            : this.ensureTaskList(),
     ]);
     if (seq !== this.workspaceDataSeq || this.activeWorkspaceId !== workspaceId) {
       return;
@@ -941,9 +1239,11 @@ export class ProodShellElement extends BaseElement {
     if (project && !project.statuses.some((s) => s.id === this.taskStatusDraft)) {
       this.taskStatusDraft = project.statuses[0]?.id ?? "";
     }
+    const useFilter =
+      this.activeView === "list" && hasActiveTaskFilters(this.taskFilters);
 
     const [tasksRes, devRes] = await Promise.all([
-      listProjectTasks(projectId),
+      listProjectTasks(projectId, useFilter ? this.taskFilters : undefined),
       getProjectDevSettings(projectId),
     ]);
     if (seq !== this.projectDataSeq || this.activeProjectId !== projectId) return;
@@ -953,7 +1253,7 @@ export class ProodShellElement extends BaseElement {
     let shouldReload = false;
 
     if (tasksRes.ok) {
-      if (this.rtMod && buffered && buffered.length > 0) {
+      if (!useFilter && this.rtMod && buffered && buffered.length > 0) {
         const replayed = this.rtMod.replayRealtimeEventsOnSnapshot(
           tasksRes.data.tasks,
           projectId,
@@ -966,6 +1266,13 @@ export class ProodShellElement extends BaseElement {
         shouldReload = replayed.needsReload;
       } else {
         this.tasks = tasksRes.data.tasks;
+        if (
+          useFilter &&
+          buffered &&
+          buffered.some((ev) => ev.eventType.startsWith("task."))
+        ) {
+          shouldReload = true;
+        }
       }
       this.taskLoadError = "";
     } else {
@@ -992,6 +1299,9 @@ export class ProodShellElement extends BaseElement {
     if (shouldReload) {
       void this.loadProjectData(projectId);
     }
+    if (this.activeTaskId && !this.taskPane) {
+      void this.openTaskPane(this.activeTaskId);
+    }
   }
 
   private async selectWorkspace(workspaceId: WorkspaceId): Promise<void> {
@@ -1007,6 +1317,7 @@ export class ProodShellElement extends BaseElement {
     projectId: ProjectId,
     switchToList = false,
     preserveHighlight = false,
+    keepFilters = false,
   ): Promise<void> {
     if (projectId !== this.activeProjectId) {
       this.cancelPendingProjectMutations();
@@ -1014,6 +1325,11 @@ export class ProodShellElement extends BaseElement {
       this.activeDevSettings = null;
       this.taskLoadError = "";
       this.resetDevSettingsDrafts();
+      this.disposeTaskPane();
+      this.activeTaskId = null;
+      if (this.taskFilters.status !== "" && !keepFilters) {
+        this.taskFilters = { ...this.taskFilters, status: "" };
+      }
       if (!preserveHighlight) this.highlightedTaskId = null;
     }
     this.activeProjectId = projectId;
@@ -1044,8 +1360,14 @@ export class ProodShellElement extends BaseElement {
       if (this.activeWorkspaceId) {
         void this.loadWorkspaceData(this.activeWorkspaceId);
       }
+    } else if (view === "board") {
+      void this.ensureBoard();
+      if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
     } else if (view !== "audit") {
       void this.ensureTaskList();
+      if (view === "list" && this.activeProjectId) {
+        void this.loadProjectData(this.activeProjectId);
+      }
     }
   }
 
@@ -1369,6 +1691,11 @@ export class ProodShellElement extends BaseElement {
     if (this.authState !== "loading") {
       ensureViewsStylesheet();
     }
+    if (this.taskPane) {
+      this.taskPane.element.hidden =
+        !hasWorkspace ||
+        (this.activeView !== "list" && this.activeView !== "board");
+    }
 
     root.innerHTML = "";
 
@@ -1408,7 +1735,7 @@ export class ProodShellElement extends BaseElement {
       { cls: "prood-nav", attrs: { "aria-label": t("aria.mainNavigation") } },
       ...(hasWorkspace
         ? [
-            ...(["list", "settings", "audit"] as const).map((view) =>
+            ...(["list", "board", "settings", "audit"] as const).map((view) =>
               el("button", {
                 cls:
                   this.activeView === view
@@ -1654,6 +1981,34 @@ export class ProodShellElement extends BaseElement {
             }),
           );
         }
+      } else if (this.activeView === "board") {
+        const activeProj =
+          this.projects.find((p) => p.id === this.activeProjectId) ?? null;
+        if (activeProj && !this.renderBoardFn) {
+          void this.ensureBoard();
+          content.appendChild(el("p", { cls: "prood-count", text: t("auth.loading") }));
+        } else {
+          content.appendChild(
+            activeProj && this.renderBoardFn
+              ? this.renderBoardFn({
+                  project: activeProj,
+                  tasks: this.tasks,
+                  i18n: this.i18n,
+                  selectedTaskId: this.activeTaskId,
+                  onSelectTask: (taskId) => void this.openTaskPane(taskId),
+                  onRefresh: () => {
+                    if (this.activeProjectId) {
+                      void this.loadProjectData(this.activeProjectId);
+                    }
+                  },
+                })
+              : el(
+                  "section",
+                  { cls: "prood-empty" },
+                  el("p", { text: t("project.selectPrompt") }),
+                ),
+          );
+        }
       } else {
         const activeProj =
           this.projects.find((p) => p.id === this.activeProjectId) ?? null;
@@ -1674,6 +2029,12 @@ export class ProodShellElement extends BaseElement {
                   createNotice: this.taskCreateNotice,
                   loadError: this.taskLoadError,
                   highlightedTaskId: this.highlightedTaskId,
+                  filters: this.taskFilters,
+                  selectedTaskId: this.activeTaskId,
+                  onFiltersChange: (filters) => this.setTaskFilters(filters),
+                  onResetFilters: () =>
+                    this.setTaskFilters({ ...DEFAULT_TASK_FILTERS }),
+                  onSelectTask: (taskId) => void this.openTaskPane(taskId),
                   onDraftChange: (title, st) => {
                     this.taskTitleDraft = title;
                     this.taskStatusDraft = st;

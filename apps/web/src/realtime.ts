@@ -340,6 +340,8 @@ export interface ShellRealtimeBridgeHost {
   reloadProject(projectId: ProjectId): void;
   refreshSession(): void;
   formatTaskNotice(title: string): string;
+  /** Returning "reload" refetches the project snapshot (e.g. active filters). */
+  onTaskChange?(event: RealtimeChangeEventDto): "reload" | undefined;
 }
 
 /**
@@ -359,6 +361,10 @@ export function createShellRealtimeController(
     onChange: (ev) => {
       host.pushPendingEvent(ev);
       const activeProjectId = host.getActiveProjectId();
+      if (host.onTaskChange?.(ev) === "reload") {
+        if (activeProjectId) host.reloadProject(activeProjectId);
+        return;
+      }
       const applied = applyRealtimeChangeToTasks(host.getTasks(), activeProjectId, ev);
       if (applied.changed) {
         host.setTasks(

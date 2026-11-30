@@ -715,3 +715,232 @@ dialog.prood-search-dialog::backdrop {
     transition: none;
   }
 }
+
+/* Stage 2 PR 12: List filters, status Board, and the shared right TaskPane. */
+
+.prood-task-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.55rem 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 8px;
+  background: var(--prood-surface-subtle);
+}
+
+.prood-task-filters .prood-field {
+  flex: 1 1 150px;
+  min-inline-size: 130px;
+}
+
+.prood-board {
+  min-inline-size: 0;
+}
+
+.prood-board-columns {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(240px, 1fr);
+  gap: 0.85rem;
+  overflow-x: auto;
+  padding-block-end: 0.5rem;
+  align-items: start;
+}
+
+.prood-board-column {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  min-block-size: 120px;
+  padding: 0.6rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 8px;
+  background: var(--prood-surface-subtle);
+}
+
+.prood-board-column.is-drop-target {
+  border-color: var(--prood-accent);
+  background: var(--prood-accent-tint);
+}
+
+.prood-board-column-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.prood-board-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-block-size: 60px;
+}
+
+.prood-board-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 6px;
+  background: var(--prood-surface);
+  cursor: pointer;
+}
+
+.prood-board-card:hover,
+.prood-board-card:focus-visible {
+  border-color: var(--prood-accent);
+}
+
+.prood-board-card.is-selected {
+  box-shadow: inset 3px 0 0 var(--prood-accent);
+}
+
+.prood-board-card.is-dragging {
+  opacity: 0.55;
+}
+
+.prood-board-card-head,
+.prood-board-card-meta,
+.prood-board-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+}
+
+.prood-board-card-title {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.prood-board-card-meta {
+  font-size: 0.75rem;
+  color: var(--prood-muted);
+}
+
+.prood-board-card-actions .prood-select {
+  width: auto;
+  flex: 1 1 110px;
+  min-inline-size: 0;
+  font-size: 0.75rem;
+  padding: 0.25rem 0.4rem;
+}
+
+.prood-task-pane {
+  position: fixed;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 40;
+  inline-size: min(440px, 94vw);
+  max-block-size: 100dvh;
+  overflow-y: auto;
+  border-inline-start: 1px solid var(--prood-border);
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  box-shadow: -12px 0 30px rgba(15, 23, 42, 0.18);
+}
+
+.prood-task-pane-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 1rem;
+}
+
+.prood-task-pane-head,
+.prood-task-pane-ids,
+.prood-task-pane-row,
+.prood-task-pane-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.prood-task-pane-head {
+  justify-content: space-between;
+  align-items: flex-start;
+}
+
+.prood-task-pane-grid {
+  align-items: flex-end;
+}
+
+.prood-task-pane-grid > .prood-field {
+  flex: 1 1 170px;
+}
+
+.prood-task-pane .prood-input,
+.prood-task-pane .prood-select {
+  font-size: 0.875rem;
+}
+
+.prood-task-pane textarea.prood-input {
+  resize: vertical;
+  min-block-size: 72px;
+}
+
+.prood-task-pane-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 6px;
+  background: var(--prood-surface-subtle);
+  font-size: 0.8125rem;
+}
+
+.prood-task-pane-subtasks {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.prood-task-pane-subtask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 6px;
+  background: var(--prood-surface-subtle);
+  color: var(--prood-fg);
+  text-align: left;
+  cursor: pointer;
+}
+
+.prood-task-pane-subtask:hover {
+  border-color: var(--prood-accent);
+}
+
+.prood-btn-danger {
+  border: 1px solid var(--prood-danger);
+  color: var(--prood-danger);
+  background: transparent;
+  border-radius: 6px;
+  padding: 0.35rem 0.65rem;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.prood-btn-danger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (max-width: 720px) {
+  .prood-board-columns {
+    grid-auto-columns: minmax(220px, 88vw);
+  }
+
+  .prood-task-pane {
+    inline-size: 100vw;
+  }
+}
