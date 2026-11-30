@@ -470,6 +470,21 @@ export function createKyselyRepositories(
       return row ? toWorkspaceRecord(row) : null;
     },
 
+    async findByIdForUpdate(id: WorkspaceId): Promise<WorkspaceRecord | null> {
+      const row = await runQuery(
+        () => {
+          const base = executor
+            .selectFrom("workspaces")
+            .selectAll()
+            .where("id", "=", id);
+          return (driver === "postgres" ? base.forUpdate() : base).executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? toWorkspaceRecord(row) : null;
+    },
+
     async findBySlug(slug: string): Promise<WorkspaceRecord | null> {
       const normalized = normalizeSlug(slug);
       const row = await runQuery(
@@ -3340,6 +3355,23 @@ export function createKyselyRepositories(
   };
 
   const instanceSettings: InstanceSettingsRepository = {
+    async lockForUpdate(): Promise<void> {
+      if (driver !== "postgres") {
+        return;
+      }
+      await runQuery(
+        () =>
+          executor
+            .selectFrom("instance_settings")
+            .select("id")
+            .where("id", "=", 1)
+            .forUpdate()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+    },
+
     async get(): Promise<InstanceSettingsRecord> {
       const row = await runQuery(
         () =>

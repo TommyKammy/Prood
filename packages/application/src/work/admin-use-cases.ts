@@ -1338,6 +1338,13 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       const nowIso = deps.clock.now().toISOString();
 
       const result = await trackedUow.run(async (repos) => {
+        // Lock the workspace row so concurrent admin demotions/removals/disables serialize.
+        const lockedWorkspace = await (repos.workspaces.findByIdForUpdate
+          ? repos.workspaces.findByIdForUpdate(workspaceId)
+          : repos.workspaces.findById(workspaceId));
+        if (!lockedWorkspace) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
         const actorUser = actor.userId
           ? await repos.users.findById(actor.userId)
           : null;
@@ -1435,6 +1442,13 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       targetUserId: UserId,
     ): Promise<WorkUseCaseResult<RemoveWorkspaceMemberResponse>> {
       const result = await trackedUow.run(async (repos) => {
+        // Lock the workspace row so concurrent admin removals/demotions/disables serialize.
+        const lockedWorkspace = await (repos.workspaces.findByIdForUpdate
+          ? repos.workspaces.findByIdForUpdate(workspaceId)
+          : repos.workspaces.findById(workspaceId));
+        if (!lockedWorkspace) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
         const actorUser = actor.userId
           ? await repos.users.findById(actor.userId)
           : null;
@@ -2854,39 +2868,58 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             ),
           };
         }
-        const summaries = await repos.memberships.listSummariesForUser(
+        let summaries = await repos.memberships.listSummariesForUser(
           targetUserId,
         );
         if (disabled) {
+          // Canonical lock order: instance_settings -> workspaces (sorted ascending by id)
+          // to serialize concurrent last-admin checks without deadlocks on PostgreSQL.
           if (targetUser.isInstanceAdmin) {
-            const activeInstanceAdmins =
-              await repos.users.countActiveInstanceAdmins();
-            if (activeInstanceAdmins <= 1) {
-              return {
-                ok: false as const,
-                failure: fail<UpdateUserDisabledResponse>(
-                  409,
-                  "CONFLICT",
-                  "error.lastInstanceAdmin",
-                ),
-              };
-            }
+            await repos.instanceSettings.lockForUpdate?.();
           }
-          for (const summary of summaries) {
-            if (summary.role !== "admin") {
-              continue;
+          const workspaceIdsToLock = Array.from(
+            new Set<WorkspaceId>([
+              workspaceId,
+              ...summaries.map((s) => s.workspaceId),
+            ]),
+          ).sort();
+          for (const wsIdToLock of workspaceIdsToLock) {
+            await repos.workspaces.findByIdForUpdate?.(wsIdToLock);
+          }
+          summaries = await repos.memberships.listSummariesForUser(targetUserId);
+
+          const latestTarget = await repos.users.findById(targetUserId);
+          if (latestTarget && latestTarget.disabledAt === null) {
+            if (latestTarget.isInstanceAdmin) {
+              const activeInstanceAdmins =
+                await repos.users.countActiveInstanceAdmins();
+              if (activeInstanceAdmins <= 1) {
+                return {
+                  ok: false as const,
+                  failure: fail<UpdateUserDisabledResponse>(
+                    409,
+                    "CONFLICT",
+                    "error.lastInstanceAdmin",
+                  ),
+                };
+              }
             }
-            const activeWorkspaceAdmins =
-              await repos.memberships.countActiveAdmins(summary.workspaceId);
-            if (activeWorkspaceAdmins <= 1) {
-              return {
-                ok: false as const,
-                failure: fail<UpdateUserDisabledResponse>(
-                  409,
-                  "CONFLICT",
-                  "error.lastWorkspaceAdmin",
-                ),
-              };
+            for (const summary of summaries) {
+              if (summary.role !== "admin") {
+                continue;
+              }
+              const activeWorkspaceAdmins =
+                await repos.memberships.countActiveAdmins(summary.workspaceId);
+              if (activeWorkspaceAdmins <= 1) {
+                return {
+                  ok: false as const,
+                  failure: fail<UpdateUserDisabledResponse>(
+                    409,
+                    "CONFLICT",
+                    "error.lastWorkspaceAdmin",
+                  ),
+                };
+              }
             }
           }
         }

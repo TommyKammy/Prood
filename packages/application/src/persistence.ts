@@ -431,6 +431,7 @@ export interface CreatePasswordResetTokenInput {
 export interface WorkspaceRepository {
   create(input: CreateWorkspaceInput): Promise<WorkspaceRecord>;
   findById(id: WorkspaceId): Promise<WorkspaceRecord | null>;
+  findByIdForUpdate?(id: WorkspaceId): Promise<WorkspaceRecord | null>;
   findBySlug(slug: string): Promise<WorkspaceRecord | null>;
   updateName(
     id: WorkspaceId,
@@ -659,6 +660,7 @@ export interface IdempotencyRepository {
 
 export interface InstanceSettingsRepository {
   get(): Promise<InstanceSettingsRecord>;
+  lockForUpdate?(): Promise<void>;
   update(input: UpdateInstanceSettingsInput): Promise<InstanceSettingsRecord>;
 }
 

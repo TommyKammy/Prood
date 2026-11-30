@@ -2304,4 +2304,162 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
     },
     60_000,
   );
+
+  it(
+    "serializes concurrent admin demotions, removals, and disables so a workspace never loses its last active admin",
+    async () => {
+      const ctx = await createIsolatedDb();
+      const db = ctx.openClient();
+      await db.migrate();
+      const server = await startTestHttpServer(db);
+
+      const bootstrap = await server.bootstrapAdmin();
+      const wsRes = await server.webJson<CreateWorkspaceResponse>(
+        "/api/v1/workspaces",
+        bootstrap.jar,
+        {
+          method: "POST",
+          json: { name: "Race Guard WS", slug: "race-guard-ws" },
+        },
+      );
+      expect(wsRes.status).toBe(201);
+      const workspaceId = wsRes.data.workspace.id;
+
+      // Invite two workspace admins, then remove the bootstrap admin from the
+      // workspace so admin1 and admin2 are the only two active workspace admins.
+      const inv1 = await server.webJson<CreateWorkspaceInvitationResponse>(
+        `/api/v1/workspaces/${workspaceId}/invitations`,
+        bootstrap.jar,
+        {
+          method: "POST",
+          json: { email: "admin1@example.com", role: "admin" },
+        },
+      );
+      expect(inv1.status).toBe(201);
+      const accept1 = await server.request("/api/v1/invitations/accept", {
+        method: "POST",
+        json: {
+          token: inv1.data.token,
+          displayName: "Admin One",
+          password: MEMBER_PASSWORD,
+        },
+      });
+      expect(accept1.status).toBe(201);
+      const admin1UserId = (
+        (await accept1.json()) as { user: { id: string } }
+      ).user.id;
+      const admin1SignIn = await server.signIn("admin1@example.com");
+      expect(admin1SignIn.status).toBe(200);
+
+      const inv2 = await server.webJson<CreateWorkspaceInvitationResponse>(
+        `/api/v1/workspaces/${workspaceId}/invitations`,
+        bootstrap.jar,
+        {
+          method: "POST",
+          json: { email: "admin2@example.com", role: "admin" },
+        },
+      );
+      expect(inv2.status).toBe(201);
+      const accept2 = await server.request("/api/v1/invitations/accept", {
+        method: "POST",
+        json: {
+          token: inv2.data.token,
+          displayName: "Admin Two",
+          password: MEMBER_PASSWORD,
+        },
+      });
+      expect(accept2.status).toBe(201);
+      const admin2UserId = (
+        (await accept2.json()) as { user: { id: string } }
+      ).user.id;
+      const admin2SignIn = await server.signIn("admin2@example.com");
+      expect(admin2SignIn.status).toBe(200);
+
+      const removeBootstrap = await server.webJson(
+        `/api/v1/workspaces/${workspaceId}/members/${bootstrap.userId}`,
+        bootstrap.jar,
+        {
+          method: "DELETE",
+        },
+      );
+      expect(removeBootstrap.status).toBe(200);
+
+      // 1) Concurrent self-demotions of the last two admins must leave exactly 1 active admin.
+      const demoteResults = await Promise.all([
+        server.webJson<WorkspaceMemberResponse | ApiErrorResponse>(
+          `/api/v1/workspaces/${workspaceId}/members/${admin1UserId}`,
+          admin1SignIn.jar,
+          {
+            method: "PATCH",
+            json: { role: "member" },
+          },
+        ),
+        server.webJson<WorkspaceMemberResponse | ApiErrorResponse>(
+          `/api/v1/workspaces/${workspaceId}/members/${admin2UserId}`,
+          admin2SignIn.jar,
+          {
+            method: "PATCH",
+            json: { role: "member" },
+          },
+        ),
+      ]);
+      expect(demoteResults.map((r) => r.status).sort()).toEqual([200, 409]);
+      const demoteConflict = demoteResults.find((r) => r.status === 409)!;
+      expect((demoteConflict.data as ApiErrorResponse).error.messageKey).toBe(
+        "error.lastWorkspaceAdmin",
+      );
+      const remainingAfterDemote = await db.uow.run((repos) =>
+        repos.memberships.countActiveAdmins(workspaceId),
+      );
+      expect(remainingAfterDemote).toBe(1);
+
+      // Re-promote whichever admin was demoted so both are active admins again.
+      const remainingAdminJar =
+        demoteResults[0]!.status === 409 ? admin1SignIn.jar : admin2SignIn.jar;
+      const demotedUserId =
+        demoteResults[0]!.status === 200 ? admin1UserId : admin2UserId;
+      const repromote = await server.webJson<WorkspaceMemberResponse>(
+        `/api/v1/workspaces/${workspaceId}/members/${demotedUserId}`,
+        remainingAdminJar,
+        {
+          method: "PATCH",
+          json: { role: "admin" },
+        },
+      );
+      expect(repromote.status).toBe(200);
+
+      // 2) Concurrent removal of admin1 and disable of admin2 must leave exactly 1 active admin.
+      const removeVsDisableResults = await Promise.all([
+        server.webJson<Record<string, unknown> | ApiErrorResponse>(
+          `/api/v1/workspaces/${workspaceId}/members/${admin1UserId}`,
+          admin1SignIn.jar,
+          {
+            method: "DELETE",
+          },
+        ),
+        server.webJson<UpdateUserDisabledResponse | ApiErrorResponse>(
+          `/api/v1/workspaces/${workspaceId}/members/${admin2UserId}/disable`,
+          bootstrap.jar,
+          {
+            method: "POST",
+            json: { disabled: true },
+          },
+        ),
+      ]);
+      expect(removeVsDisableResults.map((r) => r.status).sort()).toEqual([
+        200, 409,
+      ]);
+      const removeVsDisableConflict = removeVsDisableResults.find(
+        (r) => r.status === 409,
+      )!;
+      expect(
+        (removeVsDisableConflict.data as ApiErrorResponse).error.messageKey,
+      ).toBe("error.lastWorkspaceAdmin");
+      const remainingAfterRemoveVsDisable = await db.uow.run((repos) =>
+        repos.memberships.countActiveAdmins(workspaceId),
+      );
+      expect(remainingAfterRemoveVsDisable).toBe(1);
+    },
+    60_000,
+  );
 });

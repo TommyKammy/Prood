@@ -4294,4 +4294,120 @@ describe("@prood/web authenticated invitation acceptance", () => {
     expect(win.location.pathname).toBe("/invite");
     expect(win.location.search).toBe("?token=bad-token");
   });
+
+  it("clears /invite?token=... after anonymous invitation acceptance so subsequent sign-in opens the workspace", async () => {
+    const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(131));
+    const wksNew = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(132));
+    const now = "2026-11-30T12:00:00.000Z";
+    let signedIn = false;
+    let acceptPosts = 0;
+
+    const { win, doc } = await mountMockedShell(
+      async (path, init) => {
+        if (path === "/api/v1/me") {
+          if (!signedIn) {
+            return jsonResponse(
+              {
+                contractVersion: CONTRACT_VERSION,
+                error: {
+                  code: "UNAUTHORIZED",
+                  messageKey: "error.unauthorized",
+                  message: "Unauthorized",
+                },
+              },
+              401,
+            );
+          }
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            user: { id: userId, email: "newbie@example.com", displayName: "Newbie" },
+            memberships: [inviteMembership(wksNew, "ws-new", "WS New", 220)],
+          } satisfies MeResponse);
+        }
+        if (path === "/api/v1/bootstrap/status") {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            initialized: true,
+            signupMode: "invite_only",
+          });
+        }
+        if (path === "/api/v1/invitations/accept" && init?.method === "POST") {
+          acceptPosts += 1;
+          return jsonResponse(
+            {
+              contractVersion: CONTRACT_VERSION,
+              workspace: { id: wksNew, slug: "ws-new", name: "WS New" },
+              membership: { id: makeMembershipId(220), role: "member" },
+              user: {
+                id: userId,
+                email: "newbie@example.com",
+                displayName: "Newbie",
+              },
+            },
+            201,
+          );
+        }
+        if (path === "/api/auth/sign-in/email" && init?.method === "POST") {
+          signedIn = true;
+          return jsonResponse({ user: { id: userId, email: "newbie@example.com" } });
+        }
+        if (path === `/api/v1/workspaces/${wksNew}/projects`) {
+          return jsonResponse({ contractVersion: CONTRACT_VERSION, projects: [] });
+        }
+        if (path === `/api/v1/workspaces/${wksNew}/settings`) {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            settings: {
+              workspaceId: wksNew,
+              defaultLocale: "en",
+              devProjectsEnabled: false,
+              timezone: "UTC",
+              updatedAt: now,
+            } satisfies WorkspaceSettingsDto,
+          });
+        }
+        throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${path}`);
+      },
+      "http://127.0.0.1:3000/invite?token=new-user-token",
+    );
+
+    await waitForCondition(
+      () => doc.querySelector<HTMLInputElement>('[data-login-form] input[name="token"]') !== null,
+      "anonymous invite form rendered",
+    );
+    const inviteForm = doc.querySelector<HTMLFormElement>("[data-login-form]")!;
+    expect(inviteForm.querySelector<HTMLInputElement>('input[name="token"]')!.value).toBe(
+      "new-user-token",
+    );
+    inviteForm.querySelector<HTMLInputElement>('input[name="displayName"]')!.value = "Newbie";
+    inviteForm.querySelector<HTMLInputElement>('input[name="password"]')!.value =
+      "newbie-password-123";
+    inviteForm.dispatchEvent(
+      new win.Event("submit", { cancelable: true }) as unknown as Event,
+    );
+
+    await waitForCondition(
+      () =>
+        acceptPosts === 1 &&
+        win.location.pathname === "/" &&
+        win.location.search === "" &&
+        doc.querySelector<HTMLInputElement>('[data-login-form] input[name="email"]')?.value ===
+          "newbie@example.com",
+      "anonymous invite accepted and URL cleared to /",
+    );
+
+    const signInForm = doc.querySelector<HTMLFormElement>("[data-login-form]")!;
+    signInForm.querySelector<HTMLInputElement>('input[name="password"]')!.value =
+      "newbie-password-123";
+    signInForm.dispatchEvent(
+      new win.Event("submit", { cancelable: true }) as unknown as Event,
+    );
+
+    await waitForCondition(
+      () =>
+        doc.querySelector("[data-workspace-select]") !== null &&
+        doc.querySelector("[data-authenticated-invite-form]") === null,
+      "signed-in user lands directly on the workspace shell instead of /invite",
+    );
+  });
 });

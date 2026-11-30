@@ -515,6 +515,13 @@ export class ProodLoginFormElement extends BaseElement {
         this.token = "";
         this.newPassword = "";
         this.mode = "sign-in";
+        if (
+          typeof window !== "undefined" &&
+          (window.location.pathname === "/invite" ||
+            window.location.pathname === "/invite/")
+        ) {
+          window.history?.replaceState?.(null, "", "/");
+        }
         return;
       }
       const result = await completePasswordReset({
