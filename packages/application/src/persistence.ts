@@ -448,6 +448,7 @@ export interface WorkspaceSettingsRepository {
 
 export interface UserRepository {
   findById(id: UserId): Promise<UserRecord | null>;
+  findByIdForUpdate?(id: UserId): Promise<UserRecord | null>;
   findByIds(ids: readonly UserId[]): Promise<Map<UserId, UserRecord>>;
   findByEmail(email: string): Promise<UserRecord | null>;
   findByAuthIdentity(

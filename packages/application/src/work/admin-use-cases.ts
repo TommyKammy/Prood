@@ -1313,6 +1313,15 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             role: membership.role,
           },
         });
+        await appendRealtimeChange(repos, {
+          workspaceId,
+          projectId: null,
+          eventType: "workspace.member.updated",
+          targetType: "user",
+          targetId: targetUser.id,
+          actor,
+          payload: { userId: targetUser.id, role: membership.role },
+        });
         return ok({
           contractVersion: CONTRACT_VERSION,
           member: toWorkspaceMemberDto(membership, targetUser),
@@ -1833,6 +1842,15 @@ export function createAdminUseCases(runtime: WorkRuntime) {
               invitationId: consumed.id,
             },
           });
+          await appendRealtimeChange(repos, {
+            workspaceId: workspace.id,
+            projectId: null,
+            eventType: "workspace.member.updated",
+            targetType: "user",
+            targetId: actorUser.id,
+            actor,
+            payload: { userId: actorUser.id, role: membership.role },
+          });
           return ok({
             contractVersion: CONTRACT_VERSION,
             workspace: {
@@ -2045,6 +2063,15 @@ export function createAdminUseCases(runtime: WorkRuntime) {
                 role: membership.role,
                 invitationId: consumed.id,
               },
+            });
+            await appendRealtimeChange(repos, {
+              workspaceId: workspace.id,
+              projectId: null,
+              eventType: "workspace.member.updated",
+              targetType: "user",
+              targetId: user.id,
+              actor: actorForUser(user),
+              payload: { userId: user.id, role: membership.role },
             });
             return ok<AcceptInvitationResponse>({
               contractVersion: CONTRACT_VERSION,
@@ -2326,6 +2353,15 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             role: membership.role,
             invitationId: consumed.id,
           },
+        });
+        await appendRealtimeChange(repos, {
+          workspaceId: workspace.id,
+          projectId: null,
+          eventType: "workspace.member.updated",
+          targetType: "user",
+          targetId: user.id,
+          actor: actorForUser(user),
+          payload: { userId: user.id, role: membership.role },
         });
         return ok({
           contractVersion: CONTRACT_VERSION,
@@ -2804,7 +2840,11 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         } else if (!actorUser.isInstanceAdmin) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
-        const targetUser = await repos.users.findById(targetUserId);
+        // Lock the target user row so concurrent reset-token issuances serialize
+        // revoking previous unused tokens with inserting the replacement token.
+        const targetUser = await (repos.users.findByIdForUpdate
+          ? repos.users.findByIdForUpdate(targetUserId)
+          : repos.users.findById(targetUserId));
         if (!targetUser) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }

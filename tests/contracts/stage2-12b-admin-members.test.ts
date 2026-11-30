@@ -2854,4 +2854,124 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
     },
     60_000,
   );
+
+  it(
+    "emits workspace.member.updated SSE events when adding or accepting members and serializes concurrent password reset token issuance",
+    async () => {
+      const ctx = await createIsolatedDb();
+      const db = ctx.openClient();
+      await db.migrate();
+      const server = await startTestHttpServer(db);
+
+      const admin = await server.bootstrapAdmin();
+      const wsARes = await server.webJson<CreateWorkspaceResponse>(
+        "/api/v1/workspaces",
+        admin.jar,
+        { method: "POST", json: { name: "SSE Add WS A", slug: "sse-add-ws-a" } },
+      );
+      expect(wsARes.status).toBe(201);
+      const wsA = wsARes.data.workspace.id;
+
+      const wsBRes = await server.webJson<CreateWorkspaceResponse>(
+        "/api/v1/workspaces",
+        admin.jar,
+        { method: "POST", json: { name: "SSE Add WS B", slug: "sse-add-ws-b" } },
+      );
+      expect(wsBRes.status).toBe(201);
+      const wsB = wsBRes.data.workspace.id;
+
+      // Subscribe admin to WS A and WS B SSE streams.
+      const sseA = await connectSseClient(
+        `${server.baseURL}/api/v1/workspaces/${wsA}/events`,
+        { jar: admin.jar },
+      );
+      expect(sseA.status).toBe(200);
+      await sseA.stream.waitForFrame((f) => f.event === "ready", "ready wsA");
+
+      const sseB = await connectSseClient(
+        `${server.baseURL}/api/v1/workspaces/${wsB}/events`,
+        { jar: admin.jar },
+      );
+      expect(sseB.status).toBe(200);
+      await sseB.stream.waitForFrame((f) => f.event === "ready", "ready wsB");
+
+      // 1) Anonymous invitation acceptance emits workspace.member.updated on WS A.
+      const invA = await server.webJson<CreateWorkspaceInvitationResponse>(
+        `/api/v1/workspaces/${wsA}/invitations`,
+        admin.jar,
+        { method: "POST", json: { email: "joined-via-invite@example.com", role: "member" } },
+      );
+      expect(invA.status).toBe(201);
+      const accA = await server.request("/api/v1/invitations/accept", {
+        method: "POST",
+        json: {
+          token: invA.data.token,
+          displayName: "Joined Via Invite",
+          password: MEMBER_PASSWORD,
+        },
+      });
+      expect(accA.status).toBe(201);
+      const joinedUserId = ((await accA.json()) as { user: { id: string } }).user.id;
+
+      const inviteChange = await sseA.stream.waitForFrame(
+        (f) =>
+          f.event === "change" &&
+          (f.data as RealtimeChangeEventDto).eventType === "workspace.member.updated",
+        "workspace.member.updated after invite accept",
+      );
+      expect((inviteChange.data as RealtimeChangeEventDto).workspaceId).toBe(wsA);
+
+      // 2) Adding an existing user directly to WS B emits workspace.member.updated on WS B.
+      const addB = await server.webJson(
+        `/api/v1/workspaces/${wsB}/members`,
+        admin.jar,
+        { method: "POST", json: { userId: joinedUserId, role: "member" } },
+      );
+      expect(addB.status).toBe(201);
+
+      const addChange = await sseB.stream.waitForFrame(
+        (f) =>
+          f.event === "change" &&
+          (f.data as RealtimeChangeEventDto).eventType === "workspace.member.updated",
+        "workspace.member.updated after addWorkspaceMember",
+      );
+      expect((addChange.data as RealtimeChangeEventDto).workspaceId).toBe(wsB);
+
+      // 3) Concurrent password-reset-token issuances for the same user leave only 1 active token.
+      const [reset1, reset2] = await Promise.all([
+        server.webJson<IssuePasswordResetTokenResponse>(
+          `/api/v1/workspaces/${wsA}/members/${joinedUserId}/password-reset-token`,
+          admin.jar,
+          { method: "POST", json: {} },
+        ),
+        server.webJson<IssuePasswordResetTokenResponse>(
+          `/api/v1/workspaces/${wsA}/members/${joinedUserId}/password-reset-token`,
+          admin.jar,
+          { method: "POST", json: {} },
+        ),
+      ]);
+      expect(reset1.status).toBe(201);
+      expect(reset2.status).toBe(201);
+
+      const activeTokens = await db.kysely
+        .selectFrom("password_reset_tokens")
+        .select(["id", "used_at", "revoked_at"])
+        .where("user_id", "=", joinedUserId)
+        .where("used_at", "is", null)
+        .where("revoked_at", "is", null)
+        .execute();
+      expect(activeTokens).toHaveLength(1);
+
+      const redeem1 = await server.request("/api/v1/auth/password-reset/complete", {
+        method: "POST",
+        json: { token: reset1.data.token, newPassword: "new-password-one-123" },
+      });
+      const redeem2 = await server.request("/api/v1/auth/password-reset/complete", {
+        method: "POST",
+        json: { token: reset2.data.token, newPassword: "new-password-two-123" },
+      });
+      expect([redeem1.status, redeem2.status].sort()).toEqual([200, 403]);
+    },
+    60_000,
+  );
 });

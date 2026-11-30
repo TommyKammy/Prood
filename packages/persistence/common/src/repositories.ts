@@ -653,6 +653,21 @@ export function createKyselyRepositories(
       return row ? toUserRecord(row) : null;
     },
 
+    async findByIdForUpdate(id: UserId): Promise<UserRecord | null> {
+      const row = await runQuery(
+        () => {
+          const base = executor
+            .selectFrom("users")
+            .selectAll()
+            .where("id", "=", id);
+          return (driver === "postgres" ? base.forUpdate() : base).executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? toUserRecord(row) : null;
+    },
+
     async findByIds(ids: readonly UserId[]): Promise<Map<UserId, UserRecord>> {
       const uniqueIds = Array.from(new Set(ids));
       const result = new Map<UserId, UserRecord>();
