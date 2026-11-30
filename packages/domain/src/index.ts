@@ -7,6 +7,7 @@ export * from "./fractional-index.js";
 export * from "./id.js";
 export * from "./idempotency.js";
 export * from "./identity.js";
+export * from "./task-filter.js";
 export * from "./task-start.js";
 export * from "./timezone.js";
 

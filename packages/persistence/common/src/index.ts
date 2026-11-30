@@ -6,6 +6,7 @@ export * from "./migrations.js";
 export * from "./repositories.js";
 export * from "./retry.js";
 export * from "./schema.js";
+export * from "./task-filter.js";
 
 export interface SmokeProbeResult {
   driver: DbDriverKind;

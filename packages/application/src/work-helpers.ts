@@ -1,10 +1,13 @@
-import type { TaskDto } from "@prood/contracts";
+import type { AppliedTaskFilterDto, TaskDto } from "@prood/contracts";
 import {
   formatBranchName,
   formatIssueKey,
   resolveEffectiveProjectRole,
+  TASK_ASSIGNEE_UNASSIGNED_TOKEN,
+  TASK_STATUS_NONE_TOKEN,
   type ProjectId,
   type ProjectRole,
+  type ResolvedTaskFilter,
   type UserId,
 } from "@prood/domain";
 import type {
@@ -117,6 +120,31 @@ export function toTaskDto(
     sortOrder: task.sortOrder,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
+  };
+}
+
+/**
+ * Maps a resolved filter into the public response metadata contract.
+ */
+export function toAppliedTaskFilterDto(
+  filter: ResolvedTaskFilter,
+): AppliedTaskFilterDto {
+  return {
+    asOfDate: filter.asOfDate,
+    timezone: filter.timezone,
+    status: [
+      ...(filter.status?.statusIds ?? []),
+      ...(filter.status?.includeNoStatus ? [TASK_STATUS_NONE_TOKEN] : []),
+    ],
+    assignee: [
+      ...(filter.assignee?.assigneeIds ?? []),
+      ...(filter.assignee?.includeUnassigned
+        ? [TASK_ASSIGNEE_UNASSIGNED_TOKEN]
+        : []),
+    ],
+    dueBucket: [...filter.dueBuckets],
+    completion: filter.completion,
+    includeSubtasks: filter.includeSubtasks,
   };
 }
 

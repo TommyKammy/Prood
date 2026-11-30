@@ -17,6 +17,8 @@ import type {
   SignupMode,
   StatusCategory,
   StatusId,
+  TaskCompletionFilter,
+  TaskDueBucket,
   TaskPublicId,
   UserId,
   WorkspaceId,
@@ -37,6 +39,11 @@ export type ApiErrorCode =
   | "AUDIT_UNAVAILABLE";
 
 export * from "./audit.js";
+
+export type {
+  TaskCompletionFilter,
+  TaskDueBucket,
+} from "@prood/domain";
 
 export type DbDriverKind = "postgres" | "sqlite";
 
@@ -515,6 +522,34 @@ export interface TaskResponse {
 export interface TaskListResponse {
   contractVersion: typeof CONTRACT_VERSION;
   tasks: TaskDto[];
+  filter?: AppliedTaskFilterDto;
+}
+
+/**
+ * Raw task-list filter query, matching the HTTP query parameters accepted by
+ * `GET /api/v1/projects/:projectId/tasks`.
+ */
+export interface TaskFilterQuery {
+  status?: string | string[];
+  assignee?: string | string[];
+  dueBucket?: string | string[];
+  asOfDate?: string | string[];
+  completion?: string | string[];
+  includeSubtasks?: string | string[];
+}
+
+/**
+ * Normalized filter metadata echoed with a filtered task list. Empty
+ * `status`/`assignee`/`dueBucket` arrays mean that dimension is unrestricted.
+ */
+export interface AppliedTaskFilterDto {
+  asOfDate: string;
+  timezone: string;
+  status: string[];
+  assignee: string[];
+  dueBucket: TaskDueBucket[];
+  completion: TaskCompletionFilter;
+  includeSubtasks: boolean;
 }
 
 export interface CreateTaskRequest {

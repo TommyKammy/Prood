@@ -89,6 +89,7 @@ import {
   type ProjectKind,
   type ProjectRole,
   type ProjectVisibility,
+  type ResolvedTaskFilter,
   type SignupMode,
   type StatusCategory,
   type StatusId,
@@ -118,6 +119,10 @@ import type {
   WorkspaceSettingsTable,
   WorkspaceTable,
 } from "./schema.js";
+import {
+  buildProjectTaskScopeCondition,
+  buildTaskFilterCondition,
+} from "./task-filter.js";
 
 type DbExecutor = Kysely<ProodDatabase> | Transaction<ProodDatabase>;
 
@@ -1484,6 +1489,37 @@ export function createKyselyRepositories(
             .where("deleted_at", "is", null)
             .orderBy("sort_order", "asc")
             .orderBy("id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskRecord);
+    },
+
+    async listFilteredByProject(
+      projectId: ProjectId,
+      filter: ResolvedTaskFilter,
+    ): Promise<TaskRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("tasks")
+            .leftJoin(
+              "project_statuses",
+              "project_statuses.id",
+              "tasks.status_id",
+            )
+            .selectAll("tasks")
+            .where(buildTaskFilterCondition(filter))
+            .where(
+              buildProjectTaskScopeCondition(
+                projectId,
+                filter.includeSubtasks,
+                driver,
+              ),
+            )
+            .orderBy("tasks.sort_order", "asc")
+            .orderBy("tasks.id", "asc")
             .execute(),
         mapError,
         assertActive,
