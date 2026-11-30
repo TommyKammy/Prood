@@ -3,8 +3,11 @@ import type {
   AppendOutboxEventInput,
   AppendRealtimeEventInput,
   AuthIdentityRecord,
+  AutomationDeliveryStats,
+  AutomationReceiptPurgeResult,
   BootstrapTokenRecord,
   BootstrapTokenRepository,
+  ClaimOutboxInput,
   CreateBootstrapTokenInput,
   CreateIdempotencyRecordInput,
   CreateIssueKeyNamespaceInput,
@@ -25,11 +28,15 @@ import type {
   IssueKeyPrefixRecord,
   IssueKeyRepository,
   LinkAuthIdentityInput,
+  MarkOutboxDeliveredInput,
+  MarkOutboxRetryInput,
   OutboxEventRecord,
+  OutboxQueueStats,
   OutboxRepository,
   PasswordResetTokenRecord,
   PasswordResetTokenRepository,
   PatchWorkspaceSettingsInput,
+  PostgresTxidHealth,
   ProjectMembershipRecord,
   ProjectRecord,
   ProjectRepository,
@@ -37,6 +44,7 @@ import type {
   ProjectStatusRepository,
   RealtimeEventRecord,
   RealtimeEventsRepository,
+  RealtimeHeadState,
   RealtimeSnapshotState,
   TaskIssueKeyView,
   TaskRecord,
@@ -2474,7 +2482,225 @@ export function createKyselyRepositories(
       );
       return rows.map(toOutboxEventRecord);
     },
+
+    async claimNext(input: ClaimOutboxInput): Promise<OutboxEventRecord[]> {
+      const limit = Math.max(1, Math.min(500, Math.trunc(input.limit ?? 1)));
+      const nowIso = input.nowIso;
+      const candidates = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("outbox_events")
+            .selectAll()
+            .where((eb) =>
+              eb.or([
+                eb.and([
+                  eb("delivery_status", "=", "pending"),
+                  eb("next_attempt_at", "<=", nowIso),
+                ]),
+                eb.and([
+                  eb("delivery_status", "=", "leased"),
+                  eb("lease_expires_at", "is not", null),
+                  eb("lease_expires_at", "<=", nowIso),
+                ]),
+              ]),
+            )
+            .orderBy("next_attempt_at", "asc")
+            .orderBy("id", "asc")
+            .limit(limit);
+          if (driver === "postgres") {
+            query = query.forUpdate().skipLocked();
+          }
+          return query.execute();
+        },
+        mapError,
+        assertActive,
+      );
+      if (candidates.length === 0) {
+        return [];
+      }
+
+      const ids = candidates.map((row) => row.id);
+      const updated = await runQuery(
+        () =>
+          executor
+            .updateTable("outbox_events")
+            .set({
+              delivery_status: "leased",
+              lease_owner: input.leaseOwner,
+              lease_expires_at: input.leaseExpiresAt,
+              attempts: sql<number>`attempts + 1`,
+            })
+            .where("id", "in", ids)
+            .returningAll()
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      const order = new Map(ids.map((id, index) => [id, index]));
+      return updated
+        .map(toOutboxEventRecord)
+        .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+    },
+
+    async markDelivered(input: MarkOutboxDeliveredInput): Promise<boolean> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("outbox_events")
+            .set({
+              delivery_status: "delivered",
+              delivered_at: input.deliveredAt,
+              lease_owner: null,
+              lease_expires_at: null,
+            })
+            .where("id", "=", input.id)
+            .where("lease_owner", "=", input.leaseOwner)
+            .where("delivery_status", "=", "leased")
+            .returning("id")
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row !== undefined;
+    },
+
+    async markRetry(input: MarkOutboxRetryInput): Promise<boolean> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("outbox_events")
+            .set({
+              delivery_status: input.terminal ? "failed" : "pending",
+              lease_owner: null,
+              lease_expires_at: null,
+              next_attempt_at: input.nextAttemptAt,
+              last_error: input.error,
+            })
+            .where("id", "=", input.id)
+            .where("lease_owner", "=", input.leaseOwner)
+            .where("delivery_status", "=", "leased")
+            .returning("id")
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row !== undefined;
+    },
+
+    async getQueueStats(nowIso: string): Promise<OutboxQueueStats> {
+      const res = await runQuery(
+        () =>
+          sql<{
+            pending: number | string;
+            leased: number | string;
+            expired_leases: number | string;
+            failed: number | string;
+            delivered: number | string;
+          }>`
+            SELECT
+              COALESCE(SUM(CASE WHEN delivery_status = 'pending' THEN 1 ELSE 0 END), 0) AS pending,
+              COALESCE(SUM(CASE WHEN delivery_status = 'leased' THEN 1 ELSE 0 END), 0) AS leased,
+              COALESCE(SUM(CASE WHEN delivery_status = 'leased' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ${nowIso} THEN 1 ELSE 0 END), 0) AS expired_leases,
+              COALESCE(SUM(CASE WHEN delivery_status = 'failed' THEN 1 ELSE 0 END), 0) AS failed,
+              COALESCE(SUM(CASE WHEN delivery_status = 'delivered' THEN 1 ELSE 0 END), 0) AS delivered
+            FROM outbox_events
+          `.execute(executor),
+        mapError,
+        assertActive,
+      );
+      const row = res.rows[0];
+      return {
+        pending: Number(row?.pending ?? 0),
+        leased: Number(row?.leased ?? 0),
+        expiredLeases: Number(row?.expired_leases ?? 0),
+        failed: Number(row?.failed ?? 0),
+        delivered: Number(row?.delivered ?? 0),
+      };
+    },
+
+    async purgeDeliveredBefore(
+      beforeIso: string,
+      limit?: number,
+    ): Promise<number> {
+      const bounded =
+        limit === undefined
+          ? undefined
+          : Math.max(0, Math.min(10_000, Math.trunc(limit)));
+      if (bounded === 0) {
+        return 0;
+      }
+      const limitClause =
+        bounded === undefined ? sql`` : sql`LIMIT ${bounded}`;
+      const res = await runQuery(
+        () =>
+          sql<{ id: string }>`
+            DELETE FROM outbox_events
+            WHERE id IN (
+              SELECT id
+              FROM outbox_events
+              WHERE delivery_status = 'delivered'
+                AND delivered_at IS NOT NULL
+                AND delivered_at < ${beforeIso}
+              ORDER BY delivered_at ASC, id ASC
+              ${limitClause}
+            )
+            RETURNING id
+          `.execute(executor),
+        mapError,
+        assertActive,
+      );
+      return res.rows.length;
+    },
   };
+
+  // Keep well below SQLite's historical 999 bound-variable limit even though
+  // each (event, rule) pair contributes two placeholders.
+  const RETENTION_PAIR_CHUNK_SIZE = 200;
+  function chunkPairs<T>(rows: readonly T[]): T[][] {
+    const chunks: T[][] = [];
+    for (let index = 0; index < rows.length; index += RETENTION_PAIR_CHUNK_SIZE) {
+      chunks.push(rows.slice(index, index + RETENTION_PAIR_CHUNK_SIZE));
+    }
+    return chunks;
+  }
+
+  // v13 adds the retention timestamp columns. Legacy pre-v13 databases are
+  // still writable during rolling upgrades and old-schema contract tests, so
+  // detect the column once per transaction and omit it only when absent.
+  let automationCreatedAtColumn: boolean | undefined;  async function hasAutomationCreatedAtColumn(): Promise<boolean> {
+    if (automationCreatedAtColumn !== undefined) {
+      return automationCreatedAtColumn;
+    }
+    if (driver === "postgres") {
+      const res = await runQuery(
+        () =>
+          sql<{ present: number }>`
+            SELECT 1 AS present
+            FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND table_name = 'automation_deliveries'
+              AND column_name = 'created_at'
+            LIMIT 1
+          `.execute(executor),
+        mapError,
+        assertActive,
+      );
+      automationCreatedAtColumn = res.rows.length > 0;
+    } else {
+      const res = await runQuery(
+        () =>
+          sql<{ name: string }>`
+            PRAGMA table_info(automation_deliveries)
+          `.execute(executor),
+        mapError,
+        assertActive,
+      );
+      automationCreatedAtColumn = res.rows.some(
+        (row) => row.name === "created_at",
+      );
+    }
+    return automationCreatedAtColumn;
+  }
 
   const automation: TransactionRepositories["automation"] = {
     async rules(project) {
@@ -2536,23 +2762,30 @@ export function createKyselyRepositories(
       );
       return !!row;
     },
-    async enqueue(d, reason) {
+    async enqueue(d, reason, createdAt = new Date().toISOString()) {
+      const supportsCreatedAt = await hasAutomationCreatedAtColumn();
+      const values = {
+        workspace: d.organization,
+        project: d.project,
+        rule: d.rule,
+        event: d.event,
+        envelope: JSON.stringify(d),
+        reason,
+        run: null,
+        token: null,
+        expires: null,
+      };
       await runQuery(
         () =>
-          executor
-            .insertInto("automation_deliveries")
-            .values({
-              workspace: d.organization,
-              project: d.project,
-              rule: d.rule,
-              event: d.event,
-              envelope: JSON.stringify(d),
-              reason,
-              run: null,
-              token: null,
-              expires: null,
-            })
-            .execute(),
+          supportsCreatedAt
+            ? executor
+                .insertInto("automation_deliveries")
+                .values({ ...values, created_at: createdAt })
+                .execute()
+            : executor
+                .insertInto("automation_deliveries")
+                .values(values as never)
+                .execute(),
         mapError,
         assertActive,
       );
@@ -2745,18 +2978,25 @@ export function createKyselyRepositories(
         .executeTakeFirst();
       return row ? { ...JSON.parse(row.result), decision: row.decision } : null;
     },
-    async record(effect) {
-      await executor
-        .insertInto("automation_receipts")
-        .values({
-          workspace: effect.workspace,
-          run: effect.run,
-          event: effect.event,
-          rule: effect.rule,
-          result: JSON.stringify(effect),
-          decision: null,
-        })
-        .executeTakeFirstOrThrow();
+    async record(effect, createdAt = new Date().toISOString()) {
+      const supportsCreatedAt = await hasAutomationCreatedAtColumn();
+      const values = {
+        workspace: effect.workspace,
+        run: effect.run,
+        event: effect.event,
+        rule: effect.rule,
+        result: JSON.stringify(effect),
+        decision: null,
+      };
+      await (supportsCreatedAt
+        ? executor
+            .insertInto("automation_receipts")
+            .values({ ...values, created_at: createdAt })
+            .executeTakeFirstOrThrow()
+        : executor
+            .insertInto("automation_receipts")
+            .values(values as never)
+            .executeTakeFirstOrThrow());
     },
     async decide(workspace, run, decision) {
       const row = await executor
@@ -2811,6 +3051,241 @@ export function createKyselyRepositories(
         assertActive,
       );
       return row ? JSON.parse(row.envelope) : null;
+    },
+    async claimAny(token, now, expires) {
+      const row = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("automation_deliveries")
+            .selectAll()
+            .where("run", "is", null)
+            .where("reason", "is", null)
+            .where((eb) =>
+              eb.or([eb("expires", "is", null), eb("expires", "<=", now)]),
+            )
+            .orderBy("event")
+            .orderBy("rule")
+            .limit(1);
+          if (driver === "postgres") {
+            query = query.forUpdate().skipLocked();
+          }
+          return query.executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      if (!row) return null;
+      await runQuery(
+        () =>
+          executor
+            .updateTable("automation_deliveries")
+            .set({ token, expires })
+            .where("event", "=", row.event)
+            .where("rule", "=", row.rule)
+            .where((eb) =>
+              eb.or([eb("token", "is", null), eb("expires", "<=", now)]),
+            )
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return JSON.parse(row.envelope);
+    },
+    async releaseLease(d, token) {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("automation_deliveries")
+            .set({ token: null, expires: null })
+            .where("workspace", "=", d.organization)
+            .where("event", "=", d.event)
+            .where("rule", "=", d.rule)
+            .where("run", "is", null)
+            .where("token", "=", token)
+            .returning("event")
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row !== undefined;
+    },
+    async getDeliveryStats(nowIso): Promise<AutomationDeliveryStats> {
+      const res = await runQuery(
+        () =>
+          sql<{
+            pending: number | string;
+            leased: number | string;
+            expired_leases: number | string;
+            confirmed: number | string;
+          }>`
+            SELECT
+              COALESCE(SUM(CASE WHEN run IS NULL AND reason IS NULL AND token IS NULL THEN 1 ELSE 0 END), 0) AS pending,
+              COALESCE(SUM(CASE WHEN run IS NULL AND reason IS NULL AND token IS NOT NULL THEN 1 ELSE 0 END), 0) AS leased,
+              COALESCE(SUM(CASE WHEN run IS NULL AND reason IS NULL AND token IS NOT NULL AND expires IS NOT NULL AND expires <= ${nowIso} THEN 1 ELSE 0 END), 0) AS expired_leases,
+              COALESCE(SUM(CASE WHEN run IS NOT NULL THEN 1 ELSE 0 END), 0) AS confirmed
+            FROM automation_deliveries
+          `.execute(executor),
+        mapError,
+        assertActive,
+      );
+      const row = res.rows[0];
+      return {
+        pending: Number(row?.pending ?? 0),
+        leased: Number(row?.leased ?? 0),
+        expiredLeases: Number(row?.expired_leases ?? 0),
+        confirmed: Number(row?.confirmed ?? 0),
+      };
+    },
+    async purgeUnconfirmedBefore(beforeIso, limit) {
+      const bounded =
+        limit === undefined
+          ? undefined
+          : Math.max(0, Math.min(10_000, Math.trunc(limit)));
+      if (bounded === 0) {
+        return 0;
+      }
+      const limitClause = bounded === undefined ? sql`` : sql`LIMIT ${bounded}`;
+      const candidateRes = await runQuery(
+        () =>
+          sql<{ event: string; rule: string }>`
+            SELECT d.event, d.rule
+            FROM automation_deliveries d
+            WHERE d.run IS NULL
+              AND d.created_at < ${beforeIso}
+              AND NOT EXISTS (
+                SELECT 1
+                FROM automation_receipts r
+                WHERE r.event = d.event AND r.rule = d.rule
+              )
+            ORDER BY d.created_at ASC, d.event ASC, d.rule ASC
+            ${limitClause}
+          `.execute(executor),
+        mapError,
+        assertActive,
+      );
+      if (candidateRes.rows.length === 0) {
+        return 0;
+      }
+      let deletedCount = 0;
+      for (const chunk of chunkPairs(candidateRes.rows)) {
+        const pairs = sql.join(
+          chunk.map((row) => sql`(${row.event}, ${row.rule})`),
+          sql`, `,
+        );
+        await runQuery(
+          () =>
+            sql`
+              DELETE FROM automation_checks
+              WHERE (event, rule) IN (${pairs})
+            `.execute(executor),
+          mapError,
+          assertActive,
+        );
+        const deleted = await runQuery(
+          () =>
+            sql<{ event: string }>`
+              DELETE FROM automation_deliveries
+              WHERE (event, rule) IN (${pairs})
+                AND run IS NULL
+                AND created_at < ${beforeIso}
+                AND NOT EXISTS (
+                  SELECT 1
+                  FROM automation_receipts r
+                  WHERE r.event = automation_deliveries.event
+                    AND r.rule = automation_deliveries.rule
+                )
+              RETURNING event
+            `.execute(executor),
+          mapError,
+          assertActive,
+        );
+        deletedCount += deleted.rows.length;
+      }
+      return deletedCount;
+    },
+    async purgeReceiptsBefore(
+      beforeIso,
+      limit,
+    ): Promise<AutomationReceiptPurgeResult> {
+      const bounded =
+        limit === undefined
+          ? undefined
+          : Math.max(0, Math.min(10_000, Math.trunc(limit)));
+      if (bounded === 0) {
+        return { deletedReceipts: 0, deletedChecks: 0, deletedDeliveries: 0 };
+      }
+      const limitClause = bounded === undefined ? sql`` : sql`LIMIT ${bounded}`;
+      const candidateRes = await runQuery(
+        () =>
+          sql<{ event: string; rule: string; run: string }>`
+            SELECT event, rule, run
+            FROM automation_receipts
+            WHERE created_at < ${beforeIso}
+            ORDER BY created_at ASC, event ASC, rule ASC
+            ${limitClause}
+          `.execute(executor),
+        mapError,
+        assertActive,
+      );
+      if (candidateRes.rows.length === 0) {
+        return { deletedReceipts: 0, deletedChecks: 0, deletedDeliveries: 0 };
+      }
+      let deletedReceipts = 0;
+      let deletedChecks = 0;
+      let deletedDeliveries = 0;
+      // Safe order per chunk: receipts -> checks -> completed deliveries.
+      for (const chunk of chunkPairs(candidateRes.rows)) {
+        const pairs = sql.join(
+          chunk.map((row) => sql`(${row.event}, ${row.rule})`),
+          sql`, `,
+        );
+        const receiptsDeleted = await runQuery(
+          () =>
+            sql<{ event: string }>`
+              DELETE FROM automation_receipts
+              WHERE (event, rule) IN (${pairs})
+                AND created_at < ${beforeIso}
+              RETURNING event
+            `.execute(executor),
+          mapError,
+          assertActive,
+        );
+        const checksDeleted = await runQuery(
+          () =>
+            sql<{ event: string }>`
+              DELETE FROM automation_checks
+              WHERE (event, rule) IN (${pairs})
+              RETURNING event
+            `.execute(executor),
+          mapError,
+          assertActive,
+        );
+        const deliveriesDeleted = await runQuery(
+          () =>
+            sql<{ event: string }>`
+              DELETE FROM automation_deliveries
+              WHERE (event, rule) IN (${pairs})
+                AND run IS NOT NULL
+                AND NOT EXISTS (
+                  SELECT 1
+                  FROM automation_receipts r
+                  WHERE r.event = automation_deliveries.event
+                    AND r.rule = automation_deliveries.rule
+                )
+              RETURNING event
+            `.execute(executor),
+          mapError,
+          assertActive,
+        );
+        deletedReceipts += receiptsDeleted.rows.length;
+        deletedChecks += checksDeleted.rows.length;
+        deletedDeliveries += deliveriesDeleted.rows.length;
+      }
+      return {
+        deletedReceipts,
+        deletedChecks,
+        deletedDeliveries,
+      };
     },
   };
 
@@ -2950,7 +3425,126 @@ export function createKyselyRepositories(
         mapError,
         assertActive,
       );
+      if (driver === "postgres") {
+        // Issued in the same transaction as the insert so PG delivers the
+        // notification only after commit. The payload is the workspace id.
+        await runQuery(
+          () =>
+            sql`SELECT pg_notify('prood_realtime', ${input.workspaceId})`.execute(
+              executor,
+            ),
+          mapError,
+          assertActive,
+        );
+      }
       return toRealtimeEventRecord(row);
+    },
+
+    async readHeadState(_workspaceId: WorkspaceId): Promise<RealtimeHeadState> {
+      if (driver !== "postgres") {
+        const retention = await runQuery(
+          async () => {
+            const row = await executor
+              .selectFrom("realtime_retention_state")
+              .select(["pruned_through_txid", "pruned_through_seq", "epoch"])
+              .where("id", "=", 1)
+              .executeTakeFirst();
+            const maxSeqRes = await sql<{ max_seq: number | string }>`
+              SELECT COALESCE(MAX(seq), 0) AS max_seq FROM realtime_events
+            `.execute(executor);
+            return {
+              prunedThroughTxid: String(row?.pruned_through_txid ?? "0"),
+              prunedThroughSeq: Number(row?.pruned_through_seq ?? 0),
+              epoch: String(row?.epoch ?? ""),
+              rawMaxSeq: Number(maxSeqRes.rows[0]?.max_seq ?? 0),
+            };
+          },
+          mapError,
+          assertActive,
+        );
+        const retentionState = {
+          prunedThroughTxid: retention.prunedThroughTxid,
+          prunedThroughSeq: retention.prunedThroughSeq,
+          epoch: retention.epoch,
+        };
+        return {
+          driver,
+          maxSeq: Math.max(retention.rawMaxSeq, retentionState.prunedThroughSeq),
+          retention: retentionState,
+        };
+      }
+
+      const res = await runQuery(
+        () =>
+          sql<{
+            max_seq: number | string;
+            max_txid: string;
+            xmax: string;
+            pruned_through_txid: string;
+            pruned_through_seq: number | string;
+            epoch: string;
+          }>`
+            WITH snap AS (
+              SELECT pg_current_snapshot() AS s
+            ),
+            ret AS (
+              SELECT pruned_through_txid, pruned_through_seq, epoch
+              FROM realtime_retention_state
+              WHERE id = 1
+            )
+            SELECT
+              COALESCE((SELECT MAX(seq) FROM realtime_events), 0) AS max_seq,
+              COALESCE((SELECT MAX(txid)::text FROM realtime_events), '0') AS max_txid,
+              pg_snapshot_xmax(s)::text AS xmax,
+              COALESCE((SELECT pruned_through_txid::text FROM ret), '0') AS pruned_through_txid,
+              COALESCE((SELECT pruned_through_seq FROM ret), 0) AS pruned_through_seq,
+              COALESCE((SELECT epoch FROM ret), '') AS epoch
+            FROM snap
+          `.execute(executor),
+        mapError,
+        assertActive,
+      );
+      const row = res.rows[0]!;
+      const retention = {
+        prunedThroughTxid: String(row.pruned_through_txid ?? "0"),
+        prunedThroughSeq: Number(row.pruned_through_seq ?? 0),
+        epoch: String(row.epoch ?? ""),
+      };
+      return {
+        driver,
+        maxSeq: Math.max(Number(row.max_seq ?? 0), retention.prunedThroughSeq),
+        retention,
+        pgMaxTxid: String(row.max_txid ?? "0"),
+        pgXmax: String(row.xmax),
+      };
+    },
+
+    async checkPostgresTxidHealth(): Promise<PostgresTxidHealth> {
+      if (driver !== "postgres") {
+        return { ok: true, driver, maxTxid: "0", xmax: "0" };
+      }
+      const res = await runQuery(
+        () =>
+          sql<{ max_txid: string; xmax: string }>`
+            SELECT
+              COALESCE((SELECT MAX(txid)::text FROM realtime_events), '0') AS max_txid,
+              pg_snapshot_xmax(pg_current_snapshot())::text AS xmax
+          `.execute(executor),
+        mapError,
+        assertActive,
+      );
+      const row = res.rows[0]!;
+      const maxTxid = String(row.max_txid ?? "0");
+      const xmax = String(row.xmax);
+      if (maxTxid === "0") {
+        return { ok: true, driver, maxTxid, xmax };
+      }
+      return {
+        ok: BigInt(maxTxid) < BigInt(xmax),
+        driver,
+        maxTxid,
+        xmax,
+      };
     },
 
     async readSnapshotState(_workspaceId: WorkspaceId): Promise<RealtimeSnapshotState> {
@@ -3111,6 +3705,7 @@ export function createKyselyRepositories(
             xmax: string;
             active_xips: string[] | null;
             max_seq: number | string;
+            max_txid: string;
             pruned_through_txid: string;
             pruned_through_seq: number | string;
             epoch: string;
@@ -3143,6 +3738,7 @@ export function createKyselyRepositories(
                   ARRAY[]::text[]
                 ) AS active_xips,
                 COALESCE((SELECT MAX(seq) FROM realtime_events), 0) AS max_seq,
+                COALESCE((SELECT MAX(txid)::text FROM realtime_events), '0') AS max_txid,
                 COALESCE((SELECT pruned_through_txid::text FROM ret), '0') AS pruned_through_txid,
                 COALESCE((SELECT pruned_through_seq FROM ret), 0) AS pruned_through_seq,
                 COALESCE((SELECT epoch FROM ret), '') AS epoch
@@ -3172,6 +3768,7 @@ export function createKyselyRepositories(
               meta.xmax,
               meta.active_xips,
               meta.max_seq,
+              meta.max_txid,
               meta.pruned_through_txid,
               meta.pruned_through_seq,
               meta.epoch,
@@ -3208,6 +3805,7 @@ export function createKyselyRepositories(
         maxSeq: Math.max(Number(first.max_seq ?? 0), retention.prunedThroughSeq),
         activeXips: Array.isArray(rawXips) ? rawXips.map(String) : [],
         retention,
+        pgMaxTxid: String(first.max_txid ?? "0"),
       };
       const events = res.rows
         .filter(
@@ -3366,6 +3964,13 @@ export function createKyselyRepositories(
         mapError,
         assertActive,
       );
+    },
+
+    async finalizeRestore(epoch: string, nowIso: string): Promise<void> {
+      // `finalizeRestore` is intentionally the same atomic operation as
+      // `rotateEpoch`: drop all realtime history, reset the retention cursor,
+      // and publish a fresh epoch so every cursor is forced to resync.
+      await realtimeEvents.rotateEpoch(epoch, nowIso);
     },
   };
 

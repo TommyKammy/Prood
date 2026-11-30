@@ -642,10 +642,49 @@ export interface IssueKeyRepository {
   ): Promise<Map<TaskPublicId, TaskIssueKeyView>>;
 }
 
+export interface OutboxQueueStats {
+  pending: number;
+  leased: number;
+  expiredLeases: number;
+  failed: number;
+  delivered: number;
+}
+
+export interface ClaimOutboxInput {
+  leaseOwner: string;
+  nowIso: string;
+  leaseExpiresAt: string;
+  limit?: number;
+}
+
+export interface MarkOutboxDeliveredInput {
+  id: OutboxId;
+  leaseOwner: string;
+  deliveredAt: string;
+}
+
+export interface MarkOutboxRetryInput {
+  id: OutboxId;
+  leaseOwner: string;
+  nextAttemptAt: string;
+  error: string;
+  terminal?: boolean;
+}
+
+/**
+ * Outbox lease and retention contract. New lease/retention methods are optional
+ * so third-party or in-memory UnitOfWork adapters built against the original
+ * v12 interface remain source-compatible.
+ */
 export interface OutboxRepository {
   append(input: AppendOutboxEventInput): Promise<OutboxEventRecord>;
   listByWorkspace(workspaceId: WorkspaceId): Promise<OutboxEventRecord[]>;
   listAll(): Promise<OutboxEventRecord[]>;
+  claimNext?(input: ClaimOutboxInput): Promise<OutboxEventRecord[]>;
+  markDelivered?(input: MarkOutboxDeliveredInput): Promise<boolean>;
+  markRetry?(input: MarkOutboxRetryInput): Promise<boolean>;
+  getQueueStats?(nowIso: string): Promise<OutboxQueueStats>;
+  purgeDeliveredBefore?(beforeIso: string, limit?: number): Promise<number>;
 }
 
 export interface IdempotencyRepository {
@@ -744,6 +783,26 @@ export interface RealtimeSnapshotState {
   maxSeq: number;
   activeXips: string[];
   retention: RealtimeRetentionState;
+  /**
+   * PostgreSQL only: MAX(txid) observed in the same MVCC snapshot as `xmax`.
+   * A value >= `xmax` indicates an unrestored txid horizon and forces resync.
+   */
+  pgMaxTxid?: string;
+}
+
+export interface RealtimeHeadState {
+  driver: DbDriverKind;
+  maxSeq: number;
+  retention: RealtimeRetentionState;
+  pgMaxTxid?: string;
+  pgXmax?: string;
+}
+
+export interface PostgresTxidHealth {
+  ok: boolean;
+  driver: DbDriverKind;
+  maxTxid: string;
+  xmax: string;
 }
 
 export interface RealtimeEventsRepository {
@@ -769,6 +828,9 @@ export interface RealtimeEventsRepository {
     prunedThroughSeq: number;
   }>;
   rotateEpoch(epoch: string, nowIso: string): Promise<void>;
+  readHeadState?(workspaceId: WorkspaceId): Promise<RealtimeHeadState>;
+  checkPostgresTxidHealth?(): Promise<PostgresTxidHealth>;
+  finalizeRestore?(epoch: string, nowIso: string): Promise<void>;
 }
 
 export interface TransactionRepositories {
@@ -798,4 +860,9 @@ export interface TransactionRepositories {
  */
 export interface UnitOfWork {
   run<T>(fn: (repos: TransactionRepositories) => Promise<T>): Promise<T>;
+  /**
+   * Executes a SELECT-only callback on a dedicated read-only connection or
+   * READ ONLY transaction. Implementations must not take write locks.
+   */
+  runReadOnly?<T>(fn: (repos: TransactionRepositories) => Promise<T>): Promise<T>;
 }

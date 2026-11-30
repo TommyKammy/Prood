@@ -4,6 +4,7 @@ import type { DbSmokeAdapter, SmokeProbeResult } from "@prood/persistence-common
 export * from "./database.js";
 export * from "./errors.js";
 export * from "./migrations.js";
+export * from "./realtime-listener.js";
 
 export function createPostgresSmokeAdapter(connectionString: string): DbSmokeAdapter {
   return {

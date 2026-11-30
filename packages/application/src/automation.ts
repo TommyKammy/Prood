@@ -63,6 +63,19 @@ export interface EffectReceipt {
   decision: "keep" | "undo" | null;
   reason: string;
 }
+export interface AutomationDeliveryStats {
+  pending: number;
+  leased: number;
+  expiredLeases: number;
+  confirmed: number;
+}
+
+export interface AutomationReceiptPurgeResult {
+  deletedReceipts: number;
+  deletedChecks: number;
+  deletedDeliveries: number;
+}
+
 export interface AutomationRepository {
   lockOperation(workspace: string, run: string): Promise<void>;
   routed(
@@ -79,13 +92,13 @@ export interface AutomationRepository {
   ): Promise<OutboxEventRecord[]>;
   operationRun(event: string, rule: string): Promise<string | null>;
   receipt(workspace: string, run: string): Promise<EffectReceipt | null>;
-  record(effect: EffectReceipt): Promise<void>;
+  record(effect: EffectReceipt, createdAt?: string): Promise<void>;
   decide(workspace: string, run: string, decision: "keep" | "undo"): Promise<boolean>;
   confirmed(workspace: string, event: string, rule: string): Promise<string | null>;
 
   rules(project: ProjectId): Promise<Subscription[]>;
   save(rule: Subscription, expected: number): Promise<boolean>;
-  enqueue(d: Delivery, reason: string | null): Promise<void>;
+  enqueue(d: Delivery, reason: string | null, createdAt?: string): Promise<void>;
   claim(
     workspace: WorkspaceId,
     token: string,
@@ -96,6 +109,14 @@ export interface AutomationRepository {
   intent(workspace: WorkspaceId, event: string, rule: string): Promise<Delivery | null>;
   firstCheck(d: Delivery, run: string, status: string): Promise<boolean>;
   lookup(workspace: WorkspaceId, run: string): Promise<Delivery | null>;
+  claimAny?(token: string, now: string, expires: string): Promise<Delivery | null>;
+  releaseLease?(d: Delivery, token: string): Promise<boolean>;
+  getDeliveryStats?(nowIso: string): Promise<AutomationDeliveryStats>;
+  purgeUnconfirmedBefore?(beforeIso: string, limit?: number): Promise<number>;
+  purgeReceiptsBefore?(
+    beforeIso: string,
+    limit?: number,
+  ): Promise<AutomationReceiptPurgeResult>;
 }
 
 export function matchesTrigger(

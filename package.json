@@ -17,7 +17,9 @@
     "test:unit": "vitest run --project unit",
     "test:db:sqlite": "PROOD_TEST_DB=sqlite vitest run --project db-contracts",
     "test:db:postgres": "PROOD_TEST_DB=postgres vitest run --project db-contracts",
-    "admin": "node apps/server/dist/index.js admin"
+    "admin": "node apps/server/dist/index.js admin",
+    "restore": "node apps/server/dist/index.js restore",
+    "worker": "node apps/worker/dist/index.js"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -31,6 +33,7 @@
     "@prood/persistence-sqlite": "workspace:*",
     "@prood/server": "workspace:*",
     "@prood/web": "workspace:*",
+    "@prood/worker": "workspace:*",
     "@types/node": "^22.15.0",
     "esbuild": "^0.25.0",
     "happy-dom": "^21.0.4",

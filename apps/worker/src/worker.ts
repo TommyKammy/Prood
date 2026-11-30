@@ -1,0 +1,494 @@
+import {
+  createRetentionPurgeUseCase,
+  createSystemIdGenerator,
+  type AutomationDeliveryStats,
+  type Clock,
+  type Delivery,
+  type IdGenerator,
+  type OutboxEventRecord,
+  type OutboxQueueStats,
+  type RetentionPurgeResult,
+  type RetentionWindows,
+  type TransactionRepositories,
+  type UnitOfWork,
+} from "@prood/application";
+
+export type WorkerPhase =
+  | "outbox"
+  | "automation"
+  | "retention"
+  | "poll";
+
+export interface WorkerCounters {
+  outboxClaimed: number;
+  outboxDelivered: number;
+  outboxFailed: number;
+  outboxLeaseLost: number;
+  automationClaimed: number;
+  automationConfirmed: number;
+  automationFailed: number;
+  automationConfirmLost: number;
+  retentionRuns: number;
+}
+
+export interface WorkerRetentionState {
+  enabled: boolean;
+  runCount: number;
+  lastRunAt: string | null;
+  lastResult: RetentionPurgeResult | null;
+}
+
+export interface ProodWorkerMetrics {
+  workerId: string;
+  running: boolean;
+  outbox: OutboxQueueStats | null;
+  automation: AutomationDeliveryStats | null;
+  counters: WorkerCounters;
+  retention: WorkerRetentionState;
+  lastError: { phase: WorkerPhase; message: string } | null;
+}
+
+export interface ProodWorkerOptions {
+  uow: UnitOfWork;
+  workerId?: string;
+  leaseMs?: number;
+  pollIntervalMs?: number;
+  outboxBatchSize?: number;
+  maxOutboxAttempts?: number;
+  retryBaseDelayMs?: number;
+  maxRetryDelayMs?: number;
+  retentionIntervalMs?: number;
+  retentionWindows?: RetentionWindows;
+  retentionEnabled?: boolean;
+  /**
+   * Optional outbox sink (Retraced in 13b). When omitted the worker never
+   * claims outbox rows, so an unconfigured integration cannot consume or fail
+   * events.
+   */
+  outboxDispatcher?: (event: OutboxEventRecord) => Promise<void>;
+  /**
+   * Optional automation sink (Draflow). When omitted the worker never claims
+   * automation deliveries.
+   */
+  automationDispatcher?: (delivery: Delivery) => Promise<string>;
+  clock?: Clock;
+  idGenerator?: IdGenerator;
+  onError?: (error: unknown, phase: WorkerPhase) => void;
+}
+
+export interface ProodWorker {
+  readonly workerId: string;
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  runOutboxBatchOnce(): Promise<number>;
+  runAutomationOnce(): Promise<boolean>;
+  runRetentionOnce(): Promise<RetentionPurgeResult>;
+  getMetrics(): Promise<ProodWorkerMetrics>;
+}
+
+const DEFAULT_LEASE_MS = 30_000;
+const DEFAULT_POLL_INTERVAL_MS = 250;
+const DEFAULT_OUTBOX_BATCH_SIZE = 20;
+const DEFAULT_MAX_OUTBOX_ATTEMPTS = 5;
+const DEFAULT_RETRY_BASE_DELAY_MS = 1_000;
+const DEFAULT_MAX_RETRY_DELAY_MS = 60_000;
+const DEFAULT_RETENTION_INTERVAL_MS = 60_000;
+
+function positiveInt(
+  value: number | undefined,
+  fallback: number,
+  label: string,
+): number {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new RangeError(`${label} must be a positive integer`);
+  }
+  return value;
+}
+
+function nonNegativeInt(
+  value: number | undefined,
+  fallback: number,
+  label: string,
+): number {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError(`${label} must be a non-negative integer`);
+  }
+  return value;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function emptyRetentionResult(nowIso: string): RetentionPurgeResult {
+  return {
+    nowIso,
+    outboxDeliveredPurged: 0,
+    automationDeliveriesPurged: 0,
+    automationReceipts: {
+      deletedReceipts: 0,
+      deletedChecks: 0,
+      deletedDeliveries: 0,
+    },
+    realtimeEventsPurged: 0,
+  };
+}
+
+/**
+ * Creates the unified worker that owns lease expiry recovery for
+ * `outbox_events` and `automation_deliveries`, plus independent retention
+ * purges. Every dispatcher call happens outside a DB transaction; only lease
+ * claim/confirm/retry state transitions run inside `uow`.
+ */
+export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
+  const clock = options.clock ?? { now: () => new Date() };
+  const idGenerator = options.idGenerator ?? createSystemIdGenerator();
+  const leaseMs = positiveInt(options.leaseMs, DEFAULT_LEASE_MS, "leaseMs");
+  const pollIntervalMs = positiveInt(
+    options.pollIntervalMs,
+    DEFAULT_POLL_INTERVAL_MS,
+    "pollIntervalMs",
+  );
+  const outboxBatchSize = Math.min(
+    500,
+    positiveInt(
+      options.outboxBatchSize,
+      DEFAULT_OUTBOX_BATCH_SIZE,
+      "outboxBatchSize",
+    ),
+  );
+  const maxOutboxAttempts = positiveInt(
+    options.maxOutboxAttempts,
+    DEFAULT_MAX_OUTBOX_ATTEMPTS,
+    "maxOutboxAttempts",
+  );
+  const retryBaseDelayMs = nonNegativeInt(
+    options.retryBaseDelayMs,
+    DEFAULT_RETRY_BASE_DELAY_MS,
+    "retryBaseDelayMs",
+  );
+  const maxRetryDelayMs = nonNegativeInt(
+    options.maxRetryDelayMs,
+    DEFAULT_MAX_RETRY_DELAY_MS,
+    "maxRetryDelayMs",
+  );
+  const retentionIntervalMs = positiveInt(
+    options.retentionIntervalMs,
+    DEFAULT_RETENTION_INTERVAL_MS,
+    "retentionIntervalMs",
+  );
+  const retentionEnabled = options.retentionEnabled ?? true;
+  const workerId =
+    options.workerId?.trim() ||
+    `wrk_${idGenerator.next("out").slice("out_".length)}`;
+
+  const retentionPurge = createRetentionPurgeUseCase({
+    uow: options.uow,
+    clock,
+    ...(options.retentionWindows === undefined
+      ? {}
+      : { windows: options.retentionWindows }),
+  });
+
+  const counters: WorkerCounters = {
+    outboxClaimed: 0,
+    outboxDelivered: 0,
+    outboxFailed: 0,
+    outboxLeaseLost: 0,
+    automationClaimed: 0,
+    automationConfirmed: 0,
+    automationFailed: 0,
+    automationConfirmLost: 0,
+    retentionRuns: 0,
+  };
+
+  let retentionState: WorkerRetentionState = {
+    enabled: retentionEnabled,
+    runCount: 0,
+    lastRunAt: null,
+    lastResult: null,
+  };
+  let lastError: ProodWorkerMetrics["lastError"] = null;
+  let running = false;
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let retentionTimer: ReturnType<typeof setInterval> | undefined;
+  let retentionInFlight = false;
+  const inFlight = new Set<Promise<void>>();
+
+  function reportError(error: unknown, phase: WorkerPhase): void {
+    lastError = { phase, message: errorMessage(error) };
+    if (options.onError) {
+      options.onError(error, phase);
+      return;
+    }
+    console.error(`[prood-worker:${phase}]`, error);
+  }
+
+  function track(task: Promise<void>): void {
+    inFlight.add(task);
+    void task.finally(() => {
+      inFlight.delete(task);
+    });
+  }
+
+  function retryDelayMs(attempts: number): number {
+    const exponent = Math.max(0, Math.min(30, attempts - 1));
+    return Math.min(
+      maxRetryDelayMs,
+      retryBaseDelayMs * 2 ** exponent,
+    );
+  }
+
+  async function runRead<T>(
+    fn: (repos: TransactionRepositories) => Promise<T>,
+  ): Promise<T> {
+    if (options.uow.runReadOnly) {
+      return options.uow.runReadOnly(fn);
+    }
+    return options.uow.run(fn);
+  }
+
+  async function runOutboxBatchOnce(): Promise<number> {
+    const dispatcher = options.outboxDispatcher;
+    if (!dispatcher) {
+      return 0;
+    }
+    const claimNow = clock.now();
+    const claimed = await options.uow.run(async (repos) => {
+      if (!repos.outbox.claimNext) {
+        throw new Error("outbox.claimNext is not implemented");
+      }
+      return repos.outbox.claimNext({
+        leaseOwner: workerId,
+        nowIso: claimNow.toISOString(),
+        leaseExpiresAt: new Date(claimNow.getTime() + leaseMs).toISOString(),
+        limit: outboxBatchSize,
+      });
+    });
+
+    counters.outboxClaimed += claimed.length;
+    for (const event of claimed) {
+      try {
+        await dispatcher(event);
+        const deliveredAt = clock.now().toISOString();
+        const marked = await options.uow.run(async (repos) => {
+          if (!repos.outbox.markDelivered) {
+            throw new Error("outbox.markDelivered is not implemented");
+          }
+          return repos.outbox.markDelivered({
+            id: event.id,
+            leaseOwner: workerId,
+            deliveredAt,
+          });
+        });
+        if (marked) {
+          counters.outboxDelivered += 1;
+        } else {
+          counters.outboxLeaseLost += 1;
+        }
+      } catch (error) {
+        counters.outboxFailed += 1;
+        const terminal = event.attempts >= maxOutboxAttempts;
+        const nextAttemptAt = new Date(
+          clock.now().getTime() + retryDelayMs(event.attempts),
+        ).toISOString();
+        try {
+          await options.uow.run(async (repos) => {
+            if (!repos.outbox.markRetry) {
+              throw new Error("outbox.markRetry is not implemented");
+            }
+            return repos.outbox.markRetry({
+              id: event.id,
+              leaseOwner: workerId,
+              nextAttemptAt,
+              error: errorMessage(error),
+              terminal,
+            });
+          });
+        } catch (retryError) {
+          reportError(retryError, "outbox");
+        }
+        reportError(error, "outbox");
+      }
+    }
+    return claimed.length;
+  }
+
+  async function runAutomationOnce(): Promise<boolean> {
+    const dispatcher = options.automationDispatcher;
+    if (!dispatcher) {
+      return false;
+    }
+    const token = idGenerator.next("out");
+    const claimedAt = clock.now();
+    const delivery = await options.uow.run(async (repos) => {
+      if (!repos.automation.claimAny) {
+        return null;
+      }
+      return repos.automation.claimAny(
+        token,
+        claimedAt.toISOString(),
+        new Date(claimedAt.getTime() + leaseMs).toISOString(),
+      );
+    });
+    if (!delivery) {
+      return false;
+    }
+    counters.automationClaimed += 1;
+
+    try {
+      // The transport call must never hold a DB transaction or lease lock.
+      const run = await dispatcher(delivery);
+      if (!run || !run.trim()) {
+        throw new Error("Automation dispatcher returned no durable receipt id");
+      }
+      const confirmedAt = clock.now().toISOString();
+      const confirmed = await options.uow.run((repos) =>
+        repos.automation.confirm(delivery, token, run, confirmedAt),
+      );
+      if (confirmed) {
+        counters.automationConfirmed += 1;
+        return true;
+      }
+      counters.automationConfirmLost += 1;
+      return false;
+    } catch (error) {
+      counters.automationFailed += 1;
+      try {
+        await options.uow.run(async (repos) => {
+          if (repos.automation.releaseLease) {
+            await repos.automation.releaseLease(delivery, token);
+          }
+        });
+      } catch (releaseError) {
+        reportError(releaseError, "automation");
+      }
+      reportError(error, "automation");
+      return false;
+    }
+  }
+
+  async function runRetentionOnce(): Promise<RetentionPurgeResult> {
+    const nowIso = clock.now().toISOString();
+    try {
+      const result = await retentionPurge.purge({ nowIso });
+      counters.retentionRuns += 1;
+      retentionState = {
+        ...retentionState,
+        runCount: counters.retentionRuns,
+        lastRunAt: nowIso,
+        lastResult: result,
+      };
+      return result;
+    } catch (error) {
+      reportError(error, "retention");
+      throw error;
+    }
+  }
+
+  async function getMetrics(): Promise<ProodWorkerMetrics> {
+    const nowIso = clock.now().toISOString();
+    const queues = await runRead(async (repos) => {
+      const outbox = repos.outbox.getQueueStats
+        ? await repos.outbox.getQueueStats(nowIso)
+        : null;
+      const automation = repos.automation.getDeliveryStats
+        ? await repos.automation.getDeliveryStats(nowIso)
+        : null;
+      return { outbox, automation };
+    });
+    return {
+      workerId,
+      running,
+      outbox: queues.outbox,
+      automation: queues.automation,
+      counters: { ...counters },
+      retention: { ...retentionState },
+      lastError,
+    };
+  }
+
+  function schedulePoll(delayMs: number): void {
+    pollTimer = setTimeout(() => {
+      pollTimer = undefined;
+      if (!running) {
+        return;
+      }
+      const tick = (async () => {
+        try {
+          await runOutboxBatchOnce();
+          await runAutomationOnce();
+        } catch (error) {
+          reportError(error, "poll");
+        } finally {
+          if (running) {
+            schedulePoll(pollIntervalMs);
+          }
+        }
+      })();
+      track(tick);
+    }, delayMs);
+  }
+
+  function scheduleRetention(): void {
+    if (!retentionEnabled) {
+      return;
+    }
+    retentionTimer = setInterval(() => {
+      if (!running || retentionInFlight) {
+        return;
+      }
+      retentionInFlight = true;
+      const task = runRetentionOnce()
+        .then(() => undefined)
+        .catch((error) => {
+          reportError(error, "retention");
+        })
+        .finally(() => {
+          retentionInFlight = false;
+        });
+      track(task);
+    }, retentionIntervalMs);
+  }
+
+  async function start(): Promise<void> {
+    if (running) {
+      return;
+    }
+    running = true;
+    schedulePoll(0);
+    scheduleRetention();
+  }
+
+  async function stop(): Promise<void> {
+    if (!running && inFlight.size === 0 && pollTimer === undefined) {
+      return;
+    }
+    running = false;
+    if (pollTimer !== undefined) {
+      clearTimeout(pollTimer);
+      pollTimer = undefined;
+    }
+    if (retentionTimer !== undefined) {
+      clearInterval(retentionTimer);
+      retentionTimer = undefined;
+    }
+    await Promise.allSettled([...inFlight]);
+  }
+
+  return {
+    workerId,
+    start,
+    stop,
+    runOutboxBatchOnce,
+    runAutomationOnce,
+    runRetentionOnce,
+    getMetrics,
+  };
+}

@@ -37,6 +37,8 @@ export interface RealtimeAppOptions {
   maxEvents?: number;
   maxBufferedBytes?: number;
   maxBackpressureMs?: number;
+  /** Session revalidation cache for SSE drains. Defaults to 1000ms; 0 disables. */
+  sessionCacheTtlMs?: number;
   shutdownSignal?: AbortSignal;
 }
 

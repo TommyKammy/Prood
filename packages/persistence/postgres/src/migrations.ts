@@ -1,7 +1,9 @@
 import {
   automationMigration,
   backfillV11Data,
+  backfillV13Data,
   effectMigration,
+  RETENTION_CREATED_AT_DEFAULT,
   type MigrationDefinition,
 } from "@prood/persistence-common";
 
@@ -507,5 +509,18 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       )`,
       `CREATE INDEX IF NOT EXISTS password_reset_tokens_user_idx ON password_reset_tokens (user_id, created_at)`,
     ],
+  },
+  {
+    version: 13,
+    name: "0013_worker_retention_timestamps",
+    statements: [
+      // Child tables only: parent tables (workspaces/projects/users/tasks) are untouched.
+      `ALTER TABLE automation_deliveries ADD COLUMN IF NOT EXISTS created_at TEXT NOT NULL DEFAULT '${RETENTION_CREATED_AT_DEFAULT}'`,
+      `ALTER TABLE automation_receipts ADD COLUMN IF NOT EXISTS created_at TEXT NOT NULL DEFAULT '${RETENTION_CREATED_AT_DEFAULT}'`,
+      `CREATE INDEX IF NOT EXISTS outbox_events_delivery_delivered_idx ON outbox_events (delivery_status, delivered_at)`,
+      `CREATE INDEX IF NOT EXISTS automation_deliveries_created_at_idx ON automation_deliveries (created_at)`,
+      `CREATE INDEX IF NOT EXISTS automation_receipts_created_at_idx ON automation_receipts (created_at)`,
+    ],
+    up: backfillV13Data,
   },
 ];

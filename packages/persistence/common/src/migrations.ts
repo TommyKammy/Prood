@@ -4,6 +4,7 @@ import {
   PostgresQueryCompiler,
   SqliteIntrospector,
   SqliteQueryCompiler,
+  sql,
   type CompiledQuery,
   type DatabaseConnection,
   type QueryResult,
@@ -229,6 +230,46 @@ export const effectMigration: MigrationDefinition = {
  * 2. Initializes `realtime_retention_state.epoch` with a fresh opaque ULID epoch
  *    if empty.
  */
+export const RETENTION_CREATED_AT_DEFAULT = "1970-01-01T00:00:00.000Z";
+
+/**
+ * Shared v13 data migration executed inside the migration transaction on both
+ * SQLite and PostgreSQL. Best-effort backfill of automation delivery/receipt
+ * timestamps from the immutable `outbox_events.occurred_at` snapshot. Rows with
+ * no matching outbox event keep the deterministic epoch default.
+ */
+export async function backfillV13Data(ctx: MigrationContext): Promise<void> {
+  await sql`
+    UPDATE automation_deliveries
+    SET created_at = (
+      SELECT o.occurred_at
+      FROM outbox_events o
+      WHERE o.event_id = automation_deliveries.event
+    )
+    WHERE created_at = ${RETENTION_CREATED_AT_DEFAULT}
+      AND EXISTS (
+        SELECT 1
+        FROM outbox_events o
+        WHERE o.event_id = automation_deliveries.event
+      )
+  `.execute(ctx.db);
+
+  await sql`
+    UPDATE automation_receipts
+    SET created_at = (
+      SELECT o.occurred_at
+      FROM outbox_events o
+      WHERE o.event_id = automation_receipts.event
+    )
+    WHERE created_at = ${RETENTION_CREATED_AT_DEFAULT}
+      AND EXISTS (
+        SELECT 1
+        FROM outbox_events o
+        WHERE o.event_id = automation_receipts.event
+      )
+  `.execute(ctx.db);
+}
+
 export async function backfillV11Data(ctx: MigrationContext): Promise<void> {
   const existingTasks = await ctx.db
     .selectFrom("tasks")

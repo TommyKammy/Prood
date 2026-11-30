@@ -182,6 +182,56 @@ export function createPostgresDatabase(
         }
       });
     },
+
+    async runReadOnly<T>(
+      fn: (repos: TransactionRepositories) => Promise<T>,
+    ): Promise<T> {
+      if (txStorage.getStore() === true) {
+        throw new PersistenceError("Reentrant UnitOfWork.runReadOnly() is not supported", {
+          code: "UNKNOWN_DB_ERROR",
+          driver: "postgres",
+          retryable: false,
+        });
+      }
+
+      return executeWithTransientRetry(retryPolicy, async () => {
+        let hasBusinessError = false;
+        let businessError: unknown;
+        try {
+          return await db.transaction().execute(async (trx) => {
+            try {
+              // READ ONLY forbids writes at the server, while a dedicated
+              // transaction keeps lock/statement timeouts local to the read.
+              await sql`SET TRANSACTION READ ONLY`.execute(trx);
+              await sql
+                .raw(`SET LOCAL statement_timeout = '${statementTimeoutMs}ms'`)
+                .execute(trx);
+            } catch (error) {
+              mapPostgresError(error);
+            }
+
+            return txStorage.run(true, async () => {
+              try {
+                return await fn(
+                  createKyselyRepositories(trx, mapPostgresError, undefined, "postgres"),
+                );
+              } catch (error) {
+                if (!isPersistenceError(error)) {
+                  hasBusinessError = true;
+                  businessError = error;
+                }
+                throw error;
+              }
+            });
+          });
+        } catch (error) {
+          if ((hasBusinessError && error === businessError) || isPersistenceError(error)) {
+            throw error;
+          }
+          return mapPostgresError(error);
+        }
+      });
+    },
   };
 
   async function ensureMigrationTable(executor: Kysely<ProodDatabase>): Promise<void> {

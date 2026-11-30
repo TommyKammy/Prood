@@ -11,6 +11,7 @@ export * from "./mcp.js";
 export * from "./persistence.js";
 export * from "./realtime-cursor.js";
 export * from "./realtime.js";
+export * from "./retention.js";
 export * from "./work.js";
 
 export interface Clock {

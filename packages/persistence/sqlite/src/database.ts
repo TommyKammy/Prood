@@ -109,8 +109,31 @@ export function createSqliteDatabase(
   const db = new Kysely<ProodDatabase>({
     dialect: new SqliteDialect({ database: nativeDb }),
   });
+
+  // Dedicated WAL reader used by SSE polling. A separate connection keeps
+  // `BEGIN IMMEDIATE` writers (and their fsync/lock latency) off the read path.
+  // `:memory:` databases cannot be shared across connections, so they fall back
+  // to the writer connection without `query_only` (still without BEGIN IMMEDIATE).
+  const isInMemory = options.filePath === ":memory:";
+  const readNativeDb = isInMemory
+    ? nativeDb
+    : openSqliteConnection(options.filePath, busyTimeoutMs);
+  if (readNativeDb !== nativeDb) {
+    readNativeDb.pragma("query_only = ON");
+  }
+  const readDb =
+    readNativeDb === nativeDb
+      ? db
+      : new Kysely<ProodDatabase>({
+          dialect: new SqliteDialect({ database: readNativeDb }),
+        });
   const txStorage = new AsyncLocalStorage<boolean>();
   let closePromise: Promise<void> | null = null;
+
+  function isSqliteDriverError(error: unknown): boolean {
+    const code = (error as { code?: unknown } | null)?.code;
+    return typeof code === "string" && code.startsWith("SQLITE_");
+  }
 
   async function runImmediateTx<T>(
     conn: Kysely<ProodDatabase>,
@@ -202,6 +225,28 @@ export function createSqliteDatabase(
           return mapSqliteError(error);
         }
       });
+    },
+
+    async runReadOnly<T>(
+      fn: (repos: TransactionRepositories) => Promise<T>,
+    ): Promise<T> {
+      if (txStorage.getStore() === true) {
+        throw new PersistenceError("Reentrant UnitOfWork.runReadOnly() is not supported", {
+          code: "UNKNOWN_DB_ERROR",
+          driver: "sqlite",
+          retryable: false,
+        });
+      }
+      try {
+        return await fn(
+          createKyselyRepositories(readDb, mapSqliteError, undefined, "sqlite"),
+        );
+      } catch (error) {
+        if (isPersistenceError(error) || !isSqliteDriverError(error)) {
+          throw error;
+        }
+        return mapSqliteError(error);
+      }
     },
   };
 
@@ -456,6 +501,12 @@ export function createSqliteDatabase(
     close(): Promise<void> {
       if (!closePromise) {
         closePromise = (async () => {
+          if (readDb !== db) {
+            await readDb.destroy();
+          }
+          if (readNativeDb !== nativeDb && readNativeDb.open) {
+            readNativeDb.close();
+          }
           await db.destroy();
           if (nativeDb.open) {
             nativeDb.close();
