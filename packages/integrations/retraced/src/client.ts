@@ -155,6 +155,84 @@ export interface RetracedClient {
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_BODY_SUMMARY_LENGTH = 500;
+const AUTHORIZED_CURSOR_PREFIX = "p1:";
+
+interface DecodedAuthorizedCursor {
+  upstreamCursor: string;
+  seenExternalIds: string[];
+}
+
+function toBase64Url(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+function fromBase64Url(encoded: string): string {
+  const normalized = encoded.replace(/-/g, "+").replace(/_/g, "/");
+  const padding = (4 - (normalized.length % 4)) % 4;
+  const binary = atob(`${normalized}${"=".repeat(padding)}`);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+function encodeAuthorizedCursor(
+  upstreamCursor: string,
+  seenExternalIds: ReadonlySet<string>,
+  deduplicate: boolean,
+): string {
+  const payload =
+    deduplicate && seenExternalIds.size > 0
+      ? { c: upstreamCursor, s: [...seenExternalIds] }
+      : { c: upstreamCursor };
+  return `${AUTHORIZED_CURSOR_PREFIX}${toBase64Url(JSON.stringify(payload))}`;
+}
+
+function decodeAuthorizedCursor(raw: string): DecodedAuthorizedCursor {
+  if (!raw.startsWith(AUTHORIZED_CURSOR_PREFIX)) {
+    return { upstreamCursor: raw, seenExternalIds: [] };
+  }
+  const encoded = raw.slice(AUTHORIZED_CURSOR_PREFIX.length);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fromBase64Url(encoded)) as unknown;
+  } catch (error) {
+    throw new RangeError("Invalid Retraced authorized continuation cursor", {
+      cause: error,
+    });
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new RangeError("Invalid Retraced authorized continuation cursor");
+  }
+  const record = parsed as Record<string, unknown>;
+  const upstreamCursor =
+    typeof record.c === "string" && record.c.trim() ? record.c.trim() : null;
+  if (!upstreamCursor) {
+    throw new RangeError("Invalid Retraced authorized continuation cursor");
+  }
+  const seenExternalIds: string[] = [];
+  if (record.s !== undefined) {
+    if (!Array.isArray(record.s)) {
+      throw new RangeError("Invalid Retraced authorized continuation cursor");
+    }
+    for (const entry of record.s) {
+      if (typeof entry !== "string" || !entry.trim()) {
+        throw new RangeError("Invalid Retraced authorized continuation cursor");
+      }
+      seenExternalIds.push(entry.trim());
+    }
+  }
+  return { upstreamCursor, seenExternalIds };
+}
 
 export const RETRACED_SEARCH_QUERY = `query ProodSearch($query: String, $first: Int, $last: Int, $after: String, $before: String) {
   search(query: $query, first: $first, last: $last, after: $after, before: $before) {
@@ -832,13 +910,18 @@ export function createRetracedClient(
       limit !== undefined ? Math.min(200, Math.max(limit, 50)) : 100;
 
     const deduplicate = input.deduplicateByExternalId !== false;
-    const seenExternalIds = new Set<string>();
+    const rawInputCursor = nonEmpty(input.cursor);
+    const decodedCursor =
+      rawInputCursor !== null ? decodeAuthorizedCursor(rawInputCursor) : null;
+    const seenExternalIds = new Set<string>(
+      deduplicate && decodedCursor ? decodedCursor.seenExternalIds : [],
+    );
     const edges: RetracedEventEdge[] = [];
 
-    let cursor: string | undefined = nonEmpty(input.cursor) ?? undefined;
+    let cursor: string | undefined = decodedCursor?.upstreamCursor;
     let hasMoreUpstream = false;
     let hasPreviousPage = false;
-    let nextCursor: string | null = null;
+    let nextUpstreamCursor: string | null = null;
 
     for (let page = 0; page < maxPages; page += 1) {
       const searchInput: RetracedSearchInput = {
@@ -851,24 +934,39 @@ export function createRetracedClient(
       hasPreviousPage = result.pageInfo.hasPreviousPage;
 
       let hitLimitWithRemainder = false;
+      // Tracks the furthest edge already processed on this page (emitted,
+      // unauthorized, or skipped duplicate) so mid-page cutoffs resume right
+      // before the first unemitted authorized edge without rewinding over
+      // already-consumed duplicates or unrelated tenant rows.
+      let lastConsumedCursor: string | null = cursor ?? null;
       for (let i = 0; i < result.edges.length; i += 1) {
         const edge = result.edges[i]!;
+        const edgeCursor = nonEmpty(edge.cursor);
         const groupId = edge.node.group?.id ?? null;
         if (!isAuditGroupAuthorized(groupId, scope)) {
+          if (edgeCursor !== null) {
+            lastConsumedCursor = edgeCursor;
+          }
           continue;
         }
         const externalId = nonEmpty(edge.node.external_id);
-        if (deduplicate && externalId !== null) {
-          if (seenExternalIds.has(externalId)) {
-            continue;
+        if (deduplicate && externalId !== null && seenExternalIds.has(externalId)) {
+          if (edgeCursor !== null) {
+            lastConsumedCursor = edgeCursor;
           }
-          seenExternalIds.add(externalId);
+          continue;
         }
         if (limit !== undefined && edges.length >= limit) {
           hitLimitWithRemainder = true;
           break;
         }
+        if (deduplicate && externalId !== null) {
+          seenExternalIds.add(externalId);
+        }
         edges.push(edge);
+        if (edgeCursor !== null) {
+          lastConsumedCursor = edgeCursor;
+        }
       }
 
       const upstreamHasMore =
@@ -882,12 +980,9 @@ export function createRetracedClient(
           : null;
 
       if (hitLimitWithRemainder) {
-        // Resume immediately after the last emitted authorized edge so
-        // remaining authorized events on this same upstream page are not skipped.
-        const resumeCursor =
-          edges.length > 0 ? nonEmpty(edges[edges.length - 1]!.cursor) : lastCursor;
+        const resumeCursor = lastConsumedCursor ?? lastCursor;
         hasMoreUpstream = resumeCursor !== null;
-        nextCursor = resumeCursor;
+        nextUpstreamCursor = resumeCursor;
         break;
       }
 
@@ -898,20 +993,29 @@ export function createRetracedClient(
         lastCursor === cursor
       ) {
         hasMoreUpstream = false;
-        nextCursor = null;
+        nextUpstreamCursor = null;
         break;
       }
 
       if (limit !== undefined && edges.length >= limit) {
         hasMoreUpstream = upstreamHasMore;
-        nextCursor = upstreamHasMore ? lastCursor : null;
+        nextUpstreamCursor = upstreamHasMore ? lastCursor : null;
         break;
       }
 
       cursor = lastCursor;
       hasMoreUpstream = upstreamHasMore;
-      nextCursor = upstreamHasMore ? lastCursor : null;
+      nextUpstreamCursor = upstreamHasMore ? lastCursor : null;
     }
+
+    const nextCursor =
+      hasMoreUpstream && nextUpstreamCursor !== null
+        ? encodeAuthorizedCursor(
+            nextUpstreamCursor,
+            seenExternalIds,
+            deduplicate,
+          )
+        : null;
 
     return {
       totalCount: edges.length,

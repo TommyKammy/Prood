@@ -1158,7 +1158,7 @@ describe("Retraced HTTP client", () => {
     });
     expect(firstBatch.edges).toEqual([]);
     expect(firstBatch.pageInfo.hasNextPage).toBe(true);
-    expect(firstBatch.nextCursor).toBe("cur_p1_2");
+    expect(firstBatch.nextCursor).toEqual(expect.any(String));
 
     // Resuming from nextCursor reaches page 2, returns limit=1, and exposes the
     // emitted edge cursor so the remaining event on page 2 is not skipped.
@@ -1168,9 +1168,13 @@ describe("Retraced HTTP client", () => {
       maxPages: 1,
       cursor: firstBatch.nextCursor!,
     });
+    expect(requestJsonBody(calls[1]!).variables).toEqual({
+      first: 50,
+      after: "cur_p1_2",
+    });
     expect(secondBatch.edges.map((e) => e.node.id)).toEqual(["rte_ws_a_1"]);
     expect(secondBatch.pageInfo.hasNextPage).toBe(true);
-    expect(secondBatch.nextCursor).toBe("cur_p2_1");
+    expect(secondBatch.nextCursor).toEqual(expect.any(String));
 
     // Final resume picks up the second authorized event and terminates cleanly.
     const thirdBatch = await client.queryAuthorizedEvents({
@@ -1179,10 +1183,112 @@ describe("Retraced HTTP client", () => {
       maxPages: 1,
       cursor: secondBatch.nextCursor!,
     });
+    expect(requestJsonBody(calls[2]!).variables).toEqual({
+      first: 50,
+      after: "cur_p2_1",
+    });
     expect(thirdBatch.edges.map((e) => e.node.id)).toEqual(["rte_ws_a_2"]);
     expect(thirdBatch.pageInfo.hasNextPage).toBe(false);
     expect(thirdBatch.nextCursor).toBeNull();
     expect(calls).toHaveLength(3);
+  });
+
+  it("preserves external_id deduplication and avoids rewinding over consumed duplicates across continuations", async () => {
+    const allEdges = [
+      {
+        cursor: "cur_a1",
+        node: makeNode({
+          id: "rte_a1",
+          external_id: "evt_dup_a",
+          group: {
+            id: formatProjectAuditGroupId(WKS_A, PRJ_A),
+            name: "prj-a",
+          },
+        }),
+      },
+      {
+        cursor: "cur_a2",
+        node: makeNode({
+          id: "rte_a2",
+          external_id: "evt_dup_a",
+          group: {
+            id: formatProjectAuditGroupId(WKS_A, PRJ_A),
+            name: "prj-a",
+          },
+        }),
+      },
+      {
+        cursor: "cur_b1",
+        node: makeNode({
+          id: "rte_b1",
+          external_id: "evt_unique_b",
+          group: {
+            id: formatProjectAuditGroupId(WKS_A, PRJ_A),
+            name: "prj-a",
+          },
+        }),
+      },
+      {
+        cursor: "cur_a3",
+        node: makeNode({
+          id: "rte_a3",
+          external_id: "evt_dup_a",
+          group: {
+            id: formatProjectAuditGroupId(WKS_A, PRJ_A),
+            name: "prj-a",
+          },
+        }),
+      },
+    ];
+
+    const { fetchImpl, calls } = createFetchMock((_url, init) => {
+      const vars = JSON.parse(String(init.body)).variables as {
+        after?: string;
+      };
+      const startIndex = vars.after
+        ? allEdges.findIndex((edge) => edge.cursor === vars.after) + 1
+        : 0;
+      return jsonResponse({
+        data: {
+          search: {
+            edges: allEdges.slice(startIndex),
+            pageInfo: { hasNextPage: false, hasPreviousPage: false },
+            totalCount: allEdges.length,
+          },
+        },
+      });
+    });
+
+    const client = createClient(fetchImpl);
+    const scope = {
+      allowedGroupIds: [formatWorkspaceAuditGroupId(WKS_A)],
+      allowedWorkspacePrefix: `${formatWorkspaceAuditGroupId(WKS_A)}:prj:`,
+    };
+
+    // Call 1 emits A1, skips adjacent duplicate A2 (advancing cursor to cur_a2),
+    // and stops before B1 because limit=1 is reached.
+    const batch1 = await client.queryAuthorizedEvents({
+      ...scope,
+      limit: 1,
+    });
+    expect(batch1.edges.map((e) => e.node.id)).toEqual(["rte_a1"]);
+    expect(batch1.pageInfo.hasNextPage).toBe(true);
+    expect(batch1.nextCursor).toEqual(expect.any(String));
+
+    // Call 2 resumes strictly after cur_a2 (not rewinding to cur_a1), emits B1,
+    // and skips the non-adjacent duplicate A3 because seenExternalIds is preserved.
+    const batch2 = await client.queryAuthorizedEvents({
+      ...scope,
+      limit: 1,
+      cursor: batch1.nextCursor!,
+    });
+    expect(requestJsonBody(calls[1]!).variables).toEqual({
+      first: 50,
+      after: "cur_a2",
+    });
+    expect(batch2.edges.map((e) => e.node.id)).toEqual(["rte_b1"]);
+    expect(batch2.pageInfo.hasNextPage).toBe(false);
+    expect(batch2.nextCursor).toBeNull();
   });
 
   it("fails closed when no authorized group scope is provided", async () => {
