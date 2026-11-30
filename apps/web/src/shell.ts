@@ -8,6 +8,7 @@ import type {
 } from "@prood/contracts";
 import {
   normalizeDevPrefix,
+  type LocaleCode,
   type ProjectId,
   type ProjectVisibility,
   type StatusId,
@@ -26,22 +27,20 @@ import {
   updateDevProjectSettings,
   updateWorkspaceSettings,
 } from "./api.js";
-import { ensureCopyCommandListener } from "./clipboard.js";
-import { alertBanner, el, fieldGroup } from "./dom.js";
+import { alertBanner, el } from "./dom.js";
+import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 import {
-  createI18n,
-  translateApiError,
-  type I18nInstance,
-} from "./i18n/messages.js";
-import {
-  extractSignedOAuthQuery,
-  isSafeRedirectUrl,
-  ProodLoginFormElement,
-} from "./login-form.js";
+  createShellI18n,
+  resolveDocumentLocale,
+  type ShellI18nInstance,
+} from "./i18n/shell-i18n.js";
+import { isEditableTarget, isImeComposing } from "./ime.js";
+import { extractSignedOAuthQuery } from "./oauth-utils.js";
 import type { RealtimeController } from "./realtime.js";
 import type { SearchPaletteController } from "./search-dialog.js";
 import type { renderSettingsPanel } from "./settings-panel.js";
 import type { renderTaskListView } from "./task-list.js";
+import { applyStoredTheme, getTheme, toggleTheme } from "./theme.js";
 
 const BaseElement =
   typeof HTMLElement !== "undefined" ? HTMLElement : (class {} as typeof HTMLElement);
@@ -54,6 +53,33 @@ const ROLE_LABEL_KEYS: Record<WorkspaceRole, "role.admin" | "role.member" | "rol
   member: "role.member",
   viewer: "role.viewer",
 };
+
+declare const __PROOD_VIEWS_CSS_PATH__: string;
+
+/** Injects the hashed view stylesheet once per document, on demand (CSP-safe). */
+function ensureViewsStylesheet(): void {
+  if (
+    typeof document === "undefined" ||
+    document.querySelector("link[data-prood-views-css]")
+  ) {
+    return;
+  }
+  const href =
+    typeof __PROOD_VIEWS_CSS_PATH__ !== "undefined"
+      ? __PROOD_VIEWS_CSS_PATH__
+      : "/assets/views.css";
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = href;
+  link.setAttribute("data-prood-views-css", "");
+  (document.head ?? document.documentElement)?.appendChild(link);
+}
+
+/** Shell-safe API error translation using the eager shell catalog. */
+function translateApiError(i18n: I18nInstance, messageKey: string): string {
+  const translated = i18n.t(messageKey as MessageKey);
+  return translated === messageKey ? i18n.t("error.generic") : translated;
+}
 
 function parseRouteState(): {
   workspaceId: WorkspaceId | null;
@@ -72,7 +98,8 @@ function parseRouteState(): {
 }
 
 export class ProodShellElement extends BaseElement {
-  private i18n: I18nInstance = createI18n();
+  private i18n: I18nInstance;
+  private shellI18n: ShellI18nInstance | null = null;
   private sessionProfile: MeResponse | null = null;
   private authState: ShellAuthState = "loading";
   private signingOut = false;
@@ -137,21 +164,39 @@ export class ProodShellElement extends BaseElement {
   private settingsLoadPromise: Promise<void> | null = null;
   private renderTaskListFn: typeof renderTaskListView | null = null;
   private taskListLoadPromise: Promise<void> | null = null;
+  private loginFormMod: typeof import("./login-form.js") | null = null;
+  private loginFormLoadPromise: Promise<void> | null = null;
+  private loginFormEl: import("./login-form.js").ProodLoginFormElement | null = null;
+  private consentViewMod: typeof import("./consent-view.js") | null = null;
+  private consentViewLoadPromise: Promise<void> | null = null;
+  private sidebarMod: typeof import("./project-sidebar.js") | null = null;
+  private sidebarLoadPromise: Promise<void> | null = null;
+  private emptyViewMod: typeof import("./empty-workspace-view.js") | null = null;
+  private emptyViewLoadPromise: Promise<void> | null = null;
+  private viewsCatalogReady = false;
+  private viewsCatalogPromise: Promise<void> | null = null;
+  private clipboardReady = false;
+  private clipboardLoadPromise: Promise<void> | null = null;
   private realtime: RealtimeController | null = null;
   private rtMod: typeof import("./realtime.js") | null = null;
   private realtimeLoadPromise: Promise<void> | null = null;
   private pendingRtEvents: RealtimeChangeEventDto[] | null = null;
   private liveNotice = "";
 
+  constructor() {
+    super();
+    const shellI18n = createShellI18n({ locale: resolveDocumentLocale() });
+    this.shellI18n = shellI18n;
+    this.i18n = shellI18n;
+  }
+
   connectedCallback(): void {
     this.listenersController?.abort();
     const controller = new AbortController();
     this.listenersController = controller;
 
-    ensureCopyCommandListener(() => ({
-      copied: this.i18n.t("copy.copied"),
-      failed: this.i18n.t("copy.failed"),
-    }));
+    applyStoredTheme();
+    this.syncDocumentLocale();
 
     this.addEventListener(
       "prood-authenticated",
@@ -175,13 +220,30 @@ export class ProodShellElement extends BaseElement {
       window.addEventListener(
         "keydown",
         (event) => {
+          if (isImeComposing(event as KeyboardEvent)) return;
           if (
-            this.authState === "authenticated" &&
-            !this.isConsentRoute() &&
-            this.activeWorkspaceId &&
-            (event.metaKey || event.ctrlKey) &&
-            !event.altKey &&
-            event.key.toLowerCase() === "k"
+            this.authState !== "authenticated" ||
+            this.isConsentRoute() ||
+            !this.activeWorkspaceId
+          ) {
+            return;
+          }
+          const keydown = event as KeyboardEvent;
+          const isPlainShortcut =
+            !keydown.metaKey && !keydown.ctrlKey && !keydown.altKey;
+          if (
+            (keydown.metaKey || keydown.ctrlKey) &&
+            !keydown.altKey &&
+            keydown.key.toLowerCase() === "k"
+          ) {
+            event.preventDefault();
+            void this.openSearch();
+            return;
+          }
+          if (
+            isPlainShortcut &&
+            keydown.key === "/" &&
+            !isEditableTarget(keydown.target)
           ) {
             event.preventDefault();
             void this.openSearch();
@@ -193,6 +255,9 @@ export class ProodShellElement extends BaseElement {
 
     this.render();
     void this.refreshSession();
+    if (this.shellI18n) {
+      void this.shellI18n.ready().then(() => this.render());
+    }
   }
 
   disconnectedCallback(): void {
@@ -201,14 +266,39 @@ export class ProodShellElement extends BaseElement {
     this.realtime?.close();
     this.searchPalette?.destroy();
     this.searchPalette = null;
+    this.loginFormEl = null;
     this.shellRoot = null;
+  }
+
+  private syncDocumentLocale(): void {
+    if (typeof document !== "undefined" && document.documentElement) {
+      document.documentElement.lang = this.i18n.getLocale();
+    }
   }
 
   setI18n(i18n: I18nInstance): void {
     this.i18n = i18n;
-    if (typeof document !== "undefined" && document.documentElement) {
-      document.documentElement.lang = i18n.getLocale();
+    const candidate = i18n as Partial<ShellI18nInstance>;
+    this.shellI18n =
+      typeof candidate.registerCatalog === "function" &&
+      typeof candidate.loadLocale === "function"
+        ? (i18n as ShellI18nInstance)
+        : null;
+    this.syncDocumentLocale();
+    this.searchPalette?.syncLabels();
+    this.render();
+  }
+
+  /**
+   * Switches locale, loading the Japanese catalog on demand when the shell is
+   * using its lightweight translator.
+   */
+  async setLocale(locale: LocaleCode): Promise<void> {
+    this.i18n.setLocale(locale);
+    if (this.shellI18n) {
+      await this.shellI18n.loadLocale(locale);
     }
+    this.syncDocumentLocale();
     this.searchPalette?.syncLabels();
     this.render();
   }
@@ -295,11 +385,133 @@ export class ProodShellElement extends BaseElement {
     }
   }
 
-  private async ensureTaskList(): Promise<void> {
-    if (this.renderTaskListFn) return;
-    if (!this.taskListLoadPromise) {
-      this.taskListLoadPromise = import("./task-list.js")
+  private ensureViewMessages(): Promise<void> {
+    if (this.viewsCatalogReady) return Promise.resolve();
+    if (!this.viewsCatalogPromise) {
+      this.viewsCatalogPromise = import("./i18n/views-en.js")
         .then((mod) => {
+          this.shellI18n?.registerCatalog("en", mod.viewsEnMessages);
+          this.viewsCatalogReady = true;
+        })
+        .catch(() => {
+          // View copy is supplementary; shell messages keep working.
+        })
+        .finally(() => {
+          this.viewsCatalogPromise = null;
+        });
+    }
+    return this.viewsCatalogPromise;
+  }
+
+  private ensureCopySupport(): Promise<void> {
+    if (this.clipboardReady) return Promise.resolve();
+    if (!this.clipboardLoadPromise) {
+      this.clipboardLoadPromise = import("./clipboard.js")
+        .then((mod) => {
+          mod.ensureCopyCommandListener(() => ({
+            copied: this.i18n.t("copy.copied"),
+            failed: this.i18n.t("copy.failed"),
+          }));
+          this.clipboardReady = true;
+        })
+        .finally(() => {
+          this.clipboardLoadPromise = null;
+        });
+    }
+    return this.clipboardLoadPromise;
+  }
+
+  private ensureLoginForm(): Promise<void> {
+    if (this.loginFormMod) return Promise.resolve();
+    if (!this.loginFormLoadPromise) {
+      this.loginFormLoadPromise = Promise.all([
+        import("./login-form.js"),
+        this.ensureViewMessages(),
+      ])
+        .then(([mod]) => {
+          mod.registerProodLoginForm();
+          this.loginFormMod = mod;
+        })
+        .finally(() => {
+          this.loginFormLoadPromise = null;
+        })
+        .then(() => {
+          this.render();
+        });
+    }
+    return this.loginFormLoadPromise;
+  }
+
+  private ensureConsentView(): Promise<typeof import("./consent-view.js") | null> {
+    if (this.consentViewMod) return Promise.resolve(this.consentViewMod);
+    if (!this.consentViewLoadPromise) {
+      this.consentViewLoadPromise = Promise.all([
+        import("./consent-view.js"),
+        this.ensureViewMessages(),
+      ])
+        .then(([mod]) => {
+          this.consentViewMod = mod;
+        })
+        .finally(() => {
+          this.consentViewLoadPromise = null;
+        });
+    }
+    return this.consentViewLoadPromise.then(() => this.consentViewMod);
+  }
+
+  private ensureSidebar(): Promise<void> {
+    if (this.sidebarMod) return Promise.resolve();
+    if (!this.sidebarLoadPromise) {
+      this.sidebarLoadPromise = Promise.all([
+        import("./project-sidebar.js"),
+        this.ensureViewMessages(),
+      ])
+        .then(([mod]) => {
+          this.sidebarMod = mod;
+        })
+        .finally(() => {
+          this.sidebarLoadPromise = null;
+        })
+        .then(() => {
+          this.render();
+        });
+    }
+    return this.sidebarLoadPromise;
+  }
+
+  private ensureEmptyWorkspaceView(): Promise<void> {
+    if (this.emptyViewMod) return Promise.resolve();
+    if (!this.emptyViewLoadPromise) {
+      this.emptyViewLoadPromise = Promise.all([
+        import("./empty-workspace-view.js"),
+        this.ensureViewMessages(),
+      ])
+        .then(([mod]) => {
+          this.emptyViewMod = mod;
+        })
+        .finally(() => {
+          this.emptyViewLoadPromise = null;
+        })
+        .then(() => {
+          this.render();
+        });
+    }
+    return this.emptyViewLoadPromise;
+  }
+
+  private async ensureTaskList(): Promise<void> {
+    if (this.renderTaskListFn) {
+      void this.ensureCopySupport();
+      return;
+    }
+    if (!this.taskListLoadPromise) {
+      this.taskListLoadPromise = Promise.all([
+        import("./task-list.js"),
+        this.ensureViewMessages(),
+        this.ensureCopySupport(),
+        this.ensureSidebar(),
+      ])
+        .then(([mod]) => {
           this.renderTaskListFn = mod.renderTaskListView;
         })
         .finally(() => {
@@ -313,8 +525,12 @@ export class ProodShellElement extends BaseElement {
   private async ensureSettingsPanel(): Promise<void> {
     if (this.renderSettingsFn) return;
     if (!this.settingsLoadPromise) {
-      this.settingsLoadPromise = import("./settings-panel.js")
-        .then((mod) => {
+      this.settingsLoadPromise = Promise.all([
+        import("./settings-panel.js"),
+        this.ensureViewMessages(),
+        this.ensureSidebar(),
+      ])
+        .then(([mod]) => {
           this.renderSettingsFn = mod.renderSettingsPanel;
         })
         .finally(() => {
@@ -328,8 +544,12 @@ export class ProodShellElement extends BaseElement {
   private async ensureSearchPalette(): Promise<SearchPaletteController | null> {
     if (this.searchPalette) return this.searchPalette;
     if (!this.searchPalettePromise) {
-      this.searchPalettePromise = import("./search-dialog.js")
-        .then((mod) => {
+      this.searchPalettePromise = Promise.all([
+        import("./search-dialog.js"),
+        this.ensureViewMessages(),
+        this.ensureCopySupport(),
+      ])
+        .then(([mod]) => {
           if (typeof document === "undefined") return null;
           const palette = new mod.SearchPaletteController({
             getContext: () => ({
@@ -577,6 +797,7 @@ export class ProodShellElement extends BaseElement {
     const [projRes, wsSettingsRes] = await Promise.all([
       listProjects(workspaceId),
       getWorkspaceSettings(workspaceId),
+      this.ensureViewMessages(),
       this.activeView === "settings" ? this.ensureSettingsPanel() : this.ensureTaskList(),
     ]);
     if (seq !== this.workspaceDataSeq || this.activeWorkspaceId !== workspaceId) {
@@ -955,35 +1176,6 @@ export class ProodShellElement extends BaseElement {
     );
   }
 
-  private async fetchConsentClientName(clientId: string): Promise<void> {
-    if (
-      typeof fetch === "undefined" ||
-      !clientId ||
-      this.consentClientFetchedFor === clientId
-    ) {
-      return;
-    }
-    this.consentClientFetchedFor = clientId;
-    try {
-      const res = await fetch(
-        `/api/auth/oauth2/public-client?client_id=${encodeURIComponent(clientId)}`,
-        { credentials: "same-origin" },
-      );
-      if (!res.ok) return;
-      const data = (await res.json().catch(() => null)) as {
-        client_name?: string;
-        name?: string;
-      } | null;
-      const name = data?.client_name ?? data?.name;
-      if (typeof name === "string" && name.trim()) {
-        this.consentClientName = name.trim();
-        this.render();
-      }
-    } catch {
-      // Keep client_id fallback
-    }
-  }
-
   async submitConsent(accept: boolean): Promise<void> {
     if (
       typeof fetch === "undefined" ||
@@ -994,6 +1186,7 @@ export class ProodShellElement extends BaseElement {
     }
     const signedQuery = extractSignedOAuthQuery(window.location.search);
     if (!signedQuery) {
+      await this.ensureViewMessages();
       this.consentError = this.i18n.t("oauth.consentInvalid");
       this.render();
       return;
@@ -1003,35 +1196,26 @@ export class ProodShellElement extends BaseElement {
     this.consentError = "";
     this.render();
 
-    let redirecting = false;
-    try {
-      const res = await fetch("/api/auth/oauth2/consent", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ accept, oauth_query: signedQuery }),
-      });
-      if (!res.ok) {
-        this.consentError = this.i18n.t("oauth.consentError");
-        return;
-      }
-      const data = (await res.json().catch(() => null)) as {
-        redirect_uri?: string;
-        url?: string;
-      } | null;
-      const target = data?.redirect_uri ?? data?.url;
-      if (typeof target === "string" && isSafeRedirectUrl(target)) {
-        redirecting = true;
-        window.location.assign(target);
-        return;
-      }
+    const mod = await this.ensureConsentView();
+    if (!mod) {
+      this.consentSubmitting = false;
       this.consentError = this.i18n.t("oauth.consentError");
-    } catch {
-      this.consentError = this.i18n.t("oauth.consentError");
-    } finally {
-      if (!redirecting) this.consentSubmitting = false;
       this.render();
+      return;
     }
+
+    const result = await mod.submitConsentDecision({
+      accept,
+      signedQuery,
+      i18n: this.i18n,
+    });
+    if (result.ok) {
+      window.location.assign(result.redirectUrl);
+      return;
+    }
+    this.consentSubmitting = false;
+    this.consentError = result.message;
+    this.render();
   }
 
   private ensureMountNodes(): HTMLDivElement | null {
@@ -1046,9 +1230,42 @@ export class ProodShellElement extends BaseElement {
     return this.shellRoot;
   }
 
+  private updateThemeToggle(button: HTMLButtonElement): void {
+    const theme = getTheme();
+    button.setAttribute("data-theme-state", theme);
+    button.setAttribute("aria-pressed", String(theme === "dark"));
+    button.setAttribute(
+      "aria-label",
+      this.i18n.t(
+        theme === "dark" ? "theme.toggleToLight" : "theme.toggleToDark",
+      ),
+    );
+    button.textContent = this.i18n.t(
+      theme === "dark" ? "theme.dark" : "theme.light",
+    );
+  }
+
+  private createThemeToggle(): HTMLButtonElement {
+    const button = el("button", {
+      type: "button",
+      cls: "prood-btn-secondary prood-theme-toggle",
+      attrs: { "data-theme-toggle": true },
+    });
+    button.addEventListener("click", () => {
+      toggleTheme();
+      this.updateThemeToggle(button);
+    });
+    this.updateThemeToggle(button);
+    return button;
+  }
+
   private render(): void {
     const root = this.ensureMountNodes();
     if (!root) return;
+
+    if (this.authState !== "unauthenticated") {
+      this.loginFormEl = null;
+    }
 
     const savedFocus = this.rtMod?.captureFocusState(root) ?? null;
     const { t, formatTaskCount } = this.i18n;
@@ -1056,6 +1273,10 @@ export class ProodShellElement extends BaseElement {
     const memberships = this.sessionProfile?.memberships ?? [];
     const activeMembership =
       memberships.find((m) => m.workspaceId === this.activeWorkspaceId) ?? null;
+
+    if (this.authState !== "loading") {
+      ensureViewsStylesheet();
+    }
 
     root.innerHTML = "";
 
@@ -1124,6 +1345,8 @@ export class ProodShellElement extends BaseElement {
           )),
     );
 
+    const themeToggle = this.createThemeToggle();
+
     const actions = el(
       "div",
       { cls: "prood-actions" },
@@ -1160,6 +1383,7 @@ export class ProodShellElement extends BaseElement {
             text: t("action.createTask"),
           })
         : null,
+      themeToggle,
     );
 
     const header = el(
@@ -1184,9 +1408,16 @@ export class ProodShellElement extends BaseElement {
     }
 
     if (this.authState === "unauthenticated") {
-      const loginForm = new ProodLoginFormElement();
-      loginForm.setI18n(this.i18n);
-      main.appendChild(loginForm);
+      if (this.loginFormMod) {
+        if (!this.loginFormEl) {
+          this.loginFormEl = new this.loginFormMod.ProodLoginFormElement();
+        }
+        this.loginFormEl.setI18n(this.i18n);
+        main.appendChild(this.loginFormEl);
+      } else {
+        main.appendChild(el("p", { cls: "prood-count", text: t("auth.loading") }));
+        void this.ensureLoginForm();
+      }
       root.append(header, main);
       return;
     }
@@ -1203,7 +1434,42 @@ export class ProodShellElement extends BaseElement {
       }
 
       if (isConsent) {
-        main.appendChild(this.renderConsentScreen());
+        const signedQuery =
+          typeof window !== "undefined"
+            ? extractSignedOAuthQuery(window.location.search)
+            : undefined;
+        if (!this.consentViewMod) {
+          main.appendChild(
+            el("p", { cls: "prood-count", text: t("auth.loading") }),
+          );
+          void this.ensureConsentView().then(() => this.render());
+        } else {
+          if (signedQuery) {
+            const { clientId } = this.consentViewMod.parseConsentQuery(signedQuery);
+            if (clientId && this.consentClientFetchedFor !== clientId) {
+              this.consentClientFetchedFor = clientId;
+              void this.consentViewMod
+                .fetchConsentClientName(clientId)
+                .then((name) => {
+                  if (name) {
+                    this.consentClientName = name;
+                    this.render();
+                  }
+                });
+            }
+          }
+          main.appendChild(
+            this.consentViewMod.renderConsentView({
+              i18n: this.i18n,
+              signedQuery: signedQuery ?? "",
+              clientName: this.consentClientName,
+              error: this.consentError,
+              submitting: this.consentSubmitting,
+              onApprove: () => void this.submitConsent(true),
+              onDeny: () => void this.submitConsent(false),
+            }),
+          );
+        }
         root.append(header, main);
         return;
       }
@@ -1220,24 +1486,14 @@ export class ProodShellElement extends BaseElement {
 
       if (memberships.length === 0) {
         main.setAttribute("aria-label", t("aria.taskList"));
-        main.append(
-          el(
-            "section",
-            {
-              cls: "prood-workspaces",
-              attrs: { "aria-label": t("aria.workspaces") },
-            },
-            el("h2", { cls: "prood-section-heading", text: t("auth.workspacesHeading") }),
-            el("p", { cls: "prood-count", text: t("auth.noWorkspaces") }),
-          ),
-          el("p", { cls: "prood-count", text: formatTaskCount(0) }),
-          el(
-            "section",
-            { cls: "prood-empty" },
-            el("h1", { text: t("empty.tasks.title") }),
-            el("p", { text: t("empty.tasks.description") }),
-          ),
-        );
+        if (this.emptyViewMod) {
+          main.append(...this.emptyViewMod.renderEmptyWorkspaceView(this.i18n));
+        } else {
+          main.appendChild(
+            el("p", { cls: "prood-count", text: t("auth.loading") }),
+          );
+          void this.ensureEmptyWorkspaceView();
+        }
         root.append(header, main);
         return;
       }
@@ -1352,287 +1608,66 @@ export class ProodShellElement extends BaseElement {
 
   private renderSidebar(wsRole: WorkspaceRole | null): HTMLElement {
     const { t } = this.i18n;
+    if (!this.sidebarMod) {
+      void this.ensureSidebar();
+      return el(
+        "aside",
+        { cls: "prood-sidebar", attrs: { "aria-label": t("aria.projectList") } },
+        el("p", { cls: "prood-count", text: t("auth.loading") }),
+      );
+    }
     const isPendingDevRetry =
       this.pendingDevProjectId !== null &&
       this.pendingDevWorkspaceId === this.activeWorkspaceId;
-    const sidebar = el(
-      "aside",
-      { cls: "prood-sidebar", attrs: { "aria-label": t("aria.projectList") } },
-      el(
-        "div",
-        { cls: "prood-sidebar-head" },
-        el("h2", { cls: "prood-section-heading", text: t("nav.projects") }),
-        wsRole && wsRole !== "viewer"
-          ? el("button", {
-              cls: "prood-btn-secondary prood-btn-compact",
-              attrs: { "data-toggle-new-project": true },
-              text: t("action.newProject"),
-              on: {
-                click: () => {
-                  this.newProjectOpen = !this.newProjectOpen;
-                  this.newProjectError = "";
-                  if (!this.newProjectOpen) {
-                    this.pendingDevProjectId = null;
-                    this.pendingDevWorkspaceId = null;
-                  }
-                  this.render();
-                },
-              },
-            })
-          : null,
-      ),
-    );
-
-    if (this.newProjectOpen && wsRole && wsRole !== "viewer") {
-      const nameInput = el("input", {
-        id: "prood-new-project-name",
-        type: "text",
-        required: !isPendingDevRetry,
-        disabled: isPendingDevRetry || this.creatingProject,
-        cls: "prood-input",
-        placeholder: t("project.namePlaceholder"),
-        val: this.newProjectName,
-        attrs: { "data-new-project-name": true },
-        on: {
-          input: () => {
-            this.newProjectName = nameInput.value;
-          },
-        },
-      });
-      const visSelect = el(
-        "select",
-        {
-          id: "prood-new-project-vis",
-          cls: "prood-select",
-          disabled: isPendingDevRetry || this.creatingProject,
-          attrs: { "data-new-project-visibility": true },
-        },
-        ...(["workspace", "private"] as const).map((v) =>
-          el("option", {
-            val: v,
-            text: t(`project.visibility.${v}`),
-            selected: this.newProjectVisibility === v,
-          }),
-        ),
-      );
-      visSelect.addEventListener("change", () => {
-        this.newProjectVisibility = visSelect.value as ProjectVisibility;
-      });
-
-      let devToggleRow: HTMLElement | null = null;
-      let prefixRow: HTMLElement | null = null;
-      if (this.workspaceSettings?.devProjectsEnabled || isPendingDevRetry) {
-        const prefixInput = el("input", {
-          id: "prood-new-project-prefix",
-          type: "text",
-          cls: "prood-input prood-mono",
-          placeholder: t("settings.prefixPlaceholder"),
-          val: this.newProjectPrefix,
-          disabled:
-            this.creatingProject || (!isPendingDevRetry && !this.newProjectEnableDev),
-          required: isPendingDevRetry || this.newProjectEnableDev,
-          attrs: { minlength: 2, maxlength: 10, "data-new-project-prefix": true },
-          on: {
-            input: () => {
-              this.newProjectPrefix = prefixInput.value;
-            },
-          },
-        });
-        const devCheck = el("input", {
-          type: "checkbox",
-          checked: isPendingDevRetry || this.newProjectEnableDev,
-          disabled: isPendingDevRetry || this.creatingProject,
-          attrs: { "data-new-project-dev-toggle": true },
-          on: {
-            change: () => {
-              this.newProjectEnableDev = devCheck.checked;
-              prefixInput.disabled =
-                this.creatingProject || !devCheck.checked;
-              prefixInput.required = devCheck.checked;
-            },
-          },
-        });
-        devToggleRow = el(
-          "label",
-          { cls: "prood-checkbox-row" },
-          devCheck,
-          el("span", { text: t("project.enableDevCheckbox") }),
-        );
-        prefixRow = fieldGroup(
-          "prood-new-project-prefix",
-          t("settings.prefixLabel"),
-          prefixInput,
-        );
-      }
-
-      sidebar.appendChild(
-        el(
-          "form",
-          {
-            cls: "prood-sidebar-form",
-            attrs: { "data-new-project-form": true },
-            on: {
-              submit: (e) => {
-                e.preventDefault();
-                void this.handleCreateProject();
-              },
-            },
-          },
-          fieldGroup("prood-new-project-name", t("project.nameLabel"), nameInput),
-          fieldGroup(
-            "prood-new-project-vis",
-            t("project.visibilityLabel"),
-            visSelect,
-          ),
-          devToggleRow,
-          prefixRow,
-          alertBanner(this.newProjectError),
-          el(
-            "div",
-            { cls: "prood-actions" },
-            el("button", {
-              type: "submit",
-              cls: "prood-btn-primary",
-              disabled: this.creatingProject,
-              attrs: { "data-new-project-submit": true },
-              text: t("project.createTitle"),
-            }),
-            el("button", {
-              cls: "prood-btn-secondary",
-              text: t("action.cancel"),
-              on: {
-                click: () => {
-                  this.newProjectOpen = false;
-                  this.newProjectError = "";
-                  this.pendingDevProjectId = null;
-                  this.pendingDevWorkspaceId = null;
-                  this.newProjectName = "";
-                  this.newProjectPrefix = "";
-                  this.newProjectEnableDev = false;
-                  this.newProjectVisibility = "workspace";
-                  this.render();
-                },
-              },
-            }),
-          ),
-        ),
-      );
-    }
-
-    if (this.projects.length === 0) {
-      sidebar.appendChild(
-        el("p", { cls: "prood-count", text: t("project.empty") }),
-      );
-      return sidebar;
-    }
-
-    sidebar.appendChild(
-      el(
-        "ul",
-        { cls: "prood-project-list" },
-        ...this.projects.map((proj) => {
-          const isSelected = proj.id === this.activeProjectId;
-          return el(
-            "li",
-            {},
-            el(
-              "button",
-              {
-                type: "button",
-                cls: isSelected ? "prood-project-btn is-active" : "prood-project-btn",
-                attrs: {
-                  "data-project-id": proj.id,
-                  ...(isSelected ? { "aria-current": "true" } : {}),
-                },
-                on: { click: () => void this.selectProject(proj.id, false) },
-              },
-              el("span", { cls: "prood-project-name", text: proj.name }),
-              el("span", {
-                cls: "prood-project-meta",
-                text: proj.devSettings
-                  ? proj.devSettings.prefix
-                  : t(
-                      proj.kind === "development"
-                        ? "project.kind.development"
-                        : "project.kind.general",
-                    ),
-              }),
-            ),
-          );
-        }),
-      ),
-    );
-    return sidebar;
-  }
-
-  private renderConsentScreen(): HTMLElement {
-    const { t } = this.i18n;
-    const card = el(
-      "div",
-      { cls: "prood-login-form", attrs: { "aria-label": t("aria.consentForm") } },
-      el("h1", { cls: "prood-login-title", text: t("oauth.consentTitle") }),
-    );
-    const signedQuery = extractSignedOAuthQuery(window.location.search);
-    if (!signedQuery) {
-      card.append(
-        alertBanner(t("oauth.consentInvalid"))!,
-        el("a", {
-          cls: "prood-btn-secondary",
-          attrs: { href: "/" },
-          text: t("oauth.backHome"),
-        }),
-      );
-      return el("section", { cls: "prood-login-wrap" }, card);
-    }
-
-    const params = new URLSearchParams(signedQuery);
-    const clientId = params.get("client_id") ?? "";
-    void this.fetchConsentClientName(clientId);
-
-    const resource = params.get("resource");
-    const scopes = params.get("scope");
-    const consentItems = [
-      el("p", { cls: "prood-login-subtitle", text: t("oauth.consentDescription") }),
-      el("p", {
-        cls: "prood-count",
-        text: t("oauth.consentClient", {
-          client: this.consentClientName ?? clientId,
-        }),
-      }),
-      resource
-        ? el("p", {
-            cls: "prood-count",
-            text: t("oauth.consentResource", { resource }),
-          })
-        : null,
-      scopes
-        ? el("p", {
-            cls: "prood-count",
-            text: t("oauth.consentScopes", { scopes }),
-          })
-        : null,
-      alertBanner(this.consentError),
-      el(
-        "div",
-        { cls: "prood-actions" },
-        el("button", {
-          type: "button",
-          cls: "prood-btn-primary",
-          disabled: this.consentSubmitting,
-          text: t("oauth.consentApprove"),
-          on: { click: () => void this.submitConsent(true) },
-        }),
-        el("button", {
-          type: "button",
-          cls: "prood-btn-secondary",
-          disabled: this.consentSubmitting,
-          text: t("oauth.consentDeny"),
-          on: { click: () => void this.submitConsent(false) },
-        }),
-      ),
-    ].filter((n): n is NonNullable<typeof n> => n !== null);
-    card.append(...consentItems);
-    return el("section", { cls: "prood-login-wrap" }, card);
+    return this.sidebarMod.renderProjectSidebar({
+      i18n: this.i18n,
+      role: wsRole,
+      projects: this.projects,
+      activeProjectId: this.activeProjectId,
+      pendingDevRetry: isPendingDevRetry,
+      newProjectOpen: this.newProjectOpen,
+      newProjectName: this.newProjectName,
+      newProjectVisibility: this.newProjectVisibility,
+      newProjectEnableDev: this.newProjectEnableDev,
+      newProjectPrefix: this.newProjectPrefix,
+      creatingProject: this.creatingProject,
+      newProjectError: this.newProjectError,
+      workspaceDevEnabled: Boolean(this.workspaceSettings?.devProjectsEnabled),
+      onToggleNewProject: () => {
+        this.newProjectOpen = !this.newProjectOpen;
+        this.newProjectError = "";
+        if (!this.newProjectOpen) {
+          this.pendingDevProjectId = null;
+          this.pendingDevWorkspaceId = null;
+        }
+        this.render();
+      },
+      onSelectProject: (projectId) => void this.selectProject(projectId, false),
+      onNewProjectSubmit: () => void this.handleCreateProject(),
+      onCancelNewProject: () => {
+        this.newProjectOpen = false;
+        this.newProjectError = "";
+        this.pendingDevProjectId = null;
+        this.pendingDevWorkspaceId = null;
+        this.newProjectName = "";
+        this.newProjectPrefix = "";
+        this.newProjectEnableDev = false;
+        this.newProjectVisibility = "workspace";
+        this.render();
+      },
+      onNameChange: (name) => {
+        this.newProjectName = name;
+      },
+      onVisibilityChange: (visibility) => {
+        this.newProjectVisibility = visibility;
+      },
+      onDevToggle: (enabled) => {
+        this.newProjectEnableDev = enabled;
+      },
+      onPrefixChange: (prefix) => {
+        this.newProjectPrefix = prefix;
+      },
+    });
   }
 }
 

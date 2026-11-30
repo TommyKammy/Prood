@@ -12,15 +12,27 @@ import {
 } from "@prood/contracts";
 import { generateEntityId, type ProjectId, type StatusId, type WorkspaceId } from "@prood/domain";
 import {
+  applyStoredTheme,
   copyFromTarget,
   createCopyControl,
   createI18n,
+  createShellI18n,
   ensureCopyCommandListener,
   extractSignedOAuthQuery,
+  getStoredTheme,
+  isEditableTarget,
+  isImeComposing,
   isSafeRedirectUrl,
+  jaMessages,
   ProodLoginFormElement,
   ProodShellElement,
+  setTheme,
+  shellEnMessages,
+  shellJaMessages,
+  toggleTheme,
   translateApiError,
+  viewsEnMessages,
+  viewsJaMessages,
 } from "@prood/web";
 
 afterEach(() => {
@@ -362,6 +374,7 @@ async function mountMockedShell(
   vi.stubGlobal("KeyboardEvent", win.KeyboardEvent);
   vi.stubGlobal("CustomEvent", win.CustomEvent);
   vi.stubGlobal("customElements", win.customElements);
+  vi.stubGlobal("localStorage", win.localStorage);
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
     cb(0);
     return 1;
@@ -2775,3 +2788,575 @@ describe("@prood/web async race regressions", () => {
   });
 });
 
+
+async function mountAuthenticatedShell() {
+  const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(71));
+  const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(72));
+  const projA = generateEntityId("prj", 1_795_000_000_000, new Uint8Array(10).fill(73));
+  const statusA = generateEntityId("sts", 1_795_000_000_000, new Uint8Array(10).fill(74));
+  const projectA = makeProject(wksA, projA, statusA, "Alpha");
+  const taskA = makeTask(wksA, projA, statusA, 75, "Alpha Task");
+  const now = "2026-11-28T12:00:00.000Z";
+
+  return mountMockedShell(async (path) => {
+    if (path === "/api/v1/me") {
+      return jsonResponse({
+        contractVersion: CONTRACT_VERSION,
+        user: { id: userId, email: "alice@example.com", displayName: "Alice" },
+        memberships: [
+          {
+            membershipId: makeMembershipId(210),
+            workspaceId: wksA,
+            workspaceSlug: "alpha",
+            workspaceName: "Alpha",
+            role: "admin",
+          },
+        ],
+      } satisfies MeResponse);
+    }
+    if (path === `/api/v1/workspaces/${wksA}/projects`) {
+      return jsonResponse({ contractVersion: CONTRACT_VERSION, projects: [projectA] });
+    }
+    if (path === `/api/v1/workspaces/${wksA}/settings`) {
+      return jsonResponse({
+        contractVersion: CONTRACT_VERSION,
+        settings: {
+          workspaceId: wksA,
+          defaultLocale: "en",
+          devProjectsEnabled: false,
+          timezone: "UTC",
+          updatedAt: now,
+        } satisfies WorkspaceSettingsDto,
+      });
+    }
+    if (path === `/api/v1/projects/${projA}/tasks`) {
+      return jsonResponse({ contractVersion: CONTRACT_VERSION, tasks: [taskA] });
+    }
+    if (path.startsWith(`/api/v1/workspaces/${wksA}/tasks/search`)) {
+      return jsonResponse({
+        contractVersion: CONTRACT_VERSION,
+        items: [{ matchKind: "text", task: taskA }],
+        nextCursor: null,
+      });
+    }
+    if (path.endsWith("/dev-settings")) {
+      return jsonResponse({
+        contractVersion: CONTRACT_VERSION,
+        allowed: false,
+        canManage: true,
+        dev: null,
+        statuses: projectA.statuses,
+      } satisfies ProjectDevSettingsResponse);
+    }
+    throw new Error(`Unexpected request: GET ${path}`);
+  });
+}
+
+function dispatchShellKey(
+  win: Window,
+  init: ConstructorParameters<typeof win.KeyboardEvent>[1],
+  overrides: Record<string, unknown> = {},
+): void {
+  const event = new win.KeyboardEvent("keydown", {
+    cancelable: true,
+    ...init,
+  });
+  for (const [key, value] of Object.entries(overrides)) {
+    Object.defineProperty(event, key, { value });
+  }
+  win.dispatchEvent(event);
+}
+
+function isSearchDialogOpen(doc: Document): boolean {
+  return doc.querySelector("[data-search-dialog]")?.hasAttribute("open") ?? false;
+}
+
+describe("@prood/web shell header, theme, and IME shortcuts", () => {
+  it("keeps the header on one line and supports light-default manual theme toggling with persistence", async () => {
+    const { win, doc } = await mountMockedShell(async (path) => {
+      if (path === "/api/v1/me") {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+      throw new Error(`Unexpected request: GET ${path}`);
+    });
+
+    await waitForCondition(
+      () => doc.querySelector("[data-theme-toggle]") !== null,
+      "theme toggle rendered",
+    );
+
+    const shellCss = readFileSync(
+      resolve(process.cwd(), "apps/web/src/styles.css"),
+      "utf8",
+    );
+    expect(shellCss).toMatch(/\.prood-header\s*\{[^}]*flex-wrap:\s*nowrap/);
+    expect(shellCss).not.toContain("prefers-color-scheme");
+    expect(shellCss).toContain(':root[data-theme="dark"]');
+    expect(shellCss).toContain("color-scheme: light");
+
+    const viewsCss = readFileSync(
+      resolve(process.cwd(), "apps/web/src/styles-views.css"),
+      "utf8",
+    );
+    expect(viewsCss).toContain("prood-search-dialog");
+    expect(viewsCss).toContain("prood-login-form");
+
+    expect(doc.documentElement.dataset.theme).toBe("light");
+    expect(win.localStorage.getItem("prood-theme")).toBeNull();
+
+    const toggle = doc.querySelector<HTMLButtonElement>("[data-theme-toggle]")!;
+    expect(toggle.getAttribute("aria-label")).toBe("Switch to dark theme");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+
+    toggle.click();
+    await waitForCondition(
+      () => doc.documentElement.dataset.theme === "dark",
+      "dark theme applied",
+    );
+    expect(win.localStorage.getItem("prood-theme")).toBe("dark");
+    expect(shellCss).toMatch(
+      /:root\[data-theme="dark"\]\s*\{[^}]*color-scheme:\s*dark/,
+    );
+    expect(
+      doc.querySelector("[data-theme-toggle]")!.getAttribute("aria-label"),
+    ).toBe("Switch to light theme");
+
+    // Re-initialization restores the persisted manual choice rather than the OS default.
+    doc.documentElement.dataset.theme = "light";
+    applyStoredTheme();
+    expect(doc.documentElement.dataset.theme).toBe("dark");
+
+    doc.querySelector<HTMLButtonElement>("[data-theme-toggle]")!.click();
+    await waitForCondition(
+      () => doc.documentElement.dataset.theme === "light",
+      "light theme applied",
+    );
+    expect(win.localStorage.getItem("prood-theme")).toBe("light");
+  });
+
+  it("suppresses Cmd+K, slash, Enter, and Escape while an IME composition is active", async () => {
+    const { win, doc, shell } = await mountAuthenticatedShell();
+    await waitForCondition(
+      () => doc.querySelector('[data-nav-view="list"]') !== null,
+      "authenticated shell ready",
+    );
+
+    expect(isImeComposing({ isComposing: true })).toBe(true);
+    expect(isImeComposing({ keyCode: 229 })).toBe(true);
+    expect(isImeComposing({ isComposing: false, keyCode: 13 })).toBe(false);
+    expect(isEditableTarget(doc.querySelector("[data-theme-toggle]"))).toBe(false);
+
+    dispatchShellKey(win, { key: "/", isComposing: true });
+    dispatchShellKey(win, { key: "/" }, { keyCode: 229 });
+    dispatchShellKey(win, { key: "k", metaKey: true, isComposing: true });
+    await flushUiTicks(4);
+    expect(isSearchDialogOpen(doc)).toBe(false);
+
+    dispatchShellKey(win, { key: "/" });
+    await waitForCondition(
+      () => isSearchDialogOpen(doc),
+      "slash opens search outside IME composition",
+    );
+
+    const searchInput = doc.querySelector<HTMLInputElement>("[data-search-input]")!;
+    searchInput.value = "Alpha";
+    searchInput.dispatchEvent(new win.Event("input") as unknown as Event);
+    await waitForCondition(
+      () => doc.querySelector("[data-search-result-id]") !== null,
+      "search results loaded",
+    );
+
+    searchInput.dispatchEvent(
+      new win.KeyboardEvent("keydown", {
+        key: "Enter",
+        isComposing: true,
+        cancelable: true,
+      }) as unknown as Event,
+    );
+    await flushUiTicks(2);
+    expect(isSearchDialogOpen(doc)).toBe(true);
+
+    searchInput.dispatchEvent(
+      new win.KeyboardEvent("keydown", {
+        key: "Enter",
+        cancelable: true,
+      }) as unknown as Event,
+    );
+    await waitForCondition(
+      () => !isSearchDialogOpen(doc),
+      "Enter selects a result outside IME composition",
+    );
+
+    dispatchShellKey(win, { key: "k", metaKey: true });
+    await waitForCondition(
+      () => isSearchDialogOpen(doc),
+      "Cmd+K opens search outside IME composition",
+    );
+
+    const reopenedInput = doc.querySelector<HTMLInputElement>("[data-search-input]")!;
+    reopenedInput.dispatchEvent(
+      new win.KeyboardEvent("keydown", {
+        key: "Escape",
+        isComposing: true,
+        cancelable: true,
+      }) as unknown as Event,
+    );
+    await flushUiTicks(2);
+    expect(isSearchDialogOpen(doc)).toBe(true);
+
+    reopenedInput.dispatchEvent(
+      new win.KeyboardEvent("keydown", {
+        key: "Escape",
+        cancelable: true,
+      }) as unknown as Event,
+    );
+    await waitForCondition(
+      () => !isSearchDialogOpen(doc),
+      "Escape closes search outside IME composition",
+    );
+    expect(shell.getAuthState()).toBe("authenticated");
+  });
+
+  it("ships complete Japanese catalogs and switches the shell locale to ja on demand", async () => {
+    expect(Object.keys(shellJaMessages).sort()).toEqual(
+      Object.keys(shellEnMessages).sort(),
+    );
+    expect(Object.keys(viewsJaMessages).sort()).toEqual(
+      Object.keys(viewsEnMessages).sort(),
+    );
+    expect(Object.keys(jaMessages).sort()).toEqual(
+      Object.keys({ ...shellEnMessages, ...viewsEnMessages }).sort(),
+    );
+    for (const value of Object.values(jaMessages)) {
+      expect(typeof value).toBe("string");
+      expect(value.trim().length).toBeGreaterThan(0);
+    }
+
+    const ja = createShellI18n({ locale: "ja" });
+    await ja.ready();
+    expect(ja.getLocale()).toBe("ja");
+    expect(ja.t("nav.list")).toBe("一覧");
+    expect(ja.t("settings.saved")).toBe("設定を保存しました。");
+    expect(ja.formatTaskCount(2)).toBe("2 件のタスク");
+
+    const { doc, shell } = await mountAuthenticatedShell();
+    await waitForCondition(
+      () =>
+        doc.querySelector('[data-nav-view="list"]') !== null &&
+        doc.querySelector("[data-task-title-input]") !== null,
+      "authenticated shell and task list ready",
+    );
+    await shell.setLocale("ja");
+    await waitForCondition(
+      () =>
+        doc.querySelector('[data-nav-view="list"]')?.textContent?.trim() === "一覧" &&
+        doc.querySelector<HTMLInputElement>("[data-task-title-input]")?.placeholder ===
+          "タスク名を入力...",
+      "shell navigation and task list switched to Japanese",
+    );
+    expect(doc.documentElement.lang).toBe("ja");
+    expect(
+      doc.querySelector("[data-theme-toggle]")?.textContent?.trim(),
+    ).toBe("ライト");
+    expect(
+      doc.querySelector<HTMLInputElement>("[data-task-title-input]")?.placeholder,
+    ).toBe("タスク名を入力...");
+  });
+
+  it("lazy-loads the login form for unauthenticated visitors and refreshes to the shell after sign-in", async () => {
+    let meCalls = 0;
+    const { win, doc, shell } = await mountMockedShell(async (path) => {
+      if (path === "/api/v1/me") {
+        meCalls += 1;
+        if (meCalls === 1) {
+          return jsonResponse({ error: "unauthorized" }, 401);
+        }
+        return jsonResponse(sampleProfile());
+      }
+      if (path === "/api/auth/sign-in/email") {
+        return jsonResponse({ token: "session-token" });
+      }
+      throw new Error(`Unexpected request: GET ${path}`);
+    });
+
+    await waitForCondition(
+      () => doc.querySelector("[data-login-form]") !== null,
+      "login form lazily rendered",
+    );
+    expect(shell.getAuthState()).toBe("unauthenticated");
+
+    const form = doc.querySelector<HTMLFormElement>("[data-login-form]")!;
+    const email = form.querySelector<HTMLInputElement>('input[name="email"]')!;
+    const password = form.querySelector<HTMLInputElement>('input[name="password"]')!;
+    email.value = "alice@example.com";
+    email.dispatchEvent(new win.Event("input") as unknown as Event);
+    password.value = "secret-pass";
+    password.dispatchEvent(new win.Event("input") as unknown as Event);
+    form.dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+
+    await waitForCondition(
+      () => shell.getAuthState() === "authenticated",
+      "shell refreshes after sign-in",
+    );
+    expect(meCalls).toBe(2);
+    expect(doc.querySelector("[data-login-form]")).toBeNull();
+    expect(doc.body.textContent).toContain("Signed in as Alice");
+    expect(doc.querySelector("[data-theme-toggle]")).not.toBeNull();
+  });
+
+  it("builds shell.js from the lightweight shell entry with a build-time views CSS path", () => {
+    const entry = readFileSync(
+      resolve(process.cwd(), "apps/web/src/shell-entry.ts"),
+      "utf8",
+    );
+    expect(entry).toContain("registerProodShell");
+    expect(entry).not.toMatch(
+      /from\s+["']\.\/(login-form|clipboard|consent-view)/,
+    );
+
+    const buildScript = readFileSync(
+      resolve(process.cwd(), "apps/web/build.mjs"),
+      "utf8",
+    );
+    expect(buildScript).toContain("src/shell-entry.ts");
+    expect(buildScript).toContain("__PROOD_VIEWS_CSS_PATH__");
+    expect(buildScript).not.toContain("window.__PROOD_VIEWS_CSS__");
+  });
+});
+
+describe("@prood/web login form preservation across theme changes (PR #18 review)", () => {
+  it("keeps the same form, input values, and error while toggling the theme", async () => {
+    const { win, doc } = await mountMockedShell(async (path) => {
+      if (path === "/api/v1/me") {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+      if (path === "/api/auth/sign-in/email") {
+        return jsonResponse({ error: "INVALID_EMAIL_OR_PASSWORD" }, 401);
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    await waitForCondition(
+      () => doc.querySelector("[data-login-form]") !== null,
+      "login form rendered",
+    );
+
+    const form = doc.querySelector<HTMLFormElement>("[data-login-form]")!;
+    const email = form.querySelector<HTMLInputElement>('input[name="email"]')!;
+    const password = form.querySelector<HTMLInputElement>('input[name="password"]')!;
+    email.value = "alice@example.com";
+    email.dispatchEvent(new win.Event("input") as unknown as Event);
+    password.value = "secret-pass";
+    password.dispatchEvent(new win.Event("input") as unknown as Event);
+    form.dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+
+    await waitForCondition(
+      () =>
+        doc.querySelector("[data-auth-feedback]")?.textContent ===
+        "Invalid email or password.",
+      "sign-in error displayed",
+    );
+
+    const formAfterError = doc.querySelector<HTMLFormElement>("[data-login-form]")!;
+    const emailAfterError = formAfterError.querySelector<HTMLInputElement>(
+      'input[name="email"]',
+    )!;
+    const passwordAfterError = formAfterError.querySelector<HTMLInputElement>(
+      'input[name="password"]',
+    )!;
+    expect(emailAfterError.value).toBe("alice@example.com");
+    expect(passwordAfterError.value).toBe("secret-pass");
+    expect(doc.querySelector("[data-auth-feedback]")?.textContent).toBe(
+      "Invalid email or password.",
+    );
+
+    const toggle = doc.querySelector<HTMLButtonElement>("[data-theme-toggle]")!;
+    expect(toggle.getAttribute("aria-label")).toBe("Switch to dark theme");
+    toggle.click();
+
+    expect(doc.querySelector("[data-login-form]")).toBe(formAfterError);
+    expect(
+      doc.querySelector<HTMLInputElement>('input[name="email"]')!.value,
+    ).toBe("alice@example.com");
+    expect(
+      doc.querySelector<HTMLInputElement>('input[name="password"]')!.value,
+    ).toBe("secret-pass");
+    expect(doc.querySelector("[data-auth-feedback]")?.textContent).toBe(
+      "Invalid email or password.",
+    );
+
+    expect(toggle.getAttribute("data-theme-state")).toBe("dark");
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.getAttribute("aria-label")).toBe("Switch to light theme");
+    expect(toggle.textContent).toBe("Dark");
+    expect(win.localStorage.getItem("prood-theme")).toBe("dark");
+
+    toggle.click();
+    expect(toggle.getAttribute("data-theme-state")).toBe("light");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.getAttribute("aria-label")).toBe("Switch to dark theme");
+    expect(toggle.textContent).toBe("Light");
+    expect(win.localStorage.getItem("prood-theme")).toBe("light");
+    expect(doc.querySelector("[data-login-form]")).toBe(formAfterError);
+  });
+
+  it("keeps an in-flight sign-in attached across theme and locale renders, then resets after sign-out", async () => {
+    let meCalls = 0;
+    let resolveSignIn!: (response: Response) => void;
+    const signInPending = new Promise<Response>((resolve) => {
+      resolveSignIn = resolve;
+    });
+
+    const { win, doc, shell } = await mountMockedShell(async (path, init) => {
+      if (path === "/api/v1/me") {
+        meCalls += 1;
+        if (meCalls === 1) {
+          return jsonResponse({ error: "unauthorized" }, 401);
+        }
+        return jsonResponse(sampleProfile());
+      }
+      if (path === "/api/auth/sign-in/email") {
+        return signInPending;
+      }
+      if (path === "/api/auth/sign-out" && init?.method === "POST") {
+        return new Response(null, { status: 200 });
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${path}`);
+    });
+
+    await waitForCondition(
+      () => doc.querySelector("[data-login-form]") !== null,
+      "login form rendered",
+    );
+
+    const loginHost = doc.querySelector("prood-login-form")!;
+    const form = doc.querySelector<HTMLFormElement>("[data-login-form]")!;
+    const email = form.querySelector<HTMLInputElement>('input[name="email"]')!;
+    const password = form.querySelector<HTMLInputElement>('input[name="password"]')!;
+    email.value = "alice@example.com";
+    email.dispatchEvent(new win.Event("input") as unknown as Event);
+    password.value = "secret-pass";
+    password.dispatchEvent(new win.Event("input") as unknown as Event);
+    form.dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+    await flushUiTicks(2);
+
+    doc.querySelector<HTMLButtonElement>("[data-theme-toggle]")!.click();
+    expect(doc.documentElement.dataset.theme).toBe("dark");
+
+    await shell.setLocale("ja");
+    expect(doc.querySelector("prood-login-form")).toBe(loginHost);
+    expect(doc.querySelector<HTMLInputElement>('input[name="email"]')!.value).toBe(
+      "alice@example.com",
+    );
+
+    resolveSignIn(jsonResponse({ token: "session-token" }));
+    await waitForCondition(
+      () => shell.getAuthState() === "authenticated",
+      "shell receives prood-authenticated from the preserved login form",
+    );
+    expect(meCalls).toBe(2);
+    expect(doc.querySelector("[data-login-form]")).toBeNull();
+
+    const signedOut = await shell.signOut();
+    expect(signedOut).toBe(true);
+    await waitForCondition(
+      () => doc.querySelector("[data-login-form]") !== null,
+      "a fresh login form is rendered after sign-out",
+    );
+
+    expect(doc.querySelector("prood-login-form")).not.toBe(loginHost);
+    expect(doc.querySelector<HTMLInputElement>('input[name="email"]')!.value).toBe("");
+    expect(
+      doc.querySelector<HTMLInputElement>('input[name="password"]')!.value,
+    ).toBe("");
+    expect(doc.querySelector("[data-auth-feedback]")).toBeNull();
+  });
+});
+
+describe("@prood/web theme with unavailable localStorage (PR #18 review)", () => {
+  it("survives a throwing localStorage getter in helpers and during shell mount", async () => {
+    vi.resetModules();
+    const win = new Window({ url: "http://127.0.0.1:3000/" });
+    const doc = win.document as unknown as Document;
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("HTMLElement", win.HTMLElement);
+    vi.stubGlobal("HTMLInputElement", win.HTMLInputElement);
+    vi.stubGlobal("HTMLTextAreaElement", win.HTMLTextAreaElement);
+    vi.stubGlobal("HTMLSelectElement", win.HTMLSelectElement);
+    vi.stubGlobal("HTMLDialogElement", win.HTMLDialogElement);
+    vi.stubGlobal("Element", win.Element);
+    vi.stubGlobal("Node", win.Node);
+    vi.stubGlobal("Event", win.Event);
+    vi.stubGlobal("KeyboardEvent", win.KeyboardEvent);
+    vi.stubGlobal("CustomEvent", win.CustomEvent);
+    vi.stubGlobal("customElements", win.customElements);
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const raw = typeof input === "string" ? input : input.toString();
+      const path = new URL(raw, "http://127.0.0.1:3000").pathname;
+      if (path === "/api/v1/me") {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+      throw new Error(`Unexpected request: GET ${path}`);
+    });
+
+    const originalStorage = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "localStorage",
+    );
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      get() {
+        throw new DOMException("Storage access denied", "SecurityError");
+      },
+    });
+
+    try {
+      expect(() => getStoredTheme()).not.toThrow();
+      expect(getStoredTheme()).toBeNull();
+
+      expect(() => applyStoredTheme()).not.toThrow();
+      expect(applyStoredTheme()).toBe("light");
+      expect(doc.documentElement.dataset.theme).toBe("light");
+
+      expect(() => setTheme("dark")).not.toThrow();
+      expect(doc.documentElement.dataset.theme).toBe("dark");
+
+      expect(() => toggleTheme()).not.toThrow();
+      expect(doc.documentElement.dataset.theme).toBe("light");
+
+      const web = await import("@prood/web");
+      const shell = doc.createElement("prood-shell") as unknown as InstanceType<
+        typeof web.ProodShellElement
+      >;
+      expect(() => doc.body.appendChild(shell as unknown as Node)).not.toThrow();
+
+      await waitForCondition(
+        () =>
+          doc.querySelector("[data-theme-toggle]") !== null &&
+          shell.getAuthState() === "unauthenticated",
+        "shell mounted without storage access",
+      );
+
+      const toggle = doc.querySelector<HTMLButtonElement>("[data-theme-toggle]")!;
+      expect(toggle.getAttribute("data-theme-state")).toBe("light");
+      expect(() => toggle.click()).not.toThrow();
+      expect(doc.documentElement.dataset.theme).toBe("dark");
+      expect(toggle.getAttribute("data-theme-state")).toBe("dark");
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      expect(toggle.getAttribute("aria-label")).toBe("Switch to light theme");
+
+      shell.remove();
+    } finally {
+      if (originalStorage) {
+        Object.defineProperty(globalThis, "localStorage", originalStorage);
+      } else {
+        delete (globalThis as { localStorage?: unknown }).localStorage;
+      }
+    }
+  });
+});

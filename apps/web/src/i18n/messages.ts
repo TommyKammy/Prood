@@ -7,6 +7,14 @@ import {
 
 export { enMessages, type MessageCatalog, type MessageKey, type PartialMessageCatalog } from "./en.js";
 
+export {
+  createShellI18n,
+  shellEnMessages,
+  type ShellCatalog,
+  type ShellI18nInstance,
+  type ShellMessageKey,
+} from "./shell-i18n.js";
+
 export interface I18nOptions {
   locale?: LocaleCode;
   catalogs?: Record<string, PartialMessageCatalog>;

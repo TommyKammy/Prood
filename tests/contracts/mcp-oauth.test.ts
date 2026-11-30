@@ -882,16 +882,49 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
     const consentUrl = new URL(signInJson.url!, server.baseURL);
     expect(consentUrl.pathname).toBe("/oauth/consent");
 
-    // Verify mounted web shell assets serve /oauth/consent, /shell.js, /shell.css with security headers
+    // Verify mounted web shell assets serve /oauth/consent with hashed asset
+    // URLs, immutable caching for hashed assets, and stable compatibility routes.
     const consentPageRes = await fetch(consentUrl.toString());
     expect(consentPageRes.status).toBe(200);
     expect(consentPageRes.headers.get("x-frame-options")).toBe("DENY");
-    expect(await consentPageRes.text()).toContain('src="/shell.js"');
+    const consentHtml = await consentPageRes.text();
+    const hashedShellJsMatch = consentHtml.match(
+      /src="(\/assets\/shell-[A-Za-z0-9_-]+\.js)"/,
+    );
+    const hashedShellCssMatch = consentHtml.match(
+      /href="(\/assets\/shell-[A-Za-z0-9_-]+\.css)"/,
+    );
+    expect(hashedShellJsMatch).not.toBeNull();
+    expect(hashedShellCssMatch).not.toBeNull();
+
+    const hashedShellJsRes = await fetch(
+      `${server.baseURL}${hashedShellJsMatch![1]}`,
+    );
+    expect(hashedShellJsRes.status).toBe(200);
+    expect(hashedShellJsRes.headers.get("content-type")).toContain(
+      "javascript",
+    );
+    expect(hashedShellJsRes.headers.get("cache-control")).toContain(
+      "immutable",
+    );
+
+    const hashedShellCssRes = await fetch(
+      `${server.baseURL}${hashedShellCssMatch![1]}`,
+    );
+    expect(hashedShellCssRes.status).toBe(200);
+    expect(hashedShellCssRes.headers.get("content-type")).toContain("text/css");
+    expect(hashedShellCssRes.headers.get("cache-control")).toContain(
+      "immutable",
+    );
 
     const shellJsRes = await fetch(`${server.baseURL}/shell.js`);
     expect(shellJsRes.status).toBe(200);
+    expect(shellJsRes.headers.get("content-type")).toContain("javascript");
+    expect((await shellJsRes.text()).length).toBeGreaterThan(0);
     const shellCssRes = await fetch(`${server.baseURL}/shell.css`);
     expect(shellCssRes.status).toBe(200);
+    expect(shellCssRes.headers.get("content-type")).toContain("text/css");
+    expect((await shellCssRes.text()).length).toBeGreaterThan(0);
 
     // 4. Approve consent and exchange code for JWT token
     const consentRes = await fetch(`${server.baseURL}/api/auth/oauth2/consent`, {

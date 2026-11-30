@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import type { AuthPort, AuthSessionInfo, UnitOfWork } from "@prood/application";
 import { CONTRACT_VERSION } from "@prood/contracts";
@@ -11,6 +12,48 @@ import {
   resolveServerConfig,
   shutdownServerResources,
 } from "@prood/server";
+
+const SHELL_JS_SOURCE = `export const shell = "ready";\n${"console.log('shell');\n".repeat(64)}`;
+const SHELL_CSS_SOURCE = `:root{--shell-bg:#fff}\n${".shell{display:block}\n".repeat(64)}`;
+const CHUNK_JS_SOURCE = `export const settings = "settings";\n${"export const value = 1;\n".repeat(64)}`;
+
+interface WebDistFixture {
+  dir: string;
+  contents: Map<string, string>;
+}
+
+function createWebDistFixture(): WebDistFixture {
+  const dir = mkdtempSync(join(tmpdir(), "prood-web-shell-"));
+  const contents = new Map<string, string>();
+  const write = (relativePath: string, value: string) => {
+    const fullPath = join(dir, relativePath);
+    mkdirSync(dirname(fullPath), { recursive: true });
+    writeFileSync(fullPath, value);
+    contents.set(relativePath, value);
+  };
+
+  write(
+    "index.html",
+    '<!doctype html><html><head><link rel="stylesheet" href="/assets/shell-ABC123.css" /></head><body><script type="module" src="/assets/shell-ABC123.js"></script></body></html>',
+  );
+  write("automation.html", "<!doctype html><html><body>automation review</body></html>");
+  write("studio.html", "<!doctype html><html><body>automation studio</body></html>");
+  write("shell.js", "console.log('compat shell');");
+  write("shell.css", "body{margin:0}");
+  write("automation.js", "console.log('compat automation');");
+  write("studio.js", "console.log('compat studio');");
+  write("assets/shell-ABC123.js", SHELL_JS_SOURCE);
+  write("assets/shell-ABC123.css", SHELL_CSS_SOURCE);
+  write("chunks/settings-ABC123.js", CHUNK_JS_SOURCE);
+  return { dir, contents };
+}
+
+function createAssetTestApp() {
+  return createApp({
+    clock: { now: () => new Date("2026-11-30T09:00:00.000Z") },
+    dbHealth: { driver: "sqlite", ping: async () => ({ ok: true }) },
+  });
+}
 
 describe("@prood/server Web-Standard app", () => {
   it("handles /healthz and /api/v1/health via Fetch Request/Response without Node HTTP", async () => {
@@ -466,6 +509,293 @@ describe("@prood/server Web-Standard app", () => {
       expect((await rootApp.request("/chunks/missing-000.js")).status).toBe(404);
     } finally {
       rmSync(assetDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("@prood/server web shell static assets", () => {
+  it("serves preloaded assets from memory with real br/gzip compression and conditional 304 responses", async () => {
+    const fixture = createWebDistFixture();
+    try {
+      const rootApp = createAssetTestApp();
+      mountWebShellAssets(rootApp, fixture.dir);
+
+      const assetPath = "/assets/shell-ABC123.js";
+      const source = fixture.contents.get("assets/shell-ABC123.js")!;
+
+      const brRes = await rootApp.request(assetPath, {
+        headers: { "accept-encoding": "br, gzip" },
+      });
+      expect(brRes.status).toBe(200);
+      expect(brRes.headers.get("content-encoding")).toBe("br");
+      expect(brRes.headers.get("vary")).toContain("Accept-Encoding");
+      expect(brRes.headers.get("cache-control")).toBe(
+        "public, max-age=31536000, immutable",
+      );
+      expect(brRes.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(brRes.headers.get("content-type")).toContain("javascript");
+      const etag = brRes.headers.get("etag");
+      expect(etag).toBeTruthy();
+      expect(etag!.startsWith('W/"')).toBe(true);
+      const brBody = Buffer.from(await brRes.arrayBuffer());
+      expect(brBody.equals(Buffer.from(source))).toBe(false);
+      expect(brotliDecompressSync(brBody).toString("utf8")).toBe(source);
+
+      const gzipRes = await rootApp.request(assetPath, {
+        headers: { "accept-encoding": "gzip" },
+      });
+      expect(gzipRes.status).toBe(200);
+      expect(gzipRes.headers.get("content-encoding")).toBe("gzip");
+      expect(gzipRes.headers.get("vary")).toContain("Accept-Encoding");
+      expect(gzipRes.headers.get("etag")).toBe(etag);
+      expect(
+        gunzipSync(Buffer.from(await gzipRes.arrayBuffer())).toString("utf8"),
+      ).toBe(source);
+
+      const identityRes = await rootApp.request(assetPath, {
+        headers: { "accept-encoding": "identity" },
+      });
+      expect(identityRes.status).toBe(200);
+      expect(identityRes.headers.get("content-encoding")).toBeNull();
+      expect(identityRes.headers.get("vary")).toContain("Accept-Encoding");
+      expect(await identityRes.text()).toBe(source);
+
+      const brDisabledRes = await rootApp.request(assetPath, {
+        headers: { "accept-encoding": "br;q=0, gzip" },
+      });
+      expect(brDisabledRes.status).toBe(200);
+      expect(brDisabledRes.headers.get("content-encoding")).toBe("gzip");
+      expect(
+        gunzipSync(
+          Buffer.from(await brDisabledRes.arrayBuffer()),
+        ).toString("utf8"),
+      ).toBe(source);
+
+      const gzipPreferredRes = await rootApp.request(assetPath, {
+        headers: { "accept-encoding": "br;q=0.5, gzip;q=1.0" },
+      });
+      expect(gzipPreferredRes.status).toBe(200);
+      expect(gzipPreferredRes.headers.get("content-encoding")).toBe("gzip");
+      expect(
+        gunzipSync(
+          Buffer.from(await gzipPreferredRes.arrayBuffer()),
+        ).toString("utf8"),
+      ).toBe(source);
+
+      const conditionalRes = await rootApp.request(assetPath, {
+        headers: { "if-none-match": etag!, "accept-encoding": "br" },
+      });
+      expect(conditionalRes.status).toBe(304);
+      expect(await conditionalRes.text()).toBe("");
+      expect(conditionalRes.headers.get("etag")).toBe(etag);
+      expect(conditionalRes.headers.get("vary")).toContain("Accept-Encoding");
+      expect(conditionalRes.headers.get("cache-control")).toBe(
+        "public, max-age=31536000, immutable",
+      );
+      expect(conditionalRes.headers.get("x-content-type-options")).toBe(
+        "nosniff",
+      );
+
+      // Assets preloaded at mount stay available when the disk copies vanish
+      // (for example during a rolling deploy replacing the dist directory).
+      rmSync(join(fixture.dir, "assets", "shell-ABC123.js"));
+      rmSync(join(fixture.dir, "index.html"));
+
+      const cachedAssetRes = await rootApp.request(assetPath, {
+        headers: { "accept-encoding": "identity" },
+      });
+      expect(cachedAssetRes.status).toBe(200);
+      expect(await cachedAssetRes.text()).toBe(source);
+
+      const cachedHtmlRes = await rootApp.request("/");
+      expect(cachedHtmlRes.status).toBe(200);
+      expect(cachedHtmlRes.headers.get("x-frame-options")).toBe("DENY");
+      expect(cachedHtmlRes.headers.get("content-security-policy")).toContain(
+        "frame-ancestors 'none'",
+      );
+      expect(await cachedHtmlRes.text()).toContain("/assets/shell-ABC123.js");
+    } finally {
+      rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("serves hashed assets and chunks immutably and loads hashed files added after mount", async () => {
+    const fixture = createWebDistFixture();
+    try {
+      const rootApp = createAssetTestApp();
+      mountWebShellAssets(rootApp, fixture.dir);
+
+      const cachedExpectations: Array<{
+        path: string;
+        key: string;
+        contentType: string;
+      }> = [
+        {
+          path: "/assets/shell-ABC123.js",
+          key: "assets/shell-ABC123.js",
+          contentType: "application/javascript",
+        },
+        {
+          path: "/assets/shell-ABC123.css",
+          key: "assets/shell-ABC123.css",
+          contentType: "text/css",
+        },
+        {
+          path: "/chunks/settings-ABC123.js",
+          key: "chunks/settings-ABC123.js",
+          contentType: "application/javascript",
+        },
+      ];
+      for (const expected of cachedExpectations) {
+        const res = await rootApp.request(expected.path, {
+          headers: { "accept-encoding": "gzip" },
+        });
+        expect(res.status).toBe(200);
+        expect(res.headers.get("content-type")).toContain(expected.contentType);
+        expect(res.headers.get("cache-control")).toBe(
+          "public, max-age=31536000, immutable",
+        );
+        expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+        expect(
+          gunzipSync(Buffer.from(await res.arrayBuffer())).toString("utf8"),
+        ).toBe(fixture.contents.get(expected.key));
+      }
+
+      // New hashed files that appear after mount (rolling deploy) are loaded,
+      // compressed, and cached on demand instead of returning 404.
+      const newChunkSource = `export const fresh = "chunk";\n${"export const x = 2;\n".repeat(64)}`;
+      const newChunkPath = join(fixture.dir, "chunks", "newchunk-XYZ789.js");
+      writeFileSync(newChunkPath, newChunkSource);
+      const newChunkRes = await rootApp.request(
+        "/chunks/newchunk-XYZ789.js",
+        { headers: { "accept-encoding": "br" } },
+      );
+      expect(newChunkRes.status).toBe(200);
+      expect(newChunkRes.headers.get("content-encoding")).toBe("br");
+      expect(newChunkRes.headers.get("cache-control")).toBe(
+        "public, max-age=31536000, immutable",
+      );
+      expect(
+        brotliDecompressSync(
+          Buffer.from(await newChunkRes.arrayBuffer()),
+        ).toString("utf8"),
+      ).toBe(newChunkSource);
+
+      const newViewsCssSource = `.views-late{display:block}\n${".late{display:block}\n".repeat(64)}`;
+      const newViewsCssPath = join(
+        fixture.dir,
+        "assets",
+        "views-XYZ789.css",
+      );
+      writeFileSync(newViewsCssPath, newViewsCssSource);
+      const newViewsCssRes = await rootApp.request(
+        "/assets/views-XYZ789.css",
+        { headers: { "accept-encoding": "gzip" } },
+      );
+      expect(newViewsCssRes.status).toBe(200);
+      expect(newViewsCssRes.headers.get("content-type")).toContain("text/css");
+      expect(newViewsCssRes.headers.get("cache-control")).toBe(
+        "public, max-age=31536000, immutable",
+      );
+      expect(
+        gunzipSync(
+          Buffer.from(await newViewsCssRes.arrayBuffer()),
+        ).toString("utf8"),
+      ).toBe(newViewsCssSource);
+
+      // On-demand loads are cached too, so a later disk removal keeps working.
+      rmSync(newChunkPath);
+      const newChunkCachedRes = await rootApp.request(
+        "/chunks/newchunk-XYZ789.js",
+        { headers: { "accept-encoding": "identity" } },
+      );
+      expect(newChunkCachedRes.status).toBe(200);
+      expect(await newChunkCachedRes.text()).toBe(newChunkSource);
+
+      // Non-hashed asset names remain servable but must never be cached.
+      writeFileSync(
+        join(fixture.dir, "assets", "plain.js"),
+        "export const plain = true;",
+      );
+      const plainRes = await rootApp.request("/assets/plain.js");
+      expect(plainRes.status).toBe(200);
+      expect(plainRes.headers.get("cache-control")).toBe("no-store");
+
+      // Source maps, traversal attempts, and missing assets are rejected.
+      writeFileSync(
+        join(fixture.dir, "assets", "shell-ABC123.js.map"),
+        "{}",
+      );
+      expect(
+        (await rootApp.request("/assets/shell-ABC123.js.map")).status,
+      ).toBe(404);
+      expect(
+        (await rootApp.request("/assets/..%2Findex.html")).status,
+      ).toBe(404);
+      expect(
+        (await rootApp.request("/chunks/..%2F..%2Findex.html")).status,
+      ).toBe(404);
+      expect(
+        (await rootApp.request("/assets/missing-ABC123.js")).status,
+      ).toBe(404);
+      expect(
+        (await rootApp.request("/chunks/newchunk-XYZ789.js.map")).status,
+      ).toBe(404);
+    } finally {
+      rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps HTML security headers on every shell route and compresses compatibility scripts", async () => {
+    const fixture = createWebDistFixture();
+    try {
+      const rootApp = createAssetTestApp();
+      mountWebShellAssets(rootApp, fixture.dir);
+
+      const htmlRoutes = [
+        "/",
+        "/oauth/consent",
+        "/oauth/consent/",
+        "/automation",
+        "/projects/proj_1/automation",
+        "/automation/review",
+      ];
+      for (const route of htmlRoutes) {
+        const res = await rootApp.request(route);
+        expect(res.status).toBe(200);
+        expect(res.headers.get("content-type")).toContain("text/html");
+        expect(res.headers.get("x-frame-options")).toBe("DENY");
+        expect(res.headers.get("content-security-policy")).toContain(
+          "frame-ancestors 'none'",
+        );
+        expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+        expect(res.headers.get("cache-control")).toBe("no-store");
+        expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+        expect(res.headers.get("vary")).toContain("Accept-Encoding");
+        expect(res.headers.get("etag")).toBeTruthy();
+      }
+
+      const compatibilityRoutes = [
+        "/shell.js",
+        "/shell.css",
+        "/automation/studio.js",
+        "/automation/review.js",
+      ];
+      for (const route of compatibilityRoutes) {
+        const res = await rootApp.request(route, {
+          headers: { "accept-encoding": "gzip" },
+        });
+        expect(res.status).toBe(200);
+        expect(res.headers.get("cache-control")).toBe("no-store");
+        expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+        expect(res.headers.get("vary")).toContain("Accept-Encoding");
+        expect(res.headers.get("content-encoding")).toBe("gzip");
+        expect(
+          gunzipSync(Buffer.from(await res.arrayBuffer())).byteLength,
+        ).toBeGreaterThan(0);
+      }
+    } finally {
+      rmSync(fixture.dir, { recursive: true, force: true });
     }
   });
 });
