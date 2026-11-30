@@ -3116,3 +3116,152 @@ describe("@prood/web shell header, theme, and IME shortcuts", () => {
     expect(buildScript).not.toContain("window.__PROOD_VIEWS_CSS__");
   });
 });
+
+describe("@prood/web login form preservation across theme changes (PR #18 review)", () => {
+  it("keeps the same form, input values, and error while toggling the theme", async () => {
+    const { win, doc } = await mountMockedShell(async (path) => {
+      if (path === "/api/v1/me") {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+      if (path === "/api/auth/sign-in/email") {
+        return jsonResponse({ error: "INVALID_EMAIL_OR_PASSWORD" }, 401);
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    await waitForCondition(
+      () => doc.querySelector("[data-login-form]") !== null,
+      "login form rendered",
+    );
+
+    const form = doc.querySelector<HTMLFormElement>("[data-login-form]")!;
+    const email = form.querySelector<HTMLInputElement>('input[name="email"]')!;
+    const password = form.querySelector<HTMLInputElement>('input[name="password"]')!;
+    email.value = "alice@example.com";
+    email.dispatchEvent(new win.Event("input") as unknown as Event);
+    password.value = "secret-pass";
+    password.dispatchEvent(new win.Event("input") as unknown as Event);
+    form.dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+
+    await waitForCondition(
+      () =>
+        doc.querySelector("[data-auth-feedback]")?.textContent ===
+        "Invalid email or password.",
+      "sign-in error displayed",
+    );
+
+    const formAfterError = doc.querySelector<HTMLFormElement>("[data-login-form]")!;
+    const emailAfterError = formAfterError.querySelector<HTMLInputElement>(
+      'input[name="email"]',
+    )!;
+    const passwordAfterError = formAfterError.querySelector<HTMLInputElement>(
+      'input[name="password"]',
+    )!;
+    expect(emailAfterError.value).toBe("alice@example.com");
+    expect(passwordAfterError.value).toBe("secret-pass");
+    expect(doc.querySelector("[data-auth-feedback]")?.textContent).toBe(
+      "Invalid email or password.",
+    );
+
+    const toggle = doc.querySelector<HTMLButtonElement>("[data-theme-toggle]")!;
+    expect(toggle.getAttribute("aria-label")).toBe("Switch to dark theme");
+    toggle.click();
+
+    expect(doc.querySelector("[data-login-form]")).toBe(formAfterError);
+    expect(
+      doc.querySelector<HTMLInputElement>('input[name="email"]')!.value,
+    ).toBe("alice@example.com");
+    expect(
+      doc.querySelector<HTMLInputElement>('input[name="password"]')!.value,
+    ).toBe("secret-pass");
+    expect(doc.querySelector("[data-auth-feedback]")?.textContent).toBe(
+      "Invalid email or password.",
+    );
+
+    expect(toggle.getAttribute("data-theme-state")).toBe("dark");
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.getAttribute("aria-label")).toBe("Switch to light theme");
+    expect(toggle.textContent).toBe("Dark");
+    expect(win.localStorage.getItem("prood-theme")).toBe("dark");
+
+    toggle.click();
+    expect(toggle.getAttribute("data-theme-state")).toBe("light");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.getAttribute("aria-label")).toBe("Switch to dark theme");
+    expect(toggle.textContent).toBe("Light");
+    expect(win.localStorage.getItem("prood-theme")).toBe("light");
+    expect(doc.querySelector("[data-login-form]")).toBe(formAfterError);
+  });
+
+  it("keeps an in-flight sign-in attached across theme and locale renders, then resets after sign-out", async () => {
+    let meCalls = 0;
+    let resolveSignIn!: (response: Response) => void;
+    const signInPending = new Promise<Response>((resolve) => {
+      resolveSignIn = resolve;
+    });
+
+    const { win, doc, shell } = await mountMockedShell(async (path, init) => {
+      if (path === "/api/v1/me") {
+        meCalls += 1;
+        if (meCalls === 1) {
+          return jsonResponse({ error: "unauthorized" }, 401);
+        }
+        return jsonResponse(sampleProfile());
+      }
+      if (path === "/api/auth/sign-in/email") {
+        return signInPending;
+      }
+      if (path === "/api/auth/sign-out" && init?.method === "POST") {
+        return new Response(null, { status: 200 });
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${path}`);
+    });
+
+    await waitForCondition(
+      () => doc.querySelector("[data-login-form]") !== null,
+      "login form rendered",
+    );
+
+    const loginHost = doc.querySelector("prood-login-form")!;
+    const form = doc.querySelector<HTMLFormElement>("[data-login-form]")!;
+    const email = form.querySelector<HTMLInputElement>('input[name="email"]')!;
+    const password = form.querySelector<HTMLInputElement>('input[name="password"]')!;
+    email.value = "alice@example.com";
+    email.dispatchEvent(new win.Event("input") as unknown as Event);
+    password.value = "secret-pass";
+    password.dispatchEvent(new win.Event("input") as unknown as Event);
+    form.dispatchEvent(new win.Event("submit", { cancelable: true }) as unknown as Event);
+    await flushUiTicks(2);
+
+    doc.querySelector<HTMLButtonElement>("[data-theme-toggle]")!.click();
+    expect(doc.documentElement.dataset.theme).toBe("dark");
+
+    await shell.setLocale("ja");
+    expect(doc.querySelector("prood-login-form")).toBe(loginHost);
+    expect(doc.querySelector<HTMLInputElement>('input[name="email"]')!.value).toBe(
+      "alice@example.com",
+    );
+
+    resolveSignIn(jsonResponse({ token: "session-token" }));
+    await waitForCondition(
+      () => shell.getAuthState() === "authenticated",
+      "shell receives prood-authenticated from the preserved login form",
+    );
+    expect(meCalls).toBe(2);
+    expect(doc.querySelector("[data-login-form]")).toBeNull();
+
+    const signedOut = await shell.signOut();
+    expect(signedOut).toBe(true);
+    await waitForCondition(
+      () => doc.querySelector("[data-login-form]") !== null,
+      "a fresh login form is rendered after sign-out",
+    );
+
+    expect(doc.querySelector("prood-login-form")).not.toBe(loginHost);
+    expect(doc.querySelector<HTMLInputElement>('input[name="email"]')!.value).toBe("");
+    expect(
+      doc.querySelector<HTMLInputElement>('input[name="password"]')!.value,
+    ).toBe("");
+    expect(doc.querySelector("[data-auth-feedback]")).toBeNull();
+  });
+});

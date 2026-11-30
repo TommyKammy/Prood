@@ -166,6 +166,7 @@ export class ProodShellElement extends BaseElement {
   private taskListLoadPromise: Promise<void> | null = null;
   private loginFormMod: typeof import("./login-form.js") | null = null;
   private loginFormLoadPromise: Promise<void> | null = null;
+  private loginFormEl: import("./login-form.js").ProodLoginFormElement | null = null;
   private consentViewMod: typeof import("./consent-view.js") | null = null;
   private consentViewLoadPromise: Promise<void> | null = null;
   private sidebarMod: typeof import("./project-sidebar.js") | null = null;
@@ -265,6 +266,7 @@ export class ProodShellElement extends BaseElement {
     this.realtime?.close();
     this.searchPalette?.destroy();
     this.searchPalette = null;
+    this.loginFormEl = null;
     this.shellRoot = null;
   }
 
@@ -1228,9 +1230,42 @@ export class ProodShellElement extends BaseElement {
     return this.shellRoot;
   }
 
+  private updateThemeToggle(button: HTMLButtonElement): void {
+    const theme = getTheme();
+    button.setAttribute("data-theme-state", theme);
+    button.setAttribute("aria-pressed", String(theme === "dark"));
+    button.setAttribute(
+      "aria-label",
+      this.i18n.t(
+        theme === "dark" ? "theme.toggleToLight" : "theme.toggleToDark",
+      ),
+    );
+    button.textContent = this.i18n.t(
+      theme === "dark" ? "theme.dark" : "theme.light",
+    );
+  }
+
+  private createThemeToggle(): HTMLButtonElement {
+    const button = el("button", {
+      type: "button",
+      cls: "prood-btn-secondary prood-theme-toggle",
+      attrs: { "data-theme-toggle": true },
+    });
+    button.addEventListener("click", () => {
+      toggleTheme();
+      this.updateThemeToggle(button);
+    });
+    this.updateThemeToggle(button);
+    return button;
+  }
+
   private render(): void {
     const root = this.ensureMountNodes();
     if (!root) return;
+
+    if (this.authState !== "unauthenticated") {
+      this.loginFormEl = null;
+    }
 
     const savedFocus = this.rtMod?.captureFocusState(root) ?? null;
     const { t, formatTaskCount } = this.i18n;
@@ -1310,26 +1345,7 @@ export class ProodShellElement extends BaseElement {
           )),
     );
 
-    const activeTheme = getTheme();
-    const themeToggle = el("button", {
-      type: "button",
-      cls: "prood-btn-secondary prood-theme-toggle",
-      attrs: {
-        "data-theme-toggle": true,
-        "data-theme-state": activeTheme,
-        "aria-pressed": String(activeTheme === "dark"),
-        "aria-label": t(
-          activeTheme === "dark" ? "theme.toggleToLight" : "theme.toggleToDark",
-        ),
-      },
-      text: t(activeTheme === "dark" ? "theme.dark" : "theme.light"),
-      on: {
-        click: () => {
-          toggleTheme();
-          this.render();
-        },
-      },
-    });
+    const themeToggle = this.createThemeToggle();
 
     const actions = el(
       "div",
@@ -1393,9 +1409,11 @@ export class ProodShellElement extends BaseElement {
 
     if (this.authState === "unauthenticated") {
       if (this.loginFormMod) {
-        const loginForm = new this.loginFormMod.ProodLoginFormElement();
-        loginForm.setI18n(this.i18n);
-        main.appendChild(loginForm);
+        if (!this.loginFormEl) {
+          this.loginFormEl = new this.loginFormMod.ProodLoginFormElement();
+        }
+        this.loginFormEl.setI18n(this.i18n);
+        main.appendChild(this.loginFormEl);
       } else {
         main.appendChild(el("p", { cls: "prood-count", text: t("auth.loading") }));
         void this.ensureLoginForm();
