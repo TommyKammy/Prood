@@ -15,8 +15,8 @@
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "measure:shell": "node scripts/measure-shell.mjs",
     "test:unit": "vitest run --project unit",
-    "test:db:sqlite": "PROOD_TEST_DB=sqlite vitest run --project db-contracts",
-    "test:db:postgres": "PROOD_TEST_DB=postgres vitest run --project db-contracts",
+    "test:db:sqlite": "PROOD_TEST_DB=sqlite vitest run --project db-contracts && PROOD_TEST_DB=sqlite vitest run --project db-sla",
+    "test:db:postgres": "PROOD_TEST_DB=postgres vitest run --project db-contracts && PROOD_TEST_DB=postgres vitest run --project db-sla",
     "admin": "node apps/server/dist/index.js admin",
     "restore": "node apps/server/dist/index.js restore",
     "worker": "node apps/worker/dist/index.js"

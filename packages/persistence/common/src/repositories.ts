@@ -46,6 +46,7 @@ import type {
   RealtimeEventsRepository,
   RealtimeHeadState,
   RealtimeSnapshotState,
+  RenewOutboxLeaseInput,
   TaskIssueKeyView,
   TaskRecord,
   TaskRepository,
@@ -2540,6 +2541,25 @@ export function createKyselyRepositories(
       return updated
         .map(toOutboxEventRecord)
         .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+    },
+
+    async renewLease(input: RenewOutboxLeaseInput): Promise<boolean> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("outbox_events")
+            .set({
+              lease_expires_at: input.leaseExpiresAt,
+            })
+            .where("id", "=", input.id)
+            .where("lease_owner", "=", input.leaseOwner)
+            .where("delivery_status", "=", "leased")
+            .returning("id")
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row !== undefined;
     },
 
     async markDelivered(input: MarkOutboxDeliveredInput): Promise<boolean> {

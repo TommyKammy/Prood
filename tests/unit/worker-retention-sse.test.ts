@@ -343,6 +343,67 @@ describe("createProodWorker (unit)", () => {
     expect(metrics.running).toBe(false);
   });
 
+  it("refreshes expiring outbox batch leases before dispatch and skips lost leases without sending duplicates", async () => {
+    let nowMs = NOW_MS;
+    const clock = { now: () => new Date(nowMs) };
+    const leaseExpiresAt = new Date(NOW_MS + 10_000).toISOString();
+    const batch = [
+      makeOutboxEvent("out_b1", 1, {
+        eventId: "evt_b1" as EventId,
+        deliveryStatus: "leased",
+        leaseOwner: "wrk_batch",
+        leaseExpiresAt,
+      }),
+      makeOutboxEvent("out_b2", 1, {
+        eventId: "evt_b2" as EventId,
+        deliveryStatus: "leased",
+        leaseOwner: "wrk_batch",
+        leaseExpiresAt,
+      }),
+      makeOutboxEvent("out_b3", 1, {
+        eventId: "evt_b3" as EventId,
+        deliveryStatus: "leased",
+        leaseOwner: "wrk_batch",
+        leaseExpiresAt,
+      }),
+    ];
+    const claimNext = vi.fn(async () => batch);
+    const renewLease = vi.fn(async (input: { id: OutboxId }) => input.id === "out_b2");
+    const markDelivered = vi.fn(async () => true);
+    const dispatched: string[] = [];
+    const uow = createFakeUow(
+      createFakeRepos({
+        outbox: { claimNext, renewLease, markDelivered },
+      }),
+    );
+    const worker = createProodWorker({
+      uow,
+      workerId: "wrk_batch",
+      clock,
+      leaseMs: 10_000,
+      outboxDispatcher: async (event) => {
+        dispatched.push(event.id);
+        if (event.id === "out_b1") {
+          // Simulate slow first dispatch crossing half the lease window.
+          nowMs += 6_000;
+        }
+      },
+      onError: () => {},
+    });
+
+    await expect(worker.runOutboxBatchOnce()).resolves.toBe(3);
+    expect(renewLease).toHaveBeenCalledTimes(2);
+    expect(renewLease.mock.calls.map(([input]) => input.id)).toEqual([
+      "out_b2",
+      "out_b3",
+    ]);
+    expect(dispatched).toEqual(["out_b1", "out_b2"]);
+    expect(markDelivered).toHaveBeenCalledTimes(2);
+    const metrics = await worker.getMetrics();
+    expect(metrics.counters.outboxDelivered).toBe(2);
+    expect(metrics.counters.outboxLeaseLost).toBe(1);
+  });
+
   it("releases a transient automation failure so another worker can claim and confirm it", async () => {
     const delivery = makeDelivery("evt_auto_1");
     let pending: Delivery | null = delivery;

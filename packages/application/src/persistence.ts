@@ -663,6 +663,12 @@ export interface MarkOutboxDeliveredInput {
   deliveredAt: string;
 }
 
+export interface RenewOutboxLeaseInput {
+  id: OutboxId;
+  leaseOwner: string;
+  leaseExpiresAt: string;
+}
+
 export interface MarkOutboxRetryInput {
   id: OutboxId;
   leaseOwner: string;
@@ -681,6 +687,7 @@ export interface OutboxRepository {
   listByWorkspace(workspaceId: WorkspaceId): Promise<OutboxEventRecord[]>;
   listAll(): Promise<OutboxEventRecord[]>;
   claimNext?(input: ClaimOutboxInput): Promise<OutboxEventRecord[]>;
+  renewLease?(input: RenewOutboxLeaseInput): Promise<boolean>;
   markDelivered?(input: MarkOutboxDeliveredInput): Promise<boolean>;
   markRetry?(input: MarkOutboxRetryInput): Promise<boolean>;
   getQueueStats?(nowIso: string): Promise<OutboxQueueStats>;

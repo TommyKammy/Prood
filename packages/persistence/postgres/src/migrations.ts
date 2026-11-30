@@ -520,6 +520,7 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS outbox_events_delivery_delivered_idx ON outbox_events (delivery_status, delivered_at)`,
       `CREATE INDEX IF NOT EXISTS automation_deliveries_created_at_idx ON automation_deliveries (created_at)`,
       `CREATE INDEX IF NOT EXISTS automation_receipts_created_at_idx ON automation_receipts (created_at)`,
+      `CREATE INDEX IF NOT EXISTS realtime_events_txid_idx ON realtime_events (txid)`,
     ],
     up: backfillV13Data,
   },

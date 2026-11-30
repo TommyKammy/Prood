@@ -275,6 +275,34 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
 
     counters.outboxClaimed += claimed.length;
     for (const event of claimed) {
+      // Before dispatching each item in the batch, verify/refresh its lease if
+      // more than half the lease window has elapsed so slow earlier dispatches
+      // cannot cause stale copies to be sent after another worker reclaims them.
+      if (event.leaseExpiresAt !== null) {
+        const leaseDeadlineMs = Date.parse(event.leaseExpiresAt);
+        const nowMs = clock.now().getTime();
+        if (
+          Number.isFinite(leaseDeadlineMs) &&
+          leaseDeadlineMs - nowMs <= leaseMs / 2
+        ) {
+          const nextExpiresAt = new Date(nowMs + leaseMs).toISOString();
+          const renewed = await options.uow.run(async (repos) => {
+            if (!repos.outbox.renewLease) {
+              return nowMs < leaseDeadlineMs;
+            }
+            return repos.outbox.renewLease({
+              id: event.id,
+              leaseOwner: workerId,
+              leaseExpiresAt: nextExpiresAt,
+            });
+          });
+          if (!renewed) {
+            counters.outboxLeaseLost += 1;
+            continue;
+          }
+          event.leaseExpiresAt = nextExpiresAt;
+        }
+      }
       try {
         await dispatcher(event);
         const deliveredAt = clock.now().toISOString();
