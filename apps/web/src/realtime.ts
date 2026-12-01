@@ -342,6 +342,8 @@ export interface ShellRealtimeBridgeHost {
   formatTaskNotice(title: string): string;
   /** Returning "reload" refetches the project snapshot (e.g. active filters). */
   onTaskChange?(event: RealtimeChangeEventDto): "reload" | undefined;
+  /** Invoked when the SSE stream requests a full resync. */
+  onResync?(): void;
 }
 
 /**
@@ -395,6 +397,7 @@ export function createShellRealtimeController(
       if (wsId) {
         host.reloadWorkspace(wsId);
       }
+      host.onResync?.();
       if (typeof document !== "undefined") {
         const EventCtor = document.defaultView?.Event ?? Event;
         document.dispatchEvent(new EventCtor("prood:admin-refresh"));

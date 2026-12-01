@@ -96,6 +96,7 @@ export interface TaskPaneOptions {
   project: ProjectDto;
   projects: ProjectDto[];
   getProjects?: () => ProjectDto[];
+  getTasks?: () => readonly TaskDto[];
   i18n: I18nInstance;
   canWrite: boolean;
   onClose: () => void;
@@ -157,6 +158,83 @@ export class TaskPaneController {
     this.element.remove();
   }
 
+  hasUnsavedChanges(): boolean {
+    return this.draftDirty;
+  }
+
+  private isAncestorId(candidateId: TaskPublicId): boolean {
+    const task = this.state?.task;
+    if (!task || !task.parentTaskId) return false;
+    if (task.parentTaskId === candidateId) return true;
+    const known = this.opts.getTasks?.() ?? [];
+    if (known.length === 0) return false;
+    const byId = new Map(known.map((item) => [item.id, item]));
+    const visited = new Set<TaskPublicId>([task.id]);
+    let cursor: TaskPublicId | null = task.parentTaskId;
+    while (cursor && !visited.has(cursor)) {
+      if (cursor === candidateId) return true;
+      visited.add(cursor);
+      cursor = byId.get(cursor)?.parentTaskId ?? null;
+    }
+    return false;
+  }
+
+  /** Reconciles an open pane from a fresh server fetch (e.g. after SSE resync). */
+  async syncFromServer(): Promise<void> {
+    if (this.destroyed || !this.state || this.deleted) return;
+    const res = await getTask(this.opts.taskId);
+    if (this.destroyed || !this.state) return;
+    if (!res.ok) {
+      if (res.code === "NOT_FOUND") {
+        this.deleted = true;
+        this.disableForm();
+      }
+      return;
+    }
+    this.applyReconciledTask(res.data.task);
+  }
+
+  /** Reconciles an open pane against a task present in a freshly loaded snapshot. */
+  reconcileTask(task: TaskDto | null): void {
+    if (this.destroyed || !this.state || this.deleted) return;
+    if (!task) {
+      void this.syncFromServer();
+      return;
+    }
+    this.applyReconciledTask(task);
+  }
+
+  private applyReconciledTask(latest: TaskDto): void {
+    if (!this.state || this.deleted) return;
+    if (this.draftDirty) {
+      if (latest.version !== this.state.baseVersion && !this.remoteUpdate) {
+        this.remoteUpdate = true;
+        this.renderBanners();
+      }
+      return;
+    }
+    const unchanged =
+      latest.version === this.state.baseVersion &&
+      latest.effectiveProjectId === this.project.id &&
+      latest.sortOrder === this.state.task.sortOrder &&
+      latest.statusId === this.state.task.statusId &&
+      latest.assigneeId === this.state.task.assigneeId;
+    if (unchanged) return;
+    const bound = this.rebindProject(latest.effectiveProjectId);
+    if (!bound.ok) {
+      this.error = this.t("error.notFound");
+      this.renderError();
+      return;
+    }
+    this.state = initialTaskPaneState(latest);
+    this.remoteUpdate = false;
+    this.conflictVersion = null;
+    this.renderForm();
+    if (bound.changed) {
+      void this.loadSubtasks();
+    }
+  }
+
   private getAvailableProjects(): ProjectDto[] {
     return this.opts.getProjects?.() ?? this.opts.projects;
   }
@@ -185,6 +263,19 @@ export class TaskPaneController {
   handleRealtimeEvent(event: RealtimeChangeEventDto): void {
     if (this.destroyed || !this.state) return;
     const eventTaskId = event.taskId ?? event.task?.id;
+    if (
+      event.eventType === "task.deleted" &&
+      eventTaskId !== undefined &&
+      eventTaskId !== this.opts.taskId &&
+      this.state.task.parentTaskId !== null
+    ) {
+      if (this.isAncestorId(eventTaskId)) {
+        this.deleted = true;
+        this.disableForm();
+        return;
+      }
+      void this.syncFromServer();
+    }
     if (
       eventTaskId !== this.opts.taskId &&
       (event.task?.parentTaskId === this.opts.taskId ||

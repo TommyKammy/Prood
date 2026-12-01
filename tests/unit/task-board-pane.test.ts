@@ -835,4 +835,115 @@ describe("Board, List and TaskPane review regression guards", () => {
       pane.destroy();
     }
   });
+
+  it("reconciles open pane on resync and marks an open subtask deleted when an ancestor is deleted", async () => {
+    const win = installDom();
+    const projectA = makeProject(prjAId, "A", [
+      { id: stsATodo, projectId: prjAId, name: "To Do", category: "todo", position: 0 },
+    ]);
+    const grandParent = task("tsk_00000000000000000000000030", "a", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      statusId: stsATodo,
+      title: "Grandparent",
+      version: 1,
+    });
+    const parent = task("tsk_00000000000000000000000031", "b", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      parentTaskId: grandParent.id,
+      statusId: stsATodo,
+      title: "Parent",
+      version: 1,
+    });
+    let serverChild = task("tsk_00000000000000000000000032", "c", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      parentTaskId: parent.id,
+      statusId: stsATodo,
+      title: "Child v1",
+      version: 1,
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        if (url.pathname === `/api/v1/tasks/${serverChild.id}`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, task: serverChild });
+        }
+        if (url.pathname.endsWith("/tasks")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, tasks: [] });
+        }
+        if (url.pathname.endsWith("/members")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, members: [] });
+        }
+        throw new Error(`Unexpected request: ${url.pathname}`);
+      }),
+    );
+
+    const pane = new TaskPaneController({
+      taskId: serverChild.id,
+      project: projectA,
+      projects: [projectA],
+      getProjects: () => [projectA],
+      getTasks: () => [grandParent, parent, serverChild],
+      i18n: createI18n(),
+      canWrite: true,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(pane.element);
+    try {
+      await vi.waitFor(() =>
+        expect(pane.element.querySelector("[data-task-pane-title]")).not.toBeNull(),
+      );
+
+      // Clean resync reconciles fresh fields & version
+      serverChild = { ...serverChild, title: "Child v2", version: 2 };
+      await pane.syncFromServer();
+      expect(
+        pane.element.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value,
+      ).toBe("Child v2");
+      expect(
+        pane.element.querySelector("[data-task-pane-version]")?.textContent,
+      ).toContain("2");
+
+      // Dirty resync preserves draft and raises remote-update banner
+      const titleInput = pane.element.querySelector<HTMLInputElement>(
+        "[data-task-pane-title]",
+      )!;
+      titleInput.value = "Local Child Draft";
+      titleInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+      expect(pane.hasUnsavedChanges()).toBe(true);
+
+      serverChild = { ...serverChild, title: "Child v3", version: 3 };
+      await pane.syncFromServer();
+      expect(titleInput.value).toBe("Local Child Draft");
+      expect(
+        pane.element.querySelector("[data-task-pane-remote-update]"),
+      ).not.toBeNull();
+
+      // Ancestor (grandparent) deletion cascades to the open descendant pane
+      pane.handleRealtimeEvent({
+        contractVersion: CONTRACT_VERSION,
+        type: "change",
+        eventId: "evt_gp_del",
+        eventType: "task.deleted",
+        workspaceId: serverChild.workspaceId,
+        projectId: prjAId,
+        taskId: grandParent.id,
+        occurredAt: "2026-11-30T00:05:00.000Z",
+        cursor: "6",
+      });
+      expect(pane.element.querySelector("[data-task-pane-deleted]")).not.toBeNull();
+      expect(titleInput.disabled).toBe(true);
+    } finally {
+      pane.destroy();
+    }
+  });
 });

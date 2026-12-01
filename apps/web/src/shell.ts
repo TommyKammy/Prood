@@ -489,6 +489,9 @@ export class ProodShellElement extends BaseElement {
                 ? "reload"
                 : undefined;
             },
+            onResync: () => {
+              void this.taskPane?.syncFromServer();
+            },
           });
           if (this.authState === "authenticated" && this.activeWorkspaceId) {
             this.realtime.connect(this.activeWorkspaceId);
@@ -668,6 +671,8 @@ export class ProodShellElement extends BaseElement {
     ]);
     if (
       seq !== this.taskPaneSeq ||
+      typeof document === "undefined" ||
+      !this.isConnected ||
       this.activeTaskId !== taskId ||
       this.activeProjectId !== project.id
     ) {
@@ -679,6 +684,7 @@ export class ProodShellElement extends BaseElement {
       project,
       projects: this.projects,
       getProjects: () => this.projects,
+      getTasks: () => this.tasks,
       i18n: this.i18n,
       canWrite: project.myRole !== "viewer",
       onClose: () => this.closeTaskPane(),
@@ -721,6 +727,7 @@ export class ProodShellElement extends BaseElement {
 
   private moveTaskSelection(delta: number): void {
     if (this.tasks.length === 0) return;
+    if (this.taskPane?.hasUnsavedChanges()) return;
     const current = this.tasks.findIndex((task) => task.id === this.activeTaskId);
     const next =
       current < 0
@@ -728,7 +735,12 @@ export class ProodShellElement extends BaseElement {
           ? 0
           : this.tasks.length - 1
         : Math.min(this.tasks.length - 1, Math.max(0, current + delta));
-    this.activeTaskId = this.tasks[next]!.id;
+    const nextId = this.tasks[next]!.id;
+    if (this.taskPane) {
+      void this.openTaskPane(nextId);
+      return;
+    }
+    this.activeTaskId = nextId;
     this.syncUrlState();
     this.render();
   }
@@ -884,7 +896,18 @@ export class ProodShellElement extends BaseElement {
             }),
             onSelectItem: (item) => {
               this.highlightedTaskId = item.task.id;
-              void this.selectProject(item.task.effectiveProjectId, true, true);
+              this.taskFilters = { ...DEFAULT_TASK_FILTERS };
+              void this.selectProject(item.task.effectiveProjectId, true, true).then(
+                () => {
+                  if (
+                    this.isConnected &&
+                    this.highlightedTaskId === item.task.id &&
+                    this.activeProjectId === item.task.effectiveProjectId
+                  ) {
+                    void this.openTaskPane(item.task.id);
+                  }
+                },
+              );
             },
           });
           if (this.authState !== "authenticated" || !this.activeWorkspaceId) {
@@ -1310,6 +1333,10 @@ export class ProodShellElement extends BaseElement {
     }
     if (this.activeTaskId && !this.taskPane) {
       void this.openTaskPane(this.activeTaskId);
+    } else if (this.taskPane && this.taskPaneTaskId && tasksRes.ok && !useFilter) {
+      this.taskPane.reconcileTask(
+        this.tasks.find((item) => item.id === this.taskPaneTaskId) ?? null,
+      );
     }
   }
 
