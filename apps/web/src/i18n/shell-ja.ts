@@ -8,6 +8,7 @@ export const shellJaMessages = {
   "app.name": "Prood",
   "nav.list": "一覧",
   "nav.board": "ボード",
+  "nav.dashboard": "ダッシュボード",
   "nav.search": "検索",
   "nav.settings": "設定",
   "nav.audit": "監査",

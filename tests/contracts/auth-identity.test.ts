@@ -191,8 +191,8 @@ describe(`Better Auth, Prood users & workspace memberships (${targetDb})`, () =>
 
     const v3 = await db.migrate();
     expect(v3).toEqual({
-      appliedVersions: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
-      currentVersion: 13,
+      appliedVersions: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+      currentVersion: 14,
     });
 
     const loaded = await db.uow.run((repos) => repos.workspaces.findById(wksId));

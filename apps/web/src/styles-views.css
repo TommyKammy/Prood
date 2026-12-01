@@ -3,6 +3,8 @@
  * task list/table, settings panel, search dialog, copy controls).
  */
 
+@import "@prood/feature-dashboard/browser/styles.css";
+
 .prood-btn-compact {
   padding: 0.25rem 0.55rem;
   font-size: 0.75rem;

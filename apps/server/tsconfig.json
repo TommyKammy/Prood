@@ -14,6 +14,7 @@
     { "path": "../../packages/integrations/better-auth" },
     { "path": "../../packages/integrations/fastmcp" },
     { "path": "../../packages/integrations/retraced" },
+    { "path": "../../packages/features/dashboard" },
     { "path": "../worker" }
   ],
   "include": ["src"]

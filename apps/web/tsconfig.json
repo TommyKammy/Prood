@@ -8,7 +8,8 @@
   },
   "references": [
     { "path": "../../packages/domain" },
-    { "path": "../../packages/contracts" }
+    { "path": "../../packages/contracts" },
+    { "path": "../../packages/features/dashboard" }
   ],
   "include": ["src"]
 }

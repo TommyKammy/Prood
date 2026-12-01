@@ -20,6 +20,9 @@ import type {
   CreateUserInput,
   CreateWorkspaceInput,
   CreateWorkspaceInvitationInput,
+  DashboardLayoutRecord,
+  DashboardRepository,
+  DashboardTaskAggregateRecord,
   IdempotencyRecord,
   IdempotencyRepository,
   InstanceSettingsRecord,
@@ -55,6 +58,7 @@ import type {
   UpdateIssueKeyNamespaceInput,
   UpdateProjectStatusInput,
   UpdateTaskInput,
+  UpsertDashboardLayoutInput,
   UpsertProjectMembershipInput,
   UpsertWorkspaceSettingsInput,
   UserRecord,
@@ -93,6 +97,7 @@ import {
   type SignupMode,
   type StatusCategory,
   type StatusId,
+  type TaskDueBucket,
   type TaskPublicId,
   type UserId,
   type WorkspaceId,
@@ -101,6 +106,7 @@ import {
 import type {
   AuthIdentityTable,
   BootstrapTokenTable,
+  DashboardLayoutTable,
   IdempotencyRecordTable,
   InstanceSettingsTable,
   IssueKeyNamespaceTable,
@@ -122,6 +128,7 @@ import type {
 import {
   buildProjectTaskScopeCondition,
   buildTaskFilterCondition,
+  TASK_FILTER_TASK_ALIAS,
 } from "./task-filter.js";
 
 type DbExecutor = Kysely<ProodDatabase> | Transaction<ProodDatabase>;
@@ -401,6 +408,19 @@ function toWorkspaceInvitationRecord(
     acceptedByUserId: row.accepted_by_user_id as UserId | null,
     revokedAt: row.revoked_at,
     createdAt: row.created_at,
+  };
+}
+
+function toDashboardLayoutRecord(
+  row: DashboardLayoutTable,
+): DashboardLayoutRecord {
+  return {
+    workspaceId: row.workspace_id as WorkspaceId,
+    projectId: row.project_id as ProjectId,
+    userId: row.user_id as UserId,
+    layoutJson: row.layout_json,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
 
@@ -4392,6 +4412,194 @@ export function createKyselyRepositories(
     },
   };
 
+  const dashboard: DashboardRepository = {
+    async aggregateProjectTasks(
+      projectId: ProjectId,
+      filter: ResolvedTaskFilter,
+    ): Promise<DashboardTaskAggregateRecord> {
+      const scope = () =>
+        buildProjectTaskScopeCondition(
+          projectId,
+          filter.includeSubtasks,
+          driver,
+        );
+      const baseFilter: ResolvedTaskFilter = {
+        ...filter,
+        status: null,
+        assignee: null,
+        dueBuckets: [],
+        completion: "all",
+      };
+      const countFor = async (scopedFilter: ResolvedTaskFilter): Promise<number> => {
+        const row = await runQuery(
+          () =>
+            executor
+              .selectFrom("tasks")
+              .leftJoin(
+                "project_statuses",
+                "project_statuses.id",
+                "tasks.status_id",
+              )
+              .select(sql<number>`count(*)`.as("count"))
+              .where(buildTaskFilterCondition(scopedFilter))
+              .where(scope())
+              .executeTakeFirstOrThrow(),
+          mapError,
+          assertActive,
+        );
+        return Number(row.count);
+      };
+
+      const statusRows = await runQuery(
+        () =>
+          executor
+            .selectFrom("tasks")
+            .leftJoin(
+              "project_statuses",
+              "project_statuses.id",
+              "tasks.status_id",
+            )
+            .select([
+              sql<string | null>`${sql.ref(
+                `${TASK_FILTER_TASK_ALIAS}.status_id`,
+              )}`.as("status_id"),
+              sql<number>`count(*)`.as("count"),
+            ])
+            .where(buildTaskFilterCondition(baseFilter))
+            .where(scope())
+            .groupBy(sql.ref(`${TASK_FILTER_TASK_ALIAS}.status_id`))
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      const assigneeRows = await runQuery(
+        () =>
+          executor
+            .selectFrom("tasks")
+            .leftJoin(
+              "project_statuses",
+              "project_statuses.id",
+              "tasks.status_id",
+            )
+            .select([
+              sql<string | null>`${sql.ref(
+                `${TASK_FILTER_TASK_ALIAS}.assignee_id`,
+              )}`.as("assignee_id"),
+              sql<number>`count(*)`.as("count"),
+            ])
+            .where(buildTaskFilterCondition(baseFilter))
+            .where(scope())
+            .groupBy(sql.ref(`${TASK_FILTER_TASK_ALIAS}.assignee_id`))
+            .execute(),
+        mapError,
+        assertActive,
+      );
+
+      const totalTasks = await countFor(baseFilter);
+      const openTasks = await countFor({
+        ...baseFilter,
+        completion: "incomplete",
+      });
+      const completedTasks = await countFor({
+        ...baseFilter,
+        completion: "completed",
+      });
+      const dueBucketCounts: Record<TaskDueBucket, number> = {
+        overdue: 0,
+        today: 0,
+        next_7_days: 0,
+        later: 0,
+        none: 0,
+      };
+      for (const bucket of Object.keys(dueBucketCounts) as TaskDueBucket[]) {
+        dueBucketCounts[bucket] = await countFor({
+          ...baseFilter,
+          dueBuckets: [bucket],
+        });
+      }
+
+      return {
+        totalTasks,
+        openTasks,
+        completedTasks,
+        statusCounts: statusRows.map((row) => ({
+          statusId: row.status_id as StatusId | null,
+          count: Number(row.count),
+        })),
+        dueBucketCounts,
+        assigneeCounts: assigneeRows.map((row) => ({
+          assigneeId: row.assignee_id as UserId | null,
+          count: Number(row.count),
+        })),
+      };
+    },
+
+    async findLayout(
+      projectId: ProjectId,
+      userId: UserId,
+    ): Promise<DashboardLayoutRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("dashboard_layouts")
+            .selectAll()
+            .where("project_id", "=", projectId)
+            .where("user_id", "=", userId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toDashboardLayoutRecord(row) : null;
+    },
+
+    async upsertLayout(
+      input: UpsertDashboardLayoutInput,
+    ): Promise<DashboardLayoutRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("dashboard_layouts")
+            .values({
+              workspace_id: input.workspaceId,
+              project_id: input.projectId,
+              user_id: input.userId,
+              layout_json: input.layoutJson,
+              created_at: input.createdAt,
+              updated_at: input.updatedAt,
+            })
+            .onConflict((oc) =>
+              oc.columns(["project_id", "user_id"]).doUpdateSet({
+                workspace_id: input.workspaceId,
+                layout_json: input.layoutJson,
+                updated_at: input.updatedAt,
+              }),
+            )
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toDashboardLayoutRecord(row);
+    },
+
+    async deleteLayout(
+      projectId: ProjectId,
+      userId: UserId,
+    ): Promise<boolean> {
+      const result = await runQuery(
+        () =>
+          executor
+            .deleteFrom("dashboard_layouts")
+            .where("project_id", "=", projectId)
+            .where("user_id", "=", userId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numDeletedRows) > 0;
+    },
+  };
+
   return {
     automation,
     driver,
@@ -4402,6 +4610,7 @@ export function createKyselyRepositories(
     projects,
     statuses,
     tasks,
+    dashboard,
     issueKeys,
     outbox,
     idempotency,

@@ -216,6 +216,15 @@ export interface TaskTable {
   updated_at: string;
 }
 
+export interface DashboardLayoutTable {
+  workspace_id: string;
+  project_id: string;
+  user_id: string;
+  layout_json: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface TaskIssueKeyTable {
   task_id: string;
   namespace_id: string;
@@ -402,6 +411,7 @@ export interface ProodDatabase {
   project_memberships: ProjectMembershipTable;
   project_statuses: ProjectStatusTable;
   tasks: TaskTable;
+  dashboard_layouts: DashboardLayoutTable;
   issue_key_namespaces: IssueKeyNamespaceTable;
   issue_key_counters: IssueKeyCounterTable;
   issue_key_prefixes: IssueKeyPrefixTable;

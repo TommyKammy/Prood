@@ -623,7 +623,7 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
 
     const dbV11 = ctx.openClient();
     const upgraded = await dbV11.migrate();
-    expect(upgraded).toEqual({ appliedVersions: [11, 12, 13], currentVersion: 13 });
+    expect(upgraded).toEqual({ appliedVersions: [11, 12, 13, 14], currentVersion: 14 });
 
     const { topTasks, subtasks, settings, retention } = await dbV11.uow.run(
       async (repos) => ({

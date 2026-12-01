@@ -13,6 +13,7 @@ export * from "./realtime-cursor.js";
 export * from "./realtime.js";
 export * from "./retention.js";
 export * from "./work.js";
+export { resolveActorProjectRole } from "./work-helpers.js";
 
 export interface Clock {
   now(): Date;
