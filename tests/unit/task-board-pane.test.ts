@@ -1939,4 +1939,181 @@ describe("Board, List and TaskPane review regression guards", () => {
       pane.destroy();
     }
   });
+
+  it("disables Clear due and completion toggle during project move and restores mounted Save button after failed PATCH across SSE rerender (4748523716 / 4748523725)", async () => {
+    const win = installDom();
+    const projectA = makeProject(prjAId, "A", [
+      { id: stsATodo, projectId: prjAId, name: "To Do", category: "todo", position: 0 },
+    ]);
+    const projectB = makeProject(prjBId, "B", [
+      { id: stsBDoing, projectId: prjBId, name: "Doing B", category: "in_progress", position: 0 },
+    ]);
+    const t1 = task("tsk_00000000000000000000000090", "a", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      statusId: stsATodo,
+      dueOn: "2026-12-20",
+      title: "Move & Save Lock Task",
+      version: 1,
+      updatedAt: "2026-11-30T00:01:00.000Z",
+    });
+
+    let resolveMove!: (res: Response) => void;
+    const moveDeferred = new Promise<Response>((resolve) => {
+      resolveMove = resolve;
+    });
+    let resolvePatch!: (res: Response) => void;
+    const patchDeferred = new Promise<Response>((resolve) => {
+      resolvePatch = resolve;
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        const method = init?.method ?? "GET";
+        if (method === "GET" && url.pathname === `/api/v1/tasks/${t1.id}`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, task: t1 });
+        }
+        if (method === "POST" && url.pathname === `/api/v1/tasks/${t1.id}/move`) {
+          return moveDeferred;
+        }
+        if (method === "PATCH" && url.pathname === `/api/v1/tasks/${t1.id}`) {
+          return patchDeferred;
+        }
+        if (url.pathname.endsWith("/tasks")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, tasks: [t1] });
+        }
+        if (url.pathname.endsWith("/members")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, members: [] });
+        }
+        throw new Error(`Unexpected request: ${method} ${url.pathname}`);
+      }),
+    );
+
+    const pane = new TaskPaneController({
+      taskId: t1.id,
+      project: projectA,
+      projects: [projectA, projectB],
+      getProjects: () => [projectA, projectB],
+      getTasks: () => [t1],
+      i18n: createI18n(),
+      canWrite: true,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(pane.element);
+    try {
+      await vi.waitFor(() =>
+        expect(pane.element.querySelector("[data-task-pane-clear-due]")).not.toBeNull(),
+      );
+
+      // 1. Start move -> Clear due & complete toggle must be disabled immediately AND after SSE rerender (#4748523716)
+      const moveSelect = pane.element.querySelector<HTMLSelectElement>(
+        "[data-task-pane-move-project]",
+      )!;
+      moveSelect.value = prjBId;
+      pane.element
+        .querySelector<HTMLFormElement>("[data-task-pane-move-form]")!
+        .dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event);
+
+      expect(
+        pane.element.querySelector<HTMLButtonElement>("[data-task-pane-clear-due]")?.disabled,
+      ).toBe(true);
+      expect(
+        pane.element.querySelector<HTMLButtonElement>("[data-task-pane-complete-toggle]")?.disabled,
+      ).toBe(true);
+
+      pane.handleRealtimeEvent({
+        contractVersion: CONTRACT_VERSION,
+        type: "change",
+        eventId: "evt_move_sse",
+        eventType: "task.updated",
+        workspaceId: t1.workspaceId,
+        projectId: prjAId,
+        taskId: t1.id,
+        task: { ...t1, title: "Updated Mid-Move", version: 2, updatedAt: "2026-11-30T00:02:00.000Z" },
+        occurredAt: "2026-11-30T00:02:00.000Z",
+        cursor: "70",
+      });
+      expect(
+        pane.element.querySelector<HTMLButtonElement>("[data-task-pane-clear-due]")?.disabled,
+      ).toBe(true);
+      expect(
+        pane.element.querySelector<HTMLButtonElement>("[data-task-pane-complete-toggle]")?.disabled,
+      ).toBe(true);
+      expect(pane.hasUnsavedChanges()).toBe(false);
+
+      // Move fails with 409 -> all currently mounted controls restore
+      resolveMove(
+        jsonRes(
+          {
+            contractVersion: CONTRACT_VERSION,
+            error: {
+              code: "VERSION_CONFLICT",
+              messageKey: "error.versionConflict",
+              currentVersion: 2,
+            },
+          },
+          409,
+        ),
+      );
+      await vi.waitFor(() =>
+        expect(
+          pane.element.querySelector<HTMLButtonElement>("[data-task-pane-clear-due]")?.disabled,
+        ).toBe(false),
+      );
+      expect(
+        pane.element.querySelector<HTMLButtonElement>("[data-task-pane-complete-toggle]")?.disabled,
+      ).toBe(false);
+
+      // 2. Click Save on clean pane, SSE rebuilds form with a fresh disabled Save button,
+      //    then PATCH returns 409 -> newly mounted Save button must re-enable (#4748523725)
+      const originalSaveBtn = pane.element.querySelector<HTMLButtonElement>(
+        "[data-task-pane-save]",
+      )!;
+      originalSaveBtn.click();
+      expect(originalSaveBtn.disabled).toBe(true);
+
+      pane.handleRealtimeEvent({
+        contractVersion: CONTRACT_VERSION,
+        type: "change",
+        eventId: "evt_save_sse",
+        eventType: "task.updated",
+        workspaceId: t1.workspaceId,
+        projectId: prjAId,
+        taskId: t1.id,
+        task: { ...t1, title: "Updated Mid-Save", version: 3, updatedAt: "2026-11-30T00:03:00.000Z" },
+        occurredAt: "2026-11-30T00:03:00.000Z",
+        cursor: "71",
+      });
+      const rebuiltSaveBtn = pane.element.querySelector<HTMLButtonElement>(
+        "[data-task-pane-save]",
+      )!;
+      expect(rebuiltSaveBtn).not.toBe(originalSaveBtn);
+      expect(rebuiltSaveBtn.disabled).toBe(true);
+
+      resolvePatch(
+        jsonRes(
+          {
+            contractVersion: CONTRACT_VERSION,
+            error: {
+              code: "VERSION_CONFLICT",
+              messageKey: "error.versionConflict",
+              currentVersion: 3,
+            },
+          },
+          409,
+        ),
+      );
+      await vi.waitFor(() => expect(rebuiltSaveBtn.disabled).toBe(false));
+      expect(rebuiltSaveBtn.textContent).not.toContain("Saving");
+    } finally {
+      pane.destroy();
+    }
+  });
 });

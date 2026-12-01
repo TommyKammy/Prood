@@ -144,6 +144,7 @@ export class TaskPaneController {
   private notice = "";
   private error = "";
   private saving = false;
+  private moving = false;
   private subtasks: TaskDto[] = [];
   private subtasksLoaded = false;
   private subtasksSeq = 0;
@@ -693,19 +694,20 @@ export class TaskPaneController {
     if (!task) return;
     this.deleteArmed = false;
     const readOnly = !this.canWrite || this.deleted;
+    const fieldsLocked = readOnly || this.moving;
     const title = el("input", {
       id: "prood-task-pane-title",
       cls: "prood-input",
       type: "text",
       val: task.title,
-      disabled: readOnly,
+      disabled: fieldsLocked,
       attrs: { "data-task-pane-title": true },
     });
     const description = el("textarea", {
       id: "prood-task-pane-description",
       cls: "prood-input",
       val: task.description,
-      disabled: readOnly,
+      disabled: fieldsLocked,
       attrs: { "data-task-pane-description": true, rows: 4 },
     });
     const status = el(
@@ -713,7 +715,7 @@ export class TaskPaneController {
       {
         id: "prood-task-pane-status",
         cls: "prood-select",
-        disabled: readOnly,
+        disabled: fieldsLocked,
         attrs: { "data-task-pane-status": true },
       },
       el("option", {
@@ -740,7 +742,7 @@ export class TaskPaneController {
       {
         id: "prood-task-pane-assignee",
         cls: "prood-select",
-        disabled: readOnly,
+        disabled: fieldsLocked,
         attrs: { "data-task-pane-assignee": true },
       },
       el("option", {
@@ -763,7 +765,7 @@ export class TaskPaneController {
       cls: "prood-input",
       type: "date",
       val: task.dueOn ?? "",
-      disabled: readOnly,
+      disabled: fieldsLocked,
       attrs: { "data-task-pane-due": true },
     });
     const completedAt = el("input", {
@@ -772,7 +774,7 @@ export class TaskPaneController {
       type: "text",
       val: task.completedAt ?? "",
       placeholder: this.t("taskPane.completedAtPlaceholder"),
-      disabled: readOnly,
+      disabled: fieldsLocked,
       attrs: { "data-task-pane-completed-at": true },
     });
 
@@ -792,13 +794,14 @@ export class TaskPaneController {
     const completeToggle = el("button", {
       type: "button",
       cls: "prood-btn-secondary prood-btn-compact",
-      disabled: readOnly,
+      disabled: fieldsLocked,
       attrs: { "data-task-pane-complete-toggle": true },
       text: isEffectivelyComplete()
         ? this.t("taskPane.markIncomplete")
         : this.t("taskPane.markComplete"),
       on: {
         click: () => {
+          if (this.moving || this.deleted || !this.canWrite) return;
           if (isEffectivelyComplete()) {
             completedAt.value = "";
             if (isDoneStatus(status.value)) {
@@ -830,9 +833,12 @@ export class TaskPaneController {
       ? el("button", {
           type: "button",
           cls: "prood-btn-primary",
-          disabled: readOnly || this.saving,
+          disabled: fieldsLocked || this.saving,
           attrs: { "data-task-pane-save": true },
-          text: this.saving ? this.t("taskPane.saving") : this.t("taskPane.save"),
+          text:
+            this.saving && !this.moving
+              ? this.t("taskPane.saving")
+              : this.t("taskPane.save"),
           on: { click: () => void this.save() },
         })
       : null;
@@ -899,6 +905,7 @@ export class TaskPaneController {
         ? el("button", {
             type: "button",
             cls: "prood-btn-danger prood-btn-compact",
+            disabled: fieldsLocked,
             attrs: { "data-task-pane-delete": true },
             text: this.t("taskPane.delete"),
           })
@@ -914,6 +921,7 @@ export class TaskPaneController {
         ? el("button", {
             type: "button",
             cls: "prood-btn-secondary prood-btn-compact",
+            disabled: fieldsLocked,
             attrs: { "data-task-pane-copy": true },
             text: this.t("taskPane.copy"),
             on: { click: () => void this.handleCopy() },
@@ -974,10 +982,12 @@ export class TaskPaneController {
           el("button", {
             type: "button",
             cls: "prood-btn-secondary prood-btn-compact",
-            disabled: readOnly,
+            disabled: fieldsLocked,
+            attrs: { "data-task-pane-clear-due": true },
             text: this.t("taskPane.clearDue"),
             on: {
               click: () => {
+                if (this.moving || this.deleted || !this.canWrite) return;
                 due.value = "";
                 this.markDirty();
               },
@@ -1120,6 +1130,7 @@ export class TaskPaneController {
       {
         id: "prood-task-pane-move-project",
         cls: "prood-select",
+        disabled: this.moving,
         attrs: { "data-task-pane-move-project": true },
       },
       el("option", { val: "", text: this.t("taskPane.selectProject") }),
@@ -1130,9 +1141,9 @@ export class TaskPaneController {
     const button = el("button", {
       type: "submit",
       cls: "prood-btn-secondary prood-btn-compact",
-      disabled: this.saving,
+      disabled: this.saving || this.moving,
       attrs: { "data-task-pane-move-submit": true },
-      text: this.saving ? this.t("taskPane.moving") : this.t("taskPane.move"),
+      text: this.moving ? this.t("taskPane.moving") : this.t("taskPane.move"),
     });
     return el(
       "form",
@@ -1184,6 +1195,19 @@ export class TaskPaneController {
         control.disabled = disabled;
       }
     }
+    for (const selector of [
+      "[data-task-pane-complete-toggle]",
+      "[data-task-pane-clear-due]",
+      "[data-task-pane-save]",
+      "[data-task-pane-copy]",
+      "[data-task-pane-delete]",
+      "[data-task-pane-move-project]",
+    ]) {
+      const control = this.element.querySelector<
+        HTMLButtonElement | HTMLSelectElement
+      >(selector);
+      if (control) control.disabled = disabled;
+    }
     const subInput = this.element.querySelector<HTMLInputElement>(
       "[data-task-pane-subtask-title]",
     );
@@ -1222,6 +1246,7 @@ export class TaskPaneController {
         return;
       }
     }
+    this.moving = true;
     this.saving = true;
     this.setFieldsDisabled(true);
     button.disabled = true;
@@ -1230,6 +1255,7 @@ export class TaskPaneController {
       projectId: targetProjectId,
       expectedVersion: this.state.baseVersion,
     });
+    this.moving = false;
     this.saving = false;
     if (this.destroyed) return;
     const activeMoveButton =
@@ -1301,10 +1327,13 @@ export class TaskPaneController {
     });
     this.saving = false;
     if (this.destroyed) return false;
+    const activeSaveButton = this.element.querySelector<HTMLButtonElement>(
+      "[data-task-pane-save]",
+    );
     if (!res.ok) {
-      if (saveButton) {
-        saveButton.disabled = false;
-        saveButton.textContent = this.t("taskPane.save");
+      if (activeSaveButton) {
+        activeSaveButton.disabled = !this.canWrite || this.deleted || this.moving;
+        activeSaveButton.textContent = this.t("taskPane.save");
       }
       this.handleFailure(res);
       return false;
@@ -1334,9 +1363,9 @@ export class TaskPaneController {
     this.opts.onTaskSaved(effectiveTask);
     if (this.destroyed) return true;
     if (hasPostSubmitEdits) {
-      if (saveButton) {
-        saveButton.disabled = false;
-        saveButton.textContent = this.t("taskPane.save");
+      if (activeSaveButton) {
+        activeSaveButton.disabled = !this.canWrite || this.deleted || this.moving;
+        activeSaveButton.textContent = this.t("taskPane.save");
       }
       const versionBadge = this.element.querySelector("[data-task-pane-version]");
       if (versionBadge) {
@@ -1422,7 +1451,10 @@ export class TaskPaneController {
     void deleteTask(this.opts.taskId).then((res) => {
       if (this.destroyed) return;
       if (!res.ok) {
-        button.disabled = false;
+        const activeDeleteButton =
+          this.element.querySelector<HTMLButtonElement>("[data-task-pane-delete]") ??
+          button;
+        activeDeleteButton.disabled = !this.canWrite || this.deleted || this.moving;
         this.error = this.t("taskPane.deleteError");
         this.renderBanners();
         return;
