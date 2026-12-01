@@ -2343,4 +2343,181 @@ describe("Board, List and TaskPane review regression guards", () => {
       pane.destroy();
     }
   });
+
+  it("re-enables attachment upload input after mid-upload renderForm and prevents stale initial GET from clobbering uploaded attachment (4762470319 / 4762470325)", async () => {
+    const win = installDom();
+    const projectA = makeProject(prjAId, "A", [
+      { id: stsATodo, projectId: prjAId, name: "To Do", category: "todo", position: 0 },
+    ]);
+    const tV1 = task("tsk_00000000000000000000000097", "a", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      statusId: stsATodo,
+      title: "Attachment Race v1",
+      version: 1,
+      updatedAt: "2026-11-30T00:01:00.000Z",
+    });
+    const tV2 = {
+      ...tV1,
+      title: "Attachment Race v2",
+      version: 2,
+      updatedAt: "2026-11-30T00:02:00.000Z",
+    };
+    const uploadedAttachment = {
+      id: "att_00000000000000000000000001",
+      workspaceId: tV1.workspaceId,
+      projectId: prjAId,
+      ownerType: "task",
+      ownerId: tV1.id,
+      filename: "diagram.png",
+      mimeType: "image/png",
+      sizeBytes: 68,
+      sha256: "a".repeat(64),
+      isInlineImage: true,
+      version: 1,
+      url: "/api/v1/attachments/att_00000000000000000000000001",
+      uploadedBy: null,
+      createdAt: "2026-11-30T00:02:00.000Z",
+      deletedAt: null,
+    };
+
+    let listCallCount = 0;
+    let resolveInitialList!: (res: Response) => void;
+    const initialListDeferred = new Promise<Response>((resolve) => {
+      resolveInitialList = resolve;
+    });
+    let resolveUpload!: (res: Response) => void;
+    const uploadDeferred = new Promise<Response>((resolve) => {
+      resolveUpload = resolve;
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url.pathname === `/api/v1/tasks/${tV1.id}` && method === "GET") {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, task: tV1 });
+        }
+        if (url.pathname === `/api/v1/tasks/${tV1.id}/attachments` && method === "GET") {
+          listCallCount += 1;
+          if (listCallCount === 1) {
+            return initialListDeferred;
+          }
+          return jsonRes({
+            contractVersion: CONTRACT_VERSION,
+            attachments: [uploadedAttachment],
+          });
+        }
+        if (url.pathname === "/api/v1/attachments" && method === "POST") {
+          return uploadDeferred;
+        }
+        if (url.pathname.endsWith("/tasks")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, tasks: [tV1] });
+        }
+        if (url.pathname.endsWith("/members")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, members: [] });
+        }
+        throw new Error(`Unexpected request: ${method} ${url.pathname}`);
+      }),
+    );
+
+    const pane = new TaskPaneController({
+      taskId: tV1.id,
+      project: projectA,
+      projects: [projectA],
+      getProjects: () => [projectA],
+      getTasks: () => [tV1],
+      i18n: createI18n(),
+      canWrite: true,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(pane.element);
+    try {
+      await vi.waitFor(() =>
+        expect(
+          pane.element.querySelector("[data-task-pane-attachment-input]"),
+        ).not.toBeNull(),
+      );
+      expect(listCallCount).toBe(1);
+
+      // Trigger file upload while the initial GET /attachments is still pending.
+      const input = pane.element.querySelector<HTMLInputElement>(
+        "[data-task-pane-attachment-input]",
+      )!;
+      const file = new File(["png-bytes"], "diagram.png", { type: "image/png" });
+      Object.defineProperty(input, "files", {
+        value: [file],
+        configurable: true,
+      });
+      input.dispatchEvent(new win.Event("change", { bubbles: true }) as unknown as Event);
+
+      await vi.waitFor(() =>
+        expect(
+          pane.element.querySelector<HTMLInputElement>(
+            "[data-task-pane-attachment-input]",
+          )?.disabled,
+        ).toBe(true),
+      );
+
+      // Trigger a clean realtime update that runs renderForm() mid-upload.
+      pane.handleRealtimeEvent({
+        contractVersion: CONTRACT_VERSION,
+        type: "change",
+        eventId: "evt_mid_upload_render",
+        eventType: "task.updated",
+        workspaceId: tV1.workspaceId,
+        projectId: prjAId,
+        taskId: tV1.id,
+        task: tV2,
+        occurredAt: "2026-11-30T00:02:00.000Z",
+        cursor: "95",
+      });
+      expect(
+        pane.element.querySelector<HTMLInputElement>(
+          "[data-task-pane-attachment-input]",
+        )?.disabled,
+      ).toBe(true);
+
+      // Complete upload before the initial GET resolves.
+      resolveUpload(
+        jsonRes(
+          { contractVersion: CONTRACT_VERSION, attachment: uploadedAttachment },
+          201,
+        ),
+      );
+
+      // Input MUST be re-enabled and uploaded attachment rendered.
+      await vi.waitFor(() => {
+        const refreshedInput = pane.element.querySelector<HTMLInputElement>(
+          "[data-task-pane-attachment-input]",
+        );
+        expect(refreshedInput?.disabled).toBe(false);
+        expect(
+          pane.element.querySelector(
+            `[data-attachment-id="${uploadedAttachment.id}"]`,
+          ),
+        ).not.toBeNull();
+      });
+
+      // Now let the stale initial GET (empty list) resolve late — it MUST NOT overwrite the attachment.
+      resolveInitialList(
+        jsonRes({ contractVersion: CONTRACT_VERSION, attachments: [] }),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(
+        pane.element.querySelector(
+          `[data-attachment-id="${uploadedAttachment.id}"]`,
+        ),
+      ).not.toBeNull();
+    } finally {
+      pane.destroy();
+    }
+  });
 });

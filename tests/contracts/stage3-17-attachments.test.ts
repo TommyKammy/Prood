@@ -949,6 +949,125 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
     void idGenerator;
   });
 
+  it("attributes attachment audit events to the task's current project after cross-project move", async () => {
+    const harness = await createHarness();
+    const ctx = await setupWorkspaceProjectAndTask(harness);
+    const idGenerator = createSystemIdGenerator();
+
+    // Create a second private project B in the same workspace and add admin + member.
+    const work = createWorkUseCases({
+      uow: harness.db.uow,
+      idGenerator,
+      clock: harness.clock,
+    });
+    const adminActor: AuditActorContext = {
+      userId: ctx.admin.userId,
+      actorType: "user",
+      channel: "web",
+    };
+    const prjBRes = await work.createProject(adminActor, ctx.workspaceId, {
+      name: "Project Beta",
+      visibility: "private",
+      kind: "general",
+    });
+    if (!prjBRes.ok) throw new Error("createProject B failed");
+    const projectBId = prjBRes.data.project.id;
+    const projectBTodoStatusId = prjBRes.data.project.statuses[0]!.id;
+
+    await harness.db.uow.run(async (repos) => {
+      await repos.projects.upsertMembership({
+        id: idGenerator.next("mbr"),
+        projectId: projectBId,
+        userId: ctx.member.userId,
+        role: "member",
+        createdAt: harness.clock.now().toISOString(),
+      });
+    });
+
+    // 1. Upload attachment while task is in Project A.
+    const upRes = await uploadViaHttp(harness.app, ctx.member.jar, {
+      workspaceId: ctx.workspaceId,
+      ownerType: "task",
+      ownerId: ctx.taskId,
+      filename: "moved.png",
+      mimeType: "image/png",
+      bytes: VALID_PNG,
+    });
+    expect(upRes.status).toBe(201);
+    const att = ((await upRes.json()) as UploadAttachmentResponse).attachment;
+    expect(att.projectId).toBe(ctx.projectId);
+
+    // 2. Move the task from Project A -> Project B.
+    const moveRes = await work.moveTask(adminActor, ctx.taskId, {
+      projectId: projectBId,
+      statusId: projectBTodoStatusId,
+      expectedVersion: 1,
+    });
+    if (!moveRes.ok) throw new Error(`moveTask failed: ${moveRes.code}`);
+
+    // 3. Download (allowed as member, denied as outsider) and delete (as member) AFTER move.
+    const dlAllowed = await harness.app.request(
+      `http://prood.test/api/v1/attachments/${att.id}`,
+      { headers: { cookie: ctx.member.jar.toHeader() } },
+    );
+    expect(dlAllowed.status).toBe(200);
+
+    const dlDenied = await harness.app.request(
+      `http://prood.test/api/v1/attachments/${att.id}`,
+      { headers: { cookie: ctx.outsider.jar.toHeader() } },
+    );
+    expect(dlDenied.status).toBe(404);
+
+    const delRes = await harness.app.request(
+      `http://prood.test/api/v1/attachments/${att.id}`,
+      {
+        method: "DELETE",
+        headers: {
+          origin: "http://prood.test",
+          cookie: ctx.member.jar.toHeader(),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ expectedVersion: 1 }),
+      },
+    );
+    expect(delRes.status).toBe(200);
+
+    // Post-delete download attempt is also denied against current project B.
+    const dlPostDelete = await harness.app.request(
+      `http://prood.test/api/v1/attachments/${att.id}`,
+      { headers: { cookie: ctx.member.jar.toHeader() } },
+    );
+    expect(dlPostDelete.status).toBe(404);
+
+    // 4. Inspect audit outbox events for this attachment.
+    const events = await harness.db.uow.run(async (repos) =>
+      repos.outbox.listAll(),
+    );
+    const attEvents = events.filter((e) => e.targetId === att.id);
+    const byType = (type: string) => attEvents.filter((e) => e.eventType === type);
+
+    const uploaded = byType("attachment.uploaded");
+    expect(uploaded).toHaveLength(1);
+    expect(uploaded[0]!.projectId).toBe(ctx.projectId);
+
+    const downloaded = byType("attachment.downloaded");
+    expect(downloaded).toHaveLength(1);
+    expect(downloaded[0]!.projectId).toBe(projectBId);
+    expect(downloaded[0]!.payload.projectId).toBe(projectBId);
+
+    const denied = byType("attachment.download.denied");
+    expect(denied).toHaveLength(2);
+    for (const row of denied) {
+      expect(row.projectId).toBe(projectBId);
+      expect(row.payload.projectId).toBe(projectBId);
+    }
+
+    const deleted = byType("attachment.deleted");
+    expect(deleted).toHaveLength(1);
+    expect(deleted[0]!.projectId).toBe(projectBId);
+    expect(deleted[0]!.payload.projectId).toBe(projectBId);
+  });
+
   it("migrates cleanly from v14 to v15 and preserves attachments across encrypted backup and restore", async () => {
     const driver = targetDriver();
     const keyMaterial = parseBackupKeyMaterial(randomBytes(32).toString("hex"));

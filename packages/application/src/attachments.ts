@@ -733,7 +733,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
 
           await appendOutboxAudit(repos, deps.idGenerator, {
             workspaceId: ready.workspaceId,
-            projectId: ready.projectId,
+            projectId: access.projectId,
             eventType: "attachment.uploaded",
             action: "attachment.upload",
             outcome: "succeeded",
@@ -742,7 +742,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
             targetId: ready.id,
             payload: {
               workspaceId: ready.workspaceId,
-              ...(ready.projectId ? { projectId: ready.projectId } : {}),
+              ...(access.projectId ? { projectId: access.projectId } : {}),
               attachmentId: ready.id,
               ownerType: ready.ownerType,
               ownerId: ready.ownerId,
@@ -818,6 +818,18 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
       const authorized = await deps.uow.run(async (repos) => {
         const nowIso = deps.clock.now().toISOString();
         const record = await repos.attachments.findById(attachmentId);
+        const access = record
+          ? await resolveOwner(
+              repos,
+              actor,
+              record.ownerType,
+              record.ownerId,
+            )
+          : null;
+        const currentProjectId =
+          record && access && access.workspaceId === record.workspaceId
+            ? access.projectId
+            : (record?.projectId ?? null);
         if (
           !record ||
           record.uploadStatus !== "ready" ||
@@ -825,7 +837,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
         ) {
           await appendOutboxAudit(repos, deps.idGenerator, {
             workspaceId: record ? record.workspaceId : null,
-            projectId: record ? record.projectId : null,
+            projectId: currentProjectId,
             eventType: "attachment.download.denied",
             action: "attachment.download",
             outcome: "denied",
@@ -835,7 +847,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
             reasonCode: "NOT_FOUND",
             payload: {
               ...(record ? { workspaceId: record.workspaceId } : {}),
-              ...(record?.projectId ? { projectId: record.projectId } : {}),
+              ...(currentProjectId ? { projectId: currentProjectId } : {}),
               attachmentId,
               reasonCode: "NOT_FOUND",
             },
@@ -844,12 +856,6 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
           return null;
         }
 
-        const access = await resolveOwner(
-          repos,
-          actor,
-          record.ownerType,
-          record.ownerId,
-        );
         if (
           !access ||
           access.workspaceId !== record.workspaceId ||
@@ -857,7 +863,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
         ) {
           await appendOutboxAudit(repos, deps.idGenerator, {
             workspaceId: record.workspaceId,
-            projectId: record.projectId,
+            projectId: currentProjectId,
             eventType: "attachment.download.denied",
             action: "attachment.download",
             outcome: "denied",
@@ -867,7 +873,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
             reasonCode: "NOT_FOUND",
             payload: {
               workspaceId: record.workspaceId,
-              ...(record.projectId ? { projectId: record.projectId } : {}),
+              ...(currentProjectId ? { projectId: currentProjectId } : {}),
               attachmentId: record.id,
               reasonCode: "NOT_FOUND",
             },
@@ -878,7 +884,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
 
         await appendOutboxAudit(repos, deps.idGenerator, {
           workspaceId: record.workspaceId,
-          projectId: record.projectId,
+          projectId: currentProjectId,
           eventType: "attachment.downloaded",
           action: "attachment.download",
           outcome: "succeeded",
@@ -887,7 +893,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
           targetId: record.id,
           payload: {
             workspaceId: record.workspaceId,
-            ...(record.projectId ? { projectId: record.projectId } : {}),
+            ...(currentProjectId ? { projectId: currentProjectId } : {}),
             attachmentId: record.id,
             ownerType: record.ownerType,
             ownerId: record.ownerId,
@@ -1044,6 +1050,10 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
               current.ownerType,
               current.ownerId,
             );
+            const currentProjectId =
+              access && access.workspaceId === current.workspaceId
+                ? access.projectId
+                : current.projectId;
             if (
               !access ||
               access.workspaceId !== current.workspaceId ||
@@ -1051,7 +1061,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
             ) {
               await appendOutboxAudit(repos, deps.idGenerator, {
                 workspaceId: current.workspaceId,
-                projectId: current.projectId,
+                projectId: currentProjectId,
                 eventType: "attachment.delete.denied",
                 action: "attachment.delete",
                 outcome: "denied",
@@ -1061,7 +1071,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
                 reasonCode: "NOT_FOUND",
                 payload: {
                   workspaceId: current.workspaceId,
-                  ...(current.projectId ? { projectId: current.projectId } : {}),
+                  ...(currentProjectId ? { projectId: currentProjectId } : {}),
                   attachmentId: current.id,
                   reasonCode: "NOT_FOUND",
                 },
@@ -1072,7 +1082,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
             if (!access.canWrite) {
               await appendOutboxAudit(repos, deps.idGenerator, {
                 workspaceId: current.workspaceId,
-                projectId: current.projectId,
+                projectId: currentProjectId,
                 eventType: "attachment.delete.denied",
                 action: "attachment.delete",
                 outcome: "denied",
@@ -1082,7 +1092,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
                 reasonCode: "FORBIDDEN",
                 payload: {
                   workspaceId: current.workspaceId,
-                  ...(current.projectId ? { projectId: current.projectId } : {}),
+                  ...(currentProjectId ? { projectId: currentProjectId } : {}),
                   attachmentId: current.id,
                   reasonCode: "FORBIDDEN",
                 },
@@ -1127,7 +1137,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
                 idempotencyKey,
                 requestFingerprint,
                 workspaceId: current.workspaceId,
-                projectId: current.projectId,
+                projectId: currentProjectId,
                 targetType: "attachment",
                 targetId: current.id,
                 responseJson: JSON.stringify(response),
@@ -1142,7 +1152,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
 
             await appendOutboxAudit(repos, deps.idGenerator, {
               workspaceId: current.workspaceId,
-              projectId: current.projectId,
+              projectId: currentProjectId,
               eventType: "attachment.deleted",
               action: "attachment.delete",
               outcome: "succeeded",
@@ -1151,7 +1161,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
               targetId: current.id,
               payload: {
                 workspaceId: current.workspaceId,
-                ...(current.projectId ? { projectId: current.projectId } : {}),
+                ...(currentProjectId ? { projectId: currentProjectId } : {}),
                 attachmentId: current.id,
                 ownerType: current.ownerType,
                 ownerId: current.ownerId,

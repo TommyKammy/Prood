@@ -939,10 +939,9 @@ export class TaskPaneController {
       cls: "prood-task-pane-attachments",
       attrs: { "data-task-pane-attachments": true },
     });
-    const attachmentUpload =
-      this.canWrite && !this.deleted
-        ? this.renderAttachmentUpload()
-        : null;
+    const attachmentUpload = el("div", {
+      attrs: { "data-task-pane-attachment-upload": true },
+    });
 
     const moveForm =
       this.canWrite && !this.deleted ? this.renderMoveForm() : null;
@@ -1055,6 +1054,7 @@ export class TaskPaneController {
     this.renderBanners();
     this.renderSubtasks();
     this.renderAttachments();
+    this.renderAttachmentUploadSlot();
     void this.populateAssignees();
   }
 
@@ -1065,12 +1065,24 @@ export class TaskPaneController {
     if (this.destroyed || !this.state || seq !== this.attachmentsSeq) {
       return;
     }
-    this.attachmentsLoaded = true;
-    this.attachments = res.ok ? res.data.attachments : [];
+    if (res.ok) {
+      this.attachmentsLoaded = true;
+      this.attachments = res.data.attachments;
+    } else if (!this.attachmentsLoaded) {
+      this.attachmentsLoaded = true;
+      this.attachments = [];
+    }
     this.renderAttachments();
   }
 
-  private renderAttachmentUpload(): HTMLElement {
+  private renderAttachmentUploadSlot(): void {
+    if (typeof document === "undefined") return;
+    const host = this.element.querySelector("[data-task-pane-attachment-upload]");
+    if (!host) return;
+    if (!this.canWrite || this.deleted) {
+      host.replaceChildren();
+      return;
+    }
     const fileInput = el("input", {
       type: "file",
       disabled: this.uploadingAttachment || this.deleted,
@@ -1085,13 +1097,15 @@ export class TaskPaneController {
       fileInput.value = "";
       void this.handleAttachmentUpload(file);
     });
-    return el(
-      "div",
-      { cls: "prood-attachment-upload" },
-      fileInput,
-      this.uploadingAttachment
-        ? el("span", { cls: "prood-count", text: this.t("taskPane.uploadingAttachment") })
-        : null,
+    host.replaceChildren(
+      el(
+        "div",
+        { cls: "prood-attachment-upload" },
+        fileInput,
+        this.uploadingAttachment
+          ? el("span", { cls: "prood-count", text: this.t("taskPane.uploadingAttachment") })
+          : null,
+      ),
     );
   }
 
@@ -1103,6 +1117,7 @@ export class TaskPaneController {
     this.attachmentError = "";
     this.attachmentNotice = "";
     this.renderAttachments();
+    this.renderAttachmentUploadSlot();
 
     const idempotencyKey =
       typeof globalThis.crypto?.randomUUID === "function"
@@ -1126,8 +1141,12 @@ export class TaskPaneController {
             ? this.t("taskPane.attachmentTooLarge")
             : this.t("taskPane.attachmentError");
       this.renderAttachments();
+      this.renderAttachmentUploadSlot();
       return;
     }
+    // Invalidate any earlier in-flight initial list GET so a stale snapshot
+    // cannot overwrite the newly uploaded attachment, then reconcile with server.
+    this.attachmentsSeq += 1;
     this.attachmentNotice = this.t("taskPane.attachmentUploaded");
     this.attachmentsLoaded = true;
     this.attachments = [
@@ -1135,6 +1154,8 @@ export class TaskPaneController {
       res.data.attachment,
     ];
     this.renderAttachments();
+    this.renderAttachmentUploadSlot();
+    void this.loadAttachments();
   }
 
   private async handleAttachmentDelete(attachment: AttachmentDto): Promise<void> {
@@ -1156,9 +1177,11 @@ export class TaskPaneController {
       this.renderAttachments();
       return;
     }
+    this.attachmentsSeq += 1;
     this.attachmentNotice = this.t("taskPane.attachmentDeleted");
     this.attachments = this.attachments.filter((item) => item.id !== attachment.id);
     this.renderAttachments();
+    void this.loadAttachments();
   }
 
   private renderAttachments(): void {
