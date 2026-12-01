@@ -895,19 +895,37 @@ export function createAdminUseCases(runtime: WorkRuntime) {
     },
 
     async getInstanceSignupPolicy(
-      _actor?: AuditActorContext,
-    ): Promise<InstanceSignupPolicyResponse> {
-      const settings = await deps.uow.run((repos) =>
-        repos.instanceSettings.get(),
-      );
-      return {
-        contractVersion: CONTRACT_VERSION,
-        policy: {
-          signupMode: settings.signupMode,
-          allowedDomains: settings.allowedDomains,
-          updatedAt: settings.updatedAt,
-        },
-      };
+      actor: AuditActorContext,
+    ): Promise<WorkUseCaseResult<InstanceSignupPolicyResponse>> {
+      return trackedUow.run(async (repos) => {
+        const actorUser = actor.userId
+          ? await repos.users.findById(actor.userId)
+          : null;
+        if (!isActiveUser(actorUser) || !actorUser.isInstanceAdmin) {
+          await appendOutbox(repos, {
+            workspaceId: null,
+            projectId: null,
+            eventType: "instance.signup_policy.read.denied",
+            action: "instance.signup_policy.read",
+            outcome: "denied",
+            actor,
+            targetType: "instance",
+            targetId: null,
+            reasonCode: "FORBIDDEN",
+            payload: { reasonCode: "FORBIDDEN" },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const settings = await repos.instanceSettings.get();
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          policy: {
+            signupMode: settings.signupMode,
+            allowedDomains: settings.allowedDomains,
+            updatedAt: settings.updatedAt,
+          },
+        });
+      });
     },
 
     async updateInstanceSignupPolicy(
@@ -1414,6 +1432,19 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         if (!updated) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
+        let revokedProjectIds: ProjectId[] = [];
+        if (targetMembership.role === "admin" && updated.role !== "admin") {
+          const projects = await repos.projects.listByWorkspace(workspaceId);
+          for (const project of projects) {
+            const pm = await repos.projects.findMembership(
+              project.id,
+              targetUserId,
+            );
+            if (pm?.role !== "admin") {
+              revokedProjectIds.push(project.id);
+            }
+          }
+        }
         await appendOutbox(repos, {
           workspaceId,
           projectId: null,
@@ -1441,12 +1472,27 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           payload: { userId: targetUserId, role: updated.role },
         });
         return ok({
-          contractVersion: CONTRACT_VERSION,
-          member: toWorkspaceMemberDto(updated, targetUser),
+          response: {
+            contractVersion: CONTRACT_VERSION,
+            member: toWorkspaceMemberDto(updated, targetUser),
+          },
+          revokeAudit:
+            targetMembership.role === "admin" && updated.role !== "admin",
+          revokedProjectIds,
         });
       });
       if (result.ok) {
         deps.realtimeHub?.notify(workspaceId);
+        if (result.data.revokeAudit && deps.auditLog?.revokeViewerSessions) {
+          const revoke = deps.auditLog.revokeViewerSessions;
+          await Promise.allSettled([
+            revoke({ workspaceId, actorUserId: targetUserId }),
+            ...result.data.revokedProjectIds.map((projectId) =>
+              revoke({ workspaceId, projectId, actorUserId: targetUserId }),
+            ),
+          ]);
+        }
+        return ok(result.data.response);
       }
       return result;
     },
@@ -1509,6 +1555,22 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             return fail(409, "CONFLICT", "error.lastWorkspaceAdmin");
           }
         }
+        const projectsInWorkspace =
+          await repos.projects.listByWorkspace(workspaceId);
+        const revokedProjectIds: ProjectId[] = [];
+        for (const project of projectsInWorkspace) {
+          if (targetMembership.role === "admin") {
+            revokedProjectIds.push(project.id);
+          } else {
+            const pm = await repos.projects.findMembership(
+              project.id,
+              targetUserId,
+            );
+            if (pm?.role === "admin") {
+              revokedProjectIds.push(project.id);
+            }
+          }
+        }
         const removed = await repos.memberships.deleteByWorkspaceAndUser(
           workspaceId,
           targetUserId,
@@ -1551,13 +1613,26 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           },
         });
         return ok({
-          contractVersion: CONTRACT_VERSION,
-          workspaceId,
-          removedUserId: targetUserId,
+          response: {
+            contractVersion: CONTRACT_VERSION,
+            workspaceId,
+            removedUserId: targetUserId,
+          },
+          revokedProjectIds,
         });
       });
       if (result.ok) {
         deps.realtimeHub?.notify(workspaceId);
+        if (deps.auditLog?.revokeViewerSessions) {
+          const revoke = deps.auditLog.revokeViewerSessions;
+          await Promise.allSettled([
+            revoke({ workspaceId, actorUserId: targetUserId }),
+            ...result.data.revokedProjectIds.map((projectId) =>
+              revoke({ workspaceId, projectId, actorUserId: targetUserId }),
+            ),
+          ]);
+        }
+        return ok(result.data.response);
       }
       return result;
     },
@@ -2541,19 +2616,34 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         });
         notifyWorkspaceId = project.workspaceId;
         return ok({
-          contractVersion: CONTRACT_VERSION,
-          member: toProjectMemberDto({
-            user: targetUser,
-            workspaceRole: targetMembership.role,
-            projectRole: membership.role,
-            projectVisibility: project.visibility,
-          }),
+          response: {
+            contractVersion: CONTRACT_VERSION,
+            member: toProjectMemberDto({
+              user: targetUser,
+              workspaceRole: targetMembership.role,
+              projectRole: membership.role,
+              projectVisibility: project.visibility,
+            }),
+          },
+          revokeAudit:
+            existing?.role === "admin" &&
+            membership.role !== "admin" &&
+            targetMembership.role !== "admin",
         });
       });
       if (result.ok && notifyWorkspaceId) {
         deps.realtimeHub?.notify(notifyWorkspaceId);
+        if (result.data.revokeAudit && deps.auditLog?.revokeViewerSessions) {
+          await deps.auditLog
+            .revokeViewerSessions({
+              workspaceId: notifyWorkspaceId,
+              projectId,
+              actorUserId: targetUserId,
+            })
+            .catch(() => undefined);
+        }
       }
-      return result;
+      return result.ok ? ok(result.data.response) : result;
     },
 
     async updateProjectMemberRole(
@@ -2636,19 +2726,34 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         });
         notifyWorkspaceId = project.workspaceId;
         return ok({
-          contractVersion: CONTRACT_VERSION,
-          member: toProjectMemberDto({
-            user: targetUser,
-            workspaceRole: targetMembership.role,
-            projectRole: membership.role,
-            projectVisibility: project.visibility,
-          }),
+          response: {
+            contractVersion: CONTRACT_VERSION,
+            member: toProjectMemberDto({
+              user: targetUser,
+              workspaceRole: targetMembership.role,
+              projectRole: membership.role,
+              projectVisibility: project.visibility,
+            }),
+          },
+          revokeAudit:
+            existing.role === "admin" &&
+            membership.role !== "admin" &&
+            targetMembership.role !== "admin",
         });
       });
       if (result.ok && notifyWorkspaceId) {
         deps.realtimeHub?.notify(notifyWorkspaceId);
+        if (result.data.revokeAudit && deps.auditLog?.revokeViewerSessions) {
+          await deps.auditLog
+            .revokeViewerSessions({
+              workspaceId: notifyWorkspaceId,
+              projectId,
+              actorUserId: targetUserId,
+            })
+            .catch(() => undefined);
+        }
       }
-      return result;
+      return result.ok ? ok(result.data.response) : result;
     },
 
     async removeProjectMember(
@@ -2708,15 +2813,27 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         });
         notifyWorkspaceId = project.workspaceId;
         return ok({
-          contractVersion: CONTRACT_VERSION,
-          projectId: project.id,
-          removedUserId: targetUserId,
+          response: {
+            contractVersion: CONTRACT_VERSION,
+            projectId: project.id,
+            removedUserId: targetUserId,
+          },
+          revokeAudit: existing.role === "admin",
         });
       });
       if (result.ok && notifyWorkspaceId) {
         deps.realtimeHub?.notify(notifyWorkspaceId);
+        if (result.data.revokeAudit && deps.auditLog?.revokeViewerSessions) {
+          await deps.auditLog
+            .revokeViewerSessions({
+              workspaceId: notifyWorkspaceId,
+              projectId,
+              actorUserId: targetUserId,
+            })
+            .catch(() => undefined);
+        }
       }
-      return result;
+      return result.ok ? ok(result.data.response) : result;
     },
 
     async createProjectStatus(
@@ -3211,6 +3328,38 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         for (const summary of summaries) {
           workspaceIds.add(summary.workspaceId);
         }
+        const auditRevokeProjects: Array<{
+          workspaceId: WorkspaceId;
+          projectId: ProjectId;
+        }> = [];
+        if (disabled) {
+          const wsRoles = new Map(
+            summaries.map((s) => [s.workspaceId, s.role] as const),
+          );
+          for (const wsId of workspaceIds) {
+            const wsProjects = await repos.projects.listByWorkspace(wsId);
+            const isWsAdmin = wsRoles.get(wsId) === "admin";
+            for (const project of wsProjects) {
+              if (isWsAdmin) {
+                auditRevokeProjects.push({
+                  workspaceId: wsId,
+                  projectId: project.id,
+                });
+              } else {
+                const pm = await repos.projects.findMembership(
+                  project.id,
+                  targetUserId,
+                );
+                if (pm?.role === "admin") {
+                  auditRevokeProjects.push({
+                    workspaceId: wsId,
+                    projectId: project.id,
+                  });
+                }
+              }
+            }
+          }
+        }
         await appendOutbox(repos, {
           workspaceId,
           projectId: null,
@@ -3250,17 +3399,33 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             identities,
           },
           workspaceIds: Array.from(workspaceIds),
+          auditRevokeProjects,
         };
       });
       if (!result.ok) {
         return result.failure;
       }
 
-      // AuthPort and realtime notification run strictly after the transaction
-      // commits so Better Auth never shares the single SQLite write connection.
+      // AuthPort, Retraced viewer-session revocation, and realtime notification
+      // run strictly after commit so external calls never hold a DB transaction.
       try {
         if (disabled && revokeUserSessions) {
           await revokeUserSessions(result.target);
+        }
+        if (disabled && deps.auditLog?.revokeViewerSessions) {
+          const revoke = deps.auditLog.revokeViewerSessions;
+          await Promise.allSettled([
+            ...result.workspaceIds.map((wsId) =>
+              revoke({ workspaceId: wsId, actorUserId: targetUserId }),
+            ),
+            ...result.auditRevokeProjects.map((entry) =>
+              revoke({
+                workspaceId: entry.workspaceId,
+                projectId: entry.projectId,
+                actorUserId: targetUserId,
+              }),
+            ),
+          ]);
         }
       } finally {
         for (const id of result.workspaceIds) {

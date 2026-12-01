@@ -129,6 +129,7 @@ export function createApp(deps: AppDeps): Hono {
           clock: deps.clock,
           realtimeHub: deps.realtimeHub,
           auth,
+          ...(deps.auditLog ? { auditLog: deps.auditLog } : {}),
         })
       : null;
     const realtimeUseCases = hasCoreDeps
@@ -272,26 +273,66 @@ export function createApp(deps: AppDeps): Hono {
         return res;
       }
 
-      if (method === "POST" && path === "/api/auth/sign-in/email") {
+      const res = await auth.handler(c.req.raw);
+      if (method === "POST" && path === "/api/auth/sign-in/email" && res.ok) {
         if (workUseCases && deps.uow) {
-          const body = await readClonedJsonBody(c.req.raw);
-          const email = typeof body?.email === "string" ? body.email : "";
-          if (email) {
-            const user = await deps.uow.run((repos) =>
-              repos.users.findByEmail(email),
-            );
-            if (user && user.disabledAt != null) {
-              await recordAuthFailure(path, "USER_DISABLED");
-              return c.json(
-                errorBody("FORBIDDEN", "error.userDisabled"),
-                403,
+          let payload: { user?: { id?: unknown; email?: unknown } } | null = null;
+          try {
+            payload = (await res.clone().json()) as {
+              user?: { id?: unknown; email?: unknown };
+            };
+          } catch {
+            payload = null;
+          }
+          const authSubject =
+            typeof payload?.user?.id === "string" ? payload.user.id : "";
+          const signInEmail =
+            typeof payload?.user?.email === "string" ? payload.user.email : "";
+          if (authSubject || signInEmail) {
+            const disabledTarget = await deps.uow.run(async (repos) => {
+              const user =
+                (authSubject
+                  ? await repos.users.findByAuthIdentity(
+                      "better-auth",
+                      authSubject,
+                    )
+                  : null) ??
+                (signInEmail ? await repos.users.findByEmail(signInEmail) : null);
+              if (!user || user.disabledAt == null) {
+                return null;
+              }
+              const identities = await repos.users.listAuthIdentitiesForUser(
+                user.id,
               );
+              const allIdentities =
+                authSubject &&
+                !identities.some((id) => id.authSubject === authSubject)
+                  ? [
+                      ...identities,
+                      {
+                        authProvider: "better-auth",
+                        authSubject,
+                        userId: user.id,
+                        createdAt: user.createdAt,
+                      },
+                    ]
+                  : identities;
+              return {
+                userId: user.id,
+                email: user.email,
+                identities: allIdentities,
+              };
+            });
+            if (disabledTarget) {
+              await auth
+                .revokeUserSessions?.(disabledTarget)
+                .catch(() => undefined);
+              await recordAuthFailure(path, "USER_DISABLED");
+              return c.json(errorBody("FORBIDDEN", "error.userDisabled"), 403);
             }
           }
         }
       }
-
-      const res = await auth.handler(c.req.raw);
       if (
         path.startsWith("/api/auth/sign-in/") &&
         res.status >= 400 &&

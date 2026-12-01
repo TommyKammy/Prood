@@ -21,8 +21,11 @@ import type {
 import {
   createDraflowHttpDispatcher,
   createProodWorker,
+  DEFAULT_MAX_OUTBOX_ATTEMPTS,
+  DEFAULT_MAX_RETRY_DELAY_MS,
   DraflowDispatchError,
   resolvePostgresTxidGuardMode as resolveWorkerTxidGuardMode,
+  resolveWorkerOutboxRetryOptions,
 } from "@prood/worker";
 import {
   resolveEmbeddedWorkerEnabled,
@@ -914,5 +917,43 @@ describe("shutdownServerResources (unit)", () => {
       timeoutMs: 1000,
     });
     expect(events).toContain("db.close");
+  });
+});
+
+describe("Stage 2 hardening: worker outbox retry defaults and env parsing", () => {
+  it("uses an extended default retry budget capable of surviving multi-minute Retraced outages", () => {
+    expect(DEFAULT_MAX_OUTBOX_ATTEMPTS).toBeGreaterThanOrEqual(25);
+    expect(DEFAULT_MAX_RETRY_DELAY_MS).toBeGreaterThanOrEqual(300_000);
+  });
+
+  it("parses valid worker retry env vars and rejects invalid values", () => {
+    expect(resolveWorkerOutboxRetryOptions({})).toEqual({});
+    expect(
+      resolveWorkerOutboxRetryOptions({
+        PROOD_WORKER_MAX_OUTBOX_ATTEMPTS: "40",
+        PROOD_WORKER_RETRY_BASE_DELAY_MS: "0",
+        PROOD_WORKER_MAX_RETRY_DELAY_MS: "120000",
+      }),
+    ).toEqual({
+      maxOutboxAttempts: 40,
+      retryBaseDelayMs: 0,
+      maxRetryDelayMs: 120_000,
+    });
+
+    expect(() =>
+      resolveWorkerOutboxRetryOptions({
+        PROOD_WORKER_MAX_OUTBOX_ATTEMPTS: "0",
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      resolveWorkerOutboxRetryOptions({
+        PROOD_WORKER_RETRY_BASE_DELAY_MS: "-1",
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      resolveWorkerOutboxRetryOptions({
+        PROOD_WORKER_MAX_RETRY_DELAY_MS: "1.5",
+      }),
+    ).toThrow(RangeError);
   });
 });

@@ -31,6 +31,7 @@ import {
 } from "@prood/domain";
 import type { IdGenerator } from "../id.js";
 import type { Clock } from "../index.js";
+import type { AuditLogReaderPort } from "../audit.js";
 import type { AuthPort } from "../auth.js";
 import type {
   IssueKeyNamespaceRecord,
@@ -69,6 +70,7 @@ export interface WorkUseCaseDeps {
   clock: Clock;
   realtimeHub?: RealtimeHub;
   auth?: AuthPort;
+  auditLog?: Pick<AuditLogReaderPort, "revokeViewerSessions">;
 }
 
 export const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;

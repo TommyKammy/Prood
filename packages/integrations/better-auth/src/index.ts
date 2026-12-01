@@ -311,9 +311,6 @@ export function createBetterAuthAdapter(
     if (pathname !== "/api/auth/oauth2/register") {
       return null;
     }
-    if (request.headers.get("authorization")) {
-      return null;
-    }
     let session: Awaited<
       ReturnType<typeof auth.api.getSession>
     > | null = null;
@@ -322,7 +319,11 @@ export function createBetterAuthAdapter(
     } catch {
       session = null;
     }
-    if (session?.session) {
+    if (
+      session?.session &&
+      session.user &&
+      !(await isProodUserDisabled(session.user.id, session.user.email))
+    ) {
       return null;
     }
 
