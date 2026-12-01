@@ -320,7 +320,13 @@ export class ProodShellElement extends BaseElement {
             void this.openSearch();
             return;
           }
-          if (isPlainShortcut && key === "Escape" && this.taskPane) {
+          if (
+            isPlainShortcut &&
+            key === "Escape" &&
+            !keydown.defaultPrevented &&
+            !(keydown.target as Element | null)?.closest?.("dialog, [role='dialog']") &&
+            this.taskPane
+          ) {
             event.preventDefault();
             this.closeTaskPane();
             return;
@@ -1333,10 +1339,11 @@ export class ProodShellElement extends BaseElement {
     }
     if (this.activeTaskId && !this.taskPane) {
       void this.openTaskPane(this.activeTaskId);
-    } else if (this.taskPane && this.taskPaneTaskId && tasksRes.ok && !useFilter) {
-      this.taskPane.reconcileTask(
-        this.tasks.find((item) => item.id === this.taskPaneTaskId) ?? null,
-      );
+    } else if (this.taskPane && this.taskPaneTaskId && tasksRes.ok) {
+      const matched = this.tasks.find((item) => item.id === this.taskPaneTaskId) ?? null;
+      if (!useFilter || matched !== null) {
+        this.taskPane.reconcileTask(matched);
+      }
     }
   }
 

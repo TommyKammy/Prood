@@ -946,4 +946,163 @@ describe("Board, List and TaskPane review regression guards", () => {
       pane.destroy();
     }
   });
+
+  it("rejects stale syncFromServer/reconcile snapshots and reconciles open subtasks on ancestor task.moved SSE", async () => {
+    const win = installDom();
+    const projectA = makeProject(prjAId, "A", [
+      { id: stsATodo, projectId: prjAId, name: "To Do", category: "todo", position: 0 },
+    ]);
+    const projectB = makeProject(prjBId, "B", [
+      { id: stsBDoing, projectId: prjBId, name: "Doing B", category: "in_progress", position: 0 },
+    ]);
+    const parent = task("tsk_00000000000000000000000040", "a", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      statusId: stsATodo,
+      title: "Parent",
+      version: 1,
+    });
+    const childV1 = task("tsk_00000000000000000000000041", "b", {
+      projectId: null,
+      effectiveProjectId: prjAId,
+      parentTaskId: parent.id,
+      statusId: stsATodo,
+      title: "Child v1",
+      version: 1,
+      updatedAt: "2026-11-30T00:01:00.000Z",
+    });
+    const childV2 = {
+      ...childV1,
+      title: "Child v2 (stale)",
+      version: 2,
+      updatedAt: "2026-11-30T00:02:00.000Z",
+    };
+    const childV3 = {
+      ...childV1,
+      title: "Child v3 (fresh)",
+      version: 3,
+      updatedAt: "2026-11-30T00:03:00.000Z",
+    };
+    const childMovedToB = {
+      ...childV3,
+      effectiveProjectId: prjBId,
+      statusId: stsBDoing,
+      version: 3,
+      updatedAt: "2026-11-30T00:04:00.000Z",
+    };
+
+    let getCount = 0;
+    let resolveStaleSync!: (res: Response) => void;
+    const staleSyncDeferred = new Promise<Response>((resolve) => {
+      resolveStaleSync = resolve;
+    });
+    let serverLatest = childV1;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        if (url.pathname === `/api/v1/tasks/${childV1.id}`) {
+          getCount += 1;
+          if (getCount === 1) {
+            return jsonRes({ contractVersion: CONTRACT_VERSION, task: childV1 });
+          }
+          if (getCount === 2) {
+            return staleSyncDeferred;
+          }
+          return jsonRes({ contractVersion: CONTRACT_VERSION, task: serverLatest });
+        }
+        if (url.pathname.endsWith("/tasks")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, tasks: [] });
+        }
+        if (url.pathname.endsWith("/members")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, members: [] });
+        }
+        throw new Error(`Unexpected request: ${url.pathname}`);
+      }),
+    );
+
+    const pane = new TaskPaneController({
+      taskId: childV1.id,
+      project: projectA,
+      projects: [projectA, projectB],
+      getProjects: () => [projectA, projectB],
+      getTasks: () => [parent, childV1],
+      i18n: createI18n(),
+      canWrite: true,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(pane.element);
+    try {
+      await vi.waitFor(() =>
+        expect(pane.element.querySelector("[data-task-pane-title]")).not.toBeNull(),
+      );
+
+      // Start an in-flight syncFromServer() that will resolve with stale v2
+      const staleSyncPromise = pane.syncFromServer();
+      await vi.waitFor(() => expect(getCount).toBe(2));
+
+      // Before staleSync resolves, SSE advances the pane to v3
+      pane.handleRealtimeEvent({
+        contractVersion: CONTRACT_VERSION,
+        type: "change",
+        eventId: "evt_child_v3",
+        eventType: "task.updated",
+        workspaceId: childV1.workspaceId,
+        projectId: prjAId,
+        taskId: childV1.id,
+        task: childV3,
+        occurredAt: "2026-11-30T00:03:00.000Z",
+        cursor: "10",
+      });
+      expect(
+        pane.element.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value,
+      ).toBe("Child v3 (fresh)");
+
+      // Now stale v2 sync resolves — must NOT overwrite v3
+      resolveStaleSync(jsonRes({ contractVersion: CONTRACT_VERSION, task: childV2 }));
+      await staleSyncPromise;
+      expect(
+        pane.element.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value,
+      ).toBe("Child v3 (fresh)");
+      expect(
+        pane.element.querySelector("[data-task-pane-version]")?.textContent,
+      ).toContain("3");
+
+      // Direct stale reconcileTask(v2) must also be rejected
+      pane.reconcileTask(childV2);
+      expect(
+        pane.element.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value,
+      ).toBe("Child v3 (fresh)");
+
+      // Parent task.moved SSE triggers syncFromServer() and rebinds the inherited subtask pane to project B
+      serverLatest = childMovedToB;
+      pane.handleRealtimeEvent({
+        contractVersion: CONTRACT_VERSION,
+        type: "change",
+        eventId: "evt_parent_moved",
+        eventType: "task.moved",
+        workspaceId: parent.workspaceId,
+        projectId: prjBId,
+        fromProjectId: prjAId,
+        taskId: parent.id,
+        task: { ...parent, projectId: prjBId, effectiveProjectId: prjBId, statusId: stsBDoing, version: 2 },
+        occurredAt: "2026-11-30T00:04:00.000Z",
+        cursor: "11",
+      });
+      await vi.waitFor(() =>
+        expect(
+          pane.element.querySelector<HTMLSelectElement>("[data-task-pane-status]")?.value,
+        ).toBe(stsBDoing),
+      );
+      expect(getCount).toBe(3);
+    } finally {
+      pane.destroy();
+    }
+  });
 });

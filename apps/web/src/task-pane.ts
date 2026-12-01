@@ -125,6 +125,7 @@ export class TaskPaneController {
   private state: TaskPaneState | null = null;
   private draftDirty = false;
   private editSeq = 0;
+  private syncSeq = 0;
   private remoteUpdate = false;
   private deleted = false;
   private conflictVersion: number | null = null;
@@ -182,8 +183,9 @@ export class TaskPaneController {
   /** Reconciles an open pane from a fresh server fetch (e.g. after SSE resync). */
   async syncFromServer(): Promise<void> {
     if (this.destroyed || !this.state || this.deleted) return;
+    const seq = ++this.syncSeq;
     const res = await getTask(this.opts.taskId);
-    if (this.destroyed || !this.state) return;
+    if (this.destroyed || !this.state || seq !== this.syncSeq) return;
     if (!res.ok) {
       if (res.code === "NOT_FOUND") {
         this.deleted = true;
@@ -206,8 +208,19 @@ export class TaskPaneController {
 
   private applyReconciledTask(latest: TaskDto): void {
     if (!this.state || this.deleted) return;
+    if (
+      latest.version < this.state.baseVersion ||
+      (latest.version === this.state.baseVersion &&
+        latest.updatedAt < this.state.task.updatedAt)
+    ) {
+      return;
+    }
     if (this.draftDirty) {
-      if (latest.version !== this.state.baseVersion && !this.remoteUpdate) {
+      if (
+        (latest.version > this.state.baseVersion ||
+          latest.effectiveProjectId !== this.project.id) &&
+        !this.remoteUpdate
+      ) {
         this.remoteUpdate = true;
         this.renderBanners();
       }
@@ -218,8 +231,10 @@ export class TaskPaneController {
       latest.effectiveProjectId === this.project.id &&
       latest.sortOrder === this.state.task.sortOrder &&
       latest.statusId === this.state.task.statusId &&
-      latest.assigneeId === this.state.task.assigneeId;
+      latest.assigneeId === this.state.task.assigneeId &&
+      latest.updatedAt === this.state.task.updatedAt;
     if (unchanged) return;
+    this.syncSeq += 1;
     const bound = this.rebindProject(latest.effectiveProjectId);
     if (!bound.ok) {
       this.error = this.t("error.notFound");
@@ -277,6 +292,14 @@ export class TaskPaneController {
       void this.syncFromServer();
     }
     if (
+      (event.eventType === "task.moved" || event.eventType === "task.removed") &&
+      eventTaskId !== undefined &&
+      eventTaskId !== this.opts.taskId &&
+      this.state.task.parentTaskId !== null
+    ) {
+      void this.syncFromServer();
+    }
+    if (
       eventTaskId !== this.opts.taskId &&
       (event.task?.parentTaskId === this.opts.taskId ||
         (eventTaskId !== undefined &&
@@ -317,6 +340,15 @@ export class TaskPaneController {
       return;
     }
     if (wasCleanAndUpdated) {
+      if (
+        next.task.version < currentState.baseVersion ||
+        (next.task.version === currentState.baseVersion &&
+          next.task.updatedAt < currentState.task.updatedAt)
+      ) {
+        this.state = currentState;
+        return;
+      }
+      this.syncSeq += 1;
       const bound = this.rebindProject(next.task.effectiveProjectId);
       if (!bound.ok) {
         this.error = this.t("error.notFound");
@@ -346,6 +378,7 @@ export class TaskPaneController {
       this.renderError();
       return;
     }
+    this.syncSeq += 1;
     this.state = initialTaskPaneState(res.data.task);
     this.renderForm();
     void this.loadSubtasks();
@@ -376,7 +409,9 @@ export class TaskPaneController {
     const select = this.fields?.assignee;
     if (!select) return;
     const members = await loadProjectMembersCached(this.project.id);
-    if (this.destroyed || select !== this.fields?.assignee) return;
+    if (this.destroyed || typeof document === "undefined" || select !== this.fields?.assignee) {
+      return;
+    }
     const current = this.draftDirty
       ? (select.value || null)
       : (this.state?.task.assigneeId ?? null);
@@ -1014,6 +1049,7 @@ export class TaskPaneController {
       this.handleFailure(res);
       return;
     }
+    this.syncSeq += 1;
     this.notice = this.t("taskPane.moved");
     this.opts.onTaskSaved(res.data.task);
     if (this.destroyed) return;
@@ -1071,6 +1107,7 @@ export class TaskPaneController {
       return false;
     }
     const hasPostSubmitEdits = this.editSeq !== saveEditSeq;
+    this.syncSeq += 1;
     this.state = {
       ...initialTaskPaneState(res.data.task),
       isDirty: hasPostSubmitEdits,
@@ -1116,6 +1153,10 @@ export class TaskPaneController {
       this.renderBanners();
       return;
     }
+    if (this.state && res.data.task.version < this.state.baseVersion) {
+      return;
+    }
+    this.syncSeq += 1;
     const bound = this.rebindProject(res.data.task.effectiveProjectId);
     if (!bound.ok) {
       this.error = this.t("error.notFound");

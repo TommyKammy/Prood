@@ -133,7 +133,7 @@ function renderFilterBar(opts: TaskListViewOptions): HTMLElement {
       if (members.length > 0) {
         memberOptionsCache.set(project.id, members);
       }
-      if (assignee.isConnected) {
+      if (typeof document !== "undefined" && assignee.isConnected) {
         appendAssigneeOptions(
           assignee,
           project.id,
