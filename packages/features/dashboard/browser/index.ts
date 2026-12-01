@@ -192,6 +192,8 @@ export function createDashboardView(
   let layoutWidgets: DashboardWidgetLayoutDto[] =
     createDefaultDashboardWidgets();
   let includeSubtasks = true;
+  let initialized = false;
+  let pendingRefresh = false;
   let loading = true;
   let error = "";
   let dirty = false;
@@ -202,6 +204,8 @@ export function createDashboardView(
   let destroyed = false;
   let renderGen = 0;
   let loadSeq = 0;
+  let summarySeq = 0;
+  let editVersion = 0;
   let refreshTimer: number | null = null;
   let grid: GridStack | null = null;
   let gridEl: HTMLDivElement | null = null;
@@ -226,8 +230,8 @@ export function createDashboardView(
       "data-dashboard-save-status",
       saveError ? "error" : dirty ? "dirty" : savedOnce ? "saved" : "idle",
     );
-    if (saveButton) saveButton.disabled = saving || !dirty;
-    if (resetButton) resetButton.disabled = saving || resetting;
+    if (saveButton) saveButton.disabled = !initialized || saving || resetting || !dirty;
+    if (resetButton) resetButton.disabled = !initialized || saving || resetting;
   }
 
   function destroyMount(): void {
@@ -257,7 +261,9 @@ export function createDashboardView(
   }
 
   function markDirty(): void {
+    editVersion += 1;
     dirty = true;
+    savedOnce = false;
     saveError = "";
     updateStatus();
   }
@@ -287,7 +293,9 @@ export function createDashboardView(
     second.w = geometry.w;
     second.h = geometry.h;
     if (!summary) return;
+    editVersion += 1;
     dirty = true;
+    savedOnce = false;
     saveError = "";
     render();
   }
@@ -623,14 +631,14 @@ export function createDashboardView(
     const save = h("button", {
       class: "prood-btn-secondary",
       "data-dashboard-save": true,
-      disabled: saving || !dirty,
+      disabled: !initialized || saving || resetting || !dirty,
     }, text(t("dashboard.save")));
     save.addEventListener("click", () => void saveLayout());
 
     const reset = h("button", {
       class: "prood-btn-secondary",
       "data-dashboard-reset": true,
-      disabled: saving || resetting,
+      disabled: !initialized || saving || resetting,
     }, text(t("dashboard.reset")));
     reset.addEventListener("click", () => void resetLayout());
 
@@ -707,11 +715,15 @@ export function createDashboardView(
 
   async function load(): Promise<void> {
     if (destroyed) return;
-    const seq = ++loadSeq;
+    const initSeq = ++loadSeq;
+    summarySeq += 1;
+    initialized = false;
+    pendingRefresh = false;
     loading = true;
     error = "";
     render();
-    const query = `?includeSubtasks=${includeSubtasks ? "true" : "false"}`;
+    const requestedSubtasks = includeSubtasks;
+    const query = `?includeSubtasks=${requestedSubtasks ? "true" : "false"}`;
     const [summaryResult, layoutResult] = await Promise.all([
       requestJson<ProjectDashboardSummaryResponse>(
         `/api/v1/projects/${projectId}/dashboard${query}`,
@@ -720,32 +732,47 @@ export function createDashboardView(
         `/api/v1/projects/${projectId}/dashboard/layout`,
       ),
     ]);
-    if (destroyed || seq !== loadSeq) return;
+    if (destroyed || initSeq !== loadSeq) return;
     loading = false;
-    if (!summaryResult.ok || !summaryResult.data) {
+    if (
+      !summaryResult.ok ||
+      !summaryResult.data ||
+      !layoutResult.ok ||
+      !layoutResult.data
+    ) {
+      summary = null;
       error = t("dashboard.error");
       render();
       return;
     }
     summary = summaryResult.data.summary;
-    includeSubtasks = summary.includeSubtasks;
-    layoutWidgets =
-      layoutResult.ok && layoutResult.data
-        ? layoutResult.data.layout.widgets.map((widget) => ({ ...widget }))
-        : createDefaultDashboardWidgets();
+    layoutWidgets = layoutResult.data.layout.widgets.map((widget) => ({
+      ...widget,
+    }));
+    initialized = true;
     dirty = false;
     saveError = "";
     render();
+    if (pendingRefresh || includeSubtasks !== requestedSubtasks) {
+      pendingRefresh = false;
+      void refreshSummary();
+    }
   }
 
   async function refreshSummary(): Promise<void> {
     if (destroyed) return;
-    const seq = ++loadSeq;
+    if (!initialized) {
+      if (loading) {
+        pendingRefresh = true;
+      }
+      return;
+    }
+    const seq = ++summarySeq;
     const query = `?includeSubtasks=${includeSubtasks ? "true" : "false"}`;
     const result = await requestJson<ProjectDashboardSummaryResponse>(
       `/api/v1/projects/${projectId}/dashboard${query}`,
     );
-    if (destroyed || seq !== loadSeq) return;
+    if (destroyed || !initialized || seq !== summarySeq) return;
     syncFromGrid();
     if (!result.ok || !result.data) {
       error = t("dashboard.error");
@@ -754,13 +781,14 @@ export function createDashboardView(
     }
     error = "";
     summary = result.data.summary;
-    includeSubtasks = summary.includeSubtasks;
     render();
   }
 
   async function saveLayout(): Promise<void> {
-    if (destroyed || saving || resetting) return;
+    if (destroyed || !initialized || saving || resetting) return;
     syncFromGrid();
+    const submittedVersion = editVersion;
+    const payloadWidgets = layoutWidgets.map((widget) => ({ ...widget }));
     saving = true;
     saveError = "";
     updateStatus();
@@ -769,13 +797,19 @@ export function createDashboardView(
       {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ widgets: layoutWidgets }),
+        body: JSON.stringify({ widgets: payloadWidgets }),
       },
     );
     saving = false;
     if (destroyed) return;
     if (!result.ok || !result.data) {
       saveError = t("dashboard.error");
+      updateStatus();
+      return;
+    }
+    if (editVersion !== submittedVersion) {
+      dirty = true;
+      savedOnce = false;
       updateStatus();
       return;
     }
@@ -786,7 +820,8 @@ export function createDashboardView(
   }
 
   async function resetLayout(): Promise<void> {
-    if (destroyed || saving || resetting) return;
+    if (destroyed || !initialized || saving || resetting) return;
+    const submittedVersion = editVersion;
     resetting = true;
     saveError = "";
     updateStatus();
@@ -798,6 +833,12 @@ export function createDashboardView(
     if (destroyed) return;
     if (!result.ok || !result.data) {
       saveError = t("dashboard.error");
+      updateStatus();
+      return;
+    }
+    if (editVersion !== submittedVersion) {
+      dirty = true;
+      savedOnce = false;
       updateStatus();
       return;
     }
@@ -824,6 +865,7 @@ export function createDashboardView(
   function destroy(): void {
     destroyed = true;
     loadSeq += 1;
+    summarySeq += 1;
     lifecycle.abort();
     if (refreshTimer !== null) {
       window.clearTimeout(refreshTimer);

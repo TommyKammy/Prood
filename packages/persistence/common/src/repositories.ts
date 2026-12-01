@@ -127,6 +127,8 @@ import type {
 } from "./schema.js";
 import {
   buildProjectTaskScopeCondition,
+  buildTaskCompletionCaseSql,
+  buildTaskDueBucketCaseSql,
   buildTaskFilterCondition,
   TASK_FILTER_TASK_ALIAS,
 } from "./task-filter.js";
@@ -4417,12 +4419,6 @@ export function createKyselyRepositories(
       projectId: ProjectId,
       filter: ResolvedTaskFilter,
     ): Promise<DashboardTaskAggregateRecord> {
-      const scope = () =>
-        buildProjectTaskScopeCondition(
-          projectId,
-          filter.includeSubtasks,
-          driver,
-        );
       const baseFilter: ResolvedTaskFilter = {
         ...filter,
         status: null,
@@ -4430,80 +4426,59 @@ export function createKyselyRepositories(
         dueBuckets: [],
         completion: "all",
       };
-      const countFor = async (scopedFilter: ResolvedTaskFilter): Promise<number> => {
-        const row = await runQuery(
-          () =>
-            executor
-              .selectFrom("tasks")
-              .leftJoin(
-                "project_statuses",
-                "project_statuses.id",
-                "tasks.status_id",
-              )
-              .select(sql<number>`count(*)`.as("count"))
-              .where(buildTaskFilterCondition(scopedFilter))
-              .where(scope())
-              .executeTakeFirstOrThrow(),
-          mapError,
-          assertActive,
-        );
-        return Number(row.count);
-      };
-
-      const statusRows = await runQuery(
-        () =>
-          executor
-            .selectFrom("tasks")
-            .leftJoin(
-              "project_statuses",
-              "project_statuses.id",
-              "tasks.status_id",
-            )
-            .select([
-              sql<string | null>`${sql.ref(
-                `${TASK_FILTER_TASK_ALIAS}.status_id`,
-              )}`.as("status_id"),
-              sql<number>`count(*)`.as("count"),
-            ])
-            .where(buildTaskFilterCondition(baseFilter))
-            .where(scope())
-            .groupBy(sql.ref(`${TASK_FILTER_TASK_ALIAS}.status_id`))
-            .execute(),
-        mapError,
-        assertActive,
+      const scope = buildProjectTaskScopeCondition(
+        projectId,
+        filter.includeSubtasks,
+        driver,
       );
-      const assigneeRows = await runQuery(
-        () =>
-          executor
-            .selectFrom("tasks")
-            .leftJoin(
-              "project_statuses",
-              "project_statuses.id",
-              "tasks.status_id",
-            )
-            .select([
-              sql<string | null>`${sql.ref(
-                `${TASK_FILTER_TASK_ALIAS}.assignee_id`,
-              )}`.as("assignee_id"),
-              sql<number>`count(*)`.as("count"),
-            ])
-            .where(buildTaskFilterCondition(baseFilter))
-            .where(scope())
-            .groupBy(sql.ref(`${TASK_FILTER_TASK_ALIAS}.assignee_id`))
-            .execute(),
+      const baseCondition = buildTaskFilterCondition(baseFilter);
+      const completionExpr = buildTaskCompletionCaseSql();
+      const dueBucketExpr = buildTaskDueBucketCaseSql(filter.asOfDate);
+
+      // Compute every dashboard breakdown from one SQL statement so all counts
+      // reflect a single database snapshot even under PostgreSQL READ COMMITTED.
+      const rows = await runQuery(
+        async () => {
+          const result = await sql<{
+            status_id: string | null;
+            assignee_id: string | null;
+            is_completed: number | string;
+            due_bucket: TaskDueBucket;
+            count: number | string;
+          }>`
+            SELECT
+              scoped.status_id,
+              scoped.assignee_id,
+              scoped.is_completed,
+              scoped.due_bucket,
+              COUNT(*) AS count
+            FROM (
+              SELECT
+                ${sql.ref(`${TASK_FILTER_TASK_ALIAS}.status_id`)} AS status_id,
+                ${sql.ref(`${TASK_FILTER_TASK_ALIAS}.assignee_id`)} AS assignee_id,
+                ${completionExpr} AS is_completed,
+                ${dueBucketExpr} AS due_bucket
+              FROM tasks
+              LEFT JOIN project_statuses ON project_statuses.id = tasks.status_id
+              WHERE ${baseCondition} AND ${scope}
+            ) AS scoped
+            GROUP BY
+              scoped.status_id,
+              scoped.assignee_id,
+              scoped.is_completed,
+              scoped.due_bucket
+          `.execute(executor);
+          return result.rows;
+        },
         mapError,
         assertActive,
       );
 
-      const totalTasks = await countFor(baseFilter);
-      const openTasks = await countFor({
-        ...baseFilter,
-        completion: "incomplete",
-      });
-      const completedTasks = await countFor({
-        ...baseFilter,
-        completion: "completed",
-      });
+      let totalTasks = 0;
+      let openTasks = 0;
+      let completedTasks = 0;
+      const statusTotals = new Map<StatusId | null, number>();
+      const assigneeTotals = new Map<UserId | null, number>();
       const dueBucketCounts: Record<TaskDueBucket, number> = {
         overdue: 0,
         today: 0,
@@ -4511,26 +4486,36 @@ export function createKyselyRepositories(
         later: 0,
         none: 0,
       };
-      for (const bucket of Object.keys(dueBucketCounts) as TaskDueBucket[]) {
-        dueBucketCounts[bucket] = await countFor({
-          ...baseFilter,
-          dueBuckets: [bucket],
-        });
+
+      for (const row of rows) {
+        const count = Number(row.count);
+        totalTasks += count;
+        if (Number(row.is_completed) === 1) {
+          completedTasks += count;
+        } else {
+          openTasks += count;
+        }
+        const statusId = row.status_id as StatusId | null;
+        statusTotals.set(statusId, (statusTotals.get(statusId) ?? 0) + count);
+        const assigneeId = row.assignee_id as UserId | null;
+        assigneeTotals.set(
+          assigneeId,
+          (assigneeTotals.get(assigneeId) ?? 0) + count,
+        );
+        dueBucketCounts[row.due_bucket] += count;
       }
 
       return {
         totalTasks,
         openTasks,
         completedTasks,
-        statusCounts: statusRows.map((row) => ({
-          statusId: row.status_id as StatusId | null,
-          count: Number(row.count),
-        })),
+        statusCounts: Array.from(statusTotals.entries()).map(
+          ([statusId, count]) => ({ statusId, count }),
+        ),
         dueBucketCounts,
-        assigneeCounts: assigneeRows.map((row) => ({
-          assigneeId: row.assignee_id as UserId | null,
-          count: Number(row.count),
-        })),
+        assigneeCounts: Array.from(assigneeTotals.entries()).map(
+          ([assigneeId, count]) => ({ assigneeId, count }),
+        ),
       };
     },
 

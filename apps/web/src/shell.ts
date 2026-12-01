@@ -499,9 +499,7 @@ export class ProodShellElement extends BaseElement {
               this.i18n.t("realtime.taskUpdated", { title }),
             onTaskChange: (ev) => {
               this.taskPane?.handleRealtimeEvent(ev);
-              if (typeof window !== "undefined") {
-                window.dispatchEvent(new Event("prood:dashboard-refresh"));
-              }
+              window.dispatchEvent(new Event("prood:dashboard-refresh"));
               return ev.eventType.indexOf("task.") === 0 &&
                 this.activeView === "list" &&
                 hasActiveTaskFilters(this.taskFilters)
@@ -510,6 +508,7 @@ export class ProodShellElement extends BaseElement {
             },
             onResync: () => {
               void this.taskPane?.syncFromServer();
+              window.dispatchEvent(new Event("prood:dashboard-refresh"));
             },
           });
           if (this.authState === "authenticated" && this.activeWorkspaceId) {
@@ -876,8 +875,10 @@ export class ProodShellElement extends BaseElement {
     this.taskFilters = filters;
     if (switchToList) {
       this.activeView = "list";
-      this.activeTaskId = null;
-      this.disposeTaskPane();
+      if (!this.taskPane?.hasUnsavedChanges()) {
+        this.activeTaskId = null;
+        this.disposeTaskPane();
+      }
       void this.ensureTaskList();
     }
     this.syncUrlState();
