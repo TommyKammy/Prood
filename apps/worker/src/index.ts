@@ -16,6 +16,7 @@ import {
 } from "./draflow-client.js";
 import {
   createProodWorker,
+  resolveWorkerOutboxRetryOptions,
   type ProodWorker,
 } from "./worker.js";
 
@@ -155,8 +156,10 @@ export async function startWorkerProcess(
       processOptions.outboxDispatcher ??
       createRetracedOutboxDispatcherFromEnv(env, processOptions.fetch);
 
+    const retryOptions = resolveWorkerOutboxRetryOptions(env);
     const worker = createProodWorker({
       uow: db.uow,
+      ...retryOptions,
       ...(processOptions.clock ? { clock: processOptions.clock } : {}),
       ...(outboxDispatcher ? { outboxDispatcher } : {}),
       ...(automationDispatcher ? { automationDispatcher } : {}),

@@ -150,10 +150,10 @@ export function registerAdminRoutes(
       if (!actorResult.ok) {
         return actorResult.response;
       }
-      const policy = await workUseCases.getInstanceSignupPolicy(
+      const result = await workUseCases.getInstanceSignupPolicy(
         actorResult.actor,
       );
-      return c.json(policy, 200);
+      return sendWorkResult(c, result);
     },
   );
 

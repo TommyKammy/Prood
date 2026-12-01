@@ -47,6 +47,7 @@ import { createSqliteDatabase } from "@prood/persistence-sqlite";
 import {
   createDraflowHttpDispatcher,
   createProodWorker,
+  resolveWorkerOutboxRetryOptions,
 } from "@prood/worker";
 import { createApp } from "./app.js";
 
@@ -1234,11 +1235,24 @@ export async function startNodeServer(): Promise<void> {
     embeddedOutboxDispatcher = retracedClient.createOutboxDispatcher();
   }
 
+  let embeddedWorkerRetryOptions: ReturnType<
+    typeof resolveWorkerOutboxRetryOptions
+  > = {};
+  if (embeddedWorkerEnabled) {
+    try {
+      embeddedWorkerRetryOptions = resolveWorkerOutboxRetryOptions(process.env);
+    } catch (error) {
+      await closePreServeResources();
+      throw error;
+    }
+  }
+
   const embeddedWorker = embeddedWorkerEnabled
     ? createProodWorker({
         uow: db.uow,
         clock,
         idGenerator,
+        ...embeddedWorkerRetryOptions,
         ...(embeddedOutboxDispatcher
           ? { outboxDispatcher: embeddedOutboxDispatcher }
           : {}),

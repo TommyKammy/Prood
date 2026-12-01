@@ -91,10 +91,62 @@ export interface ProodWorker {
 const DEFAULT_LEASE_MS = 30_000;
 const DEFAULT_POLL_INTERVAL_MS = 250;
 const DEFAULT_OUTBOX_BATCH_SIZE = 20;
-const DEFAULT_MAX_OUTBOX_ATTEMPTS = 5;
-const DEFAULT_RETRY_BASE_DELAY_MS = 1_000;
-const DEFAULT_MAX_RETRY_DELAY_MS = 60_000;
+/**
+ * Default retry budget tolerates ~83 minutes of transient Retraced outage
+ * (1s, 2s, 4s, ..., capped at 300s across 25 attempts) before dead-lettering.
+ */
+export const DEFAULT_MAX_OUTBOX_ATTEMPTS = 25;
+export const DEFAULT_RETRY_BASE_DELAY_MS = 1_000;
+export const DEFAULT_MAX_RETRY_DELAY_MS = 300_000;
 const DEFAULT_RETENTION_INTERVAL_MS = 60_000;
+
+export interface WorkerOutboxRetryEnvOptions {
+  maxOutboxAttempts?: number;
+  retryBaseDelayMs?: number;
+  maxRetryDelayMs?: number;
+}
+
+function parseEnvInt(
+  raw: string | undefined,
+  label: string,
+  minValue: number,
+): number | undefined {
+  if (raw === undefined || raw.trim() === "") {
+    return undefined;
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < minValue) {
+    throw new RangeError(
+      `Expected an integer >= ${minValue} for ${label}: ${raw}`,
+    );
+  }
+  return parsed;
+}
+
+export function resolveWorkerOutboxRetryOptions(
+  env: NodeJS.ProcessEnv = process.env,
+): WorkerOutboxRetryEnvOptions {
+  const maxOutboxAttempts = parseEnvInt(
+    env.PROOD_WORKER_MAX_OUTBOX_ATTEMPTS,
+    "PROOD_WORKER_MAX_OUTBOX_ATTEMPTS",
+    1,
+  );
+  const retryBaseDelayMs = parseEnvInt(
+    env.PROOD_WORKER_RETRY_BASE_DELAY_MS,
+    "PROOD_WORKER_RETRY_BASE_DELAY_MS",
+    0,
+  );
+  const maxRetryDelayMs = parseEnvInt(
+    env.PROOD_WORKER_MAX_RETRY_DELAY_MS,
+    "PROOD_WORKER_MAX_RETRY_DELAY_MS",
+    0,
+  );
+  return {
+    ...(maxOutboxAttempts !== undefined ? { maxOutboxAttempts } : {}),
+    ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
+    ...(maxRetryDelayMs !== undefined ? { maxRetryDelayMs } : {}),
+  };
+}
 
 function positiveInt(
   value: number | undefined,
