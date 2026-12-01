@@ -29,6 +29,8 @@ services:
     build:
       context: ../..
       dockerfile: Dockerfile
+      args:
+        PG_CLIENT_MAJOR: ${PG_VERSION:-16}
     restart: unless-stopped
     depends_on:
       postgres:
@@ -64,6 +66,8 @@ services:
     build:
       context: ../..
       dockerfile: Dockerfile
+      args:
+        PG_CLIENT_MAJOR: ${PG_VERSION:-16}
     command: ["node", "apps/worker/dist/index.js"]
     restart: unless-stopped
     depends_on:

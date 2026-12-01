@@ -19,9 +19,11 @@ RUN pnpm prune --prod
 FROM node:22-bookworm-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
-# Install PostgreSQL client matching supported server major versions (16 & 18;
-# pg_dump/pg_restore 18 is backward-compatible with PostgreSQL 16 and 18).
-ARG PG_CLIENT_MAJOR=18
+# Install PostgreSQL client matching the target server major version (16 or 18).
+# Pass `--build-arg PG_CLIENT_MAJOR=18` (handled automatically by deploy/postgres/docker-compose.yml
+# from PG_VERSION) when deploying against PostgreSQL 18 so pg_dump/pg_restore match the server major.
+ARG PG_CLIENT_MAJOR=16
+ENV PATH="/usr/lib/postgresql/${PG_CLIENT_MAJOR}/bin:$PATH"
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
   && install -d -m 0755 /usr/share/keyrings \

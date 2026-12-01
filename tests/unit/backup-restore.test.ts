@@ -142,6 +142,15 @@ describe("PostgreSQL pg_dump / pg_restore wrapper helpers", () => {
     expect(env.PGSSLCERT).toBe("/certs/client.crt");
     expect(env.PGSSLKEY).toBe("/certs/client.key");
 
+    // IPv6 host literals must strip URI brackets for libpq PGHOST.
+    const ipv6Env = buildPostgresConnectionEnv(
+      "postgres://prood:pw@[::1]:5432/prood_v6",
+      {},
+    );
+    expect(ipv6Env.PGHOST).toBe("::1");
+    expect(ipv6Env.PGPORT).toBe("5432");
+    expect(ipv6Env.PGDATABASE).toBe("prood_v6");
+
     const dumpArgs = buildPgDumpArgs({
       outputFile: "/tmp/out.dump",
       schema: "tenant_a",

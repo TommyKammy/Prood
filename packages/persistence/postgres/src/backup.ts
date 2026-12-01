@@ -152,7 +152,11 @@ export function buildPostgresConnectionEnv(
   delete nextEnv.PGSSLCRL;
 
   if (url.hostname) {
-    nextEnv.PGHOST = url.hostname;
+    // Strip URI brackets around IPv6 literals (e.g. `[::1]` -> `::1`) for libpq PGHOST.
+    nextEnv.PGHOST =
+      url.hostname.startsWith("[") && url.hostname.endsWith("]")
+        ? url.hostname.slice(1, -1)
+        : url.hostname;
   }
   if (url.port) {
     nextEnv.PGPORT = url.port;
