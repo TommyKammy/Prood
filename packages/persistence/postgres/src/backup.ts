@@ -4,12 +4,14 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Pool } from "pg";
 import {
@@ -180,11 +182,23 @@ export function buildPgDumpArgs(options: {
 
 export function buildPgRestoreArgs(options: {
   readonly inputFile: string;
+  readonly database: string;
   readonly schema?: string;
   readonly clean?: boolean;
 }): string[] {
+  if (!options.database || !options.database.trim()) {
+    throw new Error("PostgreSQL target database name is required for pg_restore");
+  }
   const schema = assertValidSchema(options.schema);
-  const args = ["--no-owner", "--no-privileges", "--single-transaction", "--exit-on-error"];
+  // pg_restore does NOT read PGDATABASE unless -d/--dbname is supplied explicitly.
+  const args = [
+    "--dbname",
+    options.database,
+    "--no-owner",
+    "--no-privileges",
+    "--single-transaction",
+    "--exit-on-error",
+  ];
   if (options.clean !== false) {
     args.unshift("--clean", "--if-exists");
   }
@@ -239,11 +253,11 @@ export async function backupPostgresDatabase(
   }
 
   const resolvedOutput = resolve(options.outputPath);
-  mkdirSync(dirname(resolvedOutput), { recursive: true });
-  const stagingDump = join(
-    dirname(resolvedOutput),
-    `.prood-pg-backup-${randomUUID()}.dump`,
-  );
+  const outputDir = dirname(resolvedOutput);
+  mkdirSync(outputDir, { recursive: true });
+  const stagingDir = mkdtempSync(join(outputDir, ".prood-pg-backup-"));
+  chmodSync(stagingDir, 0o700);
+  const stagingDump = join(stagingDir, "dump.bin");
   let encryptedStaging: string | null = null;
 
   try {
@@ -256,6 +270,7 @@ export async function backupPostgresDatabase(
       ...(schema ? { schema } : {}),
     });
     await runBinary(options.pgDumpBin ?? "pg_dump", args, pgEnv);
+    chmodSync(stagingDump, 0o600);
 
     let encrypted = false;
     if (options.encryptionKey) {
@@ -264,17 +279,13 @@ export async function backupPostgresDatabase(
         plaintext,
         options.encryptionKey,
       );
-      encryptedStaging = join(
-        dirname(resolvedOutput),
-        `.prood-pg-backup-${randomUUID()}.enc`,
-      );
+      encryptedStaging = join(stagingDir, "dump.enc");
       writeFileSync(encryptedStaging, ciphertext, { mode: 0o600 });
+      chmodSync(encryptedStaging, 0o600);
       renameSync(encryptedStaging, resolvedOutput);
       encryptedStaging = null;
-      safeUnlink(stagingDump);
       encrypted = true;
     } else {
-      chmodSync(stagingDump, 0o600);
       renameSync(stagingDump, resolvedOutput);
     }
 
@@ -286,8 +297,12 @@ export async function backupPostgresDatabase(
       byteLength: statSync(resolvedOutput).size,
     };
   } finally {
-    safeUnlink(stagingDump);
     safeUnlink(encryptedStaging);
+    try {
+      rmSync(stagingDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort temp cleanup.
+    }
   }
 }
 
@@ -329,18 +344,19 @@ export async function restorePostgresDatabase(
     dumpBytes = raw;
   }
 
-  const stagingDump = join(
-    dirname(resolvedInput),
-    `.prood-pg-restore-${randomUUID()}.dump`,
-  );
+  const stagingDir = mkdtempSync(join(tmpdir(), "prood-pg-restore-"));
+  chmodSync(stagingDir, 0o700);
+  const stagingDump = join(stagingDir, "restore.dump");
   try {
     writeFileSync(stagingDump, dumpBytes, { mode: 0o600 });
+    chmodSync(stagingDump, 0o600);
     const pgEnv = buildPostgresConnectionEnv(
       options.connectionString,
       options.env,
     );
     const args = buildPgRestoreArgs({
       inputFile: stagingDump,
+      database: pgEnv.PGDATABASE!,
       ...(schema ? { schema } : {}),
     });
     await runBinary(options.pgRestoreBin ?? "pg_restore", args, pgEnv);
@@ -352,7 +368,11 @@ export async function restorePostgresDatabase(
       byteLength: dumpBytes.byteLength,
     };
   } finally {
-    safeUnlink(stagingDump);
+    try {
+      rmSync(stagingDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort temp cleanup.
+    }
   }
 }
 

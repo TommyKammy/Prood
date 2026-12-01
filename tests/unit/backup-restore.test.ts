@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -150,11 +151,14 @@ describe("PostgreSQL pg_dump / pg_restore wrapper helpers", () => {
 
     const restoreArgs = buildPgRestoreArgs({
       inputFile: "/tmp/out.dump",
+      database: "prood_prod",
       schema: "tenant_a",
     });
     expect(restoreArgs).toEqual([
       "--clean",
       "--if-exists",
+      "--dbname",
+      "prood_prod",
       "--no-owner",
       "--no-privileges",
       "--single-transaction",
@@ -163,6 +167,11 @@ describe("PostgreSQL pg_dump / pg_restore wrapper helpers", () => {
       "tenant_a",
       "/tmp/out.dump",
     ]);
+    expect(restoreArgs.join(" ")).not.toContain("s3cr3t");
+
+    expect(() =>
+      buildPgRestoreArgs({ inputFile: "/tmp/out.dump", database: "" }),
+    ).toThrow(/database name is required/i);
 
     expect(() =>
       buildPgDumpArgs({ outputFile: "/tmp/out.dump", schema: "bad;DROP TABLE" }),
@@ -179,11 +188,13 @@ describe("PostgreSQL pg_dump / pg_restore wrapper helpers", () => {
     writeFileSync(
       dumpShim,
       `#!/usr/bin/env node
-import { writeFileSync } from "node:fs";
+import { statSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 const args = process.argv.slice(2);
 if (args.some((a) => a.includes("pgpass"))) process.exit(99);
 if (process.env.PGPASSWORD !== "pgpass-secret" || process.env.PGDATABASE !== "prood_db") process.exit(98);
 const outIdx = args.indexOf("--file");
+if ((statSync(dirname(args[outIdx + 1])).mode & 0o777) !== 0o700) process.exit(92);
 writeFileSync(args[outIdx + 1], Buffer.from("PGDMP-FAKE-CUSTOM-ARCHIVE-BODY"));
 `,
       { mode: 0o755 },
@@ -193,11 +204,16 @@ writeFileSync(args[outIdx + 1], Buffer.from("PGDMP-FAKE-CUSTOM-ARCHIVE-BODY"));
     writeFileSync(
       restoreShim,
       `#!/usr/bin/env node
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 const args = process.argv.slice(2);
 if (args.some((a) => a.includes("pgpass"))) process.exit(97);
+const dbIdx = args.indexOf("--dbname");
+if (dbIdx === -1 || args[dbIdx + 1] !== "prood_db") process.exit(95);
 if (process.env.PGPASSWORD !== "pgpass-secret" || process.env.PGDATABASE !== "prood_db") process.exit(96);
 const inputFile = args[args.length - 1];
+if ((statSync(dirname(inputFile)).mode & 0o777) !== 0o700) process.exit(94);
+if ((statSync(inputFile).mode & 0o777) !== 0o600) process.exit(93);
 writeFileSync(${JSON.stringify(restoredCapture)}, readFileSync(inputFile));
 `,
       { mode: 0o755 },
@@ -287,6 +303,7 @@ describe("Backup & Restore CLI fail-closed enforcement", () => {
     expect(backupJson.encrypted).toBe(true);
     expect(backupJson.rotatedEpoch).toBeTruthy();
     expect(backupJson.rotatedEpoch).not.toBe(backupJson.previousEpoch);
+    expect(statSync(backupPath).mode & 0o777).toBe(0o600);
 
     // Encrypted restore runs finalizeRestore() automatically by default.
     const restoreLines: string[] = [];

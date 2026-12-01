@@ -3,6 +3,7 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -161,10 +162,14 @@ export async function backupSqliteDatabase(
     0,
     Math.trunc(options.busyTimeoutMs ?? 5000),
   );
-  const stagingPath = join(
-    dirname(resolvedOutput),
-    `.prood-sqlite-backup-${randomUUID()}.sqlite`,
+  // Create a private 0700 staging directory BEFORE VACUUM INTO so the plaintext
+  // SQLite snapshot (containing password hashes, sessions, and JWKS keys) is
+  // never readable by other local users even under a permissive 022 umask.
+  const stagingDir = mkdtempSync(
+    join(dirname(resolvedOutput), ".prood-sqlite-backup-"),
   );
+  chmodSync(stagingDir, 0o700);
+  const stagingPath = join(stagingDir, "snapshot.sqlite");
   let encryptedStagingPath: string | null = null;
 
   try {
@@ -174,6 +179,7 @@ export async function backupSqliteDatabase(
     } finally {
       sourceDb.close();
     }
+    chmodSync(stagingPath, 0o600);
 
     // Open the standalone backup copy without switching it into WAL mode so
     // the resulting file has no -wal/-shm sidecars.
@@ -235,14 +241,11 @@ export async function backupSqliteDatabase(
         plaintext,
         options.encryptionKey,
       );
-      encryptedStagingPath = join(
-        dirname(resolvedOutput),
-        `.prood-sqlite-backup-${randomUUID()}.enc`,
-      );
+      encryptedStagingPath = join(stagingDir, "snapshot.enc");
       writeFileSync(encryptedStagingPath, ciphertext, { mode: 0o600 });
+      chmodSync(encryptedStagingPath, 0o600);
       renameSync(encryptedStagingPath, resolvedOutput);
       encryptedStagingPath = null;
-      safeUnlink(stagingPath);
       encrypted = true;
     } else {
       chmodSync(stagingPath, 0o600);
@@ -261,11 +264,12 @@ export async function backupSqliteDatabase(
       byteLength,
     };
   } finally {
-    safeUnlink(stagingPath);
-    safeUnlink(`${stagingPath}-journal`);
-    safeUnlink(`${stagingPath}-wal`);
-    safeUnlink(`${stagingPath}-shm`);
     safeUnlink(encryptedStagingPath);
+    try {
+      rmSync(stagingDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort temp directory cleanup.
+    }
   }
 }
 
@@ -332,12 +336,14 @@ export async function restoreSqliteDatabase(
     throw new Error("Backup payload is not a valid SQLite 3 database file");
   }
 
-  const stagingPath = join(
-    dirname(resolvedTarget),
-    `.prood-sqlite-restore-${randomUUID()}.sqlite`,
+  const stagingDir = mkdtempSync(
+    join(dirname(resolvedTarget), ".prood-sqlite-restore-"),
   );
+  chmodSync(stagingDir, 0o700);
+  const stagingPath = join(stagingDir, "restored.sqlite");
   try {
     writeFileSync(stagingPath, sqliteBytes, { mode: 0o600 });
+    chmodSync(stagingPath, 0o600);
 
     let schemaVersion: number | null = null;
     let epoch: string | null = null;
@@ -372,6 +378,10 @@ export async function restoreSqliteDatabase(
       byteLength: sqliteBytes.byteLength,
     };
   } finally {
-    safeUnlink(stagingPath);
+    try {
+      rmSync(stagingDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort temp directory cleanup.
+    }
   }
 }

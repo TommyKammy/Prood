@@ -19,12 +19,30 @@ RUN pnpm prune --prod
 FROM node:22-bookworm-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
-# Install postgresql-client for `prood backup postgres` / `prood restore postgres` (pg_dump / pg_restore).
-RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client ca-certificates && rm -rf /var/lib/apt/lists/*
+# Install PostgreSQL client matching supported server major versions (16 & 18;
+# pg_dump/pg_restore 18 is backward-compatible with PostgreSQL 16 and 18).
+ARG PG_CLIENT_MAJOR=18
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+  && install -d -m 0755 /usr/share/keyrings \
+  && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+     | gpg --dearmor -o /usr/share/keyrings/postgresql.gpg \
+  && echo "deb [signed-by=/usr/share/keyrings/postgresql.gpg] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" \
+     > /etc/apt/sources.list.d/pgdg.list \
+  && apt-get update \
+  && apt-get install -y --no-install-recommends "postgresql-client-${PG_CLIENT_MAJOR}" \
+  && apt-get purge -y --auto-remove curl gnupg \
+  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app/package.json /app/pnpm-workspace.yaml ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/packages ./packages
 COPY --from=build /app/apps ./apps
+
+# Pre-create writable mount points owned by `node` so fresh named Docker volumes
+# mounted at /data (SQLite DB) and /backups inherit node:node 0700 ownership.
+RUN mkdir -p /data /backups \
+  && chown -R node:node /data /backups \
+  && chmod 0700 /data /backups
 
 USER node
 EXPOSE 3000
