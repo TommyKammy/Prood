@@ -1427,6 +1427,84 @@ describe("@prood/web async race regressions", () => {
     );
   });
 
+  it("hides TaskPane immediately when restored from URL on Settings view (4747595354)", async () => {
+    const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(1));
+    const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(2));
+    const projA = generateEntityId("prj", 1_795_000_000_000, new Uint8Array(10).fill(3));
+    const statusTodo = generateEntityId("sts", 1_795_000_000_000, new Uint8Array(10).fill(4));
+    const projectA = makeProject(wksA, projA, statusTodo, "Project Alpha");
+    const taskA = makeTask(wksA, projA, statusTodo, 61, "Restored Pane Task");
+
+    const { doc } = await mountMockedShell(
+      async (path) => {
+        if (path === "/api/v1/me") {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            user: { id: userId, email: "alice@example.com", displayName: "Alice" },
+            memberships: [
+              {
+                membershipId: makeMembershipId(147),
+                workspaceId: wksA,
+                workspaceSlug: "ws-a",
+                workspaceName: "WS A",
+                role: "admin",
+              },
+            ],
+          } satisfies MeResponse);
+        }
+        if (path === `/api/v1/workspaces/${wksA}/projects`) {
+          return jsonResponse({ contractVersion: CONTRACT_VERSION, projects: [projectA] });
+        }
+        if (path === `/api/v1/workspaces/${wksA}/settings`) {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            settings: {
+              workspaceId: wksA,
+              defaultLocale: "en",
+              devProjectsEnabled: false,
+              timezone: "UTC",
+              updatedAt: "2026-11-28T12:00:00.000Z",
+            } satisfies WorkspaceSettingsDto,
+          });
+        }
+        if (path === `/api/v1/projects/${projA}/tasks`) {
+          return jsonResponse({ contractVersion: CONTRACT_VERSION, tasks: [taskA] });
+        }
+        if (path === `/api/v1/tasks/${taskA.id}`) {
+          return jsonResponse({ contractVersion: CONTRACT_VERSION, task: taskA });
+        }
+        if (path.endsWith("/members") || path.endsWith("/tokens") || path.endsWith("/invitations")) {
+          return jsonResponse({ contractVersion: CONTRACT_VERSION, members: [], tokens: [], invitations: [] });
+        }
+        if (path.endsWith("/signup-policy")) {
+          return jsonResponse({ contractVersion: CONTRACT_VERSION, mode: "invite_only" });
+        }
+        if (path.endsWith("/dev-settings")) {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            allowed: false,
+            canManage: true,
+            dev: null,
+            statuses: projectA.statuses,
+          } satisfies ProjectDevSettingsResponse);
+        }
+        throw new Error(`Unexpected request: GET ${path}`);
+      },
+      `http://localhost:3000/app?workspace=${wksA}&project=${projA}&view=settings&task=${taskA.id}`,
+    );
+
+    await waitForCondition(
+      () => doc.querySelector("aside[data-task-pane]") !== null,
+      "restored task pane mounted",
+    );
+    const pane = doc.querySelector<HTMLElement>("aside[data-task-pane]")!;
+    expect(pane.hidden).toBe(true);
+
+    // Switching back to List reveals the restored pane
+    doc.querySelector<HTMLButtonElement>('[data-nav-view="list"]')!.click();
+    expect(pane.hidden).toBe(false);
+  });
+
   it("disables workspace settings edits and surfaces an error when loading workspace settings fails (4725545625)", async () => {
     const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(1));
     const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(2));

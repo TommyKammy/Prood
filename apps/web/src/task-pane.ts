@@ -144,6 +144,7 @@ export class TaskPaneController {
   private saving = false;
   private subtasks: TaskDto[] = [];
   private subtasksLoaded = false;
+  private subtaskTitleDraft = "";
   private deleteArmed = false;
   private destroyed = false;
 
@@ -202,17 +203,45 @@ export class TaskPaneController {
       }
       return;
     }
-    this.applyReconciledTask(res.data.task);
+    const subtasksTriggered = this.applyReconciledTask(res.data.task);
+    if (!subtasksTriggered && !this.destroyed && !this.deleted) {
+      void this.loadSubtasks();
+    }
   }
 
   /** Reconciles an open pane against a task present in a freshly loaded snapshot. */
-  reconcileTask(task: TaskDto | null): void {
+  reconcileTask(task: TaskDto | null, projectTasks?: readonly TaskDto[]): void {
     if (this.destroyed || !this.state || this.deleted) return;
     if (!task) {
       void this.syncFromServer();
       return;
     }
-    this.applyReconciledTask(task);
+    const subtasksTriggered = this.applyReconciledTask(task);
+    if (
+      !subtasksTriggered &&
+      projectTasks &&
+      !this.destroyed &&
+      !this.deleted &&
+      task.effectiveProjectId === this.project.id
+    ) {
+      this.applySubtasksFromList(projectTasks);
+    }
+  }
+
+  private applySubtasksFromList(tasks: readonly TaskDto[]): void {
+    this.subtasksLoaded = true;
+    this.subtasks = tasks
+      .filter((item) => item.parentTaskId === this.opts.taskId)
+      .sort((a, b) =>
+        a.sortOrder === b.sortOrder
+          ? a.id < b.id
+            ? -1
+            : 1
+          : a.sortOrder < b.sortOrder
+            ? -1
+            : 1,
+      );
+    this.renderSubtasks();
   }
 
   private recordObservedTask(task: TaskDto): void {
@@ -234,14 +263,14 @@ export class TaskPaneController {
     return fallback;
   }
 
-  private applyReconciledTask(latest: TaskDto): void {
-    if (!this.state || this.deleted) return;
+  private applyReconciledTask(latest: TaskDto): boolean {
+    if (!this.state || this.deleted) return false;
     if (
       latest.version < this.state.baseVersion ||
       (latest.version === this.state.baseVersion &&
         latest.updatedAt < this.state.task.updatedAt)
     ) {
-      return;
+      return false;
     }
     this.recordObservedTask(latest);
     if (this.draftDirty) {
@@ -253,7 +282,7 @@ export class TaskPaneController {
         this.remoteUpdate = true;
         this.renderBanners();
       }
-      return;
+      return false;
     }
     const unchanged =
       latest.version === this.state.baseVersion &&
@@ -262,13 +291,13 @@ export class TaskPaneController {
       latest.statusId === this.state.task.statusId &&
       latest.assigneeId === this.state.task.assigneeId &&
       latest.updatedAt === this.state.task.updatedAt;
-    if (unchanged) return;
+    if (unchanged) return false;
     this.syncSeq += 1;
     const bound = this.rebindProject(latest.effectiveProjectId);
     if (!bound.ok) {
       this.error = this.t("error.notFound");
       this.renderError();
-      return;
+      return true;
     }
     this.state = initialTaskPaneState(latest);
     this.remoteUpdate = false;
@@ -276,7 +305,9 @@ export class TaskPaneController {
     this.renderForm();
     if (bound.changed) {
       void this.loadSubtasks();
+      return true;
     }
+    return false;
   }
 
   private getAvailableProjects(): ProjectDto[] {
@@ -425,21 +456,7 @@ export class TaskPaneController {
     if (!this.state) return;
     const res = await listProjectTasks(this.project.id);
     if (this.destroyed || !this.state) return;
-    this.subtasksLoaded = true;
-    this.subtasks = res.ok
-      ? res.data.tasks
-          .filter((task) => task.parentTaskId === this.opts.taskId)
-          .sort((a, b) =>
-            a.sortOrder === b.sortOrder
-              ? a.id < b.id
-                ? -1
-                : 1
-              : a.sortOrder < b.sortOrder
-                ? -1
-                : 1,
-          )
-      : [];
-    this.renderSubtasks();
+    this.applySubtasksFromList(res.ok ? res.data.tasks : []);
   }
 
   private async populateAssignees(): Promise<void> {
@@ -554,6 +571,7 @@ export class TaskPaneController {
   }
 
   private renderBanners(): void {
+    if (typeof document === "undefined") return;
     const host = this.element.querySelector("[data-task-pane-banners]");
     if (!host) return;
     const banners: HTMLElement[] = [];
@@ -901,6 +919,7 @@ export class TaskPaneController {
   }
 
   private renderSubtasks(): void {
+    if (typeof document === "undefined") return;
     const host = this.element.querySelector("[data-task-pane-subtasks]");
     if (!host) return;
     if (!this.subtasksLoaded) {
@@ -937,8 +956,14 @@ export class TaskPaneController {
       id: "prood-task-pane-subtask-title",
       cls: "prood-input",
       type: "text",
+      val: this.subtaskTitleDraft,
       placeholder: this.t("taskPane.subtaskTitle"),
       attrs: { "data-task-pane-subtask-title": true },
+      on: {
+        input: () => {
+          this.subtaskTitleDraft = input.value;
+        },
+      },
     });
     const button = el("button", {
       type: "submit",
@@ -969,6 +994,7 @@ export class TaskPaneController {
                 this.renderBanners();
                 return;
               }
+              this.subtaskTitleDraft = "";
               input.value = "";
               this.notice = this.t("taskPane.subtaskAdded");
               this.opts.onSubtaskCreated(res.data.task);
@@ -1131,11 +1157,14 @@ export class TaskPaneController {
       saveButton.disabled = true;
       saveButton.textContent = this.t("taskPane.saving");
     }
+    const nextAssigneeId = (this.fields.assignee.value || null) as UserId | null;
     const res = await updateTask(this.opts.taskId, {
       title: this.fields.title.value,
       description: this.fields.description.value,
       statusId: (this.fields.status.value || null) as StatusId | null,
-      assigneeId: (this.fields.assignee.value || null) as UserId | null,
+      ...(nextAssigneeId !== this.state.task.assigneeId
+        ? { assigneeId: nextAssigneeId }
+        : {}),
       dueOn: this.fields.due.value || null,
       completedAt: completedAt || null,
       expectedVersion: this.state.baseVersion,

@@ -1325,4 +1325,129 @@ describe("Board, List and TaskPane review regression guards", () => {
       nowSpy.mockRestore();
     }
   });
+
+  it("refreshes subtasks on resync, preserves subtask-title draft across parent SSE, and omits unchanged assigneeId in PATCH (4747595332 / 4747595340 / 4747595349)", async () => {
+    const win = installDom();
+    const projectA = makeProject(prjAId, "A", [
+      { id: stsATodo, projectId: prjAId, name: "To Do", category: "todo", position: 0 },
+    ]);
+    const removedAssignee = "usr_00000000000000000000000088" as never;
+    const parent = task("tsk_00000000000000000000000060", "a", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      statusId: stsATodo,
+      assigneeId: removedAssignee,
+      assigneeDisplayName: "Former Member",
+      title: "Parent v1",
+      version: 1,
+      updatedAt: "2026-11-30T00:01:00.000Z",
+    });
+    const missedChild = task("tsk_00000000000000000000000061", "b", {
+      projectId: null,
+      effectiveProjectId: prjAId,
+      parentTaskId: parent.id,
+      statusId: stsATodo,
+      title: "Created During Disconnect",
+      version: 1,
+    });
+
+    let serverTasks: TaskDto[] = [parent];
+    const patchPayloads: Array<Record<string, unknown>> = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        const method = init?.method ?? "GET";
+        if (method === "GET" && url.pathname === `/api/v1/tasks/${parent.id}`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, task: parent });
+        }
+        if (method === "GET" && url.pathname === `/api/v1/projects/${prjAId}/tasks`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, tasks: serverTasks });
+        }
+        if (method === "GET" && url.pathname.endsWith("/members")) {
+          // Former member is no longer in workspace memberships
+          return jsonRes({ contractVersion: CONTRACT_VERSION, members: [] });
+        }
+        if (method === "PATCH" && url.pathname === `/api/v1/tasks/${parent.id}`) {
+          const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          patchPayloads.push(body);
+          return jsonRes({
+            contractVersion: CONTRACT_VERSION,
+            task: { ...parent, title: String(body.title ?? parent.title), version: 2 },
+          });
+        }
+        throw new Error(`Unexpected request: ${method} ${url.pathname}`);
+      }),
+    );
+
+    const pane = new TaskPaneController({
+      taskId: parent.id,
+      project: projectA,
+      projects: [projectA],
+      getProjects: () => [projectA],
+      getTasks: () => serverTasks,
+      i18n: createI18n(),
+      canWrite: true,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(pane.element);
+    try {
+      await vi.waitFor(() =>
+        expect(pane.element.querySelector("[data-task-pane-title]")).not.toBeNull(),
+      );
+      expect(pane.element.querySelector(`[data-task-pane-subtask="${missedChild.id}"]`)).toBeNull();
+
+      // 1. Subtask created during SSE disconnect: parent version is unchanged,
+      //    but syncFromServer() must still refresh cached subtasks (#4747595332).
+      serverTasks = [parent, missedChild];
+      await pane.syncFromServer();
+      await vi.waitFor(() =>
+        expect(
+          pane.element.querySelector(`[data-task-pane-subtask="${missedChild.id}"]`),
+        ).not.toBeNull(),
+      );
+
+      // 2. Typing into subtask title input survives a clean parent SSE rerender (#4747595340).
+      const subtaskInput = pane.element.querySelector<HTMLInputElement>(
+        "[data-task-pane-subtask-title]",
+      )!;
+      subtaskInput.value = "Draft Subtask Name";
+      subtaskInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+
+      pane.handleRealtimeEvent({
+        contractVersion: CONTRACT_VERSION,
+        type: "change",
+        eventId: "evt_parent_v2",
+        eventType: "task.updated",
+        workspaceId: parent.workspaceId,
+        projectId: prjAId,
+        taskId: parent.id,
+        task: { ...parent, title: "Parent v2", version: 2, updatedAt: "2026-11-30T00:02:00.000Z" },
+        occurredAt: "2026-11-30T00:02:00.000Z",
+        cursor: "30",
+      });
+      expect(
+        pane.element.querySelector<HTMLInputElement>("[data-task-pane-subtask-title]")?.value,
+      ).toBe("Draft Subtask Name");
+
+      // 3. Editing title without changing assignee omits assigneeId from PATCH (#4747595349).
+      const titleInput = pane.element.querySelector<HTMLInputElement>(
+        "[data-task-pane-title]",
+      )!;
+      titleInput.value = "Parent v2 Edited";
+      titleInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+      pane.element.querySelector<HTMLButtonElement>("[data-task-pane-save]")!.click();
+      await vi.waitFor(() => expect(patchPayloads).toHaveLength(1));
+      expect(patchPayloads[0]).not.toHaveProperty("assigneeId");
+      expect(patchPayloads[0]?.title).toBe("Parent v2 Edited");
+    } finally {
+      pane.destroy();
+    }
+  });
 });

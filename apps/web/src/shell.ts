@@ -325,7 +325,8 @@ export class ProodShellElement extends BaseElement {
             key === "Escape" &&
             !keydown.defaultPrevented &&
             !(keydown.target as Element | null)?.closest?.("dialog, [role='dialog']") &&
-            this.taskPane
+            this.taskPane &&
+            !this.taskPane.element.hidden
           ) {
             event.preventDefault();
             this.closeTaskPane();
@@ -704,6 +705,10 @@ export class ProodShellElement extends BaseElement {
       },
     });
     this.taskPaneTaskId = taskId;
+    this.taskPane.element.hidden =
+      this.authState !== "authenticated" ||
+      this.isSpecialRoute() ||
+      (this.activeView !== "list" && this.activeView !== "board");
     this.appendChild(this.taskPane.element);
   }
 
@@ -1380,7 +1385,7 @@ export class ProodShellElement extends BaseElement {
     } else if (this.taskPane && this.taskPaneTaskId && tasksRes.ok) {
       const matched = this.tasks.find((item) => item.id === this.taskPaneTaskId) ?? null;
       if (!useFilter || matched !== null) {
-        this.taskPane.reconcileTask(matched);
+        this.taskPane.reconcileTask(matched, useFilter ? undefined : this.tasks);
       }
     }
   }
