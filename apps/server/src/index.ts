@@ -479,23 +479,36 @@ function resolveCliBackupKeyMaterial(
       "Specify only one of --key-file or --passphrase-env, not both",
     );
   }
-  const keyFile = explicitKeyFile || env.PROOD_BACKUP_KEY_FILE?.trim();
-  if (keyFile) {
-    if (!existsSync(keyFile)) {
-      throw new Error(`Backup key file does not exist: ${keyFile}`);
+
+  // Explicit CLI options always take precedence over deployment env defaults.
+  if (explicitKeyFile) {
+    if (!existsSync(explicitKeyFile)) {
+      throw new Error(`Backup key file does not exist: ${explicitKeyFile}`);
     }
-    return parseBackupKeyMaterial(readFileSync(keyFile));
+    return parseBackupKeyMaterial(readFileSync(explicitKeyFile));
+  }
+  if (explicitPassphraseEnv) {
+    const passphrase = env[explicitPassphraseEnv];
+    if (!passphrase) {
+      throw new Error(
+        `Environment variable ${explicitPassphraseEnv} is empty or unset`,
+      );
+    }
+    return createPassphraseKeyMaterial(passphrase);
   }
 
-  const passphraseEnvName = explicitPassphraseEnv || "PROOD_BACKUP_PASSPHRASE";
-  const passphrase = env[passphraseEnvName];
-  if (explicitPassphraseEnv && !passphrase) {
-    throw new Error(
-      `Environment variable ${explicitPassphraseEnv} is empty or unset`,
-    );
+  // Fallback to environment defaults when no explicit CLI key option was passed.
+  const envKeyFile = env.PROOD_BACKUP_KEY_FILE?.trim();
+  if (envKeyFile) {
+    if (!existsSync(envKeyFile)) {
+      throw new Error(`Backup key file does not exist: ${envKeyFile}`);
+    }
+    return parseBackupKeyMaterial(readFileSync(envKeyFile));
   }
-  if (passphrase) {
-    return createPassphraseKeyMaterial(passphrase);
+
+  const envPassphrase = env.PROOD_BACKUP_PASSPHRASE;
+  if (envPassphrase) {
+    return createPassphraseKeyMaterial(envPassphrase);
   }
 
   if (requireEncryptionByDefault && !flags.has("allow-unencrypted")) {

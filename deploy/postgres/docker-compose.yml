@@ -15,8 +15,10 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-prood}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-prood}
+      # Compatible with both PostgreSQL 16 and PostgreSQL 18 volume layout.
+      PGDATA: /var/lib/postgresql/${PG_VERSION:-16}/docker
     volumes:
-      - prood_pg_data:/var/lib/postgresql/data
+      - prood_pg_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-prood} -d ${POSTGRES_DB:-prood}"]
       interval: 5s
@@ -40,13 +42,13 @@ services:
       PROOD_BASE_URL: ${PROOD_BASE_URL:?Set PROOD_BASE_URL (e.g. https://prood.example.com)}
       PROOD_AUTH_SECRET: ${PROOD_AUTH_SECRET:?Set PROOD_AUTH_SECRET (>= 32 chars)}
       PROOD_DB_DRIVER: postgres
-      DATABASE_URL: postgres://${POSTGRES_USER:-prood}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-prood}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL (percent-encode special chars in credentials)}
       PROOD_EMBEDDED_WORKER: "false"
       PROOD_PG_TXID_GUARD_MODE: ${PROOD_PG_TXID_GUARD_MODE:-refuse}
       PROOD_SIGNUP_MODE: ${PROOD_SIGNUP_MODE:-invite_only}
       PROOD_ALLOWED_SIGNUP_DOMAINS: ${PROOD_ALLOWED_SIGNUP_DOMAINS:-}
       PROOD_BACKUP_KEY_FILE: /run/secrets/backup.key
-      PROOD_RETRACED_ENDPOINT: ${PROOD_RETRACED_ENDPOINT:-}
+      PROOD_RETRACED_URL: ${PROOD_RETRACED_URL:-}
       PROOD_RETRACED_PROJECT_ID: ${PROOD_RETRACED_PROJECT_ID:-}
       PROOD_RETRACED_API_TOKEN: ${PROOD_RETRACED_API_TOKEN:-}
     volumes:
@@ -70,8 +72,8 @@ services:
     environment:
       NODE_ENV: production
       PROOD_DB_DRIVER: postgres
-      DATABASE_URL: postgres://${POSTGRES_USER:-prood}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-prood}
-      PROOD_RETRACED_ENDPOINT: ${PROOD_RETRACED_ENDPOINT:-}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL (percent-encode special chars in credentials)}
+      PROOD_RETRACED_URL: ${PROOD_RETRACED_URL:-}
       PROOD_RETRACED_PROJECT_ID: ${PROOD_RETRACED_PROJECT_ID:-}
       PROOD_RETRACED_API_TOKEN: ${PROOD_RETRACED_API_TOKEN:-}
       PROOD_DRAFLOW_URL: ${PROOD_DRAFLOW_URL:-}

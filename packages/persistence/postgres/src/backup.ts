@@ -146,6 +146,10 @@ export function buildPostgresConnectionEnv(
   delete nextEnv.PGPASSWORD;
   delete nextEnv.PGDATABASE;
   delete nextEnv.PGSSLMODE;
+  delete nextEnv.PGSSLROOTCERT;
+  delete nextEnv.PGSSLCERT;
+  delete nextEnv.PGSSLKEY;
+  delete nextEnv.PGSSLCRL;
 
   if (url.hostname) {
     nextEnv.PGHOST = url.hostname;
@@ -160,9 +164,18 @@ export function buildPostgresConnectionEnv(
     nextEnv.PGPASSWORD = decodeURIComponent(url.password);
   }
   nextEnv.PGDATABASE = database;
-  const sslmode = url.searchParams.get("sslmode");
-  if (sslmode) {
-    nextEnv.PGSSLMODE = sslmode;
+  const sslParamMap: ReadonlyArray<readonly [string, string]> = [
+    ["sslmode", "PGSSLMODE"],
+    ["sslrootcert", "PGSSLROOTCERT"],
+    ["sslcert", "PGSSLCERT"],
+    ["sslkey", "PGSSLKEY"],
+    ["sslcrl", "PGSSLCRL"],
+  ];
+  for (const [param, envKey] of sslParamMap) {
+    const val = url.searchParams.get(param);
+    if (val) {
+      nextEnv[envKey] = val;
+    }
   }
   return nextEnv;
 }

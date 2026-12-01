@@ -124,15 +124,23 @@ describe("Backup authenticated encryption (AES-256-GCM + AAD)", () => {
 describe("PostgreSQL pg_dump / pg_restore wrapper helpers", () => {
   it("extracts PG* env vars cleanly and keeps credentials off CLI argv", () => {
     const env = buildPostgresConnectionEnv(
-      "postgres://alice:s3cr3t%21@db.internal:5433/prood_prod?sslmode=require",
-      { PATH: "/usr/bin", PGHOST: "stale-host", PGPASSWORD: "stale" },
+      "postgres://alice:s3cr3t%21@db.internal:5433/prood_prod?sslmode=verify-full&sslrootcert=/certs/ca.pem&sslcert=/certs/client.crt&sslkey=/certs/client.key",
+      {
+        PATH: "/usr/bin",
+        PGHOST: "stale-host",
+        PGPASSWORD: "stale",
+        PGSSLROOTCERT: "/stale/ca.pem",
+      },
     );
     expect(env.PGHOST).toBe("db.internal");
     expect(env.PGPORT).toBe("5433");
     expect(env.PGUSER).toBe("alice");
     expect(env.PGPASSWORD).toBe("s3cr3t!");
     expect(env.PGDATABASE).toBe("prood_prod");
-    expect(env.PGSSLMODE).toBe("require");
+    expect(env.PGSSLMODE).toBe("verify-full");
+    expect(env.PGSSLROOTCERT).toBe("/certs/ca.pem");
+    expect(env.PGSSLCERT).toBe("/certs/client.crt");
+    expect(env.PGSSLKEY).toBe("/certs/client.key");
 
     const dumpArgs = buildPgDumpArgs({
       outputFile: "/tmp/out.dump",
@@ -327,5 +335,48 @@ describe("Backup & Restore CLI fail-closed enforcement", () => {
     expect(restoreJson.finalized).toBe(true);
     expect(restoreJson.finalize.epoch).toBeTruthy();
     expect(restoreJson.finalize.epoch).not.toBe(backupJson.rotatedEpoch);
+
+    // Explicit --passphrase-env must override deployment PROOD_BACKUP_KEY_FILE default.
+    const passBackupPath = join(dir, "passphrase.sqlite.bak");
+    const passRestoredPath = join(dir, "passphrase-restored.sqlite");
+    const passEnv = {
+      PROOD_BACKUP_KEY_FILE: keyPath,
+      OLD_BACKUP_PASSPHRASE: "override-passphrase-for-recovery",
+    };
+    const passBackupLines: string[] = [];
+    const passBackupCode = await runBackupCli(
+      [
+        "backup",
+        "sqlite",
+        "--source",
+        sourcePath,
+        "--output",
+        passBackupPath,
+        "--passphrase-env",
+        "OLD_BACKUP_PASSPHRASE",
+      ],
+      { env: passEnv, writeLine: (line) => passBackupLines.push(line) },
+    );
+    expect(passBackupCode).toBe(0);
+    expect(inspectBackupEnvelopeHeader(readFileSync(passBackupPath)).mode).toBe(
+      "passphrase",
+    );
+
+    const passRestoreLines: string[] = [];
+    const passRestoreCode = await runRestoreCli(
+      [
+        "restore",
+        "sqlite",
+        "--input",
+        passBackupPath,
+        "--target",
+        passRestoredPath,
+        "--passphrase-env",
+        "OLD_BACKUP_PASSPHRASE",
+      ],
+      { env: passEnv, writeLine: (line) => passRestoreLines.push(line) },
+    );
+    expect(passRestoreCode).toBe(0);
+    expect(JSON.parse(passRestoreLines[0]!).finalized).toBe(true);
   });
 });
