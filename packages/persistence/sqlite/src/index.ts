@@ -1,6 +1,7 @@
 import type { DbSmokeAdapter, SmokeProbeResult } from "@prood/persistence-common";
 import { openSqliteConnection } from "./database.js";
 
+export * from "./backup.js";
 export * from "./database.js";
 export * from "./errors.js";
 export * from "./migrations.js";

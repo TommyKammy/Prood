@@ -22,6 +22,7 @@
     "test:e2e:sqlite": "PROOD_TEST_DB=sqlite playwright test",
     "test:e2e:postgres": "PROOD_TEST_DB=postgres playwright test",
     "admin": "node apps/server/dist/index.js admin",
+    "backup": "node apps/server/dist/index.js backup",
     "restore": "node apps/server/dist/index.js restore",
     "worker": "node apps/worker/dist/index.js"
   },

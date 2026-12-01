@@ -9,6 +9,8 @@ import {
   createRealtimeHub,
   createSystemIdGenerator,
   createWorkUseCases,
+  type AuditLogReaderPort,
+  type OutboxEventRecord,
 } from "@prood/application";
 import type {
   CreateWorkspaceInvitationResponse,
@@ -20,6 +22,15 @@ import type {
 } from "@prood/contracts";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
+import {
+  formatProjectAuditGroupId,
+  formatWorkspaceAuditGroupId,
+  mapOutboxEventToRetraced,
+  normalizeRetracedNodeToAuditEvent,
+  RETRACED_VIEWER_TOKEN_TTL_SECONDS,
+  SYSTEM_ENTRY_AUDIT_GROUP_ID,
+  type RetracedEventNode,
+} from "@prood/integration-retraced";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
 import {
   createPostgresDatabase,
@@ -34,6 +45,7 @@ import {
   runAdminCli,
   shutdownServerResources,
 } from "@prood/server";
+import { createProodWorker } from "@prood/worker";
 
 export const AUTH_SECRET = "prood-stage2-12-e2e-secret-at-least-32-chars";
 export const ADMIN_EMAIL = "e2e-admin@example.com";
@@ -75,25 +87,154 @@ export class CookieJar {
   }
 }
 
+export interface StartE2EServerOptions {
+  /**
+   * Wires the unified `createProodWorker` (embedded on SQLite, separate DB pool on PostgreSQL)
+   * and an in-memory Retraced-compatible `AuditLogReaderPort` so Playwright specs can verify
+   * end-to-end outbox delivery and the Audit Log Viewer UI.
+   */
+  withAuditWorker?: boolean;
+}
+
 export interface E2EServer {
   baseURL: string;
   db: KyselyBackedDatabaseClient;
+  driver: DbDriverKind;
+  sqliteFilePath: string | null;
+  pgSchema: string | null;
+  pgConnectionString: string | null;
+  flushWorker(): Promise<void>;
   close(): Promise<void>;
 }
 
-export async function startE2EServer(): Promise<E2EServer> {
+function createInMemoryRetracedAuditHarness() {
+  const nodesByExternalId = new Map<string, RetracedEventNode>();
+
+  function toNode(event: OutboxEventRecord): RetracedEventNode {
+    const mapped = mapOutboxEventToRetraced(event);
+    return {
+      id: `rtr_${event.eventId}`,
+      action: mapped.action,
+      crud: mapped.crud,
+      created: mapped.created,
+      canonical_time: mapped.created,
+      received: new Date().toISOString(),
+      external_id: mapped.external_id,
+      is_anonymous: mapped.is_anonymous,
+      is_failure: mapped.is_failure,
+      group: { id: mapped.group.id, name: mapped.group.name ?? mapped.group.id },
+      actor: mapped.actor
+        ? {
+            id: mapped.actor.id,
+            name: mapped.actor.name ?? null,
+            fields: mapped.actor.fields
+              ? Object.entries(mapped.actor.fields).map(([key, value]) => ({
+                  key,
+                  value,
+                }))
+              : [],
+          }
+        : null,
+      target: mapped.target
+        ? {
+            id: mapped.target.id,
+            name: mapped.target.name ?? null,
+            type: mapped.target.type ?? null,
+          }
+        : null,
+      fields: mapped.fields
+        ? Object.entries(mapped.fields).map(([key, value]) => ({
+            key,
+            value,
+          }))
+        : [],
+    };
+  }
+
+  function filterNodes(
+    predicate: (node: RetracedEventNode) => boolean,
+    query: string | undefined,
+    limit: number,
+  ) {
+    const trimmed = query?.trim().toLowerCase() ?? "";
+    const matched = Array.from(nodesByExternalId.values())
+      .filter((node) => {
+        // Never leak sys:entry tenantless failures into workspace or project scopes.
+        if (node.group?.id === SYSTEM_ENTRY_AUDIT_GROUP_ID) {
+          return false;
+        }
+        if (!predicate(node)) {
+          return false;
+        }
+        if (!trimmed) {
+          return true;
+        }
+        return JSON.stringify(node).toLowerCase().includes(trimmed);
+      })
+      .sort((a, b) => (b.created ?? "").localeCompare(a.created ?? ""));
+    return {
+      events: matched.slice(0, limit).map(normalizeRetracedNodeToAuditEvent),
+      hasMore: matched.length > limit,
+      nextCursor: null,
+    };
+  }
+
+  const outboxDispatcher = async (event: OutboxEventRecord): Promise<void> => {
+    const node = toNode(event);
+    nodesByExternalId.set(event.eventId, node);
+  };
+
+  const auditLog: AuditLogReaderPort = {
+    viewerTokenTtlSeconds: RETRACED_VIEWER_TOKEN_TTL_SECONDS,
+    async searchProjectScope(input) {
+      const expectedGroupId = formatProjectAuditGroupId(
+        input.workspaceId,
+        input.projectId,
+      );
+      return filterNodes(
+        (node) => node.group?.id === expectedGroupId,
+        input.query,
+        input.limit,
+      );
+    },
+    async searchWorkspaceScope(input) {
+      const workspaceGroupId = formatWorkspaceAuditGroupId(input.workspaceId);
+      const projectPrefix = `${workspaceGroupId}:prj:`;
+      return filterNodes(
+        (node) => {
+          const gid = node.group?.id ?? "";
+          return gid === workspaceGroupId || gid.startsWith(projectPrefix);
+        },
+        input.query,
+        input.limit,
+      );
+    },
+  };
+
+  return { outboxDispatcher, auditLog };
+}
+
+export async function startE2EServer(
+  options: StartE2EServerOptions = {},
+): Promise<E2EServer> {
   const driver = targetDriver();
   let sqliteDir: string | null = null;
+  let sqliteFilePath: string | null = null;
   let schema: string | null = null;
+  let pgConnectionString: string | null = null;
   let db: KyselyBackedDatabaseClient;
+  let separateWorkerDb: KyselyBackedDatabaseClient | null = null;
+
   if (driver === "sqlite") {
     sqliteDir = mkdtempSync(join(tmpdir(), "prood-e2e-sqlite-"));
-    db = createSqliteDatabase({ filePath: join(sqliteDir, "prood.sqlite") });
+    sqliteFilePath = join(sqliteDir, "prood.sqlite");
+    db = createSqliteDatabase({ filePath: sqliteFilePath });
   } else {
     const connectionString = process.env.DATABASE_URL;
     if (!connectionString) {
       throw new Error("DATABASE_URL must be set when PROOD_TEST_DB=postgres");
     }
+    pgConnectionString = connectionString;
     schema = `prood_e2e_${Date.now().toString(36)}_${Math.random()
       .toString(36)
       .slice(2, 8)}`;
@@ -116,6 +257,31 @@ export async function startE2EServer(): Promise<E2EServer> {
   const idGenerator = createSystemIdGenerator();
   const realtimeHub = createRealtimeHub();
   const shutdown = new AbortController();
+
+  const auditHarness = options.withAuditWorker
+    ? createInMemoryRetracedAuditHarness()
+    : null;
+
+  let worker: ReturnType<typeof createProodWorker> | null = null;
+  if (auditHarness) {
+    // Match production deployment topologies:
+    //   - SQLite: embedded worker shares the process DB client.
+    //   - PostgreSQL: separate worker uses its own independent DB connection pool.
+    if (driver === "postgres" && pgConnectionString && schema) {
+      separateWorkerDb = createPostgresDatabase({
+        connectionString: pgConnectionString,
+        schema,
+      });
+    }
+    worker = createProodWorker({
+      uow: (separateWorkerDb ?? db).uow,
+      clock,
+      idGenerator,
+      pollIntervalMs: 100,
+      outboxDispatcher: auditHarness.outboxDispatcher,
+    });
+    await worker.start();
+  }
 
   const auth = createBetterAuthAdapter({
     db,
@@ -156,6 +322,7 @@ export async function startE2EServer(): Promise<E2EServer> {
     idGenerator,
     mcpAuth: auth,
     mcpHandler,
+    ...(auditHarness ? { auditLog: auditHarness.auditLog } : {}),
     trustedOrigins: [baseURL],
     realtimeHub,
     realtime: {
@@ -170,14 +337,33 @@ export async function startE2EServer(): Promise<E2EServer> {
   return {
     baseURL,
     db,
+    driver,
+    sqliteFilePath,
+    pgSchema: schema,
+    pgConnectionString,
+    async flushWorker() {
+      if (!worker) return;
+      for (let i = 0; i < 20; i++) {
+        const processed = await worker.runOutboxBatchOnce();
+        if (processed === 0) {
+          break;
+        }
+      }
+    },
     async close() {
       shutdown.abort();
+      if (worker) {
+        await worker.stop();
+      }
       await shutdownServerResources({
         server: httpServer,
         closeMcp: () => mcpHandler.close?.() ?? Promise.resolve(),
         closeDb: () => Promise.resolve(),
         timeoutMs: 3000,
       });
+      if (separateWorkerDb) {
+        await separateWorkerDb.close();
+      }
       await db.close();
       if (sqliteDir) rmSync(sqliteDir, { recursive: true, force: true });
       if (schema && process.env.DATABASE_URL) {

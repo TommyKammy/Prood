@@ -38,12 +38,23 @@ import {
   type UserId,
   type WorkspaceId,
 } from "@prood/domain";
-import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
 import {
+  createPassphraseKeyMaterial,
+  parseBackupKeyMaterial,
+  type BackupKeyMaterial,
+  type KyselyBackedDatabaseClient,
+} from "@prood/persistence-common";
+import {
+  backupPostgresDatabase,
   createPostgresDatabase,
   createPostgresRealtimeListener,
+  restorePostgresDatabase,
 } from "@prood/persistence-postgres";
-import { createSqliteDatabase } from "@prood/persistence-sqlite";
+import {
+  backupSqliteDatabase,
+  createSqliteDatabase,
+  restoreSqliteDatabase,
+} from "@prood/persistence-sqlite";
 import {
   createDraflowHttpDispatcher,
   createProodWorker,
@@ -186,18 +197,27 @@ export interface AdminCliDeps {
   writeLine?: (line: string) => void;
 }
 
-function parseCliArgs(argv: readonly string[]): {
+function parseCliArgs(
+  argv: readonly string[],
+  booleanFlags: ReadonlySet<string> = new Set(),
+): {
   command: string;
   options: Map<string, string>;
+  flags: Set<string>;
 } {
   const command = argv[0] ?? "";
   const options = new Map<string, string>();
+  const flags = new Set<string>();
   for (let index = 1; index < argv.length; index += 1) {
     const arg = argv[index]!;
     if (!arg.startsWith("--")) {
       throw new Error(`Unexpected argument: ${arg}`);
     }
     const key = arg.slice(2);
+    if (booleanFlags.has(key)) {
+      flags.add(key);
+      continue;
+    }
     const value = argv[index + 1];
     if (value === undefined || value.startsWith("--")) {
       throw new Error(`Missing value for --${key}`);
@@ -205,7 +225,7 @@ function parseCliArgs(argv: readonly string[]): {
     options.set(key, value);
     index += 1;
   }
-  return { command, options };
+  return { command, options, flags };
 }
 
 function parseTtlMinutes(raw: string | undefined): number | undefined {
@@ -440,6 +460,148 @@ export async function runAdminCli(
   }
 }
 
+export interface BackupCliDeps {
+  env?: NodeJS.ProcessEnv;
+  clock?: Clock;
+  writeLine?: (line: string) => void;
+}
+
+function resolveCliBackupKeyMaterial(
+  options: ReadonlyMap<string, string>,
+  flags: ReadonlySet<string>,
+  env: NodeJS.ProcessEnv,
+  requireEncryptionByDefault: boolean,
+): BackupKeyMaterial | undefined {
+  const explicitKeyFile = options.get("key-file")?.trim();
+  const explicitPassphraseEnv = options.get("passphrase-env")?.trim();
+  if (explicitKeyFile && explicitPassphraseEnv) {
+    throw new Error(
+      "Specify only one of --key-file or --passphrase-env, not both",
+    );
+  }
+  const keyFile = explicitKeyFile || env.PROOD_BACKUP_KEY_FILE?.trim();
+  if (keyFile) {
+    if (!existsSync(keyFile)) {
+      throw new Error(`Backup key file does not exist: ${keyFile}`);
+    }
+    return parseBackupKeyMaterial(readFileSync(keyFile));
+  }
+
+  const passphraseEnvName = explicitPassphraseEnv || "PROOD_BACKUP_PASSPHRASE";
+  const passphrase = env[passphraseEnvName];
+  if (explicitPassphraseEnv && !passphrase) {
+    throw new Error(
+      `Environment variable ${explicitPassphraseEnv} is empty or unset`,
+    );
+  }
+  if (passphrase) {
+    return createPassphraseKeyMaterial(passphrase);
+  }
+
+  if (requireEncryptionByDefault && !flags.has("allow-unencrypted")) {
+    throw new Error(
+      "Backup encryption is required by default: provide --key-file (or PROOD_BACKUP_KEY_FILE), PROOD_BACKUP_PASSPHRASE (or --passphrase-env), or pass --allow-unencrypted explicitly",
+    );
+  }
+  return undefined;
+}
+
+const BACKUP_BOOLEAN_FLAGS = new Set(["allow-unencrypted"]);
+const RESTORE_BOOLEAN_FLAGS = new Set(["force", "no-finalize"]);
+
+/**
+ * Runs `prood backup sqlite|postgres` to produce an authenticated encrypted
+ * online backup (pre-rotating `epoch` inside SQLite backup copies).
+ */
+export async function runBackupCli(
+  argv: readonly string[],
+  deps: BackupCliDeps = {},
+): Promise<number> {
+  const env = deps.env ?? process.env;
+  const writeLine = deps.writeLine ?? ((line: string) => console.log(line));
+  const commandArgs = argv[0] === "backup" ? argv.slice(1) : argv;
+
+  let parsed: ReturnType<typeof parseCliArgs>;
+  try {
+    parsed = parseCliArgs(commandArgs, BACKUP_BOOLEAN_FLAGS);
+  } catch (error) {
+    writeLine(
+      JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    return 1;
+  }
+
+  if (parsed.command !== "sqlite" && parsed.command !== "postgres") {
+    writeLine(
+      JSON.stringify({
+        error: `Usage: backup <sqlite|postgres> --output <path> [--key-file <path> | --passphrase-env <VAR> | --allow-unencrypted] (received: ${parsed.command || "(missing)"})`,
+      }),
+    );
+    return 1;
+  }
+
+  const outputPath = parsed.options.get("output")?.trim();
+  if (!outputPath) {
+    writeLine(
+      JSON.stringify({
+        error: `Usage: backup ${parsed.command} --output <path> [--key-file <path> | --passphrase-env <VAR> | --allow-unencrypted]`,
+      }),
+    );
+    return 1;
+  }
+
+  try {
+    const encryptionKey = resolveCliBackupKeyMaterial(
+      parsed.options,
+      parsed.flags,
+      env,
+      true,
+    );
+
+    if (parsed.command === "sqlite") {
+      const sourcePath =
+        parsed.options.get("source")?.trim() ||
+        env.PROOD_SQLITE_PATH?.trim() ||
+        resolve(process.cwd(), "prood.sqlite");
+      const result = await backupSqliteDatabase({
+        sourcePath,
+        outputPath,
+        ...(encryptionKey ? { encryptionKey } : {}),
+        ...(deps.clock ? { clock: deps.clock } : {}),
+      });
+      writeLine(JSON.stringify({ backedUp: true, ...result }));
+      return 0;
+    }
+
+    const connectionString = env.DATABASE_URL?.trim();
+    if (!connectionString) {
+      throw new Error("DATABASE_URL is required for backup postgres");
+    }
+    const schema =
+      parsed.options.get("schema")?.trim() || env.PROOD_PG_SCHEMA?.trim();
+    const pgDumpBin = parsed.options.get("pg-dump-bin")?.trim();
+    const result = await backupPostgresDatabase({
+      connectionString,
+      outputPath,
+      ...(schema ? { schema } : {}),
+      ...(encryptionKey ? { encryptionKey } : {}),
+      ...(pgDumpBin ? { pgDumpBin } : {}),
+      env,
+    });
+    writeLine(JSON.stringify({ backedUp: true, ...result }));
+    return 0;
+  } catch (error) {
+    writeLine(
+      JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    return 1;
+  }
+}
+
 export interface RestoreCliDeps {
   db?: KyselyBackedDatabaseClient;
   env?: NodeJS.ProcessEnv;
@@ -448,8 +610,10 @@ export interface RestoreCliDeps {
 }
 
 /**
- * Runs `prood restore finalize`: clears realtime history and rotates the epoch
- * so every existing SSE cursor safely resyncs. Returns a process exit code.
+ * Runs `prood restore finalize|sqlite|postgres`:
+ * - `finalize`: clears realtime history and rotates `epoch` so every existing SSE cursor resyncs.
+ * - `sqlite` / `postgres`: decrypts and restores a backup archive and runs `finalize` by default
+ *   unless `--no-finalize` is passed.
  */
 export async function runRestoreCli(
   argv: readonly string[],
@@ -461,7 +625,7 @@ export async function runRestoreCli(
 
   let parsed: ReturnType<typeof parseCliArgs>;
   try {
-    parsed = parseCliArgs(commandArgs);
+    parsed = parseCliArgs(commandArgs, RESTORE_BOOLEAN_FLAGS);
   } catch (error) {
     writeLine(
       JSON.stringify({
@@ -471,50 +635,188 @@ export async function runRestoreCli(
     return 1;
   }
 
-  if (parsed.command !== "finalize" || parsed.options.size > 0) {
-    writeLine(
-      JSON.stringify({
-        error: `Usage: restore finalize (received: ${parsed.command || "(missing)"})`,
-      }),
-    );
-    return 1;
-  }
-
-  const ownsDb = deps.db === undefined;
-  let db: KyselyBackedDatabaseClient;
-  try {
-    db = deps.db ?? selectDatabaseClient(env);
-    await db.migrate();
-  } catch (error) {
-    writeLine(
-      JSON.stringify({
-        error: error instanceof Error ? error.message : String(error),
-      }),
-    );
-    return 1;
-  }
-
-  try {
-    const clock = deps.clock ?? { now: () => new Date() };
-    const realtimeUseCases = createRealtimeUseCases({
-      uow: db.uow,
-      clock,
-      idGenerator: createSystemIdGenerator(),
-    });
-    const result = await realtimeUseCases.finalizeRestore();
-    writeLine(JSON.stringify({ restored: true, ...result }));
-    return 0;
-  } catch (error) {
-    writeLine(
-      JSON.stringify({
-        error: error instanceof Error ? error.message : String(error),
-      }),
-    );
-    return 1;
-  } finally {
-    if (ownsDb) {
-      await db.close();
+  if (parsed.command === "finalize") {
+    if (parsed.options.size > 0 || parsed.flags.size > 0) {
+      writeLine(
+        JSON.stringify({
+          error: "Usage: restore finalize (takes no options)",
+        }),
+      );
+      return 1;
     }
+
+    const ownsDb = deps.db === undefined;
+    let db: KyselyBackedDatabaseClient;
+    try {
+      db = deps.db ?? selectDatabaseClient(env);
+      await db.migrate();
+    } catch (error) {
+      writeLine(
+        JSON.stringify({
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      return 1;
+    }
+
+    try {
+      const clock = deps.clock ?? { now: () => new Date() };
+      const realtimeUseCases = createRealtimeUseCases({
+        uow: db.uow,
+        clock,
+        idGenerator: createSystemIdGenerator(),
+      });
+      const result = await realtimeUseCases.finalizeRestore();
+      writeLine(JSON.stringify({ restored: true, ...result }));
+      return 0;
+    } catch (error) {
+      writeLine(
+        JSON.stringify({
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      return 1;
+    } finally {
+      if (ownsDb) {
+        await db.close();
+      }
+    }
+  }
+
+  if (parsed.command !== "sqlite" && parsed.command !== "postgres") {
+    writeLine(
+      JSON.stringify({
+        error: `Usage: restore <finalize|sqlite|postgres> (received: ${parsed.command || "(missing)"})`,
+      }),
+    );
+    return 1;
+  }
+
+  const inputPath = parsed.options.get("input")?.trim();
+  if (!inputPath) {
+    writeLine(
+      JSON.stringify({
+        error: `Usage: restore ${parsed.command} --input <path> [--key-file <path> | --passphrase-env <VAR>] [--no-finalize]`,
+      }),
+    );
+    return 1;
+  }
+
+  const skipFinalize = parsed.flags.has("no-finalize");
+  try {
+    const decryptionKey = resolveCliBackupKeyMaterial(
+      parsed.options,
+      parsed.flags,
+      env,
+      false,
+    );
+
+    if (parsed.command === "sqlite") {
+      const targetPath =
+        parsed.options.get("target")?.trim() ||
+        env.PROOD_SQLITE_PATH?.trim() ||
+        resolve(process.cwd(), "prood.sqlite");
+      const restoreResult = await restoreSqliteDatabase({
+        inputPath,
+        targetPath,
+        ...(decryptionKey ? { decryptionKey } : {}),
+        overwrite: parsed.flags.has("force"),
+      });
+
+      if (skipFinalize) {
+        writeLine(
+          JSON.stringify({
+            restored: true,
+            ...restoreResult,
+            finalized: false,
+          }),
+        );
+        return 0;
+      }
+
+      const restoredDb = createSqliteDatabase({ filePath: restoreResult.targetPath });
+      try {
+        await restoredDb.migrate();
+        const clock = deps.clock ?? { now: () => new Date() };
+        const realtimeUseCases = createRealtimeUseCases({
+          uow: restoredDb.uow,
+          clock,
+          idGenerator: createSystemIdGenerator(),
+        });
+        const finalize = await realtimeUseCases.finalizeRestore();
+        writeLine(
+          JSON.stringify({
+            restored: true,
+            ...restoreResult,
+            finalized: true,
+            finalize,
+          }),
+        );
+        return 0;
+      } finally {
+        await restoredDb.close();
+      }
+    }
+
+    const connectionString = env.DATABASE_URL?.trim();
+    if (!connectionString) {
+      throw new Error("DATABASE_URL is required for restore postgres");
+    }
+    const schema =
+      parsed.options.get("schema")?.trim() || env.PROOD_PG_SCHEMA?.trim();
+    const pgRestoreBin = parsed.options.get("pg-restore-bin")?.trim();
+    const restoreResult = await restorePostgresDatabase({
+      connectionString,
+      inputPath,
+      ...(schema ? { schema } : {}),
+      ...(decryptionKey ? { decryptionKey } : {}),
+      ...(pgRestoreBin ? { pgRestoreBin } : {}),
+      env,
+    });
+
+    if (skipFinalize) {
+      writeLine(
+        JSON.stringify({
+          restored: true,
+          ...restoreResult,
+          finalized: false,
+        }),
+      );
+      return 0;
+    }
+
+    const restoredDb = createPostgresDatabase({
+      connectionString,
+      ...(schema ? { schema } : {}),
+    });
+    try {
+      await restoredDb.migrate();
+      const clock = deps.clock ?? { now: () => new Date() };
+      const realtimeUseCases = createRealtimeUseCases({
+        uow: restoredDb.uow,
+        clock,
+        idGenerator: createSystemIdGenerator(),
+      });
+      const finalize = await realtimeUseCases.finalizeRestore();
+      writeLine(
+        JSON.stringify({
+          restored: true,
+          ...restoreResult,
+          finalized: true,
+          finalize,
+        }),
+      );
+      return 0;
+    } finally {
+      await restoredDb.close();
+    }
+  } catch (error) {
+    writeLine(
+      JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    return 1;
   }
 }
 
@@ -1327,6 +1629,10 @@ export async function startNodeServer(): Promise<void> {
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   if (process.argv[2] === "admin") {
     void runAdminCli(process.argv.slice(2)).then((code) => {
+      process.exitCode = code;
+    });
+  } else if (process.argv[2] === "backup") {
+    void runBackupCli(process.argv.slice(2)).then((code) => {
       process.exitCode = code;
     });
   } else if (process.argv[2] === "restore") {
