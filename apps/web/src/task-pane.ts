@@ -1,4 +1,5 @@
 import type {
+  AttachmentDto,
   ProjectDto,
   RealtimeChangeEventDto,
   TaskDto,
@@ -16,11 +17,14 @@ import { el, fieldGroup } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 import {
   copyTask,
+  deleteAttachment,
   deleteTask,
   getTask,
+  listTaskAttachments,
   loadProjectMembersCached,
   moveTask,
   updateTask,
+  uploadAttachment,
 } from "./task-api.js";
 
 /** Pure draft/version state used by the SSE and conflict unit tests. */
@@ -151,6 +155,12 @@ export class TaskPaneController {
   private subtasksSeq = 0;
   private subtaskTitleDraft = "";
   private creatingSubtask = false;
+  private attachments: AttachmentDto[] = [];
+  private attachmentsLoaded = false;
+  private attachmentsSeq = 0;
+  private uploadingAttachment = false;
+  private attachmentNotice = "";
+  private attachmentError = "";
   private deleteArmed = false;
   private destroyed = false;
 
@@ -508,6 +518,7 @@ export class TaskPaneController {
     this.state = initialTaskPaneState(res.data.task);
     this.renderForm();
     void this.loadSubtasks();
+    void this.loadAttachments();
     const queued = this.pendingRealtimeEvents;
     this.pendingRealtimeEvents = [];
     for (const event of queued) {
@@ -924,6 +935,15 @@ export class TaskPaneController {
         ? this.renderSubtaskForm()
         : null;
 
+    const attachmentList = el("div", {
+      cls: "prood-task-pane-attachments",
+      attrs: { "data-task-pane-attachments": true },
+    });
+    const attachmentUpload =
+      this.canWrite && !this.deleted
+        ? this.renderAttachmentUpload()
+        : null;
+
     const moveForm =
       this.canWrite && !this.deleted ? this.renderMoveForm() : null;
 
@@ -1027,11 +1047,211 @@ export class TaskPaneController {
         el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.subtasks") }),
         subtaskList,
         subtaskForm,
+        el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.attachments") }),
+        attachmentList,
+        attachmentUpload,
       ),
     );
     this.renderBanners();
     this.renderSubtasks();
+    this.renderAttachments();
     void this.populateAssignees();
+  }
+
+  private async loadAttachments(): Promise<void> {
+    if (!this.state) return;
+    const seq = ++this.attachmentsSeq;
+    const res = await listTaskAttachments(this.opts.taskId);
+    if (this.destroyed || !this.state || seq !== this.attachmentsSeq) {
+      return;
+    }
+    this.attachmentsLoaded = true;
+    this.attachments = res.ok ? res.data.attachments : [];
+    this.renderAttachments();
+  }
+
+  private renderAttachmentUpload(): HTMLElement {
+    const fileInput = el("input", {
+      type: "file",
+      disabled: this.uploadingAttachment || this.deleted,
+      attrs: {
+        "data-task-pane-attachment-input": true,
+        "aria-label": this.t("taskPane.uploadAttachment"),
+      },
+    });
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files?.[0];
+      if (!file) return;
+      fileInput.value = "";
+      void this.handleAttachmentUpload(file);
+    });
+    return el(
+      "div",
+      { cls: "prood-attachment-upload" },
+      fileInput,
+      this.uploadingAttachment
+        ? el("span", { cls: "prood-count", text: this.t("taskPane.uploadingAttachment") })
+        : null,
+    );
+  }
+
+  private async handleAttachmentUpload(file: File): Promise<void> {
+    if (!this.state || this.uploadingAttachment || !this.canWrite || this.deleted) {
+      return;
+    }
+    this.uploadingAttachment = true;
+    this.attachmentError = "";
+    this.attachmentNotice = "";
+    this.renderAttachments();
+
+    const idempotencyKey =
+      typeof globalThis.crypto?.randomUUID === "function"
+        ? globalThis.crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+    const res = await uploadAttachment({
+      workspaceId: this.state.task.workspaceId,
+      ownerType: "task",
+      ownerId: this.state.task.id,
+      file,
+      idempotencyKey,
+    });
+    if (this.destroyed) return;
+    this.uploadingAttachment = false;
+    if (!res.ok) {
+      this.attachmentError =
+        res.code === "UNSUPPORTED_MEDIA_TYPE"
+          ? this.t("taskPane.attachmentUnsupported")
+          : res.code === "PAYLOAD_TOO_LARGE"
+            ? this.t("taskPane.attachmentTooLarge")
+            : this.t("taskPane.attachmentError");
+      this.renderAttachments();
+      return;
+    }
+    this.attachmentNotice = this.t("taskPane.attachmentUploaded");
+    this.attachmentsLoaded = true;
+    this.attachments = [
+      ...this.attachments.filter((item) => item.id !== res.data.attachment.id),
+      res.data.attachment,
+    ];
+    this.renderAttachments();
+  }
+
+  private async handleAttachmentDelete(attachment: AttachmentDto): Promise<void> {
+    if (!this.canWrite || this.deleted) return;
+    this.attachmentError = "";
+    this.attachmentNotice = "";
+    const idempotencyKey =
+      typeof globalThis.crypto?.randomUUID === "function"
+        ? globalThis.crypto.randomUUID()
+        : undefined;
+    const res = await deleteAttachment(
+      attachment.id,
+      attachment.version,
+      idempotencyKey,
+    );
+    if (this.destroyed) return;
+    if (!res.ok) {
+      this.attachmentError = this.t("taskPane.attachmentError");
+      this.renderAttachments();
+      return;
+    }
+    this.attachmentNotice = this.t("taskPane.attachmentDeleted");
+    this.attachments = this.attachments.filter((item) => item.id !== attachment.id);
+    this.renderAttachments();
+  }
+
+  private renderAttachments(): void {
+    if (typeof document === "undefined") return;
+    const host = this.element.querySelector("[data-task-pane-attachments]");
+    if (!host) return;
+    const children: Array<Node | null> = [];
+    if (this.attachmentNotice) {
+      children.push(
+        el("p", {
+          cls: "prood-notice",
+          attrs: { "data-task-pane-attachment-notice": true },
+          text: this.attachmentNotice,
+        }),
+      );
+    }
+    if (this.attachmentError) {
+      children.push(
+        el("p", {
+          cls: "prood-error",
+          attrs: { role: "alert", "data-task-pane-attachment-error": true },
+          text: this.attachmentError,
+        }),
+      );
+    }
+    if (!this.attachmentsLoaded) {
+      host.replaceChildren(...children.filter((n): n is Node => n !== null));
+      return;
+    }
+    if (this.attachments.length === 0) {
+      children.push(
+        el("p", { cls: "prood-count", text: this.t("taskPane.attachmentsEmpty") }),
+      );
+      host.replaceChildren(...children.filter((n): n is Node => n !== null));
+      return;
+    }
+    for (const attachment of this.attachments) {
+      const thumb = attachment.isInlineImage
+        ? el("img", {
+            cls: "prood-attachment-thumb",
+            attrs: {
+              src: attachment.url,
+              alt: attachment.filename,
+              loading: "lazy",
+              "data-attachment-image": attachment.id,
+            },
+          })
+        : null;
+      const downloadLink = el("a", {
+        cls: "prood-btn-secondary prood-btn-compact",
+        attrs: {
+          href: attachment.url,
+          download: attachment.filename,
+          "data-attachment-download": attachment.id,
+        },
+        text: this.t("taskPane.attachmentDownload"),
+      });
+      const removeButton =
+        this.canWrite && !this.deleted
+          ? el("button", {
+              type: "button",
+              cls: "prood-btn-danger prood-btn-compact",
+              attrs: { "data-attachment-delete": attachment.id },
+              text: this.t("taskPane.attachmentDelete"),
+              on: { click: () => void this.handleAttachmentDelete(attachment) },
+            })
+          : null;
+      children.push(
+        el(
+          "div",
+          {
+            cls: "prood-attachment-item",
+            attrs: { "data-attachment-id": attachment.id },
+          },
+          thumb,
+          el(
+            "div",
+            { cls: "prood-attachment-meta" },
+            el("span", {
+              cls: "prood-attachment-name",
+              text: attachment.filename,
+            }),
+            el(
+              "div",
+              { cls: "prood-attachment-actions" },
+              downloadLink,
+              removeButton,
+            ),
+          ),
+        ),
+      );
+    }
+    host.replaceChildren(...children.filter((n): n is Node => n !== null));
   }
 
   private renderSubtasks(): void {

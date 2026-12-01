@@ -130,6 +130,8 @@ const READ_ACTION_TOKENS = new Set([
   "view",
   "authenticate",
   "subscribe",
+  "download",
+  "downloaded",
 ]);
 
 const CREATE_ACTION_TOKENS = new Set([
@@ -144,6 +146,8 @@ const CREATE_ACTION_TOKENS = new Set([
   "accepted",
   "bootstrap",
   "register",
+  "upload",
+  "uploaded",
 ]);
 
 const DELETE_ACTION_TOKENS = new Set([

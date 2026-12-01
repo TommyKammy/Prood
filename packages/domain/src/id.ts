@@ -15,6 +15,7 @@ export const PUBLIC_ENTITY_PREFIXES = [
   "inv",
   "btk",
   "prt",
+  "att",
 ] as const;
 
 export type PublicEntityPrefix = (typeof PUBLIC_ENTITY_PREFIXES)[number];
@@ -37,6 +38,7 @@ export type RealtimeEpochId = EntityId<"epc">;
 export type InvitationId = EntityId<"inv">;
 export type BootstrapTokenId = EntityId<"btk">;
 export type PasswordResetTokenId = EntityId<"prt">;
+export type AttachmentId = EntityId<"att">;
 
 const TIMESTAMP_LENGTH = 10;
 const RANDOM_LENGTH = 16;

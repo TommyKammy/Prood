@@ -360,6 +360,29 @@ export interface PasswordResetTokenTable {
   created_at: string;
 }
 
+export interface AttachmentTable {
+  id: string;
+  workspace_id: string;
+  project_id: string | null;
+  owner_type: string;
+  owner_id: string;
+  storage_key: string;
+  filename: string;
+  declared_mime: string | null;
+  verified_mime: string;
+  is_inline_image: number;
+  size_bytes: number | string;
+  sha256: string;
+  upload_status: string;
+  version: number;
+  uploaded_by: string | null;
+  idempotency_actor_id: string | null;
+  idempotency_key: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
 export interface ProodDatabase {
   automation_receipts: {
     workspace: string;
@@ -418,6 +441,7 @@ export interface ProodDatabase {
   task_issue_keys: TaskIssueKeyTable;
   outbox_events: OutboxEventTable;
   idempotency_records: IdempotencyRecordTable;
+  attachments: AttachmentTable;
   realtime_events: RealtimeEventTable;
   realtime_retention_state: RealtimeRetentionStateTable;
   instance_settings: InstanceSettingsTable;

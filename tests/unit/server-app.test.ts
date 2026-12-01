@@ -382,6 +382,22 @@ describe("@prood/server Web-Standard app", () => {
             revokeUnusedForUser: async () => 0,
             consumeById: async () => null,
           },
+          attachments: {
+            createUploading: async () => {
+              throw new Error("not implemented");
+            },
+            findById: async () => null,
+            findByStorageKey: async () => null,
+            listReadyByOwner: async () => [],
+            markReadyFromUploading: async () => null,
+            markDeletingFromUploading: async () => null,
+            markDeletingFromDeletedReady: async () => null,
+            softDelete: async () => ({ ok: false, reason: "NOT_FOUND" }),
+            listExpiredUploading: async () => [],
+            listExpiredDeletedReady: async () => [],
+            listDeleting: async () => [],
+            deleteDeletingRow: async () => false,
+          },
         }),
     };
 

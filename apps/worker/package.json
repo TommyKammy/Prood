@@ -18,6 +18,7 @@
     "@prood/contracts": "workspace:*",
     "@prood/domain": "workspace:*",
     "@prood/integration-retraced": "workspace:*",
+    "@prood/integration-storage": "workspace:*",
     "@prood/persistence-common": "workspace:*",
     "@prood/persistence-postgres": "workspace:*",
     "@prood/persistence-sqlite": "workspace:*"

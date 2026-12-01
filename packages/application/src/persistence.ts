@@ -1,6 +1,9 @@
 import type { DbDriverKind, WorkspaceMembershipSummary } from "@prood/contracts";
 import type {
   ActorType,
+  AttachmentId,
+  AttachmentOwnerType,
+  AttachmentUploadStatus,
   BootstrapTokenId,
   EventChannel,
   EventId,
@@ -763,6 +766,145 @@ export interface IdempotencyRepository {
   createIfAbsent(
     input: CreateIdempotencyRecordInput,
   ): Promise<IdempotencyRecord | null>;
+  deleteByKey?(
+    actorUserId: UserId,
+    operation: string,
+    idempotencyKey: string,
+  ): Promise<boolean>;
+  updateResponse?(
+    actorUserId: UserId,
+    operation: string,
+    idempotencyKey: string,
+    responseJson: string,
+  ): Promise<boolean>;
+}
+
+export interface StoredObjectInfo {
+  storageKey: string;
+  sizeBytes: number;
+  lastModified: Date;
+}
+
+export interface StorageReadResult {
+  body: Uint8Array | ReadableStream<Uint8Array>;
+  sizeBytes?: number;
+}
+
+/**
+ * Pure Web-Standard object storage port for attachments. Concrete Node.js
+ * adapters (local FS, S3-compatible) live in `@prood/integration-storage`.
+ */
+export interface AttachmentStoragePort {
+  readonly backend: "local" | "s3" | "memory";
+  put(
+    key: string,
+    body: Uint8Array,
+    options?: { contentType?: string },
+  ): Promise<void>;
+  get(key: string): Promise<StorageReadResult | null>;
+  delete(key: string): Promise<boolean>;
+  list(prefix: string): AsyncIterable<StoredObjectInfo>;
+}
+
+export interface AttachmentRecord {
+  id: AttachmentId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId | null;
+  ownerType: AttachmentOwnerType;
+  ownerId: string;
+  storageKey: string;
+  filename: string;
+  declaredMime: string | null;
+  verifiedMime: string;
+  isInlineImage: boolean;
+  sizeBytes: number;
+  sha256: string;
+  uploadStatus: AttachmentUploadStatus;
+  version: number;
+  uploadedBy: UserId | null;
+  idempotencyActorId: UserId | null;
+  idempotencyKey: string | null;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
+export interface CreateUploadingAttachmentInput {
+  id: AttachmentId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId | null;
+  ownerType: AttachmentOwnerType;
+  ownerId: string;
+  storageKey: string;
+  filename: string;
+  declaredMime: string | null;
+  verifiedMime: string;
+  isInlineImage: boolean;
+  sizeBytes: number;
+  sha256: string;
+  uploadedBy: UserId | null;
+  idempotencyActorId: UserId | null;
+  idempotencyKey: string | null;
+  createdAt: string;
+}
+
+export type SoftDeleteAttachmentResult =
+  | { ok: true; record: AttachmentRecord }
+  | { ok: false; reason: "NOT_FOUND" }
+  | { ok: false; reason: "VERSION_CONFLICT"; currentVersion: number };
+
+export interface AttachmentRepository {
+  createUploading(
+    input: CreateUploadingAttachmentInput,
+  ): Promise<AttachmentRecord>;
+  findById(id: AttachmentId): Promise<AttachmentRecord | null>;
+  findByStorageKey(storageKey: string): Promise<AttachmentRecord | null>;
+  listReadyByOwner(
+    ownerType: AttachmentOwnerType,
+    ownerId: string,
+  ): Promise<AttachmentRecord[]>;
+  /**
+   * Atomically transitions `uploading -> ready`. Returns the updated record
+   * only when strictly 1 row matched `id = ? AND upload_status = 'uploading'`.
+   */
+  markReadyFromUploading(
+    id: AttachmentId,
+    updatedAt: string,
+  ): Promise<AttachmentRecord | null>;
+  /**
+   * Atomically transitions `uploading -> deleting` (optionally guarded by
+   * `created_at < createdBeforeIso` for GC grace expiry). Returns the updated
+   * record only when strictly 1 row was claimed.
+   */
+  markDeletingFromUploading(
+    id: AttachmentId,
+    updatedAt: string,
+    options?: { createdBeforeIso?: string },
+  ): Promise<AttachmentRecord | null>;
+  /**
+   * Atomically transitions a retention-expired soft-deleted attachment from
+   * `ready` to `deleting`.
+   */
+  markDeletingFromDeletedReady(
+    id: AttachmentId,
+    deletedBeforeIso: string,
+    updatedAt: string,
+  ): Promise<AttachmentRecord | null>;
+  softDelete(input: {
+    id: AttachmentId;
+    expectedVersion?: number;
+    deletedAt: string;
+  }): Promise<SoftDeleteAttachmentResult>;
+  listExpiredUploading(
+    createdBeforeIso: string,
+    limit?: number,
+  ): Promise<AttachmentRecord[]>;
+  listExpiredDeletedReady(
+    deletedBeforeIso: string,
+    limit?: number,
+  ): Promise<AttachmentRecord[]>;
+  listDeleting(limit?: number): Promise<AttachmentRecord[]>;
+  deleteDeletingRow(id: AttachmentId): Promise<boolean>;
 }
 
 export interface InstanceSettingsRepository {
@@ -919,6 +1061,7 @@ export interface TransactionRepositories {
   readonly bootstrapTokens: BootstrapTokenRepository;
   readonly workspaceInvitations: WorkspaceInvitationRepository;
   readonly passwordResetTokens: PasswordResetTokenRepository;
+  readonly attachments: AttachmentRepository;
 }
 
 /**

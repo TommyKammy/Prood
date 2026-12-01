@@ -32,6 +32,9 @@ importers:
       '@prood/integration-retraced':
         specifier: workspace:*
         version: link:packages/integrations/retraced
+      '@prood/integration-storage':
+        specifier: workspace:*
+        version: link:packages/integrations/storage
       '@prood/persistence-common':
         specifier: workspace:*
         version: link:packages/persistence/common
@@ -92,6 +95,9 @@ importers:
       '@prood/integration-retraced':
         specifier: workspace:*
         version: link:../../packages/integrations/retraced
+      '@prood/integration-storage':
+        specifier: workspace:*
+        version: link:../../packages/integrations/storage
       '@prood/persistence-common':
         specifier: workspace:*
         version: link:../../packages/persistence/common
@@ -138,6 +144,9 @@ importers:
       '@prood/integration-retraced':
         specifier: workspace:*
         version: link:../../packages/integrations/retraced
+      '@prood/integration-storage':
+        specifier: workspace:*
+        version: link:../../packages/integrations/storage
       '@prood/persistence-common':
         specifier: workspace:*
         version: link:../../packages/persistence/common
@@ -233,6 +242,12 @@ importers:
       '@prood/contracts':
         specifier: workspace:*
         version: link:../../contracts
+
+  packages/integrations/storage:
+    dependencies:
+      '@prood/application':
+        specifier: workspace:*
+        version: link:../../application
 
   packages/persistence/common:
     dependencies:

@@ -1,6 +1,9 @@
 import {
+  createAttachmentGcUseCase,
   createRetentionPurgeUseCase,
   createSystemIdGenerator,
+  type AttachmentGcResult,
+  type AttachmentStoragePort,
   type AutomationDeliveryStats,
   type Clock,
   type Delivery,
@@ -19,6 +22,7 @@ export type WorkerPhase =
   | "outbox"
   | "automation"
   | "retention"
+  | "attachment_gc"
   | "poll";
 
 export interface WorkerCounters {
@@ -73,6 +77,16 @@ export interface ProodWorkerOptions {
    * automation deliveries.
    */
   automationDispatcher?: (delivery: Delivery) => Promise<string>;
+  /**
+   * Optional attachment storage adapter for periodic orphan/retention GC and
+   * unregistered object sweeps (ADR-0004 §4.4).
+   */
+  attachmentStorage?: AttachmentStoragePort;
+  attachmentGc?: {
+    uploadGraceMs?: number;
+    deletedRetentionMs?: number;
+    limit?: number;
+  };
   clock?: Clock;
   idGenerator?: IdGenerator;
   onError?: (error: unknown, phase: WorkerPhase) => void;
@@ -85,6 +99,7 @@ export interface ProodWorker {
   runOutboxBatchOnce(): Promise<number>;
   runAutomationOnce(): Promise<boolean>;
   runRetentionOnce(): Promise<RetentionPurgeResult>;
+  runAttachmentGcOnce(): Promise<AttachmentGcResult | null>;
   getMetrics(): Promise<ProodWorkerMetrics>;
 }
 
@@ -249,6 +264,23 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       ? {}
       : { windows: options.retentionWindows }),
   });
+
+  const attachmentGc = options.attachmentStorage
+    ? createAttachmentGcUseCase({
+        uow: options.uow,
+        storage: options.attachmentStorage,
+        clock,
+        ...(options.attachmentGc?.uploadGraceMs !== undefined
+          ? { uploadGraceMs: options.attachmentGc.uploadGraceMs }
+          : {}),
+        ...(options.attachmentGc?.deletedRetentionMs !== undefined
+          ? { deletedRetentionMs: options.attachmentGc.deletedRetentionMs }
+          : {}),
+        ...(options.attachmentGc?.limit !== undefined
+          ? { limit: options.attachmentGc.limit }
+          : {}),
+      })
+    : null;
 
   const counters: WorkerCounters = {
     outboxClaimed: 0,
@@ -472,6 +504,19 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     }
   }
 
+  async function runAttachmentGcOnce(): Promise<AttachmentGcResult | null> {
+    if (!attachmentGc) {
+      return null;
+    }
+    const nowIso = clock.now().toISOString();
+    try {
+      return await attachmentGc.runOnce({ nowIso });
+    } catch (error) {
+      reportError(error, "attachment_gc");
+      throw error;
+    }
+  }
+
   async function runRetentionOnce(): Promise<RetentionPurgeResult> {
     const nowIso = clock.now().toISOString();
     try {
@@ -483,6 +528,9 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
         lastRunAt: nowIso,
         lastResult: result,
       };
+      if (attachmentGc) {
+        await runAttachmentGcOnce();
+      }
       return result;
     } catch (error) {
       reportError(error, "retention");
@@ -587,6 +635,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     runOutboxBatchOnce,
     runAutomationOnce,
     runRetentionOnce,
+    runAttachmentGcOnce,
     getMetrics,
   };
 }

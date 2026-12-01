@@ -331,6 +331,7 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "fastmcp",
     "@prood/integration-better-auth",
     "@prood/integration-fastmcp",
+    /^@prood\/integration-/,
     /^@prood\/persistence-/,
     "@prood/server",
     "@prood/web",
@@ -371,6 +372,7 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "fastmcp",
     "@prood/integration-better-auth",
     "@prood/integration-fastmcp",
+    /^@prood\/integration-/,
     "@prood/server",
     "@prood/web",
   ];
@@ -538,6 +540,18 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "integration-retraced-pkg",
   );
 
+  // 11b. packages/integrations/storage must not reach into browser layers or raw DB drivers.
+  assertNoForbiddenImports(
+    resolve(resolvedRoot, "packages/integrations/storage"),
+    RETRACED_EXTRA_FORBIDDEN,
+    "integration-storage",
+  );
+  assertPackageJsonDepsClean(
+    "packages/integrations/storage/package.json",
+    [...INTEGRATION_DB_FORBIDDEN, ...RETRACED_EXTRA_FORBIDDEN],
+    "integration-storage-pkg",
+  );
+
   if (skipWebDist) {
     return { ok: errors.length === 0, errors };
   }
@@ -699,8 +713,16 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "DATABASE_URL",
     "PROOD_DB_URL",
     "PROOD_AUTH_SECRET",
+    "PROOD_S3_SECRET_ACCESS_KEY",
+    "PROOD_S3_ACCESS_KEY_ID",
+    "PROOD_S3_ENDPOINT",
+    "@prood/integration-storage",
   ];
-  for (const bundlePath of shellBundlePaths) {
+  const allWebDistJsPaths = new Set([
+    ...shellBundlePaths,
+    ...collectFiles(distDir, (file) => file.endsWith(".js")),
+  ]);
+  for (const bundlePath of allWebDistJsPaths) {
     if (!existsSync(bundlePath)) {
       continue;
     }

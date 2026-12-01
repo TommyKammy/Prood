@@ -543,4 +543,38 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS dashboard_layouts_user_idx ON dashboard_layouts (user_id)`,
     ],
   },
+  {
+    version: 15,
+    name: "0015_attachments",
+    statements: [
+      // New child table only: parent tables (workspaces/projects/users/tasks)
+      // are never recreated during this migration.
+      `CREATE TABLE IF NOT EXISTS attachments (
+        id TEXT NOT NULL PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+        owner_type TEXT NOT NULL CHECK (owner_type IN ('task', 'note')),
+        owner_id TEXT NOT NULL,
+        storage_key TEXT NOT NULL UNIQUE,
+        filename TEXT NOT NULL,
+        declared_mime TEXT,
+        verified_mime TEXT NOT NULL,
+        is_inline_image INTEGER NOT NULL CHECK (is_inline_image IN (0, 1)),
+        size_bytes BIGINT NOT NULL CHECK (size_bytes > 0),
+        sha256 TEXT NOT NULL,
+        upload_status TEXT NOT NULL CHECK (upload_status IN ('uploading', 'ready', 'deleting')),
+        version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+        uploaded_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        idempotency_actor_id TEXT,
+        idempotency_key TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT
+      )`,
+      `CREATE INDEX IF NOT EXISTS attachments_owner_idx ON attachments (owner_type, owner_id, upload_status, deleted_at, created_at, id)`,
+      `CREATE INDEX IF NOT EXISTS attachments_workspace_idx ON attachments (workspace_id, created_at, id)`,
+      `CREATE INDEX IF NOT EXISTS attachments_status_created_idx ON attachments (upload_status, created_at)`,
+      `CREATE INDEX IF NOT EXISTS attachments_deleted_idx ON attachments (deleted_at)`,
+    ],
+  },
 ];

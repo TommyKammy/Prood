@@ -548,8 +548,8 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
 
     const upgrade = await db.migrate();
     expect(upgrade).toEqual({
-      appliedVersions: [7, 8, 9, 10, 11, 12, 13, 14],
-      currentVersion: 14,
+      appliedVersions: [7, 8, 9, 10, 11, 12, 13, 14, 15],
+      currentVersion: 15,
     });
 
     const fetched = await work.getTask(actor, "LEG-1", { workspaceId: wksId });

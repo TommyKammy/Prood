@@ -35,6 +35,7 @@
     "@prood/integration-better-auth": "workspace:*",
     "@prood/integration-fastmcp": "workspace:*",
     "@prood/integration-retraced": "workspace:*",
+    "@prood/integration-storage": "workspace:*",
     "@prood/persistence-common": "workspace:*",
     "@prood/persistence-postgres": "workspace:*",
     "@prood/persistence-sqlite": "workspace:*",
