@@ -206,5 +206,50 @@ export function createLocalFsAttachmentStorage(
         }
       }
     },
+
+    async cleanupAbandonedTempFiles(olderThan: Date): Promise<number> {
+      const cutoffMs = olderThan.getTime();
+      if (!Number.isFinite(cutoffMs)) {
+        throw new RangeError(`Invalid temp-file cleanup cutoff: ${String(olderThan)}`);
+      }
+      const queue: string[] = [rootDir];
+      let removed = 0;
+
+      while (queue.length > 0) {
+        const currentDir = queue.shift()!;
+        let entries;
+        try {
+          entries = await readdir(currentDir, { withFileTypes: true });
+        } catch (error) {
+          if (isEnoent(error)) {
+            continue;
+          }
+          throw error;
+        }
+        for (const entry of entries) {
+          const absEntry = resolve(currentDir, entry.name);
+          if (entry.isDirectory()) {
+            queue.push(absEntry);
+            continue;
+          }
+          if (!entry.isFile() || !entry.name.startsWith(TEMP_FILE_MARKER)) {
+            continue;
+          }
+          try {
+            const info = await stat(absEntry);
+            if (!info.isFile() || info.mtimeMs >= cutoffMs) {
+              continue;
+            }
+            await rm(absEntry, { force: true });
+            removed += 1;
+          } catch (error) {
+            if (!isEnoent(error)) {
+              throw error;
+            }
+          }
+        }
+      }
+      return removed;
+    },
   };
 }

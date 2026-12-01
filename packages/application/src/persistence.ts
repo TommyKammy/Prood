@@ -804,6 +804,12 @@ export interface AttachmentStoragePort {
   get(key: string): Promise<StorageReadResult | null>;
   delete(key: string): Promise<boolean>;
   list(prefix: string): AsyncIterable<StoredObjectInfo>;
+  /**
+   * Optional adapter-level cleanup for abandoned upload temporary files
+   * (e.g., local FS `.prood-tmp-*` files left behind after a crash before rename)
+   * whose modification time is strictly older than `olderThan`.
+   */
+  cleanupAbandonedTempFiles?(olderThan: Date): Promise<number>;
 }
 
 export interface AttachmentRecord {

@@ -196,6 +196,7 @@ export interface AttachmentGcResult {
   expiredDeletedClaimed: number;
   deletingPurged: number;
   unregisteredSwept: number;
+  abandonedTempFilesRemoved: number;
 }
 
 class DeterministicStep3Error extends Error {
@@ -1102,6 +1103,16 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
             }
 
             if (current.deletedAt !== null) {
+              if (idempotencyKey !== null && actor.userId !== null) {
+                const winnerKey = await repos.idempotency.findByKey(
+                  actor.userId,
+                  OP_ATTACHMENT_DELETE,
+                  idempotencyKey,
+                );
+                if (winnerKey) {
+                  throw new ConcurrentIdempotencyConflict();
+                }
+              }
               return fail(404, "NOT_FOUND", "error.notFound");
             }
 
@@ -1111,6 +1122,16 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
               deletedAt: nowIso,
             });
             if (!deleted.ok) {
+              if (idempotencyKey !== null && actor.userId !== null) {
+                const winnerKey = await repos.idempotency.findByKey(
+                  actor.userId,
+                  OP_ATTACHMENT_DELETE,
+                  idempotencyKey,
+                );
+                if (winnerKey) {
+                  throw new ConcurrentIdempotencyConflict();
+                }
+              }
               if (deleted.reason === "VERSION_CONFLICT") {
                 return fail(
                   409,
@@ -1297,8 +1318,14 @@ export function createAttachmentGcUseCase(deps: AttachmentGcDeps) {
     // Maintains a deterministic key cursor across batches so registered objects
     // at the start of the listing can never starve orphan cleanup later in the keyspace.
     let unregisteredSwept = 0;
+    let abandonedTempFilesRemoved = 0;
     if (sweepUnregistered) {
       const sweepCutoffMs = nowMs - uploadGraceMs;
+      if (deps.storage.cleanupAbandonedTempFiles) {
+        abandonedTempFilesRemoved = await deps.storage.cleanupAbandonedTempFiles(
+          new Date(sweepCutoffMs),
+        );
+      }
       let evaluated = 0;
       let hitBatchLimit = false;
       let lastKeySeen: string | null = sweepCursor;
@@ -1338,6 +1365,7 @@ export function createAttachmentGcUseCase(deps: AttachmentGcDeps) {
       expiredDeletedClaimed,
       deletingPurged,
       unregisteredSwept,
+      abandonedTempFilesRemoved,
     };
   }
 

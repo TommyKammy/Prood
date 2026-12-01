@@ -230,14 +230,16 @@ export function createS3AttachmentStorage(
     return out;
   }
 
-  async function sendSignedRequest(input: {
-    method: string;
-    key: string | null;
-    query?: Record<string, string>;
-    body?: Uint8Array;
-    contentType?: string;
-    keepStreamOpen?: boolean;
-  }): Promise<Response> {
+  async function executeSignedFetch(
+    input: {
+      method: string;
+      key: string | null;
+      query?: Record<string, string>;
+      body?: Uint8Array;
+      contentType?: string;
+    },
+    signal: AbortSignal,
+  ): Promise<Response> {
     const url = buildRequestUrl(input.key, input.query);
     const payloadHash = input.body ? sha256Hex(input.body) : EMPTY_SHA256;
     const extraHeaders = input.contentType
@@ -249,33 +251,42 @@ export function createS3AttachmentStorage(
       payloadHash,
       extraHeaders,
     });
+    const requestBody = input.body
+      ? (() => {
+          const copy = new Uint8Array(input.body.byteLength);
+          copy.set(input.body);
+          return copy.buffer;
+        })()
+      : undefined;
+    return fetchImpl(url.toString(), {
+      method: input.method,
+      headers,
+      ...(requestBody !== undefined ? { body: requestBody } : {}),
+      signal,
+    });
+  }
 
+  /**
+   * Keeps the AbortController timeout armed until `handler` finishes consuming
+   * or canceling the response body (preventing stalled bodies from hanging).
+   */
+  async function withSignedRequest<T>(
+    input: {
+      method: string;
+      key: string | null;
+      query?: Record<string, string>;
+      body?: Uint8Array;
+      contentType?: string;
+    },
+    handler: (response: Response) => Promise<T>,
+  ): Promise<T> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const requestBody = input.body
-        ? (() => {
-            const copy = new Uint8Array(input.body.byteLength);
-            copy.set(input.body);
-            return copy.buffer;
-          })()
-        : undefined;
-      const response = await fetchImpl(url.toString(), {
-        method: input.method,
-        headers,
-        ...(requestBody !== undefined ? { body: requestBody } : {}),
-        signal: controller.signal,
-      });
-      if (!input.keepStreamOpen) {
-        clearTimeout(timer);
-      } else {
-        // Clear timer once headers arrive; caller owns body consumption.
-        clearTimeout(timer);
-      }
-      return response;
-    } catch (error) {
+      const response = await executeSignedFetch(input, controller.signal);
+      return await handler(response);
+    } finally {
       clearTimeout(timer);
-      throw error;
     }
   }
 
@@ -288,67 +299,87 @@ export function createS3AttachmentStorage(
       putOptions?: { contentType?: string },
     ): Promise<void> {
       const safeKey = assertSafeStorageKey(key);
-      const res = await sendSignedRequest({
-        method: "PUT",
-        key: safeKey,
-        body,
-        contentType: putOptions?.contentType ?? "application/octet-stream",
-      });
-      if (!res.ok) {
-        await res.arrayBuffer().catch(() => undefined);
-        throw new Error(`S3 PUT failed with HTTP ${res.status}`);
-      }
-      await res.arrayBuffer().catch(() => undefined);
+      await withSignedRequest(
+        {
+          method: "PUT",
+          key: safeKey,
+          body,
+          contentType: putOptions?.contentType ?? "application/octet-stream",
+        },
+        async (res) => {
+          await res.arrayBuffer().catch(() => undefined);
+          if (!res.ok) {
+            throw new Error(`S3 PUT failed with HTTP ${res.status}`);
+          }
+        },
+      );
     },
 
     async get(key: string): Promise<StorageReadResult | null> {
       const safeKey = assertSafeStorageKey(key);
-      const res = await sendSignedRequest({
-        method: "GET",
-        key: safeKey,
-        keepStreamOpen: true,
-      });
-      if (res.status === 404) {
-        await res.arrayBuffer().catch(() => undefined);
-        return null;
-      }
-      if (!res.ok) {
-        await res.arrayBuffer().catch(() => undefined);
-        throw new Error(`S3 GET failed with HTTP ${res.status}`);
-      }
-      const contentLengthHeader = res.headers.get("content-length");
-      const parsedLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
-      const sizeBytes =
-        Number.isFinite(parsedLength) && parsedLength >= 0
-          ? parsedLength
-          : undefined;
-      if (res.body) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      let keepTimerCleared = false;
+      try {
+        const res = await executeSignedFetch(
+          {
+            method: "GET",
+            key: safeKey,
+          },
+          controller.signal,
+        );
+        if (res.status === 404) {
+          await res.arrayBuffer().catch(() => undefined);
+          return null;
+        }
+        if (!res.ok) {
+          await res.arrayBuffer().catch(() => undefined);
+          throw new Error(`S3 GET failed with HTTP ${res.status}`);
+        }
+        const contentLengthHeader = res.headers.get("content-length");
+        const parsedLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
+        const sizeBytes =
+          Number.isFinite(parsedLength) && parsedLength >= 0
+            ? parsedLength
+            : undefined;
+        if (res.body) {
+          clearTimeout(timer);
+          keepTimerCleared = true;
+          return {
+            body: res.body as ReadableStream<Uint8Array>,
+            ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+          };
+        }
+        const bytes = new Uint8Array(await res.arrayBuffer());
         return {
-          body: res.body as ReadableStream<Uint8Array>,
-          ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+          body: bytes,
+          sizeBytes: bytes.byteLength,
         };
+      } finally {
+        if (!keepTimerCleared) {
+          clearTimeout(timer);
+        }
       }
-      const bytes = new Uint8Array(await res.arrayBuffer());
-      return {
-        body: bytes,
-        sizeBytes: bytes.byteLength,
-      };
     },
 
     async delete(key: string): Promise<boolean> {
       const safeKey = assertSafeStorageKey(key);
-      const res = await sendSignedRequest({
-        method: "DELETE",
-        key: safeKey,
-      });
-      await res.arrayBuffer().catch(() => undefined);
-      if (res.status === 404) {
-        return false;
-      }
-      if (!res.ok) {
-        throw new Error(`S3 DELETE failed with HTTP ${res.status}`);
-      }
-      return true;
+      return withSignedRequest(
+        {
+          method: "DELETE",
+          key: safeKey,
+        },
+        async (res) => {
+          await res.arrayBuffer().catch(() => undefined);
+          if (res.status === 404) {
+            return false;
+          }
+          if (!res.ok) {
+            throw new Error(`S3 DELETE failed with HTTP ${res.status}`);
+          }
+          return true;
+        },
+      );
     },
 
     async *list(prefix: string): AsyncIterable<StoredObjectInfo> {
@@ -359,16 +390,20 @@ export function createS3AttachmentStorage(
           ...(prefix ? { prefix } : {}),
           ...(continuationToken ? { "continuation-token": continuationToken } : {}),
         };
-        const res = await sendSignedRequest({
-          method: "GET",
-          key: null,
-          query,
-        });
-        const xml = await res.text();
-        if (!res.ok) {
-          throw new Error(`S3 ListObjectsV2 failed with HTTP ${res.status}`);
-        }
-        const page = parseListObjectsV2Xml(xml);
+        const page = await withSignedRequest(
+          {
+            method: "GET",
+            key: null,
+            query,
+          },
+          async (res) => {
+            const xml = await res.text();
+            if (!res.ok) {
+              throw new Error(`S3 ListObjectsV2 failed with HTTP ${res.status}`);
+            }
+            return parseListObjectsV2Xml(xml);
+          },
+        );
         for (const obj of page.objects) {
           yield obj;
         }

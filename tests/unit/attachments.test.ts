@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -278,6 +278,76 @@ describe("PR 17 storage adapters (LocalFS & S3-compatible SigV4)", () => {
 
     await expect(storage.put("../escape", VALID_PNG)).rejects.toThrow(/Invalid storage key/);
     await expect(storage.get("/abs/path")).rejects.toThrow(/Invalid storage key/);
+  });
+
+  it("reclaims abandoned local upload temp files older than cutoff without touching fresh temp or live objects", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prood-local-tmp-gc-"));
+    tempDirs.push(dir);
+    const storage = createLocalFsAttachmentStorage({ rootDir: dir });
+
+    const liveKey = "ws/wks_01j9z8y7x6w5v4t3s2r1q0p9n8/att/att_01j9z8y7x6w5v4t3s2r1q0p9n8";
+    await storage.put(liveKey, VALID_PNG, { contentType: "image/png" });
+
+    const attDir = join(dir, "ws", "wks_01j9z8y7x6w5v4t3s2r1q0p9n8", "att");
+    mkdirSync(attDir, { recursive: true });
+    const expiredTmp = join(attDir, ".prood-tmp-abandoned-1");
+    const activeTmp = join(attDir, ".prood-tmp-active-1");
+    writeFileSync(expiredTmp, VALID_PNG);
+    writeFileSync(activeTmp, VALID_PNG);
+
+    const oldDate = new Date("2026-12-02T07:00:00.000Z");
+    const recentDate = new Date("2026-12-02T11:30:00.000Z");
+    const cutoff = new Date("2026-12-02T11:00:00.000Z");
+    utimesSync(expiredTmp, oldDate, oldDate);
+    utimesSync(activeTmp, recentDate, recentDate);
+
+    const removed = await storage.cleanupAbandonedTempFiles!(cutoff);
+    expect(removed).toBe(1);
+    expect(existsSync(expiredTmp)).toBe(false);
+    expect(existsSync(activeTmp)).toBe(true);
+    expect(await storage.get(liveKey)).not.toBeNull();
+  });
+
+  it("aborts S3 ListObjectsV2 if headers arrive promptly but the response body stalls past timeoutMs", async () => {
+    const stalledResponses: ServerResponse[] = [];
+    const server = createServer((_req: IncomingMessage, res: ServerResponse) => {
+      stalledResponses.push(res);
+      res.writeHead(200, { "content-type": "application/xml" });
+      res.write('<?xml version="1.0" encoding="UTF-8"?><ListBucketResult>');
+      // Intentionally stall without calling res.end()
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Expected TCP server address");
+    }
+
+    try {
+      const storage = createS3AttachmentStorage({
+        endpoint: `http://127.0.0.1:${address.port}`,
+        bucket: "prood-bucket",
+        region: "ap-northeast-1",
+        accessKeyId: "test-access-key",
+        secretAccessKey: "test-secret-key",
+        timeoutMs: 50,
+      });
+
+      const started = Date.now();
+      await expect(
+        (async () => {
+          for await (const _obj of storage.list("ws/")) {
+            // noop
+          }
+        })(),
+      ).rejects.toThrow();
+      const elapsedMs = Date.now() - started;
+      expect(elapsedMs).toBeLessThan(1500);
+    } finally {
+      for (const res of stalledResponses) {
+        res.destroy();
+      }
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it("signs S3 SigV4 requests and handles PUT, GET, 404, DELETE, and paginated ListObjectsV2", async () => {

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, utimesSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -916,12 +916,57 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
     const deletedCount = [row1, row2].filter((r) => r?.deletedAt !== null).length;
     expect(deletedCount).toBe(1);
 
-    // 3. Orphan sweep cursor advances across batches so earlier registered objects never starve later orphans.
+    // 3. Concurrent DELETE requests for the SAME attachment with the SAME Idempotency-Key:
+    //    both MUST return 200 (one fresh delete, one idempotent replay), never 404.
+    const upSame = await uploadViaHttp(harness.app, ctx.member.jar, {
+      workspaceId: ctx.workspaceId,
+      ownerType: "task",
+      ownerId: ctx.taskId,
+      filename: "same-delete-race.png",
+      mimeType: "image/png",
+      bytes: VALID_PNG,
+    });
+    expect(upSame.status).toBe(201);
+    const attSame = ((await upSame.json()) as UploadAttachmentResponse).attachment;
+
+    const sameDelOpts = {
+      method: "DELETE",
+      headers: {
+        origin: "http://prood.test",
+        cookie: ctx.member.jar.toHeader(),
+        "content-type": "application/json",
+        "Idempotency-Key": "same-attachment-delete-race",
+      },
+      body: JSON.stringify({ expectedVersion: 1 }),
+    };
+    const [sameR1, sameR2] = await Promise.all([
+      harness.app.request(`http://prood.test/api/v1/attachments/${attSame.id}`, sameDelOpts),
+      harness.app.request(`http://prood.test/api/v1/attachments/${attSame.id}`, sameDelOpts),
+    ]);
+    expect([sameR1.status, sameR2.status]).toEqual([200, 200]);
+    const sameBodies = [
+      (await sameR1.json()) as DeleteAttachmentResponse,
+      (await sameR2.json()) as DeleteAttachmentResponse,
+    ];
+    expect(sameBodies.map((b) => b.idempotentReplay).sort()).toEqual([false, true]);
+
+    // 4. Orphan sweep cursor advances across batches so earlier registered objects never starve later orphans,
+    //    and abandoned local temp files older than grace are reclaimed while fresh ones stay untouched.
     const trailingOrphanKey = `ws/${ctx.workspaceId}/att/att_zzzzzzzzzzzzzzzzzzzzzzzzzz`;
     await harness.storage.put(trailingOrphanKey, VALID_PNG, { contentType: "image/png" });
     const orphanAbs = join(harness.storageDir, ...trailingOrphanKey.split("/"));
     const expiredAt = new Date("2026-12-02T07:00:00.000Z");
     utimesSync(orphanAbs, expiredAt, expiredAt);
+
+    const attDir = join(harness.storageDir, "ws", ctx.workspaceId, "att");
+    mkdirSync(attDir, { recursive: true });
+    const staleTmp = join(attDir, ".prood-tmp-crashed-upload");
+    const freshTmp = join(attDir, ".prood-tmp-active-upload");
+    writeFileSync(staleTmp, VALID_PNG);
+    writeFileSync(freshTmp, VALID_PNG);
+    utimesSync(staleTmp, expiredAt, expiredAt);
+    const recentAt = new Date("2026-12-02T11:59:30.000Z");
+    utimesSync(freshTmp, recentAt, recentAt);
 
     const gc = createAttachmentGcUseCase({
       uow: harness.db.uow,
@@ -929,18 +974,23 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
       clock: { now: () => new Date("2026-12-02T12:00:00.000Z") },
       uploadGraceMs: 60_000,
     });
-    // Batch size 1 forces multiple batches to walk past att1 & att2 before reaching trailingOrphanKey.
+    // Batch size 1 forces multiple batches to walk past earlier objects before reaching trailingOrphanKey.
     let totalSwept = 0;
-    for (let i = 0; i < 6; i += 1) {
+    let totalTempRemoved = 0;
+    for (let i = 0; i < 8; i += 1) {
       const res = await gc.runOnce({
         nowIso: "2026-12-02T12:00:00.000Z",
         uploadGraceMs: 60_000,
         sweepBatchSize: 1,
       });
       totalSwept += res.unregisteredSwept;
+      totalTempRemoved += res.abandonedTempFilesRemoved;
       if (totalSwept > 0) break;
     }
     expect(totalSwept).toBe(1);
+    expect(totalTempRemoved).toBe(1);
+    expect(existsSync(staleTmp)).toBe(false);
+    expect(existsSync(freshTmp)).toBe(true);
     expect(await harness.storage.get(trailingOrphanKey)).toBeNull();
     // Registered attachment remains untouched.
     const survivingId = row1?.deletedAt === null ? att1.id : att2.id;

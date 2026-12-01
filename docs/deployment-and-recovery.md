@@ -202,8 +202,15 @@ Attachment binary payloads live outside the database in either:
 
 ### Backup & Restore Guidelines for Attachment Payloads
 
-1. **Snapshot / Versioning**:
-   - For local storage, back up `PROOD_ATTACHMENT_LOCAL_DIR` (`ws/<workspaceId>/att/<attachmentId>`) encrypted alongside your DB backup schedule (take the object snapshot **before or immediately after** the DB backup so every `upload_status = 'ready'` row has a matching object).
+1. **Snapshot Ordering & Versioning (Consistent Backup Procedure)**:
+   - **Never take the object storage snapshot *before* the DB backup while uploads are active** — an upload completing between the two snapshots would leave a committed `upload_status = 'ready'` row in the DB backup whose bytes are missing from the object snapshot (permanent data loss on restore).
+   - **Option A — Quiesced backup (recommended for local filesystem storage)**: Quiesce writes/uploads and stop `prood-worker` (attachment GC) for the snapshot window, then take the encrypted DB backup and encrypted snapshot of `PROOD_ATTACHMENT_LOCAL_DIR` (`ws/<workspaceId>/att/<attachmentId>`).
+   - **Option B — Online DB-first backup (zero-downtime local or S3)**:
+     1. Pause `prood-worker` (or disable attachment GC) so no object referenced by the upcoming DB snapshot can be physically purged before object archival completes.
+     2. Take the encrypted DB backup **first**.
+     3. Take the encrypted object storage snapshot (or verify S3 replication/versioning watermark) **second**.
+     4. Resume `prood-worker` / attachment GC.
+     Because the object snapshot is strictly newer than the DB backup while GC is paused, every `upload_status = 'ready'` row in the DB backup is guaranteed to have its object present; any extra objects uploaded *after* the DB backup are safely ignored on restore and reclaimed later by the worker's unregistered-object sweep.
    - For S3-compatible buckets, enable bucket versioning and cross-region/off-site replication, and keep object deletion protection / lifecycle retention aligned with `PROOD_ATTACHMENT_DELETED_RETENTION_SECONDS`.
 2. **Credential Isolation**:
    - Store `PROOD_S3_ACCESS_KEY_ID` and `PROOD_S3_SECRET_ACCESS_KEY` exclusively in server/worker runtime secrets. They are never exposed to `apps/web`, and presigned URLs are never issued to browsers (all reads go through the same-origin `/api/v1/attachments/:attachmentId` authorization proxy).
