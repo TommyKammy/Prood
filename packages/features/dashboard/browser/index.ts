@@ -689,7 +689,9 @@ export function createDashboardView(
               class: "prood-btn-secondary",
               "data-dashboard-retry": true,
             }, text(t("dashboard.retry")));
-            retry.addEventListener("click", () => void load());
+            retry.addEventListener("click", () => {
+              void (initialized ? refreshSummary() : load());
+            });
             return retry;
           })(),
         ),
