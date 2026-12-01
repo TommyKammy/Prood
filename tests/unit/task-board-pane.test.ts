@@ -1563,11 +1563,102 @@ describe("Board, List and TaskPane review regression guards", () => {
         .dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event);
       expect(subInput.disabled).toBe(true);
 
+      // Even if a clean parent SSE update rebuilds the form while creation is in flight,
+      // the newly mounted controls must re-enable and clear on completion (#4747809778).
+      // (Reset dirty state via sync/save? Here we test with a clean second pane below.)
       resolveSubtaskCreate(jsonRes({ contractVersion: CONTRACT_VERSION, task: createdSubtask }, 201));
       await vi.waitFor(() => expect(subInput.disabled).toBe(false));
       expect(subInput.value).toBe("");
     } finally {
       pane.destroy();
+    }
+
+    // Separate clean parent pane: SSE rerenders subtask form while creation is in flight (#4747809778)
+    let resolveInFlightSubtask!: (res: Response) => void;
+    const inFlightDeferred = new Promise<Response>((resolve) => {
+      resolveInFlightSubtask = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        const method = init?.method ?? "GET";
+        if (method === "GET" && url.pathname === `/api/v1/tasks/${completedTask.id}`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, task: completedTask });
+        }
+        if (method === "POST" && url.pathname === `/api/v1/projects/${prjAId}/tasks`) {
+          return inFlightDeferred;
+        }
+        if (method === "GET" && url.pathname === `/api/v1/projects/${prjAId}/tasks`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, tasks: [completedTask, createdSubtask] });
+        }
+        if (method === "GET" && url.pathname.endsWith("/members")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, members: [] });
+        }
+        throw new Error(`Unexpected request: ${method} ${url.pathname}`);
+      }),
+    );
+
+    const cleanPane = new TaskPaneController({
+      taskId: completedTask.id,
+      project: projectA,
+      projects: [projectA],
+      getProjects: () => [projectA],
+      getTasks: () => [completedTask],
+      i18n: createI18n(),
+      canWrite: true,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(cleanPane.element);
+    try {
+      await vi.waitFor(() =>
+        expect(cleanPane.element.querySelector("[data-task-pane-subtask-title]")).not.toBeNull(),
+      );
+      const originalInput = cleanPane.element.querySelector<HTMLInputElement>(
+        "[data-task-pane-subtask-title]",
+      )!;
+      originalInput.value = "Pending Across SSE";
+      originalInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+      cleanPane.element
+        .querySelector<HTMLFormElement>("[data-task-pane-subtask-form]")!
+        .dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event);
+
+      // Clean parent SSE arrives and rebuilds the form with fresh disabled controls
+      cleanPane.handleRealtimeEvent({
+        contractVersion: CONTRACT_VERSION,
+        type: "change",
+        eventId: "evt_clean_parent_rerender",
+        eventType: "task.updated",
+        workspaceId: completedTask.workspaceId,
+        projectId: prjAId,
+        taskId: completedTask.id,
+        task: { ...completedTask, title: "Updated While Subtask Pending", version: 2 },
+        occurredAt: "2026-11-30T10:05:00.000Z",
+        cursor: "40",
+      });
+      const rebuiltInput = cleanPane.element.querySelector<HTMLInputElement>(
+        "[data-task-pane-subtask-title]",
+      )!;
+      const rebuiltButton = cleanPane.element.querySelector<HTMLButtonElement>(
+        "[data-task-pane-subtask-create]",
+      )!;
+      expect(rebuiltInput).not.toBe(originalInput);
+      expect(rebuiltInput.disabled).toBe(true);
+      expect(rebuiltButton.disabled).toBe(true);
+
+      // Now subtask creation finishes — rebuilt visible controls must re-enable and clear
+      resolveInFlightSubtask(jsonRes({ contractVersion: CONTRACT_VERSION, task: createdSubtask }, 201));
+      await vi.waitFor(() => expect(rebuiltInput.disabled).toBe(false));
+      expect(rebuiltButton.disabled).toBe(false);
+      expect(rebuiltInput.value).toBe("");
+      expect(rebuiltButton.textContent).not.toContain("Adding");
+    } finally {
+      cleanPane.destroy();
     }
   });
 });

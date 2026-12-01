@@ -1019,10 +1019,19 @@ export class TaskPaneController {
               parentTaskId: this.opts.taskId,
             }).then((res) => {
               this.creatingSubtask = false;
-              input.disabled = false;
-              button.disabled = false;
-              button.textContent = this.t("taskPane.addSubtask");
               if (this.destroyed) return;
+              const activeInput = this.element.querySelector<HTMLInputElement>(
+                "[data-task-pane-subtask-title]",
+              );
+              const activeButton = this.element.querySelector<HTMLButtonElement>(
+                "[data-task-pane-subtask-create]",
+              );
+              const locked = !this.canWrite || this.deleted;
+              if (activeInput) activeInput.disabled = locked;
+              if (activeButton) {
+                activeButton.disabled = locked;
+                activeButton.textContent = this.t("taskPane.addSubtask");
+              }
               if (!res.ok) {
                 this.error = this.t("error.generic");
                 this.renderBanners();
@@ -1030,7 +1039,7 @@ export class TaskPaneController {
               }
               if (this.subtaskTitleDraft === submittedRaw) {
                 this.subtaskTitleDraft = "";
-                input.value = "";
+                if (activeInput) activeInput.value = "";
               }
               this.notice = this.t("taskPane.subtaskAdded");
               this.opts.onSubtaskCreated(res.data.task);
@@ -1066,8 +1075,9 @@ export class TaskPaneController {
     const button = el("button", {
       type: "submit",
       cls: "prood-btn-secondary prood-btn-compact",
+      disabled: this.saving,
       attrs: { "data-task-pane-move-submit": true },
-      text: this.t("taskPane.move"),
+      text: this.saving ? this.t("taskPane.moving") : this.t("taskPane.move"),
     });
     return el(
       "form",
@@ -1141,8 +1151,11 @@ export class TaskPaneController {
     });
     this.saving = false;
     if (this.destroyed) return;
-    button.disabled = false;
-    button.textContent = this.t("taskPane.move");
+    const activeMoveButton =
+      this.element.querySelector<HTMLButtonElement>("[data-task-pane-move-submit]") ??
+      button;
+    activeMoveButton.disabled = !this.canWrite || this.deleted;
+    activeMoveButton.textContent = this.t("taskPane.move");
     if (!res.ok) {
       this.setFieldsDisabled(!this.canWrite || this.deleted);
       this.handleFailure(res);
