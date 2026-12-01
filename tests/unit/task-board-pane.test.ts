@@ -2211,4 +2211,136 @@ describe("Board, List and TaskPane review regression guards", () => {
       pane.destroy();
     }
   });
+
+  it("preserves edits made while Reload Latest is pending and ignores reload responses after realtime deletion (4748654846 / 4748654851)", async () => {
+    const win = installDom();
+    const projectA = makeProject(prjAId, "A", [
+      { id: stsATodo, projectId: prjAId, name: "To Do", category: "todo", position: 0 },
+    ]);
+    const tV1 = task("tsk_00000000000000000000000096", "a", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      statusId: stsATodo,
+      title: "Reload Task v1",
+      version: 1,
+      updatedAt: "2026-11-30T00:01:00.000Z",
+    });
+    const tV2 = {
+      ...tV1,
+      title: "Reload Task v2",
+      version: 2,
+      updatedAt: "2026-11-30T00:02:00.000Z",
+    };
+
+    let getCount = 0;
+    let resolveReload1!: (res: Response) => void;
+    const reload1Deferred = new Promise<Response>((resolve) => {
+      resolveReload1 = resolve;
+    });
+    let resolveReload2!: (res: Response) => void;
+    const reload2Deferred = new Promise<Response>((resolve) => {
+      resolveReload2 = resolve;
+    });
+    const published: TaskDto[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        if (url.pathname === `/api/v1/tasks/${tV1.id}`) {
+          getCount += 1;
+          if (getCount === 1) return jsonRes({ contractVersion: CONTRACT_VERSION, task: tV1 });
+          if (getCount === 2) return reload1Deferred;
+          return reload2Deferred;
+        }
+        if (url.pathname.endsWith("/tasks")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, tasks: [tV1] });
+        }
+        if (url.pathname.endsWith("/members")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, members: [] });
+        }
+        throw new Error(`Unexpected request: ${url.pathname}`);
+      }),
+    );
+
+    const pane = new TaskPaneController({
+      taskId: tV1.id,
+      project: projectA,
+      projects: [projectA],
+      getProjects: () => [projectA],
+      getTasks: () => [tV1],
+      i18n: createI18n(),
+      canWrite: true,
+      onClose: vi.fn(),
+      onTaskSaved: (saved) => published.push(saved),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(pane.element);
+    try {
+      await vi.waitFor(() =>
+        expect(pane.element.querySelector("[data-task-pane-title]")).not.toBeNull(),
+      );
+
+      // Make pane dirty and trigger remote-update banner
+      const titleInput = pane.element.querySelector<HTMLInputElement>(
+        "[data-task-pane-title]",
+      )!;
+      titleInput.value = "First Draft";
+      titleInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+      pane.handleRealtimeEvent({
+        contractVersion: CONTRACT_VERSION,
+        type: "change",
+        eventId: "evt_remote_for_reload",
+        eventType: "task.updated",
+        workspaceId: tV1.workspaceId,
+        projectId: prjAId,
+        taskId: tV1.id,
+        task: tV2,
+        occurredAt: "2026-11-30T00:02:00.000Z",
+        cursor: "90",
+      });
+      await vi.waitFor(() =>
+        expect(pane.element.querySelector("[data-task-pane-reload-latest]")).not.toBeNull(),
+      );
+
+      // 1. Click Reload Latest, then edit title BEFORE getTask resolves -> post-click edit must be preserved (#4748654846)
+      pane.element.querySelector<HTMLButtonElement>("[data-task-pane-reload-latest]")!.click();
+      await vi.waitFor(() => expect(getCount).toBe(2));
+      titleInput.value = "Edited While Reloading";
+      titleInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+
+      resolveReload1(jsonRes({ contractVersion: CONTRACT_VERSION, task: tV2 }));
+      await vi.waitFor(() => expect(published).toHaveLength(1));
+      expect(titleInput.value).toBe("Edited While Reloading");
+      expect(pane.hasUnsavedChanges()).toBe(true);
+      expect(pane.element.querySelector("[data-task-pane-remote-update]")).not.toBeNull();
+
+      // 2. Click Reload Latest again, then task.deleted SSE arrives BEFORE getTask resolves -> stale reload ignored (#4748654851)
+      pane.element.querySelector<HTMLButtonElement>("[data-task-pane-reload-latest]")!.click();
+      await vi.waitFor(() => expect(getCount).toBe(3));
+      pane.handleRealtimeEvent({
+        contractVersion: CONTRACT_VERSION,
+        type: "change",
+        eventId: "evt_deleted_during_reload",
+        eventType: "task.deleted",
+        workspaceId: tV1.workspaceId,
+        projectId: prjAId,
+        taskId: tV1.id,
+        occurredAt: "2026-11-30T00:03:00.000Z",
+        cursor: "91",
+      });
+      expect(pane.element.querySelector("[data-task-pane-deleted]")).not.toBeNull();
+
+      resolveReload2(jsonRes({ contractVersion: CONTRACT_VERSION, task: tV2 }));
+      await new Promise((r) => setTimeout(r, 20));
+      // Must NOT re-publish deleted task into shell or re-enable form
+      expect(published).toHaveLength(1);
+      expect(titleInput.disabled).toBe(true);
+    } finally {
+      pane.destroy();
+    }
+  });
 });

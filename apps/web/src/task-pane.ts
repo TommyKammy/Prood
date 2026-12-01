@@ -145,6 +145,7 @@ export class TaskPaneController {
   private error = "";
   private saving = false;
   private moving = false;
+  private reloading = false;
   private subtasks: TaskDto[] = [];
   private subtasksLoaded = false;
   private subtasksSeq = 0;
@@ -667,7 +668,7 @@ export class TaskPaneController {
         }),
       );
     }
-    if (this.conflictVersion !== null) {
+    if (!this.deleted && this.conflictVersion !== null) {
       banners.push(
         el("p", {
           cls: "prood-auth-feedback",
@@ -678,7 +679,7 @@ export class TaskPaneController {
         }),
       );
       banners.push(this.banner("conflict-reload", "", true));
-    } else if (this.remoteUpdate) {
+    } else if (!this.deleted && this.remoteUpdate) {
       banners.push(
         this.banner(
           "remote",
@@ -1416,9 +1417,18 @@ export class TaskPaneController {
   }
 
   private async reloadLatest(): Promise<void> {
+    if (this.destroyed || this.deleted || this.reloading) return;
+    this.reloading = true;
+    const reloadEditSeq = this.editSeq;
     const res = await getTask(this.opts.taskId);
-    if (this.destroyed) return;
+    this.reloading = false;
+    if (this.destroyed || this.deleted) return;
     if (!res.ok) {
+      if (res.code === "NOT_FOUND") {
+        this.deleted = true;
+        this.disableForm();
+        return;
+      }
       this.error = this.t("taskPane.loadError");
       this.renderBanners();
       return;
@@ -1429,6 +1439,14 @@ export class TaskPaneController {
     this.syncSeq += 1;
     this.recordObservedTask(res.data.task);
     const effectiveTask = this.newestKnownTask(res.data.task);
+    if (this.editSeq !== reloadEditSeq) {
+      this.opts.onTaskSaved(effectiveTask);
+      if (!this.destroyed && !this.remoteUpdate) {
+        this.remoteUpdate = true;
+        this.renderBanners();
+      }
+      return;
+    }
     const bound = this.rebindProject(effectiveTask.effectiveProjectId);
     if (!bound.ok) {
       this.error = this.t("error.notFound");
@@ -1444,9 +1462,7 @@ export class TaskPaneController {
     this.opts.onTaskSaved(effectiveTask);
     if (!this.destroyed) {
       this.renderForm();
-      if (bound.changed) {
-        void this.loadSubtasks();
-      }
+      void this.loadSubtasks();
     }
   }
 
