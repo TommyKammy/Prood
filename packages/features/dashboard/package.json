@@ -1,0 +1,27 @@
+{
+  "name": "@prood/feature-dashboard",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./browser": {
+      "types": "./dist/browser/index.d.ts",
+      "default": "./dist/browser/index.js"
+    },
+    "./browser/styles.css": "./browser/styles.css",
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "default": "./dist/server/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@prood/application": "workspace:*",
+    "@prood/contracts": "workspace:*",
+    "@prood/domain": "workspace:*",
+    "echarts": "^6.1.0",
+    "gridstack": "^14.1.1"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "dist",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"]
+  },
+  "references": [
+    { "path": "../../domain" },
+    { "path": "../../contracts" },
+    { "path": "../../application" }
+  ],
+  "include": ["browser/**/*.ts", "server/**/*.ts"]
+}

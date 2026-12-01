@@ -166,6 +166,37 @@ export function buildTaskFilterCondition(
 }
 
 /**
+ * Builds the shared SQL boolean expression classifying whether a joined task
+ * row is completed (`1`) or incomplete (`0`). Mirrors `buildTaskFilterCondition`
+ * so dashboard counts and filtered task lists can never drift.
+ */
+export function buildTaskCompletionCaseSql(): RawBuilder<number> {
+  return sql<number>`CASE WHEN ${sql.ref(
+    `${TASK_FILTER_TASK_ALIAS}.completed_at`,
+  )} IS NOT NULL OR ${sql.ref(
+    `${TASK_FILTER_STATUS_ALIAS}.category`,
+  )} = 'done' THEN 1 ELSE 0 END`;
+}
+
+/**
+ * Builds the shared SQL CASE expression classifying `tasks.due_on` into one of
+ * the five `15a` due-date buckets for `asOfDate`.
+ */
+export function buildTaskDueBucketCaseSql(
+  asOfDate: string,
+): RawBuilder<string> {
+  const { today, next7DaysEnd } = getDueBucketDateBounds(asOfDate);
+  const dueCol = sql.ref(`${TASK_FILTER_TASK_ALIAS}.due_on`);
+  return sql<string>`CASE
+    WHEN ${dueCol} IS NULL THEN 'none'
+    WHEN ${dueCol} < ${today} THEN 'overdue'
+    WHEN ${dueCol} = ${today} THEN 'today'
+    WHEN ${dueCol} <= ${next7DaysEnd} THEN 'next_7_days'
+    ELSE 'later'
+  END`;
+}
+
+/**
  * Builds the project-scope predicate for a task list.
  *
  * - Without subtasks: direct, top-level, non-deleted tasks only.

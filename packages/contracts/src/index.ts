@@ -39,6 +39,7 @@ export type ApiErrorCode =
   | "AUDIT_UNAVAILABLE";
 
 export * from "./audit.js";
+export * from "./dashboard.js";
 
 export type {
   TaskCompletionFilter,

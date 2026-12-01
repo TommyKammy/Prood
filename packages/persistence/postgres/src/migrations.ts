@@ -524,4 +524,23 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
     ],
     up: backfillV13Data,
   },
+  {
+    version: 14,
+    name: "0014_project_dashboard_layouts",
+    statements: [
+      // New child table only: parent tables (workspaces/projects/users/tasks)
+      // are never recreated during this migration.
+      `CREATE TABLE IF NOT EXISTS dashboard_layouts (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        layout_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (project_id, user_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS dashboard_layouts_workspace_user_idx ON dashboard_layouts (workspace_id, user_id)`,
+      `CREATE INDEX IF NOT EXISTS dashboard_layouts_user_idx ON dashboard_layouts (user_id)`,
+    ],
+  },
 ];

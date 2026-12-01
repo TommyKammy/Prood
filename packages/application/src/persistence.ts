@@ -19,6 +19,7 @@ import type {
   SignupMode,
   StatusCategory,
   StatusId,
+  TaskDueBucket,
   TaskPublicId,
   UserId,
   WorkspaceId,
@@ -590,6 +591,60 @@ export interface TaskRepository {
   deleteById(id: TaskPublicId): Promise<boolean>;
 }
 
+export interface DashboardStatusCountRecord {
+  statusId: StatusId | null;
+  count: number;
+}
+
+export interface DashboardAssigneeCountRecord {
+  assigneeId: UserId | null;
+  count: number;
+}
+
+export interface DashboardTaskAggregateRecord {
+  totalTasks: number;
+  openTasks: number;
+  completedTasks: number;
+  statusCounts: DashboardStatusCountRecord[];
+  dueBucketCounts: Record<TaskDueBucket, number>;
+  assigneeCounts: DashboardAssigneeCountRecord[];
+}
+
+export interface DashboardLayoutRecord {
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  userId: UserId;
+  layoutJson: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertDashboardLayoutInput {
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  userId: UserId;
+  layoutJson: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * Dashboard read model. The aggregate MUST reuse the same predicate builder as
+ * `TaskRepository.listFilteredByProject` so drill-down list counts never drift.
+ */
+export interface DashboardRepository {
+  aggregateProjectTasks(
+    projectId: ProjectId,
+    filter: ResolvedTaskFilter,
+  ): Promise<DashboardTaskAggregateRecord>;
+  findLayout(
+    projectId: ProjectId,
+    userId: UserId,
+  ): Promise<DashboardLayoutRecord | null>;
+  upsertLayout(input: UpsertDashboardLayoutInput): Promise<DashboardLayoutRecord>;
+  deleteLayout(projectId: ProjectId, userId: UserId): Promise<boolean>;
+}
+
 export interface IssueKeyRepository {
   createNamespace(
     input: CreateIssueKeyNamespaceInput,
@@ -855,6 +910,7 @@ export interface TransactionRepositories {
   readonly projects: ProjectRepository;
   readonly statuses: ProjectStatusRepository;
   readonly tasks: TaskRepository;
+  readonly dashboard: DashboardRepository;
   readonly issueKeys: IssueKeyRepository;
   readonly outbox: OutboxRepository;
   readonly idempotency: IdempotencyRepository;

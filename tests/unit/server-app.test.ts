@@ -255,6 +255,27 @@ describe("@prood/server Web-Standard app", () => {
             softDeleteSubtree: async () => 0,
             deleteById: async () => false,
           },
+          dashboard: {
+            aggregateProjectTasks: async () => ({
+              totalTasks: 0,
+              openTasks: 0,
+              completedTasks: 0,
+              statusCounts: [],
+              dueBucketCounts: {
+                overdue: 0,
+                today: 0,
+                next_7_days: 0,
+                later: 0,
+                none: 0,
+              },
+              assigneeCounts: [],
+            }),
+            findLayout: async () => null,
+            upsertLayout: async () => {
+              throw new Error("not implemented");
+            },
+            deleteLayout: async () => false,
+          },
           issueKeys: {
             createNamespace: async () => {
               throw new Error("not implemented");

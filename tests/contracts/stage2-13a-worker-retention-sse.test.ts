@@ -821,7 +821,7 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
 
     const dbV13 = isolated.openClient();
     const upgrade = await dbV13.migrate();
-    expect(upgrade).toEqual({ appliedVersions: [13], currentVersion: 13 });
+    expect(upgrade).toEqual({ appliedVersions: [13, 14], currentVersion: 14 });
 
     const deliveryRow = await dbV13.kysely
       .selectFrom("automation_deliveries")

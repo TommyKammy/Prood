@@ -31,6 +31,7 @@ import {
   type TaskFilterState,
 } from "./api.js";
 import type { AuditViewerController } from "./audit-viewer.js";
+import type { renderDashboardView } from "./dashboard-view.js";
 import { alertBanner, el } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 import {
@@ -52,7 +53,7 @@ const BaseElement =
   typeof HTMLElement !== "undefined" ? HTMLElement : (class {} as typeof HTMLElement);
 
 export type ShellAuthState = "loading" | "authenticated" | "unauthenticated";
-export type ShellView = "list" | "board" | "settings" | "audit";
+export type ShellView = "list" | "board" | "dashboard" | "settings" | "audit";
 
 declare const __PROOD_VIEWS_CSS_PATH__: string;
 
@@ -161,7 +162,9 @@ function parseRouteState(): {
           ? "audit"
           : rawView === "board"
             ? "board"
-            : "list",
+            : rawView === "dashboard"
+              ? "dashboard"
+              : "list",
     taskId: isValidEntityId("tsk", taskId) ? (taskId as TaskPublicId) : null,
     filters: parseTaskFilters(params),
   };
@@ -240,6 +243,8 @@ export class ProodShellElement extends BaseElement {
   private taskListLoadPromise: Promise<void> | null = null;
   private renderBoardFn: typeof renderBoardView | null = null;
   private boardLoadPromise: Promise<void> | null = null;
+  private renderDashboardFn: typeof renderDashboardView | null = null;
+  private dashboardLoadPromise: Promise<void> | null = null;
   private taskPane: TaskPaneController | null = null;
   private taskPaneTaskId: TaskPublicId | null = null;
   private taskPaneSeq = 0;
@@ -344,6 +349,9 @@ export class ProodShellElement extends BaseElement {
           } else if (lower === "l") {
             event.preventDefault();
             this.switchView("list");
+          } else if (lower === "d") {
+            event.preventDefault();
+            this.switchView("dashboard");
           } else if (lower === "j" || lower === "k") {
             event.preventDefault();
             this.moveTaskSelection(lower === "j" ? 1 : -1);
@@ -667,6 +675,25 @@ export class ProodShellElement extends BaseElement {
     this.render();
   }
 
+  private async ensureDashboard(): Promise<void> {
+    if (this.renderDashboardFn) return;
+    if (!this.dashboardLoadPromise) {
+      this.dashboardLoadPromise = Promise.all([
+        import("./dashboard-view.js"),
+        this.ensureViewMessages(),
+      ])
+        .then(async ([mod]) => {
+          await mod.ensureDashboardFeature();
+          this.renderDashboardFn = mod.renderDashboardView;
+        })
+        .finally(() => {
+          this.dashboardLoadPromise = null;
+        });
+    }
+    await this.dashboardLoadPromise;
+    this.render();
+  }
+
   private async ensureTaskPane(taskId: TaskPublicId): Promise<void> {
     const project = this.projects.find((p) => p.id === this.activeProjectId);
     if (!project || this.activeTaskId !== taskId) return;
@@ -842,8 +869,16 @@ export class ProodShellElement extends BaseElement {
     if (this.activeProjectId) await this.loadProjectData(this.activeProjectId);
   }
 
-  private setTaskFilters(filters: TaskFilterState): void {
+  private setTaskFilters(filters: TaskFilterState, switchToList = false): void {
     this.taskFilters = filters;
+    if (switchToList) {
+      this.activeView = "list";
+      if (!this.taskPane?.hasUnsavedChanges()) {
+        this.activeTaskId = null;
+        this.disposeTaskPane();
+      }
+      void this.ensureTaskList();
+    }
     this.syncUrlState();
     if (this.activeView === "list" && this.activeProjectId) {
       void this.loadProjectData(this.activeProjectId);
@@ -1263,7 +1298,9 @@ export class ProodShellElement extends BaseElement {
           ? this.ensureAuditViewer()
           : this.activeView === "board"
             ? this.ensureBoard()
-            : this.ensureTaskList(),
+            : this.activeView === "dashboard"
+              ? this.ensureDashboard()
+              : this.ensureTaskList(),
     ]);
     if (seq !== this.workspaceDataSeq || this.activeWorkspaceId !== workspaceId) {
       return;
@@ -1465,6 +1502,8 @@ export class ProodShellElement extends BaseElement {
     } else if (view === "board") {
       void this.ensureBoard();
       if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
+    } else if (view === "dashboard") {
+      void this.ensureDashboard();
     } else if (view !== "audit") {
       void this.ensureTaskList();
       if (view === "list" && this.activeProjectId) {
@@ -1853,7 +1892,7 @@ export class ProodShellElement extends BaseElement {
       { cls: "prood-nav", attrs: { "aria-label": t("aria.mainNavigation") } },
       ...(hasWorkspace
         ? [
-            ...(["list", "board", "settings", "audit"] as const).map((view) =>
+            ...(["list", "board", "dashboard", "settings", "audit"] as const).map((view) =>
               el("button", {
                 cls:
                   this.activeView === view
@@ -2126,6 +2165,29 @@ export class ProodShellElement extends BaseElement {
                   { cls: "prood-empty" },
                   el("p", { text: t("project.selectPrompt") }),
                 ),
+          );
+        }
+      } else if (this.activeView === "dashboard") {
+        const activeProj =
+          this.projects.find((p) => p.id === this.activeProjectId) ?? null;
+        if (activeProj && !this.renderDashboardFn) {
+          void this.ensureDashboard();
+          content.appendChild(el("p", { cls: "prood-count", text: t("auth.loading") }));
+        } else if (activeProj && this.renderDashboardFn) {
+          content.appendChild(
+            this.renderDashboardFn({
+              projectId: activeProj.id,
+              t: (key, params) => this.i18n.t(key as MessageKey, params),
+              onDrilldown: (filters) => this.setTaskFilters(filters, true),
+            }),
+          );
+        } else {
+          content.appendChild(
+            el(
+              "section",
+              { cls: "prood-empty" },
+              el("p", { text: t("project.selectPrompt") }),
+            ),
           );
         }
       } else {

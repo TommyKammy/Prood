@@ -351,6 +351,13 @@ export interface ShellRealtimeBridgeHost {
  * stays lightweight while still handling initial ready reconciliation, event patching,
  * resyncs, and session revocation.
  */
+function dispatchDashboardRefresh(): void {
+  if (typeof window !== "undefined") {
+    const EventCtor = window.Event ?? Event;
+    window.dispatchEvent(new EventCtor("prood:dashboard-refresh"));
+  }
+}
+
 export function createShellRealtimeController(
   host: ShellRealtimeBridgeHost,
 ): RealtimeController {
@@ -358,10 +365,12 @@ export function createShellRealtimeController(
     onReady: (ev, initial) => {
       if (initial && host.getActiveWorkspaceId() === ev.workspaceId) {
         host.reloadWorkspace(ev.workspaceId);
+        dispatchDashboardRefresh();
       }
     },
     onChange: (ev) => {
       host.pushPendingEvent(ev);
+      dispatchDashboardRefresh();
       const activeProjectId = host.getActiveProjectId();
       if (host.onTaskChange?.(ev) === "reload") {
         if (activeProjectId) host.reloadProject(activeProjectId);
@@ -398,6 +407,7 @@ export function createShellRealtimeController(
         host.reloadWorkspace(wsId);
       }
       host.onResync?.();
+      dispatchDashboardRefresh();
       if (typeof document !== "undefined") {
         const EventCtor = document.defaultView?.Event ?? Event;
         document.dispatchEvent(new EventCtor("prood:admin-refresh"));

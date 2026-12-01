@@ -17,6 +17,7 @@ import {
   type RealtimeHub,
   type UnitOfWork,
 } from "@prood/application";
+import { createDashboardUseCases } from "@prood/feature-dashboard/server";
 import { isValidEntityId, type LocaleCode } from "@prood/domain";
 import {
   createActorResolver,
@@ -29,6 +30,7 @@ import {
 import { registerAdminRoutes } from "./routes/admin.js";
 import { registerAuditRoutes } from "./routes/audit.js";
 import { registerAutomationRoutes } from "./routes/automation.js";
+import { registerDashboardRoutes } from "./routes/dashboard.js";
 import { registerRealtimeRoutes } from "./routes/realtime.js";
 import { registerWorkRoutes } from "./routes/work.js";
 
@@ -144,6 +146,12 @@ export function createApp(deps: AppDeps): Hono {
           idGenerator: deps.idGenerator!,
           clock: deps.clock,
           ...(deps.auditLog ? { auditLog: deps.auditLog } : {}),
+        })
+      : null;
+    const dashboardUseCases = hasCoreDeps
+      ? createDashboardUseCases({
+          uow: deps.uow!,
+          clock: deps.clock,
         })
       : null;
 
@@ -379,6 +387,12 @@ export function createApp(deps: AppDeps): Hono {
 
     registerWorkRoutes(api, {
       workUseCases,
+      requireSessionWithCore,
+      resolveActorOrRespond,
+    });
+
+    registerDashboardRoutes(api, {
+      dashboardUseCases,
       requireSessionWithCore,
       resolveActorOrRespond,
     });
