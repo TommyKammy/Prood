@@ -52,6 +52,14 @@ function eventTargetsTask(
   return targetId !== undefined && targetId === taskId;
 }
 
+function isNewerTaskSnapshot(candidate: TaskDto, current: TaskDto): boolean {
+  return (
+    candidate.version > current.version ||
+    (candidate.version === current.version &&
+      candidate.updatedAt > current.updatedAt)
+  );
+}
+
 /**
  * Applies a realtime task event to pane state. Clean panes accept the latest
  * task and version; dirty panes keep both the draft and `baseVersion` intact
@@ -123,6 +131,7 @@ export class TaskPaneController {
   private project: ProjectDto;
   private canWrite: boolean;
   private state: TaskPaneState | null = null;
+  private latestObservedTask: TaskDto | null = null;
   private draftDirty = false;
   private editSeq = 0;
   private syncSeq = 0;
@@ -206,6 +215,25 @@ export class TaskPaneController {
     this.applyReconciledTask(task);
   }
 
+  private recordObservedTask(task: TaskDto): void {
+    if (
+      !this.latestObservedTask ||
+      isNewerTaskSnapshot(task, this.latestObservedTask)
+    ) {
+      this.latestObservedTask = task;
+    }
+  }
+
+  private newestKnownTask(fallback: TaskDto): TaskDto {
+    if (
+      this.latestObservedTask &&
+      isNewerTaskSnapshot(this.latestObservedTask, fallback)
+    ) {
+      return this.latestObservedTask;
+    }
+    return fallback;
+  }
+
   private applyReconciledTask(latest: TaskDto): void {
     if (!this.state || this.deleted) return;
     if (
@@ -215,6 +243,7 @@ export class TaskPaneController {
     ) {
       return;
     }
+    this.recordObservedTask(latest);
     if (this.draftDirty) {
       if (
         (latest.version > this.state.baseVersion ||
@@ -315,6 +344,13 @@ export class TaskPaneController {
       this.disableForm();
       return;
     }
+    if (
+      eventTargetsTask(event, this.opts.taskId) &&
+      event.task &&
+      event.task.id === this.opts.taskId
+    ) {
+      this.recordObservedTask(event.task);
+    }
     const currentState: TaskPaneState = {
       task: this.state.task,
       baseVersion: this.state.baseVersion,
@@ -379,6 +415,7 @@ export class TaskPaneController {
       return;
     }
     this.syncSeq += 1;
+    this.recordObservedTask(res.data.task);
     this.state = initialTaskPaneState(res.data.task);
     this.renderForm();
     void this.loadSubtasks();
@@ -1049,18 +1086,25 @@ export class TaskPaneController {
       this.handleFailure(res);
       return;
     }
+    if (this.deleted) {
+      this.disableForm();
+      return;
+    }
     this.syncSeq += 1;
+    this.recordObservedTask(res.data.task);
+    const effectiveTask = this.newestKnownTask(res.data.task);
     this.notice = this.t("taskPane.moved");
-    this.opts.onTaskSaved(res.data.task);
+    this.opts.onTaskSaved(effectiveTask);
     if (this.destroyed) return;
-    const bound = this.rebindProject(res.data.task.effectiveProjectId);
+    const bound = this.rebindProject(effectiveTask.effectiveProjectId);
     if (!bound.ok) {
       this.error = this.t("error.notFound");
       this.renderError();
       return;
     }
-    this.state = initialTaskPaneState(res.data.task);
+    this.state = initialTaskPaneState(effectiveTask);
     this.draftDirty = false;
+    this.remoteUpdate = false;
     this.renderForm();
     if (bound.changed) {
       void this.loadSubtasks();
@@ -1106,17 +1150,29 @@ export class TaskPaneController {
       this.handleFailure(res);
       return false;
     }
+    if (this.deleted) {
+      this.disableForm();
+      return true;
+    }
     const hasPostSubmitEdits = this.editSeq !== saveEditSeq;
     this.syncSeq += 1;
+    this.recordObservedTask(res.data.task);
+    const newerRemote =
+      this.latestObservedTask &&
+      isNewerTaskSnapshot(this.latestObservedTask, res.data.task)
+        ? this.latestObservedTask
+        : null;
+    const effectiveTask = newerRemote ?? res.data.task;
     this.state = {
-      ...initialTaskPaneState(res.data.task),
+      ...initialTaskPaneState(hasPostSubmitEdits ? res.data.task : effectiveTask),
       isDirty: hasPostSubmitEdits,
+      remoteUpdate: hasPostSubmitEdits && newerRemote !== null,
     };
     this.draftDirty = hasPostSubmitEdits;
-    this.remoteUpdate = false;
+    this.remoteUpdate = hasPostSubmitEdits && newerRemote !== null;
     this.conflictVersion = null;
     this.notice = this.t("taskPane.saved");
-    this.opts.onTaskSaved(res.data.task);
+    this.opts.onTaskSaved(effectiveTask);
     if (this.destroyed) return true;
     if (hasPostSubmitEdits) {
       if (saveButton) {
@@ -1132,7 +1188,7 @@ export class TaskPaneController {
       this.renderBanners();
       return true;
     }
-    const bound = this.rebindProject(res.data.task.effectiveProjectId);
+    const bound = this.rebindProject(effectiveTask.effectiveProjectId);
     if (!bound.ok) {
       this.error = this.t("error.notFound");
       this.renderError();
@@ -1157,19 +1213,21 @@ export class TaskPaneController {
       return;
     }
     this.syncSeq += 1;
-    const bound = this.rebindProject(res.data.task.effectiveProjectId);
+    this.recordObservedTask(res.data.task);
+    const effectiveTask = this.newestKnownTask(res.data.task);
+    const bound = this.rebindProject(effectiveTask.effectiveProjectId);
     if (!bound.ok) {
       this.error = this.t("error.notFound");
       this.renderError();
       return;
     }
-    this.state = initialTaskPaneState(res.data.task);
+    this.state = initialTaskPaneState(effectiveTask);
     this.draftDirty = false;
     this.remoteUpdate = false;
     this.conflictVersion = null;
     this.error = "";
     this.notice = "";
-    this.opts.onTaskSaved(res.data.task);
+    this.opts.onTaskSaved(effectiveTask);
     if (!this.destroyed) {
       this.renderForm();
       if (bound.changed) {

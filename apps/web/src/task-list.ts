@@ -5,7 +5,10 @@ import { createCopyControl } from "./clipboard.js";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
 import { isImeComposing } from "./ime.js";
-import { loadProjectMembersCached } from "./task-api.js";
+import {
+  loadProjectMembersCached,
+  peekProjectMembersCached,
+} from "./task-api.js";
 
 export interface TaskListViewOptions {
   project: ProjectDto;
@@ -26,8 +29,6 @@ export interface TaskListViewOptions {
   onResetFilters?: () => void;
   onSelectTask?: (taskId: TaskPublicId) => void;
 }
-
-const memberOptionsCache = new Map<string, ProjectMemberDto[]>();
 
 function appendAssigneeOptions(
   select: HTMLSelectElement,
@@ -126,13 +127,16 @@ function renderFilterBar(opts: TaskListViewOptions): HTMLElement {
     cls: "prood-select",
     attrs: { "data-task-filter": "assignee" },
   });
-  const cached = memberOptionsCache.get(project.id);
-  appendAssigneeOptions(assignee, project.id, cached ?? [], current.assignee, t);
-  if (!cached) {
+  const cached = peekProjectMembersCached(project.id);
+  appendAssigneeOptions(
+    assignee,
+    project.id,
+    cached?.members ?? [],
+    current.assignee,
+    t,
+  );
+  if (!cached?.fresh) {
     void loadProjectMembersCached(project.id).then((members) => {
-      if (members.length > 0) {
-        memberOptionsCache.set(project.id, members);
-      }
       if (typeof document !== "undefined" && assignee.isConnected) {
         appendAssigneeOptions(
           assignee,

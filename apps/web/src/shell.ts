@@ -783,6 +783,14 @@ export class ProodShellElement extends BaseElement {
 
   private async handlePaneTaskSaved(task: TaskDto): Promise<void> {
     const index = this.tasks.findIndex((item) => item.id === task.id);
+    const existing = index >= 0 ? this.tasks[index] : undefined;
+    if (
+      existing &&
+      (task.version < existing.version ||
+        (task.version === existing.version && task.updatedAt < existing.updatedAt))
+    ) {
+      return;
+    }
     if (index >= 0) this.tasks[index] = task;
     else this.tasks.push(task);
     this.highlightedTaskId = task.id;

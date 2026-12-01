@@ -1105,4 +1105,224 @@ describe("Board, List and TaskPane review regression guards", () => {
       pane.destroy();
     }
   });
+
+  it("preserves a newer SSE update that arrives while a PATCH save is in flight (4747523940)", async () => {
+    const win = installDom();
+    const projectA = makeProject(prjAId, "A", [
+      { id: stsATodo, projectId: prjAId, name: "To Do", category: "todo", position: 0 },
+    ]);
+    const tV1 = task("tsk_00000000000000000000000050", "a", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      statusId: stsATodo,
+      title: "Initial v1",
+      version: 1,
+      updatedAt: "2026-11-30T00:01:00.000Z",
+    });
+    const tV2 = {
+      ...tV1,
+      title: "Saved v2",
+      version: 2,
+      updatedAt: "2026-11-30T00:02:00.000Z",
+    };
+    const tV3 = {
+      ...tV1,
+      title: "Remote v3",
+      version: 3,
+      updatedAt: "2026-11-30T00:03:00.000Z",
+    };
+
+    let resolvePatch!: (res: Response) => void;
+    const patchDeferred = new Promise<Response>((resolve) => {
+      resolvePatch = resolve;
+    });
+    const savedSnapshots: TaskDto[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        const method = init?.method ?? "GET";
+        if (method === "GET" && url.pathname === `/api/v1/tasks/${tV1.id}`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, task: tV1 });
+        }
+        if (method === "PATCH" && url.pathname === `/api/v1/tasks/${tV1.id}`) {
+          return patchDeferred;
+        }
+        if (url.pathname.endsWith("/tasks")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, tasks: [] });
+        }
+        if (url.pathname.endsWith("/members")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, members: [] });
+        }
+        throw new Error(`Unexpected request: ${method} ${url.pathname}`);
+      }),
+    );
+
+    const pane = new TaskPaneController({
+      taskId: tV1.id,
+      project: projectA,
+      projects: [projectA],
+      getProjects: () => [projectA],
+      getTasks: () => [tV1],
+      i18n: createI18n(),
+      canWrite: true,
+      onClose: vi.fn(),
+      onTaskSaved: (saved) => savedSnapshots.push(saved),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(pane.element);
+    try {
+      await vi.waitFor(() =>
+        expect(pane.element.querySelector("[data-task-pane-title]")).not.toBeNull(),
+      );
+
+      // Edit title and submit save (PATCH will resolve to v2)
+      const titleInput = pane.element.querySelector<HTMLInputElement>(
+        "[data-task-pane-title]",
+      )!;
+      titleInput.value = "Saved v2";
+      titleInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+      pane.element
+        .querySelector<HTMLButtonElement>("[data-task-pane-save]")!
+        .click();
+
+      // While PATCH is in flight, SSE delivers v3 from another client
+      pane.handleRealtimeEvent({
+        contractVersion: CONTRACT_VERSION,
+        type: "change",
+        eventId: "evt_remote_v3",
+        eventType: "task.updated",
+        workspaceId: tV1.workspaceId,
+        projectId: prjAId,
+        taskId: tV1.id,
+        task: tV3,
+        occurredAt: "2026-11-30T00:03:00.000Z",
+        cursor: "20",
+      });
+      expect(pane.element.querySelector("[data-task-pane-remote-update]")).not.toBeNull();
+
+      // Now PATCH HTTP response (v2) returns — pane & shell must keep v3, NOT downgrade to v2
+      resolvePatch(jsonRes({ contractVersion: CONTRACT_VERSION, task: tV2 }));
+      await vi.waitFor(() => expect(savedSnapshots).toHaveLength(1));
+      expect(savedSnapshots[0]?.version).toBe(3);
+      expect(savedSnapshots[0]?.title).toBe("Remote v3");
+      expect(
+        pane.element.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value,
+      ).toBe("Remote v3");
+      expect(
+        pane.element.querySelector("[data-task-pane-version]")?.textContent,
+      ).toContain("3");
+    } finally {
+      pane.destroy();
+    }
+  });
+
+  it("refreshes the List filter bar member options after TTL expiry or membership refresh (4747523949)", async () => {
+    const win = installDom();
+    const freshPrjId = "prj_00000000000000000000000099" as ProjectId;
+    const project = makeProject(freshPrjId, "Members Project", [
+      { id: stsATodo, projectId: freshPrjId, name: "To Do", category: "todo", position: 0 },
+    ]);
+    let memberList = [
+      {
+        userId: "usr_00000000000000000000000001",
+        email: "alice@example.com",
+        displayName: "Alice",
+        role: "admin",
+        assignable: true,
+      },
+    ];
+    let memberFetches = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        if (url.pathname === `/api/v1/projects/${freshPrjId}/members`) {
+          memberFetches += 1;
+          return jsonRes({ contractVersion: CONTRACT_VERSION, members: memberList });
+        }
+        throw new Error(`Unexpected request: ${url.pathname}`);
+      }),
+    );
+
+    const mountList = () => {
+      const el = renderTaskListView({
+        project,
+        tasks: [],
+        i18n: createI18n(),
+        draftTitle: "",
+        draftStatusId: "",
+        creating: false,
+        createError: "",
+        createNotice: "",
+        loadError: "",
+        highlightedTaskId: null,
+        onDraftChange: vi.fn(),
+        onSubmitCreate: vi.fn(),
+        onFiltersChange: vi.fn(),
+      });
+      (win.document as unknown as Document).body.replaceChildren(el);
+      return el;
+    };
+
+    const first = mountList();
+    await vi.waitFor(() =>
+      expect(
+        first.querySelector('[data-task-filter="assignee"] option[value="usr_00000000000000000000000001"]'),
+      ).not.toBeNull(),
+    );
+    expect(memberFetches).toBe(1);
+
+    // Add a new project member and dispatch prood:admin-refresh (SSE membership invalidation)
+    memberList = [
+      ...memberList,
+      {
+        userId: "usr_00000000000000000000000002",
+        email: "bob@example.com",
+        displayName: "Bob",
+        role: "member",
+        assignable: true,
+      },
+    ];
+    (win.document as unknown as Document).dispatchEvent(
+      new win.Event("prood:admin-refresh") as unknown as Event,
+    );
+
+    const second = mountList();
+    await vi.waitFor(() =>
+      expect(
+        second.querySelector('[data-task-filter="assignee"] option[value="usr_00000000000000000000000002"]'),
+      ).not.toBeNull(),
+    );
+    expect(memberFetches).toBe(2);
+
+    // Also verify TTL expiry (Date.now advances past 5s) refreshes newly added members
+    memberList = [
+      ...memberList,
+      {
+        userId: "usr_00000000000000000000000003",
+        email: "carol@example.com",
+        displayName: "Carol",
+        role: "member",
+        assignable: true,
+      },
+    ];
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10_000);
+    try {
+      const third = mountList();
+      await vi.waitFor(() =>
+        expect(
+          third.querySelector('[data-task-filter="assignee"] option[value="usr_00000000000000000000000003"]'),
+        ).not.toBeNull(),
+      );
+      expect(memberFetches).toBe(3);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });

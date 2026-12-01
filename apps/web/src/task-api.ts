@@ -45,26 +45,70 @@ export const listProjectMembers = (projectId: ProjectId) =>
 const MEMBER_CACHE_TTL_MS = 5_000;
 const memberCache = new Map<
   ProjectId,
-  { expiresAt: number; promise: Promise<ProjectMemberDto[]> }
+  {
+    expiresAt: number;
+    promise: Promise<ProjectMemberDto[]>;
+    value?: ProjectMemberDto[];
+  }
 >();
+const boundRefreshDocs = new WeakSet<Document>();
+
+function bindAdminRefreshInvalidation(): void {
+  if (typeof document === "undefined" || boundRefreshDocs.has(document)) return;
+  boundRefreshDocs.add(document);
+  document.addEventListener("prood:admin-refresh", () => {
+    memberCache.clear();
+  });
+}
+
+/** Returns cached project members and whether the TTL entry is still fresh. */
+export function peekProjectMembersCached(
+  projectId: ProjectId,
+): { members: ProjectMemberDto[]; fresh: boolean } | null {
+  const existing = memberCache.get(projectId);
+  if (!existing?.value) return null;
+  return {
+    members: existing.value,
+    fresh: existing.expiresAt > Date.now(),
+  };
+}
+
+/** Clears cached member candidates (all projects or a single project). */
+export function invalidateProjectMembersCache(projectId?: ProjectId): void {
+  if (projectId) memberCache.delete(projectId);
+  else memberCache.clear();
+}
 
 /** Shares one short-lived member-candidate request between the filter bar and TaskPane. */
 export function loadProjectMembersCached(
   projectId: ProjectId,
 ): Promise<ProjectMemberDto[]> {
+  bindAdminRefreshInvalidation();
   const now = Date.now();
   const existing = memberCache.get(projectId);
   if (existing && existing.expiresAt > now) return existing.promise;
+  const entry: {
+    expiresAt: number;
+    promise: Promise<ProjectMemberDto[]>;
+    value?: ProjectMemberDto[];
+  } = {
+    expiresAt: now + MEMBER_CACHE_TTL_MS,
+    promise: Promise.resolve([]),
+  };
   const loading = listProjectMembers(projectId)
     .then((res) => (res.ok ? res.data.members : []))
     .catch(() => [])
     .then((members) => {
-      if (members.length === 0) memberCache.delete(projectId);
+      if (members.length === 0) {
+        if (memberCache.get(projectId) === entry) {
+          memberCache.delete(projectId);
+        }
+      } else {
+        entry.value = members;
+      }
       return members;
     });
-  memberCache.set(projectId, {
-    expiresAt: now + MEMBER_CACHE_TTL_MS,
-    promise: loading,
-  });
+  entry.promise = loading;
+  memberCache.set(projectId, entry);
   return loading;
 }
