@@ -832,6 +832,123 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
     expect(stillReady?.uploadStatus).toBe("ready");
   });
 
+  it("bounds streaming multipart uploads before buffering, rolls back losing concurrent DELETE idempotency races, and advances orphan sweep cursor past registered objects", async () => {
+    const harness = await createHarness({ maxBytes: 1024 });
+    const ctx = await setupWorkspaceProjectAndTask(harness);
+    const idGenerator = createSystemIdGenerator();
+
+    // 1. Streaming multipart request WITHOUT Content-Length exceeding maxBytes + overhead is aborted with 413.
+    const oversizedChunk = new Uint8Array(64 * 1024).fill(0x41);
+    let chunksProduced = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (chunksProduced >= 10) {
+          controller.close();
+          return;
+        }
+        chunksProduced += 1;
+        controller.enqueue(oversizedChunk);
+      },
+    });
+    const streamReq = new Request("http://prood.test/api/v1/attachments", {
+      method: "POST",
+      headers: {
+        origin: "http://prood.test",
+        cookie: ctx.member.jar.toHeader(),
+        "content-type": "multipart/form-data; boundary=----proodtest",
+        "X-Prood-Upload": "1",
+      },
+      body: stream,
+      // Node fetch/Request requires duplex: "half" for ReadableStream bodies
+      ...({ duplex: "half" } as Record<string, unknown>),
+    });
+    const streamRes = await harness.app.request(streamReq);
+    expect(streamRes.status).toBe(413);
+    // Stream was cancelled early rather than buffering all 10 chunks (640 KiB > 257 KiB limit).
+    expect(chunksProduced).toBeLessThan(10);
+
+    // 2. Concurrent DELETE requests with same Idempotency-Key for two different attachments:
+    //    exactly one succeeds and the losing attachment remains undeleted.
+    const up1 = await uploadViaHttp(harness.app, ctx.member.jar, {
+      workspaceId: ctx.workspaceId,
+      ownerType: "task",
+      ownerId: ctx.taskId,
+      filename: "first.png",
+      mimeType: "image/png",
+      bytes: VALID_PNG,
+    });
+    const up2 = await uploadViaHttp(harness.app, ctx.member.jar, {
+      workspaceId: ctx.workspaceId,
+      ownerType: "task",
+      ownerId: ctx.taskId,
+      filename: "second.png",
+      mimeType: "image/png",
+      bytes: VALID_PNG,
+    });
+    expect(up1.status).toBe(201);
+    expect(up2.status).toBe(201);
+    const att1 = ((await up1.json()) as UploadAttachmentResponse).attachment;
+    const att2 = ((await up2.json()) as UploadAttachmentResponse).attachment;
+
+    const delOpts = (expectedVersion: number) => ({
+      method: "DELETE",
+      headers: {
+        origin: "http://prood.test",
+        cookie: ctx.member.jar.toHeader(),
+        "content-type": "application/json",
+        "Idempotency-Key": "shared-delete-race-key",
+      },
+      body: JSON.stringify({ expectedVersion }),
+    });
+    const [r1, r2] = await Promise.all([
+      harness.app.request(`http://prood.test/api/v1/attachments/${att1.id}`, delOpts(1)),
+      harness.app.request(`http://prood.test/api/v1/attachments/${att2.id}`, delOpts(1)),
+    ]);
+    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+
+    const [row1, row2] = await harness.db.uow.run(async (repos) =>
+      Promise.all([
+        repos.attachments.findById(att1.id),
+        repos.attachments.findById(att2.id),
+      ]),
+    );
+    const deletedCount = [row1, row2].filter((r) => r?.deletedAt !== null).length;
+    expect(deletedCount).toBe(1);
+
+    // 3. Orphan sweep cursor advances across batches so earlier registered objects never starve later orphans.
+    const trailingOrphanKey = `ws/${ctx.workspaceId}/att/att_zzzzzzzzzzzzzzzzzzzzzzzzzz`;
+    await harness.storage.put(trailingOrphanKey, VALID_PNG, { contentType: "image/png" });
+    const orphanAbs = join(harness.storageDir, ...trailingOrphanKey.split("/"));
+    const expiredAt = new Date("2026-12-02T07:00:00.000Z");
+    utimesSync(orphanAbs, expiredAt, expiredAt);
+
+    const gc = createAttachmentGcUseCase({
+      uow: harness.db.uow,
+      storage: harness.storage,
+      clock: { now: () => new Date("2026-12-02T12:00:00.000Z") },
+      uploadGraceMs: 60_000,
+    });
+    // Batch size 1 forces multiple batches to walk past att1 & att2 before reaching trailingOrphanKey.
+    let totalSwept = 0;
+    for (let i = 0; i < 6; i += 1) {
+      const res = await gc.runOnce({
+        nowIso: "2026-12-02T12:00:00.000Z",
+        uploadGraceMs: 60_000,
+        sweepBatchSize: 1,
+      });
+      totalSwept += res.unregisteredSwept;
+      if (totalSwept > 0) break;
+    }
+    expect(totalSwept).toBe(1);
+    expect(await harness.storage.get(trailingOrphanKey)).toBeNull();
+    // Registered attachment remains untouched.
+    const survivingId = row1?.deletedAt === null ? att1.id : att2.id;
+    const survivingRow = await harness.db.uow.run((r) => r.attachments.findById(survivingId));
+    expect(await harness.storage.get(survivingRow!.storageKey)).not.toBeNull();
+    void idGenerator;
+  });
+
   it("migrates cleanly from v14 to v15 and preserves attachments across encrypted backup and restore", async () => {
     const driver = targetDriver();
     const keyMaterial = parseBackupKeyMaterial(randomBytes(32).toString("hex"));

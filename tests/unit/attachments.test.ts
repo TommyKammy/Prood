@@ -230,6 +230,14 @@ describe("PR 17 attachment domain inspection & helpers", () => {
     expect(header).toContain("filename*=UTF-8''");
     expect(header).not.toMatch(/[\r\n]/);
 
+    // Surrogate pair crossing the 200 code-unit boundary and lone surrogates must never break encodeURIComponent.
+    const emojiBoundaryName = `${"a".repeat(199)}😀.txt`;
+    const truncated = sanitizeAttachmentFilename(emojiBoundaryName);
+    expect(Array.from(truncated)).toHaveLength(200);
+    expect(truncated.endsWith("😀")).toBe(true);
+    expect(() => buildContentDispositionHeader(truncated)).not.toThrow();
+    expect(() => buildContentDispositionHeader(`bad\uD800pair\uDC00.txt`)).not.toThrow();
+
     const attId = "att_01j9z8y7x6w5v4t3s2r1q0p9n8" as AttachmentId;
     const path = buildAttachmentProxyPath(attId);
     expect(path).toBe(`/api/v1/attachments/${attId}`);

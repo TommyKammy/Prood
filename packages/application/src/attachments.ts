@@ -186,6 +186,8 @@ export interface AttachmentGcInput {
   deletedRetentionMs?: number;
   limit?: number;
   sweepUnregistered?: boolean;
+  /** Maximum unregistered-sweep entries evaluated per run before yielding cursor. */
+  sweepBatchSize?: number;
 }
 
 export interface AttachmentGcResult {
@@ -383,6 +385,8 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
   }
 
   return {
+    maxBytes,
+
     async uploadAttachment(
       actor: AuditActorContext,
       input: UploadAttachmentInput,
@@ -981,176 +985,194 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
         JSON.stringify({ attachmentId }),
       );
 
-      return deps.uow.run(async (repos) => {
-        const nowIso = deps.clock.now().toISOString();
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          return await deps.uow.run(async (repos) => {
+            const nowIso = deps.clock.now().toISOString();
 
-        if (idempotencyKey !== null && actor.userId !== null) {
-          const existingKey = await repos.idempotency.findByKey(
-            actor.userId,
-            OP_ATTACHMENT_DELETE,
-            idempotencyKey,
-          );
-          if (existingKey) {
-            if (existingKey.requestFingerprint !== requestFingerprint) {
-              return fail(409, "CONFLICT", "error.idempotencyConflict");
+            if (idempotencyKey !== null && actor.userId !== null) {
+              const existingKey = await repos.idempotency.findByKey(
+                actor.userId,
+                OP_ATTACHMENT_DELETE,
+                idempotencyKey,
+              );
+              if (existingKey) {
+                if (existingKey.requestFingerprint !== requestFingerprint) {
+                  return fail(409, "CONFLICT", "error.idempotencyConflict");
+                }
+                const existing = await repos.attachments.findById(attachmentId);
+                if (!existing) {
+                  return fail(404, "NOT_FOUND", "error.notFound");
+                }
+                const access = await resolveOwner(
+                  repos,
+                  actor,
+                  existing.ownerType,
+                  existing.ownerId,
+                );
+                if (
+                  !access ||
+                  access.workspaceId !== existing.workspaceId ||
+                  !access.canRead
+                ) {
+                  return fail(404, "NOT_FOUND", "error.notFound");
+                }
+                if (!access.canWrite) {
+                  return fail(403, "FORBIDDEN", "error.forbidden");
+                }
+                if (existing.deletedAt === null) {
+                  return fail(409, "CONFLICT", "error.idempotencyConflict");
+                }
+                return ok(200, {
+                  contractVersion: CONTRACT_VERSION,
+                  attachmentId: existing.id,
+                  version: existing.version,
+                  deletedAt: existing.deletedAt,
+                  idempotentReplay: true,
+                });
+              }
             }
-            const existing = await repos.attachments.findById(attachmentId);
-            if (!existing) {
+
+            const current = await repos.attachments.findById(attachmentId);
+            if (!current || current.uploadStatus !== "ready") {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
+
             const access = await resolveOwner(
               repos,
               actor,
-              existing.ownerType,
-              existing.ownerId,
+              current.ownerType,
+              current.ownerId,
             );
             if (
               !access ||
-              access.workspaceId !== existing.workspaceId ||
+              access.workspaceId !== current.workspaceId ||
               !access.canRead
             ) {
+              await appendOutboxAudit(repos, deps.idGenerator, {
+                workspaceId: current.workspaceId,
+                projectId: current.projectId,
+                eventType: "attachment.delete.denied",
+                action: "attachment.delete",
+                outcome: "denied",
+                actor,
+                targetType: "attachment",
+                targetId: current.id,
+                reasonCode: "NOT_FOUND",
+                payload: {
+                  workspaceId: current.workspaceId,
+                  ...(current.projectId ? { projectId: current.projectId } : {}),
+                  attachmentId: current.id,
+                  reasonCode: "NOT_FOUND",
+                },
+                occurredAt: nowIso,
+              });
               return fail(404, "NOT_FOUND", "error.notFound");
             }
             if (!access.canWrite) {
+              await appendOutboxAudit(repos, deps.idGenerator, {
+                workspaceId: current.workspaceId,
+                projectId: current.projectId,
+                eventType: "attachment.delete.denied",
+                action: "attachment.delete",
+                outcome: "denied",
+                actor,
+                targetType: "attachment",
+                targetId: current.id,
+                reasonCode: "FORBIDDEN",
+                payload: {
+                  workspaceId: current.workspaceId,
+                  ...(current.projectId ? { projectId: current.projectId } : {}),
+                  attachmentId: current.id,
+                  reasonCode: "FORBIDDEN",
+                },
+                occurredAt: nowIso,
+              });
               return fail(403, "FORBIDDEN", "error.forbidden");
             }
-            if (existing.deletedAt === null) {
-              return fail(409, "CONFLICT", "error.idempotencyConflict");
+
+            if (current.deletedAt !== null) {
+              return fail(404, "NOT_FOUND", "error.notFound");
             }
-            return ok(200, {
-              contractVersion: CONTRACT_VERSION,
-              attachmentId: existing.id,
-              version: existing.version,
-              deletedAt: existing.deletedAt,
-              idempotentReplay: true,
+
+            const deleted = await repos.attachments.softDelete({
+              id: current.id,
+              expectedVersion: input.expectedVersion,
+              deletedAt: nowIso,
             });
-          }
-        }
+            if (!deleted.ok) {
+              if (deleted.reason === "VERSION_CONFLICT") {
+                return fail(
+                  409,
+                  "VERSION_CONFLICT",
+                  "error.versionConflict",
+                  { currentVersion: deleted.currentVersion },
+                );
+              }
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
 
-        const current = await repos.attachments.findById(attachmentId);
-        if (!current || current.uploadStatus !== "ready") {
-          return fail(404, "NOT_FOUND", "error.notFound");
-        }
+            const response: DeleteAttachmentResponse = {
+              contractVersion: CONTRACT_VERSION,
+              attachmentId: deleted.record.id,
+              version: deleted.record.version,
+              deletedAt: deleted.record.deletedAt!,
+              ...(idempotencyKey !== null ? { idempotentReplay: false } : {}),
+            };
 
-        const access = await resolveOwner(
-          repos,
-          actor,
-          current.ownerType,
-          current.ownerId,
-        );
-        if (
-          !access ||
-          access.workspaceId !== current.workspaceId ||
-          !access.canRead
-        ) {
-          await appendOutboxAudit(repos, deps.idGenerator, {
-            workspaceId: current.workspaceId,
-            projectId: current.projectId,
-            eventType: "attachment.delete.denied",
-            action: "attachment.delete",
-            outcome: "denied",
-            actor,
-            targetType: "attachment",
-            targetId: current.id,
-            reasonCode: "NOT_FOUND",
-            payload: {
+            if (idempotencyKey !== null && actor.userId !== null) {
+              const insertedKey = await repos.idempotency.createIfAbsent({
+                actorUserId: actor.userId,
+                operation: OP_ATTACHMENT_DELETE,
+                idempotencyKey,
+                requestFingerprint,
+                workspaceId: current.workspaceId,
+                projectId: current.projectId,
+                targetType: "attachment",
+                targetId: current.id,
+                responseJson: JSON.stringify(response),
+                createdAt: nowIso,
+              });
+              if (!insertedKey) {
+                // Another concurrent DELETE claimed this idempotency key first:
+                // roll back this soft-delete and resolve against the winning key.
+                throw new ConcurrentIdempotencyConflict();
+              }
+            }
+
+            await appendOutboxAudit(repos, deps.idGenerator, {
               workspaceId: current.workspaceId,
-              ...(current.projectId ? { projectId: current.projectId } : {}),
-              attachmentId: current.id,
-              reasonCode: "NOT_FOUND",
-            },
-            occurredAt: nowIso,
-          });
-          return fail(404, "NOT_FOUND", "error.notFound");
-        }
-        if (!access.canWrite) {
-          await appendOutboxAudit(repos, deps.idGenerator, {
-            workspaceId: current.workspaceId,
-            projectId: current.projectId,
-            eventType: "attachment.delete.denied",
-            action: "attachment.delete",
-            outcome: "denied",
-            actor,
-            targetType: "attachment",
-            targetId: current.id,
-            reasonCode: "FORBIDDEN",
-            payload: {
-              workspaceId: current.workspaceId,
-              ...(current.projectId ? { projectId: current.projectId } : {}),
-              attachmentId: current.id,
-              reasonCode: "FORBIDDEN",
-            },
-            occurredAt: nowIso,
-          });
-          return fail(403, "FORBIDDEN", "error.forbidden");
-        }
+              projectId: current.projectId,
+              eventType: "attachment.deleted",
+              action: "attachment.delete",
+              outcome: "succeeded",
+              actor,
+              targetType: "attachment",
+              targetId: current.id,
+              payload: {
+                workspaceId: current.workspaceId,
+                ...(current.projectId ? { projectId: current.projectId } : {}),
+                attachmentId: current.id,
+                ownerType: current.ownerType,
+                ownerId: current.ownerId,
+                version: deleted.record.version,
+              },
+              occurredAt: nowIso,
+            });
 
-        if (current.deletedAt !== null) {
-          return fail(404, "NOT_FOUND", "error.notFound");
-        }
-
-        const deleted = await repos.attachments.softDelete({
-          id: current.id,
-          expectedVersion: input.expectedVersion,
-          deletedAt: nowIso,
-        });
-        if (!deleted.ok) {
-          if (deleted.reason === "VERSION_CONFLICT") {
-            return fail(
-              409,
-              "VERSION_CONFLICT",
-              "error.versionConflict",
-              { currentVersion: deleted.currentVersion },
-            );
+            return ok(200, response);
+          });
+        } catch (error) {
+          if (error instanceof ConcurrentIdempotencyConflict && attempt === 0) {
+            continue;
           }
-          return fail(404, "NOT_FOUND", "error.notFound");
+          if (error instanceof ConcurrentIdempotencyConflict) {
+            return fail(409, "CONFLICT", "error.idempotencyConflict");
+          }
+          throw error;
         }
-
-        const response: DeleteAttachmentResponse = {
-          contractVersion: CONTRACT_VERSION,
-          attachmentId: deleted.record.id,
-          version: deleted.record.version,
-          deletedAt: deleted.record.deletedAt!,
-          ...(idempotencyKey !== null ? { idempotentReplay: false } : {}),
-        };
-
-        if (idempotencyKey !== null && actor.userId !== null) {
-          await repos.idempotency.createIfAbsent({
-            actorUserId: actor.userId,
-            operation: OP_ATTACHMENT_DELETE,
-            idempotencyKey,
-            requestFingerprint,
-            workspaceId: current.workspaceId,
-            projectId: current.projectId,
-            targetType: "attachment",
-            targetId: current.id,
-            responseJson: JSON.stringify(response),
-            createdAt: nowIso,
-          });
-        }
-
-        await appendOutboxAudit(repos, deps.idGenerator, {
-          workspaceId: current.workspaceId,
-          projectId: current.projectId,
-          eventType: "attachment.deleted",
-          action: "attachment.delete",
-          outcome: "succeeded",
-          actor,
-          targetType: "attachment",
-          targetId: current.id,
-          payload: {
-            workspaceId: current.workspaceId,
-            ...(current.projectId ? { projectId: current.projectId } : {}),
-            attachmentId: current.id,
-            ownerType: current.ownerType,
-            ownerId: current.ownerId,
-            version: deleted.record.version,
-          },
-          occurredAt: nowIso,
-        });
-
-        return ok(200, response);
-      });
+      }
+      return fail(409, "CONFLICT", "error.idempotencyConflict");
     },
   };
 }
@@ -1170,6 +1192,7 @@ export function createAttachmentGcUseCase(deps: AttachmentGcDeps) {
   const defaultDeletedRetentionMs =
     deps.deletedRetentionMs ?? DEFAULT_ATTACHMENT_DELETED_RETENTION_MS;
   const defaultLimit = deps.limit ?? 100;
+  let sweepCursor: string | null = null;
 
   async function runOnce(
     input: AttachmentGcInput = {},
@@ -1185,6 +1208,7 @@ export function createAttachmentGcUseCase(deps: AttachmentGcDeps) {
       input.deletedRetentionMs ?? defaultDeletedRetentionMs;
     const limit = input.limit ?? defaultLimit;
     const sweepUnregistered = input.sweepUnregistered ?? true;
+    const sweepBatchSize = input.sweepBatchSize ?? Math.max(limit * 10, 1000);
 
     const uploadCutoffIso = new Date(nowMs - uploadGraceMs).toISOString();
     const deletedCutoffIso = new Date(nowMs - deletedRetentionMs).toISOString();
@@ -1260,15 +1284,24 @@ export function createAttachmentGcUseCase(deps: AttachmentGcDeps) {
     }
 
     // Step 4: Mandatory periodic sweep of unregistered objects older than grace.
+    // Maintains a deterministic key cursor across batches so registered objects
+    // at the start of the listing can never starve orphan cleanup later in the keyspace.
     let unregisteredSwept = 0;
     if (sweepUnregistered) {
       const sweepCutoffMs = nowMs - uploadGraceMs;
-      let scanned = 0;
+      let evaluated = 0;
+      let hitBatchLimit = false;
+      let lastKeySeen: string | null = sweepCursor;
       for await (const obj of deps.storage.list("ws/")) {
-        if (scanned >= limit * 10) {
+        if (sweepCursor !== null && obj.storageKey <= sweepCursor) {
+          continue;
+        }
+        if (evaluated >= sweepBatchSize) {
+          hitBatchLimit = true;
           break;
         }
-        scanned += 1;
+        evaluated += 1;
+        lastKeySeen = obj.storageKey;
         if (obj.lastModified.getTime() >= sweepCutoffMs) {
           continue;
         }
@@ -1286,6 +1319,7 @@ export function createAttachmentGcUseCase(deps: AttachmentGcDeps) {
           unregisteredSwept += 1;
         }
       }
+      sweepCursor = hitBatchLimit ? lastKeySeen : null;
     }
 
     return {

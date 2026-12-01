@@ -142,8 +142,36 @@ export function parseAttachmentProxyPath(value: string): AttachmentId | null {
   return isValidEntityId("att", match[1]) ? match[1] : null;
 }
 
+function toWellFormedTruncated(value: string, maxCodePoints: number): string {
+  const parts: string[] = [];
+  let count = 0;
+  for (let i = 0; i < value.length && count < maxCodePoints; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      // High surrogate: include only if paired with a valid low surrogate.
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          parts.push(value.slice(i, i + 2));
+          i += 1;
+          count += 1;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      // Drop unpaired low surrogate so encodeURIComponent never throws URIError.
+      continue;
+    }
+    parts.push(value[i]!);
+    count += 1;
+  }
+  return parts.join("");
+}
+
 /**
- * Sanitizes an untrusted client filename into a safe single-segment display name.
+ * Sanitizes an untrusted client filename into a safe single-segment display name
+ * without splitting Unicode surrogate pairs or retaining lone surrogates.
  */
 export function sanitizeAttachmentFilename(raw: string | undefined | null): string {
   if (!raw) {
@@ -157,10 +185,8 @@ export function sanitizeAttachmentFilename(raw: string | undefined | null): stri
     .replace(/\.\.+/g, ".")
     .trim()
     .replace(/^\.+/, "");
-  if (!cleaned) {
-    return "attachment";
-  }
-  return cleaned.length > 200 ? cleaned.slice(0, 200) : cleaned;
+  const safe = toWellFormedTruncated(cleaned, 200);
+  return safe || "attachment";
 }
 
 /**

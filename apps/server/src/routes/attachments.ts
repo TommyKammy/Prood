@@ -23,6 +23,63 @@ export interface AttachmentRouteDeps {
 
 const ATTACHMENT_DOWNLOAD_CSP =
   "sandbox; default-src 'none'; frame-ancestors 'none'";
+// Multipart boundaries + metadata field overhead allowed above `maxBytes`.
+const MULTIPART_OVERHEAD_BYTES = 256 * 1024;
+
+class RequestBodyTooLargeError extends Error {
+  constructor() {
+    super("Request body exceeded maximum allowed size");
+  }
+}
+
+async function readBoundedRequestBody(
+  request: Request,
+  maxBodyBytes: number,
+): Promise<Uint8Array> {
+  const contentLengthRaw = request.headers.get("content-length");
+  if (contentLengthRaw !== null && contentLengthRaw.trim() !== "") {
+    const declaredLength = Number(contentLengthRaw);
+    if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
+      await request.body?.cancel().catch(() => undefined);
+      throw new RequestBodyTooLargeError();
+    }
+  }
+
+  if (!request.body) {
+    return new Uint8Array(0);
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (!value || value.byteLength === 0) {
+        continue;
+      }
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBodyBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new RequestBodyTooLargeError();
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return combined;
+}
 
 function respondAttachmentResult<T>(
   c: AppContext,
@@ -70,9 +127,33 @@ export function registerAttachmentRoutes(
       return resolved.response;
     }
 
+    const maxMultipartBytes =
+      attachmentUseCases.maxBytes + MULTIPART_OVERHEAD_BYTES;
+    let boundedBody: Uint8Array;
+    try {
+      boundedBody = await readBoundedRequestBody(c.req.raw, maxMultipartBytes);
+    } catch (error) {
+      if (error instanceof RequestBodyTooLargeError) {
+        return c.json(
+          errorBody("PAYLOAD_TOO_LARGE", "error.attachmentTooLarge"),
+          413,
+        );
+      }
+      return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+    }
+
     let formData: FormData;
     try {
-      formData = await c.req.raw.formData();
+      const parseHeaders = new Headers();
+      const contentType = c.req.raw.headers.get("content-type");
+      if (contentType) {
+        parseHeaders.set("content-type", contentType);
+      }
+      formData = await new Request(c.req.raw.url, {
+        method: "POST",
+        headers: parseHeaders,
+        body: boundedBody.buffer as ArrayBuffer,
+      }).formData();
     } catch {
       return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
     }
