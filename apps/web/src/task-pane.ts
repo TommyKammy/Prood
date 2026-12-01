@@ -146,6 +146,7 @@ export class TaskPaneController {
   private saving = false;
   private subtasks: TaskDto[] = [];
   private subtasksLoaded = false;
+  private subtasksSeq = 0;
   private subtaskTitleDraft = "";
   private creatingSubtask = false;
   private deleteArmed = false;
@@ -246,6 +247,7 @@ export class TaskPaneController {
   }
 
   private applySubtasksFromList(tasks: readonly TaskDto[]): void {
+    this.subtasksSeq += 1;
     this.subtasksLoaded = true;
     this.subtasks = tasks
       .filter((item) => item.parentTaskId === this.opts.taskId)
@@ -345,6 +347,7 @@ export class TaskPaneController {
     this.project = target;
     this.canWrite = target.myRole !== "viewer";
     if (changed) {
+      this.subtasksSeq += 1;
       this.subtasks = [];
       this.subtasksLoaded = false;
     }
@@ -492,16 +495,31 @@ export class TaskPaneController {
 
   private async loadSubtasks(): Promise<void> {
     if (!this.state) return;
-    const res = await listProjectTasks(this.project.id);
-    if (this.destroyed || !this.state) return;
+    const seq = ++this.subtasksSeq;
+    const projectId = this.project.id;
+    const res = await listProjectTasks(projectId);
+    if (
+      this.destroyed ||
+      !this.state ||
+      seq !== this.subtasksSeq ||
+      this.project.id !== projectId
+    ) {
+      return;
+    }
     this.applySubtasksFromList(res.ok ? res.data.tasks : []);
   }
 
   private async populateAssignees(): Promise<void> {
     const select = this.fields?.assignee;
     if (!select) return;
-    const members = await loadProjectMembersCached(this.project.id);
-    if (this.destroyed || typeof document === "undefined" || select !== this.fields?.assignee) {
+    const projectId = this.project.id;
+    const members = await loadProjectMembersCached(projectId);
+    if (
+      this.destroyed ||
+      typeof document === "undefined" ||
+      select !== this.fields?.assignee ||
+      this.project.id !== projectId
+    ) {
       return;
     }
     const current = this.draftDirty
@@ -1018,7 +1036,7 @@ export class TaskPaneController {
       cls: "prood-input",
       type: "text",
       val: this.subtaskTitleDraft,
-      disabled: this.creatingSubtask,
+      disabled: this.creatingSubtask || this.saving,
       placeholder: this.t("taskPane.subtaskTitle"),
       attrs: { "data-task-pane-subtask-title": true },
       on: {
@@ -1030,7 +1048,7 @@ export class TaskPaneController {
     const button = el("button", {
       type: "submit",
       cls: "prood-btn-secondary prood-btn-compact",
-      disabled: this.creatingSubtask,
+      disabled: this.creatingSubtask || this.saving,
       attrs: { "data-task-pane-subtask-create": true },
       text: this.creatingSubtask
         ? this.t("taskPane.addingSubtask")
@@ -1161,20 +1179,46 @@ export class TaskPaneController {
   }
 
   private setFieldsDisabled(disabled: boolean): void {
-    if (!this.fields) return;
-    for (const control of Object.values(this.fields)) {
-      control.disabled = disabled;
+    if (this.fields) {
+      for (const control of Object.values(this.fields)) {
+        control.disabled = disabled;
+      }
     }
+    const subInput = this.element.querySelector<HTMLInputElement>(
+      "[data-task-pane-subtask-title]",
+    );
+    const subButton = this.element.querySelector<HTMLButtonElement>(
+      "[data-task-pane-subtask-create]",
+    );
+    const subDisabled = disabled || this.creatingSubtask;
+    if (subInput) subInput.disabled = subDisabled;
+    if (subButton) subButton.disabled = subDisabled;
   }
 
   private async handleMove(
     targetProjectId: ProjectId,
     button: HTMLButtonElement,
   ): Promise<void> {
-    if (!this.state || this.saving || this.deleted || !this.canWrite) return;
+    if (
+      !this.state ||
+      this.saving ||
+      this.deleted ||
+      !this.canWrite ||
+      this.creatingSubtask ||
+      this.subtaskTitleDraft.trim() !== ""
+    ) {
+      return;
+    }
     if (this.draftDirty) {
       const saved = await this.save();
-      if (!saved || this.destroyed || !this.state || this.draftDirty) {
+      if (
+        !saved ||
+        this.destroyed ||
+        !this.state ||
+        this.draftDirty ||
+        this.creatingSubtask ||
+        this.subtaskTitleDraft.trim() !== ""
+      ) {
         return;
       }
     }

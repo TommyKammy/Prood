@@ -1811,4 +1811,132 @@ describe("Board, List and TaskPane review regression guards", () => {
       pane2.destroy();
     }
   });
+
+  it("blocks parent move while subtask-title draft is pending and rejects superseded loadSubtasks responses (4748463898 / 4748463903)", async () => {
+    const win = installDom();
+    const projectA = makeProject(prjAId, "A", [
+      { id: stsATodo, projectId: prjAId, name: "To Do", category: "todo", position: 0 },
+    ]);
+    const projectB = makeProject(prjBId, "B", [
+      { id: stsBDoing, projectId: prjBId, name: "Doing B", category: "in_progress", position: 0 },
+    ]);
+    const parent = task("tsk_00000000000000000000000085", "a", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      statusId: stsATodo,
+      title: "Parent Move Guard",
+      version: 1,
+    });
+    const newChild = task("tsk_00000000000000000000000086", "b", {
+      projectId: null,
+      effectiveProjectId: prjAId,
+      parentTaskId: parent.id,
+      statusId: stsATodo,
+      title: "Fresh SSE Child",
+      version: 1,
+    });
+
+    let listCallCount = 0;
+    let resolveStaleSubtaskList!: (res: Response) => void;
+    const staleListDeferred = new Promise<Response>((resolve) => {
+      resolveStaleSubtaskList = resolve;
+    });
+    let moveCalls = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        const method = init?.method ?? "GET";
+        if (method === "GET" && url.pathname === `/api/v1/tasks/${parent.id}`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, task: parent });
+        }
+        if (method === "GET" && url.pathname === `/api/v1/projects/${prjAId}/tasks`) {
+          listCallCount += 1;
+          if (listCallCount === 1) {
+            // Initial loadSubtasks() is slow and returns empty list AFTER SSE child list resolves
+            return staleListDeferred;
+          }
+          return jsonRes({ contractVersion: CONTRACT_VERSION, tasks: [parent, newChild] });
+        }
+        if (method === "POST" && url.pathname === `/api/v1/tasks/${parent.id}/move`) {
+          moveCalls += 1;
+          return jsonRes({
+            contractVersion: CONTRACT_VERSION,
+            task: { ...parent, projectId: prjBId, effectiveProjectId: prjBId, statusId: stsBDoing, version: 2 },
+          });
+        }
+        if (url.pathname.endsWith("/members")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, members: [] });
+        }
+        throw new Error(`Unexpected request: ${method} ${url.pathname}`);
+      }),
+    );
+
+    const pane = new TaskPaneController({
+      taskId: parent.id,
+      project: projectA,
+      projects: [projectA, projectB],
+      getProjects: () => [projectA, projectB],
+      getTasks: () => [parent],
+      i18n: createI18n(),
+      canWrite: true,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(pane.element);
+    try {
+      await vi.waitFor(() => expect(listCallCount).toBe(1));
+
+      // Child SSE arrives while initial loadSubtasks() is still pending -> second fetch succeeds with newChild
+      pane.handleRealtimeEvent({
+        contractVersion: CONTRACT_VERSION,
+        type: "change",
+        eventId: "evt_new_child_race",
+        eventType: "task.created",
+        workspaceId: parent.workspaceId,
+        projectId: prjAId,
+        taskId: newChild.id,
+        task: newChild,
+        occurredAt: "2026-11-30T00:04:00.000Z",
+        cursor: "60",
+      });
+      await vi.waitFor(() =>
+        expect(
+          pane.element.querySelector(`[data-task-pane-subtask="${newChild.id}"]`),
+        ).not.toBeNull(),
+      );
+
+      // Now the older initial loadSubtasks() resolves with an empty list — must NOT erase newChild (#4748463903)
+      resolveStaleSubtaskList(jsonRes({ contractVersion: CONTRACT_VERSION, tasks: [parent] }));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(
+        pane.element.querySelector(`[data-task-pane-subtask="${newChild.id}"]`),
+      ).not.toBeNull();
+
+      // Typing a subtask title blocks moving the parent until submitted/cleared (#4748463898)
+      const subInput = pane.element.querySelector<HTMLInputElement>(
+        "[data-task-pane-subtask-title]",
+      )!;
+      subInput.value = "Unsaved Subtask Draft";
+      subInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+
+      const moveSelect = pane.element.querySelector<HTMLSelectElement>(
+        "[data-task-pane-move-project]",
+      )!;
+      moveSelect.value = prjBId;
+      pane.element
+        .querySelector<HTMLFormElement>("[data-task-pane-move-form]")!
+        .dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(moveCalls).toBe(0);
+      expect(subInput.value).toBe("Unsaved Subtask Draft");
+    } finally {
+      pane.destroy();
+    }
+  });
 });
