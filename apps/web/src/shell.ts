@@ -351,6 +351,7 @@ export class ProodShellElement extends BaseElement {
             !keydown.defaultPrevented &&
             this.activeTaskId &&
             !this.taskPane &&
+            this.getNavigableTasks().some((task) => task.id === this.activeTaskId) &&
             !(keydown.target as Element | null)?.closest?.(
               'button, a, summary, [role="button"], [role="link"], [data-task-row], [data-board-card]',
             )
@@ -714,6 +715,13 @@ export class ProodShellElement extends BaseElement {
   }
 
   async openTaskPane(taskId: TaskPublicId): Promise<void> {
+    if (
+      this.taskPane &&
+      this.taskPaneTaskId !== taskId &&
+      this.taskPane.hasUnsavedChanges()
+    ) {
+      return;
+    }
     if (this.activeTaskId !== taskId) {
       this.activeTaskId = taskId;
       this.syncUrlState();
@@ -731,17 +739,39 @@ export class ProodShellElement extends BaseElement {
     }
   }
 
+  private getNavigableTasks(): readonly TaskDto[] {
+    if (this.activeView === "board") {
+      const topLevel = this.tasks.filter((task) => task.parentTaskId === null);
+      const project = this.projects.find((p) => p.id === this.activeProjectId);
+      if (!project) return topLevel;
+      const order = new Map<string, number>();
+      [...project.statuses]
+        .sort((a, b) => a.position - b.position)
+        .forEach((status, index) => order.set(status.id, index));
+      const fallback = order.size;
+      return [...topLevel].sort((a, b) => {
+        const colA = a.statusId !== null ? (order.get(a.statusId) ?? fallback) : fallback;
+        const colB = b.statusId !== null ? (order.get(b.statusId) ?? fallback) : fallback;
+        if (colA !== colB) return colA - colB;
+        if (a.sortOrder !== b.sortOrder) return a.sortOrder < b.sortOrder ? -1 : 1;
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      });
+    }
+    return this.activeView === "list" ? this.tasks : [];
+  }
+
   private moveTaskSelection(delta: number): void {
-    if (this.tasks.length === 0) return;
+    const visible = this.getNavigableTasks();
+    if (visible.length === 0) return;
     if (this.taskPane?.hasUnsavedChanges()) return;
-    const current = this.tasks.findIndex((task) => task.id === this.activeTaskId);
+    const current = visible.findIndex((task) => task.id === this.activeTaskId);
     const next =
       current < 0
         ? delta > 0
           ? 0
-          : this.tasks.length - 1
-        : Math.min(this.tasks.length - 1, Math.max(0, current + delta));
-    const nextId = this.tasks[next]!.id;
+          : visible.length - 1
+        : Math.min(visible.length - 1, Math.max(0, current + delta));
+    const nextId = visible[next]!.id;
     if (this.taskPane) {
       void this.openTaskPane(nextId);
       return;

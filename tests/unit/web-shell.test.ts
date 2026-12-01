@@ -1288,6 +1288,145 @@ describe("@prood/web async race regressions", () => {
     expect(doc.querySelector("[data-task-pane]")).toBeNull();
   });
 
+  it("preserves dirty drafts on pointer task switch and limits Board j/k selection to visible cards (4747455907 / 4747455915)", async () => {
+    const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(1));
+    const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(2));
+    const projA = generateEntityId("prj", 1_795_000_000_000, new Uint8Array(10).fill(3));
+    const statusTodo = generateEntityId("sts", 1_795_000_000_000, new Uint8Array(10).fill(4));
+    const statusDoing = generateEntityId("sts", 1_795_000_000_000, new Uint8Array(10).fill(5));
+    const projectA: ProjectDto = {
+      ...makeProject(wksA, projA, statusTodo, "Project Alpha"),
+      statuses: [
+        { id: statusTodo, projectId: projA, name: "To Do", category: "todo", position: 0 },
+        { id: statusDoing, projectId: projA, name: "Doing", category: "in_progress", position: 1 },
+      ],
+    };
+    const parentTask = {
+      ...makeTask(wksA, projA, statusTodo, 51, "Parent Card"),
+      sortOrder: "a",
+    };
+    const subtask = {
+      ...makeTask(wksA, projA, statusTodo, 52, "Hidden Board Subtask"),
+      projectId: null,
+      parentTaskId: parentTask.id,
+      sortOrder: "b",
+    };
+    const secondCard = {
+      ...makeTask(wksA, projA, statusDoing, 53, "Second Card"),
+      sortOrder: "c",
+    };
+    const tasksById = new Map([
+      [parentTask.id, parentTask],
+      [subtask.id, subtask],
+      [secondCard.id, secondCard],
+    ]);
+
+    const { win, doc } = await mountMockedShell(async (path) => {
+      if (path === "/api/v1/me") {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          user: { id: userId, email: "alice@example.com", displayName: "Alice" },
+          memberships: [
+            {
+              membershipId: makeMembershipId(146),
+              workspaceId: wksA,
+              workspaceSlug: "ws-a",
+              workspaceName: "WS A",
+              role: "admin",
+            },
+          ],
+        } satisfies MeResponse);
+      }
+      if (path === `/api/v1/workspaces/${wksA}/projects`) {
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, projects: [projectA] });
+      }
+      if (path === `/api/v1/workspaces/${wksA}/settings`) {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          settings: {
+            workspaceId: wksA,
+            defaultLocale: "en",
+            devProjectsEnabled: false,
+            timezone: "UTC",
+            updatedAt: "2026-11-28T12:00:00.000Z",
+          } satisfies WorkspaceSettingsDto,
+        });
+      }
+      if (path === `/api/v1/projects/${projA}/tasks`) {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          tasks: [parentTask, subtask, secondCard],
+        });
+      }
+      if (path.startsWith("/api/v1/tasks/")) {
+        const id = path.slice("/api/v1/tasks/".length);
+        const found = tasksById.get(id as typeof parentTask.id);
+        if (found) {
+          return jsonResponse({ contractVersion: CONTRACT_VERSION, task: found });
+        }
+      }
+      if (path.endsWith("/members")) {
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, members: [] });
+      }
+      if (path.endsWith("/dev-settings")) {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          allowed: false,
+          canManage: true,
+          dev: null,
+          statuses: projectA.statuses,
+        } satisfies ProjectDevSettingsResponse);
+      }
+      throw new Error(`Unexpected request: GET ${path}`);
+    });
+
+    await waitForCondition(
+      () => doc.querySelector(`[data-task-row="${parentTask.id}"]`) !== null,
+      "list rows rendered",
+    );
+
+    // 1. Open parentTask, edit draft, then click secondCard row — dirty draft must be preserved
+    doc.querySelector<HTMLElement>(`[data-task-row="${parentTask.id}"]`)!.click();
+    await waitForCondition(
+      () => doc.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value === "Parent Card",
+      "parent pane opened",
+    );
+    const titleInput = doc.querySelector<HTMLInputElement>("[data-task-pane-title]")!;
+    titleInput.value = "Unsaved Parent Draft";
+    titleInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+
+    doc.querySelector<HTMLElement>(`[data-task-row="${secondCard.id}"]`)!.click();
+    await flushUiTicks(4);
+    expect(doc.querySelector("[data-task-pane-public-id]")?.textContent).toBe(parentTask.id);
+    expect(doc.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value).toBe(
+      "Unsaved Parent Draft",
+    );
+
+    // Close dirty pane explicitly, switch to Board view, and test j/k/Enter skipping hidden subtask
+    doc.querySelector<HTMLButtonElement>("[data-task-pane-close]")!.click();
+    expect(doc.querySelector("[data-task-pane]")).toBeNull();
+
+    doc.querySelector<HTMLButtonElement>('[data-nav-view="board"]')!.click();
+    await waitForCondition(
+      () => doc.querySelector(`[data-board-card="${secondCard.id}"]`) !== null,
+      "board cards rendered",
+    );
+    expect(doc.querySelector(`[data-board-card="${subtask.id}"]`)).toBeNull();
+
+    // First j selects parentTask, second j skips subtask and selects secondCard
+    win.dispatchEvent(new win.KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true }));
+    expect(new URLSearchParams(win.location.search).get("task")).toBe(parentTask.id);
+    win.dispatchEvent(new win.KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true }));
+    expect(new URLSearchParams(win.location.search).get("task")).toBe(secondCard.id);
+
+    // Enter opens secondCard (not subtask)
+    win.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await waitForCondition(
+      () => doc.querySelector("[data-task-pane-public-id]")?.textContent === secondCard.id,
+      "second card pane opened via Enter",
+    );
+  });
+
   it("disables workspace settings edits and surfaces an error when loading workspace settings fails (4725545625)", async () => {
     const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(1));
     const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(2));
