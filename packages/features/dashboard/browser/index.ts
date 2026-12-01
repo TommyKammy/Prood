@@ -8,6 +8,9 @@ import {
 } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import {
+  DASHBOARD_GRID_COLUMNS,
+  MAX_DASHBOARD_WIDGET_HEIGHT,
+  MAX_DASHBOARD_WIDGET_Y,
   createDefaultDashboardWidgets,
   type DashboardAssigneeBreakdownItemDto,
   type DashboardCompletionBreakdownItemDto,
@@ -447,6 +450,10 @@ export function createDashboardView(
       "gs-y": widget.y,
       "gs-w": widget.w,
       "gs-h": widget.h,
+      "gs-min-w": 1,
+      "gs-max-w": DASHBOARD_GRID_COLUMNS,
+      "gs-min-h": 1,
+      "gs-max-h": MAX_DASHBOARD_WIDGET_HEIGHT,
       "gs-id": widget.id,
       "data-widget-id": widget.id,
       "data-dashboard-widget": widget.type,
@@ -597,7 +604,8 @@ export function createDashboardView(
     }
     const gridInstance = GridStack.init(
       {
-        column: 12,
+        column: DASHBOARD_GRID_COLUMNS,
+        maxRow: MAX_DASHBOARD_WIDGET_Y,
         cellHeight: 70,
         margin: 8,
         mode: "top",

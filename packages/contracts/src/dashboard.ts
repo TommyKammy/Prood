@@ -22,6 +22,8 @@ export const MAX_DASHBOARD_WIDGETS = 24;
 export const MAX_DASHBOARD_LAYOUT_BYTES = 16_384;
 export const MAX_DASHBOARD_WIDGET_TITLE_LENGTH = 1_024;
 export const DASHBOARD_GRID_COLUMNS = 12;
+export const MAX_DASHBOARD_WIDGET_HEIGHT = 12;
+export const MAX_DASHBOARD_WIDGET_Y = 100;
 
 const WIDGET_TYPES = new Set<string>(DASHBOARD_WIDGET_TYPES);
 const WIDGET_ID_PATTERN = /^[a-z][a-z0-9_]{0,39}$/;
@@ -192,10 +194,22 @@ function validateWidget(value: unknown): DashboardWidgetLayoutDto | null {
   const nw = typeof w === "number" && Number.isSafeInteger(w) ? w : null;
   const nh = typeof h === "number" && Number.isSafeInteger(h) ? h : null;
   if (nx === null || ny === null || nw === null || nh === null) return null;
-  if (nx < 0 || nx > DASHBOARD_GRID_COLUMNS - 1 || ny < 0 || ny > 100) {
+  if (
+    nx < 0 ||
+    nx > DASHBOARD_GRID_COLUMNS - 1 ||
+    ny < 0 ||
+    ny > MAX_DASHBOARD_WIDGET_Y
+  ) {
     return null;
   }
-  if (nw < 1 || nw > DASHBOARD_GRID_COLUMNS || nh < 1 || nh > 12) return null;
+  if (
+    nw < 1 ||
+    nw > DASHBOARD_GRID_COLUMNS ||
+    nh < 1 ||
+    nh > MAX_DASHBOARD_WIDGET_HEIGHT
+  ) {
+    return null;
+  }
   if (nx + nw > DASHBOARD_GRID_COLUMNS) return null;
   if (
     title !== undefined &&
@@ -267,7 +281,7 @@ export function validateDashboardLayoutWidgets(
           typeof entry.y === "number" &&
           Number.isSafeInteger(entry.y) &&
           entry.y >= 0 &&
-          entry.y <= 100;
+          entry.y <= MAX_DASHBOARD_WIDGET_Y;
         if (!validX || !validY) {
           return { ok: false, reason: "invalid_coordinate" };
         }
@@ -283,7 +297,7 @@ export function validateDashboardLayoutWidgets(
           widgetWidth < 1 ||
           widgetWidth > DASHBOARD_GRID_COLUMNS ||
           widgetHeight < 1 ||
-          widgetHeight > 12 ||
+          widgetHeight > MAX_DASHBOARD_WIDGET_HEIGHT ||
           typeof entry.x !== "number" ||
           entry.x + widgetWidth > DASHBOARD_GRID_COLUMNS
         ) {
