@@ -1505,6 +1505,128 @@ describe("@prood/web async race regressions", () => {
     expect(pane.hidden).toBe(false);
   });
 
+  it("preserves dirty TaskPane drafts when switching projects or workspaces (4747667248)", async () => {
+    const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(1));
+    const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(2));
+    const wksB = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(3));
+    const projA = generateEntityId("prj", 1_795_000_000_000, new Uint8Array(10).fill(4));
+    const projB = generateEntityId("prj", 1_795_000_000_000, new Uint8Array(10).fill(5));
+    const statusA = generateEntityId("sts", 1_795_000_000_000, new Uint8Array(10).fill(6));
+    const statusB = generateEntityId("sts", 1_795_000_000_000, new Uint8Array(10).fill(7));
+    const projectA = makeProject(wksA, projA, statusA, "Project Alpha");
+    const projectB = makeProject(wksA, projB, statusB, "Project Beta");
+    const taskA = makeTask(wksA, projA, statusA, 71, "Dirty Alpha Task");
+
+    const { win, doc, shell } = await mountMockedShell(async (path) => {
+      if (path === "/api/v1/me") {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          user: { id: userId, email: "alice@example.com", displayName: "Alice" },
+          memberships: [
+            {
+              membershipId: makeMembershipId(148),
+              workspaceId: wksA,
+              workspaceSlug: "ws-a",
+              workspaceName: "WS A",
+              role: "admin",
+            },
+            {
+              membershipId: makeMembershipId(149),
+              workspaceId: wksB,
+              workspaceSlug: "ws-b",
+              workspaceName: "WS B",
+              role: "admin",
+            },
+          ],
+        } satisfies MeResponse);
+      }
+      if (path === `/api/v1/workspaces/${wksA}/projects`) {
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, projects: [projectA, projectB] });
+      }
+      if (path === `/api/v1/workspaces/${wksB}/projects`) {
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, projects: [] });
+      }
+      if (path.endsWith("/settings")) {
+        const wsId = path.includes(wksA) ? wksA : wksB;
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          settings: {
+            workspaceId: wsId,
+            defaultLocale: "en",
+            devProjectsEnabled: false,
+            timezone: "UTC",
+            updatedAt: "2026-11-28T12:00:00.000Z",
+          } satisfies WorkspaceSettingsDto,
+        });
+      }
+      if (path === `/api/v1/projects/${projA}/tasks`) {
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, tasks: [taskA] });
+      }
+      if (path === `/api/v1/projects/${projB}/tasks`) {
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, tasks: [] });
+      }
+      if (path === `/api/v1/tasks/${taskA.id}`) {
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, task: taskA });
+      }
+      if (path.endsWith("/members")) {
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, members: [] });
+      }
+      if (path.endsWith("/dev-settings")) {
+        return jsonResponse({
+          contractVersion: CONTRACT_VERSION,
+          allowed: false,
+          canManage: true,
+          dev: null,
+          statuses: path.includes(projA) ? projectA.statuses : projectB.statuses,
+        } satisfies ProjectDevSettingsResponse);
+      }
+      throw new Error(`Unexpected request: GET ${path}`);
+    });
+
+    await waitForCondition(
+      () =>
+        doc.querySelector(`[data-task-row="${taskA.id}"]`) !== null &&
+        doc.querySelector(`[data-project-id="${projB}"]`) !== null,
+      "projects and task rendered",
+    );
+
+    doc.querySelector<HTMLElement>(`[data-task-row="${taskA.id}"]`)!.click();
+    await waitForCondition(
+      () => doc.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value === "Dirty Alpha Task",
+      "task pane opened",
+    );
+    const titleInput = doc.querySelector<HTMLInputElement>("[data-task-pane-title]")!;
+    titleInput.value = "Unsaved Cross-Project Draft";
+    titleInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+
+    // Clicking Project Beta in the sidebar must keep Project Alpha and the dirty pane intact
+    doc.querySelector<HTMLButtonElement>(`[data-project-id="${projB}"]`)!.click();
+    await flushUiTicks(4);
+    expect(shell.getActiveProjectId()).toBe(projA);
+    expect(doc.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value).toBe(
+      "Unsaved Cross-Project Draft",
+    );
+
+    // Switching workspace must also preserve Workspace A and the dirty pane
+    const wsSelect = doc.querySelector<HTMLSelectElement>("[data-workspace-select]")!;
+    wsSelect.value = wksB;
+    wsSelect.dispatchEvent(new win.Event("change") as unknown as Event);
+    await flushUiTicks(4);
+    expect(shell.getActiveWorkspaceId()).toBe(wksA);
+    expect(doc.querySelector<HTMLSelectElement>("[data-workspace-select]")?.value).toBe(wksA);
+    expect(doc.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value).toBe(
+      "Unsaved Cross-Project Draft",
+    );
+
+    // Once closed explicitly, switching to Project Beta succeeds
+    doc.querySelector<HTMLButtonElement>("[data-task-pane-close]")!.click();
+    doc.querySelector<HTMLButtonElement>(`[data-project-id="${projB}"]`)!.click();
+    await waitForCondition(
+      () => shell.getActiveProjectId() === projB,
+      "switched to project B after closing pane",
+    );
+  });
+
   it("disables workspace settings edits and surfaces an error when loading workspace settings fails (4725545625)", async () => {
     const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(1));
     const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(2));

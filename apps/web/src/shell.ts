@@ -944,6 +944,13 @@ export class ProodShellElement extends BaseElement {
               i18n: this.i18n,
             }),
             onSelectItem: (item) => {
+              if (
+                this.taskPane &&
+                this.taskPaneTaskId !== item.task.id &&
+                this.taskPane.hasUnsavedChanges()
+              ) {
+                return;
+              }
               this.highlightedTaskId = item.task.id;
               this.taskFilters = { ...DEFAULT_TASK_FILTERS };
               void this.selectProject(item.task.effectiveProjectId, true, true).then(
@@ -1392,6 +1399,10 @@ export class ProodShellElement extends BaseElement {
 
   private async selectWorkspace(workspaceId: WorkspaceId): Promise<void> {
     if (workspaceId === this.activeWorkspaceId) return;
+    if (this.taskPane?.hasUnsavedChanges()) {
+      this.render();
+      return;
+    }
     this.cancelPendingWorkspaceMutations();
     this.clearWorkspaceScopedData();
     this.activeWorkspaceId = workspaceId;
@@ -1406,6 +1417,7 @@ export class ProodShellElement extends BaseElement {
     keepFilters = false,
   ): Promise<void> {
     if (projectId !== this.activeProjectId) {
+      if (this.taskPane?.hasUnsavedChanges()) return;
       this.cancelPendingProjectMutations();
       this.tasks = [];
       this.activeDevSettings = null;
