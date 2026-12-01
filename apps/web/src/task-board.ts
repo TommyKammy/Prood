@@ -9,6 +9,7 @@ export interface BoardViewOptions {
   project: ProjectDto;
   tasks: TaskDto[];
   i18n: I18nInstance;
+  loadError?: string;
   selectedTaskId: TaskPublicId | null;
   onSelectTask: (taskId: TaskPublicId) => void;
   onRefresh: () => void;
@@ -455,6 +456,23 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         attrs: { "data-board-reload": true },
         text: t("taskPane.reloadLatest"),
         on: { click: () => opts.onRefresh() },
+      }),
+    );
+  }
+
+  if (opts.loadError) {
+    return el(
+      "section",
+      { cls: "prood-panel prood-board", attrs: { "aria-label": project.name } },
+      el(
+        "div",
+        { cls: "prood-view-header" },
+        el("h1", { cls: "prood-view-title", text: project.name }),
+      ),
+      el("p", {
+        cls: "prood-auth-feedback",
+        attrs: { role: "alert", "data-task-load-error": true },
+        text: opts.loadError,
       }),
     );
   }

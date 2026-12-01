@@ -145,6 +145,7 @@ export class TaskPaneController {
   private subtasks: TaskDto[] = [];
   private subtasksLoaded = false;
   private subtaskTitleDraft = "";
+  private creatingSubtask = false;
   private deleteArmed = false;
   private destroyed = false;
 
@@ -726,26 +727,49 @@ export class TaskPaneController {
       control.addEventListener("change", () => this.markDirty());
     }
 
+    const isDoneStatus = (statusId: string): boolean =>
+      this.project.statuses.some(
+        (st) => st.id === statusId && st.category === "done",
+      );
+    const isEffectivelyComplete = (): boolean =>
+      completedAt.value.trim() !== "" || isDoneStatus(status.value);
+
     const completeToggle = el("button", {
       type: "button",
       cls: "prood-btn-secondary prood-btn-compact",
       disabled: readOnly,
       attrs: { "data-task-pane-complete-toggle": true },
-      text: task.completedAt
+      text: isEffectivelyComplete()
         ? this.t("taskPane.markIncomplete")
         : this.t("taskPane.markComplete"),
       on: {
         click: () => {
-          completedAt.value = completedAt.value
-            ? ""
-            : new Date().toISOString();
-          completeToggle.textContent = completedAt.value
+          if (isEffectivelyComplete()) {
+            completedAt.value = "";
+            if (isDoneStatus(status.value)) {
+              const nonDone = [...this.project.statuses]
+                .sort((a, b) => a.position - b.position)
+                .find((st) => st.category !== "done");
+              status.value = nonDone ? nonDone.id : "";
+            }
+          } else {
+            completedAt.value = new Date().toISOString();
+          }
+          completeToggle.textContent = isEffectivelyComplete()
             ? this.t("taskPane.markIncomplete")
             : this.t("taskPane.markComplete");
           this.markDirty();
         },
       },
     });
+    const syncCompleteLabel = () => {
+      completeToggle.textContent = isEffectivelyComplete()
+        ? this.t("taskPane.markIncomplete")
+        : this.t("taskPane.markComplete");
+    };
+    status.addEventListener("change", syncCompleteLabel);
+    completedAt.addEventListener("input", syncCompleteLabel);
+    completedAt.addEventListener("change", syncCompleteLabel);
 
     const saveButton = this.canWrite
       ? el("button", {
@@ -957,6 +981,7 @@ export class TaskPaneController {
       cls: "prood-input",
       type: "text",
       val: this.subtaskTitleDraft,
+      disabled: this.creatingSubtask,
       placeholder: this.t("taskPane.subtaskTitle"),
       attrs: { "data-task-pane-subtask-title": true },
       on: {
@@ -968,8 +993,11 @@ export class TaskPaneController {
     const button = el("button", {
       type: "submit",
       cls: "prood-btn-secondary prood-btn-compact",
+      disabled: this.creatingSubtask,
       attrs: { "data-task-pane-subtask-create": true },
-      text: this.t("taskPane.addSubtask"),
+      text: this.creatingSubtask
+        ? this.t("taskPane.addingSubtask")
+        : this.t("taskPane.addSubtask"),
     });
     return el(
       "form",
@@ -979,23 +1007,31 @@ export class TaskPaneController {
         on: {
           submit: (event) => {
             event.preventDefault();
-            const title = input.value.trim();
-            if (!title || this.saving) return;
+            const submittedRaw = input.value;
+            const title = submittedRaw.trim();
+            if (!title || this.saving || this.creatingSubtask) return;
+            this.creatingSubtask = true;
+            input.disabled = true;
             button.disabled = true;
             button.textContent = this.t("taskPane.addingSubtask");
             void createTask(this.project.id, {
               title,
               parentTaskId: this.opts.taskId,
             }).then((res) => {
+              this.creatingSubtask = false;
+              input.disabled = false;
               button.disabled = false;
               button.textContent = this.t("taskPane.addSubtask");
+              if (this.destroyed) return;
               if (!res.ok) {
                 this.error = this.t("error.generic");
                 this.renderBanners();
                 return;
               }
-              this.subtaskTitleDraft = "";
-              input.value = "";
+              if (this.subtaskTitleDraft === submittedRaw) {
+                this.subtaskTitleDraft = "";
+                input.value = "";
+              }
               this.notice = this.t("taskPane.subtaskAdded");
               this.opts.onSubtaskCreated(res.data.task);
               void this.loadSubtasks();

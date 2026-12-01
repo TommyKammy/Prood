@@ -2092,6 +2092,7 @@ export class ProodShellElement extends BaseElement {
                   project: activeProj,
                   tasks: this.tasks,
                   i18n: this.i18n,
+                  loadError: this.taskLoadError,
                   selectedTaskId: this.activeTaskId,
                   onSelectTask: (taskId) => void this.openTaskPane(taskId),
                   onRefresh: () => {

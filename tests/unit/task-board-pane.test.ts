@@ -1450,4 +1450,124 @@ describe("Board, List and TaskPane review regression guards", () => {
       pane.destroy();
     }
   });
+
+  it("guards subtask input during creation, renders Board loadError, and clears done status on Mark incomplete (4747734577 / 4747734580 / 4747734586)", async () => {
+    const win = installDom();
+    const stsDone = "sts_00000000000000000000000090" as StatusId;
+    const projectA = makeProject(prjAId, "A", [
+      { id: stsATodo, projectId: prjAId, name: "To Do", category: "todo", position: 0 },
+      { id: stsDone, projectId: prjAId, name: "Done", category: "done", position: 1 },
+    ]);
+
+    // 1. Board renders loadError alert instead of empty columns (#4747734580)
+    const boardEl = renderBoardView({
+      project: projectA,
+      tasks: [],
+      i18n: createI18n(),
+      loadError: "Failed to load tasks",
+      selectedTaskId: null,
+      onSelectTask: vi.fn(),
+      onRefresh: vi.fn(),
+    });
+    expect(boardEl.querySelector("[data-task-load-error]")?.textContent).toBe(
+      "Failed to load tasks",
+    );
+    expect(boardEl.querySelector("[data-board-column]")).toBeNull();
+    expect(boardEl.querySelector("[data-task-count]")).toBeNull();
+
+    // 2. Task with done status + completedAt: Mark incomplete clears BOTH completedAt and done status (#4747734586)
+    // 3. Subtask creation disables input while pending and preserves any newer draft (#4747734577)
+    const completedTask = task("tsk_00000000000000000000000070", "a", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      statusId: stsDone,
+      completedAt: "2026-11-30T10:00:00.000Z",
+      title: "Completed Task",
+      version: 1,
+    });
+    const createdSubtask = task("tsk_00000000000000000000000071", "b", {
+      projectId: null,
+      effectiveProjectId: prjAId,
+      parentTaskId: completedTask.id,
+      statusId: stsATodo,
+      title: "Pending Subtask",
+      version: 1,
+    });
+    let resolveSubtaskCreate!: (res: Response) => void;
+    const createDeferred = new Promise<Response>((resolve) => {
+      resolveSubtaskCreate = resolve;
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        const method = init?.method ?? "GET";
+        if (method === "GET" && url.pathname === `/api/v1/tasks/${completedTask.id}`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, task: completedTask });
+        }
+        if (method === "POST" && url.pathname === `/api/v1/projects/${prjAId}/tasks`) {
+          return createDeferred;
+        }
+        if (method === "GET" && url.pathname === `/api/v1/projects/${prjAId}/tasks`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, tasks: [completedTask, createdSubtask] });
+        }
+        if (method === "GET" && url.pathname.endsWith("/members")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, members: [] });
+        }
+        throw new Error(`Unexpected request: ${method} ${url.pathname}`);
+      }),
+    );
+
+    const pane = new TaskPaneController({
+      taskId: completedTask.id,
+      project: projectA,
+      projects: [projectA],
+      getProjects: () => [projectA],
+      getTasks: () => [completedTask],
+      i18n: createI18n(),
+      canWrite: true,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(pane.element);
+    try {
+      await vi.waitFor(() =>
+        expect(pane.element.querySelector("[data-task-pane-complete-toggle]")).not.toBeNull(),
+      );
+
+      // Click Mark incomplete -> clears completedAt AND moves status off done category
+      const toggleBtn = pane.element.querySelector<HTMLButtonElement>(
+        "[data-task-pane-complete-toggle]",
+      )!;
+      toggleBtn.click();
+      expect(
+        pane.element.querySelector<HTMLInputElement>("[data-task-pane-completed-at]")?.value,
+      ).toBe("");
+      expect(
+        pane.element.querySelector<HTMLSelectElement>("[data-task-pane-status]")?.value,
+      ).toBe(stsATodo);
+
+      // Submit subtask creation -> input is disabled while pending
+      const subInput = pane.element.querySelector<HTMLInputElement>(
+        "[data-task-pane-subtask-title]",
+      )!;
+      subInput.value = "Pending Subtask";
+      subInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+      pane.element
+        .querySelector<HTMLFormElement>("[data-task-pane-subtask-form]")!
+        .dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event);
+      expect(subInput.disabled).toBe(true);
+
+      resolveSubtaskCreate(jsonRes({ contractVersion: CONTRACT_VERSION, task: createdSubtask }, 201));
+      await vi.waitFor(() => expect(subInput.disabled).toBe(false));
+      expect(subInput.value).toBe("");
+    } finally {
+      pane.destroy();
+    }
+  });
 });
