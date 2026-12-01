@@ -499,7 +499,6 @@ export class ProodShellElement extends BaseElement {
               this.i18n.t("realtime.taskUpdated", { title }),
             onTaskChange: (ev) => {
               this.taskPane?.handleRealtimeEvent(ev);
-              window.dispatchEvent(new Event("prood:dashboard-refresh"));
               return ev.eventType.indexOf("task.") === 0 &&
                 this.activeView === "list" &&
                 hasActiveTaskFilters(this.taskFilters)
@@ -508,7 +507,6 @@ export class ProodShellElement extends BaseElement {
             },
             onResync: () => {
               void this.taskPane?.syncFromServer();
-              window.dispatchEvent(new Event("prood:dashboard-refresh"));
             },
           });
           if (this.authState === "authenticated" && this.activeWorkspaceId) {
