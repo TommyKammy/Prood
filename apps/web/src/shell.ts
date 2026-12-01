@@ -1296,6 +1296,10 @@ export class ProodShellElement extends BaseElement {
     }
     if (!this.projects.some((p) => p.id === this.activeProjectId)) {
       this.cancelPendingProjectMutations();
+      if (this.activeProjectId !== null) {
+        this.disposeTaskPane();
+        this.activeTaskId = null;
+      }
       this.activeProjectId = this.projects[0]?.id ?? null;
       this.tasks = [];
       this.activeDevSettings = null;
@@ -1526,14 +1530,21 @@ export class ProodShellElement extends BaseElement {
         this.creatingProject = false;
         this.pendingDevProjectId = targetProjectId;
         this.pendingDevWorkspaceId = workspaceId;
-        if (targetProjectId !== this.activeProjectId) {
+        const canSwitch =
+          targetProjectId === this.activeProjectId ||
+          !this.taskPane?.hasUnsavedChanges();
+        if (canSwitch && targetProjectId !== this.activeProjectId) {
           this.cancelPendingProjectMutations();
+          this.disposeTaskPane();
+          this.activeTaskId = null;
           this.tasks = [];
           this.activeDevSettings = null;
           this.taskLoadError = "";
           this.resetDevSettingsDrafts();
         }
-        this.activeProjectId = targetProjectId;
+        if (canSwitch) {
+          this.activeProjectId = targetProjectId;
+        }
         this.newProjectError = translateApiError(this.i18n, enableRes.messageKey);
         this.syncUrlState();
         await this.loadWorkspaceData(workspaceId);
@@ -1542,15 +1553,24 @@ export class ProodShellElement extends BaseElement {
     }
 
     this.creatingProject = false;
-    this.cancelPendingProjectMutations();
     this.resetNewProjectDraft();
-    this.activeProjectId = targetProjectId;
-    this.activeView = "list";
-    this.tasks = [];
-    this.activeDevSettings = null;
-    this.taskLoadError = "";
-    this.resetDevSettingsDrafts();
-    this.highlightedTaskId = null;
+    const canSwitch =
+      targetProjectId === this.activeProjectId ||
+      !this.taskPane?.hasUnsavedChanges();
+    if (canSwitch) {
+      this.cancelPendingProjectMutations();
+      if (targetProjectId !== this.activeProjectId) {
+        this.disposeTaskPane();
+        this.activeTaskId = null;
+      }
+      this.activeProjectId = targetProjectId;
+      this.activeView = "list";
+      this.tasks = [];
+      this.activeDevSettings = null;
+      this.taskLoadError = "";
+      this.resetDevSettingsDrafts();
+      this.highlightedTaskId = null;
+    }
     this.syncUrlState();
     await this.loadWorkspaceData(workspaceId);
   }

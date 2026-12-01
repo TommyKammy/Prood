@@ -2116,4 +2116,99 @@ describe("Board, List and TaskPane review regression guards", () => {
       pane.destroy();
     }
   });
+
+  it("refreshes project metadata in reconcileTask even when the task snapshot itself is unchanged (4748590980)", async () => {
+    const win = installDom();
+    const stsDelayedNew = "sts_00000000000000000000000095" as StatusId;
+    let projects = [
+      makeProject(prjAId, "A", [
+        { id: stsATodo, projectId: prjAId, name: "To Do", category: "todo", position: 0 },
+      ]),
+    ];
+    const tV1 = task("tsk_00000000000000000000000092", "a", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      statusId: stsATodo,
+      title: "Metadata Race Task",
+      version: 1,
+      updatedAt: "2026-11-30T00:01:00.000Z",
+    });
+    const tV2WithNewStatus = {
+      ...tV1,
+      statusId: stsDelayedNew,
+      version: 2,
+      updatedAt: "2026-11-30T00:02:00.000Z",
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        if (url.pathname === `/api/v1/tasks/${tV1.id}`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, task: tV1 });
+        }
+        if (url.pathname.endsWith("/tasks")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, tasks: [tV1] });
+        }
+        if (url.pathname.endsWith("/members")) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, members: [] });
+        }
+        throw new Error(`Unexpected request: ${url.pathname}`);
+      }),
+    );
+
+    const pane = new TaskPaneController({
+      taskId: tV1.id,
+      project: projects[0]!,
+      projects,
+      getProjects: () => projects,
+      getTasks: () => [tV1],
+      i18n: createI18n(),
+      canWrite: true,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(pane.element);
+    try {
+      await vi.waitFor(() =>
+        expect(pane.element.querySelector("[data-task-pane-status]")).not.toBeNull(),
+      );
+
+      // SSE delivers task v2 with stsDelayedNew BEFORE workspace reload adds stsDelayedNew to projects
+      pane.handleRealtimeEvent({
+        contractVersion: CONTRACT_VERSION,
+        type: "change",
+        eventId: "evt_new_status_before_meta",
+        eventType: "task.updated",
+        workspaceId: tV1.workspaceId,
+        projectId: prjAId,
+        taskId: tV1.id,
+        task: tV2WithNewStatus,
+        occurredAt: "2026-11-30T00:02:00.000Z",
+        cursor: "80",
+      });
+      expect(
+        pane.element.querySelector<HTMLSelectElement>("[data-task-pane-status]")?.value,
+      ).toBe("");
+
+      // Workspace reload subsequently adds stsDelayedNew and reconciles the SAME task snapshot (v2)
+      projects = [
+        makeProject(prjAId, "A", [
+          { id: stsATodo, projectId: prjAId, name: "To Do", category: "todo", position: 0 },
+          { id: stsDelayedNew, projectId: prjAId, name: "QA", category: "in_progress", position: 1 },
+        ]),
+      ];
+      pane.reconcileTask(tV2WithNewStatus);
+
+      expect(
+        pane.element.querySelector<HTMLSelectElement>("[data-task-pane-status]")?.value,
+      ).toBe(stsDelayedNew);
+    } finally {
+      pane.destroy();
+    }
+  });
 });

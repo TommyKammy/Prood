@@ -311,7 +311,9 @@ export class TaskPaneController {
       latest.statusId === this.state.task.statusId &&
       latest.assigneeId === this.state.task.assigneeId &&
       latest.updatedAt === this.state.task.updatedAt;
-    if (unchanged) return false;
+    if (unchanged && !this.hasProjectMetadataChanged(latest.effectiveProjectId)) {
+      return false;
+    }
     this.syncSeq += 1;
     const bound = this.rebindProject(latest.effectiveProjectId);
     if (!bound.ok) {
@@ -332,6 +334,30 @@ export class TaskPaneController {
 
   private getAvailableProjects(): ProjectDto[] {
     return this.opts.getProjects?.() ?? this.opts.projects;
+  }
+
+  private hasProjectMetadataChanged(effectiveProjectId: ProjectId): boolean {
+    const latest = this.getAvailableProjects().find(
+      (project) => project.id === effectiveProjectId,
+    );
+    if (!latest) return effectiveProjectId !== this.project.id;
+    if (
+      latest.id !== this.project.id ||
+      latest.myRole !== this.project.myRole ||
+      latest.statuses.length !== this.project.statuses.length
+    ) {
+      return true;
+    }
+    return latest.statuses.some((status, index) => {
+      const prev = this.project.statuses[index];
+      return (
+        !prev ||
+        prev.id !== status.id ||
+        prev.name !== status.name ||
+        prev.category !== status.category ||
+        prev.position !== status.position
+      );
+    });
   }
 
   private rebindProject(effectiveProjectId: ProjectId): { ok: boolean; changed: boolean } {
