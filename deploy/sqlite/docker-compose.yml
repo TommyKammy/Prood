@@ -1,0 +1,48 @@
+# Single-host SQLite deployment with embedded worker (default for SQLite).
+# Usage:
+#   cp deploy/sqlite/.env.example deploy/sqlite/.env
+#   # Generate strong secrets & 32-byte backup key outside the backup directory
+#   docker compose -f deploy/sqlite/docker-compose.yml --env-file deploy/sqlite/.env up -d
+
+services:
+  prood:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    user: "1000:1000"
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      PROOD_BASE_URL: ${PROOD_BASE_URL:?Set PROOD_BASE_URL (e.g. https://prood.example.com)}
+      PROOD_AUTH_SECRET: ${PROOD_AUTH_SECRET:?Set PROOD_AUTH_SECRET (>= 32 chars)}
+      PROOD_DB_DRIVER: sqlite
+      PROOD_SQLITE_PATH: /data/prood.sqlite
+      PROOD_EMBEDDED_WORKER: "true"
+      PROOD_SIGNUP_MODE: ${PROOD_SIGNUP_MODE:-invite_only}
+      PROOD_ALLOWED_SIGNUP_DOMAINS: ${PROOD_ALLOWED_SIGNUP_DOMAINS:-}
+      PROOD_BACKUP_KEY_FILE: /run/secrets/backup.key
+      PROOD_RETRACED_URL: ${PROOD_RETRACED_URL:-}
+      PROOD_RETRACED_PROJECT_ID: ${PROOD_RETRACED_PROJECT_ID:-}
+      PROOD_RETRACED_API_TOKEN: ${PROOD_RETRACED_API_TOKEN:-}
+      PROOD_DRAFLOW_URL: ${PROOD_DRAFLOW_URL:-}
+      PROOD_DRAFLOW_SERVICE_TOKEN: ${PROOD_DRAFLOW_SERVICE_TOKEN:-}
+      PROOD_WORKER_OUTBOX_MAX_ATTEMPTS: ${PROOD_WORKER_OUTBOX_MAX_ATTEMPTS:-25}
+      PROOD_WORKER_OUTBOX_MAX_DELAY_MS: ${PROOD_WORKER_OUTBOX_MAX_DELAY_MS:-300000}
+    volumes:
+      - prood_sqlite_data:/data
+      - prood_backups:/backups
+      # Host key file must be owned by UID 1000:1000 (container user `node`) with mode 0400/0600.
+      - ${PROOD_HOST_BACKUP_KEY_PATH:?Set PROOD_HOST_BACKUP_KEY_PATH to a 0400/0600 32-byte key file owned by 1000:1000 (node)}:/run/secrets/backup.key:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  prood_sqlite_data:
+  prood_backups:

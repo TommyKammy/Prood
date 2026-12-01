@@ -1,0 +1,92 @@
+# Multi-process PostgreSQL deployment:
+#   - postgres (PostgreSQL 16 or 18 via PG_VERSION)
+#   - prood-server (HTTP / SSE / MCP, PROOD_EMBEDDED_WORKER=false)
+#   - prood-worker (separate unified worker process, horizontally scalable)
+#
+# Usage:
+#   cp deploy/postgres/.env.example deploy/postgres/.env
+#   docker compose -f deploy/postgres/docker-compose.yml --env-file deploy/postgres/.env up -d
+
+services:
+  postgres:
+    image: postgres:${PG_VERSION:-16}-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-prood}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-prood}
+      # Compatible with both PostgreSQL 16 and PostgreSQL 18 volume layout.
+      PGDATA: /var/lib/postgresql/${PG_VERSION:-16}/docker
+    volumes:
+      - prood_pg_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-prood} -d ${POSTGRES_DB:-prood}"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  prood-server:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        PG_CLIENT_MAJOR: ${PG_VERSION:-16}
+    user: "1000:1000"
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      PROOD_BASE_URL: ${PROOD_BASE_URL:?Set PROOD_BASE_URL (e.g. https://prood.example.com)}
+      PROOD_AUTH_SECRET: ${PROOD_AUTH_SECRET:?Set PROOD_AUTH_SECRET (>= 32 chars)}
+      PROOD_DB_DRIVER: postgres
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL (percent-encode special chars in credentials)}
+      PROOD_EMBEDDED_WORKER: "false"
+      PROOD_PG_TXID_GUARD_MODE: ${PROOD_PG_TXID_GUARD_MODE:-refuse}
+      PROOD_SIGNUP_MODE: ${PROOD_SIGNUP_MODE:-invite_only}
+      PROOD_ALLOWED_SIGNUP_DOMAINS: ${PROOD_ALLOWED_SIGNUP_DOMAINS:-}
+      PROOD_BACKUP_KEY_FILE: /run/secrets/backup.key
+      PROOD_RETRACED_URL: ${PROOD_RETRACED_URL:-}
+      PROOD_RETRACED_PROJECT_ID: ${PROOD_RETRACED_PROJECT_ID:-}
+      PROOD_RETRACED_API_TOKEN: ${PROOD_RETRACED_API_TOKEN:-}
+    volumes:
+      - prood_backups:/backups
+      # Host key file must be owned by UID 1000:1000 (container user `node`) with mode 0400/0600.
+      - ${PROOD_HOST_BACKUP_KEY_PATH:?Set PROOD_HOST_BACKUP_KEY_PATH to a 0400/0600 32-byte key file owned by 1000:1000 (node)}:/run/secrets/backup.key:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  prood-worker:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        PG_CLIENT_MAJOR: ${PG_VERSION:-16}
+    command: ["node", "apps/worker/dist/index.js"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PROOD_DB_DRIVER: postgres
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL (percent-encode special chars in credentials)}
+      PROOD_RETRACED_URL: ${PROOD_RETRACED_URL:-}
+      PROOD_RETRACED_PROJECT_ID: ${PROOD_RETRACED_PROJECT_ID:-}
+      PROOD_RETRACED_API_TOKEN: ${PROOD_RETRACED_API_TOKEN:-}
+      PROOD_DRAFLOW_URL: ${PROOD_DRAFLOW_URL:-}
+      PROOD_DRAFLOW_SERVICE_TOKEN: ${PROOD_DRAFLOW_SERVICE_TOKEN:-}
+      PROOD_WORKER_OUTBOX_MAX_ATTEMPTS: ${PROOD_WORKER_OUTBOX_MAX_ATTEMPTS:-25}
+      PROOD_WORKER_OUTBOX_MAX_DELAY_MS: ${PROOD_WORKER_OUTBOX_MAX_DELAY_MS:-300000}
+
+volumes:
+  prood_pg_data:
+  prood_backups:

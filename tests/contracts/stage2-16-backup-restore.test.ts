@@ -1,0 +1,855 @@
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server as HttpServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createRealtimeHub,
+  createRealtimeUseCases,
+  createSystemIdGenerator,
+  createWorkUseCases,
+} from "@prood/application";
+import type { DbDriverKind } from "@prood/contracts";
+import type { UserId, WorkspaceId } from "@prood/domain";
+import { createBetterAuthAdapter } from "@prood/integration-better-auth";
+import {
+  parseBackupKeyMaterial,
+  type KyselyBackedDatabaseClient,
+} from "@prood/persistence-common";
+import {
+  createPostgresDatabase,
+  createPostgresSchema,
+  dropPostgresSchema,
+  exportPostgresSchemaSnapshot,
+  importPostgresSchemaSnapshot,
+} from "@prood/persistence-postgres";
+import {
+  backupSqliteDatabase,
+  createSqliteDatabase,
+  restoreSqliteDatabase,
+} from "@prood/persistence-sqlite";
+import {
+  createApp,
+  createNodeAppListener,
+  runAdminCli,
+  runRestoreCli,
+  shutdownServerResources,
+} from "@prood/server";
+
+const AUTH_SECRET = "prood-stage2-16-backup-restore-secret-32chars";
+
+function targetDriver(): DbDriverKind {
+  const value = process.env.PROOD_TEST_DB;
+  if (value !== "sqlite" && value !== "postgres") {
+    throw new Error(
+      `PROOD_TEST_DB must be "sqlite" or "postgres" (received: ${String(value)})`,
+    );
+  }
+  return value;
+}
+
+class CookieJar {
+  private readonly cookies = new Map<string, string>();
+
+  updateFrom(res: Response): void {
+    for (const header of res.headers.getSetCookie()) {
+      const first = header.split(";")[0];
+      if (!first) continue;
+      const eq = first.indexOf("=");
+      if (eq <= 0) continue;
+      const name = first.slice(0, eq).trim();
+      const val = first.slice(eq + 1).trim();
+      if (!val) this.cookies.delete(name);
+      else this.cookies.set(name, val);
+    }
+  }
+
+  toHeader(): string {
+    return Array.from(this.cookies.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join("; ");
+  }
+}
+
+interface SseFrame {
+  id: string | null;
+  event: string;
+  data: unknown;
+}
+
+interface SseHandle {
+  status: number;
+  frames: SseFrame[];
+  waitForFrame(
+    predicate: (frame: SseFrame) => boolean,
+    label: string,
+    timeoutMs?: number,
+  ): Promise<SseFrame>;
+  close(): void;
+}
+
+async function openSse(
+  url: string,
+  jar: CookieJar,
+  lastEventId?: string,
+): Promise<SseHandle> {
+  const controller = new AbortController();
+  const res = await fetch(url, {
+    headers: {
+      accept: "text/event-stream",
+      cookie: jar.toHeader(),
+      ...(lastEventId ? { "last-event-id": lastEventId } : {}),
+    },
+    signal: controller.signal,
+  });
+
+  const frames: SseFrame[] = [];
+  const waiters: Array<() => void> = [];
+  let closed = false;
+  const notify = () => {
+    while (waiters.length > 0) waiters.shift()!();
+  };
+
+  if (res.body) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    void (async () => {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const normalized = buffer.replace(/\r\n/g, "\n");
+          let rest = normalized;
+          let sepIdx: number;
+          while ((sepIdx = rest.indexOf("\n\n")) !== -1) {
+            const block = rest.slice(0, sepIdx);
+            rest = rest.slice(sepIdx + 2);
+            if (!block.trim() || block.startsWith(":")) continue;
+            let id: string | null = null;
+            let event = "message";
+            const dataLines: string[] = [];
+            for (const line of block.split("\n")) {
+              if (line.startsWith(":")) continue;
+              const colon = line.indexOf(":");
+              const field = colon === -1 ? line : line.slice(0, colon);
+              const raw = colon === -1 ? "" : line.slice(colon + 1);
+              const val = raw.startsWith(" ") ? raw.slice(1) : raw;
+              if (field === "id") id = val;
+              else if (field === "event") event = val;
+              else if (field === "data") dataLines.push(val);
+            }
+            if (dataLines.length > 0) {
+              const rawData = dataLines.join("\n");
+              let parsed: unknown = rawData;
+              try {
+                parsed = JSON.parse(rawData);
+              } catch {
+                // Keep raw text for non-JSON frames.
+              }
+              frames.push({ id, event, data: parsed });
+              notify();
+            }
+          }
+          buffer = rest;
+        }
+      } catch {
+        // Expected on abort.
+      } finally {
+        closed = true;
+        notify();
+      }
+    })();
+  }
+
+  return {
+    status: res.status,
+    frames,
+    async waitForFrame(predicate, label, timeoutMs = 8_000) {
+      const existing = frames.find(predicate);
+      if (existing) return existing;
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const hit = frames.find(predicate);
+        if (hit) return hit;
+        if (closed) throw new Error(`SSE stream closed before frame: ${label}`);
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 40);
+          waiters.push(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
+      throw new Error(
+        `Timed out waiting for SSE frame (${label}). Seen: ${JSON.stringify(frames)}`,
+      );
+    },
+    close() {
+      controller.abort();
+      closed = true;
+      notify();
+    },
+  };
+}
+
+async function startHttpServerForDb(db: KyselyBackedDatabaseClient): Promise<{
+  baseUrl: string;
+  workUseCases: ReturnType<typeof createWorkUseCases>;
+  realtimeUseCases: ReturnType<typeof createRealtimeUseCases>;
+  signIn(email: string, password: string): Promise<CookieJar>;
+  signUp(email: string, name: string, password: string): Promise<{ jar: CookieJar; userId: UserId }>;
+  close(): Promise<void>;
+}> {
+  const httpServer: HttpServer = createServer();
+  await new Promise<void>((resolve) => {
+    httpServer.listen(0, "127.0.0.1", () => resolve());
+  });
+  const addr = httpServer.address();
+  if (!addr || typeof addr === "string") {
+    throw new Error("Expected ephemeral port");
+  }
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const clock = { now: () => new Date() };
+  const ids = createSystemIdGenerator();
+  const realtimeHub = createRealtimeHub();
+  const shutdown = new AbortController();
+
+  const auth = createBetterAuthAdapter({
+    db,
+    secret: AUTH_SECRET,
+    baseURL: baseUrl,
+    trustedOrigins: [baseUrl],
+    mcpResource: `${baseUrl}/mcp`,
+    clock,
+  });
+  const workUseCases = createWorkUseCases({
+    uow: db.uow,
+    idGenerator: ids,
+    clock,
+    realtimeHub,
+    auth,
+  });
+  const realtimeUseCases = createRealtimeUseCases({
+    uow: db.uow,
+    clock,
+    idGenerator: ids,
+  });
+  const app = createApp({
+    clock,
+    dbHealth: db,
+    auth,
+    uow: db.uow,
+    idGenerator: ids,
+    trustedOrigins: [baseUrl],
+    realtimeHub,
+    realtime: {
+      pollIntervalMs: 30,
+      heartbeatIntervalMs: 15_000,
+      shutdownSignal: shutdown.signal,
+    },
+  });
+  httpServer.on("request", createNodeAppListener(app));
+
+  async function signIn(email: string, password: string): Promise<CookieJar> {
+    const jar = new CookieJar();
+    const res = await fetch(`${baseUrl}/api/auth/sign-in/email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: baseUrl },
+      body: JSON.stringify({ email, password }),
+    });
+    jar.updateFrom(res);
+    expect(res.status).toBe(200);
+    return jar;
+  }
+
+  async function signUp(email: string, name: string, password: string) {
+    const jar = new CookieJar();
+    const res = await fetch(`${baseUrl}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: baseUrl },
+      body: JSON.stringify({ email, name, password }),
+    });
+    jar.updateFrom(res);
+    expect(res.status).toBe(200);
+    const meRes = await fetch(`${baseUrl}/api/v1/me`, {
+      headers: { cookie: jar.toHeader() },
+    });
+    expect(meRes.status).toBe(200);
+    const me = (await meRes.json()) as { user: { id: UserId } };
+    return { jar, userId: me.user.id };
+  }
+
+  return {
+    baseUrl,
+    workUseCases,
+    realtimeUseCases,
+    signIn,
+    signUp,
+    async close() {
+      shutdown.abort();
+      await shutdownServerResources({
+        server: httpServer,
+        closeDb: () => Promise.resolve(),
+        timeoutMs: 3000,
+      });
+    },
+  };
+}
+
+describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE Resync (${targetDriver()})`, () => {
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      const fn = cleanups.pop()!;
+      await fn();
+    }
+  });
+
+  it("verifies encrypted backup, tamper rejection, unfinalized restore guards, zero key collisions, SSE resync, and outbox/automation eventId reconciliation", async () => {
+    const driver = targetDriver();
+    const tempDir = mkdtempSync(join(tmpdir(), `prood-pr16-${driver}-`));
+    cleanups.push(async () => rmSync(tempDir, { recursive: true, force: true }));
+
+    let primaryDb: KyselyBackedDatabaseClient;
+    let primarySqlitePath: string | null = null;
+    let pgUrl: string | null = null;
+    let primarySchema: string | null = null;
+
+    if (driver === "sqlite") {
+      primarySqlitePath = join(tempDir, "primary.sqlite");
+      primaryDb = createSqliteDatabase({ filePath: primarySqlitePath });
+      cleanups.push(async () => primaryDb.close());
+    } else {
+      pgUrl = process.env.DATABASE_URL!;
+      expect(pgUrl).toBeTruthy();
+      primarySchema = `pr16_src_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      await createPostgresSchema(pgUrl, primarySchema);
+      primaryDb = createPostgresDatabase({
+        connectionString: pgUrl,
+        schema: primarySchema,
+      });
+      cleanups.push(async () => {
+        await primaryDb.close();
+        await dropPostgresSchema(pgUrl!, primarySchema!);
+      });
+    }
+    await primaryDb.migrate();
+
+    const primarySrv = await startHttpServerForDb(primaryDb);
+    cleanups.push(() => primarySrv.close());
+
+    const password = "BackupRestorePass!123";
+    const bootstrapOut: string[] = [];
+    const bootCode = await runAdminCli(["admin", "bootstrap-token"], {
+      db: primaryDb,
+      env: {
+        ...process.env,
+        PROOD_BASE_URL: primarySrv.baseUrl,
+        PROOD_AUTH_SECRET: AUTH_SECRET,
+      },
+      writeLine: (line) => bootstrapOut.push(line),
+    });
+    expect(bootCode).toBe(0);
+    const bootToken = (JSON.parse(bootstrapOut[bootstrapOut.length - 1]!) as { token: string }).token;
+    const bootRes = await fetch(`${primarySrv.baseUrl}/api/v1/bootstrap/admin`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: primarySrv.baseUrl },
+      body: JSON.stringify({
+        token: bootToken,
+        email: "backup-admin@example.test",
+        displayName: "Backup Admin",
+        password,
+      }),
+    });
+    expect(bootRes.status).toBe(201);
+    const adminJar = await primarySrv.signIn("backup-admin@example.test", password);
+    const meRes = await fetch(`${primarySrv.baseUrl}/api/v1/me`, {
+      headers: { cookie: adminJar.toHeader() },
+    });
+    expect(meRes.status).toBe(200);
+    const adminId = ((await meRes.json()) as { user: { id: UserId } }).user.id;
+    const adminActor = {
+      userId: adminId,
+      actorType: "user" as const,
+      channel: "web" as const,
+    };
+
+    const wsRes = await primarySrv.workUseCases.createWorkspace(adminActor, {
+      name: "Recovery Workspace",
+      slug: "recovery-ws",
+    });
+    expect(wsRes.ok).toBe(true);
+    if (!wsRes.ok) throw new Error(wsRes.code);
+    const workspaceId = wsRes.data.workspace.id as WorkspaceId;
+
+    // Enable dev projects at workspace level.
+    const wsSettingsRes = await primarySrv.workUseCases.updateWorkspaceSettings(
+      adminActor,
+      workspaceId,
+      { devProjectsEnabled: true },
+    );
+    expect(wsSettingsRes.ok).toBe(true);
+
+    // Create a dev project (prefix DEV) and a private project.
+    const devProjRes = await primarySrv.workUseCases.createProject(
+      adminActor,
+      workspaceId,
+      { name: "Core Engineering", kind: "general", visibility: "workspace" },
+    );
+    expect(devProjRes.ok).toBe(true);
+    if (!devProjRes.ok) throw new Error(devProjRes.code);
+    const devProjectId = devProjRes.data.project.id;
+    const statusTodo = devProjRes.data.project.statuses[0]!.id;
+    const statusInProgress = devProjRes.data.project.statuses[1]!.id;
+
+    const enableDevRes = await primarySrv.workUseCases.enableDevProject(
+      adminActor,
+      devProjectId,
+      { prefix: "DEV", startStatusId: statusInProgress },
+    );
+    expect(enableDevRes.ok).toBe(true);
+
+    const privateProjRes = await primarySrv.workUseCases.createProject(
+      adminActor,
+      workspaceId,
+      { name: "Classified", kind: "general", visibility: "private" },
+    );
+    expect(privateProjRes.ok).toBe(true);
+
+    // Publish an automation rule so automation_rules / automation_deliveries /
+    // automation_receipts are populated and reconciled across backup/restore.
+    const ruleRes = await primarySrv.workUseCases.manageAutomation(
+      adminActor,
+      devProjectId,
+      "auto-assign",
+      {
+        op: "publish",
+        revision: 0,
+        delegate: adminId,
+        definition: {
+          when: "status.changed",
+          action: { field: "assigneeId", value: adminId },
+        },
+      },
+    );
+    expect(ruleRes.ok).toBe(true);
+
+    // Create DEV-1 (parent), DEV-2 (subtask), DEV-3 (soft-deleted so counter=3).
+    const t1Res = await primarySrv.workUseCases.createTask(
+      adminActor,
+      devProjectId,
+      { title: "Parent Task 1", statusId: statusTodo },
+    );
+    expect(t1Res.ok).toBe(true);
+    if (!t1Res.ok) throw new Error(t1Res.code);
+    expect(t1Res.data.task.issueKey).toBe("DEV-1");
+
+    const t2Res = await primarySrv.workUseCases.createTask(
+      adminActor,
+      devProjectId,
+      {
+        title: "Subtask 2",
+        parentTaskId: t1Res.data.task.id,
+        statusId: statusTodo,
+      },
+    );
+    expect(t2Res.ok).toBe(true);
+    if (!t2Res.ok) throw new Error(t2Res.code);
+    expect(t2Res.data.task.issueKey).toBe("DEV-2");
+
+    const t3Res = await primarySrv.workUseCases.createTask(
+      adminActor,
+      devProjectId,
+      { title: "Soft-Deleted Task 3", statusId: statusTodo },
+    );
+    expect(t3Res.ok).toBe(true);
+    if (!t3Res.ok) throw new Error(t3Res.code);
+    expect(t3Res.data.task.issueKey).toBe("DEV-3");
+
+    // Trigger status.changed to emit an automation_delivery, then record a receipt.
+    const updateRes = await primarySrv.workUseCases.updateTask(
+      adminActor,
+      t1Res.data.task.id,
+      { statusId: statusInProgress, expectedVersion: t1Res.data.task.version },
+    );
+    expect(updateRes.ok).toBe(true);
+
+    const deleteRes = await primarySrv.workUseCases.deleteTask(
+      adminActor,
+      t3Res.data.task.id,
+    );
+    expect(deleteRes.ok).toBe(true);
+
+    // Insert a matching Draflow automation receipt row so full ledger parity is verified.
+    const deliveryRows = await primaryDb.kysely
+      .selectFrom("automation_deliveries")
+      .selectAll()
+      .execute();
+    expect(deliveryRows.length).toBeGreaterThanOrEqual(1);
+    const firstDelivery = deliveryRows[0]!;
+    const draflowRunId = "run_dr_reconcile_001";
+    await primaryDb.kysely
+      .insertInto("automation_receipts")
+      .values({
+        workspace: workspaceId,
+        run: draflowRunId,
+        event: firstDelivery.event,
+        rule: firstDelivery.rule,
+        result: JSON.stringify({ applied: true }),
+        decision: "keep",
+        created_at: new Date().toISOString(),
+      })
+      .execute();
+
+    // Capture live SSE cursor BEFORE taking the backup.
+    const liveSse = await openSse(
+      `${primarySrv.baseUrl}/api/v1/workspaces/${workspaceId}/events`,
+      adminJar,
+    );
+    cleanups.push(async () => liveSse.close());
+    expect(liveSse.status).toBe(200);
+    const readyFrame = await liveSse.waitForFrame(
+      (f) => f.event === "ready",
+      "primary ready",
+    );
+    const cursorBeforeBackup = (readyFrame.data as { cursor: string }).cursor;
+    expect(cursorBeforeBackup).toBeTruthy();
+
+    // Record pre-backup epoch and outbox/automation event IDs for reconciliation.
+    const primaryEpochRow = await primaryDb.kysely
+      .selectFrom("realtime_retention_state")
+      .select("epoch")
+      .where("id", "=", 1)
+      .executeTakeFirstOrThrow();
+    const primaryEpoch = primaryEpochRow.epoch;
+
+    const preBackupOutboxIds = (
+      await primaryDb.kysely
+        .selectFrom("outbox_events")
+        .select("event_id")
+        .orderBy("event_id", "asc")
+        .execute()
+    ).map((r) => r.event_id);
+    expect(preBackupOutboxIds.length).toBeGreaterThanOrEqual(5);
+
+    const backupKey = parseBackupKeyMaterial(randomBytes(32));
+    const wrongKey = parseBackupKeyMaterial(randomBytes(32));
+    const archivePath = join(tempDir, `backup-${driver}.prood.bak`);
+
+    let restoredDb: KyselyBackedDatabaseClient;
+
+    if (driver === "sqlite") {
+      // 1. Online SQLite backup (encrypted) pre-rotates backup epoch without touching live DB.
+      const backupRes = await backupSqliteDatabase({
+        sourcePath: primarySqlitePath!,
+        outputPath: archivePath,
+        encryptionKey: backupKey,
+      });
+      expect(backupRes.encrypted).toBe(true);
+      expect(backupRes.previousEpoch).toBe(primaryEpoch);
+      expect(backupRes.rotatedEpoch).toBeTruthy();
+      expect(backupRes.rotatedEpoch).not.toBe(primaryEpoch);
+      expect(backupRes.schemaVersion).toBeGreaterThanOrEqual(11);
+
+      // Confirm live primary DB epoch was NOT modified by backup!
+      const liveEpochAfterBackup = (
+        await primaryDb.kysely
+          .selectFrom("realtime_retention_state")
+          .select("epoch")
+          .where("id", "=", 1)
+          .executeTakeFirstOrThrow()
+      ).epoch;
+      expect(liveEpochAfterBackup).toBe(primaryEpoch);
+
+      // Wrong key & tampered archive must be rejected.
+      await expect(
+        restoreSqliteDatabase({
+          inputPath: archivePath,
+          targetPath: join(tempDir, "wrong-key.sqlite"),
+          decryptionKey: wrongKey,
+        }),
+      ).rejects.toThrow(/decryption failed/i);
+
+      const tamperedPath = join(tempDir, "tampered.bak");
+      const tamperedBytes = new Uint8Array(readFileSync(archivePath));
+      tamperedBytes[tamperedBytes.length - 5]! ^= 0xff;
+      writeFileSync(tamperedPath, tamperedBytes);
+      await expect(
+        restoreSqliteDatabase({
+          inputPath: tamperedPath,
+          targetPath: join(tempDir, "tampered.sqlite"),
+          decryptionKey: backupKey,
+        }),
+      ).rejects.toThrow(/decryption failed/i);
+
+      // 2. Unfinalized SQLite restore safety net: restore WITHOUT calling `finalize`,
+      //    connect an existing SSE client with pre-backup cursor -> pre-rotated epoch forces `resync`!
+      const unfinalizedPath = join(tempDir, "unfinalized.sqlite");
+      const unfinalizedRes = await restoreSqliteDatabase({
+        inputPath: archivePath,
+        targetPath: unfinalizedPath,
+        decryptionKey: backupKey,
+      });
+      expect(unfinalizedRes.epoch).toBe(backupRes.rotatedEpoch);
+
+      const unfinalizedDb = createSqliteDatabase({ filePath: unfinalizedPath });
+      cleanups.push(() => unfinalizedDb.close());
+      const unfinalizedSrv = await startHttpServerForDb(unfinalizedDb);
+      cleanups.push(() => unfinalizedSrv.close());
+
+      const unfinalizedJar = await unfinalizedSrv.signIn(
+        "backup-admin@example.test",
+        password,
+      );
+      const unfinalizedSse = await openSse(
+        `${unfinalizedSrv.baseUrl}/api/v1/workspaces/${workspaceId}/events`,
+        unfinalizedJar,
+        cursorBeforeBackup,
+      );
+      cleanups.push(async () => unfinalizedSse.close());
+      expect(unfinalizedSse.status).toBe(200);
+      const preRotatedResync = await unfinalizedSse.waitForFrame(
+        (f) => f.event === "resync",
+        "SQLite pre-rotated backup epoch resync without finalize",
+      );
+      expect((preRotatedResync.data as { reason?: string }).reason).toBeTruthy();
+
+      // 3. Production SQLite restore into a separate file + mandatory `restore finalize`.
+      const finalizedPath = join(tempDir, "restored-finalized.sqlite");
+      await restoreSqliteDatabase({
+        inputPath: archivePath,
+        targetPath: finalizedPath,
+        decryptionKey: backupKey,
+      });
+      restoredDb = createSqliteDatabase({ filePath: finalizedPath });
+      cleanups.push(() => restoredDb.close());
+    } else {
+      // 1. Encrypted full-table PostgreSQL snapshot export.
+      const exportRes = await exportPostgresSchemaSnapshot({
+        connectionString: pgUrl!,
+        schema: primarySchema!,
+        outputPath: archivePath,
+        encryptionKey: backupKey,
+      });
+      expect(exportRes.encrypted).toBe(true);
+      expect(exportRes.tableCount).toBeGreaterThanOrEqual(20);
+      expect(exportRes.schemaVersion).toBeGreaterThanOrEqual(11);
+
+      // Wrong key & tampered archive must be rejected.
+      const dummySchema = `pr16_bad_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      await expect(
+        importPostgresSchemaSnapshot({
+          connectionString: pgUrl!,
+          schema: dummySchema,
+          inputPath: archivePath,
+          decryptionKey: wrongKey,
+        }),
+      ).rejects.toThrow(/decryption failed/i);
+
+      const tamperedPath = join(tempDir, "tampered-pg.bak");
+      const tamperedBytes = new Uint8Array(readFileSync(archivePath));
+      tamperedBytes[tamperedBytes.length - 5]! ^= 0xff;
+      writeFileSync(tamperedPath, tamperedBytes);
+      await expect(
+        importPostgresSchemaSnapshot({
+          connectionString: pgUrl!,
+          schema: dummySchema,
+          inputPath: tamperedPath,
+          decryptionKey: backupKey,
+        }),
+      ).rejects.toThrow(/decryption failed/i);
+
+      // 2. Unfinalized PostgreSQL restore txid guard (`refuse` AND `auto-finalize`):
+      const unfinalizedSchema = `pr16_unfin_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      await importPostgresSchemaSnapshot({
+        connectionString: pgUrl!,
+        schema: unfinalizedSchema,
+        inputPath: archivePath,
+        decryptionKey: backupKey,
+      });
+      const unfinalizedDb = createPostgresDatabase({
+        connectionString: pgUrl!,
+        schema: unfinalizedSchema,
+      });
+      cleanups.push(async () => {
+        await unfinalizedDb.close();
+        await dropPostgresSchema(pgUrl!, unfinalizedSchema);
+      });
+
+      // Simulate restored realtime_events carrying higher txid from an older/busier cluster.
+      await unfinalizedDb.kysely.executeQuery({
+        sql: "UPDATE realtime_events SET txid = ((pg_snapshot_xmax(pg_current_snapshot())::text::bigint + 500000)::text::xid8)",
+        parameters: [],
+        query: { kind: "UpdateQueryNode" } as never,
+        queryId: { queryId: "pr16-txid-bump" },
+      });
+
+      const guardUseCases = createRealtimeUseCases({
+        uow: unfinalizedDb.uow,
+        clock: { now: () => new Date() },
+        idGenerator: createSystemIdGenerator(),
+      });
+      const refuseRes = await guardUseCases.checkPostgresTxidGuard({
+        mode: "refuse",
+      });
+      expect(refuseRes.ok).toBe(false);
+      expect(refuseRes.action).toBe("refused");
+
+      const autoFinalizeRes = await guardUseCases.checkPostgresTxidGuard({
+        mode: "auto-finalize",
+      });
+      expect(autoFinalizeRes.ok).toBe(true);
+      expect(autoFinalizeRes.action).toBe("finalized");
+      expect(autoFinalizeRes.epoch).toBeTruthy();
+      expect(autoFinalizeRes.epoch).not.toBe(primaryEpoch);
+
+      const remainingAfterAuto = await unfinalizedDb.kysely
+        .selectFrom("realtime_events")
+        .select("seq")
+        .execute();
+      expect(remainingAfterAuto).toHaveLength(0);
+
+      // 3. Full separate-schema PostgreSQL restore + mandatory `restore finalize`.
+      const finalizedSchema = `pr16_dst_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      await importPostgresSchemaSnapshot({
+        connectionString: pgUrl!,
+        schema: finalizedSchema,
+        inputPath: archivePath,
+        decryptionKey: backupKey,
+      });
+      restoredDb = createPostgresDatabase({
+        connectionString: pgUrl!,
+        schema: finalizedSchema,
+      });
+      cleanups.push(async () => {
+        await restoredDb.close();
+        await dropPostgresSchema(pgUrl!, finalizedSchema);
+      });
+    }
+
+    // Run mandatory `prood restore finalize` CLI on the restored DB.
+    const finalizeOutput: string[] = [];
+    const exitCode = await runRestoreCli(["restore", "finalize"], {
+      db: restoredDb,
+      writeLine: (line) => finalizeOutput.push(line),
+    });
+    expect(exitCode).toBe(0);
+    const finalizeJson = JSON.parse(finalizeOutput[0]!) as {
+      restored: boolean;
+      epoch: string;
+      previousEpoch: string;
+    };
+    expect(finalizeJson.restored).toBe(true);
+    expect(finalizeJson.epoch).toBeTruthy();
+    expect(finalizeJson.epoch).not.toBe(primaryEpoch);
+
+    // Verify realtime_events was emptied by `restore finalize`.
+    const rtAfterFinalize = await restoredDb.kysely
+      .selectFrom("realtime_events")
+      .select("seq")
+      .execute();
+    expect(rtAfterFinalize).toHaveLength(0);
+
+    // Start server against restored DB and verify SSE resync -> live update -> zero key collisions.
+    const restoredSrv = await startHttpServerForDb(restoredDb);
+    cleanups.push(() => restoredSrv.close());
+    const restoredAdminJar = await restoredSrv.signIn(
+      "backup-admin@example.test",
+      password,
+    );
+
+    // Reconnect existing SSE client with pre-backup cursor -> MUST receive `resync`.
+    const resyncSse = await openSse(
+      `${restoredSrv.baseUrl}/api/v1/workspaces/${workspaceId}/events`,
+      restoredAdminJar,
+      cursorBeforeBackup,
+    );
+    cleanups.push(async () => resyncSse.close());
+    expect(resyncSse.status).toBe(200);
+    const resyncFrame = await resyncSse.waitForFrame(
+      (f) => f.event === "resync",
+      "post-finalize resync",
+    );
+    const freshCursor = (resyncFrame.data as { cursor: string }).cursor;
+    expect(freshCursor).toBeTruthy();
+
+    // Open live SSE with the post-resync cursor and create a new task in DEV project.
+    const liveRestoredSse = await openSse(
+      `${restoredSrv.baseUrl}/api/v1/workspaces/${workspaceId}/events`,
+      restoredAdminJar,
+      freshCursor,
+    );
+    cleanups.push(async () => liveRestoredSse.close());
+    await liveRestoredSse.waitForFrame(
+      (f) => f.event === "ready",
+      "post-finalize live ready",
+    );
+
+    const postRestoreTaskRes = await restoredSrv.workUseCases.createTask(
+      adminActor,
+      devProjectId,
+      { title: "Post-Restore Task 4", statusId: statusTodo },
+    );
+    expect(postRestoreTaskRes.ok).toBe(true);
+    if (!postRestoreTaskRes.ok) throw new Error(postRestoreTaskRes.code);
+    // Zero issue-key collision: DEV-1, DEV-2, DEV-3 (deleted) -> next MUST be DEV-4!
+    expect(postRestoreTaskRes.data.task.issueKey).toBe("DEV-4");
+
+    // Existing SSE client catches the post-restore task creation without loss!
+    const changeFrame = await liveRestoredSse.waitForFrame(
+      (f) =>
+        f.event === "change" &&
+        (f.data as { taskId?: string }).taskId === postRestoreTaskRes.data.task.id,
+      "post-restore task.created SSE change",
+    );
+    expect((changeFrame.data as { eventType: string }).eventType).toBe(
+      "task.created",
+    );
+
+    // Soft-deleted DEV-3 stays 404 after restore, while DEV-1 & DEV-2 remain intact.
+    const lookupDeleted = await restoredSrv.workUseCases.getTask(
+      adminActor,
+      "DEV-3",
+      { workspaceId },
+    );
+    expect(lookupDeleted.ok).toBe(false);
+    if (!lookupDeleted.ok) {
+      expect(lookupDeleted.status).toBe(404);
+    }
+    const lookupSubtask = await restoredSrv.workUseCases.getTask(
+      adminActor,
+      "DEV-2",
+      { workspaceId },
+    );
+    expect(lookupSubtask.ok).toBe(true);
+    if (lookupSubtask.ok) {
+      expect(lookupSubtask.data.task.parentTaskId).toBe(t1Res.data.task.id);
+    }
+
+    // Event-ID & Draflow ledger reconciliation across restore:
+    const postRestoreOutboxIds = (
+      await restoredDb.kysely
+        .selectFrom("outbox_events")
+        .select("event_id")
+        .orderBy("event_id", "asc")
+        .execute()
+    ).map((r) => r.event_id);
+    for (const eventId of preBackupOutboxIds) {
+      expect(postRestoreOutboxIds).toContain(eventId);
+    }
+    expect(postRestoreOutboxIds.length).toBeGreaterThan(preBackupOutboxIds.length);
+
+    const restoredReceipts = await restoredDb.kysely
+      .selectFrom("automation_receipts")
+      .selectAll()
+      .execute();
+    expect(restoredReceipts).toHaveLength(1);
+    expect(restoredReceipts[0]!.run).toBe(draflowRunId);
+    expect(restoredReceipts[0]!.event).toBe(firstDelivery.event);
+    expect(restoredReceipts[0]!.rule).toBe(firstDelivery.rule);
+  });
+});

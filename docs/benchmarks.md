@@ -36,3 +36,39 @@ Measured on 2026-11-27 (macOS arm64, Apple M3 Ultra, Node.js v22.23.0) after `pn
 - Total: `20,974` bytes raw (`6,318` bytes gzip level-9)
 
 The Phase 8 rule review page is a separate HTML/JS entry point at `/automation/review`. The common shell does not import its script or the Draflow runtime.
+
+### Stage 2 Initial Release (PR 16) — Full Dual-DB Release Evidence
+
+Measured on 2026-12-01 (Apple M3 Ultra, macOS arm64, Node.js v22.23.0, schema `v12`) after `pnpm build` via `pnpm measure:shell` and `PROOD_BENCH_BOTH=1 DATABASE_URL=... node scripts/bench-stage2.mjs`:
+
+#### 1. Common Web Shell Critical-Path Transfer (Including Default `en` Locale Catalog)
+
+| Asset | Raw (B) | Gzip-9 (B) | Brotli-11 (B) |
+|---|---:|---:|---:|
+| `index.html` | 372 | 250 | 157 |
+| `assets/shell-KDJVKJGK.js` | 43,561 | 10,368 | 9,310 |
+| Eager chunks (7 chunks, incl. `src/i18n/shell-en.ts` = 1,237 B) | 8,451 | 4,382 | 3,777 |
+| `assets/shell-PK4VMN5C.css` | 3,479 | 1,219 | 1,001 |
+| **TOTAL** | **55,863** | **16,219** | **14,245** |
+
+- **Stage 2 Hard Gate (`<= 16,384 B` gzip)**: **PASS** (`16,219 B`, `165 B` headroom; Brotli `14,245 B`).
+- **Stage 3 Target (`<= 12,288 B` gzip)**: Tracked for Stage 3 shell optimization.
+- Heavy feature views (`dashboard` / GridStack + ECharts, `audit-viewer`, `task-board`, `task-pane`, `settings`, `automation`) remain dynamically loaded outside the eager shell critical path (enforced by `pnpm check:boundaries`).
+
+#### 2. End-to-End Runtime Benchmarks (Fixed 1,000-Task Dataset)
+
+Dataset: **2 workspaces**, **4 projects** (general + development, workspace + private visibility), **5 statuses/project**, **1,000 tasks** (250 tasks/project).
+
+| Metric | SQLite (Local WAL) | PostgreSQL (Docker PG 16) | Target / SLA |
+|---|---:|---:|---|
+| Initial task display — Cold (fresh DB connection, 250 project tasks) | `2.89 ms` | `14.48 ms` | Recorded baseline |
+| Initial task display — Warm (`n = 30`, p50 / p95) | `1.19 ms` / `1.76 ms` | `6.33 ms` / `7.27 ms` | Recorded baseline |
+| MCP `start_task` latency (`n = 50`, p50 / p95) | `0.69 ms` / `1.04 ms` | `7.75 ms` / `9.67 ms` | Recorded baseline |
+| SSE 50-connection live write tx (`n = 40`, p50 / p95) | `0.80 ms` / **`2.82 ms`** | `14.35 ms` / **`17.15 ms`** | **PASS** (`13a` SLA `<= 50 ms` p95) |
+| Audit delivery delay (`outbox` commit → Retraced HTTP sink ack, `n = 20`, p50 / p95) | `2.54 ms` / `3.19 ms` | `14.28 ms` / `16.33 ms` | Recorded baseline |
+
+#### 3. Reproducible Release Evidence Suites
+
+- **Encrypted Backup, Full-Table Restore, Unfinalized Guards & SSE `resync`**: `tests/contracts/stage2-16-backup-restore.test.ts` (both SQLite and PostgreSQL 16/18) + `tests/unit/backup-restore.test.ts`.
+- **Cross-Cutting Initial-Release Playwright E2E**: `tests/e2e/stage2-16-release-journey.spec.ts` (real Chromium against both SQLite embedded-worker and PostgreSQL separate-worker topologies: bootstrap admin → workspace → invites → custom status → Web task create → concurrent MCP `start_task` contention → Board / right-fixed `TaskPane` / URL-filtered List / GridStack+ECharts Dashboard / Audit Viewer parity → Viewer/private/deleted/`sys:entry`/disabled-user isolation → encrypted backup/restore + `prood restore finalize` + live browser SSE `resync` + zero key collisions + zero CSP/console/page errors).
+- **Deployment & Recovery Runbook**: `docs/deployment-and-recovery.md`, `deploy/sqlite/`, `deploy/postgres/`, `Dockerfile`.

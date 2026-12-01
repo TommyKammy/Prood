@@ -1,6 +1,7 @@
 import { Client } from "pg";
 import type { DbSmokeAdapter, SmokeProbeResult } from "@prood/persistence-common";
 
+export * from "./backup.js";
 export * from "./database.js";
 export * from "./errors.js";
 export * from "./migrations.js";
