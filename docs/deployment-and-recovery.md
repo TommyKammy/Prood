@@ -37,7 +37,7 @@ Backup archives contain **all** Prood persistence tables, including `users`, `au
    - **Recommended for automated backups**: 256-bit key file (`PROOD_BACKUP_KEY_FILE` or `--key-file`, 32 raw bytes or 64 hex / base64 chars), deriving a per-archive AES-256-GCM key via **HKDF-SHA256**.
    - **Passphrase mode**: `PROOD_BACKUP_PASSPHRASE` (or `--passphrase-env <VAR>`, minimum 12 chars), deriving keys via **PBKDF2-HMAC-SHA256** (600,000 iterations). Passphrases are never accepted on CLI argv to prevent `ps` / shell-history exposure.
 2. **Strict Separation of Keys and Backup Media**:
-   - Store the backup key file (`0600`) in a dedicated KMS, hardware vault, or separate secrets store — **never** in the same object bucket, volume, or host directory as encrypted backup archives.
+   - Store the backup key file (`0400` or `0600`, owned by UID `1000:1000` to match the container `node` user when bind-mounted on Linux, or provisioned with `fsGroup: 1000` / Swarm secret `uid: "1000"`) in a dedicated KMS, hardware vault, or separate secrets store — **never** in the same object bucket, volume, or host directory as encrypted backup archives.
    - Maintain an offline break-glass copy of:
      - `PROOD_BACKUP_KEY_FILE` (or backup passphrase)
      - `PROOD_AUTH_SECRET`
