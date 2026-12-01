@@ -18,7 +18,26 @@ import type { ProjectId, WorkspaceId } from "@prood/domain";
 
 export type ApiCallResult<T> =
   | { ok: true; data: T }
-  | { ok: false; status: number; code: string; messageKey: string };
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      messageKey: string;
+      currentVersion?: number;
+    };
+
+/**
+ * Raw List filter state shared by the URL route, the filter bar, and the
+ * server-side `15a` contract. Empty strings mean "no restriction".
+ */
+export interface TaskFilterState {
+  status: string;
+  assignee: string;
+  dueBucket: string;
+  completion: "all" | "incomplete" | "completed";
+  includeSubtasks: boolean;
+  asOfDate: string;
+}
 
 async function req<T>(
   url: string,
@@ -49,6 +68,9 @@ async function req<T>(
           : res.status >= 500
             ? "auth.serverError"
             : "error.generic",
+      ...(typeof err?.currentVersion === "number"
+        ? { currentVersion: err.currentVersion }
+        : {}),
     };
   } catch {
     return { ok: false, status: 0, code: "NETWORK_ERROR", messageKey: "auth.networkError" };
@@ -61,8 +83,24 @@ export const listProjects = (wsId: WorkspaceId) =>
 export const createProject = (wsId: WorkspaceId, body: CreateProjectRequest) =>
   req<ProjectResponse>(`/api/v1/workspaces/${wsId}/projects`, "POST", body);
 
-export const listProjectTasks = (prjId: ProjectId) =>
-  req<TaskListResponse>(`/api/v1/projects/${prjId}/tasks`);
+export const listProjectTasks = (
+  prjId: ProjectId,
+  filter?: TaskFilterState,
+) => {
+  const q = new URLSearchParams();
+  if (filter) {
+    if (filter.status !== "") q.set("status", filter.status);
+    if (filter.assignee !== "") q.set("assignee", filter.assignee);
+    if (filter.dueBucket !== "") q.set("dueBucket", filter.dueBucket);
+    if (filter.completion !== "all") q.set("completion", filter.completion);
+    if (!filter.includeSubtasks) q.set("includeSubtasks", "false");
+    if (filter.asOfDate !== "") q.set("asOfDate", filter.asOfDate);
+  }
+  const query = q.toString();
+  return req<TaskListResponse>(
+    `/api/v1/projects/${prjId}/tasks${query ? `?${query}` : ""}`,
+  );
+};
 
 export const createTask = (prjId: ProjectId, body: CreateTaskRequest) =>
   req<TaskResponse>(`/api/v1/projects/${prjId}/tasks`, "POST", body);
@@ -95,3 +133,6 @@ export const updateDevProjectSettings = (
   prjId: ProjectId,
   body: UpdateDevProjectSettingsRequest,
 ) => req<ProjectDevSettingsResponse>(`/api/v1/projects/${prjId}/dev-settings`, "PATCH", body);
+
+/** Low-level JSON request helper reused by lazily loaded task chunks. */
+export { req as apiRequest };

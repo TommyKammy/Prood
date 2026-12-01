@@ -41,6 +41,8 @@ const TASK_DUE_BUCKET_SET = new Set<string>(TASK_DUE_BUCKETS);
 const TASK_COMPLETION_FILTER_SET = new Set<string>(TASK_COMPLETION_FILTERS);
 
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_TIMESTAMP_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-](\d{2}):(\d{2}))$/;
 const MS_PER_DAY = 86_400_000;
 
 function isLeapYear(year: number): boolean {
@@ -81,6 +83,39 @@ export function isValidIsoDate(value: string): boolean {
   }
   if (day < 1 || day > daysInMonth(year, month)) {
     return false;
+  }
+  return true;
+}
+
+/**
+ * Validates a `YYYY-MM-DDTHH:mm:ss(.sss...)?(Z|[+-]HH:MM)` timestamp with a
+ * real calendar date, explicit time zone designator, and in-range time and
+ * offset components. Strings without a time zone (`2026-11-30T12:00:00`) and
+ * impossible dates (`2026-02-30T12:00:00Z`) are rejected.
+ */
+export function isValidIsoTimestamp(value: string): boolean {
+  if (typeof value !== "string") {
+    return false;
+  }
+  const match = ISO_TIMESTAMP_PATTERN.exec(value);
+  if (!match) {
+    return false;
+  }
+  if (!isValidIsoDate(`${match[1]}-${match[2]}-${match[3]}`)) {
+    return false;
+  }
+  const hours = Number(match[4]);
+  const minutes = Number(match[5]);
+  const seconds = Number(match[6]);
+  if (hours > 23 || minutes > 59 || seconds > 59) {
+    return false;
+  }
+  if (match[8] !== "Z") {
+    const offsetHours = Number(match[9]);
+    const offsetMinutes = Number(match[10]);
+    if (offsetHours > 23 || offsetMinutes > 59) {
+      return false;
+    }
   }
   return true;
 }
