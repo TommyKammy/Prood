@@ -132,6 +132,8 @@ export class TaskPaneController {
   private canWrite: boolean;
   private state: TaskPaneState | null = null;
   private latestObservedTask: TaskDto | null = null;
+  private pendingRealtimeEvents: RealtimeChangeEventDto[] = [];
+  private pendingSyncAfterLoad = false;
   private draftDirty = false;
   private editSeq = 0;
   private syncSeq = 0;
@@ -167,11 +169,17 @@ export class TaskPaneController {
 
   destroy(): void {
     this.destroyed = true;
+    this.pendingRealtimeEvents = [];
+    this.pendingSyncAfterLoad = false;
     this.element.remove();
   }
 
   hasUnsavedChanges(): boolean {
-    return this.draftDirty;
+    return (
+      this.draftDirty ||
+      this.subtaskTitleDraft.trim() !== "" ||
+      this.creatingSubtask
+    );
   }
 
   private isAncestorId(candidateId: TaskPublicId): boolean {
@@ -193,7 +201,11 @@ export class TaskPaneController {
 
   /** Reconciles an open pane from a fresh server fetch (e.g. after SSE resync). */
   async syncFromServer(): Promise<void> {
-    if (this.destroyed || !this.state || this.deleted) return;
+    if (this.destroyed || this.deleted) return;
+    if (!this.state) {
+      this.pendingSyncAfterLoad = true;
+      return;
+    }
     const seq = ++this.syncSeq;
     const res = await getTask(this.opts.taskId);
     if (this.destroyed || !this.state || seq !== this.syncSeq) return;
@@ -212,7 +224,11 @@ export class TaskPaneController {
 
   /** Reconciles an open pane against a task present in a freshly loaded snapshot. */
   reconcileTask(task: TaskDto | null, projectTasks?: readonly TaskDto[]): void {
-    if (this.destroyed || !this.state || this.deleted) return;
+    if (this.destroyed || this.deleted) return;
+    if (!this.state) {
+      this.pendingSyncAfterLoad = true;
+      return;
+    }
     if (!task) {
       void this.syncFromServer();
       return;
@@ -337,7 +353,13 @@ export class TaskPaneController {
 
   /** Called by the shell for every workspace SSE change event. */
   handleRealtimeEvent(event: RealtimeChangeEventDto): void {
-    if (this.destroyed || !this.state) return;
+    if (this.destroyed) return;
+    if (!this.state) {
+      if (event.eventType.startsWith("task.")) {
+        this.pendingRealtimeEvents.push(event);
+      }
+      return;
+    }
     const eventTaskId = event.taskId ?? event.task?.id;
     if (
       event.eventType === "task.deleted" &&
@@ -436,12 +458,16 @@ export class TaskPaneController {
     const res = await getTask(this.opts.taskId);
     if (this.destroyed) return;
     if (!res.ok) {
+      this.pendingRealtimeEvents = [];
+      this.pendingSyncAfterLoad = false;
       this.error = res.code === "NOT_FOUND" ? this.t("error.notFound") : this.t("taskPane.loadError");
       this.renderError();
       return;
     }
     const bound = this.rebindProject(res.data.task.effectiveProjectId);
     if (!bound.ok) {
+      this.pendingRealtimeEvents = [];
+      this.pendingSyncAfterLoad = false;
       this.error = this.t("error.notFound");
       this.renderError();
       return;
@@ -451,6 +477,17 @@ export class TaskPaneController {
     this.state = initialTaskPaneState(res.data.task);
     this.renderForm();
     void this.loadSubtasks();
+    const queued = this.pendingRealtimeEvents;
+    this.pendingRealtimeEvents = [];
+    for (const event of queued) {
+      if (this.destroyed) return;
+      this.handleRealtimeEvent(event);
+    }
+    const needsSync = this.pendingSyncAfterLoad;
+    this.pendingSyncAfterLoad = false;
+    if (needsSync && !this.destroyed && !this.deleted) {
+      void this.syncFromServer();
+    }
   }
 
   private async loadSubtasks(): Promise<void> {

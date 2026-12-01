@@ -1661,4 +1661,154 @@ describe("Board, List and TaskPane review regression guards", () => {
       cleanPane.destroy();
     }
   });
+
+  it("buffers realtime updates/deletes during initial load and includes subtask-title draft in hasUnsavedChanges (4747851626 / 4747851632)", async () => {
+    const win = installDom();
+    const projectA = makeProject(prjAId, "A", [
+      { id: stsATodo, projectId: prjAId, name: "To Do", category: "todo", position: 0 },
+    ]);
+    const tV1 = task("tsk_00000000000000000000000080", "a", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      statusId: stsATodo,
+      title: "Loaded v1",
+      version: 1,
+      updatedAt: "2026-11-30T00:01:00.000Z",
+    });
+    const tV2 = {
+      ...tV1,
+      title: "SSE v2 During Load",
+      version: 2,
+      updatedAt: "2026-11-30T00:02:00.000Z",
+    };
+
+    // Case 1: SSE task.updated arrives while initial getTask() is pending
+    let resolveLoad1!: (res: Response) => void;
+    const load1Deferred = new Promise<Response>((resolve) => {
+      resolveLoad1 = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        if (url.pathname === `/api/v1/tasks/${tV1.id}`) return load1Deferred;
+        if (url.pathname.endsWith("/tasks")) return jsonRes({ contractVersion: CONTRACT_VERSION, tasks: [] });
+        if (url.pathname.endsWith("/members")) return jsonRes({ contractVersion: CONTRACT_VERSION, members: [] });
+        throw new Error(`Unexpected request: ${url.pathname}`);
+      }),
+    );
+
+    const pane1 = new TaskPaneController({
+      taskId: tV1.id,
+      project: projectA,
+      projects: [projectA],
+      getProjects: () => [projectA],
+      getTasks: () => [tV1],
+      i18n: createI18n(),
+      canWrite: true,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(pane1.element);
+    try {
+      // Deliver SSE v2 BEFORE initial getTask() resolves
+      pane1.handleRealtimeEvent({
+        contractVersion: CONTRACT_VERSION,
+        type: "change",
+        eventId: "evt_buffered_v2",
+        eventType: "task.updated",
+        workspaceId: tV1.workspaceId,
+        projectId: prjAId,
+        taskId: tV1.id,
+        task: tV2,
+        occurredAt: "2026-11-30T00:02:00.000Z",
+        cursor: "50",
+      });
+      resolveLoad1(jsonRes({ contractVersion: CONTRACT_VERSION, task: tV1 }));
+
+      await vi.waitFor(() =>
+        expect(
+          pane1.element.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value,
+        ).toBe("SSE v2 During Load"),
+      );
+      expect(
+        pane1.element.querySelector("[data-task-pane-version]")?.textContent,
+      ).toContain("2");
+
+      // Typing into subtask title input triggers hasUnsavedChanges() for navigation protection (#4747851632)
+      expect(pane1.hasUnsavedChanges()).toBe(false);
+      const subInput = pane1.element.querySelector<HTMLInputElement>(
+        "[data-task-pane-subtask-title]",
+      )!;
+      subInput.value = "Draft Subtask Only";
+      subInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+      expect(pane1.hasUnsavedChanges()).toBe(true);
+
+      subInput.value = "   ";
+      subInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+      expect(pane1.hasUnsavedChanges()).toBe(false);
+    } finally {
+      pane1.destroy();
+    }
+
+    // Case 2: SSE task.deleted arrives while initial getTask() is pending
+    let resolveLoad2!: (res: Response) => void;
+    const load2Deferred = new Promise<Response>((resolve) => {
+      resolveLoad2 = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        if (url.pathname === `/api/v1/tasks/${tV1.id}`) return load2Deferred;
+        if (url.pathname.endsWith("/tasks")) return jsonRes({ contractVersion: CONTRACT_VERSION, tasks: [] });
+        if (url.pathname.endsWith("/members")) return jsonRes({ contractVersion: CONTRACT_VERSION, members: [] });
+        throw new Error(`Unexpected request: ${url.pathname}`);
+      }),
+    );
+
+    const pane2 = new TaskPaneController({
+      taskId: tV1.id,
+      project: projectA,
+      projects: [projectA],
+      getProjects: () => [projectA],
+      getTasks: () => [tV1],
+      i18n: createI18n(),
+      canWrite: true,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(pane2.element);
+    try {
+      pane2.handleRealtimeEvent({
+        contractVersion: CONTRACT_VERSION,
+        type: "change",
+        eventId: "evt_buffered_del",
+        eventType: "task.deleted",
+        workspaceId: tV1.workspaceId,
+        projectId: prjAId,
+        taskId: tV1.id,
+        occurredAt: "2026-11-30T00:03:00.000Z",
+        cursor: "51",
+      });
+      resolveLoad2(jsonRes({ contractVersion: CONTRACT_VERSION, task: tV1 }));
+
+      await vi.waitFor(() =>
+        expect(pane2.element.querySelector("[data-task-pane-deleted]")).not.toBeNull(),
+      );
+      expect(
+        pane2.element.querySelector<HTMLInputElement>("[data-task-pane-title]")?.disabled,
+      ).toBe(true);
+    } finally {
+      pane2.destroy();
+    }
+  });
 });
