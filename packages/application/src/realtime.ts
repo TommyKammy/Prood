@@ -1167,17 +1167,20 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
               continue;
             }
 
-            const [issueKey, activeNamespace, assigneeNames] = await Promise.all([
-              repos.issueKeys.findByTaskId(task.id),
-              repos.issueKeys.findNamespaceByProjectId(effective.project.id),
-              resolveAssigneeDisplayNames(repos, [task]),
-            ]);
+            const [issueKey, activeNamespace, assigneeNames, approvalStatuses] =
+              await Promise.all([
+                repos.issueKeys.findByTaskId(task.id),
+                repos.issueKeys.findNamespaceByProjectId(effective.project.id),
+                resolveAssigneeDisplayNames(repos, [task]),
+                repos.taskApprovals.latestStatusByTaskIds(workspaceId, [task.id]),
+              ]);
             const taskDto = toTaskDto(
               task,
               effective.project.id,
               issueKey,
               activeNamespace !== null,
               task.assigneeId ? (assigneeNames.get(task.assigneeId) ?? null) : null,
+              approvalStatuses.get(task.id),
             );
 
             emitItem(

@@ -49,7 +49,6 @@ import type { renderBoardView } from "./task-board.js";
 import type { renderTaskListView } from "./task-list.js";
 import type { TaskPaneController } from "./task-pane.js";
 import type { renderTimelineView } from "./timeline-view.js";
-import type { renderWorkbenchView } from "./workbench-view.js";
 import { applyStoredTheme, getTheme, toggleTheme } from "./theme.js";
 
 const BaseElement =
@@ -271,7 +270,7 @@ export class ProodShellElement extends BaseElement {
   private renderDashboardFn: typeof renderDashboardView | null = null;
   private renderKnowledgeFn: typeof renderKnowledgeView | null = null;
   private renderTimelineFn: typeof renderTimelineView | null = null;
-  private renderWorkbenchFn: typeof renderWorkbenchView | null = null;
+  private wbMod: typeof import("./workbench-view.js") | null = null;
   private taskPane: TaskPaneController | null = null;
   private taskPaneTaskId: TaskPublicId | null = null;
   private taskPaneSeq = 0;
@@ -710,14 +709,14 @@ export class ProodShellElement extends BaseElement {
   }
 
   private ensureWorkbench(): Promise<void> {
-    if (this.renderWorkbenchFn) return Promise.resolve();
+    if (this.wbMod) return Promise.resolve();
     return this.loadLazy("wb", async () => {
       const [mod] = await Promise.all([
         import("./workbench-view.js"),
         this.ensureViewMessages(),
       ]);
       await mod.ensureWorkbenchFeature();
-      this.renderWorkbenchFn = mod.renderWorkbenchView;
+      this.wbMod = mod;
     });
   }
 
@@ -1121,6 +1120,7 @@ export class ProodShellElement extends BaseElement {
     this.activeWorkspaceId = null;
     this.activeView = "list";
     this.clearWorkspaceScopedData();
+    this.wbMod?.destroyWorkbenchView();
     this.searchPalette?.destroy();
     this.searchPalette = null;
   }
@@ -2106,14 +2106,15 @@ export class ProodShellElement extends BaseElement {
           ),
         );
       } else if (isWorkbenchView(this.activeView) && this.activeWorkspaceId) {
-        if (!this.renderWorkbenchFn) {
+        if (!this.wbMod) {
           void this.ensureWorkbench();
           content.appendChild(loadingEl(t));
         } else {
           content.appendChild(
-            this.renderWorkbenchFn({
+            this.wbMod.renderWorkbenchView({
               mode: this.activeView,
               workspaceId: this.activeWorkspaceId,
+              userId: user.id,
               i18n: this.i18n,
               onOpenTask: (taskId) => void this.openTaskPane(taskId),
               onNavigate: (view) => this.switchView(view),

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  createAttachmentGcUseCase,
   createRealtimeHub,
   createSystemIdGenerator,
   createWorkUseCases,
@@ -30,6 +31,7 @@ import type {
 import type { AuditActorContext, UserId } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
+import { createLocalFsAttachmentStorage } from "@prood/integration-storage";
 import {
   parseBackupKeyMaterial,
   type KyselyBackedDatabaseClient,
@@ -2214,5 +2216,293 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
         await dstDb.close();
       }
     }
+  });
+
+  it("schedules owned attachments (including cascaded task descendants and notes) for GC on permanent purge", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "purge-att-admin@example.com", "Purge Admin");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    const workspaceId = await createWorkspace(h, admin.jar, "Purge Attachments WS");
+    const projectId = await createProject(h, admin.jar, workspaceId, "Purge Project");
+
+    const parentRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${projectId}/tasks`,
+      { title: "Parent Task With Attachment" },
+    );
+    expect(parentRes.status).toBe(201);
+    const parentTaskId = parentRes.data.task.id;
+
+    const childRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${projectId}/tasks`,
+      { title: "Subtask With Attachment", parentTaskId },
+    );
+    expect(childRes.status).toBe(201);
+    const childTaskId = childRes.data.task.id;
+
+    const noteRes = await api<NoteResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${workspaceId}/notes`,
+      { projectId, title: "Note With Attachment" },
+    );
+    expect(noteRes.status).toBe(201);
+    const noteId = noteRes.data.note.id;
+
+    const storageDir = mkdtempSync(join(tmpdir(), "prood-20-purge-att-"));
+    extraTempDirs.push(storageDir);
+    const storage = createLocalFsAttachmentStorage({ rootDir: storageDir });
+    const idGen = createSystemIdGenerator();
+
+    const seedReadyAttachment = async (
+      ownerType: "task" | "note",
+      ownerId: string,
+      filename: string,
+    ) => {
+      const attId = idGen.next("att");
+      const storageKey = `${workspaceId}/${ownerType}/${ownerId}/${attId}.txt`;
+      const bytes = new TextEncoder().encode(`payload:${filename}`);
+      await storage.put(storageKey, bytes, { contentType: "text/plain" });
+      const createdAt = h.clock.now().toISOString();
+      await h.db.uow.run(async (repos) => {
+        await repos.attachments.createUploading({
+          id: attId,
+          workspaceId: workspaceId as never,
+          projectId: projectId as never,
+          ownerType,
+          ownerId,
+          storageKey,
+          filename,
+          declaredMime: "text/plain",
+          verifiedMime: "text/plain",
+          isInlineImage: false,
+          sizeBytes: bytes.byteLength,
+          sha256: "0".repeat(64),
+          uploadedBy: admin.userId,
+          idempotencyActorId: null,
+          idempotencyKey: null,
+          createdAt,
+        });
+        await repos.attachments.markReadyFromUploading(attId, createdAt);
+      });
+      return { attId, storageKey };
+    };
+
+    const parentAtt = await seedReadyAttachment("task", parentTaskId, "parent.txt");
+    const childAtt = await seedReadyAttachment("task", childTaskId, "child.txt");
+    const noteAtt = await seedReadyAttachment("note", noteId, "note.txt");
+
+    // Soft-delete parent task (cascades soft-delete to subtask) and note.
+    const delTask = await api(h, admin.jar, "DELETE", `/api/v1/tasks/${parentTaskId}`);
+    expect(delTask.status).toBe(200);
+    const delNote = await api(
+      h,
+      admin.jar,
+      "DELETE",
+      `/api/v1/notes/${noteId}`,
+      {},
+    );
+    expect(delNote.status).toBe(200);
+
+    // Permanently purge parent task and note from Trash.
+    const purgeTask = await api(
+      h,
+      admin.jar,
+      "DELETE",
+      `/api/v1/workspaces/${workspaceId}/trash/task/${parentTaskId}`,
+    );
+    expect(purgeTask.status).toBe(200);
+    const purgeNote = await api(
+      h,
+      admin.jar,
+      "DELETE",
+      `/api/v1/workspaces/${workspaceId}/trash/note/${noteId}`,
+    );
+    expect(purgeNote.status).toBe(200);
+
+    // All three attachments must now be in `deleting` status with `deletedAt` set.
+    await h.db.uow.run(async (repos) => {
+      for (const id of [parentAtt.attId, childAtt.attId, noteAtt.attId]) {
+        const rec = await repos.attachments.findById(id);
+        expect(rec?.uploadStatus).toBe("deleting");
+        expect(rec?.deletedAt).not.toBeNull();
+      }
+    });
+
+    // Running GC immediately reclaims all three rows and deletes their physical blobs.
+    const gc = createAttachmentGcUseCase({
+      uow: h.db.uow,
+      storage,
+      clock: h.clock,
+    });
+    const gcResult = await gc.runOnce({ sweepUnregistered: false });
+    expect(gcResult.deletingPurged).toBe(3);
+
+    await h.db.uow.run(async (repos) => {
+      for (const id of [parentAtt.attId, childAtt.attId, noteAtt.attId]) {
+        expect(await repos.attachments.findById(id)).toBeNull();
+      }
+    });
+    for (const key of [parentAtt.storageKey, childAtt.storageKey, noteAtt.storageKey]) {
+      expect(await storage.get(key)).toBeNull();
+    }
+  });
+
+  it("returns caller's older pending approval on Home even when >200 newer approvals exist for other users", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "home-limit-admin@example.com", "Home Admin");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    const alice = await signUpUser(h.app, "home-limit-alice@example.com", "Alice");
+    const bob = await signUpUser(h.app, "home-limit-bob@example.com", "Bob");
+
+    const workspaceId = await createWorkspace(h, admin.jar, "Approval Scale WS");
+    await addWorkspaceMember(h, workspaceId, alice.userId, "member");
+    await addWorkspaceMember(h, workspaceId, bob.userId, "member");
+    const publicProjectId = await createProject(h, admin.jar, workspaceId, "Public Project", "workspace");
+    const privateProjectId = await createProject(h, admin.jar, workspaceId, "Private Project", "private");
+
+    const aliceTaskRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${publicProjectId}/tasks`,
+      { title: "Older Task For Alice" },
+    );
+    expect(aliceTaskRes.status).toBe(201);
+    const bobTaskRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${privateProjectId}/tasks`,
+      { title: "Private Task For Bob" },
+    );
+    expect(bobTaskRes.status).toBe(201);
+
+    const idGen = createSystemIdGenerator();
+    const aliceApprovalId = idGen.next("apr");
+    await h.db.uow.run(async (repos) => {
+      // Older approval assigned to Alice.
+      await repos.taskApprovals.create({
+        id: aliceApprovalId,
+        workspaceId: workspaceId as never,
+        taskId: aliceTaskRes.data.task.id,
+        requestedBy: admin.userId,
+        approverUserId: alice.userId,
+        requestNote: "Older approval for Alice",
+        createdAt: "2026-12-01T00:00:00.000Z",
+      });
+      // 210 newer approvals assigned to Bob in a private project Alice cannot read.
+      for (let i = 0; i < 210; i += 1) {
+        const ts = new Date(Date.parse("2026-12-02T00:00:00.000Z") + i * 1000).toISOString();
+        await repos.taskApprovals.create({
+          id: idGen.next("apr"),
+          workspaceId: workspaceId as never,
+          taskId: bobTaskRes.data.task.id,
+          requestedBy: admin.userId,
+          approverUserId: bob.userId,
+          requestNote: `Newer approval ${i}`,
+          createdAt: ts,
+        });
+      }
+    });
+
+    const homeRes = await api<HomeSummaryResponse>(
+      h,
+      alice.jar,
+      "GET",
+      `/api/v1/workspaces/${workspaceId}/home`,
+    );
+    expect(homeRes.status).toBe(200);
+    expect(
+      homeRes.data.pendingApprovalsForMe.some((a) => a.id === aliceApprovalId),
+    ).toBe(true);
+  });
+
+  it("preserves approvalStatus on task mutation responses and SSE change snapshots", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "apr-snap-admin@example.com", "Snap Admin");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    const workspaceId = await createWorkspace(h, admin.jar, "Approval Snapshot WS");
+    const projectId = await createProject(h, admin.jar, workspaceId, "Snapshot Project");
+
+    const task1Res = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${projectId}/tasks`,
+      { title: "Approved Task 1" },
+    );
+    expect(task1Res.status).toBe(201);
+    const task1 = task1Res.data.task;
+
+    const task2Res = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${projectId}/tasks`,
+      { title: "Sibling Task 2" },
+    );
+    expect(task2Res.status).toBe(201);
+    const task2 = task2Res.data.task;
+
+    const reqApr = await api<TaskApprovalResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${task1.id}/approvals`,
+      { approverUserId: admin.userId, requestNote: "Sign off" },
+    );
+    expect(reqApr.status).toBe(201);
+
+    const sse = await connectSse(h, admin.jar, workspaceId);
+    await sse.waitForFrame((ev) => ev.event === "ready", "sse ready");
+
+    // PATCH task title must retain approvalStatus = "pending" in both HTTP response and SSE payload.
+    const patchRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/tasks/${task1.id}`,
+      { title: "Approved Task 1 Renamed", expectedVersion: task1.version },
+    );
+    expect(patchRes.status).toBe(200);
+    expect(patchRes.data.task.approvalStatus).toBe("pending");
+
+    const sseUpdated = await sse.waitForFrame(
+      (ev) =>
+        ev.event === "change" &&
+        (ev.data as { eventType?: string; taskId?: string } | null)?.eventType === "task.updated" &&
+        (ev.data as { taskId?: string } | null)?.taskId === task1.id,
+      "sse task.updated",
+    );
+    expect(
+      (sseUpdated.data as { task?: { approvalStatus?: string } } | null)?.task?.approvalStatus,
+    ).toBe("pending");
+
+    // Reordering task must also retain approvalStatus = "pending".
+    const reorderRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${task1.id}/reorder`,
+      {
+        afterTaskId: task2.id,
+        expectedVersion: patchRes.data.task.version,
+      },
+    );
+    expect(reorderRes.status).toBe(200);
+    expect(reorderRes.data.task.approvalStatus).toBe("pending");
   });
 });

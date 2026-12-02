@@ -205,6 +205,7 @@ export class TaskPaneController {
   private commentDraft = "";
   private commentPosting = false;
   private editingCommentId: TaskCommentId | null = null;
+  private editingCommentVersion: number | null = null;
   private commentEditDraft = "";
   private commentBusyId: TaskCommentId | null = null;
   private approvals: TaskApprovalDto[] = [];
@@ -1643,7 +1644,7 @@ export class TaskPaneController {
     return comment.authorDisplayName ?? comment.authorUserId;
   }
 
-  private async loadComments(): Promise<void> {
+  private async loadComments(options?: { preserveError?: boolean }): Promise<void> {
     if (this.destroyed || this.deleted) return;
     const seq = ++this.commentsSeq;
     const res = await listTaskComments(this.opts.taskId);
@@ -1653,7 +1654,17 @@ export class TaskPaneController {
       this.comments = res.data.comments.filter(
         (comment) => comment.deletedAt === null,
       );
-      this.commentError = "";
+      if (
+        this.editingCommentId !== null &&
+        !this.comments.some((comment) => comment.id === this.editingCommentId)
+      ) {
+        this.editingCommentId = null;
+        this.editingCommentVersion = null;
+        this.commentEditDraft = "";
+      }
+      if (!options?.preserveError) {
+        this.commentError = "";
+      }
     } else {
       this.commentError = this.t("taskPane.commentsLoadError");
     }
@@ -1764,6 +1775,7 @@ export class TaskPaneController {
             on: {
               click: () => {
                 this.editingCommentId = null;
+                this.editingCommentVersion = null;
                 this.commentEditDraft = "";
                 this.renderComments();
               },
@@ -1801,6 +1813,7 @@ export class TaskPaneController {
               on: {
                 click: () => {
                   this.editingCommentId = comment.id;
+                  this.editingCommentVersion = comment.version;
                   this.commentEditDraft = comment.body;
                   this.renderComments();
                 },
@@ -1903,9 +1916,14 @@ export class TaskPaneController {
     this.commentBusyId = comment.id;
     this.commentError = "";
     this.renderComments();
+    const expectedVersion =
+      this.editingCommentId === comment.id &&
+      this.editingCommentVersion !== null
+        ? this.editingCommentVersion
+        : comment.version;
     const res = await updateTaskComment(this.opts.taskId, comment.id, {
       body,
-      expectedVersion: comment.version,
+      expectedVersion,
     });
     if (this.destroyed) return;
     this.commentBusyId = null;
@@ -1915,10 +1933,11 @@ export class TaskPaneController {
           ? this.t("taskPane.commentConflict")
           : this.t("taskPane.commentUpdateError");
       this.renderComments();
-      if (res.status === 409) void this.loadComments();
+      if (res.status === 409) void this.loadComments({ preserveError: true });
       return;
     }
     this.editingCommentId = null;
+    this.editingCommentVersion = null;
     this.commentEditDraft = "";
     void this.loadComments();
     void this.loadActivity();
@@ -1948,7 +1967,7 @@ export class TaskPaneController {
           ? this.t("taskPane.commentConflict")
           : this.t("taskPane.commentDeleteError");
       this.renderComments();
-      if (res.status === 409) void this.loadComments();
+      if (res.status === 409) void this.loadComments({ preserveError: true });
       return;
     }
     void this.loadComments();

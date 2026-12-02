@@ -210,7 +210,12 @@ export interface TaskApprovalListQuery {
   workspaceId: WorkspaceId;
   status?: TaskApprovalStatus;
   approverUserId?: UserId;
+  includeUnassignedApprover?: boolean;
   requestedByUserId?: UserId;
+  cursor?: {
+    createdAt: string;
+    id: TaskApprovalId;
+  };
   limit?: number;
 }
 
@@ -727,6 +732,9 @@ export interface TaskRepository {
     deletedBatchId: string,
   ): Promise<number>;
   listDeletedByWorkspace(workspaceId: WorkspaceId): Promise<TaskRecord[]>;
+  listSubtreeIdsIncludingDeleted(
+    rootTaskId: TaskPublicId,
+  ): Promise<TaskPublicId[]>;
   restoreByIds(ids: readonly TaskPublicId[], restoredAt: string): Promise<number>;
   purgeByIds(ids: readonly TaskPublicId[]): Promise<number>;
   deleteById(id: TaskPublicId): Promise<boolean>;
@@ -1039,6 +1047,11 @@ export interface AttachmentRepository {
     expectedVersion?: number;
     deletedAt: string;
   }): Promise<SoftDeleteAttachmentResult>;
+  markDeletingByOwners(
+    ownerType: AttachmentOwnerType,
+    ownerIds: readonly string[],
+    deletedAt: string,
+  ): Promise<number>;
   listExpiredUploading(
     createdBeforeIso: string,
     limit?: number,

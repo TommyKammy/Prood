@@ -232,8 +232,12 @@ export function createTaskStartUseCase(runtime: WorkRuntime) {
             }
 
             if (!transition.changed) {
-              const assigneeNames = await resolveAssigneeDisplayNames(repos, [
-                locked.task,
+              const [assigneeNames, approvalStatuses] = await Promise.all([
+                resolveAssigneeDisplayNames(repos, [locked.task]),
+                repos.taskApprovals.latestStatusByTaskIds(
+                  locked.task.workspaceId,
+                  [locked.task.id],
+                ),
               ]);
               const taskDto = toTaskDto(
                 locked.task,
@@ -243,6 +247,7 @@ export function createTaskStartUseCase(runtime: WorkRuntime) {
                 locked.task.assigneeId
                   ? (assigneeNames.get(locked.task.assigneeId) ?? null)
                   : undefined,
+                approvalStatuses.get(locked.task.id),
               );
               return {
                 ok: true,
@@ -266,7 +271,12 @@ export function createTaskStartUseCase(runtime: WorkRuntime) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
 
-            const assigneeNames = await resolveAssigneeDisplayNames(repos, [updated]);
+            const [assigneeNames, approvalStatuses] = await Promise.all([
+              resolveAssigneeDisplayNames(repos, [updated]),
+              repos.taskApprovals.latestStatusByTaskIds(updated.workspaceId, [
+                updated.id,
+              ]),
+            ]);
             const taskDto = toTaskDto(
               updated,
               locked.effectiveProject.id,
@@ -275,6 +285,7 @@ export function createTaskStartUseCase(runtime: WorkRuntime) {
               updated.assigneeId
                 ? (assigneeNames.get(updated.assigneeId) ?? null)
                 : undefined,
+              approvalStatuses.get(updated.id),
             );
 
             await appendOutbox(repos, {

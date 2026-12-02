@@ -2150,6 +2150,38 @@ export function createKyselyRepositories(
       return total;
     },
 
+    async listSubtreeIdsIncludingDeleted(
+      rootTaskId: TaskPublicId,
+    ): Promise<TaskPublicId[]> {
+      const visited = new Set<TaskPublicId>([rootTaskId]);
+      let frontier: TaskPublicId[] = [rootTaskId];
+      while (frontier.length > 0) {
+        const next: TaskPublicId[] = [];
+        for (let i = 0; i < frontier.length; i += IN_CLAUSE_BATCH_SIZE) {
+          const chunk = frontier.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+          const rows = await runQuery(
+            () =>
+              executor
+                .selectFrom("tasks")
+                .select("id")
+                .where("parent_task_id", "in", chunk)
+                .execute(),
+            mapError,
+            assertActive,
+          );
+          for (const row of rows) {
+            const childId = row.id as TaskPublicId;
+            if (!visited.has(childId)) {
+              visited.add(childId);
+              next.push(childId);
+            }
+          }
+        }
+        frontier = next;
+      }
+      return Array.from(visited);
+    },
+
     async purgeByIds(ids: readonly TaskPublicId[]): Promise<number> {
       const uniqueIds = Array.from(new Set(ids));
       let total = 0;
@@ -5115,6 +5147,40 @@ export function createKyselyRepositories(
       return { ok: false, reason: "NOT_FOUND" };
     },
 
+    async markDeletingByOwners(
+      ownerType: AttachmentOwnerType,
+      ownerIds: readonly string[],
+      deletedAt: string,
+    ): Promise<number> {
+      const uniqueIds = Array.from(new Set(ownerIds));
+      if (uniqueIds.length === 0) {
+        return 0;
+      }
+      let total = 0;
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .updateTable("attachments")
+              .set({
+                upload_status: "deleting",
+                deleted_at: sql<string>`COALESCE(deleted_at, ${deletedAt})`,
+                updated_at: deletedAt,
+              })
+              .where("owner_type", "=", ownerType)
+              .where("owner_id", "in", chunk)
+              .where("upload_status", "!=", "deleting")
+              .returning("id")
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        total += rows.length;
+      }
+      return total;
+    },
+
     async listExpiredUploading(
       createdBeforeIso: string,
       limit = 100,
@@ -6036,10 +6102,33 @@ export function createKyselyRepositories(
             qb = qb.where("status", "=", query.status);
           }
           if (query.approverUserId !== undefined) {
-            qb = qb.where("approver_user_id", "=", query.approverUserId);
+            if (query.includeUnassignedApprover) {
+              const approverUserId = query.approverUserId;
+              qb = qb.where((eb) =>
+                eb.or([
+                  eb("approver_user_id", "=", approverUserId),
+                  eb("approver_user_id", "is", null),
+                ]),
+              );
+            } else {
+              qb = qb.where("approver_user_id", "=", query.approverUserId);
+            }
           }
           if (query.requestedByUserId !== undefined) {
             qb = qb.where("requested_by", "=", query.requestedByUserId);
+          }
+          if (query.cursor !== undefined) {
+            const cursorCreatedAt = query.cursor.createdAt;
+            const cursorId = query.cursor.id;
+            qb = qb.where((eb) =>
+              eb.or([
+                eb("created_at", "<", cursorCreatedAt),
+                eb.and([
+                  eb("created_at", "=", cursorCreatedAt),
+                  eb("id", "<", cursorId),
+                ]),
+              ]),
+            );
           }
           return qb
             .orderBy("created_at", "desc")

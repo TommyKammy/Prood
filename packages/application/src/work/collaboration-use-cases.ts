@@ -674,6 +674,46 @@ export function createCollaborationUseCases(runtime: WorkRuntime) {
     return canReadProject(role);
   }
 
+  async function collectReadableApprovalsInTx(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    workspaceId: WorkspaceId,
+    baseQuery: Omit<import("../persistence.js").TaskApprovalListQuery, "cursor" | "limit">,
+    targetLimit: number,
+  ): Promise<TaskApprovalRecord[]> {
+    const collected: TaskApprovalRecord[] = [];
+    const pageSize = Math.max(targetLimit, 100);
+    let cursor: { createdAt: string; id: TaskApprovalId } | undefined;
+    while (collected.length < targetLimit) {
+      const page = await repos.taskApprovals.listByWorkspace({
+        ...baseQuery,
+        ...(cursor ? { cursor } : {}),
+        limit: pageSize,
+      });
+      if (page.length === 0) {
+        break;
+      }
+      const readable = await filterReadableApprovalsInTx(
+        repos,
+        actor,
+        workspaceId,
+        page,
+      );
+      for (const approval of readable) {
+        collected.push(approval);
+        if (collected.length >= targetLimit) {
+          break;
+        }
+      }
+      if (page.length < pageSize) {
+        break;
+      }
+      const last = page[page.length - 1]!;
+      cursor = { createdAt: last.createdAt, id: last.id };
+    }
+    return collected;
+  }
+
   async function filterReadableApprovalsInTx(
     repos: TransactionRepositories,
     actor: AuditActorContext,
@@ -2108,33 +2148,28 @@ export function createCollaborationUseCases(runtime: WorkRuntime) {
           (entry) => entry.task.dueOn !== null && entry.task.dueOn < asOfDate,
         );
 
-        const pendingAll = await repos.taskApprovals.listByWorkspace({
-          workspaceId,
-          status: "pending",
-          limit: 200,
-        });
-        const readablePending = await filterReadableApprovalsInTx(
-          repos,
-          actor,
-          workspaceId,
-          pendingAll,
-        );
         const wsAdmin = context.membershipRole === "admin";
-        const pendingForMe = readablePending.filter(
-          (approval) =>
-            approval.approverUserId === actor.userId ||
-            (approval.approverUserId === null && wsAdmin),
-        );
-        const requestedByMe = await repos.taskApprovals.listByWorkspace({
-          workspaceId,
-          requestedByUserId: actor.userId,
-          limit: 20,
-        });
-        const readableRequested = await filterReadableApprovalsInTx(
+        const pendingForMe = await collectReadableApprovalsInTx(
           repos,
           actor,
           workspaceId,
-          requestedByMe,
+          {
+            workspaceId,
+            status: "pending",
+            approverUserId: actor.userId,
+            includeUnassignedApprover: wsAdmin,
+          },
+          200,
+        );
+        const readableRequested = await collectReadableApprovalsInTx(
+          repos,
+          actor,
+          workspaceId,
+          {
+            workspaceId,
+            requestedByUserId: actor.userId,
+          },
+          20,
         );
 
         const visible = await visibleInboxItems(repos, actor, workspaceId);
@@ -2572,10 +2607,12 @@ export function createCollaborationUseCases(runtime: WorkRuntime) {
           if (!canWrite) {
             return fail(403, "FORBIDDEN", "error.forbidden");
           }
+          const purgedAt = deps.clock.now().toISOString();
           const purged = await repos.notes.purgeById(note.id);
           if (!purged) {
             return fail(409, "CONFLICT", "error.conflict");
           }
+          await repos.attachments.markDeletingByOwners("note", [note.id], purgedAt);
           await appendOutbox(repos, {
             workspaceId,
             projectId: note.projectId,
@@ -2622,10 +2659,19 @@ export function createCollaborationUseCases(runtime: WorkRuntime) {
         if (!canWriteProjectTasks(role)) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
+        const purgedAt = deps.clock.now().toISOString();
+        const subtreeTaskIds = await repos.tasks.listSubtreeIdsIncludingDeleted(
+          task.id,
+        );
         const purgedCount = await repos.tasks.purgeByIds([task.id]);
         if (purgedCount === 0) {
           return fail(409, "CONFLICT", "error.conflict");
         }
+        await repos.attachments.markDeletingByOwners(
+          "task",
+          subtreeTaskIds,
+          purgedAt,
+        );
         await appendOutbox(repos, {
           workspaceId,
           projectId: project.id,

@@ -641,13 +641,18 @@ export function createTaskUseCases(
                 return fail(404, "NOT_FOUND", "error.notFound");
               }
 
-              const [liveIssueKey, liveActiveNamespace, assigneeNames] = await Promise.all([
-                repos.issueKeys.findByTaskId(liveCtx.task.id),
-                repos.issueKeys.findNamespaceByProjectId(
-                  liveCtx.effectiveProject.id,
-                ),
-                resolveAssigneeDisplayNames(repos, [liveCtx.task]),
-              ]);
+              const [liveIssueKey, liveActiveNamespace, assigneeNames, approvalStatuses] =
+                await Promise.all([
+                  repos.issueKeys.findByTaskId(liveCtx.task.id),
+                  repos.issueKeys.findNamespaceByProjectId(
+                    liveCtx.effectiveProject.id,
+                  ),
+                  resolveAssigneeDisplayNames(repos, [liveCtx.task]),
+                  repos.taskApprovals.latestStatusByTaskIds(
+                    liveCtx.task.workspaceId,
+                    [liveCtx.task.id],
+                  ),
+                ]);
               return {
                 ok: true,
                 data: {
@@ -660,6 +665,7 @@ export function createTaskUseCases(
                     liveCtx.task.assigneeId
                       ? (assigneeNames.get(liveCtx.task.assigneeId) ?? null)
                       : undefined,
+                    approvalStatuses.get(liveCtx.task.id),
                   ),
                   idempotentReplay: true,
                 },
@@ -1478,11 +1484,15 @@ export function createTaskUseCases(
           },
         });
 
-        const [issueKey, activeNamespace, assigneeNames] = await Promise.all([
-          repos.issueKeys.findByTaskId(updated.id),
-          repos.issueKeys.findNamespaceByProjectId(targetProject.id),
-          resolveAssigneeDisplayNames(repos, [updated]),
-        ]);
+        const [issueKey, activeNamespace, assigneeNames, approvalStatuses] =
+          await Promise.all([
+            repos.issueKeys.findByTaskId(updated.id),
+            repos.issueKeys.findNamespaceByProjectId(targetProject.id),
+            resolveAssigneeDisplayNames(repos, [updated]),
+            repos.taskApprovals.latestStatusByTaskIds(updated.workspaceId, [
+              updated.id,
+            ]),
+          ]);
 
         return {
           ok: true,
@@ -1496,6 +1506,7 @@ export function createTaskUseCases(
               updated.assigneeId
                 ? (assigneeNames.get(updated.assigneeId) ?? null)
                 : undefined,
+              approvalStatuses.get(updated.id),
             ),
           },
         };
@@ -2436,11 +2447,16 @@ export function createTaskUseCases(
               },
             });
 
-            const [issueKey, activeNamespace, assigneeNames] = await Promise.all([
-              repos.issueKeys.findByTaskId(updatedTask.id),
-              repos.issueKeys.findNamespaceByProjectId(effectiveProject.id),
-              resolveAssigneeDisplayNames(repos, [updatedTask]),
-            ]);
+            const [issueKey, activeNamespace, assigneeNames, approvalStatuses] =
+              await Promise.all([
+                repos.issueKeys.findByTaskId(updatedTask.id),
+                repos.issueKeys.findNamespaceByProjectId(effectiveProject.id),
+                resolveAssigneeDisplayNames(repos, [updatedTask]),
+                repos.taskApprovals.latestStatusByTaskIds(
+                  updatedTask.workspaceId,
+                  [updatedTask.id],
+                ),
+              ]);
 
             return {
               ok: true,
@@ -2454,6 +2470,7 @@ export function createTaskUseCases(
                   updatedTask.assigneeId
                     ? (assigneeNames.get(updatedTask.assigneeId) ?? null)
                     : undefined,
+                  approvalStatuses.get(updatedTask.id),
                 ),
               },
             };

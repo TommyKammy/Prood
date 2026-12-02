@@ -12,6 +12,7 @@ export type WorkbenchNavigateTarget = "inbox";
 export interface WorkbenchViewOptions {
   mode: WorkbenchViewMode;
   workspaceId: WorkspaceId;
+  userId?: string | null;
   i18n: I18nInstance;
   onOpenTask: (taskId: TaskPublicId) => void;
   onNavigate?: (view: WorkbenchNavigateTarget) => void;
@@ -66,7 +67,7 @@ export function renderWorkbenchView(options: WorkbenchViewOptions): HTMLElement 
     ...(options.onNavigate ? { onNavigate: options.onNavigate } : {}),
     ...(options.onOpenProject ? { onOpenProject: options.onOpenProject } : {}),
   };
-  const key = `${options.mode}:${options.workspaceId}`;
+  const key = `${options.userId ?? ""}:${options.mode}:${options.workspaceId}`;
   if (!controller || key !== controllerKey) {
     controller?.destroy();
     controller = featureModule.createWorkbenchView(featureOptions);

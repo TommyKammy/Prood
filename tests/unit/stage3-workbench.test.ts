@@ -22,6 +22,11 @@ import type {
 } from "@prood/domain";
 import { createI18n, TaskPaneController } from "@prood/web";
 import { createWorkbenchView } from "@prood/feature-workbench/browser";
+import {
+  destroyWorkbenchView,
+  ensureWorkbenchFeature,
+  renderWorkbenchView,
+} from "../../apps/web/src/workbench-view.js";
 
 const wksId = "wks_00000000000000000000000000" as WorkspaceId;
 const prjId = "prj_00000000000000000000000000" as ProjectId;
@@ -674,6 +679,224 @@ describe("TaskPane collaboration sections", () => {
     await waitFor(
       () => calls.some((call) => call.startsWith("POST ") && call.endsWith("/comments")),
       "comment post after IME guard",
+    );
+    pane.destroy();
+  });
+
+  it("disposes cached workbench controller on teardown and user change", async () => {
+    installDom();
+    await ensureWorkbenchFeature();
+    const i18n = createI18n();
+    let activeInboxTitle = "User A private inbox";
+    let inboxFetchCount = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = new URL(String(input), "http://127.0.0.1:3000").pathname;
+        if (path.endsWith("/inbox")) {
+          inboxFetchCount += 1;
+          const payload: InboxListResponse = {
+            contractVersion: CONTRACT_VERSION,
+            workspaceId: wksId,
+            unreadCount: 1,
+            items: [
+              {
+                id: `ibx_0000000000000000000000000${inboxFetchCount}` as never,
+                workspaceId: wksId,
+                recipientUserId: usrId,
+                kind: "mention",
+                actorUserId: usrId,
+                actorDisplayName: "Alice",
+                projectId: prjId,
+                taskId,
+                commentId: null,
+                approvalId: null,
+                title: activeInboxTitle,
+                bodyPreview: "Secret",
+                readAt: null,
+                createdAt: "2026-12-02T00:00:00.000Z",
+              },
+            ],
+          };
+          return json(payload);
+        }
+        throw new Error(`Unexpected request: ${path}`);
+      }),
+    );
+
+    const elA = renderWorkbenchView({
+      mode: "inbox",
+      workspaceId: wksId,
+      userId: "usr_00000000000000000000000001",
+      i18n,
+      onOpenTask: vi.fn(),
+    });
+    await waitFor(
+      () => (elA.textContent ?? "").includes("User A private inbox"),
+      "user A inbox",
+    );
+
+    // Explicit teardown (sign-out) disposes controller and reloads on next render.
+    destroyWorkbenchView();
+    activeInboxTitle = "User B private inbox";
+    const elB = renderWorkbenchView({
+      mode: "inbox",
+      workspaceId: wksId,
+      userId: "usr_00000000000000000000000001",
+      i18n,
+      onOpenTask: vi.fn(),
+    });
+    expect(elB).not.toBe(elA);
+    await waitFor(
+      () => (elB.textContent ?? "").includes("User B private inbox"),
+      "post-teardown inbox",
+    );
+
+    // Switching userId in place also disposes the previous user's controller.
+    activeInboxTitle = "User C private inbox";
+    const elC = renderWorkbenchView({
+      mode: "inbox",
+      workspaceId: wksId,
+      userId: "usr_00000000000000000000000002",
+      i18n,
+      onOpenTask: vi.fn(),
+    });
+    expect(elC).not.toBe(elB);
+    await waitFor(
+      () => (elC.textContent ?? "").includes("User C private inbox"),
+      "user C inbox",
+    );
+    expect(elC.textContent).not.toContain("User B private inbox");
+    destroyWorkbenchView();
+  });
+
+  it("preserves comment version captured when editing starts across background refreshes", async () => {
+    const win = installDom();
+    let commentVersion = 1;
+    let serverBody = "Original comment";
+    let capturedExpectedVersion: number | null = null;
+    const commentId = "cmt_00000000000000000000000000" as TaskCommentId;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (method === "GET" && url.pathname.endsWith(`/tasks/${taskId}`)) {
+          return json({ contractVersion: CONTRACT_VERSION, task: task() });
+        }
+        if (method === "GET" && url.pathname.endsWith("/statuses")) {
+          return json({ contractVersion: CONTRACT_VERSION, statuses: [] });
+        }
+        if (method === "GET" && url.pathname.endsWith("/members")) {
+          return json({ contractVersion: CONTRACT_VERSION, members: [] });
+        }
+        if (method === "GET" && url.pathname.endsWith("/dependencies")) {
+          return json({ contractVersion: CONTRACT_VERSION, blockers: [], blocking: [] });
+        }
+        if (method === "GET" && url.pathname.endsWith("/comments")) {
+          const item: TaskCommentDto = {
+            id: commentId,
+            workspaceId: wksId,
+            taskId,
+            authorUserId: usrId,
+            authorDisplayName: "Alice",
+            body: serverBody,
+            mentionedUserIds: [],
+            version: commentVersion,
+            createdAt: "2026-12-01T00:00:00.000Z",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+            deletedAt: null,
+          };
+          return json({ contractVersion: CONTRACT_VERSION, comments: [item] });
+        }
+        if (method === "PATCH" && url.pathname.endsWith(`/comments/${commentId}`)) {
+          const body = JSON.parse(String(init?.body ?? "{}")) as {
+            body?: string;
+            expectedVersion?: number;
+          };
+          capturedExpectedVersion = body.expectedVersion ?? null;
+          if (body.expectedVersion !== commentVersion) {
+            return json(
+              { error: { code: "VERSION_CONFLICT", messageKey: "error.versionConflict" } },
+              409,
+            );
+          }
+          return json({ contractVersion: CONTRACT_VERSION });
+        }
+        if (method === "GET" && url.pathname.endsWith("/approvals")) {
+          return json({ contractVersion: CONTRACT_VERSION, approvals: [] });
+        }
+        if (method === "GET" && url.pathname.endsWith("/activity")) {
+          return json({ contractVersion: CONTRACT_VERSION, items: [] });
+        }
+        if (method === "GET" && url.pathname.endsWith("/attachments")) {
+          return json({ contractVersion: CONTRACT_VERSION, attachments: [] });
+        }
+        throw new Error(`Unexpected request: ${method} ${url.pathname}`);
+      }),
+    );
+
+    const i18n = createI18n();
+    const pane = new TaskPaneController({
+      taskId,
+      project: project(),
+      projects: [project()],
+      i18n,
+      canWrite: true,
+      currentUserId: usrId,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(pane.element);
+    await waitFor(
+      () => pane.element.querySelector(`[data-task-pane-comment-edit="${commentId}"]`) !== null,
+      "comment edit button",
+    );
+
+    // Begin editing at version 1.
+    pane.element
+      .querySelector<HTMLButtonElement>(`[data-task-pane-comment-edit="${commentId}"]`)!
+      .click();
+    const editInput = pane.element.querySelector<HTMLTextAreaElement>(
+      `[data-task-pane-comment-edit-input="${commentId}"]`,
+    )!;
+    editInput.value = "Stale draft from v1";
+    editInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+
+    // Intervening edit bumps comment to version 2 and triggers SSE refresh.
+    commentVersion = 2;
+    serverBody = "Remote v2 edit";
+    pane.handleRealtimeEvent({
+      contractVersion: CONTRACT_VERSION,
+      type: "change",
+      eventId: "evt_00000000000000000000000001" as never,
+      eventType: "task.comment.updated",
+      workspaceId: wksId,
+      projectId: prjId,
+      taskId,
+      commentId,
+      occurredAt: "2026-12-02T00:00:00.000Z",
+      cursor: "cur",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    // Saving must still send expectedVersion = 1 (resulting in 409 conflict, not silent overwrite).
+    pane.element
+      .querySelector<HTMLButtonElement>(`[data-task-pane-comment-save="${commentId}"]`)!
+      .click();
+    await waitFor(
+      () => capturedExpectedVersion !== null,
+      "comment save request",
+    );
+    expect(capturedExpectedVersion).toBe(1);
+    await waitFor(
+      () => pane.element.querySelector("[data-task-pane-comments-error]") !== null,
+      "conflict error banner",
     );
     pane.destroy();
   });
