@@ -693,4 +693,36 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS inbox_items_workspace_idx ON inbox_items (workspace_id, created_at, id)`,
     ],
   },
+  {
+    version: 19,
+    name: "0019_ui_preferences_and_view_tabs",
+    statements: [
+      // New child tables only: parent tables (users/workspaces/projects) are
+      // never recreated during this migration.
+      `CREATE TABLE IF NOT EXISTS user_ui_preferences (
+        user_id TEXT NOT NULL PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        theme TEXT NOT NULL DEFAULT 'light' CHECK (theme IN ('light', 'dark')),
+        sidebar_width INTEGER NOT NULL DEFAULT 240 CHECK (sidebar_width >= 180 AND sidebar_width <= 420),
+        sidebar_collapsed INTEGER NOT NULL DEFAULT 0 CHECK (sidebar_collapsed IN (0, 1)),
+        locale TEXT CHECK (locale IS NULL OR locale IN ('en', 'ja')),
+        updated_at TEXT NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS project_view_tabs (
+        id TEXT NOT NULL PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        view_kind TEXT NOT NULL CHECK (view_kind IN ('list', 'board', 'timeline', 'calendar', 'dashboard', 'notes')),
+        filter_json TEXT NOT NULL DEFAULT '{}',
+        position INTEGER NOT NULL,
+        is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+        version INTEGER NOT NULL DEFAULT 1,
+        created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_project_view_tabs_project_pos ON project_view_tabs(project_id, position, id)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_project_view_tabs_single_default ON project_view_tabs(project_id) WHERE is_default = 1`,
+    ],
+  },
 ];

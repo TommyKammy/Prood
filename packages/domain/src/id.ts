@@ -22,6 +22,7 @@ export const PUBLIC_ENTITY_PREFIXES = [
   "cmt",
   "apr",
   "ibx",
+  "vtb",
 ] as const;
 
 export type PublicEntityPrefix = (typeof PUBLIC_ENTITY_PREFIXES)[number];
@@ -51,6 +52,7 @@ export type TaskDependencyId = EntityId<"dep">;
 export type TaskCommentId = EntityId<"cmt">;
 export type TaskApprovalId = EntityId<"apr">;
 export type InboxItemId = EntityId<"ibx">;
+export type ProjectViewTabId = EntityId<"vtb">;
 
 const TIMESTAMP_LENGTH = 10;
 const RANDOM_LENGTH = 16;

@@ -4,6 +4,8 @@
  * Loaded on demand (`createShellI18n` dynamically imports `ja.js`) so the
  * English default critical path stays small.
  */
+import type { ShellMessageKey } from "./shell-en.js";
+
 export const shellJaMessages = {
   "app.name": "Prood",
   "nav.home": "ホーム",
@@ -43,4 +45,6 @@ export const shellJaMessages = {
   "theme.dark": "ダーク",
   "theme.toggleToDark": "ダークテーマに切り替える",
   "theme.toggleToLight": "ライトテーマに切り替える",
-} as const;
+  "locale.switchToJapanese": "日本語に切り替える",
+  "locale.switchToEnglish": "英語に切り替える",
+} satisfies Record<ShellMessageKey, string>;

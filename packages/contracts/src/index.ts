@@ -27,6 +27,7 @@ import type {
   WorkspaceId,
   WorkspaceRole,
 } from "@prood/domain";
+import type { UserUiPreferencesDto } from "./workbench-ui.js";
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -50,6 +51,7 @@ export * from "./collaboration.js";
 export * from "./dashboard.js";
 export * from "./notes.js";
 export * from "./timeline.js";
+export * from "./workbench-ui.js";
 
 export type {
   TaskCompletionFilter,
@@ -86,6 +88,7 @@ export interface MeResponse {
   contractVersion: typeof CONTRACT_VERSION;
   user: AuthUserSummary;
   memberships: WorkspaceMembershipSummary[];
+  preferences?: UserUiPreferencesDto;
 }
 
 export interface WorkspaceMembershipResponse {
@@ -656,6 +659,10 @@ export type RealtimeChangeKind =
   | "project.status.updated"
   | "project.status.deleted"
   | "project.member.updated"
+  | "project.view_tab.created"
+  | "project.view_tab.updated"
+  | "project.view_tab.reordered"
+  | "project.view_tab.deleted"
   | "workspace.member.updated"
   | "workspace.settings.updated"
   | "note.created"

@@ -39,10 +39,63 @@ let featureModule: TimelineFeatureModule | null = null;
 let featurePromise: Promise<TimelineFeatureModule> | null = null;
 let controller: ScheduleViewController | null = null;
 let controllerObserver: MutationObserver | null = null;
+let criticalA11yObserver: MutationObserver | null = null;
+let criticalA11yI18n: I18nInstance | null = null;
+
+/**
+ * Adds an explicit, non-color critical-path description to the timeline DOM.
+ * The feature paints critical bars/stripes with tokens; this annotation gives
+ * assistive technology the same information without relying on color.
+ */
+function annotateCriticalPath(root: HTMLElement, i18n: I18nInstance): void {
+  const suffix = i18n.t("timeline.criticalPath" as MessageKey);
+  root
+    .querySelectorAll<HTMLElement>('.prood-timeline-bar[data-critical="true"]')
+    .forEach((bar) => {
+      const base =
+        bar.getAttribute("data-critical-base-label") ??
+        bar.getAttribute("aria-label") ??
+        "";
+      if (!bar.hasAttribute("data-critical-base-label")) {
+        bar.setAttribute("data-critical-base-label", base);
+      }
+      bar.setAttribute("aria-label", `${base} — ${suffix}`);
+    });
+  root
+    .querySelectorAll<HTMLElement>(
+      ".prood-timeline-rail-row.is-critical .prood-timeline-rail-btn",
+    )
+    .forEach((button) => {
+      const base =
+        button.getAttribute("data-critical-base-label") ??
+        button.getAttribute("aria-label") ??
+        button.textContent ??
+        "";
+      if (!button.hasAttribute("data-critical-base-label")) {
+        button.setAttribute("data-critical-base-label", base);
+      }
+      button.setAttribute("aria-label", `${base} — ${suffix}`);
+    });
+}
+
+function observeCriticalPath(root: HTMLElement, i18n: I18nInstance): void {
+  criticalA11yI18n = i18n;
+  annotateCriticalPath(root, i18n);
+  if (criticalA11yObserver || typeof MutationObserver !== "function") return;
+  criticalA11yObserver = new MutationObserver(() => {
+    if (criticalA11yI18n) {
+      annotateCriticalPath(root, criticalA11yI18n);
+    }
+  });
+  criticalA11yObserver.observe(root, { childList: true, subtree: true });
+}
 
 function disposeController(): void {
   controllerObserver?.disconnect();
   controllerObserver = null;
+  criticalA11yObserver?.disconnect();
+  criticalA11yObserver = null;
+  criticalA11yI18n = null;
   controller?.destroy();
   controller = null;
 }
@@ -104,6 +157,7 @@ export function renderTimelineView(options: ScheduleViewOptions): HTMLElement {
   } else {
     controller.update(featureOpts);
   }
+  observeCriticalPath(controller.element, options.i18n);
   const filterBar = renderFilterBar({
     project: options.project,
     i18n: options.i18n,

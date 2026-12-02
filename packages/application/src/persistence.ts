@@ -1,4 +1,8 @@
-import type { DbDriverKind, WorkspaceMembershipSummary } from "@prood/contracts";
+import type {
+  DbDriverKind,
+  ProjectViewTabFilterDto,
+  WorkspaceMembershipSummary,
+} from "@prood/contracts";
 import type {
   ActorType,
   AttachmentId,
@@ -21,17 +25,21 @@ import type {
   ProjectId,
   ProjectKind,
   ProjectRole,
+  ProjectViewKind,
+  ProjectViewTabId,
   ProjectVisibility,
   ResolvedTaskFilter,
   SignupMode,
   StatusCategory,
   StatusId,
+  SupportedUiLocale,
   TaskApprovalId,
   TaskApprovalStatus,
   TaskCommentId,
   TaskDependencyId,
   TaskDueBucket,
   TaskPublicId,
+  UiTheme,
   UserId,
   WorkspaceId,
   WorkspaceRole,
@@ -69,6 +77,24 @@ export interface AuthIdentityRecord {
   authSubject: string;
   userId: UserId;
   createdAt: string;
+}
+
+export interface UserUiPreferencesRecord {
+  userId: UserId;
+  theme: UiTheme;
+  sidebarWidth: number;
+  sidebarCollapsed: boolean;
+  locale: SupportedUiLocale | null;
+  updatedAt: string;
+}
+
+export interface UpsertUserUiPreferencesInput {
+  userId: UserId;
+  theme: UiTheme;
+  sidebarWidth: number;
+  sidebarCollapsed: boolean;
+  locale: SupportedUiLocale | null;
+  updatedAt: string;
 }
 
 export interface WorkspaceMembershipRecord {
@@ -111,6 +137,54 @@ export interface ProjectStatusRecord {
   createdAt: string;
   updatedAt: string;
 }
+
+export interface ProjectViewTabRecord {
+  id: ProjectViewTabId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  name: string;
+  viewKind: ProjectViewKind;
+  filters: ProjectViewTabFilterDto;
+  position: number;
+  isDefault: boolean;
+  version: number;
+  createdBy: UserId | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateProjectViewTabInput {
+  id: ProjectViewTabId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  name: string;
+  viewKind: ProjectViewKind;
+  filters: ProjectViewTabFilterDto;
+  position: number;
+  isDefault: boolean;
+  createdBy: UserId | null;
+  createdAt: string;
+}
+
+export interface UpdateProjectViewTabInput {
+  id: ProjectViewTabId;
+  name?: string;
+  viewKind?: ProjectViewKind;
+  filters?: ProjectViewTabFilterDto;
+  isDefault?: boolean;
+  expectedVersion: number;
+  updatedAt: string;
+}
+
+export type UpdateProjectViewTabResult =
+  | { ok: true; record: ProjectViewTabRecord }
+  | { ok: false; reason: "VERSION_CONFLICT"; currentVersion: number }
+  | { ok: false; reason: "NOT_FOUND" };
+
+export type DeleteProjectViewTabResult =
+  | { ok: true; record: ProjectViewTabRecord }
+  | { ok: false; reason: "VERSION_CONFLICT"; currentVersion: number }
+  | { ok: false; reason: "NOT_FOUND" };
 
 export interface TaskRecord {
   version: number;
@@ -620,9 +694,18 @@ export interface UserRepository {
   countActiveInstanceAdmins(): Promise<number>;
 }
 
+export interface UserUiPreferencesRepository {
+  /**
+   * Returns `null` both when no preferences exist and when the pre-v19 schema
+   * has no `user_ui_preferences` relation yet, so `GET /api/v1/me` stays safe
+   * during rolling upgrades and migration tests.
+   */
+  findByUserId(userId: UserId): Promise<UserUiPreferencesRecord | null>;
+  upsert(input: UpsertUserUiPreferencesInput): Promise<UserUiPreferencesRecord>;
+}
+
 export interface WorkspaceMembershipRepository {
-  create(input: CreateMembershipInput): Promise<WorkspaceMembershipRecord>;
-  findByWorkspaceAndUser(
+  create(input: CreateMembershipInput): Promise<WorkspaceMembershipRecord>;  findByWorkspaceAndUser(
     workspaceId: WorkspaceId,
     userId: UserId,
   ): Promise<WorkspaceMembershipRecord | null>;
@@ -676,6 +759,25 @@ export interface ProjectStatusRepository {
     input: UpdateProjectStatusInput,
   ): Promise<ProjectStatusRecord | null>;
   deleteById(id: StatusId): Promise<boolean>;
+}
+
+export interface ProjectViewTabRepository {
+  listByProject(projectId: ProjectId): Promise<ProjectViewTabRecord[]>;
+  findById(id: ProjectViewTabId): Promise<ProjectViewTabRecord | null>;
+  create(input: CreateProjectViewTabInput): Promise<ProjectViewTabRecord>;
+  updateWithVersion(
+    input: UpdateProjectViewTabInput,
+  ): Promise<UpdateProjectViewTabResult>;
+  clearDefaultForProject(projectId: ProjectId, updatedAt: string): Promise<number>;
+  reorderPositions(
+    projectId: ProjectId,
+    entries: ReadonlyArray<{ id: ProjectViewTabId; position: number }>,
+    updatedAt: string,
+  ): Promise<void>;
+  deleteWithVersion(input: {
+    id: ProjectViewTabId;
+    expectedVersion?: number;
+  }): Promise<DeleteProjectViewTabResult>;
 }
 
 export interface TaskRepository {
@@ -1418,9 +1520,11 @@ export interface TransactionRepositories {
   readonly workspaces: WorkspaceRepository;
   readonly workspaceSettings: WorkspaceSettingsRepository;
   readonly users: UserRepository;
+  readonly userUiPreferences: UserUiPreferencesRepository;
   readonly memberships: WorkspaceMembershipRepository;
   readonly projects: ProjectRepository;
   readonly statuses: ProjectStatusRepository;
+  readonly projectViewTabs: ProjectViewTabRepository;
   readonly tasks: TaskRepository;
   readonly taskDependencies: TaskDependencyRepository;
   readonly taskComments: TaskCommentRepository;

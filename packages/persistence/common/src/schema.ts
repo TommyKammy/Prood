@@ -38,6 +38,15 @@ export interface AuthIdentityTable {
   created_at: string;
 }
 
+export interface UserUiPreferencesTable {
+  user_id: string;
+  theme: string;
+  sidebar_width: number;
+  sidebar_collapsed: number;
+  locale: string | null;
+  updated_at: string;
+}
+
 export interface WorkspaceMembershipTable {
   id: string;
   workspace_id: string;
@@ -191,6 +200,21 @@ export interface ProjectStatusTable {
   name: string;
   category: string;
   position: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectViewTabTable {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  name: string;
+  view_kind: string;
+  filter_json: string;
+  position: number;
+  is_default: number;
+  version: number;
+  created_by: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -502,6 +526,7 @@ export interface ProodDatabase {
   workspace_settings: WorkspaceSettingsTable;
   users: UserTable;
   auth_identities: AuthIdentityTable;
+  user_ui_preferences: UserUiPreferencesTable;
   workspace_memberships: WorkspaceMembershipTable;
   auth_user: AuthUserTable;
   auth_session: AuthSessionTable;
@@ -515,6 +540,7 @@ export interface ProodDatabase {
   projects: ProjectTable;
   project_memberships: ProjectMembershipTable;
   project_statuses: ProjectStatusTable;
+  project_view_tabs: ProjectViewTabTable;
   tasks: TaskTable;
   task_dependencies: TaskDependencyTable;
   task_comments: TaskCommentTable;

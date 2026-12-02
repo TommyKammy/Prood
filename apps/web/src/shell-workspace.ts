@@ -1,0 +1,3150 @@
+import type {
+  MeResponse,
+  ProjectDevSettingsResponse,
+  ProjectDto,
+  ProjectViewTabDto,
+  RealtimeChangeEventDto,
+  TaskDto,
+  UpdateUserUiPreferencesRequest,
+  UserUiPreferencesDto,
+  WorkspaceSettingsDto,
+} from "@prood/contracts";
+import {
+  DEFAULT_SIDEBAR_WIDTH,
+  DEFAULT_UI_THEME,
+  clampSidebarWidth,
+  isValidEntityId,
+  isValidIsoDate,
+  normalizeDevPrefix,
+  type ProjectId,
+  type ProjectViewKind,
+  type ProjectViewTabId,
+  type ProjectVisibility,
+  type StatusId,
+  type SupportedUiLocale,
+  type TaskPublicId,
+  type WorkspaceId,
+  type WorkspaceRole,
+} from "@prood/domain";
+import {
+  createProject,
+  createTask,
+  enableDevProject,
+  getProjectDevSettings,
+  getWorkspaceSettings,
+  listProjectTasks,
+  listProjects,
+  updateDevProjectSettings,
+  updateWorkspaceSettings,
+  type TaskFilterState,
+} from "./api.js";
+import type { AuditViewerController } from "./audit-viewer.js";
+import type { renderDashboardView } from "./dashboard-view.js";
+import { alertBanner, el } from "./dom.js";
+import type { I18nInstance, MessageKey } from "./i18n/messages.js";
+import { isEditableTarget, isImeComposing } from "./ime.js";
+import {
+  applySidebarCollapsed,
+  applySidebarWidth,
+} from "./sidebar-style.js";
+import {
+  getUserPreferences,
+  getStoredUiPreferences,
+  patchUserPreferences,
+  resetStoredUiPreferences,
+  storeLocale,
+  storeSidebarCollapsed,
+  storeSidebarWidth,
+} from "./preferences-api.js";
+import {
+  createProjectViewTab,
+  deleteProjectViewTab,
+  listProjectViewTabs,
+  renderProjectViewTabs,
+  reorderProjectViewTabs,
+  taskFiltersToViewTabFilters,
+  updateProjectViewTab,
+  viewKindSupportsFilters,
+  viewTabFiltersToTaskFilters,
+} from "./project-view-tabs.js";
+import type { RealtimeController } from "./realtime.js";
+import type { SearchPaletteController } from "./search-dialog.js";
+import type { renderSettingsPanel } from "./settings-panel.js";
+import type { ShellView } from "./shell-views.js";
+import { SHELL_VIEWS } from "./shell-views.js";
+import type { ProodShellElement } from "./shell.js";
+import type { renderBoardView } from "./task-board.js";
+import type { renderTaskListView } from "./task-list.js";
+import type { TaskPaneController } from "./task-pane.js";
+import { DEFAULT_THEME, getTheme, setTheme, toggleTheme } from "./theme.js";
+import type { renderTimelineView } from "./timeline-view.js";
+
+const DEFAULT_TASK_FILTERS: TaskFilterState = {
+  status: "",
+  assignee: "",
+  dueBucket: "",
+  completion: "all",
+  includeSubtasks: true,
+  asOfDate: "",
+};
+
+const DUE_BUCKETS = new Set(["overdue", "today", "next_7_days", "later", "none"]);
+
+const PROJECT_VIEW_SET = new Set<ShellView>([
+  "list",
+  "board",
+  "timeline",
+  "calendar",
+  "dashboard",
+  "notes",
+]);
+
+const isWorkbenchView = (
+  view: ShellView,
+): view is "home" | "my-tasks" | "inbox" | "trash" =>
+  view === "home" ||
+  view === "my-tasks" ||
+  view === "inbox" ||
+  view === "trash";
+
+const isScheduleView = (
+  view: ShellView,
+): view is "timeline" | "calendar" =>
+  view === "timeline" || view === "calendar";
+
+const isTaskPaneView = (view: ShellView): boolean =>
+  view === "list" ||
+  view === "board" ||
+  view === "home" ||
+  view === "my-tasks" ||
+  view === "inbox" ||
+  isScheduleView(view);
+
+const isFilterView = (view: ShellView): boolean =>
+  view === "list" || isScheduleView(view);
+
+const isProjectView = (view: ShellView): view is ProjectViewKind =>
+  PROJECT_VIEW_SET.has(view);
+
+declare const __PROOD_VIEWS_CSS_PATH__: string;
+
+/** Injects the hashed view stylesheet once per document, on demand (CSP-safe). */
+function ensureViewsStylesheet(): void {
+  if (
+    typeof document === "undefined" ||
+    document.querySelector("link[data-prood-views-css]")
+  ) {
+    return;
+  }
+  const href =
+    typeof __PROOD_VIEWS_CSS_PATH__ !== "undefined"
+      ? __PROOD_VIEWS_CSS_PATH__
+      : "/assets/views.css";
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = href;
+  link.setAttribute("data-prood-views-css", "");
+  (document.head ?? document.documentElement)?.appendChild(link);
+}
+
+function translateApiError(i18n: I18nInstance, messageKey: string): string {
+  const translated = i18n.t(messageKey as MessageKey);
+  return translated === messageKey ? i18n.t("error.generic") : translated;
+}
+
+function loadingEl(t: I18nInstance["t"]): HTMLElement {
+  return el("p", { cls: "prood-count", text: t("auth.loading") });
+}
+
+function parseMultiTokenParam(
+  params: URLSearchParams,
+  key: string,
+  isValid: (token: string) => boolean,
+): string {
+  const unique: string[] = [];
+  for (const raw of params.getAll(key)) {
+    for (const piece of raw.split(",")) {
+      const token = piece.trim();
+      if (token !== "" && isValid(token) && !unique.includes(token)) {
+        unique.push(token);
+      }
+    }
+  }
+  return unique.join(",");
+}
+
+function parseTaskFilters(params: URLSearchParams): TaskFilterState {
+  const completion = params.get("completion") ?? "";
+  const asOfDate = params.get("asOfDate") ?? "";
+  return {
+    status: parseMultiTokenParam(
+      params,
+      "status",
+      (token) => token === "none" || isValidEntityId("sts", token),
+    ),
+    assignee: parseMultiTokenParam(
+      params,
+      "assignee",
+      (token) =>
+        token === "me" ||
+        token === "unassigned" ||
+        isValidEntityId("usr", token),
+    ),
+    dueBucket: parseMultiTokenParam(params, "dueBucket", (token) =>
+      DUE_BUCKETS.has(token),
+    ),
+    completion:
+      completion === "incomplete" || completion === "completed"
+        ? completion
+        : "all",
+    includeSubtasks: params.get("includeSubtasks") !== "false",
+    asOfDate: isValidIsoDate(asOfDate) ? asOfDate : "",
+  };
+}
+
+function hasActiveTaskFilters(filters: TaskFilterState): boolean {
+  return (
+    filters.status !== "" ||
+    filters.assignee !== "" ||
+    filters.dueBucket !== "" ||
+    filters.completion !== "all" ||
+    !filters.includeSubtasks ||
+    filters.asOfDate !== ""
+  );
+}
+
+function sameTaskFilters(a: TaskFilterState, b: TaskFilterState): boolean {
+  return (
+    a.status === b.status &&
+    a.assignee === b.assignee &&
+    a.dueBucket === b.dueBucket &&
+    a.completion === b.completion &&
+    a.includeSubtasks === b.includeSubtasks &&
+    a.asOfDate === b.asOfDate
+  );
+}
+
+function parseRouteState(): {
+  workspaceId: WorkspaceId | null;
+  projectId: ProjectId | null;
+  view: ShellView;
+  explicitView: boolean;
+  customViewTabId: ProjectViewTabId | null;
+  taskId: TaskPublicId | null;
+  filters: TaskFilterState;
+} {
+  if (typeof window === "undefined") {
+    return {
+      workspaceId: null,
+      projectId: null,
+      view: "list",
+      explicitView: false,
+      customViewTabId: null,
+      taskId: null,
+      filters: { ...DEFAULT_TASK_FILTERS },
+    };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const taskId = params.get("task") ?? "";
+  const rawView = params.get("view");
+  const explicitView = SHELL_VIEWS.includes(rawView as ShellView);
+  const rawViewTab = params.get("viewTab") ?? "";
+  const customViewTabId = isValidEntityId("vtb", rawViewTab)
+    ? (rawViewTab as ProjectViewTabId)
+    : null;
+  return {
+    workspaceId: (params.get("workspace") as WorkspaceId | null) || null,
+    projectId: (params.get("project") as ProjectId | null) || null,
+    view: explicitView ? (rawView as ShellView) : "list",
+    explicitView,
+    customViewTabId,
+    taskId: isValidEntityId("tsk", taskId) ? (taskId as TaskPublicId) : null,
+    filters: parseTaskFilters(params),
+  };
+}
+
+function isSupportedLocaleValue(value: unknown): value is SupportedUiLocale {
+  return value === "en" || value === "ja";
+}
+
+function sortViewTabs(tabs: readonly ProjectViewTabDto[]): ProjectViewTabDto[] {
+  return [...tabs].sort(
+    (a, b) => a.position - b.position || a.id.localeCompare(b.id),
+  );
+}
+
+/**
+ * Authenticated workspace runtime. Dynamically imported by the eager shell so
+ * project/task rendering, preference persistence, custom view tabs, and all
+ * mutation flows stay out of the initial critical path.
+ */
+export class ShellWorkspaceRuntime {
+  private readonly host: ProodShellElement;
+  private listenersController: AbortController | null = null;
+
+  private workspaceDataSeq = 0;
+  private projectDataSeq = 0;
+  private createProjectSeq = 0;
+  private createTaskSeq = 0;
+  private workspaceSettingsSaveSeq = 0;
+  private projectSettingsSaveSeq = 0;
+  private viewTabMutationSeq = 0;
+  private viewTabsLoadSeq = 0;
+  private pendingDevProjectId: ProjectId | null = null;
+  private pendingDevWorkspaceId: WorkspaceId | null = null;
+
+  private activeWorkspaceId: WorkspaceId | null = null;
+  private activeProjectId: ProjectId | null = null;
+  private activeView: ShellView = "list";
+  private activeTaskId: TaskPublicId | null = null;
+  private taskFilters: TaskFilterState = { ...DEFAULT_TASK_FILTERS };
+  private projects: ProjectDto[] = [];
+  private workspaceSettings: WorkspaceSettingsDto | null = null;
+  private tasks: TaskDto[] = [];
+  private activeDevSettings: ProjectDevSettingsResponse | null = null;
+  private loadingWorkspace = false;
+  private workspaceLoadError = "";
+  private taskLoadError = "";
+
+  private newProjectOpen = false;
+  private newProjectName = "";
+  private newProjectVisibility: ProjectVisibility = "workspace";
+  private newProjectEnableDev = false;
+  private newProjectPrefix = "";
+  private creatingProject = false;
+  private newProjectError = "";
+
+  private taskTitleDraft = "";
+  private taskStatusDraft: StatusId | "" = "";
+  private creatingTask = false;
+  private taskCreateError = "";
+  private taskCreateNotice = "";
+  private highlightedTaskId: TaskPublicId | null = null;
+
+  private savingWorkspaceSettings = false;
+  private workspaceSettingsNotice = "";
+  private workspaceSettingsError = "";
+  private wsDevEnabledDraft: boolean | null = null;
+  private savingProjectSettings = false;
+  private projectSettingsNotice = "";
+  private projectSettingsError = "";
+  private devPrefixDraft = "";
+  private devStartStatusDraft: StatusId | "" = "";
+  private devPrefixDirty = false;
+  private devStartStatusDirty = false;
+
+  private searchPalette: SearchPaletteController | null = null;
+  private searchPalettePromise: Promise<SearchPaletteController | null> | null =
+    null;
+  private renderSettingsFn: typeof renderSettingsPanel | null = null;
+  private auditViewer: AuditViewerController | null = null;
+  private renderTaskListFn: typeof renderTaskListView | null = null;
+  private renderBoardFn: typeof renderBoardView | null = null;
+  private renderDashboardFn: typeof renderDashboardView | null = null;
+  private renderKnowledgeFn: typeof import("./knowledge-view.js")["renderKnowledgeView"] | null =
+    null;
+  private renderTimelineFn: typeof renderTimelineView | null = null;
+  private wbMod: typeof import("./workbench-view.js") | null = null;
+  private taskPane: TaskPaneController | null = null;
+  private taskPaneTaskId: TaskPublicId | null = null;
+  private taskPaneSeq = 0;
+  private emptyViewMod: typeof import("./empty-workspace-view.js") | null = null;
+  private sidebarMod: typeof import("./project-sidebar.js") | null = null;
+  private readonly lazyLoads = new Map<string, Promise<void>>();
+  private clipboardReady = false;
+  private clipboardLoadPromise: Promise<void> | null = null;
+  private realtime: RealtimeController | null = null;
+  private rtMod: typeof import("./realtime.js") | null = null;
+  private realtimeLoadPromise: Promise<void> | null = null;
+  private pendingRtEvents: RealtimeChangeEventDto[] | null = null;
+  private liveNotice = "";
+
+  private sidebarWidth = DEFAULT_SIDEBAR_WIDTH;
+  private sidebarCollapsed = false;
+  private localeExplicitlySet = false;
+  private pendingLocalPreferences: UpdateUserUiPreferencesRequest | null = null;
+
+  private viewTabs: ProjectViewTabDto[] = [];
+  private viewTabsLoadedFor: ProjectId | null = null;
+  private viewTabsError = "";
+  private viewTabsLoading = false;
+  private activeCustomViewTabId: ProjectViewTabId | null = null;
+  private viewTabFormOpen = false;
+  private viewTabNameDraft = "";
+  private viewTabKindDraft: ProjectViewKind = "list";
+  private viewTabSaveFilters = true;
+  private viewTabMakeDefault = false;
+  private viewTabSubmitting = false;
+  private renamingViewTabId: ProjectViewTabId | null = null;
+  private renameViewTabDraft = "";
+  private routeExplicitView = false;
+  private allowDefaultViewTab = false;
+  private defaultAppliedForProject: ProjectId | null = null;
+
+  constructor(host: ProodShellElement) {
+    this.host = host;
+  }
+
+  attach(signal: AbortSignal): void {
+    this.listenersController?.abort();
+    const controller = new AbortController();
+    this.listenersController = controller;
+    if (typeof window === "undefined") return;
+
+    window.addEventListener(
+      "popstate",
+      () => this.applyRouteFromLocation(),
+      { signal },
+    );
+    window.addEventListener(
+      "keydown",
+      (event) => this.handleGlobalKeydown(event as KeyboardEvent),
+      { signal },
+    );
+    window.addEventListener(
+      "prood:view-tabs-refresh",
+      () => void this.reloadViewTabs(true),
+      { signal },
+    );
+    window.addEventListener(
+      "prood:preferences-refresh",
+      () => void this.refreshUiPreferences(),
+      { signal },
+    );
+    // The host-provided signal owns the element lifecycle; the local controller
+    // only lets detach() release listeners when the element is disconnected.
+    signal.addEventListener("abort", () => controller.abort(), {
+      once: true,
+      signal: controller.signal,
+    });
+  }
+
+  detach(): void {
+    this.listenersController?.abort();
+    this.listenersController = null;
+    this.realtime?.close();
+    this.disposeTaskPane();
+    this.searchPalette?.destroy();
+    this.searchPalette = null;
+    this.auditViewer?.destroy();
+    this.auditViewer = null;
+    this.host.loginFormEl = null;
+  }
+
+  getSearchPalette(): SearchPaletteController | null {
+    return this.searchPalette;
+  }
+
+  getActiveWorkspaceId(): WorkspaceId | null {
+    return this.activeWorkspaceId;
+  }
+  getActiveProjectId(): ProjectId | null {
+    return this.activeProjectId;
+  }
+  getActiveView(): ShellView {
+    return this.activeView;
+  }
+
+  onTranslationsChanged(): void {
+    this.searchPalette?.syncLabels();
+    this.syncThemeToggles();
+    this.syncLocaleToggles();
+  }
+
+  async applySession(profile: MeResponse): Promise<void> {
+    this.routeExplicitView = parseRouteState().explicitView;
+    await this.host.ensureViewMessages();
+    await this.applySessionPreferences(profile.preferences);
+
+    const memberships = profile.memberships ?? [];
+    if (memberships.length > 0 && !this.isSpecialRoute()) {
+      const initial = parseRouteState();
+      this.routeExplicitView = initial.explicitView;
+      const validWs = memberships.find(
+        (membership) => membership.workspaceId === initial.workspaceId,
+      );
+      if (
+        !this.activeWorkspaceId ||
+        !memberships.some(
+          (membership) => membership.workspaceId === this.activeWorkspaceId,
+        )
+      ) {
+        if (this.activeWorkspaceId) this.resetWorkspaceState();
+        this.activeWorkspaceId = validWs
+          ? validWs.workspaceId
+          : memberships[0]!.workspaceId;
+        if (initial.projectId) this.activeProjectId = initial.projectId;
+        this.activeView = initial.view;
+        this.activeCustomViewTabId = initial.customViewTabId;
+        this.taskFilters = initial.filters;
+        this.activeTaskId = initial.taskId;
+      }
+      this.allowDefaultViewTab =
+        !initial.explicitView && initial.customViewTabId === null;
+      this.defaultAppliedForProject = null;
+      this.render();
+      await this.loadWorkspaceData(this.activeWorkspaceId);
+      return;
+    }
+
+    if (this.activeWorkspaceId) {
+      this.resetWorkspaceState();
+    }
+    this.render();
+  }
+
+  resetSession(options: { clearPreferences: boolean }): void {
+    this.cancelPendingWorkspaceMutations();
+    this.realtime?.close();
+    this.workspaceDataSeq += 1;
+    this.activeWorkspaceId = null;
+    this.activeView = "list";
+    this.clearWorkspaceScopedData();
+    this.wbMod?.destroyWorkbenchView();
+    this.searchPalette?.destroy();
+    this.searchPalette = null;
+    this.auditViewer?.destroy();
+    this.auditViewer = null;
+    this.viewTabs = [];
+    this.viewTabsLoadedFor = null;
+    this.viewTabsError = "";
+    this.viewTabsLoading = false;
+    this.activeCustomViewTabId = null;
+    this.defaultAppliedForProject = null;
+    this.allowDefaultViewTab = false;
+    if (options.clearPreferences) {
+      resetStoredUiPreferences();
+      setTheme(DEFAULT_THEME, false);
+      this.sidebarWidth = DEFAULT_SIDEBAR_WIDTH;
+      this.sidebarCollapsed = false;
+      applySidebarWidth(this.sidebarWidth);
+      applySidebarCollapsed(this.sidebarCollapsed);
+      this.host.i18n.setLocale("en");
+      this.host.syncDocumentLocale();
+      this.localeExplicitlySet = false;
+    }
+    this.pendingLocalPreferences = null;
+    this.render();
+  }
+
+  private async applySessionPreferences(
+    prefs: UserUiPreferencesDto | undefined,
+  ): Promise<void> {
+    // `updatedAt === null` means the server returned defaults because no row
+    // exists. Only a row with a timestamp (or clearly non-default values, which
+    // build/contract tests may construct without a timestamp) is authoritative;
+    // otherwise the local mirror is used so a first visit keeps its theme.
+    const saved =
+      prefs &&
+      (prefs.updatedAt !== null ||
+        prefs.theme !== DEFAULT_UI_THEME ||
+        prefs.sidebarWidth !== DEFAULT_SIDEBAR_WIDTH ||
+        prefs.sidebarCollapsed ||
+        prefs.locale !== null)
+        ? prefs
+        : null;
+    const stored = getStoredUiPreferences();
+    if (saved) {
+      this.pendingLocalPreferences = null;
+    } else {
+      const pending: UpdateUserUiPreferencesRequest = {};
+      if (stored.theme !== null) pending.theme = stored.theme;
+      if (stored.sidebarWidth !== null) {
+        pending.sidebarWidth = clampSidebarWidth(stored.sidebarWidth);
+      }
+      if (stored.sidebarCollapsed !== null) {
+        pending.sidebarCollapsed = stored.sidebarCollapsed;
+      }
+      if (stored.locale !== null) pending.locale = stored.locale;
+      this.pendingLocalPreferences =
+        Object.keys(pending).length > 0 ? pending : null;
+    }
+    const theme = saved?.theme ?? stored.theme ?? DEFAULT_UI_THEME;
+    const width = clampSidebarWidth(
+      saved?.sidebarWidth ?? stored.sidebarWidth ?? DEFAULT_SIDEBAR_WIDTH,
+    );
+    const collapsed =
+      saved?.sidebarCollapsed ?? stored.sidebarCollapsed ?? false;
+    setTheme(theme);
+    this.sidebarWidth = width;
+    this.sidebarCollapsed = collapsed;
+    applySidebarWidth(width);
+    applySidebarCollapsed(collapsed);
+    if (saved) {
+      storeSidebarWidth(saved.sidebarWidth);
+      storeSidebarCollapsed(saved.sidebarCollapsed);
+    }
+    const locale = saved
+      ? saved.locale
+      : (stored.locale ?? null);
+    if (isSupportedLocaleValue(locale)) {
+      this.localeExplicitlySet = true;
+      if (locale !== this.host.i18n.getLocale()) {
+        await this.host.setLocale(locale);
+      }
+    } else {
+      this.localeExplicitlySet = false;
+    }
+  }
+
+  private async saveUiPreferences(
+    patch: UpdateUserUiPreferencesRequest,
+  ): Promise<void> {
+    if (this.host.authState !== "authenticated") return;
+    const pending = this.pendingLocalPreferences;
+    let payload: UpdateUserUiPreferencesRequest = patch;
+    if (pending) {
+      payload = { ...pending, ...patch };
+      // Prune fields explicitly overwritten by this patch so a concurrent
+      // second partial save never resurrects an outdated local value.
+      const remaining: UpdateUserUiPreferencesRequest = { ...pending };
+      if (patch.theme !== undefined) delete remaining.theme;
+      if (patch.sidebarWidth !== undefined) delete remaining.sidebarWidth;
+      if (patch.sidebarCollapsed !== undefined) delete remaining.sidebarCollapsed;
+      if (patch.locale !== undefined) delete remaining.locale;
+      this.pendingLocalPreferences =
+        Object.keys(remaining).length > 0 ? remaining : null;
+    }
+    const res = await patchUserPreferences(payload);
+    if (res.ok && pending) {
+      this.pendingLocalPreferences = null;
+    }
+  }
+
+  private async refreshUiPreferences(): Promise<void> {
+    const response = await getUserPreferences();
+    if (!response.ok) return;
+    await this.applySessionPreferences(response.data.preferences);
+    this.render();
+  }
+
+  private applyThemeToggle(): void {
+    const next = toggleTheme();
+    this.syncThemeToggles();
+    void this.saveUiPreferences({ theme: next });
+  }
+
+  private async applyLocaleToggle(): Promise<void> {
+    const next: SupportedUiLocale = this.host.i18n
+      .getLocale()
+      .toLowerCase()
+      .startsWith("ja")
+      ? "en"
+      : "ja";
+    this.localeExplicitlySet = true;
+    storeLocale(next);
+    void this.saveUiPreferences({ locale: next });
+    await this.host.setLocale(next);
+    this.syncLocaleToggles();
+  }
+
+  private toggleSidebar(): void {
+    this.sidebarCollapsed = !this.sidebarCollapsed;
+    applySidebarCollapsed(this.sidebarCollapsed);
+    storeSidebarCollapsed(this.sidebarCollapsed);
+    void this.saveUiPreferences({ sidebarCollapsed: this.sidebarCollapsed });
+    this.render();
+  }
+
+  private applySidebarWidthChange(width: number): void {
+    this.sidebarWidth = applySidebarWidth(width);
+  }
+
+  private commitSidebarWidth(width: number): void {
+    this.sidebarWidth = applySidebarWidth(width);
+    storeSidebarWidth(this.sidebarWidth);
+    void this.saveUiPreferences({ sidebarWidth: this.sidebarWidth });
+  }
+
+  render(): void {
+    const root = this.host.ensureMountNodes();
+    if (!root) return;
+
+    if (this.host.authState !== "unauthenticated") {
+      this.host.loginFormEl = null;
+    }
+
+    const savedFocus = this.rtMod?.captureFocusState(root) ?? null;
+    const t = this.host.i18n.t;
+    const route = this.routeKind();
+    const isInvite = route === "invite";
+    const isConsent = route === "consent";
+    const memberships = this.host.sessionProfile?.memberships ?? [];
+    const activeMembership =
+      memberships.find(
+        (membership) => membership.workspaceId === this.activeWorkspaceId,
+      ) ?? null;
+    const hasSession =
+      this.host.authState === "authenticated" &&
+      this.host.sessionProfile !== null;
+    const hasWorkspace =
+      hasSession && !isConsent && !isInvite && memberships.length > 0;
+
+    if (this.host.authState !== "loading") {
+      ensureViewsStylesheet();
+    }
+    if (this.taskPane) {
+      this.taskPane.element.hidden =
+        !hasWorkspace || !isTaskPaneView(this.activeView);
+    }
+
+    root.innerHTML = "";
+
+    const wsSelect = hasWorkspace
+      ? el(
+          "select",
+          {
+            cls: "prood-select prood-ws-select",
+            attrs: {
+              "aria-label": t("aria.workspaceSelect"),
+              "data-workspace-select": true,
+            },
+            on: {
+              change: (event) =>
+                void this.selectWorkspace(
+                  (event.target as HTMLSelectElement).value as WorkspaceId,
+                ),
+            },
+          },
+          ...memberships.map((membership) =>
+            el("option", {
+              val: membership.workspaceId,
+              selected: membership.workspaceId === this.activeWorkspaceId,
+              text: t("auth.workspaceItem", {
+                name: membership.workspaceName,
+                slug: membership.workspaceSlug,
+                role: t(`role.${membership.role}`),
+              }),
+            }),
+          ),
+        )
+      : null;
+
+    const nav = el(
+      "nav",
+      { cls: "prood-nav", attrs: { "aria-label": t("aria.mainNavigation") } },
+      ...(hasWorkspace
+        ? [
+            ...SHELL_VIEWS.map((view) =>
+              el("button", {
+                cls:
+                  this.activeView === view
+                    ? "prood-nav-btn is-active"
+                    : "prood-nav-btn",
+                attrs: {
+                  "data-nav-view": view,
+                  ...(this.activeView === view
+                    ? { "aria-current": "page" }
+                    : {}),
+                },
+                text: t(`nav.${view}`),
+                on: { click: () => this.switchView(view) },
+              }),
+            ),
+            el("a", {
+              cls: "prood-nav-btn",
+              attrs: {
+                href: this.activeProjectId
+                  ? `/projects/${encodeURIComponent(this.activeProjectId)}/automation`
+                  : `/automation?workspace=${encodeURIComponent(this.activeWorkspaceId ?? "")}`,
+              },
+              text: "Automation",
+            }),
+          ]
+        : []),
+    );
+
+    const actions = el(
+      "div",
+      { cls: "prood-actions" },
+      hasWorkspace
+        ? el(
+            "button",
+            {
+              type: "button",
+              cls: "prood-btn-secondary",
+              attrs: { "data-open-search": true },
+              on: { click: () => void this.openSearch() },
+            },
+            `${t("nav.search")} `,
+            el("kbd", { cls: "prood-kbd", text: t("nav.searchShortcut") }),
+          )
+        : null,
+      hasSession
+        ? el("button", {
+            cls: "prood-btn-secondary",
+            disabled: this.host.signingOut,
+            text: this.host.signingOut
+              ? t("auth.signingOut")
+              : t("auth.signOutButton"),
+            on: { click: () => void this.host.signOut() },
+          })
+        : null,
+      this.createThemeToggle(),
+      this.createLocaleToggle(),
+    );
+
+    const header = el(
+      "header",
+      { cls: "prood-header" },
+      el(
+        "div",
+        { cls: "prood-brand-group" },
+        el("div", { cls: "prood-brand", text: t("app.name") }),
+        wsSelect,
+      ),
+      nav,
+      actions,
+    );
+
+    const main = el("main", { cls: "prood-main" });
+
+    if (this.host.authState === "loading") {
+      main.appendChild(loadingEl(t));
+      root.append(header, main);
+      return;
+    }
+
+    if (this.host.authState === "unauthenticated") {
+      if (this.host.loginFormMod) {
+        if (!this.host.loginFormEl) {
+          this.host.loginFormEl =
+            new this.host.loginFormMod.ProodLoginFormElement();
+        }
+        this.host.loginFormEl.setI18n(this.host.i18n);
+        main.appendChild(this.host.loginFormEl);
+      } else {
+        main.appendChild(loadingEl(t));
+        void this.ensureLoginForm();
+      }
+      root.append(header, main);
+      return;
+    }
+
+    if (this.host.sessionProfile) {
+      const user = this.host.sessionProfile.user;
+      if (this.host.signOutError) {
+        main.appendChild(
+          el("p", {
+            cls: "prood-auth-feedback",
+            attrs: { role: "alert", "data-signout-error": true },
+            text: this.host.signOutError,
+          }),
+        );
+      }
+
+      if (isConsent) {
+        if (!this.host.consentViewMod) {
+          main.appendChild(loadingEl(t));
+          void this.host.ensureConsentView().then(() => this.render());
+        } else {
+          const signedQuery =
+            typeof window !== "undefined"
+              ? this.signedOAuthQuery()
+              : undefined;
+          if (signedQuery) {
+            const { clientId } = this.host.consentViewMod.parseConsentQuery(
+              signedQuery,
+            );
+            if (clientId && this.host.consentClientFetchedFor !== clientId) {
+              this.host.consentClientFetchedFor = clientId;
+              void this.host.consentViewMod
+                .fetchConsentClientName(clientId)
+                .then((name) => {
+                  if (name) {
+                    this.host.consentClientName = name;
+                    this.render();
+                  }
+                });
+            }
+          }
+          main.appendChild(
+            this.host.consentViewMod.renderConsentView({
+              i18n: this.host.i18n,
+              signedQuery: signedQuery ?? "",
+              clientName: this.host.consentClientName,
+              error: this.host.consentError,
+              submitting: this.host.consentSubmitting,
+              onApprove: () => void this.host.submitConsent(true),
+              onDeny: () => void this.host.submitConsent(false),
+            }),
+          );
+        }
+        root.append(header, main);
+        return;
+      }
+
+      main.appendChild(
+        el("p", {
+          cls: "prood-identity-bar",
+          text: t("auth.signedInAs", {
+            name: user.displayName,
+            email: user.email,
+          }),
+        }),
+      );
+
+      if (memberships.length === 0 || isInvite) {
+        main.setAttribute("aria-label", t("aria.taskList"));
+        if (this.emptyViewMod) {
+          if (isInvite) {
+            main.appendChild(
+              this.emptyViewMod.renderAuthenticatedInviteRoute({
+                i18n: this.host.i18n,
+                userEmail: user.email,
+                onLeave: () => void this.host.refreshSession(),
+              }),
+            );
+          } else {
+            main.append(
+              ...this.emptyViewMod.renderEmptyWorkspaceView(
+                this.host.i18n,
+                {
+                  canCreateWorkspace: Boolean(user.isInstanceAdmin),
+                  onWorkspaceCreated: () => void this.host.refreshSession(),
+                },
+              ),
+            );
+          }
+        } else {
+          main.appendChild(loadingEl(t));
+          void this.ensureEmptyWorkspaceView();
+        }
+        root.append(header, main);
+        return;
+      }
+
+      const content = el("div", { cls: "prood-content-pane" });
+      const activeProject =
+        this.projects.find((project) => project.id === this.activeProjectId) ??
+        null;
+
+      if (
+        activeProject &&
+        isProjectView(this.activeView)
+      ) {
+        content.appendChild(this.renderViewTabs(activeProject));
+      }
+
+      if (this.workspaceLoadError) {
+        content.appendChild(alertBanner(this.workspaceLoadError)!);
+      } else if (this.loadingWorkspace && this.projects.length === 0) {
+        content.appendChild(loadingEl(t));
+      } else if (
+        !activeProject &&
+        this.activeView !== "settings" &&
+        this.activeView !== "audit" &&
+        this.activeView !== "notes" &&
+        !isWorkbenchView(this.activeView)
+      ) {
+        content.appendChild(
+          el(
+            "section",
+            { cls: "prood-empty" },
+            el("p", { text: t("project.selectPrompt") }),
+          ),
+        );
+      } else if (isWorkbenchView(this.activeView) && this.activeWorkspaceId) {
+        if (!this.wbMod) {
+          void this.ensureWorkbench();
+          content.appendChild(loadingEl(t));
+        } else {
+          content.appendChild(
+            this.wbMod.renderWorkbenchView({
+              mode: this.activeView,
+              workspaceId: this.activeWorkspaceId,
+              userId: user.id,
+              i18n: this.host.i18n,
+              onOpenTask: (taskId) => void this.openTaskPane(taskId),
+              onNavigate: (view) => this.switchView(view),
+            }),
+          );
+        }
+      } else if (this.activeView === "audit") {
+        content.appendChild(this.mountAuditViewer() ?? loadingEl(t));
+      } else if (this.activeView === "settings") {
+        if (!this.renderSettingsFn) {
+          void this.ensureSettingsPanel();
+          content.appendChild(loadingEl(t));
+        } else {
+          content.appendChild(
+            this.renderSettingsFn({
+              userId: user.id,
+              workspaceRole: activeMembership?.role ?? null,
+              workspaceId: this.activeWorkspaceId ?? undefined,
+              isInstanceAdmin: Boolean(user.isInstanceAdmin),
+              onRefreshSession: () => void this.host.refreshSession(),
+              onReloadWorkspace: () => {
+                if (this.activeWorkspaceId) {
+                  void this.loadWorkspaceData(this.activeWorkspaceId, true);
+                }
+              },
+              workspaceSettings: this.workspaceSettings,
+              project: activeProject,
+              devSettings: this.activeDevSettings,
+              i18n: this.host.i18n,
+              savingWorkspace: this.savingWorkspaceSettings,
+              savingProject: this.savingProjectSettings,
+              workspaceNotice: this.workspaceSettingsNotice,
+              workspaceError: this.workspaceSettingsError,
+              projectNotice: this.projectSettingsNotice,
+              projectError: this.projectSettingsError,
+              prefixDraft: this.devPrefixDraft,
+              startStatusDraft: this.devStartStatusDraft,
+              workspaceDevDraft: this.wsDevEnabledDraft,
+              onPrefixDraftChange: (value) => {
+                this.devPrefixDraft = value;
+                this.devPrefixDirty = true;
+              },
+              onStartStatusDraftChange: (value) => {
+                this.devStartStatusDraft = value;
+                this.devStartStatusDirty = true;
+              },
+              onWorkspaceDevDraftChange: (value) => {
+                this.wsDevEnabledDraft = value;
+              },
+              onSaveWorkspaceSettings: (value) =>
+                void this.handleSaveWorkspaceSettings(value),
+              onEnableDevProject: (prefix, startStatusId) =>
+                void this.submitProjectDevSettings(
+                  "enable",
+                  prefix,
+                  startStatusId,
+                ),
+              onUpdateDevProjectSettings: (prefix, startStatusId) =>
+                void this.submitProjectDevSettings(
+                  "update",
+                  prefix,
+                  startStatusId,
+                ),
+            }),
+          );
+        }
+      } else if (this.activeView === "board") {
+        if (activeProject && !this.renderBoardFn) {
+          void this.ensureBoard();
+          content.appendChild(loadingEl(t));
+        } else if (activeProject && this.renderBoardFn) {
+          content.appendChild(
+            this.renderBoardFn({
+              project: activeProject,
+              tasks: this.tasks,
+              i18n: this.host.i18n,
+              loadError: this.taskLoadError,
+              selectedTaskId: this.activeTaskId,
+              onSelectTask: (taskId) => void this.openTaskPane(taskId),
+              onRefresh: () => {
+                if (this.activeProjectId) {
+                  void this.loadProjectData(this.activeProjectId);
+                }
+              },
+            }),
+          );
+        }
+      } else if (isScheduleView(this.activeView)) {
+        if (activeProject && !this.renderTimelineFn) {
+          void this.ensureTimeline();
+          content.appendChild(loadingEl(t));
+        } else if (activeProject && this.renderTimelineFn) {
+          content.appendChild(
+            this.renderTimelineFn({
+              mode: this.activeView,
+              project: activeProject,
+              tasks: this.tasks,
+              workspaceTimezone: this.workspaceSettings?.timezone ?? "UTC",
+              canWrite:
+                activeProject.myRole === "admin" ||
+                activeProject.myRole === "member",
+              i18n: this.host.i18n,
+              filters: this.taskFilters,
+              onFiltersChange: (filters) => this.setTaskFilters(filters),
+              onResetFilters: () =>
+                this.setTaskFilters({ ...DEFAULT_TASK_FILTERS }),
+              onSelectTask: (taskId) => void this.openTaskPane(taskId),
+              onTaskUpdated: (task) => void this.handlePaneTaskSaved(task),
+              onConflictReload: () => {
+                if (this.activeProjectId) {
+                  void this.loadProjectData(this.activeProjectId);
+                }
+              },
+            }),
+          );
+        }
+      } else if (this.activeView === "dashboard") {
+        if (activeProject && !this.renderDashboardFn) {
+          void this.ensureDashboard();
+          content.appendChild(loadingEl(t));
+        } else if (activeProject && this.renderDashboardFn) {
+          content.appendChild(
+            this.renderDashboardFn({
+              projectId: activeProject.id,
+              t: (key, params) =>
+                this.host.i18n.t(key as MessageKey, params),
+              onDrilldown: (filters) => this.setTaskFilters(filters, true),
+            }),
+          );
+        }
+      } else if (this.activeView === "notes") {
+        const wsId = this.activeWorkspaceId;
+        const wsRole =
+          this.host.sessionProfile?.memberships.find(
+            (membership) => membership.workspaceId === wsId,
+          )?.role ?? "viewer";
+        const canWrite = activeProject
+          ? activeProject.myRole === "admin" ||
+            activeProject.myRole === "member"
+          : wsRole === "admin" || wsRole === "member";
+        if (wsId && !this.renderKnowledgeFn) {
+          void this.ensureKnowledge();
+          content.appendChild(loadingEl(t));
+        } else if (wsId && this.renderKnowledgeFn) {
+          content.appendChild(
+            this.renderKnowledgeFn({
+              workspaceId: wsId,
+              projectId: activeProject?.id ?? null,
+              canWrite,
+              locale: this.host.i18n.getLocale(),
+              t: (key, params) =>
+                this.host.i18n.t(key as MessageKey, params),
+              onOpenTask: (taskId) => this.openTaskPane(taskId),
+            }),
+          );
+        }
+      } else {
+        if (activeProject && !this.renderTaskListFn) {
+          void this.ensureTaskList();
+          content.appendChild(loadingEl(t));
+        } else if (activeProject && this.renderTaskListFn) {
+          content.appendChild(
+            this.renderTaskListFn({
+              project: activeProject,
+              tasks: this.tasks,
+              i18n: this.host.i18n,
+              draftTitle: this.taskTitleDraft,
+              draftStatusId: this.taskStatusDraft,
+              creating: this.creatingTask,
+              createError: this.taskCreateError,
+              createNotice: this.taskCreateNotice,
+              loadError: this.taskLoadError,
+              highlightedTaskId: this.highlightedTaskId,
+              filters: this.taskFilters,
+              selectedTaskId: this.activeTaskId,
+              onFiltersChange: (filters) => this.setTaskFilters(filters),
+              onResetFilters: () =>
+                this.setTaskFilters({ ...DEFAULT_TASK_FILTERS }),
+              onSelectTask: (taskId) => void this.openTaskPane(taskId),
+              onDraftChange: (title, statusId) => {
+                this.taskTitleDraft = title;
+                this.taskStatusDraft = statusId;
+              },
+              onSubmitCreate: (title, statusId) =>
+                void this.handleCreateTask(title, statusId),
+            }),
+          );
+        }
+      }
+
+      main.appendChild(
+        el(
+          "div",
+          {
+            cls: "prood-workspace-layout",
+            attrs: {
+              "data-sidebar-width": this.sidebarWidth,
+              "data-sidebar-collapsed": String(this.sidebarCollapsed),
+            },
+          },
+          this.renderSidebar(activeMembership?.role ?? null),
+          content,
+        ),
+      );
+      main.appendChild(
+        el("div", {
+          cls: "prood-sr-only",
+          attrs: {
+            "aria-live": "polite",
+            "aria-atomic": "true",
+            "data-live-region": true,
+          },
+          text: this.liveNotice,
+        }),
+      );
+    }
+
+    root.append(header, main);
+    this.rtMod?.restoreFocusState(root, savedFocus);
+  }
+
+  private signedOAuthQuery(): string | undefined {
+    if (typeof window === "undefined") return undefined;
+    const params = new URLSearchParams(window.location.search);
+    const clientId = params.get("client_id");
+    const sig = params.get("sig");
+    if (!clientId || !sig) return undefined;
+    return window.location.search.replace(/^\?/, "");
+  }
+
+  private renderViewTabs(project: ProjectDto): HTMLElement {
+    return renderProjectViewTabs({
+      i18n: this.host.i18n,
+      tabs: this.viewTabs.filter((tab) => tab.projectId === project.id),
+      activeView: isProjectView(this.activeView) ? this.activeView : "list",
+      activeCustomTabId: this.activeCustomViewTabId,
+      canManage: project.myRole !== "viewer",
+      loading: this.viewTabsLoading,
+      error: this.viewTabsError,
+      formOpen: this.viewTabFormOpen,
+      nameDraft: this.viewTabNameDraft,
+      kindDraft: this.viewTabKindDraft,
+      saveFilters: this.viewTabSaveFilters,
+      makeDefault: this.viewTabMakeDefault,
+      renamingTabId: this.renamingViewTabId,
+      renameDraft: this.renameViewTabDraft,
+      submitting: this.viewTabSubmitting,
+      onSelectBuiltin: (kind) => this.selectBuiltinView(kind),
+      onSelectTab: (tab) => this.selectCustomViewTab(tab),
+      onToggleForm: () => {
+        this.viewTabFormOpen = !this.viewTabFormOpen;
+        this.viewTabsError = "";
+        this.render();
+      },
+      onNameChange: (name) => {
+        this.viewTabNameDraft = name;
+      },
+      onKindChange: (kind) => {
+        this.viewTabKindDraft = kind;
+      },
+      onSaveFiltersChange: (checked) => {
+        this.viewTabSaveFilters = checked;
+      },
+      onMakeDefaultChange: (checked) => {
+        this.viewTabMakeDefault = checked;
+      },
+      onSubmit: () => void this.submitCreateViewTab(),
+      onCancelForm: () => {
+        this.viewTabFormOpen = false;
+        this.viewTabNameDraft = "";
+        this.viewTabsError = "";
+        this.render();
+      },
+      onStartRename: (tab) => {
+        this.renamingViewTabId = tab.id;
+        this.renameViewTabDraft = tab.name;
+        this.viewTabsError = "";
+        this.render();
+      },
+      onRenameDraftChange: (name) => {
+        this.renameViewTabDraft = name;
+      },
+      onRenameSubmit: (tab) => void this.submitRenameViewTab(tab),
+      onCancelRename: () => {
+        this.renamingViewTabId = null;
+        this.renameViewTabDraft = "";
+        this.render();
+      },
+      onMove: (tab, direction) => void this.moveViewTab(tab, direction),
+      onMakeDefault: (tab) => void this.makeViewTabDefault(tab),
+      onDelete: (tab) => void this.removeViewTab(tab),
+    });
+  }
+
+  private renderSidebar(wsRole: WorkspaceRole | null): HTMLElement {
+    const t = this.host.i18n.t;
+    const themeToggle = this.createThemeToggle();
+    const localeToggle = this.createLocaleToggle();
+    if (!this.sidebarMod) {
+      void this.ensureSidebar();
+      return el(
+        "aside",
+        {
+          cls: "prood-sidebar",
+          attrs: {
+            "aria-label": t("aria.projectList"),
+            "data-sidebar-width": this.sidebarWidth,
+            "data-sidebar-collapsed": String(this.sidebarCollapsed),
+          },
+        },
+        loadingEl(t),
+        el(
+          "div",
+          { cls: "prood-sidebar-footer" },
+          themeToggle,
+          localeToggle,
+        ),
+      );
+    }
+    const isPendingDevRetry =
+      this.pendingDevProjectId !== null &&
+      this.pendingDevWorkspaceId === this.activeWorkspaceId;
+    return this.sidebarMod.renderProjectSidebar({
+      i18n: this.host.i18n,
+      role: wsRole,
+      projects: this.projects,
+      activeProjectId: this.activeProjectId,
+      pendingDevRetry: isPendingDevRetry,
+      newProjectOpen: this.newProjectOpen,
+      newProjectName: this.newProjectName,
+      newProjectVisibility: this.newProjectVisibility,
+      newProjectEnableDev: this.newProjectEnableDev,
+      newProjectPrefix: this.newProjectPrefix,
+      creatingProject: this.creatingProject,
+      newProjectError: this.newProjectError,
+      workspaceDevEnabled: Boolean(
+        this.workspaceSettings?.devProjectsEnabled,
+      ),
+      sidebarWidth: this.sidebarWidth,
+      sidebarCollapsed: this.sidebarCollapsed,
+      themeToggle,
+      localeToggle,
+      onToggleNewProject: () => {
+        this.newProjectOpen = !this.newProjectOpen;
+        this.newProjectError = "";
+        if (!this.newProjectOpen) {
+          this.pendingDevProjectId = null;
+          this.pendingDevWorkspaceId = null;
+        }
+        this.render();
+      },
+      onSelectProject: (projectId) => void this.selectProject(projectId, false),
+      onNewProjectSubmit: () => void this.handleCreateProject(),
+      onCancelNewProject: () => {
+        this.resetNewProjectDraft();
+        this.render();
+      },
+      onNameChange: (name) => {
+        this.newProjectName = name;
+      },
+      onVisibilityChange: (visibility) => {
+        this.newProjectVisibility = visibility;
+      },
+      onDevToggle: (enabled) => {
+        this.newProjectEnableDev = enabled;
+      },
+      onPrefixChange: (prefix) => {
+        this.newProjectPrefix = prefix;
+      },
+      onToggleSidebar: () => this.toggleSidebar(),
+      onSidebarWidthChange: (width) => this.applySidebarWidthChange(width),
+      onSidebarWidthCommit: (width) => this.commitSidebarWidth(width),
+    });
+  }
+
+  private createThemeToggle(): HTMLButtonElement {
+    const button = el("button", {
+      type: "button",
+      cls: "prood-btn-secondary prood-theme-toggle",
+      attrs: { "data-theme-toggle": true },
+    });
+    button.addEventListener("click", () => this.applyThemeToggle());
+    this.updateThemeToggle(button);
+    return button;
+  }
+
+  private updateThemeToggle(button: HTMLButtonElement): void {
+    const theme = getTheme();
+    const t = this.host.i18n.t;
+    button.setAttribute("data-theme-state", theme);
+    button.setAttribute("aria-pressed", String(theme === "dark"));
+    button.setAttribute(
+      "aria-label",
+      t(theme === "dark" ? "theme.toggleToLight" : "theme.toggleToDark"),
+    );
+    button.textContent = t(theme === "dark" ? "theme.dark" : "theme.light");
+  }
+
+  syncThemeToggles(): void {
+    const root = this.host.ensureMountNodes();
+    if (!root) return;
+    root
+      .querySelectorAll<HTMLButtonElement>("[data-theme-toggle]")
+      .forEach((button) => this.updateThemeToggle(button));
+  }
+
+  private createLocaleToggle(): HTMLButtonElement {
+    const button = el("button", {
+      type: "button",
+      cls: "prood-btn-secondary prood-locale-toggle",
+      attrs: { "data-locale-toggle": true },
+    });
+    button.addEventListener("click", () => void this.applyLocaleToggle());
+    this.updateLocaleToggle(button);
+    return button;
+  }
+
+  private updateLocaleToggle(button: HTMLButtonElement): void {
+    const isJapanese = this.host.i18n
+      .getLocale()
+      .toLowerCase()
+      .startsWith("ja");
+    const target = isJapanese ? "en" : "ja";
+    button.textContent = isJapanese ? "EN" : "JA";
+    button.setAttribute(
+      "aria-label",
+      this.host.i18n.t(
+        target === "ja" ? "locale.switchToJapanese" : "locale.switchToEnglish",
+      ),
+    );
+    button.setAttribute("data-locale-state", this.host.i18n.getLocale());
+  }
+
+  syncLocaleToggles(): void {
+    const root = this.host.ensureMountNodes();
+    if (!root) return;
+    root
+      .querySelectorAll<HTMLButtonElement>("[data-locale-toggle]")
+      .forEach((button) => this.updateLocaleToggle(button));
+  }
+
+  private handleGlobalKeydown(keydown: KeyboardEvent): void {
+    if (isImeComposing(keydown)) return;
+    if (
+      this.host.authState !== "authenticated" ||
+      this.isSpecialRoute() ||
+      !this.activeWorkspaceId
+    ) {
+      return;
+    }
+    const key = keydown.key;
+    const isPlainShortcut =
+      !keydown.metaKey && !keydown.ctrlKey && !keydown.altKey;
+    if (
+      (keydown.metaKey || keydown.ctrlKey) &&
+      !keydown.altKey &&
+      key.toLowerCase() === "k"
+    ) {
+      keydown.preventDefault();
+      void this.openSearch();
+      return;
+    }
+    if (
+      isPlainShortcut &&
+      key === "Escape" &&
+      !keydown.defaultPrevented &&
+      !(keydown.target as Element | null)?.closest?.("dialog, [role='dialog']") &&
+      this.taskPane &&
+      !this.taskPane.element.hidden
+    ) {
+      keydown.preventDefault();
+      this.closeTaskPane();
+      return;
+    }
+    if (isEditableTarget(keydown.target)) return;
+    if (!isPlainShortcut) return;
+    const lower = key.toLowerCase();
+    if (key === "/") {
+      keydown.preventDefault();
+      void this.openSearch();
+    } else if (lower === "b") {
+      keydown.preventDefault();
+      this.switchView("board");
+    } else if (lower === "l") {
+      keydown.preventDefault();
+      this.switchView("list");
+    } else if (lower === "d") {
+      keydown.preventDefault();
+      this.switchView("dashboard");
+    } else if (lower === "j" || lower === "k") {
+      keydown.preventDefault();
+      this.moveTaskSelection(lower === "j" ? 1 : -1);
+    } else if (
+      key === "Enter" &&
+      !keydown.defaultPrevented &&
+      this.activeTaskId &&
+      !this.taskPane &&
+      this.getNavigableTasks().some(
+        (task) => task.id === this.activeTaskId,
+      ) &&
+      !(keydown.target as Element | null)?.closest?.(
+        'button, a, summary, [role="button"], [role="link"], [data-task-row], [data-board-card]',
+      )
+    ) {
+      keydown.preventDefault();
+      void this.openTaskPane(this.activeTaskId);
+    }
+  }
+
+  async openSearch(): Promise<void> {
+    if (
+      this.host.authState !== "authenticated" ||
+      this.isSpecialRoute() ||
+      !this.activeWorkspaceId
+    ) {
+      return;
+    }
+    this.host.ensureMountNodes();
+    const palette = await this.ensureSearchPalette();
+    palette?.open();
+  }
+
+  private syncRealtime(): void {
+    const wsId =
+      this.host.authState === "authenticated" && !this.isSpecialRoute()
+        ? this.activeWorkspaceId
+        : null;
+    if (!wsId) {
+      this.realtime?.close();
+      return;
+    }
+    if (this.realtime) {
+      this.realtime.connect(wsId);
+      return;
+    }
+    if (!this.realtimeLoadPromise && typeof EventSource === "function") {
+      this.realtimeLoadPromise = import("./realtime.js")
+        .then((mod) => {
+          this.rtMod = mod;
+          this.realtime = mod.createShellRealtimeController({
+            getActiveWorkspaceId: () => this.activeWorkspaceId,
+            getActiveProjectId: () => this.activeProjectId,
+            getTasks: () => this.tasks,
+            setTasks: (tasks, highlightedTaskId, liveNotice) => {
+              this.tasks = tasks;
+              if (highlightedTaskId !== undefined) {
+                this.highlightedTaskId = highlightedTaskId;
+              }
+              if (liveNotice !== undefined) {
+                this.liveNotice = liveNotice;
+              }
+              this.render();
+            },
+            pushPendingEvent: (event) => {
+              this.pendingRtEvents?.push(event);
+            },
+            reloadWorkspace: (id) => void this.loadWorkspaceData(id, true),
+            reloadProject: (id) => void this.loadProjectData(id),
+            refreshSession: () => void this.host.refreshSession(),
+            formatTaskNotice: (title) =>
+              this.host.i18n.t("realtime.taskUpdated", { title }),
+            onTaskChange: (event) => {
+              this.taskPane?.handleRealtimeEvent(event);
+              if (
+                event.eventType.indexOf("task.approval.") === 0 &&
+                this.activeProjectId &&
+                (this.activeView === "list" || this.activeView === "board")
+              ) {
+                return "reload";
+              }
+              return event.eventType.indexOf("task.") === 0 &&
+                this.shouldFilterTasksForActiveView()
+                ? "reload"
+                : undefined;
+            },
+            onResync: () => {
+              void this.taskPane?.syncFromServer();
+            },
+          });
+          if (
+            this.host.authState === "authenticated" &&
+            this.activeWorkspaceId
+          ) {
+            this.realtime.connect(this.activeWorkspaceId);
+          }
+        })
+        .finally(() => {
+          this.realtimeLoadPromise = null;
+        });
+    }
+  }
+
+  private ensureCopySupport(): Promise<void> {
+    if (this.clipboardReady) return Promise.resolve();
+    if (!this.clipboardLoadPromise) {
+      this.clipboardLoadPromise = import("./clipboard.js")
+        .then((mod) => {
+          mod.ensureCopyCommandListener(() => ({
+            copied: this.host.i18n.t("copy.copied"),
+            failed: this.host.i18n.t("copy.failed"),
+          }));
+          this.clipboardReady = true;
+        })
+        .finally(() => {
+          this.clipboardLoadPromise = null;
+        });
+    }
+    return this.clipboardLoadPromise;
+  }
+
+  private ensureLoginForm(): Promise<void> {
+    if (this.host.loginFormMod) return Promise.resolve();
+    return this.loadLazy("lf", async () => {
+      const [mod] = await Promise.all([
+        import("./login-form.js"),
+        this.host.ensureViewMessages(),
+      ]);
+      mod.registerProodLoginForm();
+      this.host.loginFormMod = mod;
+    });
+  }
+
+  private loadLazy(key: string, loader: () => Promise<void>): Promise<void> {
+    let pending = this.lazyLoads.get(key);
+    if (!pending) {
+      pending = loader().finally(() => {
+        this.lazyLoads.delete(key);
+      });
+      this.lazyLoads.set(key, pending);
+    }
+    return pending.then(() => {
+      this.render();
+    });
+  }
+
+  private ensureSidebar(): Promise<void> {
+    if (this.sidebarMod) return Promise.resolve();
+    return this.loadLazy("sb", async () => {
+      const [mod] = await Promise.all([
+        import("./project-sidebar.js"),
+        this.host.ensureViewMessages(),
+      ]);
+      this.sidebarMod = mod;
+    });
+  }
+
+  private ensureEmptyWorkspaceView(): Promise<void> {
+    if (this.emptyViewMod) return Promise.resolve();
+    return this.loadLazy("ev", async () => {
+      const [mod] = await Promise.all([
+        import("./empty-workspace-view.js"),
+        this.host.ensureViewMessages(),
+      ]);
+      this.emptyViewMod = mod;
+    });
+  }
+
+  private ensureTaskList(): Promise<void> {
+    if (this.renderTaskListFn) {
+      void this.ensureCopySupport();
+      return Promise.resolve();
+    }
+    return this.loadLazy("tl", async () => {
+      const [mod] = await Promise.all([
+        import("./task-list.js"),
+        this.host.ensureViewMessages(),
+        this.ensureCopySupport(),
+        this.ensureSidebar(),
+      ]);
+      this.renderTaskListFn = mod.renderTaskListView;
+    });
+  }
+
+  private ensureBoard(): Promise<void> {
+    if (this.renderBoardFn) return Promise.resolve();
+    return this.loadLazy("bd", async () => {
+      const [mod] = await Promise.all([
+        import("./task-board.js"),
+        this.host.ensureViewMessages(),
+        this.ensureSidebar(),
+      ]);
+      this.renderBoardFn = mod.renderBoardView;
+    });
+  }
+
+  private ensureDashboard(): Promise<void> {
+    if (this.renderDashboardFn) return Promise.resolve();
+    return this.loadLazy("db", async () => {
+      const [mod] = await Promise.all([
+        import("./dashboard-view.js"),
+        this.host.ensureViewMessages(),
+      ]);
+      await mod.ensureDashboardFeature();
+      this.renderDashboardFn = mod.renderDashboardView;
+    });
+  }
+
+  private ensureKnowledge(): Promise<void> {
+    if (this.renderKnowledgeFn) return Promise.resolve();
+    return this.loadLazy("kn", async () => {
+      const [mod] = await Promise.all([
+        import("./knowledge-view.js"),
+        this.host.ensureViewMessages(),
+      ]);
+      await mod.ensureKnowledgeFeature();
+      this.renderKnowledgeFn = mod.renderKnowledgeView;
+    });
+  }
+
+  private ensureTimeline(): Promise<void> {
+    if (this.renderTimelineFn) return Promise.resolve();
+    return this.loadLazy("tm", async () => {
+      const [mod] = await Promise.all([
+        import("./timeline-view.js"),
+        this.host.ensureViewMessages(),
+        this.ensureSidebar(),
+      ]);
+      await mod.ensureTimelineFeature();
+      this.renderTimelineFn = mod.renderTimelineView;
+    });
+  }
+
+  private ensureWorkbench(): Promise<void> {
+    if (this.wbMod) return Promise.resolve();
+    return this.loadLazy("wb", async () => {
+      const [mod] = await Promise.all([
+        import("./workbench-view.js"),
+        this.host.ensureViewMessages(),
+      ]);
+      await mod.ensureWorkbenchFeature();
+      this.wbMod = mod;
+    });
+  }
+
+  private ensureActiveView(): Promise<void> {
+    const view = this.activeView;
+    if (isWorkbenchView(view)) return this.ensureWorkbench();
+    if (view === "settings") return this.ensureSettingsPanel();
+    if (view === "audit") return this.ensureAuditViewer();
+    if (view === "board") return this.ensureBoard();
+    if (view === "dashboard") return this.ensureDashboard();
+    if (view === "notes") return this.ensureKnowledge();
+    if (isScheduleView(view)) return this.ensureTimeline();
+    return this.ensureTaskList();
+  }
+
+  private async ensureTaskPane(taskId: TaskPublicId): Promise<void> {
+    const project =
+      this.projects.find((item) => item.id === this.activeProjectId) ??
+      this.projects[0];
+    if (!project || this.activeTaskId !== taskId) return;
+    if (this.taskPane && this.taskPaneTaskId === taskId) return;
+    const seq = ++this.taskPaneSeq;
+    const [mod] = await Promise.all([
+      import("./task-pane.js"),
+      this.host.ensureViewMessages(),
+      this.ensureCopySupport(),
+    ]);
+    if (
+      seq !== this.taskPaneSeq ||
+      typeof document === "undefined" ||
+      !this.host.isConnected ||
+      this.activeTaskId !== taskId ||
+      !this.projects.some((item) => item.id === project.id)
+    ) {
+      return;
+    }
+    this.disposeTaskPane();
+    this.taskPane = new mod.TaskPaneController({
+      taskId,
+      project,
+      projects: this.projects,
+      getProjects: () => this.projects,
+      getTasks: () => this.tasks,
+      i18n: this.host.i18n,
+      canWrite: project.myRole !== "viewer",
+      currentUserId: this.host.sessionProfile?.user.id ?? null,
+      isWorkspaceAdmin:
+        this.host.sessionProfile?.memberships.find(
+          (membership) => membership.workspaceId === this.activeWorkspaceId,
+        )?.role === "admin",
+      onClose: () => this.closeTaskPane(),
+      onTaskSaved: (task, moved) => void this.handlePaneTaskSaved(task, moved),
+      onTaskDeleted: (deletedId) => void this.handlePaneTaskDeleted(deletedId),
+      onOpenTask: (nextId) => void this.openTaskPane(nextId),
+      onCopyCreated: (task) => void this.handlePaneCopyCreated(task),
+      onSubtaskCreated: () => {
+        if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
+      },
+    });
+    this.taskPaneTaskId = taskId;
+    this.taskPane.element.hidden =
+      this.host.authState !== "authenticated" ||
+      this.isSpecialRoute() ||
+      !isTaskPaneView(this.activeView);
+    this.host.appendChild(this.taskPane.element);
+  }
+
+  private disposeTaskPane(): void {
+    this.taskPaneSeq += 1;
+    this.taskPane?.destroy();
+    this.taskPane = null;
+    this.taskPaneTaskId = null;
+  }
+
+  async openTaskPane(taskId: TaskPublicId): Promise<void> {
+    if (
+      this.taskPane &&
+      this.taskPaneTaskId !== taskId &&
+      this.taskPane.hasUnsavedChanges()
+    ) {
+      return;
+    }
+    if (this.activeTaskId !== taskId) {
+      this.activeTaskId = taskId;
+      this.syncUrlState();
+      this.render();
+    }
+    await this.ensureTaskPane(taskId);
+  }
+
+  private closeTaskPane(): void {
+    this.disposeTaskPane();
+    if (this.activeTaskId) {
+      this.activeTaskId = null;
+      this.syncUrlState();
+      this.render();
+    }
+  }
+
+  private getNavigableTasks(): readonly TaskDto[] {
+    if (this.activeView === "board") {
+      const topLevel = this.tasks.filter((task) => task.parentTaskId === null);
+      const project = this.projects.find(
+        (item) => item.id === this.activeProjectId,
+      );
+      if (!project) return topLevel;
+      const order = new Map<string, number>();
+      [...project.statuses]
+        .sort((a, b) => a.position - b.position)
+        .forEach((status, index) => order.set(status.id, index));
+      const fallback = order.size;
+      return [...topLevel].sort((a, b) => {
+        const colA =
+          a.statusId !== null ? (order.get(a.statusId) ?? fallback) : fallback;
+        const colB =
+          b.statusId !== null ? (order.get(b.statusId) ?? fallback) : fallback;
+        if (colA !== colB) return colA - colB;
+        if (a.sortOrder !== b.sortOrder) {
+          return a.sortOrder < b.sortOrder ? -1 : 1;
+        }
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      });
+    }
+    return this.activeView === "list" ? this.tasks : [];
+  }
+
+  private moveTaskSelection(delta: number): void {
+    const visible = this.getNavigableTasks();
+    if (visible.length === 0) return;
+    if (this.taskPane?.hasUnsavedChanges()) return;
+    const current = visible.findIndex((task) => task.id === this.activeTaskId);
+    const next =
+      current < 0
+        ? delta > 0
+          ? 0
+          : visible.length - 1
+        : Math.min(visible.length - 1, Math.max(0, current + delta));
+    const nextId = visible[next]!.id;
+    if (this.taskPane) {
+      void this.openTaskPane(nextId);
+      return;
+    }
+    this.activeTaskId = nextId;
+    this.syncUrlState();
+    this.render();
+  }
+
+  private async handlePaneTaskSaved(
+    task: TaskDto,
+    moved = false,
+  ): Promise<void> {
+    const index = this.tasks.findIndex((item) => item.id === task.id);
+    const existing = index >= 0 ? this.tasks[index] : undefined;
+    if (
+      existing &&
+      (task.version < existing.version ||
+        (task.version === existing.version &&
+          task.updatedAt < existing.updatedAt))
+    ) {
+      return;
+    }
+    if (index >= 0) this.tasks[index] = task;
+    else if (task.effectiveProjectId === this.activeProjectId) {
+      this.tasks.push(task);
+    }
+    this.highlightedTaskId = task.id;
+    if (
+      moved &&
+      task.effectiveProjectId !== this.activeProjectId &&
+      this.projects.some(
+        (project) => project.id === task.effectiveProjectId,
+      )
+    ) {
+      const targetProjectId = task.effectiveProjectId;
+      this.activeTaskId = null;
+      this.disposeTaskPane();
+      await this.selectProject(targetProjectId, false);
+      await this.openTaskPane(task.id);
+      return;
+    }
+    if (this.shouldFilterTasksForActiveView() && this.activeProjectId) {
+      await this.loadProjectData(this.activeProjectId);
+      return;
+    }
+    this.render();
+  }
+
+  private async handlePaneCopyCreated(task: TaskDto): Promise<void> {
+    const targetProjectId = task.effectiveProjectId;
+    if (targetProjectId !== this.activeProjectId) {
+      this.activeTaskId = null;
+      this.disposeTaskPane();
+      await this.selectProject(targetProjectId, false);
+    } else if (this.activeProjectId) {
+      await this.loadProjectData(this.activeProjectId);
+    }
+    await this.openTaskPane(task.id);
+  }
+
+  private async handlePaneTaskDeleted(taskId: TaskPublicId): Promise<void> {
+    this.tasks = this.tasks.filter(
+      (task) => task.id !== taskId && task.parentTaskId !== taskId,
+    );
+    this.highlightedTaskId = null;
+    this.closeTaskPane();
+    if (this.activeProjectId) await this.loadProjectData(this.activeProjectId);
+  }
+
+  private setTaskFilters(
+    filters: TaskFilterState,
+    switchToList = false,
+  ): void {
+    this.taskFilters = filters;
+    this.activeCustomViewTabId = null;
+    if (switchToList) {
+      this.activeView = "list";
+      if (!this.taskPane?.hasUnsavedChanges()) {
+        this.activeTaskId = null;
+        this.disposeTaskPane();
+      }
+      void this.ensureTaskList();
+    }
+    this.syncUrlState();
+    if (isFilterView(this.activeView) && this.activeProjectId) {
+      void this.loadProjectData(this.activeProjectId);
+    } else {
+      this.render();
+    }
+  }
+
+  private ensureSettingsPanel(): Promise<void> {
+    if (this.renderSettingsFn) return Promise.resolve();
+    return this.loadLazy("sp", async () => {
+      const [mod] = await Promise.all([
+        import("./settings-panel.js"),
+        this.host.ensureViewMessages(),
+        this.ensureSidebar(),
+      ]);
+      this.renderSettingsFn = mod.renderSettingsPanel;
+    });
+  }
+
+  private ensureAuditViewer(refreshIfLoaded = false): Promise<void> {
+    if (this.auditViewer) {
+      if (refreshIfLoaded && this.activeWorkspaceId) {
+        this.auditViewer.setContext({
+          workspaceId: this.activeWorkspaceId,
+          activeProjectId: this.activeProjectId,
+        });
+        this.auditViewer.refresh();
+      }
+      return Promise.resolve();
+    }
+    return this.loadLazy("av", async () => {
+      const [mod] = await Promise.all([
+        import("./audit-viewer.js"),
+        this.host.ensureViewMessages(),
+      ]);
+      ensureViewsStylesheet();
+      if (
+        this.activeView !== "audit" ||
+        !this.activeWorkspaceId ||
+        this.auditViewer
+      ) {
+        return;
+      }
+      this.auditViewer = mod.renderAuditViewer({
+        i18n: this.host.i18n,
+        workspaceId: this.activeWorkspaceId,
+        activeProjectId: this.activeProjectId,
+      });
+    });
+  }
+
+  private mountAuditViewer(): HTMLElement | null {
+    if (!this.auditViewer) {
+      void this.ensureAuditViewer();
+      return null;
+    }
+    if (this.activeWorkspaceId) {
+      this.auditViewer.setContext({
+        workspaceId: this.activeWorkspaceId,
+        activeProjectId: this.activeProjectId,
+      });
+    }
+    this.auditViewer.setI18n(this.host.i18n);
+    return this.auditViewer.element;
+  }
+
+  private async ensureSearchPalette(): Promise<SearchPaletteController | null> {
+    if (this.searchPalette) return this.searchPalette;
+    if (!this.searchPalettePromise) {
+      this.searchPalettePromise = Promise.all([
+        import("./search-dialog.js"),
+        this.host.ensureViewMessages(),
+        this.ensureCopySupport(),
+      ])
+        .then(([mod]) => {
+          if (typeof document === "undefined") return null;
+          const palette = new mod.SearchPaletteController({
+            getContext: () => ({
+              workspaceId: this.activeWorkspaceId,
+              activeProjectId: this.activeProjectId,
+              projects: this.projects,
+              i18n: this.host.i18n,
+            }),
+            onSelectItem: (item) => {
+              if (
+                this.taskPane &&
+                this.taskPaneTaskId !== item.task.id &&
+                this.taskPane.hasUnsavedChanges()
+              ) {
+                return;
+              }
+              this.highlightedTaskId = item.task.id;
+              this.taskFilters = { ...DEFAULT_TASK_FILTERS };
+              void this.selectProject(
+                item.task.effectiveProjectId,
+                true,
+                true,
+              ).then(() => {
+                if (
+                  this.host.isConnected &&
+                  this.highlightedTaskId === item.task.id &&
+                  this.activeProjectId === item.task.effectiveProjectId
+                ) {
+                  void this.openTaskPane(item.task.id);
+                }
+              });
+            },
+          });
+          if (
+            this.host.authState !== "authenticated" ||
+            !this.activeWorkspaceId
+          ) {
+            palette.destroy();
+            return null;
+          }
+          this.searchPalette = palette;
+          this.host.appendChild(palette.element);
+          return palette;
+        })
+        .finally(() => {
+          this.searchPalettePromise = null;
+        });
+    }
+    return this.searchPalettePromise;
+  }
+
+  private shouldFilterTasksForActiveView(): boolean {
+    if (!hasActiveTaskFilters(this.taskFilters)) return false;
+    if (isFilterView(this.activeView)) return true;
+    return this.activeView === "board" && this.activeCustomViewTabId !== null;
+  }
+
+  private clearProjectViewTabs(): void {
+    this.viewTabs = [];
+    this.viewTabsLoadedFor = null;
+    this.viewTabsError = "";
+    this.viewTabFormOpen = false;
+    this.viewTabNameDraft = "";
+    this.viewTabMakeDefault = false;
+    this.renamingViewTabId = null;
+    this.renameViewTabDraft = "";
+  }
+
+  private cancelPendingProjectMutations(): void {
+    this.createTaskSeq += 1;
+    this.projectSettingsSaveSeq += 1;
+    this.viewTabMutationSeq += 1;
+    this.viewTabsLoadSeq += 1;
+    this.creatingTask = false;
+    this.savingProjectSettings = false;
+    this.viewTabSubmitting = false;
+    this.viewTabsLoading = false;
+  }
+
+  private cancelPendingWorkspaceMutations(): void {
+    this.cancelPendingProjectMutations();
+    this.workspaceSettingsSaveSeq += 1;
+    this.createProjectSeq += 1;
+    this.savingWorkspaceSettings = false;
+    this.creatingProject = false;
+    this.pendingDevProjectId = null;
+    this.pendingDevWorkspaceId = null;
+  }
+
+  private clearFeedback(): void {
+    this.taskCreateError = "";
+    this.taskCreateNotice = "";
+    this.workspaceSettingsError = "";
+    this.workspaceSettingsNotice = "";
+    this.projectSettingsError = "";
+    this.projectSettingsNotice = "";
+    this.newProjectError = "";
+  }
+
+  private resetDevSettingsDrafts(): void {
+    this.devPrefixDraft = "";
+    this.devStartStatusDraft = "";
+    this.devPrefixDirty = false;
+    this.devStartStatusDirty = false;
+  }
+
+  private resetNewProjectDraft(): void {
+    this.newProjectOpen = false;
+    this.newProjectError = "";
+    this.pendingDevProjectId = null;
+    this.pendingDevWorkspaceId = null;
+    this.newProjectName = "";
+    this.newProjectPrefix = "";
+    this.newProjectEnableDev = false;
+    this.newProjectVisibility = "workspace";
+  }
+
+  private clearWorkspaceScopedData(): void {
+    this.projectDataSeq += 1;
+    this.auditViewer?.destroy();
+    this.auditViewer = null;
+    this.disposeTaskPane();
+    this.activeTaskId = null;
+    this.taskFilters = { ...DEFAULT_TASK_FILTERS };
+    this.pendingRtEvents = null;
+    this.activeProjectId = null;
+    this.projects = [];
+    this.workspaceSettings = null;
+    this.tasks = [];
+    this.activeDevSettings = null;
+    this.loadingWorkspace = false;
+    this.workspaceLoadError = "";
+    this.taskLoadError = "";
+    this.resetNewProjectDraft();
+    this.taskTitleDraft = "";
+    this.taskStatusDraft = "";
+    this.highlightedTaskId = null;
+    this.wsDevEnabledDraft = null;
+    this.resetDevSettingsDrafts();
+    this.clearFeedback();
+    this.searchPalette?.reset();
+  }
+
+  private resetWorkspaceState(): void {
+    this.cancelPendingWorkspaceMutations();
+    this.realtime?.close();
+    this.workspaceDataSeq += 1;
+    this.activeWorkspaceId = null;
+    this.activeView = "list";
+    this.clearWorkspaceScopedData();
+    this.viewTabs = [];
+    this.viewTabsLoadedFor = null;
+    this.viewTabsError = "";
+    this.viewTabsLoading = false;
+    this.activeCustomViewTabId = null;
+    this.wbMod?.destroyWorkbenchView();
+    this.searchPalette?.destroy();
+    this.searchPalette = null;
+  }
+
+  private applyRouteFromLocation(): void {
+    if (
+      this.host.authState !== "authenticated" ||
+      !this.host.sessionProfile
+    ) {
+      return;
+    }
+    const memberships = this.host.sessionProfile.memberships;
+    if (memberships.length === 0) return;
+    const route = parseRouteState();
+    this.routeExplicitView = route.explicitView;
+    const targetWs =
+      memberships.find(
+        (membership) => membership.workspaceId === route.workspaceId,
+      )?.workspaceId ?? memberships[0]!.workspaceId;
+    const previousView = this.activeView;
+    const previousTaskId = this.activeTaskId;
+    this.activeView = route.view;
+    this.taskFilters = route.filters;
+    this.activeTaskId = route.taskId;
+    this.activeCustomViewTabId = route.customViewTabId;
+    if (targetWs !== this.activeWorkspaceId) {
+      this.cancelPendingWorkspaceMutations();
+      this.clearWorkspaceScopedData();
+      this.activeWorkspaceId = targetWs;
+      this.activeProjectId = route.projectId;
+      this.activeCustomViewTabId = route.customViewTabId;
+      this.activeTaskId = route.taskId;
+      this.taskFilters = route.filters;
+      this.allowDefaultViewTab =
+        !route.explicitView && route.customViewTabId === null;
+      this.defaultAppliedForProject = null;
+      const taskToOpen = route.taskId;
+      void this.loadWorkspaceData(targetWs).then(() => {
+        if (taskToOpen) void this.openTaskPane(taskToOpen);
+      });
+      return;
+    }
+    if (
+      route.projectId &&
+      route.projectId !== this.activeProjectId &&
+      this.projects.some((project) => project.id === route.projectId)
+    ) {
+      const taskToOpen = route.taskId;
+      this.taskFilters = route.filters;
+      this.allowDefaultViewTab =
+        !route.explicitView && route.customViewTabId === null;
+      this.defaultAppliedForProject = null;
+      void this.selectProject(
+        route.projectId,
+        false,
+        false,
+        true,
+        route.customViewTabId,
+      ).then(() => {
+        if (taskToOpen) void this.openTaskPane(taskToOpen);
+      });
+      if (previousView !== "audit" && route.view === "audit") {
+        void this.ensureAuditViewer(true);
+      }
+      return;
+    }
+    void this.ensureActiveView();
+    if (previousView !== "audit" && route.view === "audit") {
+      void this.ensureAuditViewer(true);
+    }
+    if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
+    if (route.taskId && route.taskId !== previousTaskId) {
+      void this.openTaskPane(route.taskId);
+    } else if (!route.taskId && previousTaskId) {
+      this.closeTaskPane();
+    } else {
+      this.render();
+    }
+  }
+
+  private syncUrlState(): void {
+    if (
+      typeof window === "undefined" ||
+      this.isSpecialRoute() ||
+      !this.activeWorkspaceId ||
+      !window.history?.replaceState
+    ) {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    params.set("workspace", this.activeWorkspaceId);
+    if (this.activeProjectId) params.set("project", this.activeProjectId);
+    else params.delete("project");
+    params.set("view", this.activeView);
+    if (this.activeCustomViewTabId) {
+      params.set("viewTab", this.activeCustomViewTabId);
+    } else {
+      params.delete("viewTab");
+    }
+    if (this.activeTaskId) params.set("task", this.activeTaskId);
+    else params.delete("task");
+    const filters = this.taskFilters;
+    const setOrDelete = (key: string, value: string) => {
+      if (value === "") params.delete(key);
+      else params.set(key, value);
+    };
+    setOrDelete("status", filters.status);
+    setOrDelete("assignee", filters.assignee);
+    setOrDelete("dueBucket", filters.dueBucket);
+    setOrDelete(
+      "completion",
+      filters.completion === "all" ? "" : filters.completion,
+    );
+    if (filters.includeSubtasks) params.delete("includeSubtasks");
+    else params.set("includeSubtasks", "false");
+    setOrDelete("asOfDate", filters.asOfDate);
+    const nextHref = `${window.location.pathname}?${params.toString()}`;
+    if (`${window.location.pathname}${window.location.search}` !== nextHref) {
+      window.history.replaceState(null, "", nextHref);
+    }
+  }
+
+  private async loadWorkspaceData(
+    workspaceId: WorkspaceId,
+    silent = false,
+  ): Promise<void> {
+    const seq = ++this.workspaceDataSeq;
+    const projectSeqBefore = this.projectDataSeq;
+    if (!silent) {
+      this.loadingWorkspace = true;
+      this.workspaceLoadError = "";
+      this.render();
+    }
+    this.syncRealtime();
+
+    const [projRes, wsSettingsRes] = await Promise.all([
+      listProjects(workspaceId),
+      getWorkspaceSettings(workspaceId),
+      this.host.ensureViewMessages(),
+      this.ensureActiveView(),
+    ]);
+    if (
+      seq !== this.workspaceDataSeq ||
+      this.activeWorkspaceId !== workspaceId
+    ) {
+      return;
+    }
+
+    this.loadingWorkspace = false;
+    if (!projRes.ok) {
+      this.projects = [];
+      this.activeProjectId = null;
+      this.activeCustomViewTabId = null;
+      this.clearProjectViewTabs();
+      this.tasks = [];
+      this.activeDevSettings = null;
+      this.taskLoadError = "";
+      this.resetDevSettingsDrafts();
+      this.workspaceLoadError = translateApiError(
+        this.host.i18n,
+        projRes.messageKey,
+      );
+      this.render();
+      return;
+    }
+
+    this.projects = projRes.data.projects;
+    if (wsSettingsRes.ok) {
+      this.workspaceSettings = wsSettingsRes.data.settings;
+      this.workspaceSettingsError = "";
+      if (
+        !this.localeExplicitlySet &&
+        isSupportedLocaleValue(this.workspaceSettings.defaultLocale) &&
+        this.workspaceSettings.defaultLocale !== this.host.i18n.getLocale()
+      ) {
+        await this.host.setLocale(this.workspaceSettings.defaultLocale);
+        if (
+          seq !== this.workspaceDataSeq ||
+          this.activeWorkspaceId !== workspaceId
+        ) {
+          return;
+        }
+      }
+    } else {
+      this.workspaceSettings = null;
+      this.wsDevEnabledDraft = null;
+      this.workspaceSettingsError = translateApiError(
+        this.host.i18n,
+        wsSettingsRes.messageKey,
+      );
+    }
+    if (!this.projects.some((project) => project.id === this.activeProjectId)) {
+      this.cancelPendingProjectMutations();
+      if (this.activeProjectId !== null) {
+        this.disposeTaskPane();
+        this.activeTaskId = null;
+        this.activeCustomViewTabId = null;
+      }
+      this.activeProjectId = this.projects[0]?.id ?? null;
+      this.clearProjectViewTabs();
+      this.tasks = [];
+      this.activeDevSettings = null;
+      this.taskLoadError = "";
+      this.resetDevSettingsDrafts();
+    }
+    this.syncUrlState();
+    this.render();
+
+    if (silent && this.projectDataSeq !== projectSeqBefore) {
+      return;
+    }
+    this.viewTabsLoadedFor = null;
+    if (this.activeProjectId) {
+      await this.loadProjectData(this.activeProjectId);
+    } else {
+      this.tasks = [];
+      this.activeDevSettings = null;
+      this.taskLoadError = "";
+      this.resetDevSettingsDrafts();
+      this.render();
+    }
+  }
+
+  private async loadProjectData(projectId: ProjectId): Promise<void> {
+    const seq = ++this.projectDataSeq;
+    this.pendingRtEvents = [];
+    this.taskLoadError = "";
+    const project =
+      this.projects.find((item) => item.id === projectId) ?? null;
+    if (
+      project &&
+      !project.statuses.some((status) => status.id === this.taskStatusDraft)
+    ) {
+      this.taskStatusDraft = project.statuses[0]?.id ?? "";
+    }
+    const useFilter = this.shouldFilterTasksForActiveView();
+    const needsViewTabs = this.viewTabsLoadedFor !== projectId;
+    const viewTabsSeq = needsViewTabs ? ++this.viewTabsLoadSeq : 0;
+    if (needsViewTabs) {
+      this.viewTabsLoading = true;
+      this.viewTabsError = "";
+    }
+
+    const [tasksRes, devRes, tabsRes] = await Promise.all([
+      listProjectTasks(projectId, useFilter ? this.taskFilters : undefined),
+      getProjectDevSettings(projectId),
+      needsViewTabs
+        ? listProjectViewTabs(projectId)
+        : Promise.resolve(null),
+    ]);
+    if (seq !== this.projectDataSeq || this.activeProjectId !== projectId) {
+      return;
+    }
+
+    let shouldReload = false;
+
+    if (needsViewTabs && viewTabsSeq === this.viewTabsLoadSeq) {
+      this.viewTabsLoading = false;
+      this.viewTabsLoadedFor = projectId;
+      if (tabsRes?.ok) {
+        this.viewTabs = sortViewTabs(tabsRes.data.tabs);
+        this.viewTabsError = "";
+      } else {
+        this.viewTabs = [];
+        const status = tabsRes && !tabsRes.ok ? tabsRes.status : 0;
+        this.viewTabsError =
+          status >= 400 && status !== 404
+            ? this.host.i18n.t("viewTabs.loadError")
+            : "";
+      }
+      if (this.activeCustomViewTabId) {
+        const matchedTab = this.viewTabs.find(
+          (tab) => tab.id === this.activeCustomViewTabId,
+        );
+        if (!matchedTab) {
+          this.activeCustomViewTabId = null;
+          this.syncUrlState();
+          if (useFilter && this.activeView === "board") {
+            shouldReload = true;
+          }
+        } else {
+          const nextFilters = viewTabFiltersToTaskFilters(matchedTab.filters);
+          if (
+            this.activeView !== matchedTab.viewKind ||
+            !sameTaskFilters(this.taskFilters, nextFilters)
+          ) {
+            this.activeView = matchedTab.viewKind;
+            this.taskFilters = nextFilters;
+            this.syncUrlState();
+            void this.ensureActiveView();
+            shouldReload = true;
+          }
+        }
+      }
+    }
+
+    const buffered = this.pendingRtEvents;
+    this.pendingRtEvents = null;
+
+    if (tasksRes.ok) {
+      if (!useFilter && this.rtMod && buffered && buffered.length > 0) {
+        const replayed = this.rtMod.replayRealtimeEventsOnSnapshot(
+          tasksRes.data.tasks,
+          projectId,
+          buffered,
+        );
+        this.tasks = replayed.tasks;
+        if (replayed.highlightedTaskId !== undefined) {
+          this.highlightedTaskId = replayed.highlightedTaskId;
+        }
+        shouldReload = shouldReload || replayed.needsReload;
+      } else {
+        this.tasks = tasksRes.data.tasks;
+        if (
+          useFilter &&
+          buffered &&
+          buffered.some((event) => event.eventType.startsWith("task."))
+        ) {
+          shouldReload = true;
+        }
+      }
+      this.taskLoadError = "";
+    } else {
+      this.tasks = [];
+      this.taskLoadError = translateApiError(
+        this.host.i18n,
+        tasksRes.messageKey,
+      );
+    }
+    if (devRes.ok) {
+      this.activeDevSettings = devRes.data;
+      if (!this.devPrefixDirty) {
+        this.devPrefixDraft = devRes.data.dev?.prefix ?? "";
+      }
+      if (!this.devStartStatusDirty) {
+        this.devStartStatusDraft = devRes.data.dev?.startStatusId ?? "";
+      }
+      this.projectSettingsError = "";
+    } else {
+      this.activeDevSettings = null;
+      if (!this.devPrefixDirty) this.devPrefixDraft = "";
+      if (!this.devStartStatusDirty) this.devStartStatusDraft = "";
+      this.projectSettingsError = translateApiError(
+        this.host.i18n,
+        devRes.messageKey,
+      );
+    }
+
+    if (
+      this.allowDefaultViewTab &&
+      !this.routeExplicitView &&
+      this.defaultAppliedForProject !== projectId &&
+      this.activeCustomViewTabId === null
+    ) {
+      const defaultTab = this.viewTabs.find((tab) => tab.isDefault);
+      if (defaultTab) {
+        this.defaultAppliedForProject = projectId;
+        this.activeView = defaultTab.viewKind;
+        this.taskFilters = viewTabFiltersToTaskFilters(defaultTab.filters);
+        this.activeCustomViewTabId = defaultTab.id;
+        this.syncUrlState();
+        this.render();
+        void this.loadProjectData(projectId);
+        return;
+      }
+    }
+
+    this.searchPalette?.syncLabels();
+    this.render();
+    if (shouldReload) {
+      void this.loadProjectData(projectId);
+    }
+    if (this.activeTaskId && !this.taskPane) {
+      void this.openTaskPane(this.activeTaskId);
+    } else if (this.taskPane && this.taskPaneTaskId && tasksRes.ok) {
+      const matched =
+        this.tasks.find((item) => item.id === this.taskPaneTaskId) ?? null;
+      if (!useFilter || matched !== null) {
+        this.taskPane.reconcileTask(
+          matched,
+          useFilter ? undefined : this.tasks,
+        );
+      }
+    }
+  }
+
+  private async selectWorkspace(workspaceId: WorkspaceId): Promise<void> {
+    if (workspaceId === this.activeWorkspaceId) return;
+    if (this.taskPane?.hasUnsavedChanges()) {
+      this.render();
+      return;
+    }
+    this.cancelPendingWorkspaceMutations();
+    this.clearWorkspaceScopedData();
+    this.activeWorkspaceId = workspaceId;
+    this.viewTabsLoadedFor = null;
+    this.viewTabs = [];
+    this.activeCustomViewTabId = null;
+    this.syncUrlState();
+    await this.loadWorkspaceData(workspaceId);
+  }
+
+  private async selectProject(
+    projectId: ProjectId,
+    switchToList = false,
+    preserveHighlight = false,
+    keepFilters = false,
+    customViewTabId: ProjectViewTabId | null = null,
+  ): Promise<void> {
+    if (projectId !== this.activeProjectId) {
+      if (this.taskPane?.hasUnsavedChanges()) return;
+      this.cancelPendingProjectMutations();
+      this.clearProjectViewTabs();
+      this.tasks = [];
+      this.activeDevSettings = null;
+      this.taskLoadError = "";
+      this.resetDevSettingsDrafts();
+      this.disposeTaskPane();
+      this.activeTaskId = null;
+      this.activeCustomViewTabId = customViewTabId;
+      this.defaultAppliedForProject = null;
+      if (this.taskFilters.status !== "" && !keepFilters) {
+        this.taskFilters = { ...this.taskFilters, status: "" };
+      }
+      if (!preserveHighlight) this.highlightedTaskId = null;
+      this.allowDefaultViewTab =
+        !switchToList && !keepFilters && customViewTabId === null;
+      this.routeExplicitView = false;
+    }
+    this.activeProjectId = projectId;
+    if (switchToList) {
+      this.activeView = "list";
+      this.activeCustomViewTabId = null;
+      this.allowDefaultViewTab = false;
+    }
+    this.clearFeedback();
+    this.syncUrlState();
+    this.syncRealtime();
+    this.render();
+    await this.loadProjectData(projectId);
+  }
+
+  private switchView(view: ShellView): void {
+    if (this.activeView === view && this.activeCustomViewTabId === null) return;
+    this.activeView = view;
+    this.activeCustomViewTabId = null;
+    this.allowDefaultViewTab = false;
+    this.clearFeedback();
+    this.syncUrlState();
+    this.syncRealtime();
+    this.render();
+    if (view === "audit") {
+      void this.ensureAuditViewer(true);
+    }
+    if (view === "settings") {
+      void this.ensureSettingsPanel();
+      if (typeof document !== "undefined") {
+        const EventCtor = document.defaultView?.Event ?? Event;
+        document.dispatchEvent(new EventCtor("prood:admin-refresh"));
+      }
+      if (this.activeWorkspaceId) {
+        void this.loadWorkspaceData(this.activeWorkspaceId);
+      }
+    } else if (view !== "audit") {
+      void this.ensureActiveView();
+      if (isTaskPaneView(view) && this.activeProjectId) {
+        void this.loadProjectData(this.activeProjectId);
+      }
+    }
+  }
+
+  private selectBuiltinView(kind: ProjectViewKind): void {
+    if (this.activeView === kind && this.activeCustomViewTabId === null) return;
+    this.activeView = kind;
+    this.activeCustomViewTabId = null;
+    this.allowDefaultViewTab = false;
+    this.clearFeedback();
+    this.syncUrlState();
+    this.syncRealtime();
+    this.render();
+    void this.ensureActiveView();
+    if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
+  }
+
+  private selectCustomViewTab(tab: ProjectViewTabDto): void {
+    if (this.taskPane?.hasUnsavedChanges()) return;
+    if (tab.projectId !== this.activeProjectId) return;
+    this.activeView = tab.viewKind;
+    this.taskFilters = viewTabFiltersToTaskFilters(tab.filters);
+    this.activeCustomViewTabId = tab.id;
+    this.allowDefaultViewTab = false;
+    this.routeExplicitView = true;
+    this.clearFeedback();
+    this.syncUrlState();
+    this.syncRealtime();
+    this.render();
+    void this.ensureActiveView();
+    if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
+  }
+
+  private async submitCreateViewTab(): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
+    const projectId = this.activeProjectId;
+    if (!workspaceId || !projectId || this.viewTabSubmitting) return;
+    const name = this.viewTabNameDraft.trim();
+    if (!name) return;
+    const seq = ++this.viewTabMutationSeq;
+    this.viewTabSubmitting = true;
+    this.viewTabsError = "";
+    this.render();
+    const idempotencyKey =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const res = await createProjectViewTab(projectId, {
+      name,
+      viewKind: this.viewTabKindDraft,
+      ...(this.viewTabSaveFilters &&
+      viewKindSupportsFilters(this.viewTabKindDraft)
+        ? { filters: taskFiltersToViewTabFilters(this.taskFilters) }
+        : {}),
+      isDefault: this.viewTabMakeDefault,
+      idempotencyKey,
+    });
+    if (
+      seq !== this.viewTabMutationSeq ||
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeProjectId !== projectId
+    ) {
+      return;
+    }
+    this.viewTabSubmitting = false;
+    if (!res.ok) {
+      this.viewTabsError = translateApiError(this.host.i18n, res.messageKey);
+      this.render();
+      return;
+    }
+    this.viewTabFormOpen = false;
+    this.viewTabNameDraft = "";
+    this.viewTabMakeDefault = false;
+    await this.reloadViewTabs(true);
+  }
+
+  private async submitRenameViewTab(tab: ProjectViewTabDto): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
+    const projectId = this.activeProjectId;
+    const name = this.renameViewTabDraft.trim();
+    if (!workspaceId || !projectId || !name || this.viewTabSubmitting) return;
+    const seq = ++this.viewTabMutationSeq;
+    this.viewTabSubmitting = true;
+    this.viewTabsError = "";
+    this.render();
+    const res = await updateProjectViewTab(projectId, tab.id, {
+      name,
+      expectedVersion: tab.version,
+    });
+    if (
+      seq !== this.viewTabMutationSeq ||
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeProjectId !== projectId
+    ) {
+      return;
+    }
+    this.viewTabSubmitting = false;
+    if (!res.ok) {
+      this.viewTabsError =
+        res.status === 409
+          ? this.host.i18n.t("viewTabs.conflict")
+          : translateApiError(this.host.i18n, res.messageKey);
+      if (res.status === 409) await this.reloadViewTabs(true);
+      else this.render();
+      return;
+    }
+    this.renamingViewTabId = null;
+    this.renameViewTabDraft = "";
+    await this.reloadViewTabs(true);
+  }
+
+  private async moveViewTab(
+    tab: ProjectViewTabDto,
+    direction: -1 | 1,
+  ): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
+    const projectId = this.activeProjectId;
+    if (!workspaceId || !projectId || this.viewTabSubmitting) return;
+    const index = this.viewTabs.findIndex((item) => item.id === tab.id);
+    const nextIndex = index + direction;
+    if (index < 0 || nextIndex < 0 || nextIndex >= this.viewTabs.length) return;
+    const ids = this.viewTabs.map((item) => item.id);
+    [ids[index], ids[nextIndex]] = [ids[nextIndex]!, ids[index]!];
+    const seq = ++this.viewTabMutationSeq;
+    this.viewTabSubmitting = true;
+    this.viewTabsError = "";
+    this.render();
+    const res = await reorderProjectViewTabs(projectId, { tabIds: ids });
+    if (
+      seq !== this.viewTabMutationSeq ||
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeProjectId !== projectId
+    ) {
+      return;
+    }
+    this.viewTabSubmitting = false;
+    if (!res.ok) {
+      this.viewTabsError = translateApiError(this.host.i18n, res.messageKey);
+      this.render();
+      return;
+    }
+    this.viewTabsLoadSeq += 1;
+    this.viewTabsLoadedFor = projectId;
+    this.viewTabs = sortViewTabs(res.data.tabs);
+    this.render();
+  }
+
+  private async makeViewTabDefault(tab: ProjectViewTabDto): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
+    const projectId = this.activeProjectId;
+    if (!workspaceId || !projectId || this.viewTabSubmitting || tab.isDefault) {
+      return;
+    }
+    const seq = ++this.viewTabMutationSeq;
+    this.viewTabSubmitting = true;
+    this.viewTabsError = "";
+    this.render();
+    const res = await updateProjectViewTab(projectId, tab.id, {
+      isDefault: true,
+      expectedVersion: tab.version,
+    });
+    if (
+      seq !== this.viewTabMutationSeq ||
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeProjectId !== projectId
+    ) {
+      return;
+    }
+    this.viewTabSubmitting = false;
+    if (!res.ok) {
+      this.viewTabsError =
+        res.status === 409
+          ? this.host.i18n.t("viewTabs.conflict")
+          : translateApiError(this.host.i18n, res.messageKey);
+      this.render();
+      return;
+    }
+    await this.reloadViewTabs(true);
+  }
+
+  private async removeViewTab(tab: ProjectViewTabDto): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
+    const projectId = this.activeProjectId;
+    if (!workspaceId || !projectId || this.viewTabSubmitting) return;
+    const seq = ++this.viewTabMutationSeq;
+    this.viewTabSubmitting = true;
+    this.viewTabsError = "";
+    this.render();
+    const res = await deleteProjectViewTab(projectId, tab.id, tab.version);
+    if (
+      seq !== this.viewTabMutationSeq ||
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeProjectId !== projectId
+    ) {
+      return;
+    }
+    this.viewTabSubmitting = false;
+    if (!res.ok) {
+      this.viewTabsError =
+        res.status === 409
+          ? this.host.i18n.t("viewTabs.conflict")
+          : translateApiError(this.host.i18n, res.messageKey);
+      if (res.status === 409) await this.reloadViewTabs(true);
+      else this.render();
+      return;
+    }
+    if (this.activeCustomViewTabId === tab.id) {
+      this.activeCustomViewTabId = null;
+      this.activeView = "list";
+      this.syncUrlState();
+    }
+    await this.reloadViewTabs(true);
+  }
+
+  private async reloadViewTabs(force = false): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
+    const projectId = this.activeProjectId;
+    if (!workspaceId || !projectId) return;
+    if (!force && this.viewTabsLoadedFor === projectId) return;
+    const seq = ++this.viewTabsLoadSeq;
+    this.viewTabsLoading = true;
+    const res = await listProjectViewTabs(projectId);
+    if (
+      seq !== this.viewTabsLoadSeq ||
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeProjectId !== projectId
+    ) {
+      return;
+    }
+    this.viewTabsLoading = false;
+    this.viewTabsLoadedFor = projectId;
+    let shouldReloadProject = false;
+    if (res.ok) {
+      this.viewTabs = sortViewTabs(res.data.tabs);
+      this.viewTabsError = "";
+      if (this.activeCustomViewTabId) {
+        const activeTab = this.viewTabs.find(
+          (tab) => tab.id === this.activeCustomViewTabId,
+        );
+        if (!activeTab) {
+          const wasFilteredBoard =
+            this.activeView === "board" && hasActiveTaskFilters(this.taskFilters);
+          this.activeCustomViewTabId = null;
+          this.syncUrlState();
+          if (wasFilteredBoard) {
+            shouldReloadProject = true;
+          }
+        } else {
+          const nextFilters = viewTabFiltersToTaskFilters(activeTab.filters);
+          if (
+            this.activeView !== activeTab.viewKind ||
+            !sameTaskFilters(this.taskFilters, nextFilters)
+          ) {
+            this.activeView = activeTab.viewKind;
+            this.taskFilters = nextFilters;
+            this.syncUrlState();
+            void this.ensureActiveView();
+            shouldReloadProject = true;
+          }
+        }
+      }
+    } else {
+      this.viewTabsError =
+        res.status >= 400 && res.status !== 404
+          ? this.host.i18n.t("viewTabs.loadError")
+          : "";
+    }
+    this.render();
+    if (shouldReloadProject) {
+      void this.loadProjectData(projectId);
+    }
+  }
+
+  private async handleCreateProject(): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
+    if (!workspaceId || this.creatingProject) return;
+    const reusableProjectId =
+      this.pendingDevWorkspaceId === workspaceId
+        ? this.pendingDevProjectId
+        : null;
+    const name = this.newProjectName.trim();
+    if (!reusableProjectId && !name) {
+      this.newProjectError = this.host.i18n.t("error.validation");
+      this.render();
+      return;
+    }
+
+    let normalizedPrefix: string | null = null;
+    if (this.newProjectEnableDev || reusableProjectId !== null) {
+      normalizedPrefix = normalizeDevPrefix(this.newProjectPrefix);
+      if (!normalizedPrefix) {
+        this.newProjectError = this.host.i18n.t("error.invalidDevPrefix");
+        this.render();
+        return;
+      }
+    }
+
+    const seq = ++this.createProjectSeq;
+    this.creatingProject = true;
+    this.newProjectError = "";
+    this.render();
+
+    let targetProjectId = reusableProjectId;
+    if (!targetProjectId) {
+      const createRes = await createProject(workspaceId, {
+        name,
+        visibility: this.newProjectVisibility,
+        kind: "general",
+      });
+      if (
+        seq !== this.createProjectSeq ||
+        this.activeWorkspaceId !== workspaceId
+      ) {
+        return;
+      }
+      if (!createRes.ok) {
+        this.creatingProject = false;
+        this.newProjectError = translateApiError(
+          this.host.i18n,
+          createRes.messageKey,
+        );
+        this.render();
+        return;
+      }
+      targetProjectId = createRes.data.project.id;
+    }
+
+    if (normalizedPrefix) {
+      const enableRes = await enableDevProject(targetProjectId, {
+        prefix: normalizedPrefix,
+      });
+      if (
+        seq !== this.createProjectSeq ||
+        this.activeWorkspaceId !== workspaceId
+      ) {
+        return;
+      }
+      if (!enableRes.ok) {
+        this.creatingProject = false;
+        this.pendingDevProjectId = targetProjectId;
+        this.pendingDevWorkspaceId = workspaceId;
+        const canSwitch =
+          targetProjectId === this.activeProjectId ||
+          !this.taskPane?.hasUnsavedChanges();
+        if (canSwitch && targetProjectId !== this.activeProjectId) {
+          this.cancelPendingProjectMutations();
+          this.clearProjectViewTabs();
+          this.disposeTaskPane();
+          this.activeTaskId = null;
+          this.activeCustomViewTabId = null;
+          this.tasks = [];
+          this.activeDevSettings = null;
+          this.taskLoadError = "";
+          this.resetDevSettingsDrafts();
+        }
+        if (canSwitch) {
+          this.activeProjectId = targetProjectId;
+        }
+        this.newProjectError = translateApiError(
+          this.host.i18n,
+          enableRes.messageKey,
+        );
+        this.syncUrlState();
+        await this.loadWorkspaceData(workspaceId);
+        return;
+      }
+    }
+
+    this.creatingProject = false;
+    this.resetNewProjectDraft();
+    const canSwitch =
+      targetProjectId === this.activeProjectId ||
+      !this.taskPane?.hasUnsavedChanges();
+    if (canSwitch) {
+      this.cancelPendingProjectMutations();
+      this.clearProjectViewTabs();
+      if (targetProjectId !== this.activeProjectId) {
+        this.disposeTaskPane();
+        this.activeTaskId = null;
+      }
+      this.activeProjectId = targetProjectId;
+      this.activeView = "list";
+      this.activeCustomViewTabId = null;
+      this.allowDefaultViewTab = true;
+      this.defaultAppliedForProject = null;
+      this.tasks = [];
+      this.activeDevSettings = null;
+      this.taskLoadError = "";
+      this.resetDevSettingsDrafts();
+      this.highlightedTaskId = null;
+    }
+    this.syncUrlState();
+    await this.loadWorkspaceData(workspaceId);
+  }
+
+  private async handleCreateTask(
+    title: string,
+    statusId: StatusId | null,
+  ): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
+    const projectId = this.activeProjectId;
+    if (!workspaceId || !projectId || this.creatingTask) return;
+    const seq = ++this.createTaskSeq;
+    this.creatingTask = true;
+    this.taskTitleDraft = title;
+    this.taskCreateError = "";
+    this.taskCreateNotice = "";
+    this.render();
+
+    const res = await createTask(projectId, {
+      title: title.trim(),
+      ...(statusId ? { statusId } : {}),
+    });
+    if (
+      seq !== this.createTaskSeq ||
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeProjectId !== projectId
+    ) {
+      return;
+    }
+    this.creatingTask = false;
+    if (!res.ok) {
+      this.taskCreateError = translateApiError(
+        this.host.i18n,
+        res.messageKey,
+      );
+      this.render();
+      return;
+    }
+
+    if (this.taskTitleDraft === title) {
+      this.taskTitleDraft = "";
+    }
+    this.taskCreateNotice = this.host.i18n.t("task.created");
+    this.highlightedTaskId = res.data.task.id;
+    await this.loadProjectData(projectId);
+  }
+
+  private async handleSaveWorkspaceSettings(
+    devProjectsEnabled: boolean,
+  ): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
+    if (
+      !workspaceId ||
+      !this.workspaceSettings ||
+      this.savingWorkspaceSettings
+    ) {
+      return;
+    }
+    const seq = ++this.workspaceSettingsSaveSeq;
+    this.savingWorkspaceSettings = true;
+    this.wsDevEnabledDraft = devProjectsEnabled;
+    this.clearFeedback();
+    this.render();
+
+    const res = await updateWorkspaceSettings(workspaceId, {
+      devProjectsEnabled,
+    });
+    if (
+      seq !== this.workspaceSettingsSaveSeq ||
+      this.activeWorkspaceId !== workspaceId
+    ) {
+      return;
+    }
+    this.savingWorkspaceSettings = false;
+    if (!res.ok) {
+      this.workspaceSettingsError = translateApiError(
+        this.host.i18n,
+        res.messageKey,
+      );
+      this.render();
+      return;
+    }
+
+    this.workspaceDataSeq += 1;
+    this.loadingWorkspace = false;
+    this.workspaceSettings = res.data.settings;
+    this.wsDevEnabledDraft = null;
+    this.workspaceSettingsNotice = this.host.i18n.t("settings.saved");
+    if (this.activeProjectId) await this.loadProjectData(this.activeProjectId);
+    else this.render();
+  }
+
+  private async submitProjectDevSettings(
+    mode: "enable" | "update",
+    prefix: string,
+    startStatusId: StatusId | null,
+  ): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
+    const projectId = this.activeProjectId;
+    if (!workspaceId || !projectId || this.savingProjectSettings) return;
+    const seq = ++this.projectSettingsSaveSeq;
+    this.savingProjectSettings = true;
+    this.clearFeedback();
+    this.render();
+
+    const res =
+      mode === "enable"
+        ? await enableDevProject(projectId, { prefix, startStatusId })
+        : await updateDevProjectSettings(projectId, { prefix, startStatusId });
+    if (
+      seq !== this.projectSettingsSaveSeq ||
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeProjectId !== projectId
+    ) {
+      return;
+    }
+    this.savingProjectSettings = false;
+    if (!res.ok) {
+      this.projectSettingsError = translateApiError(
+        this.host.i18n,
+        res.messageKey,
+      );
+      this.render();
+      return;
+    }
+
+    this.projectDataSeq += 1;
+    this.devPrefixDirty = false;
+    this.devStartStatusDirty = false;
+    this.projectSettingsNotice =
+      mode === "enable" && "keyedCount" in res.data
+        ? this.host.i18n.t("settings.enabledSummary", {
+            count: res.data.keyedCount,
+          })
+        : this.host.i18n.t("settings.saved");
+    await this.loadWorkspaceData(workspaceId);
+  }
+
+  private routeKind(): "consent" | "invite" | "" {
+    if (typeof window === "undefined") return "";
+    const path = window.location.pathname;
+    if (path === "/oauth/consent" || path === "/oauth/consent/") {
+      return "consent";
+    }
+    return path === "/invite" || path === "/invite/" ? "invite" : "";
+  }
+
+  private isSpecialRoute(): boolean {
+    return this.routeKind() !== "";
+  }
+}

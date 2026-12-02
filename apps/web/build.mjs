@@ -48,6 +48,144 @@ const viewsCssName = basename(viewsCssPath);
 const shellCssUrl = `/assets/${shellCssName}`;
 const viewsCssUrl = `/assets/${viewsCssName}`;
 
+/**
+ * Loads a TypeScript catalog module in-memory so build-time validation sees
+ * exactly the same object the browser bundle will ship.
+ */
+async function loadCatalogModule(relativeEntry) {
+  const result = await esbuild.build({
+    entryPoints: [resolve(__dirname, relativeEntry)],
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "node",
+    target: ["node22"],
+  });
+  const output = result.outputFiles?.[0]?.text;
+  if (!output) {
+    throw new Error(`Could not evaluate catalog module ${relativeEntry}`);
+  }
+  const dataUrl = `data:text/javascript;base64,${Buffer.from(output).toString(
+    "base64",
+  )}`;
+  return import(dataUrl);
+}
+
+function placeholderSet(value) {
+  return new Set(
+    Array.from(value.matchAll(/\{([a-zA-Z0-9_]+)\}/g), (match) => match[1]),
+  );
+}
+
+function assertSameCatalogKeys(label, source, translated) {
+  const sourceKeys = Object.keys(source);
+  const translatedKeys = Object.keys(translated);
+  const missing = sourceKeys.filter((key) => !(key in translated));
+  const extra = translatedKeys.filter((key) => !(key in source));
+  if (missing.length > 0 || extra.length > 0) {
+    throw new Error(
+      `${label}: key mismatch (missing: ${missing.join(", ") || "none"}; extra: ${extra.join(", ") || "none"})`,
+    );
+  }
+  for (const key of sourceKeys) {
+    const sourceValue = source[key];
+    const translatedValue = translated[key];
+    if (typeof sourceValue !== "string" || sourceValue.trim() === "") {
+      throw new Error(`${label}: empty source message for "${key}"`);
+    }
+    if (typeof translatedValue !== "string" || translatedValue.trim() === "") {
+      throw new Error(`${label}: empty translation for "${key}"`);
+    }
+    const sourcePlaceholders = placeholderSet(sourceValue);
+    const translatedPlaceholders = placeholderSet(translatedValue);
+    const missingPlaceholders = [...sourcePlaceholders].filter(
+      (name) => !translatedPlaceholders.has(name),
+    );
+    const extraPlaceholders = [...translatedPlaceholders].filter(
+      (name) => !sourcePlaceholders.has(name),
+    );
+    if (missingPlaceholders.length > 0 || extraPlaceholders.length > 0) {
+      throw new Error(
+        `${label}: placeholder mismatch for "${key}" (missing: ${missingPlaceholders.join(", ") || "none"}; extra: ${extraPlaceholders.join(", ") || "none"})`,
+      );
+    }
+  }
+}
+
+function assertComposedCatalog(label, composed, parts) {
+  const expectedKeys = new Set(parts.flatMap((part) => Object.keys(part)));
+  const missing = [...expectedKeys].filter((key) => !(key in composed));
+  if (missing.length > 0) {
+    throw new Error(
+      `${label}: composed catalog is missing keys (${missing.join(", ")})`,
+    );
+  }
+  for (const value of Object.values(composed)) {
+    if (typeof value !== "string" || value.trim() === "") {
+      throw new Error(`${label}: composed catalog contains an empty message`);
+    }
+  }
+}
+
+const [
+  shellEnCatalog,
+  shellJaCatalog,
+  viewsEnCatalog,
+  viewsJaCatalog,
+  fullEnCatalog,
+  fullJaCatalog,
+] = await Promise.all([
+  loadCatalogModule("src/i18n/shell-en.ts"),
+  loadCatalogModule("src/i18n/shell-ja.ts"),
+  loadCatalogModule("src/i18n/views-en.ts"),
+  loadCatalogModule("src/i18n/views-ja.ts"),
+  loadCatalogModule("src/i18n/en.ts"),
+  loadCatalogModule("src/i18n/ja.ts"),
+]).then((modules) => [
+  modules[0].shellEnMessages,
+  modules[1].shellJaMessages,
+  modules[2].viewsEnMessages,
+  modules[3].viewsJaMessages,
+  modules[4].enMessages,
+  modules[5].jaMessages,
+]);
+
+assertSameCatalogKeys("shell-en ↔ shell-ja", shellEnCatalog, shellJaCatalog);
+assertSameCatalogKeys("views-en ↔ views-ja", viewsEnCatalog, viewsJaCatalog);
+assertComposedCatalog(
+  "en.ts",
+  fullEnCatalog,
+  [shellEnCatalog, viewsEnCatalog],
+);
+assertComposedCatalog(
+  "ja.ts",
+  fullJaCatalog,
+  [shellJaCatalog, viewsJaCatalog],
+);
+
+async function buildLocaleCatalog(locale, relativeEntry) {
+  const result = await esbuild.build({
+    entryPoints: {
+      [`locale-${locale}`]: resolve(__dirname, relativeEntry),
+    },
+    bundle: true,
+    format: "esm",
+    platform: "browser",
+    target: ["es2022"],
+    minify: true,
+    outdir: assetsDir,
+    entryNames: `locale-${locale}-[hash]`,
+    metafile: true,
+  });
+  const outputKey = Object.keys(result.metafile.outputs).find((key) =>
+    key.endsWith(".js"),
+  );
+  if (!outputKey) {
+    throw new Error(`Missing locale catalog output for ${locale}`);
+  }
+  return urlForMetaKey(outputKey);
+}
+
 const jsResult = await esbuild.build({
   entryPoints: { shell: resolve(__dirname, "src/shell-entry.ts") },
   bundle: true,
@@ -112,11 +250,17 @@ if (!defaultCatalogOutput) {
 }
 
 const shellJsUrl = urlForMetaKey(shellEntryKey);
+const [enCatalogUrl, jaCatalogUrl] = await Promise.all([
+  buildLocaleCatalog("en", "src/i18n/en.ts"),
+  buildLocaleCatalog("ja", "src/i18n/ja.ts"),
+]);
 const hashedAssets = Array.from(
   new Set([
     shellJsUrl,
     shellCssUrl,
     viewsCssUrl,
+    enCatalogUrl,
+    jaCatalogUrl,
     ...Object.keys(outputs)
       .filter((key) => key.endsWith(".js"))
       .map(urlForMetaKey)
@@ -138,6 +282,10 @@ writeFileSync(
       viewsCss: viewsCssUrl,
       defaultLocale: "en",
       defaultCatalogAsset: urlForMetaKey(defaultCatalogOutput),
+      localeCatalogs: {
+        en: enCatalogUrl,
+        ja: jaCatalogUrl,
+      },
       hashedAssets,
     },
     null,

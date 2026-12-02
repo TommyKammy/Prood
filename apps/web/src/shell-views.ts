@@ -1,0 +1,16 @@
+export const SHELL_VIEWS = [
+  "home",
+  "my-tasks",
+  "inbox",
+  "trash",
+  "list",
+  "board",
+  "timeline",
+  "calendar",
+  "dashboard",
+  "notes",
+  "settings",
+  "audit",
+] as const;
+
+export type ShellView = (typeof SHELL_VIEWS)[number];

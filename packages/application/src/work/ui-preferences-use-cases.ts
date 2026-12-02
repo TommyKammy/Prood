@@ -1,0 +1,977 @@
+import {
+  CONTRACT_VERSION,
+  type CreateProjectViewTabRequest,
+  type DeleteProjectViewTabResponse,
+  type ProjectViewTabDto,
+  type ProjectViewTabFilterDto,
+  type ProjectViewTabListResponse,
+  type ProjectViewTabResponse,
+  type ReorderProjectViewTabsRequest,
+  type UpdateProjectViewTabRequest,
+  type UpdateUserUiPreferencesRequest,
+  type UserUiPreferencesDto,
+  type UserUiPreferencesResponse,
+} from "@prood/contracts";
+import {
+  canReadProject,
+  canWriteProjectTasks,
+  canonicalizeIdempotencyPayload,
+  DEFAULT_SIDEBAR_WIDTH,
+  DEFAULT_UI_THEME,
+  isProjectViewKind,
+  isSupportedUiLocale,
+  isValidEntityId,
+  isValidSidebarWidth,
+  isUiTheme,
+  MAX_PROJECT_VIEW_TABS,
+  MAX_PROJECT_VIEW_TAB_NAME_LENGTH,
+  normalizeIdempotencyKey,
+  TASK_COMPLETION_FILTERS,
+  TASK_DUE_BUCKETS,
+  type AuditActorContext,
+  type ProjectId,
+  type ProjectViewKind,
+  type ProjectViewTabId,
+  type SupportedUiLocale,
+  type TaskCompletionFilter,
+  type TaskDueBucket,
+  type UiTheme,
+  type UserId,
+} from "@prood/domain";
+import type {
+  ProjectRecord,
+  ProjectViewTabRecord,
+  TransactionRepositories,
+  UserUiPreferencesRecord,
+} from "../persistence.js";
+import { resolveActorProjectRole } from "../work-helpers.js";
+import {
+  fail,
+  IdempotencyRaceRollbackError,
+  isPlainObject,
+  MAX_IDEMPOTENCY_RACE_RETRIES,
+  RollbackWorkResultError,
+  runWorkTx,
+  type WorkRuntime,
+  type WorkUseCaseResult,
+} from "./shared.js";
+
+const PROJECT_VIEW_TAB_CREATE_OPERATION = "project.view_tab.create";
+
+const DEFAULT_USER_UI_PREFERENCES: UserUiPreferencesDto = {
+  theme: DEFAULT_UI_THEME,
+  sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
+  sidebarCollapsed: false,
+  locale: null,
+  updatedAt: null,
+};
+
+const UPDATE_PREFERENCE_KEYS = new Set([
+  "theme",
+  "sidebarWidth",
+  "sidebarCollapsed",
+  "locale",
+]);
+
+const PROJECT_VIEW_FILTER_KEYS = new Set([
+  "status",
+  "assignee",
+  "dueBucket",
+  "completion",
+  "includeSubtasks",
+]);
+
+function viewKindSupportsTaskFilters(viewKind: ProjectViewKind): boolean {
+  return (
+    viewKind === "list" ||
+    viewKind === "board" ||
+    viewKind === "timeline" ||
+    viewKind === "calendar"
+  );
+}
+
+function hasNonEmptyViewTabFilters(filters: ProjectViewTabFilterDto): boolean {
+  return (
+    (filters.status !== undefined && filters.status.length > 0) ||
+    (filters.assignee !== undefined && filters.assignee.length > 0) ||
+    (filters.dueBucket !== undefined && filters.dueBucket.length > 0) ||
+    (filters.completion !== undefined && filters.completion !== "all") ||
+    filters.includeSubtasks === false
+  );
+}
+
+function toUserUiPreferencesDto(
+  record: UserUiPreferencesRecord | null,
+): UserUiPreferencesDto {
+  if (!record) {
+    return { ...DEFAULT_USER_UI_PREFERENCES };
+  }
+  return {
+    theme: record.theme,
+    sidebarWidth: record.sidebarWidth,
+    sidebarCollapsed: record.sidebarCollapsed,
+    locale: record.locale,
+    updatedAt: record.updatedAt,
+  };
+}
+
+/**
+ * Normalizes a persisted/requested view-tab filter. Returns `null` when any
+ * provided dimension has an unknown key, wrong shape, or invalid token so the
+ * caller can respond with 400 VALIDATION_ERROR.
+ */
+function sanitizeProjectViewTabFilters(
+  value: unknown,
+): ProjectViewTabFilterDto | null {
+  if (value === undefined) {
+    return {};
+  }
+  if (!isPlainObject(value)) {
+    return null;
+  }
+  for (const key of Object.keys(value)) {
+    if (!PROJECT_VIEW_FILTER_KEYS.has(key)) {
+      return null;
+    }
+  }
+
+  const filters: ProjectViewTabFilterDto = {};
+
+  if (value.status !== undefined) {
+    if (!Array.isArray(value.status)) {
+      return null;
+    }
+    const statuses: string[] = [];
+    for (const entry of value.status) {
+      if (typeof entry !== "string" || entry.length === 0) {
+        return null;
+      }
+      if (entry !== "none" && !isValidEntityId("sts", entry)) {
+        return null;
+      }
+      if (!statuses.includes(entry)) {
+        statuses.push(entry);
+      }
+    }
+    if (statuses.length > 0) {
+      filters.status = statuses;
+    }
+  }
+
+  if (value.assignee !== undefined) {
+    if (!Array.isArray(value.assignee)) {
+      return null;
+    }
+    const assignees: string[] = [];
+    for (const entry of value.assignee) {
+      if (typeof entry !== "string" || entry.length === 0) {
+        return null;
+      }
+      if (
+        entry !== "unassigned" &&
+        entry !== "me" &&
+        !isValidEntityId("usr", entry)
+      ) {
+        return null;
+      }
+      if (!assignees.includes(entry)) {
+        assignees.push(entry);
+      }
+    }
+    if (assignees.length > 0) {
+      filters.assignee = assignees;
+    }
+  }
+
+  if (value.dueBucket !== undefined) {
+    if (!Array.isArray(value.dueBucket)) {
+      return null;
+    }
+    const selected = new Set<TaskDueBucket>();
+    for (const entry of value.dueBucket) {
+      if (
+        typeof entry !== "string" ||
+        !(TASK_DUE_BUCKETS as readonly string[]).includes(entry)
+      ) {
+        return null;
+      }
+      selected.add(entry as TaskDueBucket);
+    }
+    if (selected.size > 0) {
+      filters.dueBucket = TASK_DUE_BUCKETS.filter((bucket) =>
+        selected.has(bucket),
+      );
+    }
+  }
+
+  if (value.completion !== undefined) {
+    if (
+      typeof value.completion !== "string" ||
+      !(TASK_COMPLETION_FILTERS as readonly string[]).includes(value.completion)
+    ) {
+      return null;
+    }
+    filters.completion = value.completion as TaskCompletionFilter;
+  }
+
+  if (value.includeSubtasks !== undefined) {
+    if (typeof value.includeSubtasks !== "boolean") {
+      return null;
+    }
+    filters.includeSubtasks = value.includeSubtasks;
+  }
+
+  return filters;
+}
+
+function toProjectViewTabDto(record: ProjectViewTabRecord): ProjectViewTabDto {
+  return {
+    id: record.id,
+    workspaceId: record.workspaceId,
+    projectId: record.projectId,
+    name: record.name,
+    viewKind: record.viewKind,
+    filters: record.filters,
+    position: record.position,
+    isDefault: record.isDefault,
+    version: record.version,
+    createdBy: record.createdBy,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+function normalizeTabName(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const name = value.trim();
+  if (name.length === 0 || name.length > MAX_PROJECT_VIEW_TAB_NAME_LENGTH) {
+    return null;
+  }
+  return name;
+}
+
+type LockedProjectResult<T> =
+  | { ok: true; project: ProjectRecord }
+  | { ok: false; result: WorkUseCaseResult<T> };
+
+async function loadLockedReadableProject<T>(
+  repos: TransactionRepositories,
+  actor: AuditActorContext,
+  projectId: ProjectId,
+): Promise<LockedProjectResult<T>> {
+  if (!isValidEntityId("prj", projectId)) {
+    return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+  }
+  const project = await repos.projects.findByIdForUpdate(projectId);
+  if (!project) {
+    return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+  }
+  const role = await resolveActorProjectRole(repos, actor.userId, project);
+  if (!canReadProject(role) || role === null) {
+    return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+  }
+  return { ok: true, project };
+}
+
+async function loadLockedWritableProject<T>(
+  repos: TransactionRepositories,
+  actor: AuditActorContext,
+  projectId: ProjectId,
+): Promise<LockedProjectResult<T>> {
+  const loaded = await loadLockedReadableProject<T>(repos, actor, projectId);
+  if (!loaded.ok) {
+    return loaded;
+  }
+  const role = await resolveActorProjectRole(
+    repos,
+    actor.userId,
+    loaded.project,
+  );
+  if (!canWriteProjectTasks(role)) {
+    return { ok: false, result: fail(403, "FORBIDDEN", "error.forbidden") };
+  }
+  return loaded;
+}
+
+export function createUiPreferencesUseCases(runtime: WorkRuntime) {
+  const { deps, trackedUow, appendOutbox } = runtime;
+
+  async function loadReadableProject<T>(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    projectId: ProjectId,
+  ): Promise<LockedProjectResult<T>> {
+    if (!isValidEntityId("prj", projectId)) {
+      return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+    }
+    const project = await repos.projects.findById(projectId);
+    if (!project) {
+      return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+    }
+    const role = await resolveActorProjectRole(repos, actor.userId, project);
+    if (!canReadProject(role) || role === null) {
+      return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+    }
+    return { ok: true, project };
+  }
+
+  return {
+    async getUserUiPreferences(
+      actor: AuditActorContext,
+    ): Promise<WorkUseCaseResult<UserUiPreferencesResponse>> {
+      if (!actor.userId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      return trackedUow.run(async (repos) => {
+        const record = await repos.userUiPreferences.findByUserId(actor.userId!);
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            preferences: toUserUiPreferencesDto(record),
+          },
+        };
+      });
+    },
+
+    async updateUserUiPreferences(
+      actor: AuditActorContext,
+      input: UpdateUserUiPreferencesRequest,
+    ): Promise<WorkUseCaseResult<UserUiPreferencesResponse>> {
+      if (!actor.userId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      for (const key of Object.keys(input)) {
+        if (!UPDATE_PREFERENCE_KEYS.has(key)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+      if (input.theme !== undefined && !isUiTheme(input.theme)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        input.sidebarWidth !== undefined &&
+        !isValidSidebarWidth(input.sidebarWidth)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        input.sidebarCollapsed !== undefined &&
+        typeof input.sidebarCollapsed !== "boolean"
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        input.locale !== undefined &&
+        input.locale !== null &&
+        !isSupportedUiLocale(input.locale)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      const userId = actor.userId;
+      const themeInput: UiTheme | undefined = isUiTheme(input.theme)
+        ? input.theme
+        : undefined;
+      const sidebarWidthInput: number | undefined = isValidSidebarWidth(
+        input.sidebarWidth,
+      )
+        ? input.sidebarWidth
+        : undefined;
+      const sidebarCollapsedInput: boolean | undefined =
+        typeof input.sidebarCollapsed === "boolean"
+          ? input.sidebarCollapsed
+          : undefined;
+      const localeInput: SupportedUiLocale | null | undefined =
+        input.locale === null
+          ? null
+          : isSupportedUiLocale(input.locale)
+            ? input.locale
+            : undefined;
+      return trackedUow.run(async (repos) => {
+        const lockedUser = repos.users.findByIdForUpdate
+          ? await repos.users.findByIdForUpdate(userId)
+          : await repos.users.findById(userId);
+        if (!lockedUser) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const existing = await repos.userUiPreferences.findByUserId(userId);
+        const current = toUserUiPreferencesDto(existing);
+        const theme: UiTheme = themeInput ?? current.theme;
+        const sidebarWidth = sidebarWidthInput ?? current.sidebarWidth;
+        const sidebarCollapsed =
+          sidebarCollapsedInput ?? current.sidebarCollapsed;
+        const locale: SupportedUiLocale | null =
+          localeInput !== undefined ? localeInput : current.locale;
+        const updatedAt = deps.clock.now().toISOString();
+        const record = await repos.userUiPreferences.upsert({
+          userId,
+          theme,
+          sidebarWidth,
+          sidebarCollapsed,
+          locale,
+          updatedAt,
+        });
+
+        await appendOutbox(repos, {
+          workspaceId: null,
+          projectId: null,
+          eventType: "user.preferences.updated",
+          action: "user.preferences.update",
+          outcome: "succeeded",
+          actor,
+          targetType: "user",
+          targetId: userId,
+          reasonCode: null,
+          payload: {
+            userId,
+            theme,
+            sidebarWidth,
+            sidebarCollapsed,
+            locale,
+          },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            preferences: toUserUiPreferencesDto(record),
+          },
+        };
+      });
+    },
+
+    async listProjectViewTabs(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+    ): Promise<WorkUseCaseResult<ProjectViewTabListResponse>> {
+      return trackedUow.run(async (repos) => {
+        const loaded = await loadReadableProject<ProjectViewTabListResponse>(
+          repos,
+          actor,
+          projectId,
+        );
+        if (!loaded.ok) {
+          return loaded.result;
+        }
+        const tabs = await repos.projectViewTabs.listByProject(projectId);
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            projectId,
+            tabs: tabs.map(toProjectViewTabDto),
+          },
+        };
+      });
+    },
+
+    async createProjectViewTab(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      input: CreateProjectViewTabRequest,
+    ): Promise<WorkUseCaseResult<ProjectViewTabResponse>> {
+      if (!isValidEntityId("prj", projectId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const name = normalizeTabName(input.name);
+      if (name === null) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (!isProjectViewKind(input.viewKind)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const viewKind = input.viewKind as ProjectViewKind;
+      const rawFilters = sanitizeProjectViewTabFilters(input.filters);
+      if (rawFilters === null) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        !viewKindSupportsTaskFilters(viewKind) &&
+        hasNonEmptyViewTabFilters(rawFilters)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const filters: ProjectViewTabFilterDto = viewKindSupportsTaskFilters(
+        viewKind,
+      )
+        ? rawFilters
+        : {};
+      if (
+        input.isDefault !== undefined &&
+        typeof input.isDefault !== "boolean"
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const isDefault = input.isDefault === true;
+
+      let idempotencyKey: string | null = null;
+      if (input.idempotencyKey !== undefined) {
+        if (typeof input.idempotencyKey !== "string") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+        if (!idempotencyKey) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+
+      const fingerprint = canonicalizeIdempotencyPayload({
+        projectId,
+        name,
+        viewKind,
+        filters,
+        isDefault,
+      });
+
+      for (
+        let attempt = 0;
+        attempt < MAX_IDEMPOTENCY_RACE_RETRIES + 2;
+        attempt += 1
+      ) {
+        try {
+          return await trackedUow.run(async (repos) => {
+            const locked = await loadLockedWritableProject<ProjectViewTabResponse>(
+              repos,
+              actor,
+              projectId,
+            );
+            if (!locked.ok) {
+              return locked.result;
+            }
+            const project = locked.project;
+
+            if (idempotencyKey !== null) {
+              const existing = await repos.idempotency.findByKey(
+                actor.userId!,
+                PROJECT_VIEW_TAB_CREATE_OPERATION,
+                idempotencyKey,
+              );
+              if (existing) {
+                if (existing.requestFingerprint !== fingerprint) {
+                  return fail(409, "CONFLICT", "error.idempotencyConflict");
+                }
+                if (!isValidEntityId("vtb", existing.targetId)) {
+                  return fail(404, "NOT_FOUND", "error.notFound");
+                }
+                const replay = await repos.projectViewTabs.findById(
+                  existing.targetId,
+                );
+                if (!replay || replay.projectId !== projectId) {
+                  return fail(404, "NOT_FOUND", "error.notFound");
+                }
+                return {
+                  ok: true,
+                  data: {
+                    contractVersion: CONTRACT_VERSION,
+                    tab: toProjectViewTabDto(replay),
+                    idempotentReplay: true,
+                  },
+                };
+              }
+            }
+
+            const existingTabs =
+              await repos.projectViewTabs.listByProject(projectId);
+            if (existingTabs.length >= MAX_PROJECT_VIEW_TABS) {
+              return fail(409, "CONFLICT", "error.conflict");
+            }
+
+            const nowIso = deps.clock.now().toISOString();
+            if (isDefault) {
+              await repos.projectViewTabs.clearDefaultForProject(
+                projectId,
+                nowIso,
+              );
+            }
+            const highestPosition = existingTabs.reduce(
+              (highest, tab) => Math.max(highest, tab.position),
+              -1,
+            );
+            const tab = await repos.projectViewTabs.create({
+              id: deps.idGenerator.next("vtb"),
+              workspaceId: project.workspaceId,
+              projectId,
+              name,
+              viewKind,
+              filters,
+              position: highestPosition + 1,
+              isDefault,
+              createdBy: actor.userId,
+              createdAt: nowIso,
+            });
+
+            const response: ProjectViewTabResponse = {
+              contractVersion: CONTRACT_VERSION,
+              tab: toProjectViewTabDto(tab),
+              ...(idempotencyKey !== null ? { idempotentReplay: false } : {}),
+            };
+
+            if (idempotencyKey !== null) {
+              const inserted = await repos.idempotency.createIfAbsent({
+                actorUserId: actor.userId!,
+                operation: PROJECT_VIEW_TAB_CREATE_OPERATION,
+                idempotencyKey,
+                requestFingerprint: fingerprint,
+                workspaceId: project.workspaceId,
+                projectId,
+                targetType: "project_view_tab",
+                targetId: tab.id,
+                responseJson: JSON.stringify(response),
+                createdAt: nowIso,
+              });
+              if (!inserted) {
+                throw new IdempotencyRaceRollbackError();
+              }
+            }
+
+            await appendOutbox(repos, {
+              workspaceId: project.workspaceId,
+              projectId,
+              eventType: "project.view_tab.created",
+              action: "project.view_tab.create",
+              outcome: "succeeded",
+              actor,
+              targetType: "project_view_tab",
+              targetId: tab.id,
+              reasonCode: null,
+              payload: {
+                projectId,
+                tabId: tab.id,
+                name: tab.name,
+                viewKind: tab.viewKind,
+                position: tab.position,
+                isDefault: tab.isDefault,
+                tabVersion: tab.version,
+              },
+            });
+
+            return { ok: true, data: response };
+          });
+        } catch (error) {
+          if (error instanceof IdempotencyRaceRollbackError) {
+            continue;
+          }
+          throw error;
+        }
+      }
+      throw new Error("Idempotency race retry budget exceeded");
+    },
+
+    async updateProjectViewTab(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      tabId: string,
+      input: UpdateProjectViewTabRequest,
+    ): Promise<WorkUseCaseResult<ProjectViewTabResponse>> {
+      if (!isValidEntityId("prj", projectId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (!isValidEntityId("vtb", tabId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        typeof input.expectedVersion !== "number" ||
+        !Number.isSafeInteger(input.expectedVersion) ||
+        input.expectedVersion < 1
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      let name: string | undefined;
+      if (input.name !== undefined) {
+        const normalized = normalizeTabName(input.name);
+        if (normalized === null) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        name = normalized;
+      }
+      if (
+        input.viewKind !== undefined &&
+        !isProjectViewKind(input.viewKind)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      let filters: ProjectViewTabFilterDto | undefined;
+      if (input.filters !== undefined) {
+        const normalized = sanitizeProjectViewTabFilters(input.filters);
+        if (normalized === null) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        filters = normalized;
+      }
+      if (
+        input.isDefault !== undefined &&
+        typeof input.isDefault !== "boolean"
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      return runWorkTx(trackedUow, async (repos) => {
+        const locked = await loadLockedWritableProject<ProjectViewTabResponse>(
+          repos,
+          actor,
+          projectId,
+        );
+        if (!locked.ok) {
+          return locked.result;
+        }
+        const project = locked.project;
+        const existing = await repos.projectViewTabs.findById(
+          tabId as ProjectViewTabId,
+        );
+        if (!existing || existing.projectId !== projectId) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (existing.version !== input.expectedVersion) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+            currentVersion: existing.version,
+          });
+        }
+        const effectiveViewKind: ProjectViewKind =
+          (input.viewKind as ProjectViewKind | undefined) ?? existing.viewKind;
+        const effectiveFilters: ProjectViewTabFilterDto =
+          filters !== undefined ? filters : existing.filters;
+        if (
+          !viewKindSupportsTaskFilters(effectiveViewKind) &&
+          hasNonEmptyViewTabFilters(effectiveFilters)
+        ) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        const nextFilters =
+          filters !== undefined
+            ? viewKindSupportsTaskFilters(effectiveViewKind)
+              ? filters
+              : {}
+            : undefined;
+
+        const nowIso = deps.clock.now().toISOString();
+        if (input.isDefault === true && !existing.isDefault) {
+          await repos.projectViewTabs.clearDefaultForProject(projectId, nowIso);
+        }
+        const updated = await repos.projectViewTabs.updateWithVersion({
+          id: existing.id,
+          ...(name !== undefined ? { name } : {}),
+          ...(input.viewKind !== undefined
+            ? { viewKind: input.viewKind as ProjectViewKind }
+            : {}),
+          ...(nextFilters !== undefined ? { filters: nextFilters } : {}),
+          ...(input.isDefault !== undefined
+            ? { isDefault: input.isDefault }
+            : {}),
+          expectedVersion: input.expectedVersion,
+          updatedAt: nowIso,
+        });
+        if (!updated.ok) {
+          // The default flag may already have been cleared; roll back so a
+          // failed update never changes the current default tab.
+          if (updated.reason === "VERSION_CONFLICT") {
+            throw new RollbackWorkResultError(
+              fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+                currentVersion: updated.currentVersion,
+              }),
+            );
+          }
+          throw new RollbackWorkResultError(
+            fail(404, "NOT_FOUND", "error.notFound"),
+          );
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: project.workspaceId,
+          projectId,
+          eventType: "project.view_tab.updated",
+          action: "project.view_tab.update",
+          outcome: "succeeded",
+          actor,
+          targetType: "project_view_tab",
+          targetId: updated.record.id,
+          reasonCode: null,
+          payload: {
+            projectId,
+            tabId: updated.record.id,
+            name: updated.record.name,
+            viewKind: updated.record.viewKind,
+            position: updated.record.position,
+            isDefault: updated.record.isDefault,
+            tabVersion: updated.record.version,
+          },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            tab: toProjectViewTabDto(updated.record),
+          },
+        };
+      });
+    },
+
+    async reorderProjectViewTabs(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      input: ReorderProjectViewTabsRequest,
+    ): Promise<WorkUseCaseResult<ProjectViewTabListResponse>> {
+      if (!isValidEntityId("prj", projectId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (!isPlainObject(input) || !Array.isArray(input.tabIds)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const tabIds: ProjectViewTabId[] = [];
+      const seen = new Set<string>();
+      for (const rawId of input.tabIds) {
+        if (typeof rawId !== "string" || !isValidEntityId("vtb", rawId)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (seen.has(rawId)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        seen.add(rawId);
+        tabIds.push(rawId);
+      }
+
+      return trackedUow.run(async (repos) => {
+        const locked =
+          await loadLockedWritableProject<ProjectViewTabListResponse>(
+            repos,
+            actor,
+            projectId,
+          );
+        if (!locked.ok) {
+          return locked.result;
+        }
+        const project = locked.project;
+        const existing = await repos.projectViewTabs.listByProject(projectId);
+        if (
+          existing.length !== tabIds.length ||
+          tabIds.some((id) => !existing.some((tab) => tab.id === id))
+        ) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+
+        const nowIso = deps.clock.now().toISOString();
+        await repos.projectViewTabs.reorderPositions(
+          projectId,
+          tabIds.map((id, index) => ({ id, position: index })),
+          nowIso,
+        );
+        const reordered = await repos.projectViewTabs.listByProject(projectId);
+
+        await appendOutbox(repos, {
+          workspaceId: project.workspaceId,
+          projectId,
+          eventType: "project.view_tab.reordered",
+          action: "project.view_tab.reorder",
+          outcome: "succeeded",
+          actor,
+          targetType: "project",
+          targetId: projectId,
+          reasonCode: null,
+          payload: {
+            projectId,
+            tabIds,
+          },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            projectId,
+            tabs: reordered.map(toProjectViewTabDto),
+          },
+        };
+      });
+    },
+
+    async deleteProjectViewTab(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      tabId: string,
+      expectedVersion?: number,
+    ): Promise<WorkUseCaseResult<DeleteProjectViewTabResponse>> {
+      if (!isValidEntityId("prj", projectId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (!isValidEntityId("vtb", tabId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        expectedVersion !== undefined &&
+        (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      return trackedUow.run(async (repos) => {
+        const locked =
+          await loadLockedWritableProject<DeleteProjectViewTabResponse>(
+            repos,
+            actor,
+            projectId,
+          );
+        if (!locked.ok) {
+          return locked.result;
+        }
+        const project = locked.project;
+        const existing = await repos.projectViewTabs.findById(
+          tabId as ProjectViewTabId,
+        );
+        if (!existing || existing.projectId !== projectId) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const deleted = await repos.projectViewTabs.deleteWithVersion({
+          id: existing.id,
+          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+        });
+        if (!deleted.ok) {
+          if (deleted.reason === "VERSION_CONFLICT") {
+            return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+              currentVersion: deleted.currentVersion,
+            });
+          }
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: project.workspaceId,
+          projectId,
+          eventType: "project.view_tab.deleted",
+          action: "project.view_tab.delete",
+          outcome: "succeeded",
+          actor,
+          targetType: "project_view_tab",
+          targetId: deleted.record.id,
+          reasonCode: null,
+          payload: {
+            projectId,
+            tabId: deleted.record.id,
+            tabVersion: deleted.record.version,
+          },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            tabId: deleted.record.id,
+            deleted: true,
+          },
+        };
+      });
+    },
+  };
+}

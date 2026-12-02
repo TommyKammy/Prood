@@ -376,6 +376,20 @@ function dispatchWorkbenchRefresh(): void {
   }
 }
 
+function dispatchViewTabsRefresh(): void {
+  if (typeof window !== "undefined") {
+    const EventCtor = window.Event ?? Event;
+    window.dispatchEvent(new EventCtor("prood:view-tabs-refresh"));
+  }
+}
+
+function dispatchPreferencesRefresh(): void {
+  if (typeof window !== "undefined") {
+    const EventCtor = window.Event ?? Event;
+    window.dispatchEvent(new EventCtor("prood:preferences-refresh"));
+  }
+}
+
 const WORKBENCH_REFRESH_EVENTS = new Set([
   "task.restored",
   "task.purged",
@@ -427,6 +441,14 @@ export function createShellRealtimeController(
     },
     onChange: (ev) => {
       host.pushPendingEvent(ev);
+      if (ev.eventType.startsWith("project.view_tab.")) {
+        dispatchViewTabsRefresh();
+        return;
+      }
+      if (ev.eventType.startsWith("user.preferences.")) {
+        dispatchPreferencesRefresh();
+        return;
+      }
       if (shouldRefreshWorkbench(ev.eventType)) {
         dispatchWorkbenchRefresh();
       }
@@ -481,6 +503,7 @@ export function createShellRealtimeController(
       dispatchDashboardRefresh();
       dispatchTimelineRefresh();
       dispatchWorkbenchRefresh();
+      dispatchViewTabsRefresh();
       if (typeof document !== "undefined") {
         const EventCtor = document.defaultView?.Event ?? Event;
         document.dispatchEvent(new EventCtor("prood:admin-refresh"));

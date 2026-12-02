@@ -17,6 +17,7 @@ import type {
  */
 export interface ShellI18nInstance extends I18nInstance {
   registerCatalog(locale: LocaleCode, catalog: PartialMessageCatalog): void;
+  markLocaleComplete(locale: LocaleCode): void;
   loadLocale(locale: LocaleCode): Promise<void>;
   ready(): Promise<void>;
 }
@@ -99,6 +100,11 @@ export function createShellI18n(options: I18nOptions = {}): ShellI18nInstance {
 
   let pendingLoad: Promise<void> | null = null;
   const loadedLocales = new Set<string>();
+  // Locales whose build-time-composed catalog is known to be complete. For
+  // these, the shell resolves directly from the localized catalog and never
+  // performs an English runtime fallback (unknown locales and explicitly
+  // supplied partial catalogs keep the compatibility fallback).
+  const loadedCompleteLocales = new Set<string>();
 
   function findCatalog(
     locale: string,
@@ -120,6 +126,11 @@ export function createShellI18n(options: I18nOptions = {}): ShellI18nInstance {
     if (localized !== undefined) {
       return localized;
     }
+    if (matched && loadedCompleteLocales.has(matched.locale)) {
+      // A complete built-in catalog has no gaps by construction; missing keys
+      // are unknown keys rather than an invitation to fall back to English.
+      return key;
+    }
     const englishFallback =
       catalogs.en?.[key] ?? shellEnMessages[key as ShellMessageKey];
     return englishFallback !== undefined ? englishFallback : key;
@@ -139,6 +150,7 @@ export function createShellI18n(options: I18nOptions = {}): ShellI18nInstance {
             ...(catalogs[base] ?? {}),
           };
           loadedLocales.add(base);
+          loadedCompleteLocales.add(base);
         })
         .catch(() => {
           // Network/chunk failures fall back to English shell messages.
@@ -190,6 +202,9 @@ export function createShellI18n(options: I18nOptions = {}): ShellI18nInstance {
             count: new Intl.NumberFormat(currentLocale).format(count),
           });
         }
+        if (loadedCompleteLocales.has(matched.locale)) {
+          return new Intl.NumberFormat(currentLocale).format(count);
+        }
       }
 
       const fallbackRule = new Intl.PluralRules(DEFAULT_LOCALE).select(count);
@@ -207,6 +222,10 @@ export function createShellI18n(options: I18nOptions = {}): ShellI18nInstance {
         ...(catalogs[canonicalKey] ?? {}),
         ...catalog,
       };
+    },
+
+    markLocaleComplete(locale: LocaleCode): void {
+      loadedCompleteLocales.add(baseLanguage(normalizeLocaleTag(locale)));
     },
 
     loadLocale,

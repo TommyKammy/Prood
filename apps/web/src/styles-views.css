@@ -33,13 +33,19 @@
 
 .prood-workspace-layout {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-columns: var(--prood-sidebar-width, 240px) minmax(0, 1fr);
   gap: 1.5rem;
   align-items: start;
+  min-width: 0;
+}
+
+.prood-workspace-layout[data-sidebar-collapsed="true"] {
+  grid-template-columns: 3.5rem minmax(0, 1fr);
 }
 
 @media (max-width: 760px) {
-  .prood-workspace-layout {
+  .prood-workspace-layout,
+  .prood-workspace-layout[data-sidebar-collapsed="true"] {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -103,7 +109,7 @@
   align-items: center;
   padding: 0.15rem 0.45rem;
   font-size: 0.75rem;
-  border: 1px solid var(--prood-border);
+  border: 1px solid var(--prood-border-strong);
   border-radius: 999px;
   color: var(--prood-muted);
   background: var(--prood-surface-subtle);
@@ -111,13 +117,14 @@
 
 .prood-key-badge {
   font-family: var(--prood-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 0.8125rem;
   font-weight: 600;
   padding: 0.15rem 0.45rem;
   border-radius: 4px;
   background: var(--prood-accent-tint);
   color: var(--prood-accent);
-  border: 1px solid var(--prood-border);
+  border: 1px solid var(--prood-border-strong);
 }
 
 .prood-inline-form {
@@ -178,6 +185,7 @@
 }
 
 .prood-sidebar {
+  position: relative;
   background: var(--prood-surface-subtle);
   border: 1px solid var(--prood-border);
   border-radius: 8px;
@@ -185,6 +193,20 @@
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  min-width: 0;
+}
+
+.prood-sidebar.is-collapsed {
+  padding: 0.45rem;
+  align-items: center;
+}
+
+.prood-sidebar.is-collapsed .prood-section-heading,
+.prood-sidebar.is-collapsed [data-toggle-new-project],
+.prood-sidebar.is-collapsed .prood-sidebar-body,
+.prood-sidebar.is-collapsed .prood-sidebar-footer,
+.prood-sidebar.is-collapsed .prood-sidebar-resize-handle {
+  display: none;
 }
 
 .prood-sidebar-head {
@@ -192,6 +214,51 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.prood-sidebar-toggle {
+  margin-inline-start: auto;
+}
+
+.prood-sidebar-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.prood-sidebar-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--prood-border);
+}
+
+.prood-sidebar-resize-handle {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: -5px;
+  inline-size: 10px;
+  cursor: ew-resize;
+  touch-action: none;
+  border-radius: 4px;
+}
+
+.prood-sidebar-resize-handle::after {
+  content: "";
+  position: absolute;
+  inset-block: 35%;
+  inset-inline-start: 4px;
+  inline-size: 2px;
+  border-radius: 2px;
+  background: var(--prood-border-strong);
+}
+
+.prood-sidebar-resize-handle:focus-visible {
+  outline: 2px solid var(--prood-focus);
+  outline-offset: 1px;
 }
 
 .prood-sidebar-form {
@@ -235,7 +302,7 @@
 
 .prood-project-btn.is-active {
   background: var(--prood-accent-tint);
-  border-color: var(--prood-border);
+  border-color: var(--prood-border-strong);
   font-weight: 600;
 }
 
@@ -271,7 +338,7 @@
 .prood-select {
   width: 100%;
   padding: 0.45rem 0.65rem;
-  border: 1px solid var(--prood-border);
+  border: 1px solid var(--prood-border-strong);
   border-radius: 6px;
   background: var(--prood-bg);
   color: var(--prood-fg);
@@ -456,7 +523,7 @@ dialog.prood-search-dialog:modal {
 dialog.prood-search-dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
-  background: rgba(15, 23, 42, 0.5);
+  background: var(--prood-overlay);
 }
 
 .prood-dialog-head {
@@ -862,7 +929,7 @@ dialog.prood-search-dialog::backdrop {
   border-inline-start: 1px solid var(--prood-border);
   background: var(--prood-surface);
   color: var(--prood-fg);
-  box-shadow: -12px 0 30px rgba(15, 23, 42, 0.18);
+  box-shadow: -12px 0 30px var(--prood-shadow);
 }
 
 .prood-task-pane-inner {
@@ -1019,7 +1086,7 @@ dialog.prood-search-dialog::backdrop {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-  border-inline-end: 1px solid var(--prood-border, #e5e7eb);
+  border-inline-end: 1px solid var(--prood-border);
   padding-inline-end: 0.75rem;
 }
 
@@ -1038,7 +1105,7 @@ dialog.prood-search-dialog::backdrop {
   flex: 1 1 0;
   padding: 0.25rem 0.4rem;
   font-size: 0.75rem;
-  border: 1px solid var(--prood-border, #e5e7eb);
+  border: 1px solid var(--prood-border);
   border-radius: 6px;
   background: transparent;
   color: inherit;
@@ -1046,8 +1113,8 @@ dialog.prood-search-dialog::backdrop {
 }
 
 .prood-knowledge-scope-btn.is-active {
-  background: var(--prood-accent-subtle, rgba(59, 130, 246, 0.12));
-  border-color: var(--prood-accent, #2563eb);
+  background: var(--prood-accent-tint);
+  border-color: var(--prood-accent);
   font-weight: 600;
 }
 
@@ -1078,8 +1145,8 @@ dialog.prood-search-dialog::backdrop {
 
 .prood-knowledge-note-btn:hover,
 .prood-knowledge-note-btn.is-active {
-  background: var(--prood-surface-subtle, rgba(15, 23, 42, 0.05));
-  border-color: var(--prood-border, #d1d5db);
+  background: var(--prood-surface-subtle);
+  border-color: var(--prood-border-strong);
 }
 
 .prood-knowledge-note-title {
@@ -1116,16 +1183,16 @@ dialog.prood-search-dialog::backdrop {
 .prood-knowledge-editor-host {
   flex: 1 1 auto;
   min-width: 0;
-  border: 1px solid var(--prood-border, #e5e7eb);
+  border: 1px solid var(--prood-border);
   border-radius: 8px;
   padding: 0.5rem;
-  background: var(--prood-surface, #ffffff);
+  background: var(--prood-surface);
 }
 
 .prood-knowledge-history {
   width: 260px;
   flex: 0 0 260px;
-  border: 1px solid var(--prood-border, #e5e7eb);
+  border: 1px solid var(--prood-border);
   border-radius: 8px;
   padding: 0.75rem;
 }
@@ -1142,7 +1209,7 @@ dialog.prood-search-dialog::backdrop {
   flex-direction: column;
   gap: 0.35rem;
   padding: 0.5rem;
-  border: 1px solid var(--prood-border, #e5e7eb);
+  border: 1px solid var(--prood-border);
   border-radius: 6px;
 }
 
@@ -1160,7 +1227,7 @@ dialog.prood-search-dialog::backdrop {
   flex-wrap: wrap;
   padding: 0.6rem 0.75rem;
   border-radius: 6px;
-  border: 1px solid var(--prood-danger, #dc2626);
+  border: 1px solid var(--prood-danger);
 }
 
 /* TaskPane dependencies */
@@ -1179,7 +1246,7 @@ dialog.prood-search-dialog::backdrop {
   justify-content: space-between;
   gap: 0.5rem;
   padding: 0.3rem 0.5rem;
-  border: 1px solid var(--prood-border, #e5e7eb);
+  border: 1px solid var(--prood-border);
   border-radius: 6px;
 }
 
@@ -1217,30 +1284,30 @@ dialog.prood-search-dialog::backdrop {
 
 .prood-schedule-zoom-btn.is-active,
 .prood-schedule-toolbar .prood-btn.is-active {
-  background: var(--prood-accent-subtle, rgba(59, 130, 246, 0.14));
-  border-color: var(--prood-accent, #2563eb);
+  background: var(--prood-accent-tint);
+  border-color: var(--prood-accent);
   font-weight: 600;
 }
 
 .prood-schedule-notice {
   padding: 0.5rem 0.75rem;
   border-radius: 6px;
-  border: 1px solid var(--prood-border, #e5e7eb);
-  background: var(--prood-surface-subtle, rgba(148, 163, 184, 0.12));
+  border: 1px solid var(--prood-border);
+  background: var(--prood-surface-subtle);
   font-size: 0.875rem;
 }
 
 .prood-timeline-split {
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr);
-  border: 1px solid var(--prood-border, #e5e7eb);
+  border: 1px solid var(--prood-border);
   border-radius: 8px;
   overflow: hidden;
-  background: var(--prood-surface, #ffffff);
+  background: var(--prood-surface);
 }
 
 .prood-timeline-rail {
-  border-inline-end: 1px solid var(--prood-border, #e5e7eb);
+  border-inline-end: 1px solid var(--prood-border);
   display: flex;
   flex-direction: column;
 }
@@ -1252,20 +1319,20 @@ dialog.prood-search-dialog::backdrop {
   padding: 0 0.75rem;
   font-size: 0.75rem;
   font-weight: 600;
-  border-bottom: 1px solid var(--prood-border, #e5e7eb);
+  border-bottom: 1px solid var(--prood-border);
 }
 
 .prood-timeline-rail-row {
   height: 38px;
   display: flex;
   align-items: center;
-  border-bottom: 1px solid var(--prood-border, #e5e7eb);
+  border-bottom: 1px solid var(--prood-border);
   content-visibility: auto;
   contain-intrinsic-size: auto 38px;
 }
 
 .prood-timeline-rail-row.is-critical {
-  border-inline-start: 3px solid var(--prood-danger, #dc2626);
+  border-inline-start: 3px solid var(--prood-danger);
 }
 
 .prood-timeline-rail-btn {
@@ -1301,7 +1368,7 @@ dialog.prood-search-dialog::backdrop {
 .prood-timeline-axis {
   position: relative;
   height: 36px;
-  border-bottom: 1px solid var(--prood-border, #e5e7eb);
+  border-bottom: 1px solid var(--prood-border);
 }
 
 .prood-timeline-tick {
@@ -1312,7 +1379,7 @@ dialog.prood-search-dialog::backdrop {
   align-items: center;
   padding-inline-start: 0.35rem;
   font-size: 0.75rem;
-  border-inline-start: 1px solid var(--prood-border, #e5e7eb);
+  border-inline-start: 1px solid var(--prood-border);
   white-space: nowrap;
   overflow: hidden;
   box-sizing: border-box;
@@ -1320,7 +1387,7 @@ dialog.prood-search-dialog::backdrop {
 
 .prood-timeline-tick.is-today {
   font-weight: 700;
-  color: var(--prood-accent, #2563eb);
+  color: var(--prood-accent);
 }
 
 .prood-timeline-lanes {
@@ -1330,7 +1397,7 @@ dialog.prood-search-dialog::backdrop {
 .prood-timeline-lane-row {
   position: absolute;
   inset-inline: 0;
-  border-bottom: 1px solid var(--prood-border, #e5e7eb);
+  border-bottom: 1px solid var(--prood-border);
   box-sizing: border-box;
   content-visibility: auto;
   contain-intrinsic-size: auto 38px;
@@ -1341,7 +1408,7 @@ dialog.prood-search-dialog::backdrop {
   top: 0;
   bottom: 0;
   width: 2px;
-  background: var(--prood-accent, #2563eb);
+  background: var(--prood-accent);
   pointer-events: none;
   z-index: 1;
 }
@@ -1351,8 +1418,8 @@ dialog.prood-search-dialog::backdrop {
   top: 6px;
   height: 26px;
   border-radius: 6px;
-  background: var(--prood-accent, #2563eb);
-  color: #ffffff;
+  background: var(--prood-accent);
+  color: var(--prood-accent-fg);
   display: flex;
   align-items: center;
   padding: 0 0.5rem;
@@ -1364,12 +1431,16 @@ dialog.prood-search-dialog::backdrop {
 }
 
 .prood-timeline-bar.is-critical {
-  background: var(--prood-danger, #dc2626);
-  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.25);
+  background: var(--prood-danger);
+  color: var(--prood-danger-fg);
+  box-shadow: 0 0 0 2px var(--prood-danger-ring);
 }
 
 .prood-timeline-bar.is-completed {
-  opacity: 0.7;
+  background: var(--prood-surface-subtle);
+  color: var(--prood-muted);
+  border: 1px dashed var(--prood-border-strong);
+  text-decoration: line-through;
 }
 
 .prood-timeline-bar.is-dragging {
@@ -1378,7 +1449,7 @@ dialog.prood-search-dialog::backdrop {
 }
 
 .prood-timeline-bar:focus-visible {
-  outline: 2px solid var(--prood-focus, #1d4ed8);
+  outline: 2px solid var(--prood-focus);
   outline-offset: 2px;
 }
 
@@ -1412,7 +1483,7 @@ dialog.prood-search-dialog::backdrop {
   padding: 0 0.5rem;
   font-size: 0.75rem;
   border-radius: 6px;
-  border: 1px dashed var(--prood-border, #94a3b8);
+  border: 1px dashed var(--prood-border-strong);
   background: transparent;
   color: inherit;
   cursor: pointer;
@@ -1428,31 +1499,31 @@ dialog.prood-search-dialog::backdrop {
 
 .prood-timeline-dep-path {
   fill: none;
-  stroke: var(--prood-muted, #64748b);
+  stroke: var(--prood-muted);
   stroke-width: 1.5;
 }
 
 .prood-timeline-dep-path.is-critical {
-  stroke: var(--prood-danger, #dc2626);
+  stroke: var(--prood-danger);
   stroke-width: 2.25;
 }
 
 .prood-timeline-dep-path.is-violated {
-  stroke: #d97706;
+  stroke: var(--prood-warning);
   stroke-dasharray: 4 3;
   stroke-width: 2;
 }
 
 .prood-timeline-dep-marker {
-  fill: var(--prood-muted, #64748b);
+  fill: var(--prood-muted);
 }
 
 .prood-timeline-dep-marker.is-critical {
-  fill: var(--prood-danger, #dc2626);
+  fill: var(--prood-danger);
 }
 
 .prood-timeline-dep-marker.is-violated {
-  fill: #d97706;
+  fill: var(--prood-warning);
 }
 
 /* Calendar month grid */
@@ -1471,8 +1542,8 @@ dialog.prood-search-dialog::backdrop {
 .prood-calendar-grid {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  border-top: 1px solid var(--prood-border, #e5e7eb);
-  border-inline-start: 1px solid var(--prood-border, #e5e7eb);
+  border-top: 1px solid var(--prood-border);
+  border-inline-start: 1px solid var(--prood-border);
   border-radius: 8px;
   overflow: hidden;
 }
@@ -1482,15 +1553,15 @@ dialog.prood-search-dialog::backdrop {
   font-size: 0.75rem;
   font-weight: 600;
   text-align: center;
-  border-inline-end: 1px solid var(--prood-border, #e5e7eb);
-  border-bottom: 1px solid var(--prood-border, #e5e7eb);
+  border-inline-end: 1px solid var(--prood-border);
+  border-bottom: 1px solid var(--prood-border);
 }
 
 .prood-calendar-day {
   min-height: 96px;
   padding: 0.35rem;
-  border-inline-end: 1px solid var(--prood-border, #e5e7eb);
-  border-bottom: 1px solid var(--prood-border, #e5e7eb);
+  border-inline-end: 1px solid var(--prood-border);
+  border-bottom: 1px solid var(--prood-border);
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
@@ -1499,15 +1570,16 @@ dialog.prood-search-dialog::backdrop {
 }
 
 .prood-calendar-day.is-outside {
-  opacity: 0.55;
+  background: var(--prood-surface-subtle);
+  color: var(--prood-muted);
 }
 
 .prood-calendar-day.is-today {
-  background: var(--prood-accent-subtle, rgba(59, 130, 246, 0.1));
+  background: var(--prood-accent-tint);
 }
 
 .prood-calendar-day.is-drop-target {
-  outline: 2px dashed var(--prood-accent, #2563eb);
+  outline: 2px dashed var(--prood-accent);
   outline-offset: -2px;
 }
 
@@ -1528,8 +1600,8 @@ dialog.prood-search-dialog::backdrop {
   padding: 0.2rem 0.35rem;
   border: 0;
   border-radius: 4px;
-  background: var(--prood-accent, #2563eb);
-  color: #ffffff;
+  background: var(--prood-accent);
+  color: var(--prood-accent-fg);
   font-size: 0.75rem;
   white-space: nowrap;
   overflow: hidden;
@@ -1538,11 +1610,14 @@ dialog.prood-search-dialog::backdrop {
 }
 
 .prood-calendar-chip.is-completed {
-  opacity: 0.7;
+  background: var(--prood-surface-subtle);
+  color: var(--prood-muted);
+  border: 1px solid var(--prood-border-strong);
+  text-decoration: line-through;
 }
 
 .prood-calendar-unscheduled {
-  border: 1px solid var(--prood-border, #e5e7eb);
+  border: 1px solid var(--prood-border);
   border-radius: 8px;
   padding: 0.65rem 0.75rem;
 }
@@ -1767,19 +1842,22 @@ dialog.prood-search-dialog::backdrop {
 }
 
 .prood-approval-badge.is-pending {
-  border-color: #b45309;
-  background: rgba(245, 158, 11, 0.16);
+  border-color: var(--prood-warning);
+  background: var(--prood-warning-bg);
+  color: var(--prood-warning);
 }
 
 .prood-approval-badge.is-approved {
-  border-color: #15803d;
-  background: rgba(34, 197, 94, 0.16);
+  border-color: var(--prood-success);
+  background: var(--prood-success-bg);
+  color: var(--prood-success);
 }
 
 .prood-approval-badge.is-rejected,
 .prood-approval-badge.is-cancelled {
-  border-color: #b91c1c;
-  background: rgba(239, 68, 68, 0.16);
+  border-color: var(--prood-danger);
+  background: var(--prood-danger-bg);
+  color: var(--prood-danger);
 }
 
 .prood-comment-form,
@@ -1832,4 +1910,169 @@ dialog.prood-search-dialog::backdrop {
   .prood-task-pane {
     inline-size: 100vw;
   }
+}
+
+/* Project view tabs (built-in + persisted custom views) */
+.prood-view-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+  padding-bottom: 0.55rem;
+  border-bottom: 1px solid var(--prood-border);
+}
+
+.prood-view-tab-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.prood-view-tab-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.1rem;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+
+.prood-view-tab-item:has(.prood-view-tab.is-active) {
+  border-color: var(--prood-border-strong);
+  background: var(--prood-surface);
+}
+
+.prood-view-tab {
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 0.3rem 0.6rem;
+  background: transparent;
+  color: var(--prood-muted);
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.prood-view-tab:hover {
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+}
+
+.prood-view-tab.is-active {
+  background: var(--prood-accent-tint);
+  border-color: var(--prood-accent);
+  color: var(--prood-accent);
+  font-weight: 600;
+}
+
+.prood-view-tab-default {
+  padding: 0.05rem 0.35rem;
+  border: 1px solid var(--prood-border-strong);
+  border-radius: 999px;
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.prood-view-tab-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.05rem;
+}
+
+.prood-icon-btn {
+  min-inline-size: 1.65rem;
+  min-block-size: 1.65rem;
+  padding: 0 0.2rem;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--prood-muted);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.prood-icon-btn:hover:not(:disabled),
+.prood-icon-btn:focus-visible {
+  border-color: var(--prood-border-strong);
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+}
+
+.prood-icon-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.prood-icon-btn-danger {
+  color: var(--prood-danger);
+}
+
+.prood-view-tab-form,
+.prood-view-tab-inline-form {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem;
+  padding: 0.6rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 8px;
+  background: var(--prood-surface-subtle);
+}
+
+.prood-view-tab-inline-form {
+  flex-basis: 100%;
+}
+
+.prood-view-tab-form .prood-field {
+  min-inline-size: 10rem;
+}
+
+.prood-view-tab-input {
+  min-inline-size: 12rem;
+}
+
+.prood-view-tabs-error {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 0.4rem 0.6rem;
+  border-radius: 6px;
+  background: var(--prood-danger-bg);
+  color: var(--prood-danger);
+  font-size: 0.8125rem;
+}
+
+/*
+ * Monospace is intentionally limited to numbers, identifiers, task keys,
+ * branch names, tokens, and keyboard shortcuts. The Nobita editor's code
+ * blocks and inline code are the explicit exception: source code must remain
+ * monospaced for readability and alignment.
+ */
+.prood-mono,
+.prood-kbd,
+.prood-relative-time,
+.prood-dashboard-list-count,
+.prood-workbench-unread-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.prood-mono {
+  font-family: var(--prood-mono);
+}
+
+.nobita-editor pre,
+.nobita-editor code,
+.nb-code-block,
+.nb-code-block code {
+  font-family: var(--prood-mono);
+  font-variant-numeric: normal;
 }

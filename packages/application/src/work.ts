@@ -15,6 +15,7 @@ import {
 } from "./work/shared.js";
 import { createTaskStartUseCase } from "./work/task-start-use-case.js";
 import { createTaskUseCases } from "./work/tasks-use-cases.js";
+import { createUiPreferencesUseCases } from "./work/ui-preferences-use-cases.js";
 
 export { toOutboxEventDto, type WorkUseCaseDeps, type WorkUseCaseResult };
 export type { SignUpDecision } from "./work/admin-use-cases.js";
@@ -36,5 +37,6 @@ export function createWorkUseCases(deps: WorkUseCaseDeps) {
     ...createIssueKeyUseCases(runtime),
     ...createTaskStartUseCase(runtime),
     ...createCollaborationUseCases(runtime, issueKeyHelpers),
+    ...createUiPreferencesUseCases(runtime),
   };
 }
