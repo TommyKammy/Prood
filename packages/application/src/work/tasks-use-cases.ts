@@ -573,7 +573,9 @@ export function createTaskUseCases(
                   statusId:
                     input.statusId === undefined ? "__default__" : input.statusId,
                   assigneeId: input.assigneeId ?? null,
-                  startOn: input.startOn ?? null,
+                  ...(input.startOn !== undefined && input.startOn !== null
+                    ? { startOn: input.startOn }
+                    : {}),
                   dueOn: input.dueOn ?? null,
                 })
               : null;

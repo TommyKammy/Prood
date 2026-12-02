@@ -49,6 +49,7 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
     resolveReadableProjectRefInTx,
     buildProjectTaskListInTx,
     loadTaskContextInTx,
+    lockTaskChainInTx,
     resolveTaskRefInTx,
   } = runtime;
 
@@ -321,23 +322,81 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
             // cannot both pass cycle detection.
             await repos.workspaces.findByIdForUpdate?.(anchorProject.workspaceId);
 
-            // Re-read anchor task after lock for accurate optimistic locking check.
-            const freshAnchor = await repos.tasks.findById(anchorTask.id);
-            if (!freshAnchor || freshAnchor.deletedAt !== null) {
+            // Lock both endpoint task chains in deterministic ID order and reauthorize
+            // against live effective projects so a concurrent move to a private project
+            // cannot bypass access checks on PostgreSQL.
+            const [firstId, secondId] =
+              anchorTask.id < targetCtx.task.id
+                ? [anchorTask.id, targetCtx.task.id]
+                : [targetCtx.task.id, anchorTask.id];
+            const firstLocked = await lockTaskChainInTx(repos, firstId);
+            const secondLocked = await lockTaskChainInTx(repos, secondId);
+            const lockedAnchor =
+              firstId === anchorTask.id ? firstLocked : secondLocked;
+            const lockedTarget =
+              firstId === anchorTask.id ? secondLocked : firstLocked;
+            if (
+              !lockedAnchor ||
+              !lockedTarget ||
+              lockedAnchor.task.deletedAt !== null ||
+              lockedTarget.task.deletedAt !== null ||
+              lockedAnchor.task.workspaceId !== anchorProject.workspaceId ||
+              lockedTarget.task.workspaceId !== anchorProject.workspaceId
+            ) {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+
+            const freshAnchor = lockedAnchor.task;
+            const liveAnchorProject = lockedAnchor.project;
+            const liveTargetProject = lockedTarget.project;
+
+            const freshAnchorRole = await resolveActorProjectRole(
+              repos,
+              actor.userId,
+              liveAnchorProject,
+            );
+            if (!canReadProject(freshAnchorRole)) {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+            if (!canWriteProjectTasks(freshAnchorRole)) {
+              await appendOutbox(repos, {
+                workspaceId: liveAnchorProject.workspaceId,
+                projectId: liveAnchorProject.id,
+                eventType: "task.dependency.create.denied",
+                action: "task.dependency.create",
+                outcome: "denied",
+                actor,
+                targetType: "task",
+                targetId: freshAnchor.id,
+                reasonCode: "FORBIDDEN",
+                payload: {
+                  taskId: freshAnchor.id,
+                  projectId: liveAnchorProject.id,
+                },
+              });
+              return fail(403, "FORBIDDEN", "error.forbidden");
+            }
+
+            const freshTargetRole = await resolveActorProjectRole(
+              repos,
+              actor.userId,
+              liveTargetProject,
+            );
+            if (!canReadProject(freshTargetRole)) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
 
             const blockerTaskId =
-              input.type === "blocks" ? anchorTask.id : targetCtx.task.id;
+              input.type === "blocks" ? freshAnchor.id : lockedTarget.task.id;
             const blockedTaskId =
-              input.type === "blocks" ? targetCtx.task.id : anchorTask.id;
+              input.type === "blocks" ? lockedTarget.task.id : freshAnchor.id;
 
             const fingerprint =
               idempotencyKey !== null
                 ? canonicalizeIdempotencyPayload({
-                    workspaceId: anchorProject.workspaceId,
-                    anchorTaskId: anchorTask.id,
-                    targetTaskId: targetCtx.task.id,
+                    workspaceId: liveAnchorProject.workspaceId,
+                    anchorTaskId: freshAnchor.id,
+                    targetTaskId: lockedTarget.task.id,
                     type: input.type,
                   })
                 : null;
@@ -422,8 +481,8 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
                 operation: DEPENDENCY_CREATE_OPERATION,
                 idempotencyKey,
                 requestFingerprint: fingerprint,
-                workspaceId: anchorProject.workspaceId,
-                projectId: anchorProject.id,
+                workspaceId: liveAnchorProject.workspaceId,
+                projectId: liveAnchorProject.id,
                 targetType: "task_dependency",
                 targetId: created.id,
                 responseJson: JSON.stringify({ dependencyId: created.id }),
@@ -435,8 +494,8 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
             }
 
             await appendOutbox(repos, {
-              workspaceId: anchorProject.workspaceId,
-              projectId: anchorProject.id,
+              workspaceId: liveAnchorProject.workspaceId,
+              projectId: liveAnchorProject.id,
               eventType: "task.dependency.created",
               action: "task.dependency.create",
               outcome: "succeeded",
@@ -448,8 +507,8 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
                 dependencyId: created.id,
                 blockerTaskId,
                 blockedTaskId,
-                projectId: anchorProject.id,
-                targetProjectId: targetCtx.effectiveProject.id,
+                projectId: liveAnchorProject.id,
+                targetProjectId: liveTargetProject.id,
               },
             });
 
@@ -596,15 +655,69 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
 
-            // Ensure actor can also read the other endpoint (prevent probing private links)
+            // Lock both endpoint task chains in deterministic ID order and reauthorize
+            // against live effective projects before deleting.
             const otherTaskId =
               existing.blockerTaskId === anchorTask.id
                 ? existing.blockedTaskId
                 : existing.blockerTaskId;
-            const otherCtx = await loadTaskContextInTx(repos, actor, otherTaskId);
-            if (!otherCtx || !canReadProject(otherCtx.role)) {
+            const [firstDelId, secondDelId] =
+              anchorTask.id < otherTaskId
+                ? [anchorTask.id, otherTaskId]
+                : [otherTaskId, anchorTask.id];
+            const firstDelLocked = await lockTaskChainInTx(repos, firstDelId);
+            const secondDelLocked = await lockTaskChainInTx(repos, secondDelId);
+            const lockedDelAnchor =
+              firstDelId === anchorTask.id ? firstDelLocked : secondDelLocked;
+            const lockedDelOther =
+              firstDelId === anchorTask.id ? secondDelLocked : firstDelLocked;
+            if (
+              !lockedDelAnchor ||
+              !lockedDelOther ||
+              lockedDelAnchor.task.deletedAt !== null ||
+              lockedDelOther.task.deletedAt !== null ||
+              lockedDelAnchor.task.workspaceId !== anchorProject.workspaceId ||
+              lockedDelOther.task.workspaceId !== anchorProject.workspaceId
+            ) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
+            const freshDelAnchorRole = await resolveActorProjectRole(
+              repos,
+              actor.userId,
+              lockedDelAnchor.project,
+            );
+            if (!canReadProject(freshDelAnchorRole)) {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+            if (!canWriteProjectTasks(freshDelAnchorRole)) {
+              await appendOutbox(repos, {
+                workspaceId: lockedDelAnchor.project.workspaceId,
+                projectId: lockedDelAnchor.project.id,
+                eventType: "task.dependency.delete.denied",
+                action: "task.dependency.delete",
+                outcome: "denied",
+                actor,
+                targetType: "task_dependency",
+                targetId: dependencyId,
+                reasonCode: "FORBIDDEN",
+                payload: {
+                  taskId: lockedDelAnchor.task.id,
+                  dependencyId,
+                  projectId: lockedDelAnchor.project.id,
+                },
+              });
+              return fail(403, "FORBIDDEN", "error.forbidden");
+            }
+            const freshDelOtherRole = await resolveActorProjectRole(
+              repos,
+              actor.userId,
+              lockedDelOther.project,
+            );
+            if (!canReadProject(freshDelOtherRole)) {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+            const liveDelAnchorProject = lockedDelAnchor.project;
+            const liveDelOtherProject = lockedDelOther.project;
 
             const deleted = await repos.taskDependencies.delete(dependencyId);
             if (!deleted) {
@@ -642,8 +755,8 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
                 operation: DEPENDENCY_DELETE_OPERATION,
                 idempotencyKey,
                 requestFingerprint: fingerprint,
-                workspaceId: anchorProject.workspaceId,
-                projectId: anchorProject.id,
+                workspaceId: liveDelAnchorProject.workspaceId,
+                projectId: liveDelAnchorProject.id,
                 targetType: "task_dependency",
                 targetId: dependencyId,
                 responseJson: JSON.stringify({ deletedDependencyId: dependencyId }),
@@ -655,8 +768,8 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
             }
 
             await appendOutbox(repos, {
-              workspaceId: anchorProject.workspaceId,
-              projectId: anchorProject.id,
+              workspaceId: liveDelAnchorProject.workspaceId,
+              projectId: liveDelAnchorProject.id,
               eventType: "task.dependency.deleted",
               action: "task.dependency.delete",
               outcome: "succeeded",
@@ -668,8 +781,8 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
                 dependencyId,
                 blockerTaskId: existing.blockerTaskId,
                 blockedTaskId: existing.blockedTaskId,
-                projectId: anchorProject.id,
-                targetProjectId: otherCtx.effectiveProject.id,
+                projectId: liveDelAnchorProject.id,
+                targetProjectId: liveDelOtherProject.id,
               },
             });
 

@@ -685,6 +685,51 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
       const replayFlags = [del1.data.idempotentReplay, del2.data.idempotentReplay].sort();
       expect(replayFlags).toEqual([false, true]);
     }
+
+    // 12. Legacy pre-v17 task creation idempotency key replay compatibility (no startOn field in fingerprint)
+    const legacyTask = await mkTask(admin.jar, pubProjId, "Legacy Idemp Task");
+    await h.db.uow.run(async (repos) => {
+      await repos.idempotency.createIfAbsent({
+        actorUserId: admin.userId,
+        operation: "task.create",
+        idempotencyKey: "legacy-pre-v17-key",
+        requestFingerprint: JSON.stringify({
+          assigneeId: null,
+          description: "",
+          dueOn: null,
+          inheritParentProject: false,
+          parentTaskId: null,
+          projectId: pubProjId,
+          statusId: "__default__",
+          title: "Legacy Idemp Task",
+        }),
+        workspaceId: ws1Id as never,
+        projectId: pubProjId as never,
+        targetType: "task",
+        targetId: legacyTask.id,
+        responseJson: JSON.stringify({ taskId: legacyTask.id }),
+        createdAt: h.clock.now().toISOString(),
+      });
+    });
+    const replayLegacy = await h.workUseCases.createTask(actor, pubProjId as never, {
+      title: "Legacy Idemp Task",
+      idempotencyKey: "legacy-pre-v17-key",
+    });
+    expect(replayLegacy.ok).toBe(true);
+    if (replayLegacy.ok) {
+      expect(replayLegacy.data.task.id).toBe(legacyTask.id);
+      expect(replayLegacy.data.idempotentReplay).toBe(true);
+    }
+    // Same key with explicit startOn MUST conflict (409)
+    const conflictLegacy = await h.workUseCases.createTask(actor, pubProjId as never, {
+      title: "Legacy Idemp Task",
+      idempotencyKey: "legacy-pre-v17-key",
+      startOn: "2026-12-01",
+    });
+    expect(conflictLegacy.ok).toBe(false);
+    if (!conflictLegacy.ok) {
+      expect(conflictLegacy.status).toBe(409);
+    }
   });
 
   it("exposes symmetric MCP tools for startOn and task dependencies", async () => {

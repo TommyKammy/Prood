@@ -246,6 +246,9 @@ export class TaskPaneController {
     if (!subtasksTriggered && !this.destroyed && !this.deleted) {
       void this.loadSubtasks();
     }
+    if (!this.destroyed && !this.deleted) {
+      void this.loadDependencies();
+    }
   }
 
   /** Reconciles an open pane against a task present in a freshly loaded snapshot. */

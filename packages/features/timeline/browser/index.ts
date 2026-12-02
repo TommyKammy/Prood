@@ -280,8 +280,21 @@ export function createScheduleView(
         | ProjectDependenciesResponse
         | null;
       if (destroyed || seq !== depFetchSeq || !parsed) return;
+      const unchanged =
+        parsed.dependencies.length === dependencies.length &&
+        parsed.dependencies.every((d, i) => {
+          const prev = dependencies[i];
+          return (
+            prev !== undefined &&
+            prev.id === d.id &&
+            prev.blockerTaskId === d.blockerTaskId &&
+            prev.blockedTaskId === d.blockedTaskId
+          );
+        });
       dependencies = parsed.dependencies;
-      render();
+      if (!unchanged) {
+        render();
+      }
     } catch {
       // Non-fatal network error; retain previous dependency snapshot
     }

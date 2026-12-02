@@ -344,7 +344,14 @@ test("Timeline & Calendar: lazy load, critical path, SVG deps, drag & IME-safe k
     );
 
     // Pointer drag-to-move barD by +36px (+1 day in day zoom)
-    const barBox = await page1.locator(`[data-timeline-bar='${taskD.id}']`).boundingBox();
+    const barDLocator = page1.locator(`[data-timeline-bar='${taskD.id}']`);
+    let barBox: { x: number; y: number; width: number; height: number } | null = null;
+    await expect
+      .poll(async () => {
+        barBox = await barDLocator.boundingBox();
+        return barBox !== null;
+      })
+      .toBe(true);
     expect(barBox).toBeTruthy();
     const startX = barBox!.x + barBox!.width / 2;
     const startY = barBox!.y + barBox!.height / 2;
