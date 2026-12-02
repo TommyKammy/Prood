@@ -192,6 +192,7 @@ export function createKnowledgeView(
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let loadListSeq = 0;
   let loadNoteSeq = 0;
+  let needsInitialAutoSelect = true;
   let pendingDoc: Doc | null = null;
   let editorEl: NobitaEditorElement | null = null;
   let applyingRemoteDoc = false;
@@ -592,6 +593,9 @@ export function createKnowledgeView(
   }
 
   async function loadNotesList(selectFirstIfNone = false): Promise<void> {
+    if (selectFirstIfNone) {
+      needsInitialAutoSelect = true;
+    }
     const seq = ++loadListSeq;
     await awaitWorkspaceDraftSaves(options.workspaceId);
     if (destroyed || seq !== loadListSeq) return;
@@ -616,13 +620,18 @@ export function createKnowledgeView(
     notes = res.data.notes;
     renderNoteList();
 
-    if (selectFirstIfNone && !activeNote && notes.length > 0) {
+    const shouldAutoSelect = selectFirstIfNone || needsInitialAutoSelect;
+    if (shouldAutoSelect && !activeNote && notes.length > 0) {
+      needsInitialAutoSelect = false;
       await openNote(notes[0]!.id);
     } else if (!activeNote && notes.length === 0) {
+      needsInitialAutoSelect = false;
       editorHost.replaceChildren(
         el("div", "prood-empty", options.t("knowledge.selectOrCreate")),
       );
       renderStatus();
+    } else if (activeNote) {
+      needsInitialAutoSelect = false;
     }
   }
 
@@ -640,6 +649,7 @@ export function createKnowledgeView(
     noteId: NoteId,
     openOpts: { discardPending?: boolean } = {},
   ): Promise<void> {
+    needsInitialAutoSelect = false;
     if (!openOpts.discardPending) {
       const canLeave = await ensureSavedBeforeLeave();
       if (!canLeave || destroyed) return;
@@ -995,6 +1005,7 @@ export function createKnowledgeView(
       preserveAndFlushCurrentDraft();
     }
     const created = res.data.note;
+    needsInitialAutoSelect = false;
     activeNote = created;
     pendingDoc = null;
     dirty = false;

@@ -833,6 +833,7 @@ describe("ShellWorkspaceRuntime view-tab & workspace locale regressions", () => 
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -1088,5 +1089,201 @@ describe("ShellWorkspaceRuntime view-tab & workspace locale regressions", () => 
     // Switching to an English workspace MUST inherit "en" because "ja" was inherited, not explicitly chosen.
     await (runtime as unknown as { selectWorkspace: (id: WorkspaceId) => Promise<void> }).selectWorkspace(wksEn);
     expect(i18n.getLocale()).toBe("en");
+  });
+
+  it("persists viewTab in the URL so filtered custom boards survive page reloads", async () => {
+    const { win, host, container, runtime } = createRuntimeHost();
+    const prjA = "prj_00000000000000000000000001" as ProjectId;
+    const sts1 = "sts_00000000000000000000000001";
+    const boardTab = viewTab(1, {
+      id: "vtb_00000000000000000000000009" as ProjectViewTabId,
+      projectId: prjA,
+      name: "Urgent Board",
+      viewKind: "board",
+      filters: {
+        status: [sts1],
+        completion: "incomplete",
+        includeSubtasks: true,
+      },
+      position: 0,
+    });
+
+    const taskRequestUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith(`/api/v1/workspaces/${wksId}/projects`)) {
+        return jsonResponse({
+          contractVersion: 1,
+          projects: [{ ...project(), id: prjA, name: "Alpha" }],
+        });
+      }
+      if (url.startsWith(`/api/v1/workspaces/${wksId}/settings`)) {
+        return jsonResponse({
+          contractVersion: 1,
+          settings: {
+            workspaceId: wksId,
+            defaultLocale: "en",
+            devProjectsEnabled: false,
+            timezone: "UTC",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+        });
+      }
+      if (url.includes("/tasks")) {
+        taskRequestUrls.push(url);
+        return jsonResponse({ contractVersion: 1, tasks: [] });
+      }
+      if (url.includes("/members")) {
+        return jsonResponse({ contractVersion: 1, members: [] });
+      }
+      if (url.includes("/dev-settings")) {
+        return jsonResponse({ contractVersion: 1, dev: null });
+      }
+      if (url === `/api/v1/projects/${prjA}/views`) {
+        return jsonResponse({ contractVersion: 1, tabs: [boardTab] });
+      }
+      return jsonResponse({ contractVersion: 1 });
+    }) as typeof fetch;
+    globalThis.fetch = fetchMock;
+
+    const profile: MeResponse = {
+      contractVersion: 1,
+      user: {
+        id: usrId,
+        email: "board-reload@prood.test",
+        displayName: "Reload User",
+        isInstanceAdmin: true,
+      },
+      memberships: [
+        {
+          membershipId: "mbr_00000000000000000000000009" as MembershipId,
+          workspaceId: wksId,
+          workspaceSlug: "main",
+          workspaceName: "Main",
+          role: "admin",
+        },
+      ],
+      preferences: {
+        theme: "light",
+        sidebarWidth: 240,
+        sidebarCollapsed: false,
+        locale: null,
+        updatedAt: null,
+      },
+    };
+    host.sessionProfile = profile;
+    await runtime.applySession(profile);
+
+    // Select custom board tab -> URL MUST include viewTab=<id> and its filters.
+    container
+      .querySelector<HTMLButtonElement>(`[data-custom-view-tab="${boardTab.id}"]`)!
+      .click();
+    await new Promise((r) => setTimeout(r, 15));
+    const savedSearch = win.location.search;
+    expect(new URLSearchParams(savedSearch).get("view")).toBe("board");
+    expect(new URLSearchParams(savedSearch).get("viewTab")).toBe(boardTab.id);
+
+    // Simulate a fresh page reload at the exact serialized URL.
+    taskRequestUrls.length = 0;
+    const reloadHost = new ProodShellElement();
+    reloadHost.authState = "authenticated";
+    reloadHost.ensureMountNodes = () => container;
+    reloadHost.setI18n(createI18n({ locale: "en" }));
+    const reloadRuntime = new ShellWorkspaceRuntime(reloadHost);
+    reloadHost.runtime = reloadRuntime;
+    reloadHost.sessionProfile = profile;
+    await reloadRuntime.applySession(profile);
+
+    expect(taskRequestUrls.length).toBeGreaterThan(0);
+    const reloadedQuery = new URL(
+      taskRequestUrls[taskRequestUrls.length - 1]!,
+      "http://prood.test",
+    ).searchParams;
+    expect(reloadedQuery.get("status")).toBe(sts1);
+    expect(reloadedQuery.get("completion")).toBe("incomplete");
+  });
+
+  it("migrates locally stored preferences (e.g. dark theme) on the first partial preference save", async () => {
+    const { win, host, runtime } = createRuntimeHost();
+    vi.stubGlobal("localStorage", win.localStorage);
+    win.localStorage.setItem("prood-theme", "dark");
+
+    const patchPayloads: Array<Record<string, unknown>> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/v1/me/preferences" && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+        patchPayloads.push(body);
+        return jsonResponse({
+          contractVersion: 1,
+          preferences: {
+            theme: body.theme ?? "light",
+            sidebarWidth: body.sidebarWidth ?? 240,
+            sidebarCollapsed: body.sidebarCollapsed ?? false,
+            locale: body.locale ?? null,
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+        });
+      }
+      if (url.endsWith("/projects")) {
+        return jsonResponse({ contractVersion: 1, projects: [] });
+      }
+      if (url.endsWith("/settings")) {
+        return jsonResponse({
+          contractVersion: 1,
+          settings: {
+            workspaceId: wksId,
+            defaultLocale: "en",
+            devProjectsEnabled: false,
+            timezone: "UTC",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+        });
+      }
+      return jsonResponse({ contractVersion: 1 });
+    }) as typeof fetch;
+
+    const profile: MeResponse = {
+      contractVersion: 1,
+      user: {
+        id: usrId,
+        email: "local-prefs@prood.test",
+        displayName: "Local Prefs User",
+        isInstanceAdmin: true,
+      },
+      memberships: [
+        {
+          membershipId: "mbr_00000000000000000000000010" as MembershipId,
+          workspaceId: wksId,
+          workspaceSlug: "main",
+          workspaceName: "Main",
+          role: "admin",
+        },
+      ],
+      preferences: {
+        theme: "light",
+        sidebarWidth: 240,
+        sidebarCollapsed: false,
+        locale: null,
+        updatedAt: null,
+      },
+    };
+    host.sessionProfile = profile;
+    await runtime.applySession(profile);
+
+    // First partial save (collapsing sidebar) MUST carry forward local theme: "dark".
+    (runtime as unknown as { toggleSidebar: () => void }).toggleSidebar();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(patchPayloads).toHaveLength(1);
+    expect(patchPayloads[0]).toEqual({
+      theme: "dark",
+      sidebarCollapsed: true,
+    });
+
+    // Subsequent partial save sends only the changed field.
+    (runtime as unknown as { commitSidebarWidth: (w: number) => void }).commitSidebarWidth(300);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(patchPayloads).toHaveLength(2);
+    expect(patchPayloads[1]).toEqual({ sidebarWidth: 300 });
   });
 });

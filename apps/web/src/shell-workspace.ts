@@ -217,6 +217,7 @@ function parseRouteState(): {
   projectId: ProjectId | null;
   view: ShellView;
   explicitView: boolean;
+  customViewTabId: ProjectViewTabId | null;
   taskId: TaskPublicId | null;
   filters: TaskFilterState;
 } {
@@ -226,6 +227,7 @@ function parseRouteState(): {
       projectId: null,
       view: "list",
       explicitView: false,
+      customViewTabId: null,
       taskId: null,
       filters: { ...DEFAULT_TASK_FILTERS },
     };
@@ -234,11 +236,16 @@ function parseRouteState(): {
   const taskId = params.get("task") ?? "";
   const rawView = params.get("view");
   const explicitView = SHELL_VIEWS.includes(rawView as ShellView);
+  const rawViewTab = params.get("viewTab") ?? "";
+  const customViewTabId = isValidEntityId("vtb", rawViewTab)
+    ? (rawViewTab as ProjectViewTabId)
+    : null;
   return {
     workspaceId: (params.get("workspace") as WorkspaceId | null) || null,
     projectId: (params.get("project") as ProjectId | null) || null,
     view: explicitView ? (rawView as ShellView) : "list",
     explicitView,
+    customViewTabId,
     taskId: isValidEntityId("tsk", taskId) ? (taskId as TaskPublicId) : null,
     filters: parseTaskFilters(params),
   };
@@ -343,6 +350,7 @@ export class ShellWorkspaceRuntime {
   private sidebarWidth = DEFAULT_SIDEBAR_WIDTH;
   private sidebarCollapsed = false;
   private localeExplicitlySet = false;
+  private pendingLocalPreferences: UpdateUserUiPreferencesRequest | null = null;
 
   private viewTabs: ProjectViewTabDto[] = [];
   private viewTabsLoadedFor: ProjectId | null = null;
@@ -455,10 +463,12 @@ export class ShellWorkspaceRuntime {
           : memberships[0]!.workspaceId;
         if (initial.projectId) this.activeProjectId = initial.projectId;
         this.activeView = initial.view;
+        this.activeCustomViewTabId = initial.customViewTabId;
         this.taskFilters = initial.filters;
         this.activeTaskId = initial.taskId;
       }
-      this.allowDefaultViewTab = !initial.explicitView;
+      this.allowDefaultViewTab =
+        !initial.explicitView && initial.customViewTabId === null;
       this.defaultAppliedForProject = null;
       this.render();
       await this.loadWorkspaceData(this.activeWorkspaceId);
@@ -501,6 +511,7 @@ export class ShellWorkspaceRuntime {
       this.host.syncDocumentLocale();
       this.localeExplicitlySet = false;
     }
+    this.pendingLocalPreferences = null;
     this.render();
   }
 
@@ -521,6 +532,21 @@ export class ShellWorkspaceRuntime {
         ? prefs
         : null;
     const stored = getStoredUiPreferences();
+    if (saved) {
+      this.pendingLocalPreferences = null;
+    } else {
+      const pending: UpdateUserUiPreferencesRequest = {};
+      if (stored.theme !== null) pending.theme = stored.theme;
+      if (stored.sidebarWidth !== null) {
+        pending.sidebarWidth = clampSidebarWidth(stored.sidebarWidth);
+      }
+      if (stored.sidebarCollapsed !== null) {
+        pending.sidebarCollapsed = stored.sidebarCollapsed;
+      }
+      if (stored.locale !== null) pending.locale = stored.locale;
+      this.pendingLocalPreferences =
+        Object.keys(pending).length > 0 ? pending : null;
+    }
     const theme = saved?.theme ?? stored.theme ?? DEFAULT_UI_THEME;
     const width = clampSidebarWidth(
       saved?.sidebarWidth ?? stored.sidebarWidth ?? DEFAULT_SIDEBAR_WIDTH,
@@ -553,7 +579,24 @@ export class ShellWorkspaceRuntime {
     patch: UpdateUserUiPreferencesRequest,
   ): Promise<void> {
     if (this.host.authState !== "authenticated") return;
-    await patchUserPreferences(patch);
+    const pending = this.pendingLocalPreferences;
+    let payload: UpdateUserUiPreferencesRequest = patch;
+    if (pending) {
+      payload = { ...pending, ...patch };
+      // Prune fields explicitly overwritten by this patch so a concurrent
+      // second partial save never resurrects an outdated local value.
+      const remaining: UpdateUserUiPreferencesRequest = { ...pending };
+      if (patch.theme !== undefined) delete remaining.theme;
+      if (patch.sidebarWidth !== undefined) delete remaining.sidebarWidth;
+      if (patch.sidebarCollapsed !== undefined) delete remaining.sidebarCollapsed;
+      if (patch.locale !== undefined) delete remaining.locale;
+      this.pendingLocalPreferences =
+        Object.keys(remaining).length > 0 ? remaining : null;
+    }
+    const res = await patchUserPreferences(payload);
+    if (res.ok && pending) {
+      this.pendingLocalPreferences = null;
+    }
   }
 
   private async refreshUiPreferences(): Promise<void> {
@@ -2097,15 +2140,17 @@ export class ShellWorkspaceRuntime {
     this.activeView = route.view;
     this.taskFilters = route.filters;
     this.activeTaskId = route.taskId;
-    this.activeCustomViewTabId = null;
+    this.activeCustomViewTabId = route.customViewTabId;
     if (targetWs !== this.activeWorkspaceId) {
       this.cancelPendingWorkspaceMutations();
       this.clearWorkspaceScopedData();
       this.activeWorkspaceId = targetWs;
       this.activeProjectId = route.projectId;
+      this.activeCustomViewTabId = route.customViewTabId;
       this.activeTaskId = route.taskId;
       this.taskFilters = route.filters;
-      this.allowDefaultViewTab = !route.explicitView;
+      this.allowDefaultViewTab =
+        !route.explicitView && route.customViewTabId === null;
       this.defaultAppliedForProject = null;
       const taskToOpen = route.taskId;
       void this.loadWorkspaceData(targetWs).then(() => {
@@ -2120,9 +2165,16 @@ export class ShellWorkspaceRuntime {
     ) {
       const taskToOpen = route.taskId;
       this.taskFilters = route.filters;
-      this.allowDefaultViewTab = !route.explicitView;
+      this.allowDefaultViewTab =
+        !route.explicitView && route.customViewTabId === null;
       this.defaultAppliedForProject = null;
-      void this.selectProject(route.projectId, false, false, true).then(() => {
+      void this.selectProject(
+        route.projectId,
+        false,
+        false,
+        true,
+        route.customViewTabId,
+      ).then(() => {
         this.taskFilters = route.filters;
         if (taskToOpen) void this.openTaskPane(taskToOpen);
       });
@@ -2159,6 +2211,11 @@ export class ShellWorkspaceRuntime {
     if (this.activeProjectId) params.set("project", this.activeProjectId);
     else params.delete("project");
     params.set("view", this.activeView);
+    if (this.activeCustomViewTabId) {
+      params.set("viewTab", this.activeCustomViewTabId);
+    } else {
+      params.delete("viewTab");
+    }
     if (this.activeTaskId) params.set("task", this.activeTaskId);
     else params.delete("task");
     const filters = this.taskFilters;
@@ -2310,6 +2367,8 @@ export class ShellWorkspaceRuntime {
       return;
     }
 
+    let shouldReload = false;
+
     if (needsViewTabs) {
       this.viewTabsLoading = false;
       this.viewTabsLoadedFor = projectId;
@@ -2324,17 +2383,30 @@ export class ShellWorkspaceRuntime {
             ? this.host.i18n.t("viewTabs.loadError")
             : "";
       }
-      if (
-        this.activeCustomViewTabId &&
-        !this.viewTabs.some((tab) => tab.id === this.activeCustomViewTabId)
-      ) {
-        this.activeCustomViewTabId = null;
+      if (this.activeCustomViewTabId) {
+        const matchedTab = this.viewTabs.find(
+          (tab) => tab.id === this.activeCustomViewTabId,
+        );
+        if (!matchedTab) {
+          this.activeCustomViewTabId = null;
+          this.syncUrlState();
+          if (useFilter && this.activeView === "board") {
+            shouldReload = true;
+          }
+        } else if (
+          !hasActiveTaskFilters(this.taskFilters) &&
+          hasActiveTaskFilters(viewTabFiltersToTaskFilters(matchedTab.filters))
+        ) {
+          this.activeView = matchedTab.viewKind;
+          this.taskFilters = viewTabFiltersToTaskFilters(matchedTab.filters);
+          this.syncUrlState();
+          shouldReload = true;
+        }
       }
     }
 
     const buffered = this.pendingRtEvents;
     this.pendingRtEvents = null;
-    let shouldReload = false;
 
     if (tasksRes.ok) {
       if (!useFilter && this.rtMod && buffered && buffered.length > 0) {
@@ -2444,6 +2516,7 @@ export class ShellWorkspaceRuntime {
     switchToList = false,
     preserveHighlight = false,
     keepFilters = false,
+    customViewTabId: ProjectViewTabId | null = null,
   ): Promise<void> {
     if (projectId !== this.activeProjectId) {
       if (this.taskPane?.hasUnsavedChanges()) return;
@@ -2454,13 +2527,14 @@ export class ShellWorkspaceRuntime {
       this.resetDevSettingsDrafts();
       this.disposeTaskPane();
       this.activeTaskId = null;
-      this.activeCustomViewTabId = null;
+      this.activeCustomViewTabId = customViewTabId;
       this.defaultAppliedForProject = null;
       if (this.taskFilters.status !== "" && !keepFilters) {
         this.taskFilters = { ...this.taskFilters, status: "" };
       }
       if (!preserveHighlight) this.highlightedTaskId = null;
-      this.allowDefaultViewTab = !switchToList && !keepFilters;
+      this.allowDefaultViewTab =
+        !switchToList && !keepFilters && customViewTabId === null;
       this.routeExplicitView = false;
     }
     this.activeProjectId = projectId;
