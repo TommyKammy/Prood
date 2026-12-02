@@ -2505,4 +2505,131 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(reorderRes.status).toBe(200);
     expect(reorderRes.data.task.approvalStatus).toBe("pending");
   });
+
+  it("keeps comment #201 reachable after 200 existing comments on a task", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "cmt-201-admin@example.com", "Comment Admin");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    const workspaceId = await createWorkspace(h, admin.jar, "Comments Scale WS");
+    const projectId = await createProject(h, admin.jar, workspaceId, "Comments Project");
+    const taskRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${projectId}/tasks`,
+      { title: "High Volume Discussion Task" },
+    );
+    expect(taskRes.status).toBe(201);
+    const taskId = taskRes.data.task.id;
+
+    const idGen = createSystemIdGenerator();
+    await h.db.uow.run(async (repos) => {
+      for (let i = 0; i < 200; i += 1) {
+        const ts = new Date(Date.parse("2026-12-01T00:00:00.000Z") + i * 1000).toISOString();
+        await repos.taskComments.create({
+          id: idGen.next("cmt"),
+          workspaceId: workspaceId as never,
+          taskId,
+          authorUserId: admin.userId,
+          body: `Seeded comment #${i + 1}`,
+          mentionedUserIds: [],
+          createdAt: ts,
+        });
+      }
+    });
+
+    const post201 = await api<TaskCommentResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${taskId}/comments`,
+      { body: "Brand new comment #201" },
+    );
+    expect(post201.status).toBe(201);
+
+    const listRes = await api<TaskCommentListResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/tasks/${taskId}/comments`,
+    );
+    expect(listRes.status).toBe(200);
+    expect(listRes.data.comments.length).toBe(201);
+    expect(listRes.data.comments[200]?.id).toBe(post201.data.comment.id);
+    expect(listRes.data.comments[200]?.body).toBe("Brand new comment #201");
+  });
+
+  it("allocates missing issue keys when restoring trashed tasks into a newly enabled dev project", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "dev-restore-admin@example.com", "Dev Restore Admin");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    const workspaceId = await createWorkspace(h, admin.jar, "Dev Restore WS");
+    const wsSettings = await api(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/workspaces/${workspaceId}/settings`,
+      { devProjectsEnabled: true },
+    );
+    expect(wsSettings.status).toBe(200);
+
+    const projectId = await createProject(h, admin.jar, workspaceId, "Future Dev Project");
+    const parentRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${projectId}/tasks`,
+      { title: "Pre-Dev Parent Task" },
+    );
+    expect(parentRes.status).toBe(201);
+    const parentId = parentRes.data.task.id;
+
+    const childRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${projectId}/tasks`,
+      { title: "Pre-Dev Child Task", parentTaskId: parentId },
+    );
+    expect(childRes.status).toBe(201);
+    const childId = childRes.data.task.id;
+
+    // Soft-delete while project is still general (no issue keys exist).
+    const delRes = await api(h, admin.jar, "DELETE", `/api/v1/tasks/${parentId}`);
+    expect(delRes.status).toBe(200);
+
+    // Enable dev mode on the project while the tasks are in Trash.
+    const enableDev = await api(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${projectId}/dev-settings/enable`,
+      { prefix: "RST" },
+    );
+    expect(enableDev.status).toBe(200);
+
+    // Restore parent task (and same-batch child subtask) from Trash.
+    const restoreRes = await api(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${workspaceId}/trash/task/${parentId}/restore`,
+    );
+    expect(restoreRes.status).toBe(200);
+
+    // Both restored tasks must now have sequential RST-* issue keys and branch names.
+    const getParent = await api<TaskResponse>(h, admin.jar, "GET", `/api/v1/tasks/${parentId}`);
+    const getChild = await api<TaskResponse>(h, admin.jar, "GET", `/api/v1/tasks/${childId}`);
+    expect(getParent.status).toBe(200);
+    expect(getChild.status).toBe(200);
+    expect(getParent.data.task.issueKey).toMatch(/^RST-\d+$/);
+    expect(getParent.data.task.branchName).toMatch(/^rst-\d+$/);
+    expect(getChild.data.task.issueKey).toMatch(/^RST-\d+$/);
+    expect(getChild.data.task.branchName).toMatch(/^rst-\d+$/);
+    expect(getParent.data.task.issueKey).not.toBe(getChild.data.task.issueKey);
+  });
 });

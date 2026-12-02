@@ -206,6 +206,7 @@ export class TaskPaneController {
   private commentPosting = false;
   private editingCommentId: TaskCommentId | null = null;
   private editingCommentVersion: number | null = null;
+  private editingCommentOriginalBody = "";
   private commentEditDraft = "";
   private commentBusyId: TaskCommentId | null = null;
   private approvals: TaskApprovalDto[] = [];
@@ -249,13 +250,21 @@ export class TaskPaneController {
   }
 
   hasUnsavedChanges(): boolean {
+    const hasCommentEdit =
+      this.editingCommentId !== null &&
+      this.commentEditDraft !== this.editingCommentOriginalBody;
+    const hasDecisionNote = Array.from(
+      this.approvalDecisionNotes.values(),
+    ).some((note) => note.trim() !== "");
     return (
       this.draftDirty ||
       this.subtaskTitleDraft.trim() !== "" ||
       this.creatingSubtask ||
       this.commentDraft.trim() !== "" ||
+      hasCommentEdit ||
       this.approvalNoteDraft.trim() !== "" ||
-      this.approvalApproverDraft !== ""
+      this.approvalApproverDraft !== "" ||
+      hasDecisionNote
     );
   }
 
@@ -1660,6 +1669,7 @@ export class TaskPaneController {
       ) {
         this.editingCommentId = null;
         this.editingCommentVersion = null;
+        this.editingCommentOriginalBody = "";
         this.commentEditDraft = "";
       }
       if (!options?.preserveError) {
@@ -1776,6 +1786,7 @@ export class TaskPaneController {
               click: () => {
                 this.editingCommentId = null;
                 this.editingCommentVersion = null;
+                this.editingCommentOriginalBody = "";
                 this.commentEditDraft = "";
                 this.renderComments();
               },
@@ -1814,6 +1825,7 @@ export class TaskPaneController {
                 click: () => {
                   this.editingCommentId = comment.id;
                   this.editingCommentVersion = comment.version;
+                  this.editingCommentOriginalBody = comment.body;
                   this.commentEditDraft = comment.body;
                   this.renderComments();
                 },
@@ -1938,6 +1950,7 @@ export class TaskPaneController {
     }
     this.editingCommentId = null;
     this.editingCommentVersion = null;
+    this.editingCommentOriginalBody = "";
     this.commentEditDraft = "";
     void this.loadComments();
     void this.loadActivity();
@@ -1986,6 +1999,16 @@ export class TaskPaneController {
     this.approvalsLoaded = true;
     if (res.ok) {
       this.approvals = res.data.approvals;
+      const pendingIds = new Set(
+        this.approvals
+          .filter((approval) => approval.status === "pending")
+          .map((approval) => approval.id),
+      );
+      for (const approvalId of this.approvalDecisionNotes.keys()) {
+        if (!pendingIds.has(approvalId)) {
+          this.approvalDecisionNotes.delete(approvalId);
+        }
+      }
     } else {
       this.approvalError = this.t("taskPane.approvalsLoadError");
     }
@@ -2406,6 +2429,7 @@ export class TaskPaneController {
       if (res.status === 409) void this.loadApprovals();
       return;
     }
+    this.approvalDecisionNotes.delete(approval.id);
     void this.loadApprovals();
     void this.loadActivity();
   }

@@ -5879,7 +5879,10 @@ export function createKyselyRepositories(
       taskId: TaskPublicId,
       options?: { includeDeleted?: boolean; limit?: number },
     ): Promise<TaskCommentRecord[]> {
-      const limit = Math.max(1, Math.min(options?.limit ?? 200, 500));
+      const explicitLimit =
+        options?.limit !== undefined
+          ? Math.max(1, Math.min(options.limit, 500))
+          : null;
       const rows = await runQuery(
         () => {
           let qb = executor
@@ -5889,16 +5892,23 @@ export function createKyselyRepositories(
           if (!options?.includeDeleted) {
             qb = qb.where("deleted_at", "is", null);
           }
+          if (explicitLimit !== null) {
+            return qb
+              .orderBy("created_at", "desc")
+              .orderBy("id", "desc")
+              .limit(explicitLimit)
+              .execute();
+          }
           return qb
             .orderBy("created_at", "asc")
             .orderBy("id", "asc")
-            .limit(limit)
             .execute();
         },
         mapError,
         assertActive,
       );
-      return rows.map(toTaskCommentRecord);
+      const records = rows.map(toTaskCommentRecord);
+      return explicitLimit !== null ? records.reverse() : records;
     },
 
     async updateWithVersion(input: {

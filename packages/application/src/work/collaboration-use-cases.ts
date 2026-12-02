@@ -70,6 +70,7 @@ import {
   toTaskDto,
   MAX_PARENT_HOPS,
 } from "../work-helpers.js";
+import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
 import {
   fail,
   IdempotencyRaceRollbackError,
@@ -110,7 +111,10 @@ function compareNullableIsoDate(a: string | null, b: string | null): number {
   return a < b ? -1 : 1;
 }
 
-export function createCollaborationUseCases(runtime: WorkRuntime) {
+export function createCollaborationUseCases(
+  runtime: WorkRuntime,
+  issueKeyHelpers?: Pick<IssueKeyHelpers, "assignMissingKeysForSubtreeInTx">,
+) {
   const {
     deps,
     trackedUow,
@@ -2504,6 +2508,36 @@ export function createCollaborationUseCases(runtime: WorkRuntime) {
           return fail(409, "CONFLICT", "error.conflict");
         }
 
+        const restoredRecords: TaskRecord[] = [];
+        for (const id of restoreIds) {
+          const rec = await repos.tasks.findByIdIncludingDeleted(id);
+          if (rec && rec.workspaceId === workspaceId) {
+            restoredRecords.push(rec);
+          }
+        }
+        const projectGroups = new Map<
+          ProjectId,
+          { project: ProjectRecord; tasks: TaskRecord[] }
+        >();
+        for (const rec of restoredRecords) {
+          const effective = await resolveTrashTaskProjectInTx(repos, rec);
+          if (!effective || effective.workspaceId !== workspaceId) {
+            continue;
+          }
+          const group = projectGroups.get(effective.id);
+          if (group) {
+            group.tasks.push(rec);
+          } else {
+            projectGroups.set(effective.id, { project: effective, tasks: [rec] });
+          }
+        }
+        const orderedGroups = Array.from(projectGroups.values()).sort((a, b) =>
+          a.project.id < b.project.id ? -1 : a.project.id > b.project.id ? 1 : 0,
+        );
+        for (const group of orderedGroups) {
+          await repos.projects.lockForTaskWrite(group.project.id);
+        }
+
         const restoredAt = deps.clock.now().toISOString();
         const restoredCount = await repos.tasks.restoreByIds(
           Array.from(restoreIds),
@@ -2511,6 +2545,20 @@ export function createCollaborationUseCases(runtime: WorkRuntime) {
         );
         if (restoredCount === 0) {
           return fail(409, "CONFLICT", "error.conflict");
+        }
+        if (issueKeyHelpers) {
+          for (const group of orderedGroups) {
+            const [first, ...rest] = group.tasks;
+            if (first) {
+              await issueKeyHelpers.assignMissingKeysForSubtreeInTx(
+                repos,
+                first,
+                rest,
+                group.project,
+                restoredAt,
+              );
+            }
+          }
         }
         await appendOutbox(repos, {
           workspaceId,

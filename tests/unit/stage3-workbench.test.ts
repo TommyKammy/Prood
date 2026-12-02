@@ -27,6 +27,7 @@ import {
   ensureWorkbenchFeature,
   renderWorkbenchView,
 } from "../../apps/web/src/workbench-view.js";
+import { createShellRealtimeController } from "../../apps/web/src/realtime.js";
 
 const wksId = "wks_00000000000000000000000000" as WorkspaceId;
 const prjId = "prj_00000000000000000000000000" as ProjectId;
@@ -899,5 +900,133 @@ describe("TaskPane collaboration sections", () => {
       "conflict error banner",
     );
     pane.destroy();
+  });
+
+  it("reports unsaved changes for active comment edits and approval decision notes", async () => {
+    const win = installDom();
+    taskPaneFetch();
+    const i18n = createI18n();
+    const pane = new TaskPaneController({
+      taskId,
+      project: project(),
+      projects: [project()],
+      i18n,
+      canWrite: true,
+      currentUserId: usrId,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(pane.element);
+    await waitFor(
+      () =>
+        pane.element.querySelector("[data-task-pane-comment-edit]") !== null &&
+        pane.element.querySelector("[data-task-pane-approval-decision-note]") !== null,
+      "comment edit and decision note controls",
+    );
+    expect(pane.hasUnsavedChanges()).toBe(false);
+
+    // Editing a comment without changing text is not dirty; modifying text marks unsaved.
+    pane.element
+      .querySelector<HTMLButtonElement>("[data-task-pane-comment-edit]")!
+      .click();
+    expect(pane.hasUnsavedChanges()).toBe(false);
+
+    const editInput = pane.element.querySelector<HTMLTextAreaElement>(
+      "[data-task-pane-comment-edit-input]",
+    )!;
+    editInput.value = "Modified comment draft";
+    editInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+    expect(pane.hasUnsavedChanges()).toBe(true);
+
+    pane.element
+      .querySelector<HTMLButtonElement>("[data-task-pane-comment-cancel]")!
+      .click();
+    expect(pane.hasUnsavedChanges()).toBe(false);
+
+    // Entering an approval decision note marks unsaved until cleared.
+    const decisionNote = pane.element.querySelector<HTMLInputElement>(
+      "[data-task-pane-approval-decision-note]",
+    )!;
+    decisionNote.value = "Looks good to ship";
+    decisionNote.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+    expect(pane.hasUnsavedChanges()).toBe(true);
+
+    decisionNote.value = "   ";
+    decisionNote.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+    expect(pane.hasUnsavedChanges()).toBe(false);
+    pane.destroy();
+  });
+
+  it("refreshes workbench on project access changes and reloads active project on task.restored", async () => {
+    const win = installDom();
+    const listeners = new Map<string, Array<(e: MessageEvent) => void>>();
+    class FakeEventSource {
+      onerror: (() => void) | null = null;
+      addEventListener(type: string, cb: (e: MessageEvent) => void): void {
+        const list = listeners.get(type) ?? [];
+        list.push(cb);
+        listeners.set(type, list);
+      }
+      close(): void {}
+    }
+    vi.stubGlobal("EventSource", FakeEventSource);
+
+    let workbenchRefreshes = 0;
+    win.addEventListener("prood:workbench-refresh", () => {
+      workbenchRefreshes += 1;
+    });
+
+    const reloadProject = vi.fn();
+    const reloadWorkspace = vi.fn();
+    const controller = createShellRealtimeController({
+      getActiveWorkspaceId: () => wksId,
+      getActiveProjectId: () => prjId,
+      getTasks: () => [],
+      setTasks: vi.fn(),
+      reloadWorkspace,
+      reloadProject,
+      refreshSession: vi.fn(),
+      pushPendingEvent: vi.fn(),
+      formatTaskNotice: (title) => title,
+    });
+    controller.connect(wksId);
+
+    const emitChange = (payload: Record<string, unknown>) => {
+      for (const cb of listeners.get("change") ?? []) {
+        cb({ data: JSON.stringify(payload) } as MessageEvent);
+      }
+    };
+
+    emitChange({
+      contractVersion: CONTRACT_VERSION,
+      type: "change",
+      eventId: "evt_00000000000000000000000010",
+      eventType: "project.member.updated",
+      workspaceId: wksId,
+      projectId: prjId,
+      occurredAt: "2026-12-02T00:00:00.000Z",
+      cursor: "c1",
+    });
+    expect(workbenchRefreshes).toBe(1);
+    expect(reloadWorkspace).toHaveBeenCalledWith(wksId);
+
+    emitChange({
+      contractVersion: CONTRACT_VERSION,
+      type: "change",
+      eventId: "evt_00000000000000000000000011",
+      eventType: "task.restored",
+      workspaceId: wksId,
+      projectId: prjId,
+      taskId,
+      occurredAt: "2026-12-02T00:00:01.000Z",
+      cursor: "c2",
+    });
+    expect(workbenchRefreshes).toBe(2);
+    expect(reloadProject).toHaveBeenCalledWith(prjId);
+    controller.close();
   });
 });

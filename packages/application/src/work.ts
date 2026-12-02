@@ -35,6 +35,6 @@ export function createWorkUseCases(deps: WorkUseCaseDeps) {
     ...createTaskDependencyUseCases(runtime),
     ...createIssueKeyUseCases(runtime),
     ...createTaskStartUseCase(runtime),
-    ...createCollaborationUseCases(runtime),
+    ...createCollaborationUseCases(runtime, issueKeyHelpers),
   };
 }
