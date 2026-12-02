@@ -768,7 +768,7 @@ export class ProodShellElement extends BaseElement {
           (membership) => membership.workspaceId === this.activeWorkspaceId,
         )?.role === "admin",
       onClose: () => this.closeTaskPane(),
-      onTaskSaved: (task) => void this.handlePaneTaskSaved(task),
+      onTaskSaved: (task, moved) => void this.handlePaneTaskSaved(task, moved),
       onTaskDeleted: (deletedId) => void this.handlePaneTaskDeleted(deletedId),
       onOpenTask: (nextId) => void this.openTaskPane(nextId),
       onCopyCreated: (task) => void this.handlePaneCopyCreated(task),
@@ -858,7 +858,10 @@ export class ProodShellElement extends BaseElement {
     this.render();
   }
 
-  private async handlePaneTaskSaved(task: TaskDto): Promise<void> {
+  private async handlePaneTaskSaved(
+    task: TaskDto,
+    moved = false,
+  ): Promise<void> {
     const index = this.tasks.findIndex((item) => item.id === task.id);
     const existing = index >= 0 ? this.tasks[index] : undefined;
     if (
@@ -869,9 +872,10 @@ export class ProodShellElement extends BaseElement {
       return;
     }
     if (index >= 0) this.tasks[index] = task;
-    else this.tasks.push(task);
+    else if (task.effectiveProjectId === this.activeProjectId) this.tasks.push(task);
     this.highlightedTaskId = task.id;
     if (
+      moved &&
       task.effectiveProjectId !== this.activeProjectId &&
       this.projects.some((project) => project.id === task.effectiveProjectId)
     ) {

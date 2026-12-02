@@ -1042,4 +1042,114 @@ describe("TaskPane collaboration sections", () => {
     expect(workbenchRefreshes).toBe(3);
     controller.close();
   });
+
+  it("reports moved=false when saving an unmoved cross-project task so pane drafts stay intact", async () => {
+    const win = installDom();
+    const projectA: ProjectDto = {
+      ...project(),
+      id: "prj_00000000000000000000000001" as ProjectId,
+      name: "Project A",
+    };
+    const projectB: ProjectDto = {
+      ...project(),
+      id: "prj_00000000000000000000000002" as ProjectId,
+      name: "Project B",
+    };
+    const taskB = task({
+      projectId: projectB.id,
+      effectiveProjectId: projectB.id,
+      title: "Cross-project task",
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (method === "GET" && url.pathname.endsWith(`/tasks/${taskId}`)) {
+          return json({ contractVersion: CONTRACT_VERSION, task: taskB });
+        }
+        if (method === "PATCH" && url.pathname.endsWith(`/tasks/${taskId}`)) {
+          return json({
+            contractVersion: CONTRACT_VERSION,
+            task: { ...taskB, title: "Updated cross-project task", version: 2 },
+          });
+        }
+        if (method === "GET" && url.pathname.endsWith("/statuses")) {
+          return json({ contractVersion: CONTRACT_VERSION, statuses: [] });
+        }
+        if (method === "GET" && url.pathname.endsWith("/members")) {
+          return json({ contractVersion: CONTRACT_VERSION, members: [] });
+        }
+        if (method === "GET" && url.pathname.endsWith("/dependencies")) {
+          return json({ contractVersion: CONTRACT_VERSION, blockers: [], blocking: [] });
+        }
+        if (method === "GET" && url.pathname.endsWith("/comments")) {
+          return json({ contractVersion: CONTRACT_VERSION, comments: [] });
+        }
+        if (method === "GET" && url.pathname.endsWith("/approvals")) {
+          return json({ contractVersion: CONTRACT_VERSION, approvals: [] });
+        }
+        if (method === "GET" && url.pathname.endsWith("/activity")) {
+          return json({ contractVersion: CONTRACT_VERSION, items: [] });
+        }
+        if (method === "GET" && url.pathname.endsWith("/attachments")) {
+          return json({ contractVersion: CONTRACT_VERSION, attachments: [] });
+        }
+        if (method === "GET" && url.pathname.endsWith("/subtasks")) {
+          return json({ contractVersion: CONTRACT_VERSION, tasks: [] });
+        }
+        throw new Error(`Unexpected request: ${method} ${url.pathname}`);
+      }),
+    );
+
+    const savedCalls: Array<{ projectId: ProjectId; moved: boolean | undefined }> = [];
+    const i18n = createI18n();
+    const pane = new TaskPaneController({
+      taskId,
+      project: projectA,
+      projects: [projectA, projectB],
+      i18n,
+      canWrite: true,
+      currentUserId: usrId,
+      onClose: vi.fn(),
+      onTaskSaved: (savedTask, moved) => {
+        savedCalls.push({ projectId: savedTask.effectiveProjectId, moved });
+      },
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(pane.element);
+    await waitFor(
+      () => pane.element.querySelector("[data-task-pane-title]") !== null,
+      "cross-project pane loaded",
+    );
+
+    const commentInput = pane.element.querySelector<HTMLTextAreaElement>(
+      "[data-task-pane-comment-input]",
+    )!;
+    commentInput.value = "Unsaved comment draft";
+    commentInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+
+    const titleInput = pane.element.querySelector<HTMLInputElement>(
+      "[data-task-pane-title]",
+    )!;
+    titleInput.value = "Updated cross-project task";
+    titleInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+
+    pane.element
+      .querySelector<HTMLButtonElement>("[data-task-pane-save]")!
+      .click();
+    await waitFor(() => savedCalls.length === 1, "save callback");
+    expect(savedCalls[0]).toEqual({ projectId: projectB.id, moved: false });
+    expect(pane.hasUnsavedChanges()).toBe(true);
+    expect(
+      pane.element.querySelector<HTMLTextAreaElement>(
+        "[data-task-pane-comment-input]",
+      )?.value,
+    ).toBe("Unsaved comment draft");
+    pane.destroy();
+  });
 });

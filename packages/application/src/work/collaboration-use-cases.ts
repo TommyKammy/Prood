@@ -2511,48 +2511,96 @@ export function createCollaborationUseCases(
         const restoreIds = new Set<TaskPublicId>(batchIds);
         restoreIds.add(task.id);
 
-        // Validate every restored task's full ancestor chain beyond the restore
-        // batch: none may end up beneath an ancestor deleted in another batch.
-        const validatedAncestors = new Set<TaskPublicId>();
-        for (const id of Array.from(restoreIds)) {
-          let cursor = await repos.tasks.findByIdIncludingDeleted(id);
-          const visited = new Set<TaskPublicId>();
-          while (cursor && cursor.parentTaskId !== null) {
-            if (visited.has(cursor.id)) {
+        // Lock the restore batch AND its full ancestor chains `FOR UPDATE` in
+        // canonical ascending ID order so concurrent `deleteTask()` on an active
+        // ancestor serializes cleanly on PostgreSQL instead of leaving a restored
+        // child beneath a deleted parent.
+        let lockedRestoredRecords: TaskRecord[] | null = null;
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+          const idsToLock = new Set<TaskPublicId>(restoreIds);
+          for (const id of Array.from(restoreIds)) {
+            let cur = await repos.tasks.findByIdIncludingDeleted(id);
+            const seen = new Set<TaskPublicId>();
+            while (cur && cur.parentTaskId !== null) {
+              if (seen.has(cur.id)) {
+                return fail(409, "CONFLICT", "error.conflict");
+              }
+              seen.add(cur.id);
+              idsToLock.add(cur.parentTaskId);
+              cur = await repos.tasks.findByIdIncludingDeleted(cur.parentTaskId);
+            }
+          }
+
+          const lockedRows = await repos.tasks.lockByIdsForUpdate(
+            Array.from(idsToLock),
+            { includeDeleted: true },
+          );
+          const lockedById = new Map<TaskPublicId, TaskRecord>(
+            lockedRows.map((row) => [row.id, row]),
+          );
+
+          const batchRecords: TaskRecord[] = [];
+          for (const id of restoreIds) {
+            const lockedRec = lockedById.get(id);
+            if (
+              !lockedRec ||
+              lockedRec.workspaceId !== workspaceId ||
+              lockedRec.deletedAt === null
+            ) {
               return fail(409, "CONFLICT", "error.conflict");
             }
-            visited.add(cursor.id);
-            if (validatedAncestors.has(cursor.parentTaskId)) {
-              break;
-            }
-            const parent = await repos.tasks.findByIdIncludingDeleted(
-              cursor.parentTaskId,
-            );
-            if (!parent || parent.workspaceId !== workspaceId) {
+            batchRecords.push(lockedRec);
+          }
+
+          let needsRelock = false;
+          const validatedAncestors = new Set<TaskPublicId>();
+          for (const rec of batchRecords) {
+            let cursor: TaskRecord = rec;
+            const visited = new Set<TaskPublicId>();
+            while (cursor.parentTaskId !== null) {
+              if (visited.has(cursor.id)) {
+                return fail(409, "CONFLICT", "error.conflict");
+              }
+              visited.add(cursor.id);
+              if (validatedAncestors.has(cursor.parentTaskId)) {
+                break;
+              }
+              if (!idsToLock.has(cursor.parentTaskId)) {
+                needsRelock = true;
+                break;
+              }
+              const parent = lockedById.get(cursor.parentTaskId);
+              if (!parent || parent.workspaceId !== workspaceId) {
+                return fail(409, "CONFLICT", "error.conflict");
+              }
+              if (parent.deletedAt === null) {
+                validatedAncestors.add(parent.id);
+                break;
+              }
+              if (restoreIds.has(parent.id)) {
+                cursor = parent;
+                continue;
+              }
               return fail(409, "CONFLICT", "error.conflict");
             }
-            if (parent.deletedAt === null) {
-              validatedAncestors.add(parent.id);
+            if (needsRelock) {
               break;
             }
-            if (restoreIds.has(parent.id)) {
-              cursor = parent;
-              continue;
+            for (const seen of visited) {
+              validatedAncestors.add(seen);
             }
-            return fail(409, "CONFLICT", "error.conflict");
           }
-          for (const seen of visited) {
-            validatedAncestors.add(seen);
+
+          if (!needsRelock) {
+            lockedRestoredRecords = batchRecords;
+            break;
           }
+        }
+        if (!lockedRestoredRecords) {
+          return fail(409, "CONFLICT", "error.conflict");
         }
 
-        const restoredRecords: TaskRecord[] = [];
-        for (const id of restoreIds) {
-          const rec = await repos.tasks.findByIdIncludingDeleted(id);
-          if (rec && rec.workspaceId === workspaceId) {
-            restoredRecords.push(rec);
-          }
-        }
+        const restoredRecords = lockedRestoredRecords;
         const projectGroups = new Map<
           ProjectId,
           { project: ProjectRecord; tasks: TaskRecord[] }

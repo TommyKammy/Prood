@@ -2876,4 +2876,60 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     );
     expect(restoreCAfterG.status).toBe(200);
   });
+
+  it("serializes concurrent parent deletion and child restoration without leaving an active child under a deleted parent", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "race-restore-admin@example.com", "Race Admin");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    const workspaceId = await createWorkspace(h, admin.jar, "Race Restore WS");
+    const projectId = await createProject(h, admin.jar, workspaceId, "Race Project");
+
+    for (let round = 0; round < 5; round += 1) {
+      const parentRes = await api<TaskResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/projects/${projectId}/tasks`,
+        { title: `Race Parent ${round}` },
+      );
+      expect(parentRes.status).toBe(201);
+      const parentId = parentRes.data.task.id;
+
+      const childRes = await api<TaskResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/projects/${projectId}/tasks`,
+        { title: `Race Child ${round}`, parentTaskId: parentId },
+      );
+      expect(childRes.status).toBe(201);
+      const childId = childRes.data.task.id;
+
+      // Soft-delete only the child first.
+      expect((await api(h, admin.jar, "DELETE", `/api/v1/tasks/${childId}`)).status).toBe(200);
+
+      // Concurrently delete the active parent and restore the deleted child.
+      const [delParent, restoreChild] = await Promise.all([
+        api(h, admin.jar, "DELETE", `/api/v1/tasks/${parentId}`),
+        api(
+          h,
+          admin.jar,
+          "POST",
+          `/api/v1/workspaces/${workspaceId}/trash/task/${childId}/restore`,
+        ),
+      ]);
+      expect(delParent.status).toBe(200);
+      expect([200, 409]).toContain(restoreChild.status);
+
+      // Post-condition invariant: parent is deleted, so child MUST also be deleted (never orphaned active under deleted parent).
+      await h.db.uow.run(async (repos) => {
+        const parentRow = await repos.tasks.findByIdIncludingDeleted(parentId);
+        const childRow = await repos.tasks.findByIdIncludingDeleted(childId);
+        expect(parentRow?.deletedAt).not.toBeNull();
+        expect(childRow?.deletedAt).not.toBeNull();
+      });
+    }
+  });
 });

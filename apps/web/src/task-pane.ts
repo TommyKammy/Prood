@@ -141,7 +141,7 @@ export interface TaskPaneOptions {
   currentUserId?: UserId | null;
   isWorkspaceAdmin?: boolean;
   onClose: () => void;
-  onTaskSaved: (task: TaskDto) => void;
+  onTaskSaved: (task: TaskDto, moved?: boolean) => void;
   onTaskDeleted: (taskId: TaskPublicId) => void;
   onOpenTask: (taskId: TaskPublicId) => void;
   onCopyCreated: (task: TaskDto) => void;
@@ -2777,7 +2777,7 @@ export class TaskPaneController {
     this.recordObservedTask(res.data.task);
     const effectiveTask = this.newestKnownTask(res.data.task);
     this.notice = this.t("taskPane.moved");
-    this.opts.onTaskSaved(effectiveTask);
+    this.opts.onTaskSaved(effectiveTask, true);
     if (this.destroyed) return;
     const bound = this.rebindProject(effectiveTask.effectiveProjectId);
     if (!bound.ok) {
@@ -2856,6 +2856,7 @@ export class TaskPaneController {
       this.disableForm();
       return true;
     }
+    const prevProjectId = this.state.task.effectiveProjectId;
     const hasPostSubmitEdits = this.editSeq !== saveEditSeq;
     this.syncSeq += 1;
     this.recordObservedTask(res.data.task);
@@ -2874,7 +2875,10 @@ export class TaskPaneController {
     this.remoteUpdate = hasPostSubmitEdits && newerRemote !== null;
     this.conflictVersion = null;
     this.notice = this.t("taskPane.saved");
-    this.opts.onTaskSaved(effectiveTask);
+    this.opts.onTaskSaved(
+      effectiveTask,
+      effectiveTask.effectiveProjectId !== prevProjectId,
+    );
     if (this.destroyed) return true;
     if (hasPostSubmitEdits) {
       if (activeSaveButton) {
@@ -2926,8 +2930,12 @@ export class TaskPaneController {
     this.syncSeq += 1;
     this.recordObservedTask(res.data.task);
     const effectiveTask = this.newestKnownTask(res.data.task);
+    const prevProjectId = this.state?.task.effectiveProjectId ?? null;
+    const moved =
+      prevProjectId !== null &&
+      effectiveTask.effectiveProjectId !== prevProjectId;
     if (this.editSeq !== reloadEditSeq) {
-      this.opts.onTaskSaved(effectiveTask);
+      this.opts.onTaskSaved(effectiveTask, moved);
       if (!this.destroyed && !this.remoteUpdate) {
         this.remoteUpdate = true;
         this.renderBanners();
@@ -2946,7 +2954,7 @@ export class TaskPaneController {
     this.conflictVersion = null;
     this.error = "";
     this.notice = "";
-    this.opts.onTaskSaved(effectiveTask);
+    this.opts.onTaskSaved(effectiveTask, moved);
     if (!this.destroyed) {
       this.renderForm();
       void this.loadSubtasks();

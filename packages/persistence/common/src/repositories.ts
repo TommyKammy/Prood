@@ -1598,6 +1598,7 @@ export function createKyselyRepositories(
 
     async lockByIdsForUpdate(
       ids: readonly TaskPublicId[],
+      options?: { includeDeleted?: boolean },
     ): Promise<TaskRecord[]> {
       // Sort ascending to acquire row locks in a canonical order and prevent deadlocks.
       const sortedUniqueIds = Array.from(new Set(ids)).sort((a, b) =>
@@ -1615,9 +1616,11 @@ export function createKyselyRepositories(
             let query = executor
               .selectFrom("tasks")
               .selectAll()
-              .where("id", "in", chunk)
-              .where("deleted_at", "is", null)
-              .orderBy("id", "asc");
+              .where("id", "in", chunk);
+            if (!options?.includeDeleted) {
+              query = query.where("deleted_at", "is", null);
+            }
+            query = query.orderBy("id", "asc");
             if (driver === "postgres") {
               query = query.forUpdate();
             }
