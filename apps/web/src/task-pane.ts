@@ -425,6 +425,28 @@ export class TaskPaneController {
       return;
     }
     const eventTaskId = event.taskId ?? event.task?.id;
+    const hasDeps =
+      this.depBlockers.length > 0 || this.depBlocking.length > 0;
+    if (
+      eventTaskId !== undefined &&
+      eventTaskId !== this.opts.taskId &&
+      hasDeps &&
+      (event.eventType === "task.deleted" ||
+        event.eventType === "task.removed" ||
+        event.eventType === "task.moved" ||
+        this.depBlockers.some(
+          (dep) =>
+            dep.blockerTaskId === eventTaskId ||
+            dep.blockedTaskId === eventTaskId,
+        ) ||
+        this.depBlocking.some(
+          (dep) =>
+            dep.blockerTaskId === eventTaskId ||
+            dep.blockedTaskId === eventTaskId,
+        ))
+    ) {
+      void this.loadDependencies();
+    }
     if (
       event.eventType === "task.deleted" &&
       eventTaskId !== undefined &&

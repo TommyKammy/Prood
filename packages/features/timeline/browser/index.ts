@@ -255,9 +255,16 @@ export function createScheduleView(
       if (span.startDay - 7 < minDay) minDay = span.startDay - 7;
       if (span.endDay + 14 > maxDay) maxDay = span.endDay + 14;
     }
-    // Keep window bounded for fast DOM rendering while covering active tasks
+    // Keep window bounded for fast DOM rendering while ensuring today stays in range
     const spanDays = Math.min(Math.max(maxDay - minDay + 1, 60), 365);
-    windowStartDay = minDay;
+    let startDay = minDay;
+    if (todayDay > startDay + spanDays - 45) {
+      startDay = Math.min(
+        todayDay - 14,
+        Math.max(minDay, todayDay - Math.floor(spanDays / 2)),
+      );
+    }
+    windowStartDay = startDay;
     windowSpanDays = spanDays;
   }
 
