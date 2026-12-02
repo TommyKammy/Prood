@@ -1010,6 +1010,28 @@ dialog.prood-search-dialog::backdrop {
   gap: 0.5rem;
 }
 
+.prood-knowledge-scope {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.prood-knowledge-scope-btn {
+  flex: 1 1 0;
+  padding: 0.25rem 0.4rem;
+  font-size: 0.75rem;
+  border: 1px solid var(--prood-border, #e5e7eb);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.prood-knowledge-scope-btn.is-active {
+  background: var(--prood-accent-subtle, rgba(59, 130, 246, 0.12));
+  border-color: var(--prood-accent, #2563eb);
+  font-weight: 600;
+}
+
 .prood-knowledge-note-items,
 .prood-knowledge-revision-list {
   list-style: none;

@@ -178,6 +178,8 @@ export function createKnowledgeView(
   let revisions: NoteRevisionSummaryDto[] = [];
   let historyOpen = false;
   let searchQuery = "";
+  type NoteScopeMode = "project" | "workspace" | "all";
+  let scopeMode: NoteScopeMode = options.projectId ? "project" : "all";
   let saving = false;
   let saveInFlight: Promise<boolean> | null = null;
   let dirty = false;
@@ -205,12 +207,45 @@ export function createKnowledgeView(
   searchInput.setAttribute("data-knowledge-search", "true");
   searchInput.setAttribute("aria-label", options.t("knowledge.searchPlaceholder"));
 
+  const scopeBar = el("div", "prood-knowledge-scope");
+  scopeBar.setAttribute("role", "group");
+  scopeBar.setAttribute("data-knowledge-scope-bar", "true");
+  const scopeChoices: Array<{ mode: NoteScopeMode; labelKey: string }> = [
+    ...(options.projectId
+      ? [{ mode: "project" as const, labelKey: "knowledge.scopeProject" }]
+      : []),
+    { mode: "workspace", labelKey: "knowledge.scopeWorkspace" },
+    { mode: "all", labelKey: "knowledge.scopeAll" },
+  ];
+  const scopeButtons = new Map<NoteScopeMode, HTMLButtonElement>();
+  function syncScopeButtons(): void {
+    for (const [mode, btn] of scopeButtons.entries()) {
+      const active = mode === scopeMode;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+  }
+  for (const choice of scopeChoices) {
+    const btn = el("button", "prood-knowledge-scope-btn", options.t(choice.labelKey));
+    btn.type = "button";
+    btn.setAttribute("data-knowledge-scope", choice.mode);
+    btn.addEventListener("click", () => {
+      if (scopeMode === choice.mode) return;
+      scopeMode = choice.mode;
+      syncScopeButtons();
+      void loadNotesList(false);
+    });
+    scopeButtons.set(choice.mode, btn);
+    scopeBar.append(btn);
+  }
+  syncScopeButtons();
+
   const createBtn = el("button", "prood-btn prood-btn-primary", options.t("knowledge.newNote"));
   createBtn.type = "button";
   createBtn.setAttribute("data-knowledge-create", "true");
   createBtn.hidden = !options.canWrite;
 
-  sidebarHeader.append(searchInput, createBtn);
+  sidebarHeader.append(searchInput, scopeBar, createBtn);
   const noteListHost = el("div", "prood-knowledge-list");
   noteListHost.setAttribute("data-knowledge-list", "true");
   sidebar.append(sidebarHeader, noteListHost);
@@ -561,8 +596,10 @@ export function createKnowledgeView(
     await awaitWorkspaceDraftSaves(options.workspaceId);
     if (destroyed || seq !== loadListSeq) return;
     const params = new URLSearchParams();
-    if (options.projectId) {
+    if (scopeMode === "project" && options.projectId) {
       params.set("projectId", options.projectId);
+    } else if (scopeMode === "workspace") {
+      params.set("projectId", "workspace");
     }
     if (searchQuery.trim()) {
       params.set("q", searchQuery.trim());
@@ -621,6 +658,10 @@ export function createKnowledgeView(
     }
     clearSaveTimer();
     const seq = ++loadNoteSeq;
+    const lockedEditor = editorEl;
+    if (lockedEditor && options.canWrite) {
+      lockedEditor.setAttribute("readonly", "");
+    }
     deleteArmed = false;
     conflictCurrentVersion = null;
     errorText = "";
@@ -629,6 +670,9 @@ export function createKnowledgeView(
     );
     if (destroyed || seq !== loadNoteSeq) return;
     if (!res.ok) {
+      if (lockedEditor && editorEl === lockedEditor && options.canWrite) {
+        lockedEditor.removeAttribute("readonly");
+      }
       if (res.status === 401 || res.status === 403 || res.status === 404) {
         preservedDrafts.delete(targetDraftKey);
       }
@@ -638,6 +682,18 @@ export function createKnowledgeView(
           : options.t("knowledge.loadError");
       renderBanners();
       return;
+    }
+    // Defense-in-depth: if an edit arrived on the outgoing note while the next
+    // note's GET was in flight (e.g. programmatically), preserve & flush it
+    // instead of silently discarding it before replacing `activeNote`.
+    if (
+      activeNote &&
+      activeNote.id !== noteId &&
+      !openOpts.discardPending &&
+      dirty &&
+      options.canWrite
+    ) {
+      preserveAndFlushCurrentDraft();
     }
     activeNote = res.data.note;
     applyAuthorizedPages(activeNote.resolvedPages);
@@ -904,9 +960,14 @@ export function createKnowledgeView(
   async function handleCreateNote(): Promise<void> {
     if (!options.canWrite) return;
     if (!(await ensureSavedBeforeLeave()) || destroyed) return;
+    const lockedEditor = editorEl;
+    if (lockedEditor) {
+      lockedEditor.setAttribute("readonly", "");
+    }
     createBtn.disabled = true;
     errorText = "";
     renderBanners();
+    const targetProjectId = scopeMode === "project" ? options.projectId : null;
     const res = await fetchJson<NoteResponse>(
       `/api/v1/workspaces/${encodeURIComponent(options.workspaceId)}/notes`,
       {
@@ -915,7 +976,7 @@ export function createKnowledgeView(
           "Idempotency-Key": newIdempotencyKey(),
         },
         body: JSON.stringify({
-          projectId: options.projectId,
+          projectId: targetProjectId,
           title: options.t("knowledge.untitledNote"),
         }),
       },
@@ -923,9 +984,15 @@ export function createKnowledgeView(
     createBtn.disabled = false;
     if (destroyed) return;
     if (!res.ok) {
+      if (lockedEditor && editorEl === lockedEditor && options.canWrite) {
+        lockedEditor.removeAttribute("readonly");
+      }
       errorText = options.t("knowledge.createError");
       renderBanners();
       return;
+    }
+    if (activeNote && dirty && options.canWrite) {
+      preserveAndFlushCurrentDraft();
     }
     const created = res.data.note;
     activeNote = created;
@@ -1071,6 +1138,59 @@ export function createKnowledgeView(
     }, 200);
   });
 
+  function preserveAndFlushCurrentDraft(): void {
+    if (
+      !options.canWrite ||
+      !activeNote ||
+      !(dirty || saving || conflictCurrentVersion !== null)
+    ) {
+      return;
+    }
+    const doc = pendingDoc ?? editorEl?.doc;
+    if (!doc) return;
+    const noteId = activeNote.id;
+    const key = draftKey(options.workspaceId, noteId);
+    const draft: PreservedDraft = {
+      workspaceId: options.workspaceId,
+      noteId,
+      baseVersion: activeNote.version,
+      doc,
+      title: doc.title?.trim() || activeNote.title,
+      serialized: docToJSON(doc),
+      savePromise: null,
+      conflictCurrentVersion,
+      errorText,
+    };
+    preservedDrafts.set(key, draft);
+    if (conflictCurrentVersion !== null) {
+      return;
+    }
+    if (saveInFlight) {
+      const inflight = saveInFlight;
+      const flushedDoc = inFlightDoc;
+      draft.savePromise = (async () => {
+        const ok = await inflight;
+        if (!ok) return;
+        if (
+          activeNote &&
+          activeNote.id === noteId &&
+          pendingDoc &&
+          pendingDoc !== flushedDoc
+        ) {
+          draft.baseVersion = activeNote.version;
+          draft.doc = pendingDoc;
+          draft.title = pendingDoc.title?.trim() || activeNote.title;
+          draft.serialized = docToJSON(pendingDoc);
+          await persistDraftInBackground(draft);
+        } else if (preservedDrafts.get(key) === draft) {
+          preservedDrafts.delete(key);
+        }
+      })();
+    } else if (dirty) {
+      draft.savePromise = persistDraftInBackground(draft);
+    }
+  }
+
   function handleRealtimeEvent(): void {
     if (destroyed) return;
     void loadNotesList(false);
@@ -1093,10 +1213,35 @@ export function createKnowledgeView(
         }
         applyAuthorizedPages(res.data.note.resolvedPages);
         editorEl?.refreshPageLinks();
-        if (res.data.note.version > activeNote.version && dirty) {
-          conflictCurrentVersion = res.data.note.version;
-          renderBanners();
-          renderStatus();
+        if (res.data.note.version > activeNote.version) {
+          if (dirty || saving) {
+            conflictCurrentVersion = res.data.note.version;
+            renderBanners();
+            renderStatus();
+          } else {
+            // Apply remote update cleanly when there are no local pending edits.
+            activeNote = res.data.note;
+            conflictCurrentVersion = null;
+            errorText = "";
+            statusText = options.t("knowledge.savedVersion", {
+              version: activeNote.version,
+            });
+            applyingRemoteDoc = true;
+            if (editorEl) {
+              editorEl.doc = activeNote.docJson;
+            } else {
+              mountEditorForNote(activeNote);
+            }
+            queueMicrotask(() => {
+              applyingRemoteDoc = false;
+            });
+            renderNoteList();
+            renderBanners();
+            renderStatus();
+            if (historyOpen) {
+              void loadRevisions(activeNote.id);
+            }
+          }
         }
       })();
     }
@@ -1153,55 +1298,7 @@ export function createKnowledgeView(
       clearSaveTimer();
       // Persist or preserve any pending edits before tearing down the view
       // (e.g. switching to List/Board/Settings or switching project/workspace).
-      if (
-        options.canWrite &&
-        activeNote &&
-        (dirty || saving || conflictCurrentVersion !== null)
-      ) {
-        const doc = pendingDoc ?? editorEl?.doc;
-        if (doc) {
-          const noteId = activeNote.id;
-          const key = draftKey(options.workspaceId, noteId);
-          const draft: PreservedDraft = {
-            workspaceId: options.workspaceId,
-            noteId,
-            baseVersion: activeNote.version,
-            doc,
-            title: doc.title?.trim() || activeNote.title,
-            serialized: docToJSON(doc),
-            savePromise: null,
-            conflictCurrentVersion,
-            errorText,
-          };
-          preservedDrafts.set(key, draft);
-          if (conflictCurrentVersion === null) {
-            if (saveInFlight) {
-              const inflight = saveInFlight;
-              const flushedDoc = inFlightDoc;
-              draft.savePromise = (async () => {
-                const ok = await inflight;
-                if (!ok) return;
-                if (
-                  activeNote &&
-                  activeNote.id === noteId &&
-                  pendingDoc &&
-                  pendingDoc !== flushedDoc
-                ) {
-                  draft.baseVersion = activeNote.version;
-                  draft.doc = pendingDoc;
-                  draft.title = pendingDoc.title?.trim() || activeNote.title;
-                  draft.serialized = docToJSON(pendingDoc);
-                  await persistDraftInBackground(draft);
-                } else if (preservedDrafts.get(key) === draft) {
-                  preservedDrafts.delete(key);
-                }
-              })();
-            } else if (dirty) {
-              draft.savePromise = persistDraftInBackground(draft);
-            }
-          }
-        }
-      }
+      preserveAndFlushCurrentDraft();
       destroyed = true;
       if (toastTimer !== null) clearTimeout(toastTimer);
       if (searchTimer !== null) clearTimeout(searchTimer);

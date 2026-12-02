@@ -326,19 +326,45 @@ test("Nobita Knowledge editor: Constructable Stylesheets CSP=0, IME composition 
     )
     .toBe(true);
 
-  // Save Tab 1 (v1 -> v2) and wait for Tab 2's SSE refresh to settle while clean so
-  // Step 6 deterministically exercises the HTTP 409 Save conflict path on all DBs.
-  const tab2SseNoteCheck = tab2.waitForResponse(
-    (res) =>
-      res.url().endsWith(`/api/v1/notes/${sharedNoteId}`) &&
-      res.request().method() === "GET",
-  );
+  // Save Tab 1 (v1 -> v2): regression guard (4764698121) — clean Tab 2 MUST live-sync to v2
+  // with Tab 1's updated document instead of staying stuck on stale v1!
   await tab1.click("[data-knowledge-save]");
   await expect(tab1.locator("[data-knowledge-save-status]")).toContainText("v2");
-  await tab2SseNoteCheck;
-  await expect(tab2.locator(`[data-knowledge-note-id="${sharedNoteId}"]`)).toContainText("v2");
+  await expect(tab2.locator("[data-knowledge-save-status]")).toContainText("v2");
+  await expect
+    .poll(async () =>
+      tab2.evaluate(
+        () =>
+          (
+            document.querySelector("nobita-editor") as unknown as {
+              editor: { getDoc: () => { title: string } };
+            }
+          ).editor.getDoc().title,
+      ),
+    )
+    .toBe("Shared Runbook Tab1 v2");
 
-  // 6. Tab 2 (still holding stale v1) edits and clicks Save -> MUST receive 409 conflict banner!
+  // 6. 2-tab 409 conflict: pause Tab 2's GET refresh for sharedNoteId while another client
+  //    advances sharedNoteId v2 -> v3, then Tab 2 (holding stale v2) edits and clicks Save -> 409!
+  await tab2.route(`**/api/v1/notes/${sharedNoteId}`, async (route) => {
+    if (route.request().method() === "GET") {
+      await route.abort();
+      return;
+    }
+    await route.continue();
+  });
+  const advanceV3 = await api<NoteResponse>(
+    server.baseURL,
+    `/api/v1/notes/${sharedNoteId}`,
+    {
+      method: "PATCH",
+      jar: adminJar,
+      json: { title: "Shared Runbook Tab1 v3", expectedVersion: 2 },
+    },
+  );
+  expect(advanceV3.status).toBe(200);
+  expect(advanceV3.data.note.version).toBe(3);
+
   await tab2.evaluate(() => {
     const ed = document.querySelector("nobita-editor") as unknown as {
       editor: { getDoc: () => { version: 1; id: string; title: string; blocks: unknown[] }; setDoc: (doc: unknown) => void };
@@ -363,21 +389,22 @@ test("Nobita Knowledge editor: Constructable Stylesheets CSP=0, IME composition 
   });
   await tab2.click("[data-knowledge-save]");
   await expect(tab2.locator("[data-knowledge-conflict]")).toBeVisible();
+  await tab2.unroute(`**/api/v1/notes/${sharedNoteId}`);
 
-  // Verify Tab 1's v2 was NOT overwritten on server
-  const checkV2 = await api<NoteResponse>(
+  // Verify Tab 1's v3 was NOT overwritten on server
+  const checkV3 = await api<NoteResponse>(
     server.baseURL,
     `/api/v1/notes/${sharedNoteId}`,
     { jar: adminJar },
   );
-  expect(checkV2.data.note.version).toBe(2);
-  expect(checkV2.data.note.title).toBe("Shared Runbook Tab1 v2");
+  expect(checkV3.data.note.version).toBe(3);
+  expect(checkV3.data.note.title).toBe("Shared Runbook Tab1 v3");
 
-  // From conflict banner, open History and restore v1 -> v3
+  // From conflict banner, open History and restore v1 -> v4
   await tab2.click("[data-knowledge-conflict-history]");
   await expect(tab2.locator("[data-knowledge-revisions]")).toBeVisible();
   await tab2.click('[data-knowledge-restore-version="1"]');
-  await expect(tab2.locator("[data-knowledge-save-status]")).toContainText("v3");
+  await expect(tab2.locator("[data-knowledge-save-status]")).toContainText("v4");
   await expect(tab2.locator("[data-knowledge-conflict]")).toHaveCount(0);
 
   // 7. Regression guard (4764429845): SSE note.* events and synchronous reparenting of <nobita-editor>
@@ -442,13 +469,13 @@ test("Nobita Knowledge editor: Constructable Stylesheets CSP=0, IME composition 
   await tab2.click(`[data-knowledge-note-id="${secondNoteId}"]`);
   await expect(tab2.locator(`[data-knowledge-note-id="${secondNoteId}"]`)).toHaveClass(/is-active/);
 
-  // Verify the previous note's pending edit WAS flushed to v4 before switching!
+  // Verify the previous note's pending edit WAS flushed to v5 before switching!
   const afterSwitchCheck = await api<NoteResponse>(
     server.baseURL,
     `/api/v1/notes/${sharedNoteId}`,
     { jar: adminJar },
   );
-  expect(afterSwitchCheck.data.note.version).toBe(4);
+  expect(afterSwitchCheck.data.note.version).toBe(5);
   expect(afterSwitchCheck.data.note.title).toBe("Flushed Before Switch");
   expect(afterSwitchCheck.data.note.docJson).toContain("Saved before switching notes");
 
@@ -531,6 +558,92 @@ test("Nobita Knowledge editor: Constructable Stylesheets CSP=0, IME composition 
   expect(afterDisposeCheck.data.note.version).toBe(3);
   expect(afterDisposeCheck.data.note.title).toBe("Second Runbook Saved On View Switch");
   expect(afterDisposeCheck.data.note.docJson).toContain("Persisted across view disposal");
+
+  // 10. Regression guard (4764698124): slow GET while switching notes locks the outgoing
+  //     editor to readonly AND preserves/flushes even a programmatic mid-GET edit!
+  await expect(tab2.locator(`[data-knowledge-note-id="${secondNoteId}"]`)).toHaveClass(/is-active/);
+  let releaseSlowGet!: () => void;
+  const slowGetGate = new Promise<void>((resolve) => {
+    releaseSlowGet = resolve;
+  });
+  let slowGetEntered!: () => void;
+  const slowGetReached = new Promise<void>((resolve) => {
+    slowGetEntered = resolve;
+  });
+  await tab2.route(`**/api/v1/notes/${sharedNoteId}`, async (route) => {
+    if (route.request().method() === "GET") {
+      slowGetEntered();
+      await slowGetGate;
+    }
+    await route.continue();
+  });
+  await tab2.click(`[data-knowledge-note-id="${sharedNoteId}"]`);
+  await slowGetReached;
+
+  const midGetCheck = await tab2.evaluate(() => {
+    const ed = document.querySelector("nobita-editor") as unknown as HTMLElement & {
+      editor: { getDoc: () => { version: 1; id: string; title: string; blocks: unknown[] }; setDoc: (doc: unknown) => void };
+      dispatchEvent: (ev: Event) => boolean;
+    };
+    const isReadonlyDuringLoad = ed.hasAttribute("readonly");
+    const current = ed.editor.getDoc();
+    const midEdit = {
+      ...current,
+      title: "Second Runbook Mid-GET Edit",
+      blocks: [
+        { id: "b_midget", type: "paragraph", text: [{ text: "Saved despite slow next-note GET" }], props: {}, children: [] },
+      ],
+    };
+    ed.editor.setDoc(midEdit);
+    ed.dispatchEvent(
+      new CustomEvent("nobita-change", {
+        detail: { doc: midEdit, source: "user" },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+    return { isReadonlyDuringLoad };
+  });
+  expect(midGetCheck.isReadonlyDuringLoad).toBe(true);
+  releaseSlowGet();
+  await expect(tab2.locator(`[data-knowledge-note-id="${sharedNoteId}"]`)).toHaveClass(/is-active/);
+  await tab2.unroute(`**/api/v1/notes/${sharedNoteId}`);
+
+  await expect
+    .poll(async () => {
+      const check = await api<NoteResponse>(
+        server!.baseURL,
+        `/api/v1/notes/${secondNoteId}`,
+        { jar: adminJar },
+      );
+      return check.data.note.title;
+    })
+    .toBe("Second Runbook Mid-GET Edit");
+
+  // 11. Regression guard (4764698128): workspace-scoped notes (`projectId: null`) can be
+  //     browsed and searched via the Knowledge sidebar scope selector even when a project is active!
+  const wsNoteRes = await api<NoteResponse>(
+    server.baseURL,
+    `/api/v1/workspaces/${workspaceId}/notes`,
+    {
+      method: "POST",
+      jar: adminJar,
+      json: { projectId: null, title: "Workspace Handbook" },
+    },
+  );
+  expect(wsNoteRes.status).toBe(201);
+  const wsNoteId = wsNoteRes.data.note.id;
+
+  // Under default project scope, workspace-scoped note is excluded
+  await expect(tab2.locator(`[data-knowledge-note-id="${wsNoteId}"]`)).toHaveCount(0);
+  // Switch to Workspace scope -> workspace-scoped note appears and project notes are excluded
+  await tab2.click('[data-knowledge-scope="workspace"]');
+  await expect(tab2.locator(`[data-knowledge-note-id="${wsNoteId}"]`)).toBeVisible();
+  await expect(tab2.locator(`[data-knowledge-note-id="${sharedNoteId}"]`)).toHaveCount(0);
+  // Switch to All scope -> BOTH workspace-scoped and project-scoped notes appear
+  await tab2.click('[data-knowledge-scope="all"]');
+  await expect(tab2.locator(`[data-knowledge-note-id="${wsNoteId}"]`)).toBeVisible();
+  await expect(tab2.locator(`[data-knowledge-note-id="${sharedNoteId}"]`)).toBeVisible();
 
   // Collect CSP violations across both admin tabs
   for (const p of [tab1, tab2]) {
