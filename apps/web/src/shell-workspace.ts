@@ -2449,7 +2449,7 @@ export class ShellWorkspaceRuntime {
         if (replayed.highlightedTaskId !== undefined) {
           this.highlightedTaskId = replayed.highlightedTaskId;
         }
-        shouldReload = replayed.needsReload;
+        shouldReload = shouldReload || replayed.needsReload;
       } else {
         this.tasks = tasksRes.data.tasks;
         if (
