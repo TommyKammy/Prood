@@ -2632,4 +2632,169 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(getChild.data.task.branchName).toMatch(/^rst-\d+$/);
     expect(getParent.data.task.issueKey).not.toBe(getChild.data.task.issueKey);
   });
+
+  it("paginates inbox beyond 500 notifications so older unread items and totals remain accurate", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "ibx-501-admin@example.com", "Inbox Scale Admin");
+    const alice = await signUpUser(h.app, "ibx-501-alice@example.com", "Inbox Scale Alice");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    const workspaceId = await createWorkspace(h, admin.jar, "Inbox Scale WS");
+    await addWorkspaceMember(h, workspaceId, alice.userId, "member");
+    const projectId = await createProject(h, admin.jar, workspaceId, "Inbox Scale Project");
+    const taskRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${projectId}/tasks`,
+      { title: "Inbox Scale Task" },
+    );
+    expect(taskRes.status).toBe(201);
+    const taskId = taskRes.data.task.id;
+
+    const idGen = createSystemIdGenerator();
+    const olderUnreadId = idGen.next("ibx");
+    await h.db.uow.run(async (repos) => {
+      // 1 older UNREAD mention.
+      await repos.inboxItems.create({
+        id: olderUnreadId,
+        workspaceId: workspaceId as never,
+        recipientUserId: alice.userId,
+        kind: "mention",
+        actorUserId: admin.userId,
+        projectId: projectId as never,
+        taskId,
+        commentId: null,
+        approvalId: null,
+        title: "Older unread mention",
+        bodyPreview: "Must stay visible past 500 newer items",
+        createdAt: "2026-12-01T00:00:00.000Z",
+      });
+      // 510 newer READ notifications.
+      for (let i = 0; i < 510; i += 1) {
+        const ts = new Date(Date.parse("2026-12-02T00:00:00.000Z") + i * 1000).toISOString();
+        const item = await repos.inboxItems.create({
+          id: idGen.next("ibx"),
+          workspaceId: workspaceId as never,
+          recipientUserId: alice.userId,
+          kind: "mention",
+          actorUserId: admin.userId,
+          projectId: projectId as never,
+          taskId,
+          commentId: null,
+          approvalId: null,
+          title: `Newer read notification #${i}`,
+          bodyPreview: "Already read",
+          createdAt: ts,
+        });
+        await repos.inboxItems.markRead({
+          id: item.id,
+          recipientUserId: alice.userId,
+          readAt: ts,
+        });
+      }
+    });
+
+    const inboxRes = await api<InboxListResponse>(
+      h,
+      alice.jar,
+      "GET",
+      `/api/v1/workspaces/${workspaceId}/inbox`,
+    );
+    expect(inboxRes.status).toBe(200);
+    expect(inboxRes.data.items.length).toBe(511);
+    expect(inboxRes.data.unreadCount).toBe(1);
+    expect(inboxRes.data.items.some((i) => i.id === olderUnreadId)).toBe(true);
+
+    const homeRes = await api<HomeSummaryResponse>(
+      h,
+      alice.jar,
+      "GET",
+      `/api/v1/workspaces/${workspaceId}/home`,
+    );
+    expect(homeRes.status).toBe(200);
+    expect(homeRes.data.unreadInboxCount).toBe(1);
+  });
+
+  it("excludes tasks in a done-category status (even with completedAt = null) from Home overdue and due-soon lists", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "home-done-admin@example.com", "Home Done Admin");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    const workspaceId = await createWorkspace(h, admin.jar, "Home Done Status WS", "UTC");
+    const projectId = await createProject(h, admin.jar, workspaceId, "Done Status Project");
+
+    const statuses = await h.db.uow.run((repos) =>
+      repos.statuses.listByProject(projectId as never),
+    );
+    const doneStatus = statuses.find((s) => s.category === "done");
+    expect(doneStatus).toBeDefined();
+
+    // Create an overdue task and a due-soon task assigned to admin.
+    const overdueDoneRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${projectId}/tasks`,
+      {
+        title: "Overdue Done By Status Only",
+        assigneeId: admin.userId,
+        dueOn: "2026-12-01",
+      },
+    );
+    expect(overdueDoneRes.status).toBe(201);
+
+    const dueSoonDoneRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${projectId}/tasks`,
+      {
+        title: "Due Soon Done By Status Only",
+        assigneeId: admin.userId,
+        dueOn: "2026-12-03",
+      },
+    );
+    expect(dueSoonDoneRes.status).toBe(201);
+
+    const openDueSoonRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${projectId}/tasks`,
+      {
+        title: "Still Open Due Soon",
+        assigneeId: admin.userId,
+        dueOn: "2026-12-03",
+      },
+    );
+    expect(openDueSoonRes.status).toBe(201);
+
+    // Move first two tasks to done status WITHOUT setting completedAt.
+    for (const t of [overdueDoneRes.data.task, dueSoonDoneRes.data.task]) {
+      const patch = await api<TaskResponse>(
+        h,
+        admin.jar,
+        "PATCH",
+        `/api/v1/tasks/${t.id}`,
+        { statusId: doneStatus!.id, expectedVersion: t.version },
+      );
+      expect(patch.status).toBe(200);
+      expect(patch.data.task.completedAt).toBeNull();
+    }
+
+    const homeRes = await api<HomeSummaryResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/workspaces/${workspaceId}/home?asOfDate=2026-12-02`,
+    );
+    expect(homeRes.status).toBe(200);
+    expect(homeRes.data.myOverdueTasks.map((t) => t.id)).toEqual([]);
+    expect(homeRes.data.myTasksDueSoon.map((t) => t.id)).toEqual([
+      openDueSoonRes.data.task.id,
+    ]);
+  });
 });

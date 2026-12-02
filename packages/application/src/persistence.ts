@@ -1387,6 +1387,10 @@ export interface InboxItemRepository {
   listByRecipient(input: {
     workspaceId: WorkspaceId;
     recipientUserId: UserId;
+    cursor?: {
+      createdAt: string;
+      id: InboxItemId;
+    };
     limit?: number;
   }): Promise<InboxItemRecord[]>;
   countUnread(

@@ -35,6 +35,7 @@ import {
   extractMentionIdentifiers,
   formatDateInTimezone,
   formatIssueKey,
+  isTaskCompleted,
   isValidApprovalDecision,
   isValidEntityId,
   isValidIsoDate,
@@ -46,6 +47,8 @@ import {
   type NoteId,
   type ProjectId,
   type ProjectRole,
+  type StatusCategory,
+  type StatusId,
   type TaskApprovalId,
   type TaskApprovalStatus,
   type TaskCommentId,
@@ -386,20 +389,33 @@ export function createCollaborationUseCases(
     if (!actor.userId) {
       return [];
     }
-    const records = await repos.inboxItems.listByRecipient({
-      workspaceId,
-      recipientUserId: actor.userId,
-      limit: 500,
-    });
+    const pageSize = 500;
+    let cursor: { createdAt: string; id: InboxItemId } | undefined;
     const visible: Array<{
       record: InboxItemRecord;
       projectId: ProjectId | null;
     }> = [];
-    for (const record of records) {
-      const access = await resolveInboxVisibility(repos, actor, record);
-      if (access.visible) {
-        visible.push({ record, projectId: access.projectId });
+    while (true) {
+      const page = await repos.inboxItems.listByRecipient({
+        workspaceId,
+        recipientUserId: actor.userId,
+        ...(cursor ? { cursor } : {}),
+        limit: pageSize,
+      });
+      if (page.length === 0) {
+        break;
       }
+      for (const record of page) {
+        const access = await resolveInboxVisibility(repos, actor, record);
+        if (access.visible) {
+          visible.push({ record, projectId: access.projectId });
+        }
+      }
+      if (page.length < pageSize) {
+        break;
+      }
+      const last = page[page.length - 1]!;
+      cursor = { createdAt: last.createdAt, id: last.id };
     }
     return visible;
   }
@@ -2139,8 +2155,28 @@ export function createCollaborationUseCases(
           actor,
           workspaceId,
         );
+        const statusCategoryById = new Map<StatusId, StatusCategory>();
+        const projectIdsWithStatus = Array.from(
+          new Set(
+            entries
+              .filter((entry) => entry.task.statusId !== null)
+              .map((entry) => entry.project.id),
+          ),
+        );
+        for (const projectId of projectIdsWithStatus) {
+          const statuses = await repos.statuses.listByProject(projectId);
+          for (const status of statuses) {
+            statusCategoryById.set(status.id, status.category);
+          }
+        }
         const openEntries = entries.filter(
-          (entry) => entry.task.completedAt === null,
+          (entry) =>
+            !isTaskCompleted(
+              entry.task,
+              entry.task.statusId
+                ? (statusCategoryById.get(entry.task.statusId) ?? null)
+                : null,
+            ),
         );
         const dueSoonEntries = openEntries.filter(
           (entry) =>

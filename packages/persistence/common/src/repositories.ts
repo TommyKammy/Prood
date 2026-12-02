@@ -6341,20 +6341,39 @@ export function createKyselyRepositories(
     async listByRecipient(input: {
       workspaceId: WorkspaceId;
       recipientUserId: UserId;
+      cursor?: {
+        createdAt: string;
+        id: InboxItemId;
+      };
       limit?: number;
     }): Promise<InboxItemRecord[]> {
       const limit = Math.max(1, Math.min(input.limit ?? 200, 500));
       const rows = await runQuery(
-        () =>
-          executor
+        () => {
+          let qb = executor
             .selectFrom("inbox_items")
             .selectAll()
             .where("workspace_id", "=", input.workspaceId)
-            .where("recipient_user_id", "=", input.recipientUserId)
+            .where("recipient_user_id", "=", input.recipientUserId);
+          if (input.cursor !== undefined) {
+            const cursorCreatedAt = input.cursor.createdAt;
+            const cursorId = input.cursor.id;
+            qb = qb.where((eb) =>
+              eb.or([
+                eb("created_at", "<", cursorCreatedAt),
+                eb.and([
+                  eb("created_at", "=", cursorCreatedAt),
+                  eb("id", "<", cursorId),
+                ]),
+              ]),
+            );
+          }
+          return qb
             .orderBy("created_at", "desc")
             .orderBy("id", "desc")
             .limit(limit)
-            .execute(),
+            .execute();
+        },
         mapError,
         assertActive,
       );
