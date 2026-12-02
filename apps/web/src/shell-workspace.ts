@@ -1175,7 +1175,7 @@ export class ShellWorkspaceRuntime {
   private renderViewTabs(project: ProjectDto): HTMLElement {
     return renderProjectViewTabs({
       i18n: this.host.i18n,
-      tabs: this.viewTabsLoadedFor === project.id ? this.viewTabs : [],
+      tabs: this.viewTabs.filter((tab) => tab.projectId === project.id),
       activeView: isProjectView(this.activeView) ? this.activeView : "list",
       activeCustomTabId: this.activeCustomViewTabId,
       canManage: project.myRole !== "viewer",
@@ -2333,13 +2333,13 @@ export class ShellWorkspaceRuntime {
       this.taskLoadError = "";
       this.resetDevSettingsDrafts();
     }
-    this.viewTabsLoadedFor = null;
     this.syncUrlState();
     this.render();
 
     if (silent && this.projectDataSeq !== projectSeqBefore) {
       return;
     }
+    this.viewTabsLoadedFor = null;
     if (this.activeProjectId) {
       await this.loadProjectData(this.activeProjectId);
     } else {
@@ -2365,8 +2365,8 @@ export class ShellWorkspaceRuntime {
     }
     const useFilter = this.shouldFilterTasksForActiveView();
     const needsViewTabs = this.viewTabsLoadedFor !== projectId;
+    const viewTabsSeq = needsViewTabs ? ++this.viewTabsLoadSeq : 0;
     if (needsViewTabs) {
-      this.viewTabsLoadSeq += 1;
       this.viewTabsLoading = true;
       this.viewTabsError = "";
     }
@@ -2384,7 +2384,7 @@ export class ShellWorkspaceRuntime {
 
     let shouldReload = false;
 
-    if (needsViewTabs) {
+    if (needsViewTabs && viewTabsSeq === this.viewTabsLoadSeq) {
       this.viewTabsLoading = false;
       this.viewTabsLoadedFor = projectId;
       if (tabsRes?.ok) {
@@ -2727,6 +2727,8 @@ export class ShellWorkspaceRuntime {
       this.render();
       return;
     }
+    this.viewTabsLoadSeq += 1;
+    this.viewTabsLoadedFor = projectId;
     this.viewTabs = sortViewTabs(res.data.tabs);
     this.render();
   }
