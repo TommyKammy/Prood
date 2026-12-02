@@ -11,17 +11,29 @@
   color-scheme: light;
   --prood-bg: #ffffff;
   --prood-surface: #ffffff;
-  --prood-surface-subtle: #f8fafc;
+  --prood-surface-subtle: #f6f8fb;
   --prood-fg: #111827;
   --prood-muted: #4b5563;
-  --prood-border: #e5e7eb;
+  --prood-border: #d1d5db;
+  --prood-border-strong: #6b7280;
   --prood-accent: #1d4ed8;
   --prood-accent-fg: #ffffff;
   --prood-accent-tint: #eff6ff;
   --prood-success: #166534;
+  --prood-success-fg: #ffffff;
   --prood-success-bg: #f0fdf4;
+  --prood-warning: #92400e;
+  --prood-warning-fg: #ffffff;
+  --prood-warning-bg: #fffbeb;
   --prood-danger: #b91c1c;
+  --prood-danger-fg: #ffffff;
   --prood-danger-bg: #fef2f2;
+  --prood-danger-ring: rgb(185 28 28 / 25%);
+  --prood-focus: #1d4ed8;
+  --prood-overlay: rgb(15 23 42 / 55%);
+  --prood-shadow: rgb(15 23 42 / 18%);
+  --prood-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans",
+    "Hiragino Kaku Gothic ProN", "Noto Sans JP", Meiryo, Roboto, sans-serif;
   --prood-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
@@ -29,17 +41,27 @@
   color-scheme: dark;
   --prood-bg: #0f172a;
   --prood-surface: #111827;
-  --prood-surface-subtle: #162033;
+  --prood-surface-subtle: #172033;
   --prood-fg: #f8fafc;
   --prood-muted: #94a3b8;
-  --prood-border: #1e293b;
-  --prood-accent: #60a5fa;
+  --prood-border: #334155;
+  --prood-border-strong: #94a3b8;
+  --prood-accent: #93c5fd;
   --prood-accent-fg: #0f172a;
   --prood-accent-tint: #1e293b;
   --prood-success: #86efac;
+  --prood-success-fg: #052e16;
   --prood-success-bg: #052e16;
+  --prood-warning: #fcd34d;
+  --prood-warning-fg: #451a03;
+  --prood-warning-bg: #422006;
   --prood-danger: #fca5a5;
+  --prood-danger-fg: #450a0a;
   --prood-danger-bg: #450a0a;
+  --prood-danger-ring: rgb(252 165 165 / 28%);
+  --prood-focus: #93c5fd;
+  --prood-overlay: rgb(2 6 23 / 72%);
+  --prood-shadow: rgb(0 0 0 / 45%);
 }
 
 * {
@@ -48,13 +70,15 @@
 
 body {
   margin: 0;
-  font: 0.875rem/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--prood-font-sans);
+  font-size: 0.875rem;
+  line-height: 1.45;
   background: var(--prood-bg);
   color: var(--prood-fg);
 }
 
 :focus-visible {
-  outline: 2px solid var(--prood-accent);
+  outline: 2px solid var(--prood-focus);
   outline-offset: 2px;
 }
 
@@ -130,15 +154,16 @@ body {
 .prood-nav-btn.is-active {
   color: var(--prood-fg);
   background: var(--prood-surface-subtle);
-  border-color: var(--prood-border);
+  border-color: var(--prood-border-strong);
   font-weight: 600;
 }
 
 .prood-kbd {
   font-family: var(--prood-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 0.75rem;
   padding: 0.1rem 0.3rem;
-  border: 1px solid var(--prood-border);
+  border: 1px solid var(--prood-border-strong);
   border-radius: 4px;
   color: var(--prood-muted);
 }
@@ -178,7 +203,7 @@ body {
 .prood-btn-secondary {
   background: transparent;
   color: var(--prood-fg);
-  border: 1px solid var(--prood-border);
+  border: 1px solid var(--prood-border-strong);
   text-decoration: none;
   display: inline-flex;
   align-items: center;

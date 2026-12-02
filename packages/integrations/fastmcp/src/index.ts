@@ -22,11 +22,14 @@ import {
   MCP_WRITE_SCOPE,
   type ApiErrorCode,
   type McpToolErrorPayload,
+  type ProjectViewTabFilterDto,
 } from "@prood/contracts";
 import {
   isValidEntityId,
   type AuditActorContext,
   type ProjectId,
+  type ProjectViewKind,
+  type ProjectViewTabId,
   type StatusId,
   type UserId,
   type WorkspaceId,
@@ -72,6 +75,11 @@ const TOOL_REQUIRED_SCOPES = new Map<string, readonly string[]>([
   ["whoami", [MCP_REQUIRED_WHOAMI_SCOPE]],
   ["list_projects", [MCP_READ_SCOPE]],
   ["get_project", [MCP_READ_SCOPE]],
+  ["list_project_views", [MCP_READ_SCOPE]],
+  ["create_project_view", [MCP_WRITE_SCOPE]],
+  ["update_project_view", [MCP_WRITE_SCOPE]],
+  ["reorder_project_views", [MCP_WRITE_SCOPE]],
+  ["delete_project_view", [MCP_WRITE_SCOPE]],
   ["list_tasks", [MCP_READ_SCOPE]],
   ["get_task", [MCP_READ_SCOPE]],
   ["search_tasks", [MCP_READ_SCOPE]],
@@ -99,6 +107,27 @@ const TOOL_REQUIRED_SCOPES = new Map<string, readonly string[]>([
   ["mark_inbox_read", [MCP_WRITE_SCOPE]],
   ["list_task_activity", [MCP_READ_SCOPE]],
 ]);
+
+const PROJECT_VIEW_KIND_SCHEMA = z.enum([
+  "list",
+  "board",
+  "timeline",
+  "calendar",
+  "dashboard",
+  "notes",
+]);
+
+const PROJECT_VIEW_TAB_FILTER_SCHEMA = z
+  .object({
+    status: z.array(z.string().min(1)).optional(),
+    assignee: z.array(z.string().min(1)).optional(),
+    dueBucket: z
+      .array(z.enum(["overdue", "today", "next_7_days", "later", "none"]))
+      .optional(),
+    completion: z.enum(["all", "incomplete", "completed"]).optional(),
+    includeSubtasks: z.boolean().optional(),
+  })
+  .strict();
 
 function sanitizeHeaderValue(value: string): string {
   return value
@@ -353,6 +382,185 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
             ? { workspaceId: args.workspaceId as WorkspaceId }
             : {}),
         },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "list_project_views",
+    description: "List saved view tabs for a readable project.",
+    parameters: z.object({
+      projectId: z.string().min(1),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "List project views",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      if (!isValidEntityId("prj", args.projectId)) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const result = await workUseCases.listProjectViewTabs(
+        actor,
+        args.projectId as ProjectId,
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "create_project_view",
+    description:
+      "Create a saved project view tab with an optional list filter and default flag.",
+    parameters: z.object({
+      projectId: z.string().min(1),
+      name: z.string().min(1).max(80),
+      viewKind: PROJECT_VIEW_KIND_SCHEMA,
+      filters: PROJECT_VIEW_TAB_FILTER_SCHEMA.optional(),
+      isDefault: z.boolean().optional(),
+      idempotencyKey: z.string().min(1).max(128).optional(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      idempotentHint: true,
+      title: "Create project view",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      if (!isValidEntityId("prj", args.projectId)) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const result = await workUseCases.createProjectViewTab(
+        actor,
+        args.projectId as ProjectId,
+        {
+          name: args.name,
+          viewKind: args.viewKind as ProjectViewKind,
+          ...(args.filters !== undefined
+            ? { filters: args.filters as ProjectViewTabFilterDto }
+            : {}),
+          ...(args.isDefault !== undefined
+            ? { isDefault: args.isDefault }
+            : {}),
+          ...(args.idempotencyKey !== undefined
+            ? { idempotencyKey: args.idempotencyKey }
+            : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "update_project_view",
+    description:
+      "Update a saved project view tab using optimistic concurrency (expectedVersion).",
+    parameters: z.object({
+      projectId: z.string().min(1),
+      tabId: z.string().min(1),
+      name: z.string().min(1).max(80).optional(),
+      viewKind: PROJECT_VIEW_KIND_SCHEMA.optional(),
+      filters: PROJECT_VIEW_TAB_FILTER_SCHEMA.optional(),
+      isDefault: z.boolean().optional(),
+      expectedVersion: z.number().int().positive(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Update project view",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      if (
+        !isValidEntityId("prj", args.projectId) ||
+        !isValidEntityId("vtb", args.tabId)
+      ) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const result = await workUseCases.updateProjectViewTab(
+        actor,
+        args.projectId as ProjectId,
+        args.tabId as ProjectViewTabId,
+        {
+          ...(args.name !== undefined ? { name: args.name } : {}),
+          ...(args.viewKind !== undefined
+            ? { viewKind: args.viewKind as ProjectViewKind }
+            : {}),
+          ...(args.filters !== undefined
+            ? { filters: args.filters as ProjectViewTabFilterDto }
+            : {}),
+          ...(args.isDefault !== undefined
+            ? { isDefault: args.isDefault }
+            : {}),
+          expectedVersion: args.expectedVersion,
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "reorder_project_views",
+    description:
+      "Reorder all saved view tabs in a project by supplying the complete ordered tab ID list.",
+    parameters: z.object({
+      projectId: z.string().min(1),
+      tabIds: z.array(z.string().min(1)).max(20),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      idempotentHint: true,
+      title: "Reorder project views",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      if (
+        !isValidEntityId("prj", args.projectId) ||
+        args.tabIds.some((tabId) => !isValidEntityId("vtb", tabId))
+      ) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const result = await workUseCases.reorderProjectViewTabs(
+        actor,
+        args.projectId as ProjectId,
+        { tabIds: args.tabIds as ProjectViewTabId[] },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "delete_project_view",
+    description:
+      "Delete a saved project view tab, optionally guarded by expectedVersion.",
+    parameters: z.object({
+      projectId: z.string().min(1),
+      tabId: z.string().min(1),
+      expectedVersion: z.number().int().positive().optional(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Delete project view",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      if (
+        !isValidEntityId("prj", args.projectId) ||
+        !isValidEntityId("vtb", args.tabId)
+      ) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const result = await workUseCases.deleteProjectViewTab(
+        actor,
+        args.projectId as ProjectId,
+        args.tabId as ProjectViewTabId,
+        args.expectedVersion,
       );
       return unwrapWorkResult(result);
     },

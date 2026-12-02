@@ -1,3 +1,5 @@
+import type { ViewMessageKey } from "./views-en.js";
+
 /**
  * Japanese catalog for screen-specific copy. Loaded together with the shell
  * catalog by `ja.ts` when the active locale is Japanese.
@@ -589,4 +591,27 @@ export const viewsJaMessages = {
   "taskPane.activityActor": "{name} による更新",
   "taskPane.activitySystem": "システム",
   "taskPane.activityUnknownAction": "タスクを更新",
-} as const;
+  "sidebar.expand": "サイドバーを展開",
+  "sidebar.collapse": "サイドバーを折りたたむ",
+  "sidebar.resize": "プロジェクトサイドバーの幅を変更",
+  "sidebar.resizeHint": "矢印キーで幅を変更、Home と End で下限・上限、Enter でリセットします。",
+  "viewTabs.label": "プロジェクトのビュー",
+  "viewTabs.defaultBadge": "既定",
+  "viewTabs.add": "ビューを追加",
+  "viewTabs.nameLabel": "ビュー名",
+  "viewTabs.namePlaceholder": "例: 未完了のタスク",
+  "viewTabs.kindLabel": "ビューの種類",
+  "viewTabs.saveFilters": "現在のフィルターを保存",
+  "viewTabs.setDefault": "既定のビューに設定",
+  "viewTabs.create": "ビューを作成",
+  "viewTabs.rename": "名前を変更",
+  "viewTabs.renameLabel": "新しいビュー名",
+  "viewTabs.renameSave": "名前を保存",
+  "viewTabs.delete": "削除",
+  "viewTabs.moveLeft": "左へ移動",
+  "viewTabs.moveRight": "右へ移動",
+  "viewTabs.makeDefault": "既定に設定",
+  "viewTabs.loading": "ビューを読み込み中...",
+  "viewTabs.loadError": "プロジェクトのビューを読み込めませんでした。",
+  "viewTabs.conflict": "このビューは他の画面で更新されたため、最新のビューを再読込します。",
+} satisfies Record<ViewMessageKey, string>;

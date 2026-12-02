@@ -15,6 +15,7 @@ export * from "./schedule.js";
 export * from "./task-filter.js";
 export * from "./task-start.js";
 export * from "./timezone.js";
+export * from "./ui-preferences.js";
 
 export type ProjectKind = "general" | "development";
 

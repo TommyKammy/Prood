@@ -1,0 +1,793 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { Window } from "happy-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ProjectDto, ProjectViewTabDto } from "@prood/contracts";
+import type {
+  ProjectId,
+  ProjectViewTabId,
+  UserId,
+  WorkspaceId,
+} from "@prood/domain";
+import { createI18n, createShellI18n } from "@prood/web/i18n";
+import { shellEnMessages } from "../../apps/web/src/i18n/shell-en.js";
+import { shellJaMessages } from "../../apps/web/src/i18n/shell-ja.js";
+import { viewsEnMessages } from "../../apps/web/src/i18n/views-en.js";
+import { viewsJaMessages } from "../../apps/web/src/i18n/views-ja.js";
+import { enMessages } from "../../apps/web/src/i18n/en.js";
+import { jaMessages } from "../../apps/web/src/i18n/ja.js";
+import { renderProjectSidebar } from "../../apps/web/src/project-sidebar.js";
+import { renderProjectViewTabs } from "../../apps/web/src/project-view-tabs.js";
+
+const rootDir = resolve(import.meta.dirname, "../..");
+
+const wksId = "wks_00000000000000000000000000" as WorkspaceId;
+const prjId = "prj_00000000000000000000000000" as ProjectId;
+const usrId = "usr_00000000000000000000000000" as UserId;
+
+function readCss(relativePath: string): string {
+  return readFileSync(resolve(rootDir, relativePath), "utf8");
+}
+
+/* ------------------------------------------------------------------ */
+/* Minimal CSS parsing + WCAG 2.1 contrast helpers                     */
+/* ------------------------------------------------------------------ */
+
+function extractBlock(css: string, selector: string): string {
+  const start = css.indexOf(selector);
+  if (start < 0) {
+    throw new Error(`CSS selector not found: ${selector}`);
+  }
+  const open = css.indexOf("{", start + selector.length);
+  if (open < 0) throw new Error(`CSS block has no opening brace: ${selector}`);
+  let depth = 0;
+  for (let index = open; index < css.length; index += 1) {
+    const char = css[index];
+    if (char === "{") depth += 1;
+    else if (char === "}") {
+      depth -= 1;
+      if (depth === 0) return css.slice(open + 1, index);
+    }
+  }
+  throw new Error(`CSS block is unterminated: ${selector}`);
+}
+
+function parseCustomProperties(block: string): Record<string, string> {
+  const tokens: Record<string, string> = {};
+  for (const match of block.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+    tokens[match[1]!] = match[2]!.trim();
+  }
+  return tokens;
+}
+
+function colorToRgb(value: string): [number, number, number] {
+  const hex = value.trim();
+  if (/^#[0-9a-f]{6}$/i.test(hex)) {
+    return [
+      parseInt(hex.slice(1, 3), 16),
+      parseInt(hex.slice(3, 5), 16),
+      parseInt(hex.slice(5, 7), 16),
+    ];
+  }
+  if (/^#[0-9a-f]{3}$/i.test(hex)) {
+    return [
+      parseInt(hex[1]! + hex[1]!, 16),
+      parseInt(hex[2]! + hex[2]!, 16),
+      parseInt(hex[3]! + hex[3]!, 16),
+    ];
+  }
+  const rgb = hex.match(
+    /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:\s*[,/]\s*[\d.]+)?\s*\)$/i,
+  );
+  if (rgb) {
+    return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+  }
+  throw new Error(`Unsupported color token: ${value}`);
+}
+
+function relativeLuminance(rgb: [number, number, number]): number {
+  const [r, g, b] = rgb.map((channel) => {
+    const value = channel / 255;
+    return value <= 0.03928
+      ? value / 12.92
+      : Math.pow((value + 0.055) / 1.055, 2.4);
+  }) as [number, number, number];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastRatio(foreground: string, background: string): number {
+  const a = relativeLuminance(colorToRgb(foreground));
+  const b = relativeLuminance(colorToRgb(background));
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+function placeholderSet(value: string): Set<string> {
+  return new Set(
+    Array.from(value.matchAll(/\{([a-zA-Z0-9_]+)\}/g), (match) => match[1]!),
+  );
+}
+
+function expectSameSet(actual: Iterable<string>, expected: Iterable<string>) {
+  expect([...actual].sort()).toEqual([...expected].sort());
+}
+
+/* ------------------------------------------------------------------ */
+/* Fixtures / DOM helpers                                              */
+/* ------------------------------------------------------------------ */
+
+function installDom() {
+  const win = new Window({ url: "http://127.0.0.1:3000/" });
+  vi.stubGlobal("window", win);
+  vi.stubGlobal("document", win.document);
+  vi.stubGlobal("HTMLElement", win.HTMLElement);
+  vi.stubGlobal("Element", win.Element);
+  vi.stubGlobal("Node", win.Node);
+  vi.stubGlobal("Event", win.Event);
+  vi.stubGlobal("KeyboardEvent", win.KeyboardEvent);
+  vi.stubGlobal("MouseEvent", win.MouseEvent);
+  vi.stubGlobal("CustomEvent", win.CustomEvent);
+  vi.stubGlobal("CSSStyleSheet", win.CSSStyleSheet);
+  return win;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+function project(overrides: Partial<ProjectDto> = {}): ProjectDto {
+  return {
+    id: prjId,
+    workspaceId: wksId,
+    kind: "general",
+    visibility: "workspace",
+    name: "Core",
+    description: "",
+    statuses: [],
+    devSettings: null,
+    myRole: "member",
+    createdAt: "2026-12-02T00:00:00.000Z",
+    updatedAt: "2026-12-02T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function viewTab(
+  index: number,
+  overrides: Partial<ProjectViewTabDto> = {},
+): ProjectViewTabDto {
+  return {
+    id: `vtb_${String(index).padStart(26, "0")}` as ProjectViewTabId,
+    workspaceId: wksId,
+    projectId: prjId,
+    name: `Saved view ${index}`,
+    viewKind: "list",
+    filters: {},
+    position: index,
+    isDefault: false,
+    version: 1,
+    createdBy: usrId,
+    createdAt: "2026-12-02T00:00:00.000Z",
+    updatedAt: "2026-12-02T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* 1. WCAG token / CSS audit                                           */
+/* ------------------------------------------------------------------ */
+
+describe("WCAG 2.1 workbench token and stylesheet audit", () => {
+  const styles = readCss("apps/web/src/styles.css");
+  const light = parseCustomProperties(extractBlock(styles, ":root"));
+  const dark = parseCustomProperties(
+    extractBlock(styles, ':root[data-theme="dark"]'),
+  );
+
+  const textTokens = [
+    "--prood-fg",
+    "--prood-muted",
+    "--prood-accent",
+    "--prood-success",
+    "--prood-warning",
+    "--prood-danger",
+  ];
+  const textBackgrounds = [
+    "--prood-bg",
+    "--prood-surface",
+    "--prood-surface-subtle",
+  ];
+
+  for (const [label, tokens] of [
+    ["light", light],
+    ["dark", dark],
+  ] as const) {
+    it(`keeps all ${label} text tokens at WCAG AA (>= 4.5:1) on every surface`, () => {
+      for (const token of textTokens) {
+        for (const background of textBackgrounds) {
+          const ratio = contrastRatio(tokens[token]!, tokens[background]!);
+          expect(
+            ratio,
+            `${label}: ${token} on ${background} (${ratio.toFixed(2)}:1)`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    });
+
+    it(`keeps ${label} tint pairs, inverse text and strong borders above their AA floors`, () => {
+      const tintPairs: Array<[string, string]> = [
+        ["--prood-accent", "--prood-accent-tint"],
+        ["--prood-success", "--prood-success-bg"],
+        ["--prood-warning", "--prood-warning-bg"],
+        ["--prood-danger", "--prood-danger-bg"],
+        ["--prood-accent-fg", "--prood-accent"],
+        ["--prood-success-fg", "--prood-success"],
+        ["--prood-warning-fg", "--prood-warning"],
+        ["--prood-danger-fg", "--prood-danger"],
+      ];
+      for (const [foreground, background] of tintPairs) {
+        const ratio = contrastRatio(tokens[foreground]!, tokens[background]!);
+        expect(
+          ratio,
+          `${label}: ${foreground} on ${background} (${ratio.toFixed(2)}:1)`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+
+      for (const foreground of ["--prood-border-strong", "--prood-focus"]) {
+        for (const background of ["--prood-bg", "--prood-surface"]) {
+          const ratio = contrastRatio(tokens[foreground]!, tokens[background]!);
+          expect(
+            ratio,
+            `${label}: ${foreground} on ${background} (${ratio.toFixed(2)}:1)`,
+          ).toBeGreaterThanOrEqual(3);
+        }
+      }
+    });
+  }
+
+  it("contains zero hardcoded colors in view and dashboard stylesheets", () => {
+    const colorLiteral =
+      /#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\(/g;
+    for (const path of [
+      "apps/web/src/styles-views.css",
+      "packages/features/dashboard/browser/styles.css",
+    ]) {
+      const css = readCss(path);
+      const matches = css.match(colorLiteral) ?? [];
+      expect(matches, `${path} must use design tokens only`).toEqual([]);
+    }
+  });
+
+  it("documents the non-color-only default badge and focus ring treatment", () => {
+    const viewsCss = readCss("apps/web/src/styles-views.css");
+    expect(viewsCss).toMatch(
+      /\.prood-view-tab-default\s*\{[^}]*border:\s*1px solid var\(--prood-border-strong\)/,
+    );
+    expect(viewsCss).toMatch(
+      /\.prood-approval-badge\s*\{[^}]*border:\s*1px solid var\(--prood-border\)/,
+    );
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 2. Build-time catalogs and runtime Japanese resolution              */
+/* ------------------------------------------------------------------ */
+
+describe("build-time composed ja/en catalogs", () => {
+  it("keeps shell keys, view keys and composed keys exactly aligned", () => {
+    expectSameSet(Object.keys(shellEnMessages), Object.keys(shellJaMessages));
+    expectSameSet(Object.keys(viewsEnMessages), Object.keys(viewsJaMessages));
+    expectSameSet(Object.keys(enMessages), Object.keys(jaMessages));
+  });
+
+  it("has no empty messages and identical placeholder sets", () => {
+    for (const [label, source, translated] of [
+      ["shell", shellEnMessages, shellJaMessages],
+      ["views", viewsEnMessages, viewsJaMessages],
+      ["composed", enMessages, jaMessages],
+    ] as const) {
+      for (const [key, english] of Object.entries(source)) {
+        const japanese = (translated as Record<string, string>)[key]!;
+        expect(typeof japanese, `${label}: ${key} must be translated`).toBe(
+          "string",
+        );
+        expect(english.trim(), `${label}: ${key} English is empty`).not.toBe(
+          "",
+        );
+        expect(japanese.trim(), `${label}: ${key} Japanese is empty`).not.toBe(
+          "",
+        );
+        expectSameSet(placeholderSet(english), placeholderSet(japanese));
+      }
+    }
+  });
+
+  it("resolves every MessageKey directly from the loaded Japanese catalog", async () => {
+    const i18n = createShellI18n({ locale: "ja" });
+    await i18n.loadLocale("ja");
+
+    const identicalAllowlist = new Set([
+      "app.name",
+      "nav.searchShortcut",
+      "auth.workspaceItem",
+      "auth.emailPlaceholder",
+      "settings.prefixPlaceholder",
+      "audit.scope.project",
+      "audit.channel.web",
+      "audit.channel.mcp",
+      "taskPane.completedAtPlaceholder",
+      "workbench.inbox.itemMeta",
+    ]);
+    const accidentallyEnglish: string[] = [];
+
+    for (const key of Object.keys(enMessages) as Array<keyof typeof enMessages>) {
+      // Direct resolution: no English runtime fallback may leak through.
+      expect(i18n.t(key), `fallback leaked for ${key}`).toBe(jaMessages[key]);
+      if (
+        enMessages[key] === jaMessages[key] &&
+        !identicalAllowlist.has(key)
+      ) {
+        accidentallyEnglish.push(key);
+      }
+    }
+    expect(accidentallyEnglish).toEqual([]);
+  });
+
+  it("ships locale catalog assets declared in the build manifest", () => {
+    const manifest = JSON.parse(
+      readFileSync(resolve(rootDir, "apps/web/dist/asset-manifest.json"), "utf8"),
+    ) as {
+      localeCatalogs?: Record<string, string>;
+      hashedAssets?: string[];
+    };
+    expect(manifest.localeCatalogs?.en).toMatch(/\/assets\/locale-en-/);
+    expect(manifest.localeCatalogs?.ja).toMatch(/\/assets\/locale-ja-/);
+    for (const url of Object.values(manifest.localeCatalogs ?? {})) {
+      expect(manifest.hashedAssets ?? []).toContain(url);
+      expect(() =>
+        readFileSync(resolve(rootDir, "apps/web/dist", url.replace(/^\//, ""))),
+      ).not.toThrow();
+    }
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 3. Typography unification + Nobita code-block exemption             */
+/* ------------------------------------------------------------------ */
+
+describe("typography unification", () => {
+  const styles = readCss("apps/web/src/styles.css");
+  const viewsCss = readCss("apps/web/src/styles-views.css");
+
+  it("uses the sans token (never mono) for the application body", () => {
+    const body = extractBlock(styles, "body");
+    expect(body).toMatch(/font-family:\s*var\(--prood-font-sans\)/);
+    expect(body).not.toMatch(/--prood-mono/);
+  });
+
+  it("keeps Nobita source code monospaced as an explicit exception", () => {
+    expect(viewsCss).toMatch(/\.nobita-editor\s+pre/);
+    expect(viewsCss).toMatch(/\.nb-code-block/);
+    const rule = viewsCss.slice(viewsCss.indexOf(".nobita-editor pre"));
+    expect(rule).toMatch(/font-family:\s*var\(--prood-mono\)/);
+  });
+
+  it("reserves mono for identifiers/shortcuts and tabular numerals elsewhere", () => {
+    expect(viewsCss).toMatch(
+      /\.prood-mono\s*\{\s*font-family:\s*var\(--prood-mono\)/,
+    );
+    expect(styles).toMatch(/\.prood-kbd\s*\{[^}]*font-family:\s*var\(--prood-mono\)/);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 4. Sidebar and custom view tab unit behaviour                       */
+/* ------------------------------------------------------------------ */
+
+function renderSidebar(
+  overrides: Partial<Parameters<typeof renderProjectSidebar>[0]> = {},
+) {
+  const i18n = createI18n();
+  const onToggleSidebar = vi.fn();
+  const onSidebarWidthChange = vi.fn();
+  const onSidebarWidthCommit = vi.fn();
+  const themeToggle = document.createElement("button");
+  themeToggle.setAttribute("data-theme-toggle", "true");
+  const localeToggle = document.createElement("button");
+  localeToggle.setAttribute("data-locale-toggle", "true");
+  const aside = renderProjectSidebar({
+    i18n,
+    role: "member",
+    projects: [project()],
+    activeProjectId: prjId,
+    pendingDevRetry: false,
+    newProjectOpen: false,
+    newProjectName: "",
+    newProjectVisibility: "workspace",
+    newProjectEnableDev: false,
+    newProjectPrefix: "",
+    creatingProject: false,
+    newProjectError: "",
+    workspaceDevEnabled: false,
+    sidebarWidth: 240,
+    sidebarCollapsed: false,
+    themeToggle,
+    localeToggle,
+    onToggleNewProject: vi.fn(),
+    onSelectProject: vi.fn(),
+    onNewProjectSubmit: vi.fn(),
+    onCancelNewProject: vi.fn(),
+    onNameChange: vi.fn(),
+    onVisibilityChange: vi.fn(),
+    onDevToggle: vi.fn(),
+    onPrefixChange: vi.fn(),
+    onToggleSidebar,
+    onSidebarWidthChange,
+    onSidebarWidthCommit,
+    ...overrides,
+  });
+  return {
+    aside,
+    i18n,
+    onToggleSidebar,
+    onSidebarWidthChange,
+    onSidebarWidthCommit,
+  };
+}
+
+describe("renderProjectSidebar", () => {
+  it("exposes an expanded collapse toggle and the display footer", () => {
+    installDom();
+    const { aside, onToggleSidebar } = renderSidebar();
+    const toggle = aside.querySelector<HTMLButtonElement>(
+      "[data-sidebar-toggle]",
+    )!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.getAttribute("aria-controls")).toBe("prood-sidebar-body");
+    expect(aside.querySelector("#prood-sidebar-body")).not.toBeNull();
+    expect(aside.querySelector("[data-theme-toggle]")).not.toBeNull();
+    expect(aside.querySelector("[data-locale-toggle]")).not.toBeNull();
+    toggle.click();
+    expect(onToggleSidebar).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders a collapsed state without a resize handle and a false aria-expanded", () => {
+    installDom();
+    const { aside } = renderSidebar({ sidebarCollapsed: true });
+    expect(
+      aside.querySelector("[data-sidebar-toggle]")?.getAttribute(
+        "aria-expanded",
+      ),
+    ).toBe("false");
+    expect(aside.querySelector("[data-sidebar-resize-handle]")).toBeNull();
+    expect(aside.getAttribute("data-sidebar-collapsed")).toBe("true");
+  });
+
+  it("clamps persisted widths into the 180..420 range", () => {
+    installDom();
+    const wide = renderSidebar({ sidebarWidth: 10_000 }).aside;
+    expect(wide.getAttribute("data-sidebar-width")).toBe("420");
+    const narrow = renderSidebar({ sidebarWidth: 10 }).aside;
+    expect(narrow.getAttribute("data-sidebar-width")).toBe("180");
+  });
+
+  it("supports ArrowLeft/ArrowRight/Home/End/Enter keyboard resizing with commit", () => {
+    installDom();
+    const { aside, onSidebarWidthChange, onSidebarWidthCommit } = renderSidebar();
+    const handle = aside.querySelector<HTMLElement>(
+      "[data-sidebar-resize-handle]",
+    )!;
+    expect(handle.getAttribute("aria-valuenow")).toBe("240");
+
+    const press = (key: string) => {
+      handle.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    };
+
+    press("ArrowRight");
+    expect(aside.getAttribute("data-sidebar-width")).toBe("256");
+    expect(handle.getAttribute("aria-valuenow")).toBe("256");
+    expect(onSidebarWidthChange).toHaveBeenLastCalledWith(256);
+    expect(onSidebarWidthCommit).toHaveBeenLastCalledWith(256);
+
+    press("ArrowLeft");
+    expect(aside.getAttribute("data-sidebar-width")).toBe("240");
+
+    press("Home");
+    expect(aside.getAttribute("data-sidebar-width")).toBe("180");
+    press("ArrowLeft");
+    expect(aside.getAttribute("data-sidebar-width")).toBe("180");
+
+    press("End");
+    expect(aside.getAttribute("data-sidebar-width")).toBe("420");
+    press("ArrowRight");
+    expect(aside.getAttribute("data-sidebar-width")).toBe("420");
+
+    press("Enter");
+    expect(aside.getAttribute("data-sidebar-width")).toBe("240");
+  });
+
+  it("ignores resize keys while an IME composition is active", () => {
+    installDom();
+    const { aside, onSidebarWidthChange, onSidebarWidthCommit } = renderSidebar();
+    const handle = aside.querySelector<HTMLElement>(
+      "[data-sidebar-resize-handle]",
+    )!;
+
+    const composing = new KeyboardEvent("keydown", {
+      key: "ArrowRight",
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(composing, "isComposing", { value: true });
+    handle.dispatchEvent(composing);
+
+    const legacy = new KeyboardEvent("keydown", {
+      key: "ArrowRight",
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(legacy, "keyCode", { value: 229 });
+    handle.dispatchEvent(legacy);
+
+    expect(aside.getAttribute("data-sidebar-width")).toBe("240");
+    expect(onSidebarWidthChange).not.toHaveBeenCalled();
+    expect(onSidebarWidthCommit).not.toHaveBeenCalled();
+  });
+});
+
+function renderTabs(
+  overrides: Partial<Parameters<typeof renderProjectViewTabs>[0]> = {},
+) {
+  const i18n = createI18n();
+  const callbacks = {
+    onSelectBuiltin: vi.fn(),
+    onSelectTab: vi.fn(),
+    onToggleForm: vi.fn(),
+    onNameChange: vi.fn(),
+    onKindChange: vi.fn(),
+    onSaveFiltersChange: vi.fn(),
+    onMakeDefaultChange: vi.fn(),
+    onSubmit: vi.fn(),
+    onCancelForm: vi.fn(),
+    onStartRename: vi.fn(),
+    onRenameDraftChange: vi.fn(),
+    onRenameSubmit: vi.fn(),
+    onCancelRename: vi.fn(),
+    onMove: vi.fn(),
+    onMakeDefault: vi.fn(),
+    onDelete: vi.fn(),
+  };
+  const tabs = [
+    viewTab(0, { name: "Board focus", viewKind: "board", isDefault: true }),
+    viewTab(1, { name: "Timeline plan", viewKind: "timeline" }),
+  ];
+  const bar = renderProjectViewTabs({
+    i18n,
+    tabs,
+    activeView: "board",
+    activeCustomTabId: null,
+    canManage: true,
+    loading: false,
+    error: "",
+    formOpen: false,
+    nameDraft: "",
+    kindDraft: "list",
+    saveFilters: true,
+    makeDefault: false,
+    renamingTabId: null,
+    renameDraft: "",
+    submitting: false,
+    ...callbacks,
+    ...overrides,
+  });
+  return { bar, i18n, tabs, callbacks };
+}
+
+describe("renderProjectViewTabs", () => {
+  it("renders built-in and saved tabs, marks the active tab and labels the default badge", () => {
+    installDom();
+    const { bar, i18n, tabs } = renderTabs();
+    expect(
+      bar.querySelectorAll("[data-builtin-view-tab]"),
+    ).toHaveLength(6);
+    const custom = bar.querySelectorAll<HTMLButtonElement>(
+      "[data-custom-view-tab]",
+    );
+    expect(custom).toHaveLength(2);
+    expect(custom[0]!.textContent).toBe("Board focus");
+    expect(custom[0]!.getAttribute("aria-selected")).toBe("false");
+    expect(
+      bar.querySelector(
+        '[data-builtin-view-tab="board"]',
+      )?.getAttribute("aria-selected"),
+    ).toBe("true");
+
+    const badge = bar.querySelector<HTMLElement>(
+      "[data-view-tab-default-badge]",
+    )!;
+    expect(badge.textContent).toBe(i18n.t("viewTabs.defaultBadge"));
+    expect(badge.getAttribute("aria-label")).toBe(
+      i18n.t("viewTabs.defaultBadge"),
+    );
+    expect(badge.textContent?.trim()).not.toBe("");
+    expect(
+      bar.querySelectorAll("[data-view-tab-actions]")[0]?.getAttribute(
+        "data-view-tab-actions",
+      ),
+    ).toBe(tabs[0]!.id);
+  });
+
+  it("wires add, rename, move, default and delete callbacks", () => {
+    installDom();
+    const { bar, tabs, callbacks } = renderTabs();
+    bar
+      .querySelector<HTMLButtonElement>("[data-add-view-tab]")!
+      .click();
+    expect(callbacks.onToggleForm).toHaveBeenCalledTimes(1);
+
+    bar
+      .querySelector<HTMLButtonElement>(
+        `[data-move-view-tab-left="${tabs[1]!.id}"]`,
+      )!
+      .click();
+    expect(callbacks.onMove).toHaveBeenCalledWith(tabs[1], -1);
+    bar
+      .querySelector<HTMLButtonElement>(
+        `[data-move-view-tab-right="${tabs[0]!.id}"]`,
+      )!
+      .click();
+    expect(callbacks.onMove).toHaveBeenCalledWith(tabs[0], 1);
+
+    bar
+      .querySelector<HTMLButtonElement>(
+        `[data-rename-view-tab="${tabs[0]!.id}"]`,
+      )!
+      .click();
+    expect(callbacks.onStartRename).toHaveBeenCalledWith(tabs[0]);
+
+    bar
+      .querySelector<HTMLButtonElement>(
+        `[data-default-view-tab="${tabs[1]!.id}"]`,
+      )!
+      .click();
+    expect(callbacks.onMakeDefault).toHaveBeenCalledWith(tabs[1]);
+
+    bar
+      .querySelector<HTMLButtonElement>(
+        `[data-delete-view-tab="${tabs[1]!.id}"]`,
+      )!
+      .click();
+    expect(callbacks.onDelete).toHaveBeenCalledWith(tabs[1]);
+
+    bar
+      .querySelector<HTMLButtonElement>(
+        `[data-custom-view-tab="${tabs[1]!.id}"]`,
+      )!
+      .click();
+    expect(callbacks.onSelectTab).toHaveBeenCalledWith(tabs[1]);
+    bar
+      .querySelector<HTMLButtonElement>(
+        '[data-builtin-view-tab="list"]',
+      )!
+      .click();
+    expect(callbacks.onSelectBuiltin).toHaveBeenCalledWith("list");
+  });
+
+  it("opens the create and rename forms and submits their payloads", () => {
+    installDom();
+    const create = renderTabs({
+      formOpen: true,
+      nameDraft: "Sprint board",
+      kindDraft: "board",
+      saveFilters: true,
+      makeDefault: true,
+    });
+    const nameInput = create.bar.querySelector<HTMLInputElement>(
+      "[data-view-tab-name-input]",
+    )!;
+    expect(nameInput.value).toBe("Sprint board");
+    nameInput.value = "Sprint board v2";
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(create.callbacks.onNameChange).toHaveBeenCalledWith("Sprint board v2");
+    expect(
+      create.bar.querySelector<HTMLInputElement>(
+        "[data-view-tab-save-filters]",
+      )?.checked,
+    ).toBe(true);
+    expect(
+      create.bar.querySelector<HTMLInputElement>("[data-view-tab-default]")
+        ?.checked,
+    ).toBe(true);
+    create.bar
+      .querySelector<HTMLFormElement>("[data-view-tab-form]")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(create.callbacks.onSubmit).toHaveBeenCalledTimes(1);
+
+    const renameTab = viewTab(1, { name: "Timeline plan" });
+    const rename = renderTabs({
+      tabs: [renameTab],
+      renamingTabId: renameTab.id,
+      renameDraft: "Roadmap",
+    });
+    const renameInput = rename.bar.querySelector<HTMLInputElement>(
+      `[data-rename-view-tab-input="${renameTab.id}"]`,
+    )!;
+    expect(renameInput.value).toBe("Roadmap");
+    rename.bar
+      .querySelector<HTMLFormElement>(
+        `[data-rename-view-tab-form="${renameTab.id}"]`,
+      )!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(rename.callbacks.onRenameSubmit).toHaveBeenCalledWith(renameTab);
+  });
+
+  it("enables create/rename submit buttons as soon as a valid draft is typed", () => {
+    installDom();
+    const create = renderTabs({ formOpen: true, nameDraft: "" });
+    const submit = create.bar.querySelector<HTMLButtonElement>(
+      "[data-view-tab-submit]",
+    )!;
+    expect(submit.disabled).toBe(true);
+    const nameInput = create.bar.querySelector<HTMLInputElement>(
+      "[data-view-tab-name-input]",
+    )!;
+    nameInput.value = "  Sprint board  ";
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(submit.disabled).toBe(false);
+
+    const renameTab = viewTab(1, { name: "Timeline plan" });
+    const rename = renderTabs({
+      tabs: [renameTab],
+      renamingTabId: renameTab.id,
+      renameDraft: "",
+    });
+    const renameSubmit = rename.bar.querySelector<HTMLButtonElement>(
+      `[data-rename-view-tab-form="${renameTab.id}"] button[type="submit"]`,
+    )!;
+    expect(renameSubmit.disabled).toBe(true);
+    const renameInput = rename.bar.querySelector<HTMLInputElement>(
+      `[data-rename-view-tab-input="${renameTab.id}"]`,
+    )!;
+    renameInput.value = "Roadmap";
+    renameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(renameSubmit.disabled).toBe(false);
+  });
+
+  it("hides every write control for viewers while keeping saved tabs selectable", () => {
+    installDom();
+    const { bar, tabs, callbacks } = renderTabs({ canManage: false });
+    expect(bar.querySelector("[data-add-view-tab]")).toBeNull();
+    expect(bar.querySelector("[data-view-tab-actions]")).toBeNull();
+    expect(bar.querySelector("[data-rename-view-tab]")).toBeNull();
+    expect(bar.querySelector("[data-delete-view-tab]")).toBeNull();
+    expect(bar.querySelector("[data-default-view-tab]")).toBeNull();
+    expect(
+      bar.querySelectorAll("[data-custom-view-tab]"),
+    ).toHaveLength(2);
+    bar
+      .querySelector<HTMLButtonElement>(
+        `[data-custom-view-tab="${tabs[0]!.id}"]`,
+      )!
+      .click();
+    expect(callbacks.onSelectTab).toHaveBeenCalledWith(tabs[0]);
+  });
+
+  it("surfaces loading and conflict errors with status roles", () => {
+    installDom();
+    const loading = renderTabs({ loading: true });
+    expect(
+      loading.bar.querySelector("[data-view-tabs-loading]")?.getAttribute("role"),
+    ).toBe("status");
+
+    const error = renderTabs({ error: "Reload to resolve a conflict" });
+    expect(
+      error.bar.querySelector("[data-view-tabs-error]")?.getAttribute("role"),
+    ).toBe("alert");
+  });
+});

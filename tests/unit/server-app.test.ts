@@ -178,6 +178,12 @@ describe("@prood/server Web-Standard app", () => {
             setInstanceAdmin: async () => null,
             countActiveInstanceAdmins: async () => 0,
           },
+          userUiPreferences: {
+            findByUserId: async () => null,
+            upsert: async () => {
+              throw new Error("not implemented");
+            },
+          },
           memberships: {
             create: async () => {
               throw new Error("not implemented");
@@ -232,6 +238,17 @@ describe("@prood/server Web-Standard app", () => {
             listByProject: async () => [],
             update: async () => null,
             deleteById: async () => false,
+          },
+          projectViewTabs: {
+            listByProject: async () => [],
+            findById: async () => null,
+            create: async () => {
+              throw new Error("not implemented");
+            },
+            updateWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
+            clearDefaultForProject: async () => 0,
+            reorderPositions: async () => {},
+            deleteWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
           },
           tasks: {
             create: async () => {
@@ -499,6 +516,13 @@ describe("@prood/server Web-Standard app", () => {
           role: "admin",
         },
       ],
+      preferences: {
+        theme: "light",
+        sidebarWidth: 240,
+        sidebarCollapsed: false,
+        locale: null,
+        updatedAt: null,
+      },
     });
 
     const allowedWsRes = await app.request(`/api/v1/workspaces/${wksA}/membership`, {

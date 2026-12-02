@@ -60,6 +60,10 @@ export const REALTIME_EVENT_TYPES = new Set<string>([
   "project.status.updated",
   "project.status.deleted",
   "project.member.updated",
+  "project.view_tab.created",
+  "project.view_tab.updated",
+  "project.view_tab.reordered",
+  "project.view_tab.deleted",
   "workspace.member.updated",
   "workspace.settings.updated",
   "note.created",
@@ -664,7 +668,11 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             ev.eventType === "project.status.created" ||
             ev.eventType === "project.status.updated" ||
             ev.eventType === "project.status.deleted" ||
-            ev.eventType === "project.member.updated"
+            ev.eventType === "project.member.updated" ||
+            ev.eventType === "project.view_tab.created" ||
+            ev.eventType === "project.view_tab.updated" ||
+            ev.eventType === "project.view_tab.reordered" ||
+            ev.eventType === "project.view_tab.deleted"
           ) {
             const access = await getProjectAccess(ev.projectId);
             if (!access.readable || !access.project) {
@@ -694,6 +702,10 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             if (requestedProjectId && access.project.id !== requestedProjectId) {
               continue;
             }
+            const tabVersion =
+              typeof ev.payload.tabVersion === "number"
+                ? ev.payload.tabVersion
+                : undefined;
             emitItem(
               {
                 contractVersion: CONTRACT_VERSION,
@@ -702,6 +714,7 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
                 eventType: ev.eventType as RealtimeChangeKind,
                 workspaceId,
                 projectId: access.project.id,
+                ...(tabVersion !== undefined ? { version: tabVersion } : {}),
                 occurredAt: ev.occurredAt,
                 cursor: itemCursor,
               },

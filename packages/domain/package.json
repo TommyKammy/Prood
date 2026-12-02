@@ -48,6 +48,10 @@
     "./timezone": {
       "types": "./dist/timezone.d.ts",
       "default": "./dist/timezone.js"
+    },
+    "./ui-preferences": {
+      "types": "./dist/ui-preferences.d.ts",
+      "default": "./dist/ui-preferences.js"
     }
   },
   "scripts": {

@@ -2030,7 +2030,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(activityTypes).toContain("task.approval.decided");
   });
 
-  it("migrates v17 to v18 and preserves collaboration tables across encrypted backup/restore", async () => {
+  it("migrates v17 to v19 and preserves collaboration tables across encrypted backup/restore", async () => {
     const driver = targetDriver();
     const keyMaterial = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
     const idGen = createSystemIdGenerator();
@@ -2145,7 +2145,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       const srcDb = createSqliteDatabase({ filePath: srcPath });
       await srcDb.migrate({ targetVersion: 17 });
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [18], currentVersion: 18 });
+      expect(upgraded).toEqual({ appliedVersions: [18, 19], currentVersion: 19 });
       await seed(srcDb);
 
       const backup = await backupSqliteDatabase({
@@ -2184,7 +2184,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       });
       await srcDb.migrate({ targetVersion: 17 });
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [18], currentVersion: 18 });
+      expect(upgraded).toEqual({ appliedVersions: [18, 19], currentVersion: 19 });
       await seed(srcDb);
 
       const pgTmpDir = mkdtempSync(join(tmpdir(), "prood-20-pg-bak-"));

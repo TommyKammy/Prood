@@ -21,6 +21,7 @@ import type {
   CreatePasswordResetTokenInput,
   CreateProjectInput,
   CreateProjectStatusInput,
+  CreateProjectViewTabInput,
   CreateTaskApprovalInput,
   CreateTaskCommentInput,
   CreateTaskDependencyInput,
@@ -34,6 +35,7 @@ import type {
   DashboardRepository,
   DashboardTaskAggregateRecord,
   DecideTaskApprovalResult,
+  DeleteProjectViewTabResult,
   IdempotencyRecord,
   IdempotencyRepository,
   InboxItemRecord,
@@ -61,6 +63,8 @@ import type {
   ProjectRepository,
   ProjectStatusRecord,
   ProjectStatusRepository,
+  ProjectViewTabRecord,
+  ProjectViewTabRepository,
   RealtimeEventRecord,
   RealtimeEventsRepository,
   RealtimeHeadState,
@@ -84,13 +88,18 @@ import type {
   UpdateNoteRecordInput,
   UpdateNoteRecordResult,
   UpdateProjectStatusInput,
+  UpdateProjectViewTabInput,
+  UpdateProjectViewTabResult,
   UpdateTaskInput,
   UpdateTaskCommentResult,
   UpsertDashboardLayoutInput,
   UpsertProjectMembershipInput,
+  UpsertUserUiPreferencesInput,
   UpsertWorkspaceSettingsInput,
   UserRecord,
   UserRepository,
+  UserUiPreferencesRecord,
+  UserUiPreferencesRepository,
   WorkspaceInvitationRecord,
   WorkspaceInvitationRepository,
   WorkspaceMembershipRecord,
@@ -100,12 +109,21 @@ import type {
   WorkspaceSettingsRecord,
   WorkspaceSettingsRepository,
 } from "@prood/application";
-import type { DbDriverKind, WorkspaceMembershipSummary } from "@prood/contracts";
+import type {
+  DbDriverKind,
+  ProjectViewTabFilterDto,
+  WorkspaceMembershipSummary,
+} from "@prood/contracts";
 import {
   compareSortOrder,
   DEFAULT_LOCALE,
   DEFAULT_WORKSPACE_TIMEZONE,
+  isProjectViewKind,
+  isSupportedUiLocale,
+  isUiTheme,
   normalizeEmail,
+  TASK_COMPLETION_FILTERS,
+  TASK_DUE_BUCKETS,
   type ActorType,
   type AttachmentId,
   type AttachmentOwnerType,
@@ -127,6 +145,7 @@ import {
   type ProjectId,
   type ProjectKind,
   type ProjectRole,
+  type ProjectViewTabId,
   type ProjectVisibility,
   type ResolvedTaskFilter,
   type SignupMode,
@@ -135,6 +154,7 @@ import {
   type TaskApprovalId,
   type TaskApprovalStatus,
   type TaskCommentId,
+  type TaskCompletionFilter,
   type TaskDependencyId,
   type TaskDueBucket,
   type TaskPublicId,
@@ -159,12 +179,14 @@ import type {
   ProjectMembershipTable,
   ProjectStatusTable,
   ProjectTable,
+  ProjectViewTabTable,
   RealtimeEventTable,
   TaskApprovalTable,
   TaskCommentTable,
   TaskDependencyTable,
   TaskTable,
   UserTable,
+  UserUiPreferencesTable,
   WorkspaceInvitationTable,
   WorkspaceMembershipTable,
   WorkspaceSettingsTable,
@@ -243,6 +265,19 @@ function toAuthIdentityRecord(row: AuthIdentityTable): AuthIdentityRecord {
   };
 }
 
+function toUserUiPreferencesRecord(
+  row: UserUiPreferencesTable,
+): UserUiPreferencesRecord {
+  return {
+    userId: row.user_id as UserId,
+    theme: isUiTheme(row.theme) ? row.theme : "light",
+    sidebarWidth: Number(row.sidebar_width),
+    sidebarCollapsed: Number(row.sidebar_collapsed) === 1,
+    locale: isSupportedUiLocale(row.locale) ? row.locale : null,
+    updatedAt: row.updated_at,
+  };
+}
+
 function toWorkspaceMembershipRecord(
   row: WorkspaceMembershipTable,
 ): WorkspaceMembershipRecord {
@@ -291,6 +326,77 @@ function toProjectStatusRecord(row: ProjectStatusTable): ProjectStatusRecord {
     name: row.name,
     category: row.category as StatusCategory,
     position: Number(row.position),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function parseStoredStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const entries = value.filter(
+    (entry): entry is string => typeof entry === "string",
+  );
+  return entries.length > 0 ? entries : undefined;
+}
+
+function parseProjectViewTabFilters(raw: string): ProjectViewTabFilterDto {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch {
+    parsed = null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {};
+  }
+  const source = parsed as Record<string, unknown>;
+  const filters: ProjectViewTabFilterDto = {};
+  const status = parseStoredStringArray(source.status);
+  if (status) {
+    filters.status = status;
+  }
+  const assignee = parseStoredStringArray(source.assignee);
+  if (assignee) {
+    filters.assignee = assignee;
+  }
+  if (Array.isArray(source.dueBucket)) {
+    const buckets = source.dueBucket.filter(
+      (entry): entry is TaskDueBucket =>
+        typeof entry === "string" &&
+        (TASK_DUE_BUCKETS as readonly string[]).includes(entry),
+    );
+    if (buckets.length > 0) {
+      filters.dueBucket = buckets;
+    }
+  }
+  if (
+    typeof source.completion === "string" &&
+    (TASK_COMPLETION_FILTERS as readonly string[]).includes(source.completion)
+  ) {
+    filters.completion = source.completion as TaskCompletionFilter;
+  }
+  if (typeof source.includeSubtasks === "boolean") {
+    filters.includeSubtasks = source.includeSubtasks;
+  }
+  return filters;
+}
+
+function toProjectViewTabRecord(
+  row: ProjectViewTabTable,
+): ProjectViewTabRecord {
+  return {
+    id: row.id as ProjectViewTabId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    projectId: row.project_id as ProjectId,
+    name: row.name,
+    viewKind: isProjectViewKind(row.view_kind) ? row.view_kind : "list",
+    filters: parseProjectViewTabFilters(row.filter_json),
+    position: Number(row.position),
+    isDefault: Number(row.is_default) === 1,
+    version: Number(row.version),
+    createdBy: (row.created_by as UserId | null) ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -1061,6 +1167,89 @@ export function createKyselyRepositories(
     },
   };
 
+  const userUiPreferences: UserUiPreferencesRepository = {
+    async findByUserId(
+      userId: UserId,
+    ): Promise<UserUiPreferencesRecord | null> {
+      // Probe relation existence first. On PostgreSQL a failed statement aborts
+      // the surrounding transaction, so a caught missing-relation error cannot
+      // safely fall back to defaults.
+      const tableProbe = await runQuery(
+        async () => {
+          if (driver === "postgres") {
+            const res = await sql<{ present: string | null }>`
+              SELECT to_regclass('user_ui_preferences')::text AS present
+            `.execute(executor);
+            return res.rows[0]?.present ?? null;
+          }
+          const res = await sql<{ name: string | null }>`
+            SELECT name
+            FROM sqlite_master
+            WHERE type = 'table' AND name = 'user_ui_preferences'
+          `.execute(executor);
+          return res.rows[0]?.name ?? null;
+        },
+        mapError,
+        assertActive,
+      );
+      if (!tableProbe) {
+        return null;
+      }
+      try {
+        const row = await runQuery(
+          () =>
+            executor
+              .selectFrom("user_ui_preferences")
+              .selectAll()
+              .where("user_id", "=", userId)
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+        return row ? toUserUiPreferencesRecord(row) : null;
+      } catch (error) {
+        // Migration tests intentionally exercise pre-v19 schemas. A missing
+        // relation means "no stored preferences" so GET /api/v1/me stays safe.
+        if (isMissingRelationError(error, "user_ui_preferences")) {
+          return null;
+        }
+        throw error;
+      }
+    },
+
+    async upsert(
+      input: UpsertUserUiPreferencesInput,
+    ): Promise<UserUiPreferencesRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("user_ui_preferences")
+            .values({
+              user_id: input.userId,
+              theme: input.theme,
+              sidebar_width: input.sidebarWidth,
+              sidebar_collapsed: input.sidebarCollapsed ? 1 : 0,
+              locale: input.locale,
+              updated_at: input.updatedAt,
+            })
+            .onConflict((oc) =>
+              oc.column("user_id").doUpdateSet({
+                theme: input.theme,
+                sidebar_width: input.sidebarWidth,
+                sidebar_collapsed: input.sidebarCollapsed ? 1 : 0,
+                locale: input.locale,
+                updated_at: input.updatedAt,
+              }),
+            )
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toUserUiPreferencesRecord(row);
+    },
+  };
+
   const memberships: WorkspaceMembershipRepository = {
     async create(
       input: CreateMembershipInput,
@@ -1529,6 +1718,201 @@ export function createKyselyRepositories(
         assertActive,
       );
       return row !== undefined;
+    },
+  };
+
+  const projectViewTabs: ProjectViewTabRepository = {
+    async listByProject(projectId: ProjectId): Promise<ProjectViewTabRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("project_view_tabs")
+            .selectAll()
+            .where("project_id", "=", projectId)
+            .orderBy("position", "asc")
+            .orderBy("id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toProjectViewTabRecord);
+    },
+
+    async findById(id: ProjectViewTabId): Promise<ProjectViewTabRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("project_view_tabs")
+            .selectAll()
+            .where("id", "=", id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toProjectViewTabRecord(row) : null;
+    },
+
+    async create(
+      input: CreateProjectViewTabInput,
+    ): Promise<ProjectViewTabRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("project_view_tabs")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              project_id: input.projectId,
+              name: input.name,
+              view_kind: input.viewKind,
+              filter_json: JSON.stringify(input.filters),
+              position: input.position,
+              is_default: input.isDefault ? 1 : 0,
+              version: 1,
+              created_by: input.createdBy,
+              created_at: input.createdAt,
+              updated_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toProjectViewTabRecord(row);
+    },
+
+    async updateWithVersion(
+      input: UpdateProjectViewTabInput,
+    ): Promise<UpdateProjectViewTabResult> {
+      const patch: Record<string, unknown> = {
+        version: sql<number>`version + 1`,
+        updated_at: input.updatedAt,
+      };
+      if (input.name !== undefined) {
+        patch.name = input.name;
+      }
+      if (input.viewKind !== undefined) {
+        patch.view_kind = input.viewKind;
+      }
+      if (input.filters !== undefined) {
+        patch.filter_json = JSON.stringify(input.filters);
+      }
+      if (input.isDefault !== undefined) {
+        patch.is_default = input.isDefault ? 1 : 0;
+      }
+      const updated = await runQuery(
+        () =>
+          executor
+            .updateTable("project_view_tabs")
+            .set(patch)
+            .where("id", "=", input.id)
+            .where("version", "=", input.expectedVersion)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (updated) {
+        return { ok: true, record: toProjectViewTabRecord(updated) };
+      }
+      const current = await runQuery(
+        () =>
+          executor
+            .selectFrom("project_view_tabs")
+            .select(["version"])
+            .where("id", "=", input.id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (current) {
+        return {
+          ok: false,
+          reason: "VERSION_CONFLICT",
+          currentVersion: Number(current.version),
+        };
+      }
+      return { ok: false, reason: "NOT_FOUND" };
+    },
+
+    async clearDefaultForProject(
+      projectId: ProjectId,
+      updatedAt: string,
+    ): Promise<number> {
+      const result = await runQuery(
+        () =>
+          executor
+            .updateTable("project_view_tabs")
+            .set({
+              is_default: 0,
+              version: sql<number>`version + 1`,
+              updated_at: updatedAt,
+            })
+            .where("project_id", "=", projectId)
+            .where("is_default", "=", 1)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numUpdatedRows);
+    },
+
+    async reorderPositions(
+      projectId: ProjectId,
+      entries: ReadonlyArray<{ id: ProjectViewTabId; position: number }>,
+      updatedAt: string,
+    ): Promise<void> {
+      for (const entry of entries) {
+        await runQuery(
+          () =>
+            executor
+              .updateTable("project_view_tabs")
+              .set({ position: entry.position, updated_at: updatedAt })
+              .where("id", "=", entry.id)
+              .where("project_id", "=", projectId)
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+      }
+    },
+
+    async deleteWithVersion(input: {
+      id: ProjectViewTabId;
+      expectedVersion?: number;
+    }): Promise<DeleteProjectViewTabResult> {
+      let qb = executor
+        .deleteFrom("project_view_tabs")
+        .where("id", "=", input.id);
+      if (input.expectedVersion !== undefined) {
+        qb = qb.where("version", "=", input.expectedVersion);
+      }
+      const deleted = await runQuery(
+        () => qb.returningAll().executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (deleted) {
+        return { ok: true, record: toProjectViewTabRecord(deleted) };
+      }
+      const current = await runQuery(
+        () =>
+          executor
+            .selectFrom("project_view_tabs")
+            .select(["version"])
+            .where("id", "=", input.id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (current) {
+        return {
+          ok: false,
+          reason: "VERSION_CONFLICT",
+          currentVersion: Number(current.version),
+        };
+      }
+      return { ok: false, reason: "NOT_FOUND" };
     },
   };
 
@@ -6633,9 +7017,11 @@ export function createKyselyRepositories(
     workspaces,
     workspaceSettings,
     users,
+    userUiPreferences,
     memberships,
     projects,
     statuses,
+    projectViewTabs,
     tasks,
     taskDependencies,
     taskComments,

@@ -38,6 +38,7 @@ import { registerCollaborationRoutes } from "./routes/collaboration.js";
 import { registerDashboardRoutes } from "./routes/dashboard.js";
 import { registerNoteRoutes } from "./routes/notes.js";
 import { registerRealtimeRoutes } from "./routes/realtime.js";
+import { registerUiPreferencesRoutes } from "./routes/ui-preferences.js";
 import { registerWorkRoutes } from "./routes/work.js";
 
 export interface RealtimeAppOptions {
@@ -401,7 +402,22 @@ export function createApp(deps: AppDeps): Hono {
         const profile = await identityUseCases.getCurrentUserProfile(
           c.get("session"),
         );
-        return c.json(profile, 200);
+        let response = profile;
+        if (workUseCases) {
+          const actorResult = await resolveActorOrRespond(c, c.get("session"));
+          if (actorResult.ok) {
+            const preferences = await workUseCases.getUserUiPreferences(
+              actorResult.actor,
+            );
+            if (preferences.ok) {
+              response = {
+                ...profile,
+                preferences: preferences.data.preferences,
+              };
+            }
+          }
+        }
+        return c.json(response, 200);
       } catch (error) {
         if (isUserDisabledError(error)) {
           await recordAuthFailure(c.req.path, "USER_DISABLED");
@@ -469,6 +485,12 @@ export function createApp(deps: AppDeps): Hono {
     });
 
     registerCollaborationRoutes(api, {
+      workUseCases,
+      requireSessionWithCore,
+      resolveActorOrRespond,
+    });
+
+    registerUiPreferencesRoutes(api, {
       workUseCases,
       requireSessionWithCore,
       resolveActorOrRespond,

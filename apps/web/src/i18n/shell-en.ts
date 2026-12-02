@@ -43,6 +43,8 @@ export const shellEnMessages = {
   "theme.dark": "Dark",
   "theme.toggleToDark": "Switch to dark theme",
   "theme.toggleToLight": "Switch to light theme",
+  "locale.switchToJapanese": "Switch to Japanese",
+  "locale.switchToEnglish": "Switch to English",
 } as const;
 
 export type ShellMessageKey = keyof typeof shellEnMessages;
