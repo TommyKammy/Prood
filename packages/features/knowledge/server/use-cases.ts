@@ -1745,7 +1745,7 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
       }
       const workspaceId = workspaceIdRaw as WorkspaceId;
       const query = queryRaw.trim();
-      const needle = query.toLowerCase();
+      const needle = query.normalize("NFC").toLowerCase();
 
       const runRead = deps.uow.runReadOnly
         ? deps.uow.runReadOnly.bind(deps.uow)
@@ -1783,41 +1783,69 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
         }));
 
         if (allowedProjectIds.length > 0 && pages.length < limit) {
-          const remaining = limit - pages.length;
-          const tasks = query
-            ? await repos.tasks.searchInWorkspace({
+          const seenTasks = new Set<string>();
+          if (query) {
+            const pageSize = Math.min(Math.max((limit - pages.length) * 2, 20), 100);
+            let before: { updatedAt: string; id: TaskPublicId } | undefined;
+            while (pages.length < limit) {
+              const tasks = await repos.tasks.searchInWorkspace({
                 workspaceId,
                 allowedProjectIds,
                 query,
-                limit: remaining * 2,
-              })
-            : (
-                await Promise.all(
-                  allowedProjectIds
-                    .slice(0, 10)
-                    .map((pid) => repos.tasks.listByProject(pid)),
-                )
-              ).flat();
-
-          const seenTasks = new Set<string>();
-          for (const t of tasks) {
-            if (pages.length >= limit) break;
-            if (t.deletedAt !== null || seenTasks.has(t.id)) continue;
-            if (needle && !t.title.toLowerCase().includes(needle)) continue;
-            const resolved = await resolveTaskEffectiveProject(repos, t);
-            if (
-              !resolved ||
-              !allowedProjectIds.includes(resolved.project.id)
-            ) {
-              continue;
+                titleOnly: true,
+                limit: pageSize,
+                ...(before ? { before } : {}),
+              });
+              if (tasks.length === 0) break;
+              for (const t of tasks) {
+                if (pages.length >= limit) break;
+                if (t.deletedAt !== null || seenTasks.has(t.id)) continue;
+                if (!t.title.normalize("NFC").toLowerCase().includes(needle)) continue;
+                const resolved = await resolveTaskEffectiveProject(repos, t);
+                if (
+                  !resolved ||
+                  !allowedProjectIds.includes(resolved.project.id)
+                ) {
+                  continue;
+                }
+                seenTasks.add(t.id);
+                pages.push({
+                  id: t.id,
+                  title: t.title,
+                  kind: "task",
+                  projectId: resolved.project.id,
+                });
+              }
+              if (tasks.length < pageSize) break;
+              const last = tasks[tasks.length - 1]!;
+              before = { updatedAt: last.updatedAt, id: last.id };
             }
-            seenTasks.add(t.id);
-            pages.push({
-              id: t.id,
-              title: t.title,
-              kind: "task",
-              projectId: resolved.project.id,
-            });
+          } else {
+            const tasks = (
+              await Promise.all(
+                allowedProjectIds
+                  .slice(0, 10)
+                  .map((pid) => repos.tasks.listByProject(pid)),
+              )
+            ).flat();
+            for (const t of tasks) {
+              if (pages.length >= limit) break;
+              if (t.deletedAt !== null || seenTasks.has(t.id)) continue;
+              const resolved = await resolveTaskEffectiveProject(repos, t);
+              if (
+                !resolved ||
+                !allowedProjectIds.includes(resolved.project.id)
+              ) {
+                continue;
+              }
+              seenTasks.add(t.id);
+              pages.push({
+                id: t.id,
+                title: t.title,
+                kind: "task",
+                projectId: resolved.project.id,
+              });
+            }
           }
         }
 

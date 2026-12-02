@@ -1853,6 +1853,7 @@ export class NobitaEditor implements BlockHost {
       });
     });
     title.addEventListener('keydown', event => {
+      if (this.#isComposingKey(event)) return;
       const mod = event.metaKey || event.ctrlKey;
       if (mod && event.key.toLowerCase() === 'z') {
         event.preventDefault();

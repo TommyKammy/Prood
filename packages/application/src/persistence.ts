@@ -561,6 +561,7 @@ export interface TaskRepository {
     allowedProjectIds: readonly ProjectId[];
     query: string;
     limit: number;
+    titleOnly?: boolean;
     before?: { updatedAt: string; id: TaskPublicId };
   }): Promise<TaskRecord[]>;
   update(id: TaskPublicId, input: UpdateTaskInput): Promise<TaskRecord | null>;

@@ -1640,6 +1640,7 @@ export function createKyselyRepositories(
       allowedProjectIds: readonly ProjectId[];
       query: string;
       limit: number;
+      titleOnly?: boolean;
       before?: { updatedAt: string; id: TaskPublicId };
     }): Promise<TaskRecord[]> {
       const uniqueProjectIds = Array.from(new Set(input.allowedProjectIds));
@@ -1675,12 +1676,16 @@ export function createKyselyRepositories(
                     : eb("project_id", "in", chunk),
                 );
               if (sqlLowerPattern !== null) {
-                queryBuilder = queryBuilder.where((eb) =>
-                  eb.or([
-                    sql<boolean>`lower(${eb.ref("title")}) LIKE ${sqlLowerPattern} ESCAPE '\\'`,
-                    sql<boolean>`lower(${eb.ref("description")}) LIKE ${sqlLowerPattern} ESCAPE '\\'`,
-                  ]),
-                );
+                queryBuilder = input.titleOnly
+                  ? queryBuilder.where((eb) =>
+                      sql<boolean>`lower(${eb.ref("title")}) LIKE ${sqlLowerPattern} ESCAPE '\\'`,
+                    )
+                  : queryBuilder.where((eb) =>
+                      eb.or([
+                        sql<boolean>`lower(${eb.ref("title")}) LIKE ${sqlLowerPattern} ESCAPE '\\'`,
+                        sql<boolean>`lower(${eb.ref("description")}) LIKE ${sqlLowerPattern} ESCAPE '\\'`,
+                      ]),
+                    );
               }
               if (beforeCursor) {
                 const { updatedAt, id } = beforeCursor;
@@ -1750,7 +1755,8 @@ export function createKyselyRepositories(
         for (const row of rawRows) {
           if (
             row.title.normalize("NFC").toLowerCase().includes(needle) ||
-            row.description.normalize("NFC").toLowerCase().includes(needle)
+            (!input.titleOnly &&
+              row.description.normalize("NFC").toLowerCase().includes(needle))
           ) {
             matched.push(row);
             if (matched.length >= input.limit) {

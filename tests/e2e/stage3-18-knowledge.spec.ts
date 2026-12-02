@@ -213,12 +213,31 @@ test("Nobita Knowledge editor: Constructable Stylesheets CSP=0, IME composition 
     Object.defineProperty(escEv, "isComposing", { value: true });
     body.dispatchEvent(escEv);
     body.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "日本語" }));
+
+    // Regression guard (4764593308): IME confirmation Enter inside .nb-title MUST NOT
+    // preventDefault or move focus out of the title into the document body!
+    const titleEl = ed.shadowRoot.querySelector(".nb-title") as HTMLElement;
+    titleEl.focus();
+    const titleEnter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(titleEnter, "keyCode", { value: 229 });
+    Object.defineProperty(titleEnter, "isComposing", { value: true });
+    titleEl.dispatchEvent(titleEnter);
+    const titleFocusKept = ed.shadowRoot.activeElement === titleEl;
+
     return {
       beforeBlocks,
       afterBlocks: ed.doc.blocks.length,
+      titleEnterPrevented: titleEnter.defaultPrevented,
+      titleFocusKept,
     };
   });
   expect(imeResult.afterBlocks).toBe(imeResult.beforeBlocks);
+  expect(imeResult.titleEnterPrevented).toBe(false);
+  expect(imeResult.titleFocusKept).toBe(true);
 
   // 4. External image paste via BOTH application/x-nobita+json AND text/html is blocked before model insertion!
   await tab1.evaluate(() => {
@@ -433,6 +452,86 @@ test("Nobita Knowledge editor: Constructable Stylesheets CSP=0, IME composition 
   expect(afterSwitchCheck.data.note.title).toBe("Flushed Before Switch");
   expect(afterSwitchCheck.data.note.docJson).toContain("Saved before switching notes");
 
+  // 8. Regression guard (4764593296): SSE note.updated arriving before PATCH response returns
+  //    MUST NOT trigger a false 409 conflict banner or disable Save!
+  await tab2.route(`**/api/v1/notes/${secondNoteId}`, async (route) => {
+    if (route.request().method() === "PATCH") {
+      const response = await route.fetch();
+      // Hold the PATCH response briefly so SSE note.updated + GET arrive first
+      await new Promise((r) => setTimeout(r, 250));
+      await route.fulfill({ response });
+      return;
+    }
+    await route.continue();
+  });
+  await tab2.evaluate(() => {
+    const ed = document.querySelector("nobita-editor") as unknown as {
+      editor: { getDoc: () => { version: 1; id: string; title: string; blocks: unknown[] }; setDoc: (doc: unknown) => void };
+      dispatchEvent: (ev: Event) => boolean;
+    };
+    const current = ed.editor.getDoc();
+    const next = {
+      ...current,
+      title: "Second Runbook InFlight SSE Safe",
+      blocks: [
+        { id: "b_sse_race", type: "paragraph", text: [{ text: "No false conflict on own save" }], props: {}, children: [] },
+      ],
+    };
+    ed.editor.setDoc(next);
+    ed.dispatchEvent(
+      new CustomEvent("nobita-change", {
+        detail: { doc: next, source: "user" },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+  });
+  await tab2.click("[data-knowledge-save]");
+  await expect(tab2.locator("[data-knowledge-save-status]")).toContainText("v2");
+  await expect(tab2.locator("[data-knowledge-conflict]")).toHaveCount(0);
+  await expect(tab2.locator("[data-knowledge-save]")).toBeEnabled();
+  await tab2.unroute(`**/api/v1/notes/${secondNoteId}`);
+
+  // 9. Regression guard (4764593278): switching shell view (Notes -> List -> Notes) before the
+  //    800ms autosave debounce expires MUST flush pending edits instead of losing them on disposal!
+  await tab2.evaluate(() => {
+    const ed = document.querySelector("nobita-editor") as unknown as {
+      editor: { getDoc: () => { version: 1; id: string; title: string; blocks: unknown[] }; setDoc: (doc: unknown) => void };
+      dispatchEvent: (ev: Event) => boolean;
+    };
+    const current = ed.editor.getDoc();
+    const next = {
+      ...current,
+      title: "Second Runbook Saved On View Switch",
+      blocks: [
+        { id: "b_dispose_flush", type: "paragraph", text: [{ text: "Persisted across view disposal" }], props: {}, children: [] },
+      ],
+    };
+    ed.editor.setDoc(next);
+    ed.dispatchEvent(
+      new CustomEvent("nobita-change", {
+        detail: { doc: next, source: "user" },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+  });
+  await tab2.click('[data-nav-view="list"]');
+  await expect(tab2.locator("[data-knowledge-view]")).toHaveCount(0);
+  await tab2.click('[data-nav-view="notes"]');
+  await expect(tab2.locator("[data-knowledge-editor]")).toBeVisible();
+  await expect(tab2.locator(`[data-knowledge-note-id="${secondNoteId}"]`)).toContainText(
+    "Second Runbook Saved On View Switch",
+  );
+  const afterDisposeCheck = await api<NoteResponse>(
+    server.baseURL,
+    `/api/v1/notes/${secondNoteId}`,
+    { jar: adminJar },
+  );
+  expect(afterDisposeCheck.data.note.version).toBe(3);
+  expect(afterDisposeCheck.data.note.title).toBe("Second Runbook Saved On View Switch");
+  expect(afterDisposeCheck.data.note.docJson).toContain("Persisted across view disposal");
+
   // Collect CSP violations across both admin tabs
   for (const p of [tab1, tab2]) {
     const v = await p.evaluate(
@@ -456,6 +555,8 @@ test("Nobita Knowledge editor: Constructable Stylesheets CSP=0, IME composition 
   await signInPage(memberPage, server.baseURL, MEMBER_EMAIL, USER_PASSWORD);
   await memberPage.click(`[data-project-id="${pubProjectId}"]`);
   await memberPage.click('[data-nav-view="notes"]');
+  await expect(memberPage.locator(`[data-knowledge-note-id="${sharedNoteId}"]`)).toBeVisible();
+  await memberPage.click(`[data-knowledge-note-id="${sharedNoteId}"]`);
   await expect(memberPage.locator("[data-knowledge-editor]")).toBeVisible();
 
   await expect

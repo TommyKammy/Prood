@@ -1113,6 +1113,82 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
       },
     );
     expect(tooBigRes.status).toBe(413);
+
+    // 3. Task page-suggestions apply title matching BEFORE limiting candidates (4764593321):
+    //    45 newer tasks whose descriptions mention "runbook" (and "手順書") must not hide an older
+    //    task whose title matches.
+    const statusId = (
+      await harness.db.uow.run((repos) => repos.statuses.listByProject(env.publicProjectId))
+    )[0]!.id;
+    const taskIds = createSystemIdGenerator();
+    const oldTaskId = taskIds.next("tsk");
+    const oldJpTaskId = taskIds.next("tsk");
+    await harness.db.uow.run(async (repos) => {
+      await repos.tasks.create({
+        id: oldTaskId,
+        workspaceId: env.workspaceId,
+        projectId: env.publicProjectId,
+        parentTaskId: null,
+        title: "Runbook Deployment Checklist",
+        description: "old ascii match",
+        statusId,
+        assigneeId: null,
+        dueOn: null,
+        position: 0,
+        sortOrder: "a0",
+        createdBy: env.editorA.userId,
+        createdAt: "2026-01-01T00:00:00.000Z",
+      });
+      await repos.tasks.create({
+        id: oldJpTaskId,
+        workspaceId: env.workspaceId,
+        projectId: env.publicProjectId,
+        parentTaskId: null,
+        title: "障害対応手順書",
+        description: "old jp match",
+        statusId,
+        assigneeId: null,
+        dueOn: null,
+        position: 1,
+        sortOrder: "a1",
+        createdBy: env.editorA.userId,
+        createdAt: "2026-01-01T00:00:01.000Z",
+      });
+      for (let i = 0; i < 45; i += 1) {
+        const ts = new Date(Date.UTC(2026, 5, 1, 0, 0, i)).toISOString();
+        await repos.tasks.create({
+          id: taskIds.next("tsk"),
+          workspaceId: env.workspaceId,
+          projectId: env.publicProjectId,
+          parentTaskId: null,
+          title: `Unrelated Ticket ${i}`,
+          description: `See runbook and 手順書 details #${i}`,
+          statusId,
+          assigneeId: null,
+          dueOn: null,
+          position: i + 2,
+          sortOrder: `b${String(i).padStart(3, "0")}`,
+          createdBy: env.editorA.userId,
+          createdAt: ts,
+        });
+      }
+    });
+
+    const asciiSuggestRes = await harness.app.request(
+      `http://prood.test/api/v1/workspaces/${env.workspaceId}/pages/suggest?q=runbook&limit=20`,
+      { headers: { cookie: env.editorA.jar.toHeader() } },
+    );
+    expect(asciiSuggestRes.status).toBe(200);
+    const asciiSuggest = (await asciiSuggestRes.json()) as NotePageSuggestionsResponse;
+    expect(asciiSuggest.pages.some((p) => p.kind === "task" && p.id === oldTaskId)).toBe(true);
+
+    const jpSuggestRes = await harness.app.request(
+      `http://prood.test/api/v1/workspaces/${env.workspaceId}/pages/suggest?q=${encodeURIComponent("手順書")}&limit=20`,
+      { headers: { cookie: env.editorA.jar.toHeader() } },
+    );
+    expect(jpSuggestRes.status).toBe(200);
+    const jpSuggest = (await jpSuggestRes.json()) as NotePageSuggestionsResponse;
+    expect(jpSuggest.pages.some((p) => p.kind === "task" && p.id === oldJpTaskId)).toBe(true);
   });
 
   it("migrates cleanly from v15 to v16 and preserves notes and revisions across encrypted backup and restore", async () => {

@@ -134,6 +134,36 @@ function currentEditorTheme(): NobitaTheme {
   return t === "dark" ? "dark" : "light";
 }
 
+interface PreservedDraft {
+  workspaceId: WorkspaceId;
+  noteId: NoteId;
+  baseVersion: number;
+  doc: Doc;
+  title: string;
+  serialized: string;
+  savePromise: Promise<void> | null;
+  conflictCurrentVersion: number | null;
+  errorText: string;
+}
+
+const preservedDrafts = new Map<string, PreservedDraft>();
+
+function draftKey(workspaceId: WorkspaceId, noteId: NoteId): string {
+  return `${workspaceId}:${noteId}`;
+}
+
+async function awaitWorkspaceDraftSaves(workspaceId: WorkspaceId): Promise<void> {
+  const inflight: Promise<void>[] = [];
+  for (const draft of preservedDrafts.values()) {
+    if (draft.workspaceId === workspaceId && draft.savePromise) {
+      inflight.push(draft.savePromise);
+    }
+  }
+  if (inflight.length > 0) {
+    await Promise.allSettled(inflight);
+  }
+}
+
 export function createKnowledgeView(
   options: KnowledgeViewOptions,
 ): KnowledgeViewController {
@@ -400,7 +430,7 @@ export function createKnowledgeView(
     showToast(options.t("knowledge.externalImageBlocked"));
   }
 
-  function mountEditorForNote(note: NoteDto): void {
+  function mountEditorForNote(note: NoteDto, initialDocOverride?: string): void {
     editorHost.replaceChildren();
     editorEl = null;
 
@@ -512,7 +542,7 @@ export function createKnowledgeView(
     });
 
     applyingRemoteDoc = true;
-    ed.doc = note.docJson;
+    ed.doc = initialDocOverride ?? note.docJson;
     editorHost.append(ed);
     editorEl = ed;
     queueMicrotask(() => {
@@ -528,6 +558,8 @@ export function createKnowledgeView(
 
   async function loadNotesList(selectFirstIfNone = false): Promise<void> {
     const seq = ++loadListSeq;
+    await awaitWorkspaceDraftSaves(options.workspaceId);
+    if (destroyed || seq !== loadListSeq) return;
     const params = new URLSearchParams();
     if (options.projectId) {
       params.set("projectId", options.projectId);
@@ -574,6 +606,18 @@ export function createKnowledgeView(
     if (!openOpts.discardPending) {
       const canLeave = await ensureSavedBeforeLeave();
       if (!canLeave || destroyed) return;
+    } else if (activeNote) {
+      preservedDrafts.delete(draftKey(options.workspaceId, activeNote.id));
+    }
+    const targetDraftKey = draftKey(options.workspaceId, noteId);
+    if (openOpts.discardPending) {
+      preservedDrafts.delete(targetDraftKey);
+    } else {
+      const existingDraft = preservedDrafts.get(targetDraftKey);
+      if (existingDraft?.savePromise) {
+        await existingDraft.savePromise;
+        if (destroyed) return;
+      }
     }
     clearSaveTimer();
     const seq = ++loadNoteSeq;
@@ -585,6 +629,9 @@ export function createKnowledgeView(
     );
     if (destroyed || seq !== loadNoteSeq) return;
     if (!res.ok) {
+      if (res.status === 401 || res.status === 403 || res.status === 404) {
+        preservedDrafts.delete(targetDraftKey);
+      }
       errorText =
         res.code === "NOT_FOUND"
           ? options.t("error.notFound")
@@ -593,11 +640,32 @@ export function createKnowledgeView(
       return;
     }
     activeNote = res.data.note;
-    pendingDoc = null;
-    dirty = false;
-    statusText = options.t("knowledge.savedVersion", { version: activeNote.version });
     applyAuthorizedPages(activeNote.resolvedPages);
-    mountEditorForNote(activeNote);
+
+    const remainingDraft = options.canWrite
+      ? preservedDrafts.get(targetDraftKey)
+      : undefined;
+    if (!options.canWrite) {
+      preservedDrafts.delete(targetDraftKey);
+    }
+
+    if (remainingDraft && !openOpts.discardPending) {
+      pendingDoc = remainingDraft.doc;
+      dirty = true;
+      conflictCurrentVersion =
+        remainingDraft.conflictCurrentVersion ??
+        (activeNote.version !== remainingDraft.baseVersion
+          ? activeNote.version
+          : null);
+      errorText = remainingDraft.errorText;
+      statusText = "";
+      mountEditorForNote(activeNote, remainingDraft.serialized);
+    } else {
+      pendingDoc = null;
+      dirty = false;
+      statusText = options.t("knowledge.savedVersion", { version: activeNote.version });
+      mountEditorForNote(activeNote);
+    }
     renderNoteList();
     renderBanners();
     renderStatus();
@@ -620,7 +688,87 @@ export function createKnowledgeView(
     renderHistory();
   }
 
-  async function flushSave(): Promise<boolean> {
+  function mapSaveFailure(
+    res: Extract<ApiResult<NoteResponse>, { ok: false }>,
+    expectedVersion: number,
+  ): { conflictVersion: number | null; errorMsg: string; clearDraft: boolean } {
+    if (res.status === 409 && res.code === "VERSION_CONFLICT") {
+      return {
+        conflictVersion: res.currentVersion ?? expectedVersion + 1,
+        errorMsg: "",
+        clearDraft: false,
+      };
+    }
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      return {
+        conflictVersion: null,
+        errorMsg: options.t("knowledge.saveError"),
+        clearDraft: true,
+      };
+    }
+    if (res.status === 422 && res.code === "INVALID_NOTE_MEDIA_REFERENCE") {
+      return {
+        conflictVersion: null,
+        errorMsg: options.t("knowledge.invalidMediaError"),
+        clearDraft: false,
+      };
+    }
+    if (res.status === 413) {
+      return {
+        conflictVersion: null,
+        errorMsg: options.t("knowledge.noteTooLarge"),
+        clearDraft: false,
+      };
+    }
+    return {
+      conflictVersion: null,
+      errorMsg: options.t("knowledge.saveError"),
+      clearDraft: false,
+    };
+  }
+
+  async function persistDraftInBackground(draft: PreservedDraft): Promise<void> {
+    const key = draftKey(draft.workspaceId, draft.noteId);
+    const body = JSON.stringify({
+      title: draft.title,
+      docJson: draft.serialized,
+      expectedVersion: draft.baseVersion,
+    });
+    const res = await fetchJson<NoteResponse>(
+      `/api/v1/notes/${encodeURIComponent(draft.noteId)}`,
+      {
+        method: "PATCH",
+        headers: {
+          "Idempotency-Key": newIdempotencyKey(),
+        },
+        body,
+        // Keepalive allows small edits to finish even during tab unload;
+        // larger payloads fall back to normal fetch (safe across SPA navigation).
+        ...(body.length <= 60_000 ? { keepalive: true } : {}),
+      },
+    );
+    const currentDraft = preservedDrafts.get(key);
+    if (res.ok) {
+      if (currentDraft === draft) {
+        preservedDrafts.delete(key);
+      }
+      return;
+    }
+    const mapped = mapSaveFailure(res, draft.baseVersion);
+    if (mapped.clearDraft) {
+      if (currentDraft === draft) {
+        preservedDrafts.delete(key);
+      }
+      return;
+    }
+    draft.conflictCurrentVersion = mapped.conflictVersion;
+    draft.errorText = mapped.errorMsg;
+    draft.savePromise = null;
+  }
+
+  let inFlightDoc: Doc | null = null;
+
+  async function flushSave(opts: { keepaliveIfSmall?: boolean } = {}): Promise<boolean> {
     clearSaveTimer();
     if (saveInFlight) {
       return saveInFlight;
@@ -639,8 +787,15 @@ export function createKnowledgeView(
     const expectedVersion = activeNote.version;
     const serialized = docToJSON(doc);
     const title = doc.title?.trim() || activeNote.title;
+    const key = draftKey(options.workspaceId, noteId);
+    const body = JSON.stringify({
+      title,
+      docJson: serialized,
+      expectedVersion,
+    });
 
     saving = true;
+    inFlightDoc = doc;
     errorText = "";
     renderStatus();
     renderBanners();
@@ -653,44 +808,62 @@ export function createKnowledgeView(
           headers: {
             "Idempotency-Key": newIdempotencyKey(),
           },
-          body: JSON.stringify({
-            title,
-            docJson: serialized,
-            expectedVersion,
-          }),
+          body,
+          ...(opts.keepaliveIfSmall && body.length <= 60_000 ? { keepalive: true } : {}),
         },
       );
-      if (destroyed || activeNote?.id !== noteId) {
-        saving = false;
-        return false;
-      }
       saving = false;
 
       if (!res.ok) {
-        if (res.status === 409 && res.code === "VERSION_CONFLICT") {
-          conflictCurrentVersion = res.currentVersion ?? expectedVersion + 1;
-          renderBanners();
-          renderStatus();
+        const mapped = mapSaveFailure(res, expectedVersion);
+        if (destroyed) {
+          const preserved = preservedDrafts.get(key);
+          if (preserved) {
+            if (mapped.clearDraft) {
+              preservedDrafts.delete(key);
+            } else {
+              preserved.conflictCurrentVersion = mapped.conflictVersion;
+              preserved.errorText = mapped.errorMsg;
+              preserved.savePromise = null;
+            }
+          }
           return false;
         }
-        if (res.status === 422 && res.code === "INVALID_NOTE_MEDIA_REFERENCE") {
-          errorText = options.t("knowledge.invalidMediaError");
-        } else if (res.status === 413) {
-          errorText = options.t("knowledge.noteTooLarge");
+        if (activeNote?.id !== noteId) {
+          return false;
+        }
+        if (mapped.conflictVersion !== null) {
+          conflictCurrentVersion = mapped.conflictVersion;
         } else {
-          errorText = options.t("knowledge.saveError");
+          errorText = mapped.errorMsg;
         }
         renderBanners();
         renderStatus();
         return false;
       }
 
-      activeNote = res.data.note;
-      applyAuthorizedPages(activeNote.resolvedPages);
       const stillDirty = pendingDoc !== null && pendingDoc !== doc;
+      if (destroyed) {
+        if (activeNote?.id === noteId) {
+          activeNote = res.data.note;
+        }
+        if (!stillDirty) {
+          preservedDrafts.delete(key);
+        }
+        return true;
+      }
+      if (activeNote?.id !== noteId) {
+        preservedDrafts.delete(key);
+        return false;
+      }
+
+      activeNote = res.data.note;
+      conflictCurrentVersion = null;
+      applyAuthorizedPages(activeNote.resolvedPages);
       dirty = stillDirty;
       if (!stillDirty) {
         pendingDoc = null;
+        preservedDrafts.delete(key);
       }
       statusText = options.t("knowledge.savedVersion", { version: activeNote.version });
       notes = notes.map((item) =>
@@ -704,6 +877,7 @@ export function createKnowledgeView(
           : item,
       );
       renderNoteList();
+      renderBanners();
       renderStatus();
       if (historyOpen) {
         void loadRevisions(activeNote.id);
@@ -722,6 +896,7 @@ export function createKnowledgeView(
     } finally {
       if (saveInFlight === run) {
         saveInFlight = null;
+        inFlightDoc = null;
       }
     }
   }
@@ -811,6 +986,7 @@ export function createKnowledgeView(
     dirty = false;
     conflictCurrentVersion = null;
     errorText = "";
+    preservedDrafts.delete(draftKey(options.workspaceId, noteId));
     applyAuthorizedPages(activeNote.resolvedPages);
     statusText = options.t("knowledge.restoredVersion", { version: activeNote.version });
     mountEditorForNote(activeNote);
@@ -850,6 +1026,7 @@ export function createKnowledgeView(
       return;
     }
     notes = notes.filter((n) => n.id !== noteId);
+    preservedDrafts.delete(draftKey(options.workspaceId, noteId));
     activeNote = null;
     pendingDoc = null;
     dirty = false;
@@ -899,10 +1076,21 @@ export function createKnowledgeView(
     void loadNotesList(false);
     if (activeNote) {
       const noteId = activeNote.id;
-      void fetchJson<NoteResponse>(
-        `/api/v1/notes/${encodeURIComponent(noteId)}`,
-      ).then((res) => {
+      void (async () => {
+        // Wait for any in-flight save to settle before comparing versions so
+        // our own autosave's SSE notification never flags a false conflict.
+        if (saveInFlight) {
+          await saveInFlight;
+          if (destroyed || activeNote?.id !== noteId) return;
+        }
+        const res = await fetchJson<NoteResponse>(
+          `/api/v1/notes/${encodeURIComponent(noteId)}`,
+        );
         if (destroyed || activeNote?.id !== noteId || !res.ok) return;
+        if (saveInFlight) {
+          await saveInFlight;
+          if (destroyed || activeNote?.id !== noteId) return;
+        }
         applyAuthorizedPages(res.data.note.resolvedPages);
         editorEl?.refreshPageLinks();
         if (res.data.note.version > activeNote.version && dirty) {
@@ -910,13 +1098,34 @@ export function createKnowledgeView(
           renderBanners();
           renderStatus();
         }
-      });
+      })();
     }
   }
 
   const onRefreshEvent = () => handleRealtimeEvent();
+  const onPageHide = () => {
+    if (
+      !destroyed &&
+      options.canWrite &&
+      activeNote &&
+      dirty &&
+      conflictCurrentVersion === null &&
+      !saveInFlight
+    ) {
+      void flushSave({ keepaliveIfSmall: true });
+    }
+  };
+  const onVisibilityChange = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      onPageHide();
+    }
+  };
   if (typeof window !== "undefined") {
     window.addEventListener("prood:knowledge-refresh", onRefreshEvent);
+    window.addEventListener("pagehide", onPageHide);
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
   }
 
   // Observe theme changes on <html> so <nobita-editor> stays in sync
@@ -940,13 +1149,69 @@ export function createKnowledgeView(
     element: root,
     handleRealtimeEvent,
     destroy(): void {
-      destroyed = true;
+      if (destroyed) return;
       clearSaveTimer();
+      // Persist or preserve any pending edits before tearing down the view
+      // (e.g. switching to List/Board/Settings or switching project/workspace).
+      if (
+        options.canWrite &&
+        activeNote &&
+        (dirty || saving || conflictCurrentVersion !== null)
+      ) {
+        const doc = pendingDoc ?? editorEl?.doc;
+        if (doc) {
+          const noteId = activeNote.id;
+          const key = draftKey(options.workspaceId, noteId);
+          const draft: PreservedDraft = {
+            workspaceId: options.workspaceId,
+            noteId,
+            baseVersion: activeNote.version,
+            doc,
+            title: doc.title?.trim() || activeNote.title,
+            serialized: docToJSON(doc),
+            savePromise: null,
+            conflictCurrentVersion,
+            errorText,
+          };
+          preservedDrafts.set(key, draft);
+          if (conflictCurrentVersion === null) {
+            if (saveInFlight) {
+              const inflight = saveInFlight;
+              const flushedDoc = inFlightDoc;
+              draft.savePromise = (async () => {
+                const ok = await inflight;
+                if (!ok) return;
+                if (
+                  activeNote &&
+                  activeNote.id === noteId &&
+                  pendingDoc &&
+                  pendingDoc !== flushedDoc
+                ) {
+                  draft.baseVersion = activeNote.version;
+                  draft.doc = pendingDoc;
+                  draft.title = pendingDoc.title?.trim() || activeNote.title;
+                  draft.serialized = docToJSON(pendingDoc);
+                  await persistDraftInBackground(draft);
+                } else if (preservedDrafts.get(key) === draft) {
+                  preservedDrafts.delete(key);
+                }
+              })();
+            } else if (dirty) {
+              draft.savePromise = persistDraftInBackground(draft);
+            }
+          }
+        }
+      }
+      destroyed = true;
       if (toastTimer !== null) clearTimeout(toastTimer);
       if (searchTimer !== null) clearTimeout(searchTimer);
       themeObserver?.disconnect();
       if (typeof window !== "undefined") {
         window.removeEventListener("prood:knowledge-refresh", onRefreshEvent);
+        window.removeEventListener("pagehide", onPageHide);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
       }
       root.replaceChildren();
     },
