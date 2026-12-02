@@ -16,11 +16,13 @@ export const PUBLIC_ENTITY_PREFIXES = [
   "btk",
   "prt",
   "att",
+  "not",
+  "nrv",
 ] as const;
 
 export type PublicEntityPrefix = (typeof PUBLIC_ENTITY_PREFIXES)[number];
 
-const VALID_PREFIX_SET = new Set<string>(PUBLIC_ENTITY_PREFIXES);
+const VALID_PREFIX_SET = /*#__PURE__*/ new Set<string>(PUBLIC_ENTITY_PREFIXES);
 
 export type EntityId<P extends PublicEntityPrefix> = `${P}_${string}`;
 
@@ -39,6 +41,8 @@ export type InvitationId = EntityId<"inv">;
 export type BootstrapTokenId = EntityId<"btk">;
 export type PasswordResetTokenId = EntityId<"prt">;
 export type AttachmentId = EntityId<"att">;
+export type NoteId = EntityId<"not">;
+export type NoteRevisionId = EntityId<"nrv">;
 
 const TIMESTAMP_LENGTH = 10;
 const RANDOM_LENGTH = 16;

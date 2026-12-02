@@ -22,6 +22,7 @@
     "@prood/contracts": "workspace:*",
     "@prood/domain": "workspace:*",
     "@prood/feature-dashboard": "workspace:*",
+    "@prood/feature-knowledge": "workspace:*",
     "@prood/integration-better-auth": "workspace:*",
     "@prood/integration-fastmcp": "workspace:*",
     "@prood/integration-retraced": "workspace:*",

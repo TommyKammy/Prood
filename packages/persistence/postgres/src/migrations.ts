@@ -577,4 +577,41 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS attachments_deleted_idx ON attachments (deleted_at)`,
     ],
   },
+  {
+    version: 16,
+    name: "0016_notes",
+    statements: [
+      // New child tables only: parent tables (workspaces/projects/users)
+      // are never recreated during this migration.
+      `CREATE TABLE IF NOT EXISTS notes (
+        id TEXT NOT NULL PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+        title TEXT NOT NULL,
+        icon TEXT,
+        doc_json TEXT NOT NULL,
+        search_text TEXT NOT NULL DEFAULT '',
+        version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+        created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        updated_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT
+      )`,
+      `CREATE INDEX IF NOT EXISTS notes_workspace_updated_idx ON notes (workspace_id, deleted_at, updated_at, id)`,
+      `CREATE INDEX IF NOT EXISTS notes_project_updated_idx ON notes (project_id, deleted_at, updated_at, id)`,
+      `CREATE TABLE IF NOT EXISTS note_revisions (
+        id TEXT NOT NULL PRIMARY KEY,
+        note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL CHECK (version >= 1),
+        title TEXT NOT NULL,
+        doc_json TEXT NOT NULL,
+        created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (note_id, version)
+      )`,
+      `CREATE INDEX IF NOT EXISTS note_revisions_note_version_idx ON note_revisions (note_id, version)`,
+    ],
+  },
 ];

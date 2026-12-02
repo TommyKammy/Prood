@@ -9,7 +9,8 @@
   "references": [
     { "path": "../../packages/domain" },
     { "path": "../../packages/contracts" },
-    { "path": "../../packages/features/dashboard" }
+    { "path": "../../packages/features/dashboard" },
+    { "path": "../../packages/features/knowledge" }
   ],
   "include": ["src"]
 }

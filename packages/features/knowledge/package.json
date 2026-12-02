@@ -1,0 +1,27 @@
+{
+  "name": "@prood/feature-knowledge",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./browser": {
+      "types": "./dist/browser/index.d.ts",
+      "default": "./dist/browser/index.js"
+    },
+    "./browser/styles.css": "./browser/styles.css",
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "default": "./dist/server/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@nobita/core": "workspace:*",
+    "@nobita/element": "workspace:*",
+    "@prood/application": "workspace:*",
+    "@prood/contracts": "workspace:*",
+    "@prood/domain": "workspace:*"
+  }
+}

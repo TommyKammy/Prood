@@ -32,6 +32,7 @@ import {
 } from "./api.js";
 import type { AuditViewerController } from "./audit-viewer.js";
 import type { renderDashboardView } from "./dashboard-view.js";
+import type { renderKnowledgeView } from "./knowledge-view.js";
 import { alertBanner, el } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 import {
@@ -53,7 +54,7 @@ const BaseElement =
   typeof HTMLElement !== "undefined" ? HTMLElement : (class {} as typeof HTMLElement);
 
 export type ShellAuthState = "loading" | "authenticated" | "unauthenticated";
-export type ShellView = "list" | "board" | "dashboard" | "settings" | "audit";
+export type ShellView = "list" | "board" | "dashboard" | "notes" | "settings" | "audit";
 
 declare const __PROOD_VIEWS_CSS_PATH__: string;
 
@@ -164,7 +165,9 @@ function parseRouteState(): {
             ? "board"
             : rawView === "dashboard"
               ? "dashboard"
-              : "list",
+              : rawView === "notes"
+                ? "notes"
+                : "list",
     taskId: isValidEntityId("tsk", taskId) ? (taskId as TaskPublicId) : null,
     filters: parseTaskFilters(params),
   };
@@ -236,27 +239,20 @@ export class ProodShellElement extends BaseElement {
   private searchPalette: SearchPaletteController | null = null;
   private searchPalettePromise: Promise<SearchPaletteController | null> | null = null;
   private renderSettingsFn: typeof renderSettingsPanel | null = null;
-  private settingsLoadPromise: Promise<void> | null = null;
-  private auditViewerLoadPromise: Promise<void> | null = null;
   private auditViewer: AuditViewerController | null = null;
   private renderTaskListFn: typeof renderTaskListView | null = null;
-  private taskListLoadPromise: Promise<void> | null = null;
   private renderBoardFn: typeof renderBoardView | null = null;
-  private boardLoadPromise: Promise<void> | null = null;
   private renderDashboardFn: typeof renderDashboardView | null = null;
-  private dashboardLoadPromise: Promise<void> | null = null;
+  private renderKnowledgeFn: typeof renderKnowledgeView | null = null;
   private taskPane: TaskPaneController | null = null;
   private taskPaneTaskId: TaskPublicId | null = null;
   private taskPaneSeq = 0;
   private loginFormMod: typeof import("./login-form.js") | null = null;
-  private loginFormLoadPromise: Promise<void> | null = null;
   private loginFormEl: import("./login-form.js").ProodLoginFormElement | null = null;
   private consentViewMod: typeof import("./consent-view.js") | null = null;
-  private consentViewLoadPromise: Promise<void> | null = null;
   private sidebarMod: typeof import("./project-sidebar.js") | null = null;
-  private sidebarLoadPromise: Promise<void> | null = null;
   private emptyViewMod: typeof import("./empty-workspace-view.js") | null = null;
-  private emptyViewLoadPromise: Promise<void> | null = null;
+  private readonly lazyLoads = new Map<string, Promise<void>>();
   private viewsCatalogReady = false;
   private viewsCatalogPromise: Promise<void> | null = null;
   private clipboardReady = false;
@@ -557,141 +553,112 @@ export class ProodShellElement extends BaseElement {
 
   private ensureLoginForm(): Promise<void> {
     if (this.loginFormMod) return Promise.resolve();
-    if (!this.loginFormLoadPromise) {
-      this.loginFormLoadPromise = Promise.all([
+    return this.loadLazy("lf", async () => {
+      const [mod] = await Promise.all([
         import("./login-form.js"),
         this.ensureViewMessages(),
-      ])
-        .then(([mod]) => {
-          mod.registerProodLoginForm();
-          this.loginFormMod = mod;
-        })
-        .finally(() => {
-          this.loginFormLoadPromise = null;
-        })
-        .then(() => {
-          this.render();
-        });
-    }
-    return this.loginFormLoadPromise;
+      ]);
+      mod.registerProodLoginForm();
+      this.loginFormMod = mod;
+    });
   }
 
   private ensureConsentView(): Promise<typeof import("./consent-view.js") | null> {
     if (this.consentViewMod) return Promise.resolve(this.consentViewMod);
-    if (!this.consentViewLoadPromise) {
-      this.consentViewLoadPromise = Promise.all([
+    return this.loadLazy("cv", async () => {
+      const [mod] = await Promise.all([
         import("./consent-view.js"),
         this.ensureViewMessages(),
-      ])
-        .then(([mod]) => {
-          this.consentViewMod = mod;
-        })
-        .finally(() => {
-          this.consentViewLoadPromise = null;
-        });
+      ]);
+      this.consentViewMod = mod;
+    }).then(() => this.consentViewMod);
+  }
+
+  private loadLazy(key: string, loader: () => Promise<void>): Promise<void> {
+    let pending = this.lazyLoads.get(key);
+    if (!pending) {
+      pending = loader().finally(() => {
+        this.lazyLoads.delete(key);
+      });
+      this.lazyLoads.set(key, pending);
     }
-    return this.consentViewLoadPromise.then(() => this.consentViewMod);
+    return pending.then(() => {
+      this.render();
+    });
   }
 
   private ensureSidebar(): Promise<void> {
     if (this.sidebarMod) return Promise.resolve();
-    if (!this.sidebarLoadPromise) {
-      this.sidebarLoadPromise = Promise.all([
+    return this.loadLazy("sb", async () => {
+      const [mod] = await Promise.all([
         import("./project-sidebar.js"),
         this.ensureViewMessages(),
-      ])
-        .then(([mod]) => {
-          this.sidebarMod = mod;
-        })
-        .finally(() => {
-          this.sidebarLoadPromise = null;
-        })
-        .then(() => {
-          this.render();
-        });
-    }
-    return this.sidebarLoadPromise;
+      ]);
+      this.sidebarMod = mod;
+    });
   }
 
   private ensureEmptyWorkspaceView(): Promise<void> {
     if (this.emptyViewMod) return Promise.resolve();
-    if (!this.emptyViewLoadPromise) {
-      this.emptyViewLoadPromise = Promise.all([
+    return this.loadLazy("ev", async () => {
+      const [mod] = await Promise.all([
         import("./empty-workspace-view.js"),
         this.ensureViewMessages(),
-      ])
-        .then(([mod]) => {
-          this.emptyViewMod = mod;
-        })
-        .finally(() => {
-          this.emptyViewLoadPromise = null;
-        })
-        .then(() => {
-          this.render();
-        });
-    }
-    return this.emptyViewLoadPromise;
+      ]);
+      this.emptyViewMod = mod;
+    });
   }
 
-  private async ensureTaskList(): Promise<void> {
+  private ensureTaskList(): Promise<void> {
     if (this.renderTaskListFn) {
       void this.ensureCopySupport();
-      return;
+      return Promise.resolve();
     }
-    if (!this.taskListLoadPromise) {
-      this.taskListLoadPromise = Promise.all([
+    return this.loadLazy("tl", async () => {
+      const [mod] = await Promise.all([
         import("./task-list.js"),
         this.ensureViewMessages(),
         this.ensureCopySupport(),
         this.ensureSidebar(),
-      ])
-        .then(([mod]) => {
-          this.renderTaskListFn = mod.renderTaskListView;
-        })
-        .finally(() => {
-          this.taskListLoadPromise = null;
-        });
-    }
-    await this.taskListLoadPromise;
-    this.render();
+      ]);
+      this.renderTaskListFn = mod.renderTaskListView;
+    });
   }
 
-  private async ensureBoard(): Promise<void> {
-    if (this.renderBoardFn) return;
-    if (!this.boardLoadPromise) {
-      this.boardLoadPromise = Promise.all([
+  private ensureBoard(): Promise<void> {
+    if (this.renderBoardFn) return Promise.resolve();
+    return this.loadLazy("bd", async () => {
+      const [mod] = await Promise.all([
         import("./task-board.js"),
         this.ensureViewMessages(),
         this.ensureSidebar(),
-      ])
-        .then(([mod]) => {
-          this.renderBoardFn = mod.renderBoardView;
-        })
-        .finally(() => {
-          this.boardLoadPromise = null;
-        });
-    }
-    await this.boardLoadPromise;
-    this.render();
+      ]);
+      this.renderBoardFn = mod.renderBoardView;
+    });
   }
 
-  private async ensureDashboard(): Promise<void> {
-    if (this.renderDashboardFn) return;
-    if (!this.dashboardLoadPromise) {
-      this.dashboardLoadPromise = Promise.all([
+  private ensureDashboard(): Promise<void> {
+    if (this.renderDashboardFn) return Promise.resolve();
+    return this.loadLazy("db", async () => {
+      const [mod] = await Promise.all([
         import("./dashboard-view.js"),
         this.ensureViewMessages(),
-      ])
-        .then(async ([mod]) => {
-          await mod.ensureDashboardFeature();
-          this.renderDashboardFn = mod.renderDashboardView;
-        })
-        .finally(() => {
-          this.dashboardLoadPromise = null;
-        });
-    }
-    await this.dashboardLoadPromise;
-    this.render();
+      ]);
+      await mod.ensureDashboardFeature();
+      this.renderDashboardFn = mod.renderDashboardView;
+    });
+  }
+
+  private ensureKnowledge(): Promise<void> {
+    if (this.renderKnowledgeFn) return Promise.resolve();
+    return this.loadLazy("kn", async () => {
+      const [mod] = await Promise.all([
+        import("./knowledge-view.js"),
+        this.ensureViewMessages(),
+      ]);
+      await mod.ensureKnowledgeFeature();
+      this.renderKnowledgeFn = mod.renderKnowledgeView;
+    });
   }
 
   private async ensureTaskPane(taskId: TaskPublicId): Promise<void> {
@@ -887,22 +854,16 @@ export class ProodShellElement extends BaseElement {
     }
   }
 
-  private async ensureSettingsPanel(): Promise<void> {    if (this.renderSettingsFn) return;
-    if (!this.settingsLoadPromise) {
-      this.settingsLoadPromise = Promise.all([
+  private ensureSettingsPanel(): Promise<void> {
+    if (this.renderSettingsFn) return Promise.resolve();
+    return this.loadLazy("sp", async () => {
+      const [mod] = await Promise.all([
         import("./settings-panel.js"),
         this.ensureViewMessages(),
         this.ensureSidebar(),
-      ])
-        .then(([mod]) => {
-          this.renderSettingsFn = mod.renderSettingsPanel;
-        })
-        .finally(() => {
-          this.settingsLoadPromise = null;
-        });
-    }
-    await this.settingsLoadPromise;
-    this.render();
+      ]);
+      this.renderSettingsFn = mod.renderSettingsPanel;
+    });
   }
 
   private ensureAuditViewer(refreshIfLoaded = false): Promise<void> {
@@ -916,34 +877,21 @@ export class ProodShellElement extends BaseElement {
       }
       return Promise.resolve();
     }
-    if (!this.auditViewerLoadPromise) {
-      this.auditViewerLoadPromise = Promise.all([
+    return this.loadLazy("av", async () => {
+      const [mod] = await Promise.all([
         import("./audit-viewer.js"),
         this.ensureViewMessages(),
-      ])
-        .then(([mod]) => {
-          ensureViewsStylesheet();
-          if (
-            this.activeView !== "audit" ||
-            !this.activeWorkspaceId ||
-            this.auditViewer
-          ) {
-            return;
-          }
-          this.auditViewer = mod.renderAuditViewer({
-            i18n: this.i18n,
-            workspaceId: this.activeWorkspaceId,
-            activeProjectId: this.activeProjectId,
-          });
-        })
-        .finally(() => {
-          this.auditViewerLoadPromise = null;
-        })
-        .then(() => {
-          if (this.activeView === "audit") this.render();
-        });
-    }
-    return this.auditViewerLoadPromise;
+      ]);
+      ensureViewsStylesheet();
+      if (this.activeView !== "audit" || !this.activeWorkspaceId || this.auditViewer) {
+        return;
+      }
+      this.auditViewer = mod.renderAuditViewer({
+        i18n: this.i18n,
+        workspaceId: this.activeWorkspaceId,
+        activeProjectId: this.activeProjectId,
+      });
+    });
   }
 
   private mountAuditViewer(): HTMLElement | null {
@@ -1300,7 +1248,9 @@ export class ProodShellElement extends BaseElement {
             ? this.ensureBoard()
             : this.activeView === "dashboard"
               ? this.ensureDashboard()
-              : this.ensureTaskList(),
+              : this.activeView === "notes"
+                ? this.ensureKnowledge()
+                : this.ensureTaskList(),
     ]);
     if (seq !== this.workspaceDataSeq || this.activeWorkspaceId !== workspaceId) {
       return;
@@ -1504,6 +1454,8 @@ export class ProodShellElement extends BaseElement {
       if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
     } else if (view === "dashboard") {
       void this.ensureDashboard();
+    } else if (view === "notes") {
+      void this.ensureKnowledge();
     } else if (view !== "audit") {
       void this.ensureTaskList();
       if (view === "list" && this.activeProjectId) {
@@ -1892,7 +1844,7 @@ export class ProodShellElement extends BaseElement {
       { cls: "prood-nav", attrs: { "aria-label": t("aria.mainNavigation") } },
       ...(hasWorkspace
         ? [
-            ...(["list", "board", "dashboard", "settings", "audit"] as const).map((view) =>
+            ...(["list", "board", "dashboard", "notes", "settings", "audit"] as const).map((view) =>
               el("button", {
                 cls:
                   this.activeView === view
@@ -2188,6 +2140,31 @@ export class ProodShellElement extends BaseElement {
               { cls: "prood-empty" },
               el("p", { text: t("project.selectPrompt") }),
             ),
+          );
+        }
+      } else if (this.activeView === "notes") {
+        const wsId = this.activeWorkspaceId;
+        const activeProj =
+          this.projects.find((p) => p.id === this.activeProjectId) ?? null;
+        const wsRole =
+          this.sessionProfile?.memberships.find((m) => m.workspaceId === wsId)?.role ??
+          "viewer";
+        const canWrite = activeProj
+          ? activeProj.myRole === "admin" || activeProj.myRole === "member"
+          : wsRole === "admin" || wsRole === "member";
+        if (wsId && !this.renderKnowledgeFn) {
+          void this.ensureKnowledge();
+          content.appendChild(el("p", { cls: "prood-count", text: t("auth.loading") }));
+        } else if (wsId && this.renderKnowledgeFn) {
+          content.appendChild(
+            this.renderKnowledgeFn({
+              workspaceId: wsId,
+              projectId: activeProj?.id ?? null,
+              canWrite,
+              locale: this.i18n.getLocale(),
+              t: (key, params) => this.i18n.t(key as MessageKey, params),
+              onOpenTask: (taskId) => this.openTaskPane(taskId),
+            }),
           );
         }
       } else {

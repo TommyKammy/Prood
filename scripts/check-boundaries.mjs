@@ -37,12 +37,14 @@ const FEATURE_BROWSER_IMPORT_RULES = [
 
 const WORKER_FORBIDDEN = [
   "@prood/web",
+  "@nobita/element",
   /(?:^|\/)apps\/web(?:\/|$)/,
   ...FEATURE_BROWSER_IMPORT_RULES,
 ];
 
 const RETRACED_EXTRA_FORBIDDEN = [
   "@prood/web",
+  "@nobita/element",
   ...FEATURE_BROWSER_IMPORT_RULES,
 ];
 
@@ -335,6 +337,7 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     /^@prood\/persistence-/,
     "@prood/server",
     "@prood/web",
+    "@nobita/element",
     "hono",
     "@hono/node-server",
   ];
@@ -409,6 +412,7 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     /^@prood\/integration-/,
     "@hono/node-server",
     "@prood/web",
+    "@nobita/element",
   ];
   assertNoForbiddenImports(
     resolve(resolvedRoot, "apps/server/src"),
@@ -499,6 +503,7 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     // or the feature's browser half.
     const serverFeatureForbidden = [
       "@prood/web",
+      "@nobita/element",
       ...FEATURE_BROWSER_IMPORT_RULES,
     ];
     assertNoForbiddenImports(
@@ -697,6 +702,16 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
       ) {
         errors.push(
           `[web-metafile] Feature browser module "${normalized}" must not be in the shell eager graph; load it via dynamic import()`,
+        );
+      }
+      if (
+        /(?:^|\/)(?:packages\/vendor\/nobita-(?:core|element)|node_modules\/@nobita\/(?:core|element))(?:\/|$)/.test(
+          normalized,
+        ) &&
+        eagerInputs.has(normalized)
+      ) {
+        errors.push(
+          `[web-metafile] Nobita module "${normalized}" must not be in the shell eager graph; load it lazily from @prood/feature-knowledge/browser`,
         );
       }
     }

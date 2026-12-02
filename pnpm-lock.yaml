@@ -11,6 +11,12 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(zod@4.6.7)
+      '@nobita/core':
+        specifier: workspace:*
+        version: link:packages/vendor/nobita-core
+      '@nobita/element':
+        specifier: workspace:*
+        version: link:packages/vendor/nobita-element
       '@playwright/test':
         specifier: ^1.65.1
         version: 1.65.1
@@ -23,6 +29,9 @@ importers:
       '@prood/domain':
         specifier: workspace:*
         version: link:packages/domain
+      '@prood/feature-knowledge':
+        specifier: workspace:*
+        version: link:packages/features/knowledge
       '@prood/integration-better-auth':
         specifier: workspace:*
         version: link:packages/integrations/better-auth
@@ -86,6 +95,9 @@ importers:
       '@prood/feature-dashboard':
         specifier: workspace:*
         version: link:../../packages/features/dashboard
+      '@prood/feature-knowledge':
+        specifier: workspace:*
+        version: link:../../packages/features/knowledge
       '@prood/integration-better-auth':
         specifier: workspace:*
         version: link:../../packages/integrations/better-auth
@@ -125,6 +137,9 @@ importers:
       '@prood/feature-dashboard':
         specifier: workspace:*
         version: link:../../packages/features/dashboard
+      '@prood/feature-knowledge':
+        specifier: workspace:*
+        version: link:../../packages/features/knowledge
     devDependencies:
       esbuild:
         specifier: ^0.25.0
@@ -191,6 +206,24 @@ importers:
       gridstack:
         specifier: ^14.1.1
         version: 14.1.1
+
+  packages/features/knowledge:
+    dependencies:
+      '@nobita/core':
+        specifier: workspace:*
+        version: link:../../vendor/nobita-core
+      '@nobita/element':
+        specifier: workspace:*
+        version: link:../../vendor/nobita-element
+      '@prood/application':
+        specifier: workspace:*
+        version: link:../../application
+      '@prood/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@prood/domain':
+        specifier: workspace:*
+        version: link:../../domain
 
   packages/integrations/better-auth:
     dependencies:
@@ -313,6 +346,14 @@ importers:
       '@types/better-sqlite3':
         specifier: ^9.6.0
         version: 9.6.0
+
+  packages/vendor/nobita-core: {}
+
+  packages/vendor/nobita-element:
+    dependencies:
+      '@nobita/core':
+        specifier: workspace:*
+        version: link:../nobita-core
 
 packages:
 

@@ -398,6 +398,22 @@ describe("@prood/server Web-Standard app", () => {
             listDeleting: async () => [],
             deleteDeletingRow: async () => false,
           },
+          notes: {
+            create: async () => {
+              throw new Error("not implemented");
+            },
+            findById: async () => null,
+            findByIds: async () => [],
+            listVisible: async () => [],
+            searchVisible: async () => [],
+            updateWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
+            softDelete: async () => ({ ok: false, reason: "NOT_FOUND" }),
+            createRevision: async () => {
+              throw new Error("not implemented");
+            },
+            listRevisions: async () => [],
+            findRevisionById: async () => null,
+          },
         }),
     };
 

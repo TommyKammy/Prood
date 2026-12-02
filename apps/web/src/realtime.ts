@@ -355,6 +355,7 @@ function dispatchDashboardRefresh(): void {
   if (typeof window !== "undefined") {
     const EventCtor = window.Event ?? Event;
     window.dispatchEvent(new EventCtor("prood:dashboard-refresh"));
+    window.dispatchEvent(new EventCtor("prood:knowledge-refresh"));
   }
 }
 
@@ -383,7 +384,10 @@ export function createShellRealtimeController(
           applied.highlightedTaskId,
           ev.task ? host.formatTaskNotice(ev.task.title) : undefined,
         );
-      } else if (ev.eventType.indexOf("task.") !== 0) {
+      } else if (
+        ev.eventType.indexOf("task.") !== 0 &&
+        ev.eventType.indexOf("note.") !== 0
+      ) {
         if (ev.eventType === "workspace.member.updated") {
           host.refreshSession();
         } else {

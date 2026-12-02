@@ -8,6 +8,7 @@ import type {
   LocaleCode,
   MembershipId,
   NamespaceId,
+  NoteId,
   OutboxId,
   PasswordResetTokenId,
   ProjectId,
@@ -36,6 +37,7 @@ export type ApiErrorCode =
   | "UNAUTHORIZED"
   | "UNSUPPORTED_MEDIA_TYPE"
   | "PAYLOAD_TOO_LARGE"
+  | "INVALID_NOTE_MEDIA_REFERENCE"
   | "INTERNAL_ERROR"
   | "SERVICE_UNAVAILABLE"
   | "AUDIT_UNAVAILABLE";
@@ -43,6 +45,7 @@ export type ApiErrorCode =
 export * from "./attachments.js";
 export * from "./audit.js";
 export * from "./dashboard.js";
+export * from "./notes.js";
 
 export type {
   TaskCompletionFilter,
@@ -646,7 +649,10 @@ export type RealtimeChangeKind =
   | "project.status.deleted"
   | "project.member.updated"
   | "workspace.member.updated"
-  | "workspace.settings.updated";
+  | "workspace.settings.updated"
+  | "note.created"
+  | "note.updated"
+  | "note.deleted";
 
 export interface RealtimeReadyEventDto {
   contractVersion: typeof CONTRACT_VERSION;
@@ -665,6 +671,7 @@ export interface RealtimeChangeEventDto {
   projectId: ProjectId | null;
   fromProjectId?: ProjectId | null;
   taskId?: TaskPublicId;
+  noteId?: NoteId;
   version?: number;
   rebalanced?: boolean;
   task?: TaskDto;

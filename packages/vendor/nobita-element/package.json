@@ -1,0 +1,33 @@
+{
+  "name": "@nobita/element",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Vendored Nobita zero-dependency shadow-DOM block editor web component (MIT).",
+  "type": "module",
+  "license": "MIT",
+  "sideEffects": true,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./table-of-contents": {
+      "types": "./dist/table-of-contents.d.ts",
+      "default": "./dist/table-of-contents.js"
+    },
+    "./locales/ja": {
+      "types": "./dist/locales/ja.d.ts",
+      "default": "./dist/locales/ja.js"
+    },
+    "./styles": {
+      "types": "./dist/styles.d.ts",
+      "default": "./dist/styles.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@nobita/core": "workspace:*"
+  }
+}

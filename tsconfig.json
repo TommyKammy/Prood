@@ -1,6 +1,8 @@
 {
   "files": [],
   "references": [
+    { "path": "packages/vendor/nobita-core" },
+    { "path": "packages/vendor/nobita-element" },
     { "path": "packages/domain" },
     { "path": "packages/contracts" },
     { "path": "packages/application" },
@@ -12,6 +14,7 @@
     { "path": "packages/integrations/retraced" },
     { "path": "packages/integrations/storage" },
     { "path": "packages/features/dashboard" },
+    { "path": "packages/features/knowledge" },
     { "path": "apps/worker" },
     { "path": "apps/server" },
     { "path": "apps/web" }

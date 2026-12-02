@@ -383,6 +383,33 @@ export interface AttachmentTable {
   deleted_at: string | null;
 }
 
+export interface NoteTable {
+  id: string;
+  workspace_id: string;
+  project_id: string | null;
+  title: string;
+  icon: string | null;
+  doc_json: string;
+  search_text: string;
+  version: number;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface NoteRevisionTable {
+  id: string;
+  note_id: string;
+  workspace_id: string;
+  version: number;
+  title: string;
+  doc_json: string;
+  created_by: string | null;
+  created_at: string;
+}
+
 export interface ProodDatabase {
   automation_receipts: {
     workspace: string;
@@ -442,6 +469,8 @@ export interface ProodDatabase {
   outbox_events: OutboxEventTable;
   idempotency_records: IdempotencyRecordTable;
   attachments: AttachmentTable;
+  notes: NoteTable;
+  note_revisions: NoteRevisionTable;
   realtime_events: RealtimeEventTable;
   realtime_retention_state: RealtimeRetentionStateTable;
   instance_settings: InstanceSettingsTable;

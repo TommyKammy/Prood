@@ -298,8 +298,8 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
 
     const upgraded = await db.migrate();
     expect(upgraded).toEqual({
-      appliedVersions: [6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
-      currentVersion: 15,
+      appliedVersions: [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+      currentVersion: 16,
     });
     await enableExampleDomainSignups(db);
 

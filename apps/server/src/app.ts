@@ -20,6 +20,7 @@ import {
   type UnitOfWork,
 } from "@prood/application";
 import { createDashboardUseCases } from "@prood/feature-dashboard/server";
+import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
 import { isValidEntityId, type LocaleCode } from "@prood/domain";
 import {
   createActorResolver,
@@ -34,6 +35,7 @@ import { registerAttachmentRoutes } from "./routes/attachments.js";
 import { registerAuditRoutes } from "./routes/audit.js";
 import { registerAutomationRoutes } from "./routes/automation.js";
 import { registerDashboardRoutes } from "./routes/dashboard.js";
+import { registerNoteRoutes } from "./routes/notes.js";
 import { registerRealtimeRoutes } from "./routes/realtime.js";
 import { registerWorkRoutes } from "./routes/work.js";
 
@@ -75,6 +77,7 @@ export interface AppDeps {
    */
   attachmentStorage?: AttachmentStoragePort;
   attachmentMaxBytes?: number;
+  noteMaxBytes?: number;
 }
 
 /**
@@ -162,6 +165,17 @@ export function createApp(deps: AppDeps): Hono {
       ? createDashboardUseCases({
           uow: deps.uow!,
           clock: deps.clock,
+        })
+      : null;
+    const knowledgeUseCases = hasCoreDeps
+      ? createKnowledgeUseCases({
+          uow: deps.uow!,
+          idGenerator: deps.idGenerator!,
+          clock: deps.clock,
+          realtimeHub: deps.realtimeHub,
+          ...(deps.noteMaxBytes !== undefined
+            ? { maxNoteBytes: deps.noteMaxBytes }
+            : {}),
         })
       : null;
     const attachmentUseCases =
@@ -455,6 +469,15 @@ export function createApp(deps: AppDeps): Hono {
 
     registerDashboardRoutes(api, {
       dashboardUseCases,
+      requireSessionWithCore,
+      resolveActorOrRespond,
+    });
+
+    registerNoteRoutes(api, {
+      knowledgeUseCases,
+      ...(deps.noteMaxBytes !== undefined
+        ? { noteMaxBytes: deps.noteMaxBytes }
+        : {}),
       requireSessionWithCore,
       resolveActorOrRespond,
     });

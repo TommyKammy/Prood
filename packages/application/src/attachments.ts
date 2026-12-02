@@ -23,6 +23,7 @@ import {
   type AttachmentOwnerType,
   type AuditActorContext,
   type EventOutcome,
+  type NoteId,
   type ProjectId,
   type TaskPublicId,
   type WorkspaceId,
@@ -266,31 +267,69 @@ async function defaultResolveOwnerAccess(
   ownerType: AttachmentOwnerType,
   ownerId: string,
 ): Promise<AttachmentOwnerAccess | null> {
-  if (ownerType !== "task") {
-    return null;
+  if (ownerType === "task") {
+    if (!isValidEntityId("tsk", ownerId)) {
+      return null;
+    }
+    const task = await repos.tasks.findById(ownerId as TaskPublicId);
+    if (!task || task.deletedAt !== null) {
+      return null;
+    }
+    const resolved = await resolveTaskEffectiveProject(repos, task);
+    if (!resolved) {
+      return null;
+    }
+    const role = await resolveActorProjectRole(
+      repos,
+      actor.userId,
+      resolved.project,
+    );
+    return {
+      workspaceId: resolved.project.workspaceId,
+      projectId: resolved.project.id,
+      canRead: canReadProject(role),
+      canWrite: canWriteProjectTasks(role),
+    };
   }
-  if (!isValidEntityId("tsk", ownerId)) {
-    return null;
+
+  if (ownerType === "note") {
+    if (!isValidEntityId("not", ownerId)) {
+      return null;
+    }
+    const note = await repos.notes.findById(ownerId as NoteId);
+    if (!note || note.deletedAt !== null) {
+      return null;
+    }
+    if (note.projectId !== null) {
+      const project = await repos.projects.findById(note.projectId);
+      if (!project || project.workspaceId !== note.workspaceId) {
+        return null;
+      }
+      const role = await resolveActorProjectRole(repos, actor.userId, project);
+      return {
+        workspaceId: note.workspaceId,
+        projectId: project.id,
+        canRead: canReadProject(role),
+        canWrite: canWriteProjectTasks(role),
+      };
+    }
+    const membership = actor.userId
+      ? await repos.memberships.findByWorkspaceAndUser(
+          note.workspaceId,
+          actor.userId,
+        )
+      : null;
+    return {
+      workspaceId: note.workspaceId,
+      projectId: null,
+      canRead: membership !== null,
+      canWrite:
+        membership !== null &&
+        (membership.role === "admin" || membership.role === "member"),
+    };
   }
-  const task = await repos.tasks.findById(ownerId as TaskPublicId);
-  if (!task || task.deletedAt !== null) {
-    return null;
-  }
-  const resolved = await resolveTaskEffectiveProject(repos, task);
-  if (!resolved) {
-    return null;
-  }
-  const role = await resolveActorProjectRole(
-    repos,
-    actor.userId,
-    resolved.project,
-  );
-  return {
-    workspaceId: resolved.project.workspaceId,
-    projectId: resolved.project.id,
-    canRead: canReadProject(role),
-    canWrite: canWriteProjectTasks(role),
-  };
+
+  return null;
 }
 
 function resolveMaxBytes(configured?: number): number {

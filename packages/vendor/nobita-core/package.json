@@ -1,0 +1,22 @@
+{
+  "name": "@nobita/core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Vendored Nobita framework-free document model, commands, and serialization (MIT).",
+  "type": "module",
+  "license": "MIT",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./collab-runtime": {
+      "types": "./dist/collab-runtime.d.ts",
+      "default": "./dist/collab-runtime.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b"
+  }
+}

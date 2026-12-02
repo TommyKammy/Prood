@@ -8,6 +8,14 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./attachment": {
+      "types": "./dist/attachment.d.ts",
+      "default": "./dist/attachment.js"
+    },
+    "./note": {
+      "types": "./dist/note.d.ts",
+      "default": "./dist/note.js"
     }
   },
   "scripts": {

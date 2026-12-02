@@ -1,0 +1,13 @@
+{
+  "repository": "https://github.com/TommyKammy/Nobita.git",
+  "package": "@nobita/element",
+  "commit": "a493770bad21c2478a94d874bef4ad65d9a7bf45",
+  "syncedAt": "2026-12-02",
+  "license": "MIT",
+  "localPatches": [
+    "ADR-0004 §1: Constructable Stylesheets (CSSStyleSheet + adoptedStyleSheets) in editor.ts and removal of style.cssText in table-of-contents.ts for strict default-src 'self' CSP without 'unsafe-inline'",
+    "ADR-0004 §3.2: Common sanitizeMediaUrl / onBlockedMediaUrl host hooks applied after decoding all clipboard formats (application/x-nobita+json, DATABASE_ROWS_MIME, HTML, Markdown) and before URL-input / image rendering",
+    "PR 18: Defer NobitaEditorElement.disconnectedCallback() teardown by one microtask so synchronous DOM reparenting preserves EditorStore and undo history",
+    "PR 18: Guard document title keydown handler with #isComposingKey(event) so Japanese/CJK IME confirmation Enter does not jump focus to body"
+  ]
+}

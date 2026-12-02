@@ -218,6 +218,28 @@ export function registerAttachmentRoutes(
   );
 
   api.get(
+    "/api/v1/notes/:noteId/attachments",
+    requireSessionWithCore,
+    async (c) => {
+      if (!attachmentUseCases) {
+        return c.json(errorBody("SERVICE_UNAVAILABLE", "error.storageUnavailable"), 503);
+      }
+      const resolved = await resolveActorOrRespond(c, c.get("session"));
+      if (!resolved.ok) {
+        return resolved.response;
+      }
+      const result = await attachmentUseCases.listOwnerAttachments(
+        resolved.actor,
+        {
+          ownerType: "note",
+          ownerId: c.req.param("noteId"),
+        },
+      );
+      return respondAttachmentResult(c, result);
+    },
+  );
+
+  api.get(
     "/api/v1/attachments/:attachmentId",
     requireSessionWithCore,
     async (c) => {

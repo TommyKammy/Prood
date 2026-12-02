@@ -10,6 +10,7 @@ import {
   isValidEntityId,
   OUTBOX_SCHEMA_VERSION,
   type AuditActorContext,
+  type NoteId,
   type ProjectId,
   type TaskPublicId,
   type WorkspaceId,
@@ -56,6 +57,9 @@ export const REALTIME_EVENT_TYPES = new Set<string>([
   "project.member.updated",
   "workspace.member.updated",
   "workspace.settings.updated",
+  "note.created",
+  "note.updated",
+  "note.deleted",
 ]);
 
 /**
@@ -679,6 +683,51 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
                 eventType: ev.eventType as RealtimeChangeKind,
                 workspaceId,
                 projectId: access.project.id,
+                occurredAt: ev.occurredAt,
+                cursor: itemCursor,
+              },
+              runningCursor,
+            );
+            continue;
+          }
+
+          if (
+            ev.eventType === "note.created" ||
+            ev.eventType === "note.updated" ||
+            ev.eventType === "note.deleted"
+          ) {
+            let authorizedProjectId: ProjectId | null = null;
+            if (ev.projectId !== null) {
+              const access = await getProjectAccess(ev.projectId);
+              if (!access.readable || !access.project) {
+                continue;
+              }
+              if (requestedProjectId && access.project.id !== requestedProjectId) {
+                continue;
+              }
+              authorizedProjectId = access.project.id;
+            } else if (requestedProjectId) {
+              continue;
+            }
+
+            const noteId =
+              ev.targetId && isValidEntityId("not", ev.targetId)
+                ? (ev.targetId as NoteId)
+                : undefined;
+            const noteVersion =
+              typeof ev.payload.version === "number"
+                ? ev.payload.version
+                : undefined;
+            emitItem(
+              {
+                contractVersion: CONTRACT_VERSION,
+                type: "change",
+                eventId: ev.eventId,
+                eventType: ev.eventType as RealtimeChangeKind,
+                workspaceId,
+                projectId: authorizedProjectId,
+                ...(noteId ? { noteId } : {}),
+                ...(noteVersion !== undefined ? { version: noteVersion } : {}),
                 occurredAt: ev.occurredAt,
                 cursor: itemCursor,
               },

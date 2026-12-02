@@ -16,6 +16,7 @@
     { "path": "../../packages/integrations/retraced" },
     { "path": "../../packages/integrations/storage" },
     { "path": "../../packages/features/dashboard" },
+    { "path": "../../packages/features/knowledge" },
     { "path": "../worker" }
   ],
   "include": ["src"]
