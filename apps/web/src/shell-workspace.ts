@@ -2198,7 +2198,6 @@ export class ShellWorkspaceRuntime {
         true,
         route.customViewTabId,
       ).then(() => {
-        this.taskFilters = route.filters;
         if (taskToOpen) void this.openTaskPane(taskToOpen);
       });
       if (previousView !== "audit" && route.view === "audit") {
