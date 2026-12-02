@@ -1027,6 +1027,19 @@ describe("TaskPane collaboration sections", () => {
     });
     expect(workbenchRefreshes).toBe(2);
     expect(reloadProject).toHaveBeenCalledWith(prjId);
+
+    emitChange({
+      contractVersion: CONTRACT_VERSION,
+      type: "change",
+      eventId: "evt_00000000000000000000000012",
+      eventType: "task.started",
+      workspaceId: wksId,
+      projectId: prjId,
+      taskId,
+      occurredAt: "2026-12-02T00:00:02.000Z",
+      cursor: "c3",
+    });
+    expect(workbenchRefreshes).toBe(3);
     controller.close();
   });
 });

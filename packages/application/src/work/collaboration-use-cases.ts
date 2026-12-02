@@ -2511,37 +2511,39 @@ export function createCollaborationUseCases(
         const restoreIds = new Set<TaskPublicId>(batchIds);
         restoreIds.add(task.id);
 
-        // Refuse to orphan an inherited task under a parent that was deleted in a
-        // different batch. Same-batch ancestors are restored together.
-        let cursor: TaskRecord | null = task;
-        const visited = new Set<TaskPublicId>();
-        while (cursor && cursor.parentTaskId !== null) {
-          if (visited.has(cursor.id)) {
-            return fail(409, "CONFLICT", "error.conflict");
-          }
-          visited.add(cursor.id);
-          if (restoreIds.has(cursor.parentTaskId)) {
-            break;
-          }
-          const parent = await repos.tasks.findByIdIncludingDeleted(
-            cursor.parentTaskId,
-          );
-          if (!parent || parent.workspaceId !== workspaceId) {
-            return fail(409, "CONFLICT", "error.conflict");
-          }
-          if (parent.deletedAt === null) {
-            break;
-          }
-          if (parent.deletedBatchId === task.deletedBatchId) {
-            for (const candidate of deleted) {
-              if (candidate.deletedBatchId === task.deletedBatchId) {
-                restoreIds.add(candidate.id);
-              }
+        // Validate every restored task's full ancestor chain beyond the restore
+        // batch: none may end up beneath an ancestor deleted in another batch.
+        const validatedAncestors = new Set<TaskPublicId>();
+        for (const id of Array.from(restoreIds)) {
+          let cursor = await repos.tasks.findByIdIncludingDeleted(id);
+          const visited = new Set<TaskPublicId>();
+          while (cursor && cursor.parentTaskId !== null) {
+            if (visited.has(cursor.id)) {
+              return fail(409, "CONFLICT", "error.conflict");
             }
-            cursor = parent;
-            continue;
+            visited.add(cursor.id);
+            if (validatedAncestors.has(cursor.parentTaskId)) {
+              break;
+            }
+            const parent = await repos.tasks.findByIdIncludingDeleted(
+              cursor.parentTaskId,
+            );
+            if (!parent || parent.workspaceId !== workspaceId) {
+              return fail(409, "CONFLICT", "error.conflict");
+            }
+            if (parent.deletedAt === null) {
+              validatedAncestors.add(parent.id);
+              break;
+            }
+            if (restoreIds.has(parent.id)) {
+              cursor = parent;
+              continue;
+            }
+            return fail(409, "CONFLICT", "error.conflict");
           }
-          return fail(409, "CONFLICT", "error.conflict");
+          for (const seen of visited) {
+            validatedAncestors.add(seen);
+          }
         }
 
         const restoredRecords: TaskRecord[] = [];

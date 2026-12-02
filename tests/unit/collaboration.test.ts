@@ -65,6 +65,15 @@ describe("extractMentionIdentifiers", () => {
     expect(extractMentionIdentifiers("")).toEqual([]);
   });
 
+  it("strips sentence-ending periods before validating email mentions", () => {
+    expect(
+      extractMentionIdentifiers("Please review @alice@example.com."),
+    ).toEqual(["alice@example.com"]);
+    expect(
+      extractMentionIdentifiers("Ping @bob@sub.example.com... and @carol@example.org!"),
+    ).toEqual(["bob@sub.example.com", "carol@example.org"]);
+  });
+
   it("scans long inputs in linear time without catastrophic backtracking", () => {
     const unit = "word @alice@example.com, 日本語@bob。 @carol ";
     const shortBody = unit.repeat(Math.ceil(20_000 / unit.length)).slice(0, 20_000);

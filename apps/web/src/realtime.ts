@@ -380,6 +380,7 @@ const WORKBENCH_REFRESH_EVENTS = new Set([
   "task.restored",
   "task.purged",
   "task.moved",
+  "task.started",
   "note.restored",
   "note.purged",
   "note.deleted",

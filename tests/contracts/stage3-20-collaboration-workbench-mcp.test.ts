@@ -2797,4 +2797,83 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       openDueSoonRes.data.task.id,
     ]);
   });
+
+  it("rejects restoring a child task when a grandparent was deleted in a separate batch (G -> P -> C)", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "gpc-restore-admin@example.com", "GPC Admin");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    const workspaceId = await createWorkspace(h, admin.jar, "GPC Restore WS");
+    const projectId = await createProject(h, admin.jar, workspaceId, "GPC Project");
+
+    const gRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${projectId}/tasks`,
+      { title: "Grandparent G" },
+    );
+    expect(gRes.status).toBe(201);
+    const gId = gRes.data.task.id;
+
+    const pRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${projectId}/tasks`,
+      { title: "Parent P", parentTaskId: gId },
+    );
+    expect(pRes.status).toBe(201);
+    const pId = pRes.data.task.id;
+
+    const cRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${projectId}/tasks`,
+      { title: "Child C", parentTaskId: pId },
+    );
+    expect(cRes.status).toBe(201);
+    const cId = cRes.data.task.id;
+
+    // Batch 1: delete P (deletes P and C together).
+    expect((await api(h, admin.jar, "DELETE", `/api/v1/tasks/${pId}`)).status).toBe(200);
+    // Batch 2: delete G separately.
+    expect((await api(h, admin.jar, "DELETE", `/api/v1/tasks/${gId}`)).status).toBe(200);
+
+    // Restoring P must fail with 409 because G is deleted in another batch.
+    const restoreP = await api(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${workspaceId}/trash/task/${pId}/restore`,
+    );
+    expect(restoreP.status).toBe(409);
+
+    // Restoring C must ALSO fail with 409 (must walk past same-batch P to check G).
+    const restoreC = await api(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${workspaceId}/trash/task/${cId}/restore`,
+    );
+    expect(restoreC.status).toBe(409);
+
+    // Restoring G first succeeds, and then restoring C (and its batch partner P) succeeds.
+    const restoreG = await api(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${workspaceId}/trash/task/${gId}/restore`,
+    );
+    expect(restoreG.status).toBe(200);
+    const restoreCAfterG = await api(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${workspaceId}/trash/task/${cId}/restore`,
+    );
+    expect(restoreCAfterG.status).toBe(200);
+  });
 });

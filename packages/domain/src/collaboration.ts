@@ -145,10 +145,17 @@ export function extractMentionIdentifiers(body: string): string[] {
       ) {
         domainEnd += 1;
       }
-      const domain = body.slice(domainStart, domainEnd);
+      let trimmedDomainEnd = domainEnd;
+      while (
+        trimmedDomainEnd > domainStart &&
+        body[trimmedDomainEnd - 1] === "."
+      ) {
+        trimmedDomainEnd -= 1;
+      }
+      const domain = body.slice(domainStart, trimmedDomainEnd);
       if (isEmailLocalPart(localPart) && isEmailDomain(domain)) {
         found.add(`${localPart}@${domain}`.toLowerCase());
-        index = domainEnd;
+        index = trimmedDomainEnd;
         continue;
       }
     }
