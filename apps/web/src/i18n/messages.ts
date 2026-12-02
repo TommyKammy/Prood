@@ -1,4 +1,4 @@
-import { DEFAULT_LOCALE, type LocaleCode } from "@prood/domain";
+import { DEFAULT_LOCALE, type LocaleCode } from "@prood/domain/locale";
 import {
   enMessages,
   type MessageKey,

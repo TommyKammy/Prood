@@ -1,0 +1,1119 @@
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createSystemIdGenerator,
+  createWorkUseCases,
+} from "@prood/application";
+import type {
+  DbDriverKind,
+  DeleteTaskDependencyResponse,
+  ProjectDependenciesResponse,
+  TaskDependenciesResponse,
+  TaskDependencyResponse,
+  TaskResponse,
+} from "@prood/contracts";
+import type { AuditActorContext, UserId } from "@prood/domain";
+import { createBetterAuthAdapter } from "@prood/integration-better-auth";
+import { createProodMcpServer } from "@prood/integration-fastmcp";
+import {
+  parseBackupKeyMaterial,
+  type KyselyBackedDatabaseClient,
+} from "@prood/persistence-common";
+import {
+  createPostgresDatabase,
+  createPostgresSchema,
+  dropPostgresSchema,
+  exportPostgresSchemaSnapshot,
+  importPostgresSchemaSnapshot,
+} from "@prood/persistence-postgres";
+import {
+  backupSqliteDatabase,
+  createSqliteDatabase,
+  restoreSqliteDatabase,
+} from "@prood/persistence-sqlite";
+import { createApp } from "@prood/server";
+
+const AUTH_SECRET = "prood-stage3-19-timeline-secret-at-least-32";
+
+function targetDriver(): DbDriverKind {
+  const value = process.env.PROOD_TEST_DB;
+  if (value !== "sqlite" && value !== "postgres") {
+    throw new Error(
+      `PROOD_TEST_DB must be "sqlite" or "postgres" (received: ${String(value)})`,
+    );
+  }
+  return value;
+}
+
+class CookieJar {
+  private readonly cookies = new Map<string, string>();
+  updateFrom(res: Response): void {
+    for (const header of res.headers.getSetCookie()) {
+      const first = header.split(";")[0];
+      if (!first) continue;
+      const eq = first.indexOf("=");
+      if (eq <= 0) continue;
+      const name = first.slice(0, eq).trim();
+      const val = first.slice(eq + 1).trim();
+      if (!val) this.cookies.delete(name);
+      else this.cookies.set(name, val);
+    }
+  }
+  toHeader(): string {
+    return Array.from(this.cookies.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join("; ");
+  }
+}
+
+interface Harness {
+  driver: DbDriverKind;
+  db: KyselyBackedDatabaseClient;
+  app: ReturnType<typeof createApp>;
+  workUseCases: ReturnType<typeof createWorkUseCases>;
+  clock: { now: () => Date; set: (iso: string) => void };
+  close(): Promise<void>;
+}
+
+const activeHarnesses: Harness[] = [];
+const extraTempDirs: string[] = [];
+const extraSchemas: string[] = [];
+
+afterEach(async () => {
+  while (activeHarnesses.length > 0) {
+    await activeHarnesses.pop()!.close();
+  }
+  while (extraTempDirs.length > 0) {
+    rmSync(extraTempDirs.pop()!, { recursive: true, force: true });
+  }
+  if (targetDriver() === "postgres" && process.env.DATABASE_URL) {
+    while (extraSchemas.length > 0) {
+      await dropPostgresSchema(process.env.DATABASE_URL, extraSchemas.pop()!);
+    }
+  }
+});
+
+async function createHarness(): Promise<Harness> {
+  const driver = targetDriver();
+  let currentNow = new Date("2026-12-02T09:00:00.000Z");
+  const clock = {
+    now: () => new Date(currentNow.getTime()),
+    set: (iso: string) => {
+      currentNow = new Date(iso);
+    },
+  };
+
+  let db: KyselyBackedDatabaseClient;
+  let tempDir: string | null = null;
+  let schemaName: string | null = null;
+
+  if (driver === "sqlite") {
+    tempDir = mkdtempSync(join(tmpdir(), "prood-19-sqlite-"));
+    db = createSqliteDatabase({ filePath: join(tempDir, "prood.sqlite") });
+  } else {
+    const databaseUrl = process.env.DATABASE_URL;
+    if (!databaseUrl) {
+      throw new Error("DATABASE_URL is required for PROOD_TEST_DB=postgres");
+    }
+    schemaName = `prood_19_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    await createPostgresSchema(databaseUrl, schemaName);
+    db = createPostgresDatabase({ connectionString: databaseUrl, schema: schemaName });
+  }
+
+  await db.migrate();
+  await db.uow.run(async (repos) => {
+    await repos.instanceSettings.update({
+      signupMode: "allowed_domains",
+      allowedDomains: ["example.com"],
+      updatedAt: clock.now().toISOString(),
+    });
+  });
+
+  const idGenerator = createSystemIdGenerator();
+  const auth = createBetterAuthAdapter({
+    db,
+    baseURL: "http://prood.test",
+    secret: AUTH_SECRET,
+    trustedOrigins: ["http://prood.test"],
+  });
+
+  const workUseCases = createWorkUseCases({
+    uow: db.uow,
+    idGenerator,
+    clock,
+  });
+
+  const app = createApp({
+    clock,
+    dbHealth: { driver, ping: () => db.ping() },
+    uow: db.uow,
+    idGenerator,
+    auth,
+    trustedOrigins: ["http://prood.test"],
+  });
+
+  const harness: Harness = {
+    driver,
+    db,
+    app,
+    workUseCases,
+    clock,
+    async close() {
+      await db.close();
+      if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+      if (schemaName && process.env.DATABASE_URL) {
+        await dropPostgresSchema(process.env.DATABASE_URL, schemaName);
+      }
+    },
+  };
+  activeHarnesses.push(harness);
+  return harness;
+}
+
+async function signUpUser(
+  app: ReturnType<typeof createApp>,
+  email: string,
+  name: string,
+): Promise<{ jar: CookieJar; userId: UserId }> {
+  const jar = new CookieJar();
+  const res = await app.request("http://prood.test/api/auth/sign-up/email", {
+    method: "POST",
+    headers: {
+      origin: "http://prood.test",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ email, password: "Password123!", name }),
+  });
+  expect(res.status).toBe(200);
+  jar.updateFrom(res);
+  const me = await app.request("http://prood.test/api/v1/me", {
+    headers: { cookie: jar.toHeader() },
+  });
+  expect(me.status).toBe(200);
+  const body = (await me.json()) as { user: { id: UserId } };
+  return { jar, userId: body.user.id };
+}
+
+describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_TEST_DB ?? "unset"})`, () => {
+  it("enforces startOn date-range validation, copy preservation, optimistic locking, and dependency cycle/RBAC/404 isolation", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "admin19@example.com", "Admin 19");
+    const viewer = await signUpUser(h.app, "viewer19@example.com", "Viewer 19");
+    const outsider = await signUpUser(h.app, "outsider19@example.com", "Outsider 19");
+    await h.db.uow.run(async (repos) => {
+      const nowIso = h.clock.now().toISOString();
+      await repos.users.setInstanceAdmin(admin.userId, true, nowIso);
+      await repos.users.setInstanceAdmin(outsider.userId, true, nowIso);
+    });
+
+    // Workspace 1 & Workspace 2
+    const ws1Res = await h.app.request("http://prood.test/api/v1/workspaces", {
+      method: "POST",
+      headers: {
+        origin: "http://prood.test",
+        cookie: admin.jar.toHeader(),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ name: "Schedule WS 1", timezone: "Asia/Tokyo" }),
+    });
+    expect(ws1Res.status).toBe(201);
+    const ws1Id = ((await ws1Res.json()) as { workspace: { id: string } }).workspace.id;
+
+    const ws2Res = await h.app.request("http://prood.test/api/v1/workspaces", {
+      method: "POST",
+      headers: {
+        origin: "http://prood.test",
+        cookie: outsider.jar.toHeader(),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ name: "Schedule WS 2" }),
+    });
+    expect(ws2Res.status).toBe(201);
+    const ws2Id = ((await ws2Res.json()) as { workspace: { id: string } }).workspace.id;
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(outsider.userId, false, h.clock.now().toISOString());
+    });
+
+    // Add viewer to WS1 as workspace viewer
+    await h.db.uow.run(async (repos) => {
+      await repos.memberships.create({
+        id: createSystemIdGenerator().next("mbr"),
+        workspaceId: ws1Id as never,
+        userId: viewer.userId,
+        role: "viewer",
+        createdAt: h.clock.now().toISOString(),
+      });
+    });
+
+    const pubProjRes = await h.app.request(
+      `http://prood.test/api/v1/workspaces/${ws1Id}/projects`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ name: "Roadmap", visibility: "workspace", kind: "general" }),
+      },
+    );
+    const pubProjId = ((await pubProjRes.json()) as { project: { id: string } }).project.id;
+
+    const privProjRes = await h.app.request(
+      `http://prood.test/api/v1/workspaces/${ws1Id}/projects`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ name: "Secret Plan", visibility: "private", kind: "general" }),
+      },
+    );
+    const privProjId = ((await privProjRes.json()) as { project: { id: string } }).project.id;
+
+    const otherWsProjRes = await h.app.request(
+      `http://prood.test/api/v1/workspaces/${ws2Id}/projects`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: outsider.jar.toHeader(),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ name: "Other WS Proj", visibility: "workspace", kind: "general" }),
+      },
+    );
+    const otherWsProjId = ((await otherWsProjRes.json()) as { project: { id: string } }).project.id;
+
+    // 1. startOn validation on create: inverted range rejected with 400
+    const badCreate = await h.app.request(
+      `http://prood.test/api/v1/projects/${pubProjId}/tasks`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "Inverted Dates",
+          startOn: "2026-12-10",
+          dueOn: "2026-12-05",
+        }),
+      },
+    );
+    expect(badCreate.status).toBe(400);
+
+    // Valid scheduled tasks A, B, C + private task P + other-workspace task O
+    const mkTask = async (
+      jar: CookieJar,
+      projectId: string,
+      title: string,
+      startOn?: string | null,
+      dueOn?: string | null,
+    ) => {
+      const res = await h.app.request(
+        `http://prood.test/api/v1/projects/${projectId}/tasks`,
+        {
+          method: "POST",
+          headers: {
+            origin: "http://prood.test",
+            cookie: jar.toHeader(),
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ title, startOn, dueOn }),
+        },
+      );
+      expect(res.status).toBe(201);
+      return ((await res.json()) as TaskResponse).task;
+    };
+
+    const taskA = await mkTask(admin.jar, pubProjId, "Design Spec", "2026-12-01", "2026-12-03");
+    const taskB = await mkTask(admin.jar, pubProjId, "Build API", "2026-12-04", "2026-12-07");
+    const taskC = await mkTask(admin.jar, pubProjId, "Ship UI", "2026-12-08", "2026-12-10");
+    const privTask = await mkTask(admin.jar, privProjId, "CLASSIFIED_DEP_TARGET", "2026-12-02", "2026-12-05");
+    const otherWsTask = await mkTask(outsider.jar, otherWsProjId, "Foreign Task");
+
+    expect(taskA.startOn).toBe("2026-12-01");
+    expect(taskA.dueOn).toBe("2026-12-03");
+
+    // 2. PATCH date inversion rejected with 400; valid PATCH bumps version
+    const badPatch = await h.app.request(`http://prood.test/api/v1/tasks/${taskA.id}`, {
+      method: "PATCH",
+      headers: {
+        origin: "http://prood.test",
+        cookie: admin.jar.toHeader(),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ startOn: "2026-12-09", expectedVersion: taskA.version }),
+    });
+    expect(badPatch.status).toBe(400);
+
+    const okPatch = await h.app.request(`http://prood.test/api/v1/tasks/${taskA.id}`, {
+      method: "PATCH",
+      headers: {
+        origin: "http://prood.test",
+        cookie: admin.jar.toHeader(),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ startOn: "2026-12-02", dueOn: "2026-12-04", expectedVersion: taskA.version }),
+    });
+    expect(okPatch.status).toBe(200);
+    const updatedA = ((await okPatch.json()) as TaskResponse).task;
+    expect(updatedA.startOn).toBe("2026-12-02");
+    expect(updatedA.dueOn).toBe("2026-12-04");
+    expect(updatedA.version).toBe(2);
+
+    // Copy preserves startOn + dueOn
+    const copyRes = await h.app.request(`http://prood.test/api/v1/tasks/${taskA.id}/copy`, {
+      method: "POST",
+      headers: {
+        origin: "http://prood.test",
+        cookie: admin.jar.toHeader(),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ title: "Design Spec Copy" }),
+    });
+    expect(copyRes.status).toBe(201);
+    const copiedA = ((await copyRes.json()) as TaskResponse).task;
+    expect(copiedA.startOn).toBe("2026-12-02");
+    expect(copiedA.dueOn).toBe("2026-12-04");
+
+    // 3. Self-dependency rejected (400)
+    const selfDep = await h.app.request(
+      `http://prood.test/api/v1/tasks/${taskA.id}/dependencies`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ targetTaskId: taskA.id, type: "blocks" }),
+      },
+    );
+    expect(selfDep.status).toBe(400);
+
+    // 4. Cross-workspace target rejected with 404 (never leaks existence)
+    const crossWsDep = await h.app.request(
+      `http://prood.test/api/v1/tasks/${taskA.id}/dependencies`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ targetTaskId: otherWsTask.id, type: "blocks" }),
+      },
+    );
+    expect(crossWsDep.status).toBe(404);
+
+    // 5. Viewer cannot create dependency (403)
+    const viewerCreate = await h.app.request(
+      `http://prood.test/api/v1/tasks/${taskA.id}/dependencies`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: viewer.jar.toHeader(),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ targetTaskId: taskB.id, type: "blocks" }),
+      },
+    );
+    expect(viewerCreate.status).toBe(403);
+
+    // 6. Create A -> B (idempotent) and B -> C
+    const depAB1 = await h.app.request(
+      `http://prood.test/api/v1/tasks/${taskA.id}/dependencies`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "application/json",
+          "Idempotency-Key": "dep-ab-key-1",
+        },
+        body: JSON.stringify({
+          targetTaskId: taskB.id,
+          type: "blocks",
+          expectedVersion: updatedA.version,
+        }),
+      },
+    );
+    expect(depAB1.status).toBe(201);
+    const depABBody = (await depAB1.json()) as TaskDependencyResponse;
+    expect(depABBody.dependency.blockerTaskId).toBe(taskA.id);
+    expect(depABBody.dependency.blockedTaskId).toBe(taskB.id);
+
+    // Idempotent replay returns same dependency ID
+    const depABReplay = await h.app.request(
+      `http://prood.test/api/v1/tasks/${taskA.id}/dependencies`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "application/json",
+          "Idempotency-Key": "dep-ab-key-1",
+        },
+        body: JSON.stringify({
+          targetTaskId: taskB.id,
+          type: "blocks",
+        }),
+      },
+    );
+    expect(depABReplay.status).toBe(200);
+    const depABReplayBody = (await depABReplay.json()) as TaskDependencyResponse;
+    expect(depABReplayBody.dependency.id).toBe(depABBody.dependency.id);
+    expect(depABReplayBody.idempotentReplay).toBe(true);
+
+    // Duplicate pair without idempotency key -> 409 CONFLICT
+    const dupPair = await h.app.request(
+      `http://prood.test/api/v1/tasks/${taskB.id}/dependencies`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ targetTaskId: taskA.id, type: "blocked_by" }),
+      },
+    );
+    expect(dupPair.status).toBe(409);
+
+    // Create B -> C via blocked_by on C
+    const depBC = await h.app.request(
+      `http://prood.test/api/v1/tasks/${taskC.id}/dependencies`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ targetTaskId: taskB.id, type: "blocked_by" }),
+      },
+    );
+    expect(depBC.status).toBe(201);
+
+    // 7. Direct 2-node cycle (B -> A) and 3-node cycle (C -> A) MUST be rejected with 409!
+    const cycle2 = await h.app.request(
+      `http://prood.test/api/v1/tasks/${taskB.id}/dependencies`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ targetTaskId: taskA.id, type: "blocks" }),
+      },
+    );
+    expect(cycle2.status).toBe(409);
+
+    const cycle3 = await h.app.request(
+      `http://prood.test/api/v1/tasks/${taskC.id}/dependencies`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ targetTaskId: taskA.id, type: "blocks" }),
+      },
+    );
+    expect(cycle3.status).toBe(409);
+
+    // 8. Private target isolation:
+    //    - Admin links public taskA -> private privTask (allowed for admin who can read both).
+    //    - Viewer reads taskA dependencies & project dependencies -> MUST NOT see privTask edge or title!
+    //    - Non-viewer member trying to create dependency to privTask gets 404!
+    const adminPrivDep = await h.app.request(
+      `http://prood.test/api/v1/tasks/${taskA.id}/dependencies`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ targetTaskId: privTask.id, type: "blocks" }),
+      },
+    );
+    expect(adminPrivDep.status).toBe(201);
+    const privDepId = ((await adminPrivDep.json()) as TaskDependencyResponse).dependency.id;
+
+    // Make a workspace member who cannot read privProj
+    const member = await signUpUser(h.app, "member19@example.com", "Member 19");
+    await h.db.uow.run(async (repos) => {
+      await repos.memberships.create({
+        id: createSystemIdGenerator().next("mbr"),
+        workspaceId: ws1Id as never,
+        userId: member.userId,
+        role: "member",
+        createdAt: h.clock.now().toISOString(),
+      });
+    });
+
+    const memberPrivCreate = await h.app.request(
+      `http://prood.test/api/v1/tasks/${taskB.id}/dependencies`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: member.jar.toHeader(),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ targetTaskId: privTask.id, type: "blocks" }),
+      },
+    );
+    expect(memberPrivCreate.status).toBe(404);
+
+    // Member cannot probe/delete admin's private dependency -> 404
+    const memberPrivDel = await h.app.request(
+      `http://prood.test/api/v1/tasks/${taskA.id}/dependencies/${privDepId}`,
+      {
+        method: "DELETE",
+        headers: {
+          origin: "http://prood.test",
+          cookie: member.jar.toHeader(),
+        },
+      },
+    );
+    expect(memberPrivDel.status).toBe(404);
+
+    // Viewer & non-viewer member listing dependencies NEVER see CLASSIFIED_DEP_TARGET
+    const memberTaskDeps = await h.app.request(
+      `http://prood.test/api/v1/tasks/${taskA.id}/dependencies`,
+      { headers: { cookie: member.jar.toHeader() } },
+    );
+    expect(memberTaskDeps.status).toBe(200);
+    const memberDepsRaw = await memberTaskDeps.text();
+    expect(memberDepsRaw).not.toContain("CLASSIFIED_DEP_TARGET");
+    expect(memberDepsRaw).not.toContain(privTask.id);
+    const memberDepsParsed = JSON.parse(memberDepsRaw) as TaskDependenciesResponse;
+    expect(memberDepsParsed.blocking).toHaveLength(1);
+
+    const memberProjDeps = await h.app.request(
+      `http://prood.test/api/v1/projects/${pubProjId}/dependencies`,
+      { headers: { cookie: member.jar.toHeader() } },
+    );
+    expect(memberProjDeps.status).toBe(200);
+    const memberProjDepsRaw = await memberProjDeps.text();
+    expect(memberProjDepsRaw).not.toContain("CLASSIFIED_DEP_TARGET");
+    const memberProjDepsBody = JSON.parse(memberProjDepsRaw) as ProjectDependenciesResponse;
+    expect(memberProjDepsBody.dependencies).toHaveLength(2); // A->B and B->C only
+
+    // 9. Delete dependency with idempotency
+    const delRes = await h.app.request(
+      `http://prood.test/api/v1/tasks/${taskA.id}/dependencies/${depABBody.dependency.id}`,
+      {
+        method: "DELETE",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "Idempotency-Key": "dep-del-1",
+        },
+      },
+    );
+    expect(delRes.status).toBe(200);
+    const delBody = (await delRes.json()) as DeleteTaskDependencyResponse;
+    expect(delBody.deletedDependencyId).toBe(depABBody.dependency.id);
+
+    const delReplay = await h.app.request(
+      `http://prood.test/api/v1/tasks/${taskA.id}/dependencies/${depABBody.dependency.id}`,
+      {
+        method: "DELETE",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "Idempotency-Key": "dep-del-1",
+        },
+      },
+    );
+    expect(delReplay.status).toBe(200);
+    expect(((await delReplay.json()) as DeleteTaskDependencyResponse).idempotentReplay).toBe(true);
+
+    // 10. Concurrent opposite dependency race: only one of (X -> Y) and (Y -> X) may succeed!
+    const taskX = await mkTask(admin.jar, pubProjId, "Race X");
+    const taskY = await mkTask(admin.jar, pubProjId, "Race Y");
+    const actor: AuditActorContext = {
+      actorType: "user",
+      userId: admin.userId,
+      channel: "web",
+    };
+    const [r1, r2] = await Promise.all([
+      h.workUseCases.createTaskDependency(actor, taskX.id, {
+        targetTaskId: taskY.id,
+        type: "blocks",
+      }),
+      h.workUseCases.createTaskDependency(actor, taskY.id, {
+        targetTaskId: taskX.id,
+        type: "blocks",
+      }),
+    ]);
+    const okCount = [r1, r2].filter((r) => r.ok).length;
+    const conflictCount = [r1, r2].filter((r) => !r.ok && r.status === 409).length;
+    expect(okCount).toBe(1);
+    expect(conflictCount).toBe(1);
+
+    // 11. Overlapping concurrent idempotent DELETE race: both requests must replay 200 (never 404)
+    const winner = r1.ok ? r1 : r2;
+    if (!winner.ok) throw new Error("expected winner dependency");
+    const winDepId = winner.data.dependency.id;
+    const winAnchorId = winner.data.dependency.blockerTaskId;
+    const [del1, del2] = await Promise.all([
+      h.workUseCases.deleteTaskDependency(actor, winAnchorId, winDepId, {
+        idempotencyKey: "race-del-dep-1",
+      }),
+      h.workUseCases.deleteTaskDependency(actor, winAnchorId, winDepId, {
+        idempotencyKey: "race-del-dep-1",
+      }),
+    ]);
+    expect(del1.ok).toBe(true);
+    expect(del2.ok).toBe(true);
+    if (del1.ok && del2.ok) {
+      const replayFlags = [del1.data.idempotentReplay, del2.data.idempotentReplay].sort();
+      expect(replayFlags).toEqual([false, true]);
+    }
+
+    // 12. Legacy pre-v17 task creation idempotency key replay compatibility (no startOn field in fingerprint)
+    const legacyTask = await mkTask(admin.jar, pubProjId, "Legacy Idemp Task");
+    await h.db.uow.run(async (repos) => {
+      await repos.idempotency.createIfAbsent({
+        actorUserId: admin.userId,
+        operation: "task.create",
+        idempotencyKey: "legacy-pre-v17-key",
+        requestFingerprint: JSON.stringify({
+          assigneeId: null,
+          description: "",
+          dueOn: null,
+          inheritParentProject: false,
+          parentTaskId: null,
+          projectId: pubProjId,
+          statusId: "__default__",
+          title: "Legacy Idemp Task",
+        }),
+        workspaceId: ws1Id as never,
+        projectId: pubProjId as never,
+        targetType: "task",
+        targetId: legacyTask.id,
+        responseJson: JSON.stringify({ taskId: legacyTask.id }),
+        createdAt: h.clock.now().toISOString(),
+      });
+    });
+    const replayLegacy = await h.workUseCases.createTask(actor, pubProjId as never, {
+      title: "Legacy Idemp Task",
+      idempotencyKey: "legacy-pre-v17-key",
+    });
+    expect(replayLegacy.ok).toBe(true);
+    if (replayLegacy.ok) {
+      expect(replayLegacy.data.task.id).toBe(legacyTask.id);
+      expect(replayLegacy.data.idempotentReplay).toBe(true);
+    }
+    // Same key with explicit startOn MUST conflict (409)
+    const conflictLegacy = await h.workUseCases.createTask(actor, pubProjId as never, {
+      title: "Legacy Idemp Task",
+      idempotencyKey: "legacy-pre-v17-key",
+      startOn: "2026-12-01",
+    });
+    expect(conflictLegacy.ok).toBe(false);
+    if (!conflictLegacy.ok) {
+      expect(conflictLegacy.status).toBe(409);
+    }
+  });
+
+  it("exposes symmetric MCP tools for startOn and task dependencies", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "mcp19@example.com", "MCP 19");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    const wsRes = await h.app.request("http://prood.test/api/v1/workspaces", {
+      method: "POST",
+      headers: {
+        origin: "http://prood.test",
+        cookie: admin.jar.toHeader(),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ name: "MCP Schedule WS" }),
+    });
+    const wsId = ((await wsRes.json()) as { workspace: { id: string } }).workspace.id;
+    const projRes = await h.app.request(
+      `http://prood.test/api/v1/workspaces/${wsId}/projects`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ name: "MCP Proj", visibility: "workspace", kind: "general" }),
+      },
+    );
+    const projId = ((await projRes.json()) as { project: { id: string } }).project.id;
+
+    const identityRow = await h.db.kysely
+      .selectFrom("auth_identities")
+      .select("auth_subject")
+      .where("user_id", "=", admin.userId)
+      .executeTakeFirstOrThrow();
+    const adminAuthSubject = identityRow.auth_subject;
+
+    const mcp = createProodMcpServer({
+      resource: "http://prood.test/mcp",
+      trustedOrigins: ["http://prood.test"],
+      uow: h.db.uow,
+      idGenerator: createSystemIdGenerator(),
+      clock: h.clock,
+      tokenVerifier: {
+        verifyBearerToken: async () => ({
+          ok: true as const,
+          token: {
+            subject: adminAuthSubject,
+            clientId: "mcp-test-client",
+            scopes: ["prood:read", "prood:write", "prood:whoami"],
+            audience: "http://prood.test/mcp",
+            issuer: "http://prood.test",
+            expiresAt: Math.floor(h.clock.now().getTime() / 1000) + 3600,
+            email: "mcp19@example.com",
+            emailVerified: true,
+            name: "MCP 19",
+          },
+        }),
+        getProtectedResourceMetadata: () => ({}),
+        getAuthorizationServerMetadata: async () => ({}),
+      },
+    });
+
+    const initRes = await mcp.handleRequest(
+      new Request("http://prood.test/mcp", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-token",
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+            clientInfo: { name: "test", version: "1.0" },
+          },
+        }),
+      }),
+    );
+    expect(initRes.status).toBe(200);
+    const sessionId = initRes.headers.get("mcp-session-id")!;
+    expect(sessionId).toBeTruthy();
+
+    const callTool = async (id: number, name: string, args: Record<string, unknown>) => {
+      const res = await mcp.handleRequest(
+        new Request("http://prood.test/mcp", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer test-token",
+            "mcp-session-id": sessionId,
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id,
+            method: "tools/call",
+            params: { name, arguments: args },
+          }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      const raw = await res.text();
+      const dataLine = raw
+        .split("\n")
+        .find((l) => l.startsWith("data: "));
+      const rpc = JSON.parse(dataLine ? dataLine.slice(6) : raw) as {
+        result?: { isError?: boolean; content: Array<{ text: string }> };
+      };
+      const text = rpc.result?.content[0]?.text ?? raw;
+      let payload: Record<string, unknown>;
+      try {
+        payload = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        throw new Error(`MCP tool ${name} returned non-JSON: ${text}`);
+      }
+      return {
+        isError: Boolean(rpc.result?.isError),
+        payload,
+      };
+    };
+
+    const t1 = await callTool(2, "create_task", {
+      projectRef: projId,
+      title: "MCP Task 1",
+      idempotencyKey: "mcp-t1",
+      startOn: "2026-12-01",
+      dueOn: "2026-12-03",
+    });
+    expect(t1.isError).toBe(false);
+    const t1Id = (t1.payload.task as { id: string; startOn: string }).id;
+    expect((t1.payload.task as { startOn: string }).startOn).toBe("2026-12-01");
+
+    const t2 = await callTool(3, "create_task", {
+      projectRef: projId,
+      title: "MCP Task 2",
+      idempotencyKey: "mcp-t2",
+      startOn: "2026-12-04",
+      dueOn: "2026-12-06",
+    });
+    const t2Id = (t2.payload.task as { id: string }).id;
+
+    // update_task supports startOn & dueOn
+    const upd = await callTool(4, "update_task", {
+      taskId: t1Id,
+      startOn: "2026-12-02",
+      dueOn: "2026-12-04",
+    });
+    expect(upd.isError).toBe(false);
+    expect((upd.payload.task as { startOn: string }).startOn).toBe("2026-12-02");
+
+    // create_task_dependency + list_task_dependencies + delete_task_dependency
+    const createdDep = await callTool(5, "create_task_dependency", {
+      taskRef: t1Id,
+      targetTaskId: t2Id,
+      type: "blocks",
+      idempotencyKey: "mcp-dep-1",
+    });
+    expect(createdDep.isError).toBe(false);
+    const depId = (createdDep.payload.dependency as { id: string }).id;
+
+    const listed = await callTool(6, "list_task_dependencies", { taskRef: t2Id });
+    expect(listed.isError).toBe(false);
+    expect((listed.payload.blockers as Array<{ id: string }>)[0]!.id).toBe(depId);
+
+    const deleted = await callTool(7, "delete_task_dependency", {
+      taskRef: t1Id,
+      dependencyId: depId,
+    });
+    expect(deleted.isError).toBe(false);
+  });
+
+  it("migrates cleanly from v16 to v17 and preserves start_on and task_dependencies across encrypted backup and restore", async () => {
+    const driver = targetDriver();
+    const keyMaterial = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
+    const idGen = createSystemIdGenerator();
+    const wsId = idGen.next("wks");
+    const prjId = idGen.next("prj");
+    const t1Id = idGen.next("tsk");
+    const t2Id = idGen.next("tsk");
+    const depId = idGen.next("dep");
+    const nowIso = "2026-12-02T09:00:00.000Z";
+
+    if (driver === "sqlite") {
+      const dir = mkdtempSync(join(tmpdir(), "prood-19-mig-sqlite-"));
+      extraTempDirs.push(dir);
+      const srcPath = join(dir, "src.sqlite");
+      const dstPath = join(dir, "dst.sqlite");
+      const bakPath = join(dir, "backup.proodbak");
+
+      const srcDb = createSqliteDatabase({ filePath: srcPath });
+      await srcDb.migrate({ targetVersion: 16 });
+      const upgraded = await srcDb.migrate();
+      expect(upgraded).toEqual({ appliedVersions: [17], currentVersion: 17 });
+
+      await srcDb.uow.run(async (repos) => {
+        await repos.workspaces.create({ id: wsId, slug: "mig-19", name: "Mig 19", createdAt: nowIso });
+        await repos.projects.create({
+          id: prjId,
+          workspaceId: wsId,
+          kind: "general",
+          visibility: "workspace",
+          name: "Timeline Mig",
+          description: "",
+          createdAt: nowIso,
+        });
+        await repos.tasks.create({
+          id: t1Id,
+          workspaceId: wsId,
+          projectId: prjId,
+          parentTaskId: null,
+          statusId: null,
+          title: "Phase 1",
+          description: "",
+          assigneeId: null,
+          createdBy: null,
+          startOn: "2026-12-01",
+          dueOn: "2026-12-04",
+          position: 0,
+          sortOrder: "a0",
+          createdAt: nowIso,
+        });
+        await repos.tasks.create({
+          id: t2Id,
+          workspaceId: wsId,
+          projectId: prjId,
+          parentTaskId: null,
+          statusId: null,
+          title: "Phase 2",
+          description: "",
+          assigneeId: null,
+          createdBy: null,
+          startOn: "2026-12-05",
+          dueOn: "2026-12-08",
+          position: 1,
+          sortOrder: "a1",
+          createdAt: nowIso,
+        });
+        await repos.taskDependencies.create({
+          id: depId,
+          workspaceId: wsId,
+          blockerTaskId: t1Id,
+          blockedTaskId: t2Id,
+          createdBy: null,
+          createdAt: nowIso,
+        });
+      });
+
+      await backupSqliteDatabase({
+        sourcePath: srcPath,
+        outputPath: bakPath,
+        encryptionKey: keyMaterial,
+        nextEpoch: idGen.next("epc"),
+      });
+      await srcDb.close();
+
+      await restoreSqliteDatabase({
+        inputPath: bakPath,
+        targetPath: dstPath,
+        decryptionKey: keyMaterial,
+        overwrite: true,
+      });
+
+      const dstDb = createSqliteDatabase({ filePath: dstPath });
+      try {
+        await dstDb.uow.run(async (repos) => {
+          const t1 = await repos.tasks.findById(t1Id);
+          expect(t1?.startOn).toBe("2026-12-01");
+          expect(t1?.dueOn).toBe("2026-12-04");
+          const deps = await repos.taskDependencies.listActiveByWorkspace(wsId);
+          expect(deps).toHaveLength(1);
+          expect(deps[0]!.id).toBe(depId);
+        });
+      } finally {
+        await dstDb.close();
+      }
+    } else {
+      const databaseUrl = process.env.DATABASE_URL!;
+      const srcSchema = `prood_19_src_${Date.now()}_${Math.floor(Math.random() * 1e5)}`;
+      const dstSchema = `prood_19_dst_${Date.now()}_${Math.floor(Math.random() * 1e5)}`;
+      extraSchemas.push(srcSchema, dstSchema);
+
+      await createPostgresSchema(databaseUrl, srcSchema);
+      await createPostgresSchema(databaseUrl, dstSchema);
+
+      const srcDb = createPostgresDatabase({ connectionString: databaseUrl, schema: srcSchema });
+      await srcDb.migrate({ targetVersion: 16 });
+      const upgraded = await srcDb.migrate();
+      expect(upgraded).toEqual({ appliedVersions: [17], currentVersion: 17 });
+
+      await srcDb.uow.run(async (repos) => {
+        await repos.workspaces.create({ id: wsId, slug: "mig-19-pg", name: "Mig 19 PG", createdAt: nowIso });
+        await repos.projects.create({
+          id: prjId,
+          workspaceId: wsId,
+          kind: "general",
+          visibility: "workspace",
+          name: "Timeline Mig PG",
+          description: "",
+          createdAt: nowIso,
+        });
+        await repos.tasks.create({
+          id: t1Id,
+          workspaceId: wsId,
+          projectId: prjId,
+          parentTaskId: null,
+          statusId: null,
+          title: "Phase 1 PG",
+          description: "",
+          assigneeId: null,
+          createdBy: null,
+          startOn: "2026-12-01",
+          dueOn: "2026-12-04",
+          position: 0,
+          sortOrder: "a0",
+          createdAt: nowIso,
+        });
+        await repos.tasks.create({
+          id: t2Id,
+          workspaceId: wsId,
+          projectId: prjId,
+          parentTaskId: null,
+          statusId: null,
+          title: "Phase 2 PG",
+          description: "",
+          assigneeId: null,
+          createdBy: null,
+          startOn: "2026-12-05",
+          dueOn: "2026-12-08",
+          position: 1,
+          sortOrder: "a1",
+          createdAt: nowIso,
+        });
+        await repos.taskDependencies.create({
+          id: depId,
+          workspaceId: wsId,
+          blockerTaskId: t1Id,
+          blockedTaskId: t2Id,
+          createdBy: null,
+          createdAt: nowIso,
+        });
+      });
+
+      const pgTmpDir = mkdtempSync(join(tmpdir(), "prood-19-pg-bak-"));
+      const bakPath = join(pgTmpDir, "backup-pg.enc");
+      const exported = await exportPostgresSchemaSnapshot({
+        connectionString: databaseUrl,
+        schema: srcSchema,
+        outputPath: bakPath,
+        encryptionKey: keyMaterial,
+      });
+      expect(exported.encrypted).toBe(true);
+      await srcDb.close();
+
+      try {
+        const imported = await importPostgresSchemaSnapshot({
+          connectionString: databaseUrl,
+          schema: dstSchema,
+          inputPath: bakPath,
+          decryptionKey: keyMaterial,
+        });
+        expect(imported.encrypted).toBe(true);
+        const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });
+        try {
+          await dstDb.uow.run(async (repos) => {
+            const t1 = await repos.tasks.findById(t1Id);
+            expect(t1?.startOn).toBe("2026-12-01");
+            expect(t1?.dueOn).toBe("2026-12-04");
+            const deps = await repos.taskDependencies.listActiveByWorkspace(wsId);
+            expect(deps).toHaveLength(1);
+            expect(deps[0]!.id).toBe(depId);
+          });
+        } finally {
+          await dstDb.close();
+        }
+      } finally {
+        rmSync(pgTmpDir, { recursive: true, force: true });
+      }
+    }
+  });
+});

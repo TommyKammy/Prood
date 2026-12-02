@@ -1,13 +1,17 @@
 import type {
   ApiErrorResponse,
   CopyTaskRequest,
+  CreateTaskDependencyRequest,
   DeleteAttachmentResponse,
+  DeleteTaskDependencyResponse,
   DeleteTaskResponse,
   ListAttachmentsResponse,
   MoveTaskRequest,
   ProjectMemberDto,
   ProjectMemberListResponse,
   ReorderTaskRequest,
+  TaskDependenciesResponse,
+  TaskDependencyResponse,
   TaskResponse,
   UpdateTaskRequest,
   UploadAttachmentResponse,
@@ -16,6 +20,7 @@ import type {
   AttachmentId,
   AttachmentOwnerType,
   ProjectId,
+  TaskDependencyId,
   TaskPublicId,
   WorkspaceId,
 } from "@prood/domain";
@@ -49,6 +54,28 @@ export const deleteTask = (taskId: TaskPublicId) =>
 
 export const listTaskAttachments = (taskId: TaskPublicId) =>
   apiRequest<ListAttachmentsResponse>(`${taskPath(taskId)}/attachments`);
+
+export const listTaskDependencies = (taskId: TaskPublicId) =>
+  apiRequest<TaskDependenciesResponse>(`${taskPath(taskId)}/dependencies`);
+
+export const createTaskDependency = (
+  taskId: TaskPublicId,
+  body: CreateTaskDependencyRequest,
+) =>
+  apiRequest<TaskDependencyResponse>(
+    `${taskPath(taskId)}/dependencies`,
+    "POST",
+    body,
+  );
+
+export const deleteTaskDependency = (
+  taskId: TaskPublicId,
+  dependencyId: TaskDependencyId,
+) =>
+  apiRequest<DeleteTaskDependencyResponse>(
+    `${taskPath(taskId)}/dependencies/${encodeURIComponent(dependencyId)}`,
+    "DELETE",
+  );
 
 export async function deleteAttachment(
   attachmentId: AttachmentId,

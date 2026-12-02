@@ -2,12 +2,15 @@ import type {
   AttachmentDto,
   ProjectDto,
   RealtimeChangeEventDto,
+  TaskDependencyDto,
+  TaskDependencyType,
   TaskDto,
 } from "@prood/contracts";
 import {
   isValidIsoTimestamp,
   type ProjectId,
   type StatusId,
+  type TaskDependencyId,
   type TaskPublicId,
   type UserId,
 } from "@prood/domain";
@@ -17,10 +20,13 @@ import { el, fieldGroup } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 import {
   copyTask,
+  createTaskDependency,
   deleteAttachment,
   deleteTask,
+  deleteTaskDependency,
   getTask,
   listTaskAttachments,
+  listTaskDependencies,
   loadProjectMembersCached,
   moveTask,
   updateTask,
@@ -124,6 +130,7 @@ interface PaneFields {
   description: HTMLTextAreaElement;
   status: HTMLSelectElement;
   assignee: HTMLSelectElement;
+  start: HTMLInputElement;
   due: HTMLInputElement;
   completedAt: HTMLInputElement;
 }
@@ -161,6 +168,12 @@ export class TaskPaneController {
   private uploadingAttachment = false;
   private attachmentNotice = "";
   private attachmentError = "";
+  private depBlockers: TaskDependencyDto[] = [];
+  private depBlocking: TaskDependencyDto[] = [];
+  private depsLoaded = false;
+  private depsSeq = 0;
+  private depError = "";
+  private addingDep = false;
   private deleteArmed = false;
   private destroyed = false;
 
@@ -232,6 +245,9 @@ export class TaskPaneController {
     const subtasksTriggered = this.applyReconciledTask(res.data.task);
     if (!subtasksTriggered && !this.destroyed && !this.deleted) {
       void this.loadSubtasks();
+    }
+    if (!this.destroyed && !this.deleted) {
+      void this.loadDependencies();
     }
   }
 
@@ -401,7 +417,36 @@ export class TaskPaneController {
       }
       return;
     }
+    if (
+      event.eventType === "task.dependency.created" ||
+      event.eventType === "task.dependency.deleted"
+    ) {
+      void this.loadDependencies();
+      return;
+    }
     const eventTaskId = event.taskId ?? event.task?.id;
+    const hasDeps =
+      this.depBlockers.length > 0 || this.depBlocking.length > 0;
+    if (
+      eventTaskId !== undefined &&
+      eventTaskId !== this.opts.taskId &&
+      hasDeps &&
+      (event.eventType === "task.deleted" ||
+        event.eventType === "task.removed" ||
+        event.eventType === "task.moved" ||
+        this.depBlockers.some(
+          (dep) =>
+            dep.blockerTaskId === eventTaskId ||
+            dep.blockedTaskId === eventTaskId,
+        ) ||
+        this.depBlocking.some(
+          (dep) =>
+            dep.blockerTaskId === eventTaskId ||
+            dep.blockedTaskId === eventTaskId,
+        ))
+    ) {
+      void this.loadDependencies();
+    }
     if (
       event.eventType === "task.deleted" &&
       eventTaskId !== undefined &&
@@ -519,6 +564,7 @@ export class TaskPaneController {
     this.renderForm();
     void this.loadSubtasks();
     void this.loadAttachments();
+    void this.loadDependencies();
     const queued = this.pendingRealtimeEvents;
     this.pendingRealtimeEvents = [];
     for (const event of queued) {
@@ -798,6 +844,14 @@ export class TaskPaneController {
           ]
         : []),
     );
+    const start = el("input", {
+      id: "prood-task-pane-start",
+      cls: "prood-input",
+      type: "date",
+      val: task.startOn ?? "",
+      disabled: fieldsLocked,
+      attrs: { "data-task-pane-start": true },
+    });
     const due = el("input", {
       id: "prood-task-pane-due",
       cls: "prood-input",
@@ -816,8 +870,16 @@ export class TaskPaneController {
       attrs: { "data-task-pane-completed-at": true },
     });
 
-    this.fields = { title, description, status, assignee, due, completedAt };
-    for (const control of [title, description, status, assignee, due, completedAt]) {
+    this.fields = { title, description, status, assignee, start, due, completedAt };
+    for (const control of [
+      title,
+      description,
+      status,
+      assignee,
+      start,
+      due,
+      completedAt,
+    ]) {
       control.addEventListener("input", () => this.markDirty());
       control.addEventListener("change", () => this.markDirty());
     }
@@ -1013,18 +1075,33 @@ export class TaskPaneController {
         el(
           "div",
           { cls: "prood-task-pane-grid" },
+          fieldGroup("prood-task-pane-start", this.t("taskPane.startOn"), start),
           fieldGroup("prood-task-pane-due", this.t("taskPane.dueOn"), due),
-          fieldGroup(
-            "prood-task-pane-completed-at",
-            this.t("taskPane.completedAt"),
-            completedAt,
-            "prood-field",
-            el("div", { cls: "prood-task-pane-row" }, completeToggle),
-          ),
+        ),
+        fieldGroup(
+          "prood-task-pane-completed-at",
+          this.t("taskPane.completedAt"),
+          completedAt,
+          "prood-field",
+          el("div", { cls: "prood-task-pane-row" }, completeToggle),
         ),
         el(
           "div",
           { cls: "prood-task-pane-row" },
+          el("button", {
+            type: "button",
+            cls: "prood-btn-secondary prood-btn-compact",
+            disabled: fieldsLocked,
+            attrs: { "data-task-pane-clear-start": true },
+            text: this.t("taskPane.clearStart"),
+            on: {
+              click: () => {
+                if (this.moving || this.deleted || !this.canWrite) return;
+                start.value = "";
+                this.markDirty();
+              },
+            },
+          }),
           el("button", {
             type: "button",
             cls: "prood-btn-secondary prood-btn-compact",
@@ -1043,6 +1120,8 @@ export class TaskPaneController {
         ),
         el("div", { cls: "prood-task-pane-row" }, copyButton, deleteButton),
         moveForm,
+        el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.dependencies") }),
+        el("div", { attrs: { "data-task-pane-deps": true } }),
         el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.subtasks") }),
         subtaskList,
         subtaskForm,
@@ -1052,10 +1131,190 @@ export class TaskPaneController {
       ),
     );
     this.renderBanners();
+    this.renderDependencies();
     this.renderSubtasks();
     this.renderAttachments();
     this.renderAttachmentUploadSlot();
     void this.populateAssignees();
+  }
+
+  private async loadDependencies(): Promise<void> {
+    if (this.destroyed || this.deleted) return;
+    const seq = ++this.depsSeq;
+    const res = await listTaskDependencies(this.opts.taskId);
+    if (this.destroyed || seq !== this.depsSeq) return;
+    if (!res.ok) {
+      this.depsLoaded = true;
+      this.renderDependencies();
+      return;
+    }
+    this.depsLoaded = true;
+    this.depBlockers = res.data.blockers;
+    this.depBlocking = res.data.blocking;
+    this.renderDependencies();
+  }
+
+  private renderDependencies(): void {
+    if (typeof document === "undefined") return;
+    const host = this.element.querySelector("[data-task-pane-deps]");
+    if (!host) return;
+    const nodes: Array<Node | null> = [];
+    if (this.depError) {
+      nodes.push(
+        el("p", {
+          cls: "prood-error",
+          attrs: { role: "alert", "data-task-pane-dep-error": true },
+          text: this.depError,
+        }),
+      );
+    }
+    const renderDepList = (
+      label: string,
+      items: readonly TaskDependencyDto[],
+      kind: "blocker" | "blocked",
+    ) => {
+      if (items.length === 0) return;
+      nodes.push(el("p", { cls: "prood-count", text: label }));
+      const list = el("ul", { cls: "prood-dep-list" });
+      for (const dep of items) {
+        const otherId = kind === "blocker" ? dep.blockerTaskId : dep.blockedTaskId;
+        const otherKey =
+          kind === "blocker" ? dep.blockerIssueKey : dep.blockedIssueKey;
+        const otherTitle =
+          kind === "blocker" ? dep.blockerTitle : dep.blockedTitle;
+        const text = otherKey
+          ? `${otherKey} ${otherTitle ?? otherId}`
+          : (otherTitle ?? otherId);
+        const li = el(
+          "li",
+          { cls: "prood-dep-item", attrs: { "data-task-pane-dep-id": dep.id } },
+          el("button", {
+            type: "button",
+            cls: "prood-link-btn",
+            text,
+            on: { click: () => this.opts.onOpenTask(otherId) },
+          }),
+          this.canWrite && !this.deleted
+            ? el("button", {
+                type: "button",
+                cls: "prood-btn-secondary prood-btn-compact",
+                attrs: {
+                  "data-task-pane-dep-remove": dep.id,
+                  "aria-label": this.t("taskPane.removeDependency"),
+                },
+                text: "×",
+                on: {
+                  click: () => void this.handleRemoveDependency(dep.id),
+                },
+              })
+            : null,
+        );
+        list.append(li);
+      }
+      nodes.push(list);
+    };
+
+    if (this.depsLoaded && this.depBlockers.length === 0 && this.depBlocking.length === 0) {
+      nodes.push(el("p", { cls: "prood-count", text: this.t("taskPane.noDependencies") }));
+    } else {
+      renderDepList(this.t("taskPane.blockedBy"), this.depBlockers, "blocker");
+      renderDepList(this.t("taskPane.blocks"), this.depBlocking, "blocked");
+    }
+
+    if (this.canWrite && !this.deleted) {
+      const candidates = (this.opts.getTasks?.() ?? []).filter(
+        (candidate) => candidate.id !== this.opts.taskId,
+      );
+      if (candidates.length > 0) {
+        const typeSelect = el(
+          "select",
+          {
+            cls: "prood-select",
+            attrs: { "data-task-pane-dep-type": true },
+          },
+          el("option", { val: "blocked_by", text: this.t("taskPane.blockedBy") }),
+          el("option", { val: "blocks", text: this.t("taskPane.blocks") }),
+        );
+        const targetSelect = el(
+          "select",
+          {
+            cls: "prood-select",
+            attrs: {
+              "data-task-pane-dep-target": true,
+              "aria-label": this.t("taskPane.dependencyTarget"),
+            },
+          },
+          ...candidates.map((candidate) =>
+            el("option", {
+              val: candidate.id,
+              text: candidate.issueKey
+                ? `${candidate.issueKey} ${candidate.title}`
+                : candidate.title,
+            }),
+          ),
+        );
+        const addBtn = el("button", {
+          type: "button",
+          cls: "prood-btn-secondary prood-btn-compact",
+          disabled: this.addingDep,
+          attrs: { "data-task-pane-dep-add": true },
+          text: this.t("taskPane.addDependency"),
+          on: {
+            click: () => {
+              const targetTaskId = targetSelect.value as TaskPublicId;
+              const type = typeSelect.value as TaskDependencyType;
+              if (targetTaskId) {
+                void this.handleAddDependency(targetTaskId, type);
+              }
+            },
+          },
+        });
+        nodes.push(
+          el("div", { cls: "prood-dep-add-row" }, typeSelect, targetSelect, addBtn),
+        );
+      }
+    }
+
+    host.replaceChildren(...nodes.filter((n): n is Node => n !== null));
+  }
+
+  private async handleAddDependency(
+    targetTaskId: TaskPublicId,
+    type: TaskDependencyType,
+  ): Promise<void> {
+    if (!this.canWrite || this.deleted || this.addingDep) return;
+    this.addingDep = true;
+    this.depError = "";
+    this.renderDependencies();
+    const res = await createTaskDependency(this.opts.taskId, {
+      targetTaskId,
+      type,
+    });
+    this.addingDep = false;
+    if (this.destroyed) return;
+    if (!res.ok) {
+      const translated = this.t(res.messageKey as MessageKey);
+      this.depError =
+        translated === res.messageKey ? this.t("error.generic") : translated;
+      this.renderDependencies();
+      return;
+    }
+    await this.loadDependencies();
+  }
+
+  private async handleRemoveDependency(
+    dependencyId: TaskDependencyId,
+  ): Promise<void> {
+    if (!this.canWrite || this.deleted) return;
+    this.depError = "";
+    const res = await deleteTaskDependency(this.opts.taskId, dependencyId);
+    if (this.destroyed) return;
+    if (!res.ok) {
+      this.depError = this.t("error.generic");
+      this.renderDependencies();
+      return;
+    }
+    await this.loadDependencies();
   }
 
   private async loadAttachments(): Promise<void> {
@@ -1583,6 +1842,18 @@ export class TaskPaneController {
       saveButton.disabled = true;
       saveButton.textContent = this.t("taskPane.saving");
     }
+    const startVal = this.fields.start.value || null;
+    const dueVal = this.fields.due.value || null;
+    if (startVal && dueVal && startVal > dueVal) {
+      this.saving = false;
+      if (saveButton) {
+        saveButton.disabled = false;
+        saveButton.textContent = this.t("taskPane.save");
+      }
+      this.error = this.t("error.invalidDateRange");
+      this.renderBanners();
+      return false;
+    }
     const nextAssigneeId = (this.fields.assignee.value || null) as UserId | null;
     const res = await updateTask(this.opts.taskId, {
       title: this.fields.title.value,
@@ -1591,7 +1862,8 @@ export class TaskPaneController {
       ...(nextAssigneeId !== this.state.task.assigneeId
         ? { assigneeId: nextAssigneeId }
         : {}),
-      dueOn: this.fields.due.value || null,
+      startOn: startVal,
+      dueOn: dueVal,
       completedAt: completedAt || null,
       expectedVersion: this.state.baseVersion,
     });

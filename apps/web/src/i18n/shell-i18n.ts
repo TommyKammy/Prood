@@ -1,4 +1,4 @@
-import { DEFAULT_LOCALE, type LocaleCode } from "@prood/domain";
+import { DEFAULT_LOCALE, type LocaleCode } from "@prood/domain/locale";
 import { shellEnMessages, type ShellMessageKey } from "./shell-en.js";
 import type {
   I18nInstance,

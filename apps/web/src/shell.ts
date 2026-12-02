@@ -6,18 +6,18 @@ import type {
   TaskDto,
   WorkspaceSettingsDto,
 } from "@prood/contracts";
-import {
-  isValidEntityId,
-  isValidIsoDate,
-  normalizeDevPrefix,
-  type LocaleCode,
-  type ProjectId,
-  type ProjectVisibility,
-  type StatusId,
-  type TaskPublicId,
-  type WorkspaceId,
-  type WorkspaceRole,
+import type {
+  LocaleCode,
+  ProjectId,
+  ProjectVisibility,
+  StatusId,
+  TaskPublicId,
+  WorkspaceId,
+  WorkspaceRole,
 } from "@prood/domain";
+import { normalizeDevPrefix } from "@prood/domain/dev-projects";
+import { isValidEntityId } from "@prood/domain/id";
+import { isValidIsoDate } from "@prood/domain/iso-date";
 import {
   createProject,
   createTask,
@@ -48,13 +48,30 @@ import type { renderSettingsPanel } from "./settings-panel.js";
 import type { renderBoardView } from "./task-board.js";
 import type { renderTaskListView } from "./task-list.js";
 import type { TaskPaneController } from "./task-pane.js";
+import type { renderTimelineView } from "./timeline-view.js";
 import { applyStoredTheme, getTheme, toggleTheme } from "./theme.js";
 
 const BaseElement =
   typeof HTMLElement !== "undefined" ? HTMLElement : (class {} as typeof HTMLElement);
 
 export type ShellAuthState = "loading" | "authenticated" | "unauthenticated";
-export type ShellView = "list" | "board" | "dashboard" | "notes" | "settings" | "audit";
+const SHELL_VIEWS = [
+  "list",
+  "board",
+  "timeline",
+  "calendar",
+  "dashboard",
+  "notes",
+  "settings",
+  "audit",
+] as const;
+export type ShellView = (typeof SHELL_VIEWS)[number];
+const isScheduleView = (v: ShellView): v is "timeline" | "calendar" =>
+  v === "timeline" || v === "calendar";
+const isTaskPaneView = (v: ShellView): boolean =>
+  v === "list" || v === "board" || isScheduleView(v);
+const isFilterView = (v: ShellView): boolean =>
+  v === "list" || isScheduleView(v);
 
 declare const __PROOD_VIEWS_CSS_PATH__: string;
 
@@ -156,18 +173,9 @@ function parseRouteState(): {
   return {
     workspaceId: (params.get("workspace") as WorkspaceId | null) || null,
     projectId: (params.get("project") as ProjectId | null) || null,
-    view:
-      rawView === "settings"
-        ? "settings"
-        : rawView === "audit"
-          ? "audit"
-          : rawView === "board"
-            ? "board"
-            : rawView === "dashboard"
-              ? "dashboard"
-              : rawView === "notes"
-                ? "notes"
-                : "list",
+    view: SHELL_VIEWS.includes(rawView as ShellView)
+      ? (rawView as ShellView)
+      : "list",
     taskId: isValidEntityId("tsk", taskId) ? (taskId as TaskPublicId) : null,
     filters: parseTaskFilters(params),
   };
@@ -244,6 +252,7 @@ export class ProodShellElement extends BaseElement {
   private renderBoardFn: typeof renderBoardView | null = null;
   private renderDashboardFn: typeof renderDashboardView | null = null;
   private renderKnowledgeFn: typeof renderKnowledgeView | null = null;
+  private renderTimelineFn: typeof renderTimelineView | null = null;
   private taskPane: TaskPaneController | null = null;
   private taskPaneTaskId: TaskPublicId | null = null;
   private taskPaneSeq = 0;
@@ -496,7 +505,7 @@ export class ProodShellElement extends BaseElement {
             onTaskChange: (ev) => {
               this.taskPane?.handleRealtimeEvent(ev);
               return ev.eventType.indexOf("task.") === 0 &&
-                this.activeView === "list" &&
+                isFilterView(this.activeView) &&
                 hasActiveTaskFilters(this.taskFilters)
                 ? "reload"
                 : undefined;
@@ -661,6 +670,30 @@ export class ProodShellElement extends BaseElement {
     });
   }
 
+  private ensureTimeline(): Promise<void> {
+    if (this.renderTimelineFn) return Promise.resolve();
+    return this.loadLazy("tm", async () => {
+      const [mod] = await Promise.all([
+        import("./timeline-view.js"),
+        this.ensureViewMessages(),
+        this.ensureSidebar(),
+      ]);
+      await mod.ensureTimelineFeature();
+      this.renderTimelineFn = mod.renderTimelineView;
+    });
+  }
+
+  private ensureActiveView(): Promise<void> {
+    const v = this.activeView;
+    if (v === "settings") return this.ensureSettingsPanel();
+    if (v === "audit") return this.ensureAuditViewer();
+    if (v === "board") return this.ensureBoard();
+    if (v === "dashboard") return this.ensureDashboard();
+    if (v === "notes") return this.ensureKnowledge();
+    if (isScheduleView(v)) return this.ensureTimeline();
+    return this.ensureTaskList();
+  }
+
   private async ensureTaskPane(taskId: TaskPublicId): Promise<void> {
     const project = this.projects.find((p) => p.id === this.activeProjectId);
     if (!project || this.activeTaskId !== taskId) return;
@@ -702,7 +735,7 @@ export class ProodShellElement extends BaseElement {
     this.taskPane.element.hidden =
       this.authState !== "authenticated" ||
       this.isSpecialRoute() ||
-      (this.activeView !== "list" && this.activeView !== "board");
+      !isTaskPaneView(this.activeView);
     this.appendChild(this.taskPane.element);
   }
 
@@ -805,7 +838,7 @@ export class ProodShellElement extends BaseElement {
       return;
     }
     if (
-      this.activeView === "list" &&
+      isFilterView(this.activeView) &&
       this.activeProjectId &&
       hasActiveTaskFilters(this.taskFilters)
     ) {
@@ -847,7 +880,7 @@ export class ProodShellElement extends BaseElement {
       void this.ensureTaskList();
     }
     this.syncUrlState();
-    if (this.activeView === "list" && this.activeProjectId) {
+    if (isFilterView(this.activeView) && this.activeProjectId) {
       void this.loadProjectData(this.activeProjectId);
     } else {
       this.render();
@@ -1174,8 +1207,7 @@ export class ProodShellElement extends BaseElement {
       }
       return;
     }
-    if (this.activeView === "board") void this.ensureBoard();
-    else if (this.activeView === "list") void this.ensureTaskList();
+    void this.ensureActiveView();
     if (previousView !== "audit" && route.view === "audit") {
       void this.ensureAuditViewer(true);
     }
@@ -1240,17 +1272,7 @@ export class ProodShellElement extends BaseElement {
       listProjects(workspaceId),
       getWorkspaceSettings(workspaceId),
       this.ensureViewMessages(),
-      this.activeView === "settings"
-        ? this.ensureSettingsPanel()
-        : this.activeView === "audit"
-          ? this.ensureAuditViewer()
-          : this.activeView === "board"
-            ? this.ensureBoard()
-            : this.activeView === "dashboard"
-              ? this.ensureDashboard()
-              : this.activeView === "notes"
-                ? this.ensureKnowledge()
-                : this.ensureTaskList(),
+      this.ensureActiveView(),
     ]);
     if (seq !== this.workspaceDataSeq || this.activeWorkspaceId !== workspaceId) {
       return;
@@ -1319,7 +1341,7 @@ export class ProodShellElement extends BaseElement {
       this.taskStatusDraft = project.statuses[0]?.id ?? "";
     }
     const useFilter =
-      this.activeView === "list" && hasActiveTaskFilters(this.taskFilters);
+      isFilterView(this.activeView) && hasActiveTaskFilters(this.taskFilters);
 
     const [tasksRes, devRes] = await Promise.all([
       listProjectTasks(projectId, useFilter ? this.taskFilters : undefined),
@@ -1449,16 +1471,9 @@ export class ProodShellElement extends BaseElement {
       if (this.activeWorkspaceId) {
         void this.loadWorkspaceData(this.activeWorkspaceId);
       }
-    } else if (view === "board") {
-      void this.ensureBoard();
-      if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
-    } else if (view === "dashboard") {
-      void this.ensureDashboard();
-    } else if (view === "notes") {
-      void this.ensureKnowledge();
     } else if (view !== "audit") {
-      void this.ensureTaskList();
-      if (view === "list" && this.activeProjectId) {
+      void this.ensureActiveView();
+      if (isTaskPaneView(view) && this.activeProjectId) {
         void this.loadProjectData(this.activeProjectId);
       }
     }
@@ -1802,8 +1817,7 @@ export class ProodShellElement extends BaseElement {
     }
     if (this.taskPane) {
       this.taskPane.element.hidden =
-        !hasWorkspace ||
-        (this.activeView !== "list" && this.activeView !== "board");
+        !hasWorkspace || !isTaskPaneView(this.activeView);
     }
 
     root.innerHTML = "";
@@ -1844,7 +1858,7 @@ export class ProodShellElement extends BaseElement {
       { cls: "prood-nav", attrs: { "aria-label": t("aria.mainNavigation") } },
       ...(hasWorkspace
         ? [
-            ...(["list", "board", "dashboard", "notes", "settings", "audit"] as const).map((view) =>
+            ...SHELL_VIEWS.map((view) =>
               el("button", {
                 cls:
                   this.activeView === view
@@ -2117,6 +2131,40 @@ export class ProodShellElement extends BaseElement {
                   { cls: "prood-empty" },
                   el("p", { text: t("project.selectPrompt") }),
                 ),
+          );
+        }
+      } else if (isScheduleView(this.activeView)) {
+        const activeProj =
+          this.projects.find((p) => p.id === this.activeProjectId) ?? null;
+        if (activeProj && !this.renderTimelineFn) {
+          void this.ensureTimeline();
+          content.appendChild(el("p", { cls: "prood-count", text: t("auth.loading") }));
+        } else if (activeProj && this.renderTimelineFn) {
+          content.appendChild(
+            this.renderTimelineFn({
+              mode: this.activeView,
+              project: activeProj,
+              tasks: this.tasks,
+              workspaceTimezone: this.workspaceSettings?.timezone ?? "UTC",
+              canWrite: activeProj.myRole === "admin" || activeProj.myRole === "member",
+              i18n: this.i18n,
+              filters: this.taskFilters,
+              onFiltersChange: (f) => this.setTaskFilters(f),
+              onResetFilters: () => this.setTaskFilters({ ...DEFAULT_TASK_FILTERS }),
+              onSelectTask: (taskId) => void this.openTaskPane(taskId),
+              onTaskUpdated: (task) => void this.handlePaneTaskSaved(task),
+              onConflictReload: () => {
+                if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
+              },
+            }),
+          );
+        } else {
+          content.appendChild(
+            el(
+              "section",
+              { cls: "prood-empty" },
+              el("p", { text: t("project.selectPrompt") }),
+            ),
           );
         }
       } else if (this.activeView === "dashboard") {

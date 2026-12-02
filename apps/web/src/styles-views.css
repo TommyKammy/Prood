@@ -1144,7 +1144,420 @@ dialog.prood-search-dialog::backdrop {
   border: 1px solid var(--prood-danger, #dc2626);
 }
 
+/* TaskPane dependencies */
+.prood-dep-list {
+  list-style: none;
+  margin: 0 0 0.5rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.prood-dep-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--prood-border, #e5e7eb);
+  border-radius: 6px;
+}
+
+.prood-dep-add-row {
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 0.75rem;
+}
+
+/* Timeline & Calendar schedule views */
+.prood-schedule {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-height: 460px;
+}
+
+.prood-schedule-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.prood-schedule-toolbar-group,
+.prood-schedule-zoom-group {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.prood-schedule-zoom-btn.is-active,
+.prood-schedule-toolbar .prood-btn.is-active {
+  background: var(--prood-accent-subtle, rgba(59, 130, 246, 0.14));
+  border-color: var(--prood-accent, #2563eb);
+  font-weight: 600;
+}
+
+.prood-schedule-notice {
+  padding: 0.5rem 0.75rem;
+  border-radius: 6px;
+  border: 1px solid var(--prood-border, #e5e7eb);
+  background: var(--prood-surface-subtle, rgba(148, 163, 184, 0.12));
+  font-size: 0.875rem;
+}
+
+.prood-timeline-split {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  border: 1px solid var(--prood-border, #e5e7eb);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--prood-surface, #ffffff);
+}
+
+.prood-timeline-rail {
+  border-inline-end: 1px solid var(--prood-border, #e5e7eb);
+  display: flex;
+  flex-direction: column;
+}
+
+.prood-timeline-rail-head {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  padding: 0 0.75rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  border-bottom: 1px solid var(--prood-border, #e5e7eb);
+}
+
+.prood-timeline-rail-row {
+  height: 38px;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--prood-border, #e5e7eb);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 38px;
+}
+
+.prood-timeline-rail-row.is-critical {
+  border-inline-start: 3px solid var(--prood-danger, #dc2626);
+}
+
+.prood-timeline-rail-btn {
+  width: 100%;
+  height: 100%;
+  padding: 0 0.65rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  font-size: 0.8125rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.prood-timeline-scroller {
+  overflow-x: auto;
+  position: relative;
+  cursor: grab;
+}
+
+.prood-timeline-scroller.is-panning {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.prood-timeline-canvas {
+  position: relative;
+}
+
+.prood-timeline-axis {
+  position: relative;
+  height: 36px;
+  border-bottom: 1px solid var(--prood-border, #e5e7eb);
+}
+
+.prood-timeline-tick {
+  position: absolute;
+  top: 0;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  padding-inline-start: 0.35rem;
+  font-size: 0.75rem;
+  border-inline-start: 1px solid var(--prood-border, #e5e7eb);
+  white-space: nowrap;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.prood-timeline-tick.is-today {
+  font-weight: 700;
+  color: var(--prood-accent, #2563eb);
+}
+
+.prood-timeline-lanes {
+  position: relative;
+}
+
+.prood-timeline-lane-row {
+  position: absolute;
+  inset-inline: 0;
+  border-bottom: 1px solid var(--prood-border, #e5e7eb);
+  box-sizing: border-box;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 38px;
+}
+
+.prood-timeline-today-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--prood-accent, #2563eb);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.prood-timeline-bar {
+  position: absolute;
+  top: 6px;
+  height: 26px;
+  border-radius: 6px;
+  background: var(--prood-accent, #2563eb);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  padding: 0 0.5rem;
+  box-sizing: border-box;
+  font-size: 0.75rem;
+  cursor: move;
+  z-index: 2;
+  user-select: none;
+}
+
+.prood-timeline-bar.is-critical {
+  background: var(--prood-danger, #dc2626);
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.25);
+}
+
+.prood-timeline-bar.is-completed {
+  opacity: 0.7;
+}
+
+.prood-timeline-bar.is-dragging {
+  opacity: 0.85;
+  z-index: 4;
+}
+
+.prood-timeline-bar:focus-visible {
+  outline: 2px solid var(--prood-focus, #1d4ed8);
+  outline-offset: 2px;
+}
+
+.prood-timeline-bar-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.prood-timeline-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: ew-resize;
+}
+
+.prood-timeline-handle-start {
+  left: 0;
+}
+
+.prood-timeline-handle-end {
+  right: 0;
+}
+
+.prood-timeline-unscheduled-btn {
+  position: absolute;
+  top: 6px;
+  height: 26px;
+  padding: 0 0.5rem;
+  font-size: 0.75rem;
+  border-radius: 6px;
+  border: 1px dashed var(--prood-border, #94a3b8);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.prood-timeline-deps {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.prood-timeline-dep-path {
+  fill: none;
+  stroke: var(--prood-muted, #64748b);
+  stroke-width: 1.5;
+}
+
+.prood-timeline-dep-path.is-critical {
+  stroke: var(--prood-danger, #dc2626);
+  stroke-width: 2.25;
+}
+
+.prood-timeline-dep-path.is-violated {
+  stroke: #d97706;
+  stroke-dasharray: 4 3;
+  stroke-width: 2;
+}
+
+.prood-timeline-dep-marker {
+  fill: var(--prood-muted, #64748b);
+}
+
+.prood-timeline-dep-marker.is-critical {
+  fill: var(--prood-danger, #dc2626);
+}
+
+.prood-timeline-dep-marker.is-violated {
+  fill: #d97706;
+}
+
+/* Calendar month grid */
+.prood-calendar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.prood-calendar-heading {
+  font-size: 1rem;
+  min-width: 10rem;
+  text-align: center;
+}
+
+.prood-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  border-top: 1px solid var(--prood-border, #e5e7eb);
+  border-inline-start: 1px solid var(--prood-border, #e5e7eb);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.prood-calendar-weekday {
+  padding: 0.45rem 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-align: center;
+  border-inline-end: 1px solid var(--prood-border, #e5e7eb);
+  border-bottom: 1px solid var(--prood-border, #e5e7eb);
+}
+
+.prood-calendar-day {
+  min-height: 96px;
+  padding: 0.35rem;
+  border-inline-end: 1px solid var(--prood-border, #e5e7eb);
+  border-bottom: 1px solid var(--prood-border, #e5e7eb);
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
+.prood-calendar-day.is-outside {
+  opacity: 0.55;
+}
+
+.prood-calendar-day.is-today {
+  background: var(--prood-accent-subtle, rgba(59, 130, 246, 0.1));
+}
+
+.prood-calendar-day.is-drop-target {
+  outline: 2px dashed var(--prood-accent, #2563eb);
+  outline-offset: -2px;
+}
+
+.prood-calendar-day-num {
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.prood-calendar-day-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.prood-calendar-chip {
+  width: 100%;
+  text-align: start;
+  padding: 0.2rem 0.35rem;
+  border: 0;
+  border-radius: 4px;
+  background: var(--prood-accent, #2563eb);
+  color: #ffffff;
+  font-size: 0.75rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.prood-calendar-chip.is-completed {
+  opacity: 0.7;
+}
+
+.prood-calendar-unscheduled {
+  border: 1px solid var(--prood-border, #e5e7eb);
+  border-radius: 8px;
+  padding: 0.65rem 0.75rem;
+}
+
+.prood-calendar-unscheduled-title {
+  margin: 0 0 0.45rem;
+  font-size: 0.875rem;
+}
+
+.prood-calendar-unscheduled-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.prood-calendar-unscheduled-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+@supports not (content-visibility: auto) {
+  .prood-timeline-rail-row,
+  .prood-timeline-lane-row,
+  .prood-calendar-day {
+    contain: layout style paint;
+  }
+}
+
 @media (max-width: 720px) {
+  .prood-timeline-split {
+    grid-template-columns: 140px minmax(0, 1fr);
+  }
+
   .prood-knowledge {
     grid-template-columns: 1fr;
   }

@@ -614,4 +614,24 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS note_revisions_note_version_idx ON note_revisions (note_id, version)`,
     ],
   },
+  {
+    version: 17,
+    name: "0017_task_schedule_dependencies",
+    statements: [
+      `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS start_on TEXT`,
+      `CREATE TABLE IF NOT EXISTS task_dependencies (
+        id TEXT NOT NULL PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        blocker_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        blocked_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        CHECK (blocker_task_id <> blocked_task_id),
+        UNIQUE (blocker_task_id, blocked_task_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS task_dependencies_workspace_idx ON task_dependencies (workspace_id, created_at, id)`,
+      `CREATE INDEX IF NOT EXISTS task_dependencies_blocker_idx ON task_dependencies (blocker_task_id)`,
+      `CREATE INDEX IF NOT EXISTS task_dependencies_blocked_idx ON task_dependencies (blocked_task_id)`,
+    ],
+  },
 ];

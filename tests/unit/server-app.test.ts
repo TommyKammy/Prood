@@ -414,6 +414,16 @@ describe("@prood/server Web-Standard app", () => {
             listRevisions: async () => [],
             findRevisionById: async () => null,
           },
+          taskDependencies: {
+            create: async () => {
+              throw new Error("not implemented");
+            },
+            findById: async () => null,
+            findByPair: async () => null,
+            listActiveByWorkspace: async () => [],
+            listByTaskIds: async () => [],
+            delete: async () => false,
+          },
         }),
     };
 

@@ -5,10 +5,13 @@ import {
   type TaskPublicId,
   type UserId,
 } from "./id.js";
+import { isValidIsoDate } from "./iso-date.js";
 import {
   DEFAULT_WORKSPACE_TIMEZONE,
   isValidIanaTimezone,
 } from "./timezone.js";
+
+export { isValidIsoDate };
 
 export const TASK_DUE_BUCKETS = [
   "overdue",
@@ -37,55 +40,12 @@ export const TASK_ASSIGNEE_UNASSIGNED_TOKEN = "unassigned" as const;
 /** Filter token resolving to the requesting actor's `userId`. */
 export const TASK_ASSIGNEE_ME_TOKEN = "me" as const;
 
-const TASK_DUE_BUCKET_SET = new Set<string>(TASK_DUE_BUCKETS);
-const TASK_COMPLETION_FILTER_SET = new Set<string>(TASK_COMPLETION_FILTERS);
+const TASK_DUE_BUCKET_SET = /*#__PURE__*/ new Set<string>(TASK_DUE_BUCKETS);
+const TASK_COMPLETION_FILTER_SET = /*#__PURE__*/ new Set<string>(TASK_COMPLETION_FILTERS);
 
-const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_TIMESTAMP_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-](\d{2}):(\d{2}))$/;
 const MS_PER_DAY = 86_400_000;
-
-function isLeapYear(year: number): boolean {
-  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-}
-
-function daysInMonth(year: number, month: number): number {
-  switch (month) {
-    case 2:
-      return isLeapYear(year) ? 29 : 28;
-    case 4:
-    case 6:
-    case 9:
-    case 11:
-      return 30;
-    default:
-      return 31;
-  }
-}
-
-/**
- * Validates a `YYYY-MM-DD` calendar date. Rejects malformed strings and
- * impossible dates such as `2026-02-29` or `2026-04-31`.
- */
-export function isValidIsoDate(value: string): boolean {
-  if (typeof value !== "string") {
-    return false;
-  }
-  const match = ISO_DATE_PATTERN.exec(value);
-  if (!match) {
-    return false;
-  }
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  if (month < 1 || month > 12) {
-    return false;
-  }
-  if (day < 1 || day > daysInMonth(year, month)) {
-    return false;
-  }
-  return true;
-}
 
 /**
  * Validates a `YYYY-MM-DDTHH:mm:ss(.sss...)?(Z|[+-]HH:MM)` timestamp with a

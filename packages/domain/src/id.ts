@@ -18,6 +18,7 @@ export const PUBLIC_ENTITY_PREFIXES = [
   "att",
   "not",
   "nrv",
+  "dep",
 ] as const;
 
 export type PublicEntityPrefix = (typeof PUBLIC_ENTITY_PREFIXES)[number];
@@ -43,6 +44,7 @@ export type PasswordResetTokenId = EntityId<"prt">;
 export type AttachmentId = EntityId<"att">;
 export type NoteId = EntityId<"not">;
 export type NoteRevisionId = EntityId<"nrv">;
+export type TaskDependencyId = EntityId<"dep">;
 
 const TIMESTAMP_LENGTH = 10;
 const RANDOM_LENGTH = 16;

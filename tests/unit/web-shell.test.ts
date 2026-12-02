@@ -445,6 +445,7 @@ function makeTask(
     parentTaskId: null,
     assigneeId: null,
     createdBy: null,
+    startOn: null,
     dueOn: null,
     completedAt: null,
     position: byte,

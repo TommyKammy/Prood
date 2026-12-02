@@ -64,6 +64,7 @@ function makeTaskDto(
     assigneeId: null,
     assigneeDisplayName: null,
     createdBy: null,
+    startOn: null,
     dueOn: null,
     completedAt: null,
     position,

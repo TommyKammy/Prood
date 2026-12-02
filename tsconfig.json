@@ -15,6 +15,7 @@
     { "path": "packages/integrations/storage" },
     { "path": "packages/features/dashboard" },
     { "path": "packages/features/knowledge" },
+    { "path": "packages/features/timeline" },
     { "path": "apps/worker" },
     { "path": "apps/server" },
     { "path": "apps/web" }

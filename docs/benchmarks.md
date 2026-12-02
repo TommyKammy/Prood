@@ -72,3 +72,31 @@ Dataset: **2 workspaces**, **4 projects** (general + development, workspace + pr
 - **Encrypted Backup, Full-Table Restore, Unfinalized Guards & SSE `resync`**: `tests/contracts/stage2-16-backup-restore.test.ts` (both SQLite and PostgreSQL 16/18) + `tests/unit/backup-restore.test.ts`.
 - **Cross-Cutting Initial-Release Playwright E2E**: `tests/e2e/stage2-16-release-journey.spec.ts` (real Chromium against both SQLite embedded-worker and PostgreSQL separate-worker topologies: bootstrap admin → workspace → invites → custom status → Web task create → concurrent MCP `start_task` contention → Board / right-fixed `TaskPane` / URL-filtered List / GridStack+ECharts Dashboard / Audit Viewer parity → Viewer/private/deleted/`sys:entry`/disabled-user isolation → encrypted backup/restore + `prood restore finalize` + live browser SSE `resync` + zero key collisions + zero CSP/console/page errors).
 - **Deployment & Recovery Runbook**: `docs/deployment-and-recovery.md`, `deploy/sqlite/`, `deploy/postgres/`, `Dockerfile`.
+
+### Stage 3 PR 19 — Timeline / Calendar & Task Dependencies
+
+Measured on 2026-12-02 (Apple M3 Ultra, macOS arm64, Node.js v22.23.0, schema `v17`, Chromium via Playwright) via `pnpm measure:shell` and `tests/e2e/stage3-19-timeline-calendar.spec.ts` on both SQLite (local file WAL) and PostgreSQL:
+
+#### 1. Common Web Shell Critical-Path Transfer (Lazy `@prood/feature-timeline` Excluded)
+
+| Asset | Raw (B) | Gzip-9 (B) | Brotli-11 (B) |
+|---|---:|---:|---:|
+| `index.html` | 372 | 250 | 157 |
+| `assets/shell-NQRV64A5.js` | 44,511 | 10,699 | 9,662 |
+| Eager chunks (8 chunks, incl. `src/i18n/shell-en.ts` = 1,309 B) | 7,818 | 4,182 | 3,568 |
+| `assets/shell-PK4VMN5C.css` | 3,479 | 1,219 | 1,001 |
+| **TOTAL** | **56,180** | **16,350** | **14,388** |
+
+- **Hard Gate (`<= 16,384 B` gzip)**: **PASS** (`16,350 B`, `34 B` headroom; Brotli `14,388 B`). `@prood/feature-timeline/browser` and `apps/web/src/timeline-view.ts` remain dynamically imported outside the eager shell critical path (verified by `pnpm check:boundaries` and Playwright network assertions).
+
+#### 2. Timeline Render, Pan & Zoom Benchmark (Fixed 250-Task + 80-Dependency Dataset)
+
+Dataset: **1 project**, **250 scheduled tasks** (1–5 day spans staggered across 40 days), **80 directed `blocks` dependencies** forming an 81-task critical-path chain, real Chromium DOM + SVG connector rendering + next-frame paint (`requestAnimationFrame`), zero CSP / console / page errors:
+
+| Metric | SQLite (Local WAL) | PostgreSQL (PG 16) | Notes |
+|---|---:|---:|---|
+| Initial Timeline render (lazy chunk + API fetch + 250 bars + 80 SVG edges) | `174.18 ms` | `467.47 ms` | Cold first open of Timeline view |
+| Horizontal pan (`prev` / `next`, `n = 6`, p50 / max) | `124.62 ms` / `133.74 ms` | `118.40 ms` / `133.45 ms` | Includes Playwright click + full re-render + paint |
+| Zoom switch (`week` / `month` / `day`, `n = 5`, p50 / max) | `117.56 ms` / `133.86 ms` | `116.83 ms` / `134.22 ms` | Includes Playwright click + full re-render + paint |
+
+- **Reproducible E2E & Benchmark Spec**: `tests/e2e/stage3-19-timeline-calendar.spec.ts` (`[PR19_TIMELINE_BENCH]`).
