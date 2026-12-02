@@ -64,6 +64,7 @@ import {
   reorderProjectViewTabs,
   taskFiltersToViewTabFilters,
   updateProjectViewTab,
+  viewKindSupportsFilters,
   viewTabFiltersToTaskFilters,
 } from "./project-view-tabs.js";
 import type { RealtimeController } from "./realtime.js";
@@ -2569,7 +2570,11 @@ export class ShellWorkspaceRuntime {
       this.routeExplicitView = false;
     }
     this.activeProjectId = projectId;
-    if (switchToList) this.activeView = "list";
+    if (switchToList) {
+      this.activeView = "list";
+      this.activeCustomViewTabId = null;
+      this.allowDefaultViewTab = false;
+    }
     this.clearFeedback();
     this.syncUrlState();
     this.syncRealtime();
@@ -2652,7 +2657,8 @@ export class ShellWorkspaceRuntime {
     const res = await createProjectViewTab(projectId, {
       name,
       viewKind: this.viewTabKindDraft,
-      ...(this.viewTabSaveFilters
+      ...(this.viewTabSaveFilters &&
+      viewKindSupportsFilters(this.viewTabKindDraft)
         ? { filters: taskFiltersToViewTabFilters(this.taskFilters) }
         : {}),
       isDefault: this.viewTabMakeDefault,

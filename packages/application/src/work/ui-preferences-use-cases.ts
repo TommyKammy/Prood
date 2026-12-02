@@ -81,6 +81,25 @@ const PROJECT_VIEW_FILTER_KEYS = new Set([
   "includeSubtasks",
 ]);
 
+function viewKindSupportsTaskFilters(viewKind: ProjectViewKind): boolean {
+  return (
+    viewKind === "list" ||
+    viewKind === "board" ||
+    viewKind === "timeline" ||
+    viewKind === "calendar"
+  );
+}
+
+function hasNonEmptyViewTabFilters(filters: ProjectViewTabFilterDto): boolean {
+  return (
+    (filters.status !== undefined && filters.status.length > 0) ||
+    (filters.assignee !== undefined && filters.assignee.length > 0) ||
+    (filters.dueBucket !== undefined && filters.dueBucket.length > 0) ||
+    (filters.completion !== undefined && filters.completion !== "all") ||
+    filters.includeSubtasks === false
+  );
+}
+
 function toUserUiPreferencesDto(
   record: UserUiPreferencesRecord | null,
 ): UserUiPreferencesDto {
@@ -472,10 +491,21 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const viewKind = input.viewKind as ProjectViewKind;
-      const filters = sanitizeProjectViewTabFilters(input.filters);
-      if (filters === null) {
+      const rawFilters = sanitizeProjectViewTabFilters(input.filters);
+      if (rawFilters === null) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      if (
+        !viewKindSupportsTaskFilters(viewKind) &&
+        hasNonEmptyViewTabFilters(rawFilters)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const filters: ProjectViewTabFilterDto = viewKindSupportsTaskFilters(
+        viewKind,
+      )
+        ? rawFilters
+        : {};
       if (
         input.isDefault !== undefined &&
         typeof input.isDefault !== "boolean"
@@ -709,6 +739,22 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
             currentVersion: existing.version,
           });
         }
+        const effectiveViewKind: ProjectViewKind =
+          (input.viewKind as ProjectViewKind | undefined) ?? existing.viewKind;
+        const effectiveFilters: ProjectViewTabFilterDto =
+          filters !== undefined ? filters : existing.filters;
+        if (
+          !viewKindSupportsTaskFilters(effectiveViewKind) &&
+          hasNonEmptyViewTabFilters(effectiveFilters)
+        ) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        const nextFilters =
+          filters !== undefined
+            ? viewKindSupportsTaskFilters(effectiveViewKind)
+              ? filters
+              : {}
+            : undefined;
 
         const nowIso = deps.clock.now().toISOString();
         if (input.isDefault === true && !existing.isDefault) {
@@ -720,7 +766,7 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
           ...(input.viewKind !== undefined
             ? { viewKind: input.viewKind as ProjectViewKind }
             : {}),
-          ...(filters !== undefined ? { filters } : {}),
+          ...(nextFilters !== undefined ? { filters: nextFilters } : {}),
           ...(input.isDefault !== undefined
             ? { isDefault: input.isDefault }
             : {}),

@@ -1771,4 +1771,86 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       locale: null,
     });
   });
+
+  it("rejects non-empty task filters on dashboard and notes view tabs while allowing unfiltered ones", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(
+      h.app,
+      "dashboard-tab-admin@example.com",
+      "Dashboard Tab Admin",
+    );
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(
+        admin.userId,
+        true,
+        h.clock.now().toISOString(),
+      );
+    });
+    const workspaceId = await createWorkspace(h, admin.jar, "Tab Filter WS");
+    const projectId = await createProject(h, admin.jar, workspaceId, "Tab Filter Project");
+
+    // Creating dashboard or notes tabs with active task filters is rejected (400).
+    for (const kind of ["dashboard", "notes"] as const) {
+      const rejected = await api(h, admin.jar, "POST", `/api/v1/projects/${projectId}/views`, {
+        name: `Filtered ${kind}`,
+        viewKind: kind,
+        filters: { completion: "incomplete", assignee: ["me"] },
+      });
+      expect(rejected.status).toBe(400);
+
+      // Creating without filters succeeds.
+      const created = await createTab(h, admin.jar, projectId, {
+        name: `Clean ${kind}`,
+        viewKind: kind,
+      });
+      expect(created.tab.filters).toEqual({});
+
+      // Updating an existing dashboard/notes tab with active task filters is rejected (400).
+      const rejectedUpdate = await api(
+        h,
+        admin.jar,
+        "PATCH",
+        `/api/v1/projects/${projectId}/views/${created.tab.id}`,
+        {
+          filters: { dueBucket: ["overdue"] },
+          expectedVersion: created.tab.version,
+        },
+      );
+      expect(rejectedUpdate.status).toBe(400);
+    }
+
+    // Switching a filtered list tab to dashboard without clearing filters is also rejected (400).
+    const filteredList = await createTab(h, admin.jar, projectId, {
+      name: "Filtered List",
+      viewKind: "list",
+      filters: { completion: "incomplete" },
+    });
+    const invalidKindSwitch = await api(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/projects/${projectId}/views/${filteredList.tab.id}`,
+      {
+        viewKind: "dashboard",
+        expectedVersion: filteredList.tab.version,
+      },
+    );
+    expect(invalidKindSwitch.status).toBe(400);
+
+    // Clearing filters while switching to dashboard succeeds cleanly.
+    const validKindSwitch = await api<ProjectViewTabResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/projects/${projectId}/views/${filteredList.tab.id}`,
+      {
+        viewKind: "dashboard",
+        filters: {},
+        expectedVersion: filteredList.tab.version,
+      },
+    );
+    expect(validKindSwitch.status).toBe(200);
+    expect(validKindSwitch.data.tab.viewKind).toBe("dashboard");
+    expect(validKindSwitch.data.tab.filters).toEqual({});
+  });
 });

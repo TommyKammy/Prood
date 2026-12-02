@@ -1511,4 +1511,128 @@ describe("ShellWorkspaceRuntime view-tab & workspace locale regressions", () => 
     ).searchParams;
     expect(updatedQuery.get("completion")).toBe("completed");
   });
+
+  it("disables filter saving for dashboard/notes view kinds and clears custom tab selection on same-project switchToList", async () => {
+    const { win, host, container, runtime } = createRuntimeHost();
+    const prjA = "prj_00000000000000000000000001" as ProjectId;
+    const tabId = "vtb_00000000000000000000000041" as ProjectViewTabId;
+    const savedBoard = viewTab(1, {
+      id: tabId,
+      projectId: prjA,
+      name: "Filtered Board",
+      viewKind: "board",
+      filters: {
+        completion: "incomplete",
+        includeSubtasks: true,
+      },
+      position: 0,
+    });
+
+    const createPayloads: Array<Record<string, unknown>> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith(`/api/v1/workspaces/${wksId}/projects`)) {
+        return jsonResponse({
+          contractVersion: 1,
+          projects: [{ ...project(), id: prjA, name: "Alpha" }],
+        });
+      }
+      if (url.startsWith(`/api/v1/workspaces/${wksId}/settings`)) {
+        return jsonResponse({
+          contractVersion: 1,
+          settings: {
+            workspaceId: wksId,
+            defaultLocale: "en",
+            devProjectsEnabled: false,
+            timezone: "UTC",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+        });
+      }
+      if (url.includes("/tasks")) {
+        return jsonResponse({ contractVersion: 1, tasks: [] });
+      }
+      if (url.includes("/members")) {
+        return jsonResponse({ contractVersion: 1, members: [] });
+      }
+      if (url.includes("/dev-settings")) {
+        return jsonResponse({ contractVersion: 1, dev: null });
+      }
+      if (url === `/api/v1/projects/${prjA}/views` && init?.method === "POST") {
+        const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+        createPayloads.push(body);
+        return jsonResponse({ contractVersion: 1, tab: savedBoard }, 201);
+      }
+      if (url === `/api/v1/projects/${prjA}/views`) {
+        return jsonResponse({ contractVersion: 1, tabs: [savedBoard] });
+      }
+      return jsonResponse({ contractVersion: 1 });
+    }) as typeof fetch;
+
+    const profile: MeResponse = {
+      contractVersion: 1,
+      user: {
+        id: usrId,
+        email: "search-tab@prood.test",
+        displayName: "Search Tab User",
+        isInstanceAdmin: true,
+      },
+      memberships: [
+        {
+          membershipId: "mbr_00000000000000000000000013" as MembershipId,
+          workspaceId: wksId,
+          workspaceSlug: "main",
+          workspaceName: "Main",
+          role: "admin",
+        },
+      ],
+      preferences: {
+        theme: "light",
+        sidebarWidth: 240,
+        sidebarCollapsed: false,
+        locale: null,
+        updatedAt: null,
+      },
+    };
+    host.sessionProfile = profile;
+    await runtime.applySession(profile);
+
+    // 1. Select custom board tab -> URL has viewTab.
+    container.querySelector<HTMLButtonElement>(`[data-custom-view-tab="${tabId}"]`)!.click();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(new URLSearchParams(win.location.search).get("viewTab")).toBe(tabId);
+
+    // Creating a dashboard tab while filtered MUST disable save-filters checkbox and omit filters.
+    container.querySelector<HTMLButtonElement>("[data-add-view-tab]")!.click();
+    const kindSelect = container.querySelector<HTMLSelectElement>("[data-view-tab-kind-select]")!;
+    const saveFiltersBox = container.querySelector<HTMLInputElement>("[data-view-tab-save-filters]")!;
+    const nameInput = container.querySelector<HTMLInputElement>("[data-view-tab-name-input]")!;
+    expect(saveFiltersBox.disabled).toBe(false);
+    kindSelect.value = "dashboard";
+    kindSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(saveFiltersBox.disabled).toBe(true);
+    expect(saveFiltersBox.checked).toBe(false);
+    nameInput.value = "Metrics";
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    container
+      .querySelector<HTMLFormElement>("[data-view-tab-form]")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    expect(createPayloads).toHaveLength(1);
+    expect(createPayloads[0]!.viewKind).toBe("dashboard");
+    expect(createPayloads[0]!.filters).toBeUndefined();
+
+    // 2. Same-project search switch (selectProject(prjA, true, true)) MUST clear viewTab from URL.
+    await (
+      runtime as unknown as {
+        selectProject: (
+          id: ProjectId,
+          switchToList?: boolean,
+          preserveHighlight?: boolean,
+        ) => Promise<void>;
+      }
+    ).selectProject(prjA, true, true);
+    expect(runtime.getActiveView()).toBe("list");
+    expect(new URLSearchParams(win.location.search).get("viewTab")).toBeNull();
+  });
 });

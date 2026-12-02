@@ -90,6 +90,16 @@ function splitFilterTokens(value: string): string[] {
   return unique;
 }
 
+/** Returns true when a project view kind honors saved task filters. */
+export function viewKindSupportsFilters(kind: ProjectViewKind): boolean {
+  return (
+    kind === "list" ||
+    kind === "board" ||
+    kind === "timeline" ||
+    kind === "calendar"
+  );
+}
+
 /** Converts a persisted tab filter into the list/board/timeline `TaskFilterState`. */
 export function viewTabFiltersToTaskFilters(
   filters: ProjectViewTabFilterDto | undefined,
@@ -398,13 +408,31 @@ export function renderProjectViewTabs(
           },
         },
       });
+      const initialSupportsFilters = viewKindSupportsFilters(opts.kindDraft);
+      const saveFiltersCheck = el("input", {
+        type: "checkbox",
+        checked: initialSupportsFilters && opts.saveFilters,
+        disabled: !initialSupportsFilters,
+        attrs: { "data-view-tab-save-filters": true },
+        on: {
+          change: () => opts.onSaveFiltersChange(saveFiltersCheck.checked),
+        },
+      });
       const kindSelect = el("select", {
         id: "prood-view-tab-kind",
         cls: "prood-select",
         attrs: { "data-view-tab-kind-select": true },
         on: {
-          change: () =>
-            opts.onKindChange(kindSelect.value as ProjectViewKind),
+          change: () => {
+            const nextKind = kindSelect.value as ProjectViewKind;
+            opts.onKindChange(nextKind);
+            const supports = viewKindSupportsFilters(nextKind);
+            saveFiltersCheck.disabled = !supports;
+            if (!supports && saveFiltersCheck.checked) {
+              saveFiltersCheck.checked = false;
+              opts.onSaveFiltersChange(false);
+            }
+          },
         },
       });
       for (const kind of PROJECT_VIEW_KINDS) {
@@ -416,14 +444,6 @@ export function renderProjectViewTabs(
           }),
         );
       }
-      const saveFiltersCheck = el("input", {
-        type: "checkbox",
-        checked: opts.saveFilters,
-        attrs: { "data-view-tab-save-filters": true },
-        on: {
-          change: () => opts.onSaveFiltersChange(saveFiltersCheck.checked),
-        },
-      });
       const defaultCheck = el("input", {
         type: "checkbox",
         checked: opts.makeDefault,
