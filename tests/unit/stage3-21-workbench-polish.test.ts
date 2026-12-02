@@ -1400,4 +1400,115 @@ describe("ShellWorkspaceRuntime view-tab & workspace locale regressions", () => 
     expect(container.querySelector(`[data-custom-view-tab="${tabB.id}"]`)).not.toBeNull();
     expect(container.querySelector(`[data-custom-view-tab="${tabA.id}"]`)).toBeNull();
   });
+
+  it("reconciles activeView and taskFilters when reloadViewTabs refreshes an updated active tab", async () => {
+    const { host, container, runtime } = createRuntimeHost();
+    const prjA = "prj_00000000000000000000000001" as ProjectId;
+    const tabId = "vtb_00000000000000000000000031" as ProjectViewTabId;
+    let currentTab = viewTab(1, {
+      id: tabId,
+      projectId: prjA,
+      name: "Live Board",
+      viewKind: "board",
+      filters: {
+        completion: "incomplete",
+        includeSubtasks: true,
+      },
+      position: 0,
+    });
+
+    const taskRequestUrls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith(`/api/v1/workspaces/${wksId}/projects`)) {
+        return jsonResponse({
+          contractVersion: 1,
+          projects: [{ ...project(), id: prjA, name: "Alpha" }],
+        });
+      }
+      if (url.startsWith(`/api/v1/workspaces/${wksId}/settings`)) {
+        return jsonResponse({
+          contractVersion: 1,
+          settings: {
+            workspaceId: wksId,
+            defaultLocale: "en",
+            devProjectsEnabled: false,
+            timezone: "UTC",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+        });
+      }
+      if (url.includes("/tasks")) {
+        taskRequestUrls.push(url);
+        return jsonResponse({ contractVersion: 1, tasks: [] });
+      }
+      if (url.includes("/members")) {
+        return jsonResponse({ contractVersion: 1, members: [] });
+      }
+      if (url.includes("/dev-settings")) {
+        return jsonResponse({ contractVersion: 1, dev: null });
+      }
+      if (url === `/api/v1/projects/${prjA}/views`) {
+        return jsonResponse({ contractVersion: 1, tabs: [currentTab] });
+      }
+      return jsonResponse({ contractVersion: 1 });
+    }) as typeof fetch;
+
+    const profile: MeResponse = {
+      contractVersion: 1,
+      user: {
+        id: usrId,
+        email: "reconcile-tabs@prood.test",
+        displayName: "Reconcile Tabs User",
+        isInstanceAdmin: true,
+      },
+      memberships: [
+        {
+          membershipId: "mbr_00000000000000000000000012" as MembershipId,
+          workspaceId: wksId,
+          workspaceSlug: "main",
+          workspaceName: "Main",
+          role: "admin",
+        },
+      ],
+      preferences: {
+        theme: "light",
+        sidebarWidth: 240,
+        sidebarCollapsed: false,
+        locale: null,
+        updatedAt: null,
+      },
+    };
+    host.sessionProfile = profile;
+    await runtime.applySession(profile);
+
+    container.querySelector<HTMLButtonElement>(`[data-custom-view-tab="${tabId}"]`)!.click();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(runtime.getActiveView()).toBe("board");
+
+    // Simulate a remote update changing viewKind -> "list" and completion -> "completed".
+    currentTab = viewTab(2, {
+      id: tabId,
+      projectId: prjA,
+      name: "Live Board",
+      viewKind: "list",
+      filters: {
+        completion: "completed",
+        includeSubtasks: true,
+      },
+      position: 0,
+      version: 2,
+    });
+    taskRequestUrls.length = 0;
+    await (runtime as unknown as { reloadViewTabs: (force?: boolean) => Promise<void> }).reloadViewTabs(true);
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(runtime.getActiveView()).toBe("list");
+    expect(taskRequestUrls.length).toBeGreaterThan(0);
+    const updatedQuery = new URL(
+      taskRequestUrls[taskRequestUrls.length - 1]!,
+      "http://prood.test",
+    ).searchParams;
+    expect(updatedQuery.get("completion")).toBe("completed");
+  });
 });

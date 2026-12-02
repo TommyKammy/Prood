@@ -212,6 +212,17 @@ function hasActiveTaskFilters(filters: TaskFilterState): boolean {
   );
 }
 
+function sameTaskFilters(a: TaskFilterState, b: TaskFilterState): boolean {
+  return (
+    a.status === b.status &&
+    a.assignee === b.assignee &&
+    a.dueBucket === b.dueBucket &&
+    a.completion === b.completion &&
+    a.includeSubtasks === b.includeSubtasks &&
+    a.asOfDate === b.asOfDate
+  );
+}
+
 function parseRouteState(): {
   workspaceId: WorkspaceId | null;
   projectId: ProjectId | null;
@@ -2408,14 +2419,18 @@ export class ShellWorkspaceRuntime {
           if (useFilter && this.activeView === "board") {
             shouldReload = true;
           }
-        } else if (
-          !hasActiveTaskFilters(this.taskFilters) &&
-          hasActiveTaskFilters(viewTabFiltersToTaskFilters(matchedTab.filters))
-        ) {
-          this.activeView = matchedTab.viewKind;
-          this.taskFilters = viewTabFiltersToTaskFilters(matchedTab.filters);
-          this.syncUrlState();
-          shouldReload = true;
+        } else {
+          const nextFilters = viewTabFiltersToTaskFilters(matchedTab.filters);
+          if (
+            this.activeView !== matchedTab.viewKind ||
+            !sameTaskFilters(this.taskFilters, nextFilters)
+          ) {
+            this.activeView = matchedTab.viewKind;
+            this.taskFilters = nextFilters;
+            this.syncUrlState();
+            void this.ensureActiveView();
+            shouldReload = true;
+          }
         }
       }
     }
@@ -2817,14 +2832,35 @@ export class ShellWorkspaceRuntime {
     }
     this.viewTabsLoading = false;
     this.viewTabsLoadedFor = projectId;
+    let shouldReloadProject = false;
     if (res.ok) {
       this.viewTabs = sortViewTabs(res.data.tabs);
       this.viewTabsError = "";
-      if (
-        this.activeCustomViewTabId &&
-        !this.viewTabs.some((tab) => tab.id === this.activeCustomViewTabId)
-      ) {
-        this.activeCustomViewTabId = null;
+      if (this.activeCustomViewTabId) {
+        const activeTab = this.viewTabs.find(
+          (tab) => tab.id === this.activeCustomViewTabId,
+        );
+        if (!activeTab) {
+          const wasFilteredBoard =
+            this.activeView === "board" && hasActiveTaskFilters(this.taskFilters);
+          this.activeCustomViewTabId = null;
+          this.syncUrlState();
+          if (wasFilteredBoard) {
+            shouldReloadProject = true;
+          }
+        } else {
+          const nextFilters = viewTabFiltersToTaskFilters(activeTab.filters);
+          if (
+            this.activeView !== activeTab.viewKind ||
+            !sameTaskFilters(this.taskFilters, nextFilters)
+          ) {
+            this.activeView = activeTab.viewKind;
+            this.taskFilters = nextFilters;
+            this.syncUrlState();
+            void this.ensureActiveView();
+            shouldReloadProject = true;
+          }
+        }
       }
     } else {
       this.viewTabsError =
@@ -2833,6 +2869,9 @@ export class ShellWorkspaceRuntime {
           : "";
     }
     this.render();
+    if (shouldReloadProject) {
+      void this.loadProjectData(projectId);
+    }
   }
 
   private async handleCreateProject(): Promise<void> {
