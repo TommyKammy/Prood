@@ -12,6 +12,8 @@ import type {
   LocaleCode,
   MembershipId,
   NamespaceId,
+  NoteId,
+  NoteRevisionId,
   OutboxId,
   PasswordResetTokenId,
   ProjectId,
@@ -913,6 +915,110 @@ export interface AttachmentRepository {
   deleteDeletingRow(id: AttachmentId): Promise<boolean>;
 }
 
+export interface NoteRecord {
+  id: NoteId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId | null;
+  title: string;
+  icon: string | null;
+  docJson: string;
+  searchText: string;
+  version: number;
+  createdBy: UserId | null;
+  updatedBy: UserId | null;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
+export interface NoteRevisionRecord {
+  id: NoteRevisionId;
+  noteId: NoteId;
+  workspaceId: WorkspaceId;
+  version: number;
+  title: string;
+  docJson: string;
+  createdBy: UserId | null;
+  createdAt: string;
+}
+
+export interface CreateNoteRecordInput {
+  id: NoteId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId | null;
+  title: string;
+  icon: string | null;
+  docJson: string;
+  searchText: string;
+  createdBy: UserId | null;
+  createdAt: string;
+}
+
+export interface UpdateNoteRecordInput {
+  id: NoteId;
+  expectedVersion: number;
+  title: string;
+  icon: string | null;
+  docJson: string;
+  searchText: string;
+  updatedBy: UserId | null;
+  updatedAt: string;
+}
+
+export type UpdateNoteRecordResult =
+  | { ok: true; record: NoteRecord }
+  | { ok: false; reason: "VERSION_CONFLICT"; currentVersion: number }
+  | { ok: false; reason: "NOT_FOUND" };
+
+export type SoftDeleteNoteResult =
+  | { ok: true; record: NoteRecord }
+  | { ok: false; reason: "VERSION_CONFLICT"; currentVersion: number }
+  | { ok: false; reason: "NOT_FOUND" };
+
+export interface CreateNoteRevisionInput {
+  id: NoteRevisionId;
+  noteId: NoteId;
+  workspaceId: WorkspaceId;
+  version: number;
+  title: string;
+  docJson: string;
+  createdBy: UserId | null;
+  createdAt: string;
+}
+
+export interface NoteRepository {
+  create(input: CreateNoteRecordInput): Promise<NoteRecord>;
+  findById(id: NoteId): Promise<NoteRecord | null>;
+  findByIds(ids: readonly NoteId[]): Promise<NoteRecord[]>;
+  listVisible(input: {
+    workspaceId: WorkspaceId;
+    allowedProjectIds: readonly ProjectId[];
+    projectId?: ProjectId | null;
+    includeDeleted?: boolean;
+    limit?: number;
+  }): Promise<NoteRecord[]>;
+  searchVisible(input: {
+    workspaceId: WorkspaceId;
+    allowedProjectIds: readonly ProjectId[];
+    projectId?: ProjectId | null;
+    query: string;
+    limit?: number;
+  }): Promise<NoteRecord[]>;
+  updateWithVersion(input: UpdateNoteRecordInput): Promise<UpdateNoteRecordResult>;
+  softDelete(input: {
+    id: NoteId;
+    expectedVersion?: number;
+    updatedBy: UserId | null;
+    deletedAt: string;
+  }): Promise<SoftDeleteNoteResult>;
+  createRevision(input: CreateNoteRevisionInput): Promise<NoteRevisionRecord>;
+  listRevisions(noteId: NoteId, limit?: number): Promise<NoteRevisionRecord[]>;
+  findRevisionById(
+    noteId: NoteId,
+    revisionId: NoteRevisionId,
+  ): Promise<NoteRevisionRecord | null>;
+}
+
 export interface InstanceSettingsRepository {
   get(): Promise<InstanceSettingsRecord>;
   lockForUpdate?(): Promise<void>;
@@ -1068,6 +1174,7 @@ export interface TransactionRepositories {
   readonly workspaceInvitations: WorkspaceInvitationRepository;
   readonly passwordResetTokens: PasswordResetTokenRepository;
   readonly attachments: AttachmentRepository;
+  readonly notes: NoteRepository;
 }
 
 /**

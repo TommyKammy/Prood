@@ -1517,6 +1517,11 @@ export async function startNodeServer(): Promise<void> {
     ...(attachmentLimits.maxBytes !== undefined
       ? { attachmentMaxBytes: attachmentLimits.maxBytes }
       : {}),
+    ...(process.env.PROOD_NOTE_MAX_BYTES &&
+    Number.isSafeInteger(Number(process.env.PROOD_NOTE_MAX_BYTES)) &&
+    Number(process.env.PROOD_NOTE_MAX_BYTES) > 0
+      ? { noteMaxBytes: Number(process.env.PROOD_NOTE_MAX_BYTES) }
+      : {}),
   });
 
   const rootApp = new Hono();

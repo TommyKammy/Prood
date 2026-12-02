@@ -1,0 +1,921 @@
+import { docToJSON, type Doc, type PageInfo } from "@nobita/core";
+import {
+  defineNobitaEditor,
+  type MediaUrlKind,
+  type NobitaChangeDetail,
+  type NobitaEditorElement,
+  type NobitaPageOpenDetail,
+  type NobitaTheme,
+} from "@nobita/element";
+import { ja as nobitaJa } from "@nobita/element/locales/ja";
+import type {
+  DeleteNoteResponse,
+  ListNoteRevisionsResponse,
+  ListNotesResponse,
+  NoteDto,
+  NotePageSuggestionsResponse,
+  NoteResolvedPageDto,
+  NoteResponse,
+  NoteRevisionSummaryDto,
+  NoteSummaryDto,
+  SearchNotesResponse,
+  UploadAttachmentResponse,
+} from "@prood/contracts";
+import {
+  parseAttachmentProxyPath,
+  RESTRICTED_PAGE_PLACEHOLDER,
+  type LocaleCode,
+  type NoteId,
+  type NoteRevisionId,
+  type ProjectId,
+  type TaskPublicId,
+  type WorkspaceId,
+} from "@prood/domain";
+
+export interface KnowledgeViewOptions {
+  workspaceId: WorkspaceId;
+  projectId: ProjectId | null;
+  canWrite: boolean;
+  locale: LocaleCode;
+  t: (key: string, params?: Record<string, string | number>) => string;
+  onOpenTask?: (taskId: TaskPublicId) => void;
+}
+
+export interface KnowledgeViewController {
+  element: HTMLElement;
+  destroy(): void;
+  handleRealtimeEvent(): void;
+}
+
+type ApiResult<T> =
+  | { ok: true; status: number; data: T }
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      messageKey: string;
+      currentVersion?: number;
+    };
+
+function newIdempotencyKey(): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+async function fetchJson<T>(
+  url: string,
+  init: RequestInit = {},
+): Promise<ApiResult<T>> {
+  try {
+    const res = await fetch(url, {
+      credentials: "same-origin",
+      ...init,
+      headers: {
+        ...(init.body && !(init.body instanceof FormData)
+          ? { "content-type": "application/json" }
+          : {}),
+        ...(init.headers ?? {}),
+      },
+    });
+    const text = await res.text();
+    let parsed: Record<string, unknown> = {};
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        parsed = {};
+      }
+    }
+    if (res.ok) {
+      return { ok: true, status: res.status, data: parsed as unknown as T };
+    }
+    const errObj =
+      parsed.error && typeof parsed.error === "object"
+        ? (parsed.error as Record<string, unknown>)
+        : {};
+    return {
+      ok: false,
+      status: res.status,
+      code: typeof errObj.code === "string" ? errObj.code : "INTERNAL_ERROR",
+      messageKey:
+        typeof errObj.messageKey === "string"
+          ? errObj.messageKey
+          : "error.generic",
+      ...(typeof errObj.currentVersion === "number"
+        ? { currentVersion: errObj.currentVersion }
+        : {}),
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      code: "INTERNAL_ERROR",
+      messageKey: "error.generic",
+    };
+  }
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  cls?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function currentEditorTheme(): NobitaTheme {
+  if (typeof document === "undefined") return "light";
+  const t = document.documentElement.dataset.theme;
+  return t === "dark" ? "dark" : "light";
+}
+
+export function createKnowledgeView(
+  options: KnowledgeViewOptions,
+): KnowledgeViewController {
+  defineNobitaEditor();
+
+  const root = el("section", "prood-knowledge");
+  root.setAttribute("data-knowledge-view", "true");
+
+  let destroyed = false;
+  let notes: NoteSummaryDto[] = [];
+  let activeNote: NoteDto | null = null;
+  let revisions: NoteRevisionSummaryDto[] = [];
+  let historyOpen = false;
+  let searchQuery = "";
+  let saving = false;
+  let dirty = false;
+  let conflictCurrentVersion: number | null = null;
+  let statusText = "";
+  let errorText = "";
+  let toastText = "";
+  let deleteArmed = false;
+  let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  let loadListSeq = 0;
+  let loadNoteSeq = 0;
+  let pendingDoc: Doc | null = null;
+  let editorEl: NobitaEditorElement | null = null;
+  let applyingRemoteDoc = false;
+
+  const resolvedPageMap = new Map<string, NoteResolvedPageDto>();
+
+  // Layout containers
+  const sidebar = el("aside", "prood-knowledge-sidebar");
+  const sidebarHeader = el("div", "prood-knowledge-sidebar-header");
+  const searchInput = el("input", "prood-input prood-knowledge-search");
+  searchInput.type = "search";
+  searchInput.placeholder = options.t("knowledge.searchPlaceholder");
+  searchInput.setAttribute("data-knowledge-search", "true");
+  searchInput.setAttribute("aria-label", options.t("knowledge.searchPlaceholder"));
+
+  const createBtn = el("button", "prood-btn prood-btn-primary", options.t("knowledge.newNote"));
+  createBtn.type = "button";
+  createBtn.setAttribute("data-knowledge-create", "true");
+  createBtn.hidden = !options.canWrite;
+
+  sidebarHeader.append(searchInput, createBtn);
+  const noteListHost = el("div", "prood-knowledge-list");
+  noteListHost.setAttribute("data-knowledge-list", "true");
+  sidebar.append(sidebarHeader, noteListHost);
+
+  const mainPane = el("div", "prood-knowledge-main");
+  const toolbar = el("div", "prood-knowledge-toolbar");
+  const statusBadge = el("span", "prood-count prood-knowledge-status");
+  statusBadge.setAttribute("data-knowledge-save-status", "true");
+
+  const saveBtn = el("button", "prood-btn", options.t("knowledge.save"));
+  saveBtn.type = "button";
+  saveBtn.setAttribute("data-knowledge-save", "true");
+  saveBtn.hidden = !options.canWrite;
+
+  const historyBtn = el("button", "prood-btn", options.t("knowledge.history"));
+  historyBtn.type = "button";
+  historyBtn.setAttribute("data-knowledge-history-toggle", "true");
+
+  const deleteBtn = el("button", "prood-btn prood-btn-danger", options.t("knowledge.delete"));
+  deleteBtn.type = "button";
+  deleteBtn.setAttribute("data-knowledge-delete", "true");
+  deleteBtn.hidden = !options.canWrite;
+
+  toolbar.append(statusBadge, saveBtn, historyBtn, deleteBtn);
+
+  const bannerHost = el("div", "prood-knowledge-banners");
+  const toastHost = el("div", "prood-knowledge-toast-host");
+  const editorHost = el("div", "prood-knowledge-editor-host");
+  const historyHost = el("aside", "prood-knowledge-history");
+  historyHost.hidden = true;
+  historyHost.setAttribute("data-knowledge-revisions", "true");
+
+  const bodyRow = el("div", "prood-knowledge-body-row");
+  bodyRow.append(editorHost, historyHost);
+  mainPane.append(toolbar, bannerHost, toastHost, bodyRow);
+
+  root.append(sidebar, mainPane);
+
+  function clearSaveTimer(): void {
+    if (saveTimer !== null) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+  }
+
+  function showToast(message: string): void {
+    toastText = message;
+    renderToast();
+    if (toastTimer !== null) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastText = "";
+      if (!destroyed) renderToast();
+    }, 5000);
+  }
+
+  function renderToast(): void {
+    toastHost.replaceChildren();
+    if (!toastText) return;
+    const toast = el("div", "prood-notice prood-knowledge-toast", toastText);
+    toast.setAttribute("role", "status");
+    toast.setAttribute("data-knowledge-toast", "true");
+    toastHost.append(toast);
+  }
+
+  function renderStatus(): void {
+    if (!activeNote) {
+      statusBadge.textContent = "";
+      saveBtn.disabled = true;
+      historyBtn.disabled = true;
+      deleteBtn.disabled = true;
+      return;
+    }
+    historyBtn.disabled = false;
+    deleteBtn.disabled = !options.canWrite || saving;
+    saveBtn.disabled = !options.canWrite || saving || conflictCurrentVersion !== null;
+
+    if (conflictCurrentVersion !== null) {
+      statusBadge.textContent = options.t("knowledge.conflictStatus", {
+        version: conflictCurrentVersion,
+      });
+    } else if (saving) {
+      statusBadge.textContent = options.t("knowledge.saving");
+    } else if (dirty) {
+      statusBadge.textContent = options.t("knowledge.unsaved");
+    } else if (statusText) {
+      statusBadge.textContent = statusText;
+    } else {
+      statusBadge.textContent = `v${activeNote.version}`;
+    }
+    deleteBtn.textContent = deleteArmed
+      ? options.t("knowledge.deleteConfirm")
+      : options.t("knowledge.delete");
+  }
+
+  function renderBanners(): void {
+    bannerHost.replaceChildren();
+    if (errorText) {
+      const err = el("p", "prood-auth-feedback", errorText);
+      err.setAttribute("role", "alert");
+      err.setAttribute("data-knowledge-error", "true");
+      bannerHost.append(err);
+    }
+    if (conflictCurrentVersion !== null && activeNote) {
+      const box = el("div", "prood-conflict-banner prood-knowledge-conflict");
+      box.setAttribute("role", "alert");
+      box.setAttribute("data-knowledge-conflict", "true");
+      const msg = el(
+        "span",
+        undefined,
+        options.t("knowledge.conflictMessage", {
+          version: conflictCurrentVersion,
+        }),
+      );
+      const reloadBtn = el("button", "prood-btn prood-btn-primary", options.t("knowledge.reloadLatest"));
+      reloadBtn.type = "button";
+      reloadBtn.setAttribute("data-knowledge-conflict-reload", "true");
+      reloadBtn.addEventListener("click", () => {
+        if (activeNote) void openNote(activeNote.id);
+      });
+      const openHistoryBtn = el("button", "prood-btn", options.t("knowledge.viewHistory"));
+      openHistoryBtn.type = "button";
+      openHistoryBtn.setAttribute("data-knowledge-conflict-history", "true");
+      openHistoryBtn.addEventListener("click", () => {
+        historyOpen = true;
+        historyHost.hidden = false;
+        if (activeNote) void loadRevisions(activeNote.id);
+      });
+      box.append(msg, reloadBtn, openHistoryBtn);
+      bannerHost.append(box);
+    }
+  }
+
+  function renderNoteList(): void {
+    noteListHost.replaceChildren();
+    if (notes.length === 0) {
+      const empty = el("p", "prood-count", options.t("knowledge.emptyList"));
+      empty.setAttribute("data-knowledge-empty", "true");
+      noteListHost.append(empty);
+      return;
+    }
+    const ul = el("ul", "prood-knowledge-note-items");
+    for (const item of notes) {
+      const li = el("li");
+      const btn = el(
+        "button",
+        `prood-knowledge-note-btn${activeNote?.id === item.id ? " is-active" : ""}`,
+      );
+      btn.type = "button";
+      btn.setAttribute("data-knowledge-note-id", item.id);
+      const titleSpan = el("span", "prood-knowledge-note-title", item.title || "Untitled");
+      const metaSpan = el("span", "prood-count", `v${item.version}`);
+      btn.append(titleSpan, metaSpan);
+      btn.addEventListener("click", () => {
+        if (activeNote?.id === item.id && conflictCurrentVersion === null) return;
+        void openNote(item.id);
+      });
+      li.append(btn);
+      ul.append(li);
+    }
+    noteListHost.append(ul);
+  }
+
+  function renderHistory(): void {
+    historyHost.replaceChildren();
+    if (!historyOpen || !activeNote) {
+      historyHost.hidden = true;
+      return;
+    }
+    historyHost.hidden = false;
+    const header = el("div", "prood-knowledge-history-header");
+    header.append(el("h3", "prood-view-subtitle", options.t("knowledge.history")));
+    const closeBtn = el("button", "prood-btn", "×");
+    closeBtn.type = "button";
+    closeBtn.setAttribute("aria-label", options.t("knowledge.closeHistory"));
+    closeBtn.addEventListener("click", () => {
+      historyOpen = false;
+      historyHost.hidden = true;
+    });
+    header.append(closeBtn);
+    historyHost.append(header);
+
+    if (revisions.length === 0) {
+      historyHost.append(el("p", "prood-count", options.t("knowledge.noRevisions")));
+      return;
+    }
+
+    const list = el("ul", "prood-knowledge-revision-list");
+    for (const rev of revisions) {
+      const li = el("li", "prood-knowledge-revision-item");
+      const info = el("div", "prood-knowledge-revision-info");
+      info.append(
+        el("strong", undefined, `v${rev.version} — ${rev.title}`),
+        el("span", "prood-count", rev.createdAt),
+      );
+      li.append(info);
+      if (options.canWrite) {
+        const restoreBtn = el("button", "prood-btn", options.t("knowledge.restore"));
+        restoreBtn.type = "button";
+        restoreBtn.setAttribute("data-knowledge-restore-revision", rev.id);
+        restoreBtn.setAttribute("data-knowledge-restore-version", String(rev.version));
+        restoreBtn.addEventListener("click", () => {
+          void handleRestoreRevision(rev.id);
+        });
+        li.append(restoreBtn);
+      }
+      list.append(li);
+    }
+    historyHost.append(list);
+  }
+
+  function strictSanitizeMediaUrl(url: string, _kind: MediaUrlKind): string | null {
+    // ADR-0004 §3.2: Only canonical same-origin attachment proxy paths are permitted.
+    return parseAttachmentProxyPath(url) !== null ? url : null;
+  }
+
+  function handleBlockedMediaUrl(_url: string, _kind: MediaUrlKind): void {
+    showToast(options.t("knowledge.externalImageBlocked"));
+  }
+
+  function mountEditorForNote(note: NoteDto): void {
+    editorHost.replaceChildren();
+    editorEl = null;
+
+    const ed = document.createElement("nobita-editor") as NobitaEditorElement;
+    ed.setAttribute("data-knowledge-editor", "true");
+    ed.setAttribute("theme", currentEditorTheme());
+    ed.setAttribute("min-height", "420px");
+    if (!options.canWrite) {
+      ed.setAttribute("readonly", "");
+    }
+    if (options.locale === "ja") {
+      ed.dictionary = nobitaJa;
+    }
+
+    ed.sanitizeMediaUrl = strictSanitizeMediaUrl;
+    ed.onBlockedMediaUrl = handleBlockedMediaUrl;
+
+    ed.uploadImage = async (file: File) => {
+      const current = activeNote;
+      if (!current) {
+        throw new Error("No active note");
+      }
+      const form = new FormData();
+      form.set("workspaceId", current.workspaceId);
+      form.set("ownerType", "note");
+      form.set("ownerId", current.id);
+      form.set("filename", file.name || "image");
+      form.set("file", file, file.name || "image");
+
+      const res = await fetchJson<UploadAttachmentResponse>("/api/v1/attachments", {
+        method: "POST",
+        headers: {
+          "X-Prood-Upload": "1",
+          "Idempotency-Key": newIdempotencyKey(),
+        },
+        body: form,
+      });
+      if (!res.ok) {
+        showToast(options.t("knowledge.uploadFailed"));
+        throw new Error(res.code);
+      }
+      return { src: res.data.attachment.url, alt: res.data.attachment.filename };
+    };
+
+    ed.pageProvider = {
+      search: async (query: string): Promise<PageInfo[]> => {
+        const res = await fetchJson<NotePageSuggestionsResponse>(
+          `/api/v1/workspaces/${encodeURIComponent(options.workspaceId)}/pages/suggest?q=${encodeURIComponent(query)}`,
+        );
+        if (!res.ok) return [];
+        const items: PageInfo[] = [];
+        for (const page of res.data.pages) {
+          resolvedPageMap.set(page.id, {
+            id: page.id,
+            title: page.title,
+            ...(page.icon ? { icon: page.icon } : {}),
+            kind: page.kind,
+          });
+          items.push({
+            id: page.id,
+            title: page.title,
+            ...(page.icon ? { icon: page.icon } : {}),
+          });
+        }
+        return items;
+      },
+    };
+
+    ed.resolvePage = (pageId: string): PageInfo => {
+      const authorized = resolvedPageMap.get(pageId);
+      if (authorized) {
+        return {
+          id: authorized.id,
+          title: authorized.title,
+          ...(authorized.icon ? { icon: authorized.icon } : {}),
+        };
+      }
+      return {
+        id: pageId,
+        title: RESTRICTED_PAGE_PLACEHOLDER,
+      };
+    };
+
+    ed.addEventListener("nobita-page-open", (ev: Event) => {
+      const detail = (ev as CustomEvent<NobitaPageOpenDetail>).detail;
+      if (!detail?.pageId) return;
+      if (detail.pageId.startsWith("not_")) {
+        void openNote(detail.pageId as NoteId);
+      } else if (detail.pageId.startsWith("tsk_")) {
+        options.onOpenTask?.(detail.pageId as TaskPublicId);
+      }
+    });
+
+    ed.addEventListener("nobita-change", (ev: Event) => {
+      if (applyingRemoteDoc || destroyed || !activeNote || !options.canWrite) return;
+      const detail = (ev as CustomEvent<NobitaChangeDetail>).detail;
+      if (!detail?.doc) return;
+      pendingDoc = detail.doc;
+      dirty = true;
+      errorText = "";
+      statusText = "";
+      renderStatus();
+      if (conflictCurrentVersion === null) {
+        clearSaveTimer();
+        saveTimer = setTimeout(() => {
+          void flushSave();
+        }, 800);
+      }
+    });
+
+    applyingRemoteDoc = true;
+    ed.doc = note.docJson;
+    editorHost.append(ed);
+    editorEl = ed;
+    queueMicrotask(() => {
+      applyingRemoteDoc = false;
+    });
+  }
+
+  function applyAuthorizedPages(pages: Record<string, NoteResolvedPageDto>): void {
+    for (const [id, info] of Object.entries(pages)) {
+      resolvedPageMap.set(id, info);
+    }
+  }
+
+  async function loadNotesList(selectFirstIfNone = false): Promise<void> {
+    const seq = ++loadListSeq;
+    const params = new URLSearchParams();
+    if (options.projectId) {
+      params.set("projectId", options.projectId);
+    }
+    if (searchQuery.trim()) {
+      params.set("q", searchQuery.trim());
+    }
+    const qs = params.toString();
+    const url = `/api/v1/workspaces/${encodeURIComponent(options.workspaceId)}/notes${qs ? `?${qs}` : ""}`;
+    const res = await fetchJson<ListNotesResponse | SearchNotesResponse>(url);
+    if (destroyed || seq !== loadListSeq) return;
+    if (!res.ok) {
+      errorText = options.t("knowledge.loadError");
+      renderBanners();
+      return;
+    }
+    notes = res.data.notes;
+    renderNoteList();
+
+    if (selectFirstIfNone && !activeNote && notes.length > 0) {
+      await openNote(notes[0]!.id);
+    } else if (!activeNote && notes.length === 0) {
+      editorHost.replaceChildren(
+        el("div", "prood-empty", options.t("knowledge.selectOrCreate")),
+      );
+      renderStatus();
+    }
+  }
+
+  async function openNote(noteId: NoteId): Promise<void> {
+    clearSaveTimer();
+    const seq = ++loadNoteSeq;
+    deleteArmed = false;
+    conflictCurrentVersion = null;
+    errorText = "";
+    const res = await fetchJson<NoteResponse>(
+      `/api/v1/notes/${encodeURIComponent(noteId)}`,
+    );
+    if (destroyed || seq !== loadNoteSeq) return;
+    if (!res.ok) {
+      errorText =
+        res.code === "NOT_FOUND"
+          ? options.t("error.notFound")
+          : options.t("knowledge.loadError");
+      renderBanners();
+      return;
+    }
+    activeNote = res.data.note;
+    pendingDoc = null;
+    dirty = false;
+    statusText = options.t("knowledge.savedVersion", { version: activeNote.version });
+    applyAuthorizedPages(activeNote.resolvedPages);
+    mountEditorForNote(activeNote);
+    renderNoteList();
+    renderBanners();
+    renderStatus();
+    if (historyOpen) {
+      void loadRevisions(activeNote.id);
+    }
+  }
+
+  async function loadRevisions(noteId: NoteId): Promise<void> {
+    const res = await fetchJson<ListNoteRevisionsResponse>(
+      `/api/v1/notes/${encodeURIComponent(noteId)}/revisions`,
+    );
+    if (destroyed || activeNote?.id !== noteId) return;
+    if (!res.ok) {
+      revisions = [];
+      renderHistory();
+      return;
+    }
+    revisions = res.data.revisions;
+    renderHistory();
+  }
+
+  async function flushSave(): Promise<void> {
+    clearSaveTimer();
+    if (
+      destroyed ||
+      !activeNote ||
+      !options.canWrite ||
+      saving ||
+      conflictCurrentVersion !== null
+    ) {
+      return;
+    }
+    const doc = pendingDoc ?? editorEl?.doc;
+    if (!doc) return;
+    const noteId = activeNote.id;
+    const expectedVersion = activeNote.version;
+    const serialized = docToJSON(doc);
+    const title = doc.title?.trim() || activeNote.title;
+
+    saving = true;
+    errorText = "";
+    renderStatus();
+    renderBanners();
+
+    const res = await fetchJson<NoteResponse>(
+      `/api/v1/notes/${encodeURIComponent(noteId)}`,
+      {
+        method: "PATCH",
+        headers: {
+          "Idempotency-Key": newIdempotencyKey(),
+        },
+        body: JSON.stringify({
+          title,
+          docJson: serialized,
+          expectedVersion,
+        }),
+      },
+    );
+    if (destroyed || activeNote?.id !== noteId) {
+      saving = false;
+      return;
+    }
+    saving = false;
+
+    if (!res.ok) {
+      if (res.status === 409 && res.code === "VERSION_CONFLICT") {
+        conflictCurrentVersion = res.currentVersion ?? expectedVersion + 1;
+        renderBanners();
+        renderStatus();
+        return;
+      }
+      if (res.status === 422 && res.code === "INVALID_NOTE_MEDIA_REFERENCE") {
+        errorText = options.t("knowledge.invalidMediaError");
+      } else if (res.status === 413) {
+        errorText = options.t("knowledge.noteTooLarge");
+      } else {
+        errorText = options.t("knowledge.saveError");
+      }
+      renderBanners();
+      renderStatus();
+      return;
+    }
+
+    activeNote = res.data.note;
+    applyAuthorizedPages(activeNote.resolvedPages);
+    const stillDirty = pendingDoc !== null && pendingDoc !== doc;
+    dirty = stillDirty;
+    if (!stillDirty) {
+      pendingDoc = null;
+    }
+    statusText = options.t("knowledge.savedVersion", { version: activeNote.version });
+    notes = notes.map((item) =>
+      item.id === activeNote!.id
+        ? {
+            ...item,
+            title: activeNote!.title,
+            version: activeNote!.version,
+            updatedAt: activeNote!.updatedAt,
+          }
+        : item,
+    );
+    renderNoteList();
+    renderStatus();
+    if (historyOpen) {
+      void loadRevisions(activeNote.id);
+    }
+    if (stillDirty) {
+      saveTimer = setTimeout(() => {
+        void flushSave();
+      }, 600);
+    }
+  }
+
+  async function handleCreateNote(): Promise<void> {
+    if (!options.canWrite) return;
+    createBtn.disabled = true;
+    errorText = "";
+    renderBanners();
+    const res = await fetchJson<NoteResponse>(
+      `/api/v1/workspaces/${encodeURIComponent(options.workspaceId)}/notes`,
+      {
+        method: "POST",
+        headers: {
+          "Idempotency-Key": newIdempotencyKey(),
+        },
+        body: JSON.stringify({
+          projectId: options.projectId,
+          title: options.t("knowledge.untitledNote"),
+        }),
+      },
+    );
+    createBtn.disabled = false;
+    if (destroyed) return;
+    if (!res.ok) {
+      errorText = options.t("knowledge.createError");
+      renderBanners();
+      return;
+    }
+    const created = res.data.note;
+    activeNote = created;
+    pendingDoc = null;
+    dirty = false;
+    conflictCurrentVersion = null;
+    applyAuthorizedPages(created.resolvedPages);
+    notes = [created, ...notes.filter((n) => n.id !== created.id)];
+    statusText = options.t("knowledge.savedVersion", { version: created.version });
+    mountEditorForNote(created);
+    renderNoteList();
+    renderStatus();
+    if (historyOpen) {
+      void loadRevisions(created.id);
+    }
+  }
+
+  async function handleRestoreRevision(revisionId: NoteRevisionId): Promise<void> {
+    if (!activeNote || !options.canWrite) return;
+    clearSaveTimer();
+    const noteId = activeNote.id;
+    // If recovering from a 409 conflict, fetch current version first so restore
+    // uses the authoritative latest version rather than the stale local version.
+    let expectedVersion = activeNote.version;
+    if (conflictCurrentVersion !== null) {
+      const fresh = await fetchJson<NoteResponse>(
+        `/api/v1/notes/${encodeURIComponent(noteId)}`,
+      );
+      if (destroyed) return;
+      if (fresh.ok) {
+        expectedVersion = fresh.data.note.version;
+      }
+    }
+
+    const res = await fetchJson<NoteResponse>(
+      `/api/v1/notes/${encodeURIComponent(noteId)}/revisions/${encodeURIComponent(revisionId)}/restore`,
+      {
+        method: "POST",
+        headers: {
+          "Idempotency-Key": newIdempotencyKey(),
+        },
+        body: JSON.stringify({ expectedVersion }),
+      },
+    );
+    if (destroyed) return;
+    if (!res.ok) {
+      if (res.status === 409 && res.code === "VERSION_CONFLICT") {
+        conflictCurrentVersion = res.currentVersion ?? expectedVersion + 1;
+      } else {
+        errorText = options.t("knowledge.restoreError");
+      }
+      renderBanners();
+      renderStatus();
+      return;
+    }
+    activeNote = res.data.note;
+    pendingDoc = null;
+    dirty = false;
+    conflictCurrentVersion = null;
+    errorText = "";
+    applyAuthorizedPages(activeNote.resolvedPages);
+    statusText = options.t("knowledge.restoredVersion", { version: activeNote.version });
+    mountEditorForNote(activeNote);
+    renderBanners();
+    renderStatus();
+    void loadNotesList(false);
+    void loadRevisions(activeNote.id);
+  }
+
+  async function handleDeleteNote(): Promise<void> {
+    if (!activeNote || !options.canWrite) return;
+    if (!deleteArmed) {
+      deleteArmed = true;
+      renderStatus();
+      return;
+    }
+    clearSaveTimer();
+    const noteId = activeNote.id;
+    const expectedVersion = activeNote.version;
+    deleteBtn.disabled = true;
+    const res = await fetchJson<DeleteNoteResponse>(
+      `/api/v1/notes/${encodeURIComponent(noteId)}`,
+      {
+        method: "DELETE",
+        headers: {
+          "Idempotency-Key": newIdempotencyKey(),
+        },
+        body: JSON.stringify({ expectedVersion }),
+      },
+    );
+    if (destroyed) return;
+    deleteArmed = false;
+    if (!res.ok) {
+      errorText = options.t("knowledge.deleteError");
+      renderBanners();
+      renderStatus();
+      return;
+    }
+    notes = notes.filter((n) => n.id !== noteId);
+    activeNote = null;
+    pendingDoc = null;
+    dirty = false;
+    conflictCurrentVersion = null;
+    editorEl = null;
+    editorHost.replaceChildren(
+      el("div", "prood-empty", options.t("knowledge.selectOrCreate")),
+    );
+    renderNoteList();
+    renderHistory();
+    renderStatus();
+    if (notes.length > 0) {
+      void openNote(notes[0]!.id);
+    }
+  }
+
+  // Event listeners
+  createBtn.addEventListener("click", () => {
+    void handleCreateNote();
+  });
+  saveBtn.addEventListener("click", () => {
+    void flushSave();
+  });
+  historyBtn.addEventListener("click", () => {
+    historyOpen = !historyOpen;
+    if (historyOpen && activeNote) {
+      void loadRevisions(activeNote.id);
+    } else {
+      renderHistory();
+    }
+  });
+  deleteBtn.addEventListener("click", () => {
+    void handleDeleteNote();
+  });
+
+  let searchTimer: ReturnType<typeof setTimeout> | null = null;
+  searchInput.addEventListener("input", () => {
+    searchQuery = searchInput.value;
+    if (searchTimer !== null) clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      void loadNotesList(false);
+    }, 200);
+  });
+
+  function handleRealtimeEvent(): void {
+    if (destroyed) return;
+    void loadNotesList(false);
+    if (activeNote) {
+      const noteId = activeNote.id;
+      void fetchJson<NoteResponse>(
+        `/api/v1/notes/${encodeURIComponent(noteId)}`,
+      ).then((res) => {
+        if (destroyed || activeNote?.id !== noteId || !res.ok) return;
+        applyAuthorizedPages(res.data.note.resolvedPages);
+        editorEl?.refreshPageLinks();
+        if (res.data.note.version > activeNote.version && dirty) {
+          conflictCurrentVersion = res.data.note.version;
+          renderBanners();
+          renderStatus();
+        }
+      });
+    }
+  }
+
+  const onRefreshEvent = () => handleRealtimeEvent();
+  if (typeof window !== "undefined") {
+    window.addEventListener("prood:knowledge-refresh", onRefreshEvent);
+  }
+
+  // Observe theme changes on <html> so <nobita-editor> stays in sync
+  let themeObserver: MutationObserver | null = null;
+  if (typeof MutationObserver !== "undefined" && typeof document !== "undefined") {
+    themeObserver = new MutationObserver(() => {
+      if (editorEl) {
+        editorEl.setAttribute("theme", currentEditorTheme());
+      }
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+  }
+
+  renderStatus();
+  void loadNotesList(true);
+
+  return {
+    element: root,
+    handleRealtimeEvent,
+    destroy(): void {
+      destroyed = true;
+      clearSaveTimer();
+      if (toastTimer !== null) clearTimeout(toastTimer);
+      if (searchTimer !== null) clearTimeout(searchTimer);
+      themeObserver?.disconnect();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("prood:knowledge-refresh", onRefreshEvent);
+      }
+      root.replaceChildren();
+    },
+  };
+}

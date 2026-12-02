@@ -14,6 +14,8 @@ import type {
   CreateIdempotencyRecordInput,
   CreateIssueKeyNamespaceInput,
   CreateMembershipInput,
+  CreateNoteRecordInput,
+  CreateNoteRevisionInput,
   CreatePasswordResetTokenInput,
   CreateProjectInput,
   CreateProjectStatusInput,
@@ -36,6 +38,9 @@ import type {
   LinkAuthIdentityInput,
   MarkOutboxDeliveredInput,
   MarkOutboxRetryInput,
+  NoteRecord,
+  NoteRepository,
+  NoteRevisionRecord,
   OutboxEventRecord,
   OutboxQueueStats,
   OutboxRepository,
@@ -54,12 +59,15 @@ import type {
   RealtimeSnapshotState,
   RenewOutboxLeaseInput,
   SoftDeleteAttachmentResult,
+  SoftDeleteNoteResult,
   TaskIssueKeyView,
   TaskRecord,
   TaskRepository,
   TransactionRepositories,
   UpdateInstanceSettingsInput,
   UpdateIssueKeyNamespaceInput,
+  UpdateNoteRecordInput,
+  UpdateNoteRecordResult,
   UpdateProjectStatusInput,
   UpdateTaskInput,
   UpsertDashboardLayoutInput,
@@ -94,6 +102,8 @@ import {
   type LocaleCode,
   type MembershipId,
   type NamespaceId,
+  type NoteId,
+  type NoteRevisionId,
   type OutboxId,
   type PasswordResetTokenId,
   type ProjectId,
@@ -118,6 +128,8 @@ import type {
   InstanceSettingsTable,
   IssueKeyNamespaceTable,
   IssueKeyPrefixTable,
+  NoteRevisionTable,
+  NoteTable,
   OutboxEventTable,
   PasswordResetTokenTable,
   ProodDatabase,
@@ -4968,6 +4980,471 @@ export function createKyselyRepositories(
     },
   };
 
+  function toNoteRecord(row: NoteTable): NoteRecord {
+    return {
+      id: row.id as NoteId,
+      workspaceId: row.workspace_id as WorkspaceId,
+      projectId: row.project_id ? (row.project_id as ProjectId) : null,
+      title: row.title,
+      icon: row.icon ?? null,
+      docJson: row.doc_json,
+      searchText: row.search_text,
+      version: Number(row.version),
+      createdBy: row.created_by ? (row.created_by as UserId) : null,
+      updatedBy: row.updated_by ? (row.updated_by as UserId) : null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      deletedAt: row.deleted_at ?? null,
+    };
+  }
+
+  function toNoteRevisionRecord(row: NoteRevisionTable): NoteRevisionRecord {
+    return {
+      id: row.id as NoteRevisionId,
+      noteId: row.note_id as NoteId,
+      workspaceId: row.workspace_id as WorkspaceId,
+      version: Number(row.version),
+      title: row.title,
+      docJson: row.doc_json,
+      createdBy: row.created_by ? (row.created_by as UserId) : null,
+      createdAt: row.created_at,
+    };
+  }
+
+  function escapeNoteLikePattern(raw: string): string {
+    return `%${raw.toLowerCase().replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+  }
+
+  const notes: NoteRepository = {
+    async create(input: CreateNoteRecordInput): Promise<NoteRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("notes")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              project_id: input.projectId,
+              title: input.title,
+              icon: input.icon,
+              doc_json: input.docJson,
+              search_text: input.searchText,
+              version: 1,
+              created_by: input.createdBy,
+              updated_by: input.createdBy,
+              created_at: input.createdAt,
+              updated_at: input.createdAt,
+              deleted_at: null,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toNoteRecord(row);
+    },
+
+    async findById(id: NoteId): Promise<NoteRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("notes")
+            .selectAll()
+            .where("id", "=", id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toNoteRecord(row) : null;
+    },
+
+    async findByIds(ids: readonly NoteId[]): Promise<NoteRecord[]> {
+      const uniqueIds = Array.from(new Set(ids));
+      if (uniqueIds.length === 0) return [];
+      const results: NoteRecord[] = [];
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .selectFrom("notes")
+              .selectAll()
+              .where("id", "in", chunk)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        results.push(...rows.map(toNoteRecord));
+      }
+      return results;
+    },
+
+    async listVisible(input: {
+      workspaceId: WorkspaceId;
+      allowedProjectIds: readonly ProjectId[];
+      projectId?: ProjectId | null;
+      includeDeleted?: boolean;
+      limit?: number;
+    }): Promise<NoteRecord[]> {
+      const limit = input.limit ?? 200;
+      if (limit <= 0) return [];
+      const uniqueAllowed = Array.from(new Set(input.allowedProjectIds));
+
+      if (input.projectId !== undefined && input.projectId !== null) {
+        if (!uniqueAllowed.includes(input.projectId)) {
+          return [];
+        }
+        const rows = await runQuery(
+          () => {
+            let qb = executor
+              .selectFrom("notes")
+              .selectAll()
+              .where("workspace_id", "=", input.workspaceId)
+              .where("project_id", "=", input.projectId!);
+            if (!input.includeDeleted) {
+              qb = qb.where("deleted_at", "is", null);
+            }
+            return qb
+              .orderBy("updated_at", "desc")
+              .orderBy("id", "desc")
+              .limit(limit)
+              .execute();
+          },
+          mapError,
+          assertActive,
+        );
+        return rows.map(toNoteRecord);
+      }
+
+      if (input.projectId === null) {
+        const rows = await runQuery(
+          () => {
+            let qb = executor
+              .selectFrom("notes")
+              .selectAll()
+              .where("workspace_id", "=", input.workspaceId)
+              .where("project_id", "is", null);
+            if (!input.includeDeleted) {
+              qb = qb.where("deleted_at", "is", null);
+            }
+            return qb
+              .orderBy("updated_at", "desc")
+              .orderBy("id", "desc")
+              .limit(limit)
+              .execute();
+          },
+          mapError,
+          assertActive,
+        );
+        return rows.map(toNoteRecord);
+      }
+
+      const byId = new Map<NoteId, NoteRecord>();
+      const chunks: Array<ProjectId[]> = [];
+      for (let i = 0; i < uniqueAllowed.length; i += IN_CLAUSE_BATCH_SIZE) {
+        chunks.push(uniqueAllowed.slice(i, i + IN_CLAUSE_BATCH_SIZE));
+      }
+      if (chunks.length === 0) {
+        chunks.push([]);
+      }
+      for (let c = 0; c < chunks.length; c += 1) {
+        const chunk = chunks[c]!;
+        const includeWorkspaceRoot = c === 0;
+        const rows = await runQuery(
+          () => {
+            let qb = executor
+              .selectFrom("notes")
+              .selectAll()
+              .where("workspace_id", "=", input.workspaceId);
+            if (!input.includeDeleted) {
+              qb = qb.where("deleted_at", "is", null);
+            }
+            if (chunk.length > 0 && includeWorkspaceRoot) {
+              qb = qb.where((eb) =>
+                eb.or([
+                  eb("project_id", "in", chunk),
+                  eb("project_id", "is", null),
+                ]),
+              );
+            } else if (chunk.length > 0) {
+              qb = qb.where("project_id", "in", chunk);
+            } else {
+              qb = qb.where("project_id", "is", null);
+            }
+            return qb
+              .orderBy("updated_at", "desc")
+              .orderBy("id", "desc")
+              .limit(limit)
+              .execute();
+          },
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          const rec = toNoteRecord(row);
+          byId.set(rec.id, rec);
+        }
+      }
+      return Array.from(byId.values())
+        .sort((a, b) =>
+          b.updatedAt !== a.updatedAt
+            ? b.updatedAt.localeCompare(a.updatedAt)
+            : b.id.localeCompare(a.id),
+        )
+        .slice(0, limit);
+    },
+
+    async searchVisible(input: {
+      workspaceId: WorkspaceId;
+      allowedProjectIds: readonly ProjectId[];
+      projectId?: ProjectId | null;
+      query: string;
+      limit?: number;
+    }): Promise<NoteRecord[]> {
+      const limit = input.limit ?? 50;
+      const trimmed = input.query.trim();
+      if (limit <= 0 || !trimmed) return [];
+      const uniqueAllowed = Array.from(new Set(input.allowedProjectIds));
+      const pattern = escapeNoteLikePattern(trimmed);
+      const needleLower = trimmed.toLowerCase();
+      const matchesQuery = (rec: NoteRecord): boolean =>
+        rec.title.toLowerCase().includes(needleLower) ||
+        rec.searchText.toLowerCase().includes(needleLower);
+
+      const queryWithScope = async (
+        projectChunk: ProjectId[] | null,
+        includeWorkspaceRoot: boolean,
+      ): Promise<NoteRecord[]> => {
+        const rows = await runQuery(
+          () => {
+            let qb = executor
+              .selectFrom("notes")
+              .selectAll()
+              .where("workspace_id", "=", input.workspaceId)
+              .where("deleted_at", "is", null);
+            if (projectChunk && projectChunk.length > 0 && includeWorkspaceRoot) {
+              qb = qb.where((eb) =>
+                eb.or([
+                  eb("project_id", "in", projectChunk),
+                  eb("project_id", "is", null),
+                ]),
+              );
+            } else if (projectChunk && projectChunk.length > 0) {
+              qb = qb.where("project_id", "in", projectChunk);
+            } else {
+              qb = qb.where("project_id", "is", null);
+            }
+            // ASCII-only queries can use SQL lower() LIKE; non-ASCII queries
+            // still use SQL LIKE for UTF-8 substring narrowing and verify via JS.
+            const isAscii = /^[\x00-\x7f]*$/.test(trimmed);
+            if (isAscii) {
+              qb = qb.where((eb) =>
+                eb.or([
+                  sql<boolean>`lower(${eb.ref("title")}) LIKE ${pattern} ESCAPE '\\'`,
+                  sql<boolean>`lower(${eb.ref("search_text")}) LIKE ${pattern} ESCAPE '\\'`,
+                ]),
+              );
+            }
+            return qb
+              .orderBy("updated_at", "desc")
+              .orderBy("id", "desc")
+              .limit(isAscii ? limit : Math.max(limit * 4, 200))
+              .execute();
+          },
+          mapError,
+          assertActive,
+        );
+        return rows.map(toNoteRecord).filter(matchesQuery);
+      };
+
+      if (input.projectId !== undefined && input.projectId !== null) {
+        if (!uniqueAllowed.includes(input.projectId)) return [];
+        return (await queryWithScope([input.projectId], false)).slice(0, limit);
+      }
+      if (input.projectId === null) {
+        return (await queryWithScope(null, true)).slice(0, limit);
+      }
+
+      const byId = new Map<NoteId, NoteRecord>();
+      const chunks: Array<ProjectId[]> = [];
+      for (let i = 0; i < uniqueAllowed.length; i += IN_CLAUSE_BATCH_SIZE) {
+        chunks.push(uniqueAllowed.slice(i, i + IN_CLAUSE_BATCH_SIZE));
+      }
+      if (chunks.length === 0) chunks.push([]);
+      for (let c = 0; c < chunks.length; c += 1) {
+        const hits = await queryWithScope(chunks[c]!, c === 0);
+        for (const hit of hits) {
+          byId.set(hit.id, hit);
+        }
+      }
+      return Array.from(byId.values())
+        .sort((a, b) =>
+          b.updatedAt !== a.updatedAt
+            ? b.updatedAt.localeCompare(a.updatedAt)
+            : b.id.localeCompare(a.id),
+        )
+        .slice(0, limit);
+    },
+
+    async updateWithVersion(
+      input: UpdateNoteRecordInput,
+    ): Promise<UpdateNoteRecordResult> {
+      const updated = await runQuery(
+        () =>
+          executor
+            .updateTable("notes")
+            .set({
+              title: input.title,
+              icon: input.icon,
+              doc_json: input.docJson,
+              search_text: input.searchText,
+              version: sql<number>`version + 1`,
+              updated_by: input.updatedBy,
+              updated_at: input.updatedAt,
+            })
+            .where("id", "=", input.id)
+            .where("deleted_at", "is", null)
+            .where("version", "=", input.expectedVersion)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (updated) {
+        return { ok: true, record: toNoteRecord(updated) };
+      }
+      const current = await runQuery(
+        () =>
+          executor
+            .selectFrom("notes")
+            .select(["version", "deleted_at"])
+            .where("id", "=", input.id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (current && current.deleted_at === null) {
+        return {
+          ok: false,
+          reason: "VERSION_CONFLICT",
+          currentVersion: Number(current.version),
+        };
+      }
+      return { ok: false, reason: "NOT_FOUND" };
+    },
+
+    async softDelete(input: {
+      id: NoteId;
+      expectedVersion?: number;
+      updatedBy: UserId | null;
+      deletedAt: string;
+    }): Promise<SoftDeleteNoteResult> {
+      let qb = executor
+        .updateTable("notes")
+        .set({
+          deleted_at: input.deletedAt,
+          updated_by: input.updatedBy,
+          updated_at: input.deletedAt,
+          version: sql<number>`version + 1`,
+        })
+        .where("id", "=", input.id)
+        .where("deleted_at", "is", null);
+      if (input.expectedVersion !== undefined) {
+        qb = qb.where("version", "=", input.expectedVersion);
+      }
+      const updated = await runQuery(
+        () => qb.returningAll().executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (updated) {
+        return { ok: true, record: toNoteRecord(updated) };
+      }
+      if (input.expectedVersion !== undefined) {
+        const current = await runQuery(
+          () =>
+            executor
+              .selectFrom("notes")
+              .select(["version", "deleted_at"])
+              .where("id", "=", input.id)
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+        if (current && current.deleted_at === null) {
+          return {
+            ok: false,
+            reason: "VERSION_CONFLICT",
+            currentVersion: Number(current.version),
+          };
+        }
+      }
+      return { ok: false, reason: "NOT_FOUND" };
+    },
+
+    async createRevision(
+      input: CreateNoteRevisionInput,
+    ): Promise<NoteRevisionRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("note_revisions")
+            .values({
+              id: input.id,
+              note_id: input.noteId,
+              workspace_id: input.workspaceId,
+              version: input.version,
+              title: input.title,
+              doc_json: input.docJson,
+              created_by: input.createdBy,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toNoteRevisionRecord(row);
+    },
+
+    async listRevisions(
+      noteId: NoteId,
+      limit = 50,
+    ): Promise<NoteRevisionRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("note_revisions")
+            .selectAll()
+            .where("note_id", "=", noteId)
+            .orderBy("version", "desc")
+            .limit(limit)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toNoteRevisionRecord);
+    },
+
+    async findRevisionById(
+      noteId: NoteId,
+      revisionId: NoteRevisionId,
+    ): Promise<NoteRevisionRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("note_revisions")
+            .selectAll()
+            .where("note_id", "=", noteId)
+            .where("id", "=", revisionId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toNoteRevisionRecord(row) : null;
+    },
+  };
+
   return {
     automation,
     driver,
@@ -4988,5 +5465,6 @@ export function createKyselyRepositories(
     workspaceInvitations,
     passwordResetTokens,
     attachments,
+    notes,
   };
 }

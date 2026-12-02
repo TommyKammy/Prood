@@ -28,10 +28,13 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@nobita/core": "workspace:*",
+    "@nobita/element": "workspace:*",
     "@playwright/test": "^1.65.1",
     "@prood/application": "workspace:*",
     "@prood/contracts": "workspace:*",
     "@prood/domain": "workspace:*",
+    "@prood/feature-knowledge": "workspace:*",
     "@prood/integration-better-auth": "workspace:*",
     "@prood/integration-fastmcp": "workspace:*",
     "@prood/integration-retraced": "workspace:*",

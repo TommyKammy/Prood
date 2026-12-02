@@ -21,7 +21,11 @@ export const ALLOWED_INLINE_IMAGE_MIMES = [
 export type AllowedInlineImageMime = (typeof ALLOWED_INLINE_IMAGE_MIMES)[number];
 
 export const ALLOWED_GENERAL_ATTACHMENT_MIMES = [
-  ...ALLOWED_INLINE_IMAGE_MIMES,
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
   "application/pdf",
   "text/plain",
   "text/csv",
@@ -35,13 +39,17 @@ export const ALLOWED_GENERAL_ATTACHMENT_MIMES = [
 export type AllowedAttachmentMime =
   (typeof ALLOWED_GENERAL_ATTACHMENT_MIMES)[number];
 
-const INLINE_IMAGE_MIME_SET = new Set<string>(ALLOWED_INLINE_IMAGE_MIMES);
-const ALLOWED_MIME_SET = new Set<string>(ALLOWED_GENERAL_ATTACHMENT_MIMES);
+const INLINE_IMAGE_MIME_SET = /*#__PURE__*/ new Set<string>(
+  ALLOWED_INLINE_IMAGE_MIMES,
+);
+const ALLOWED_MIME_SET = /*#__PURE__*/ new Set<string>(
+  ALLOWED_GENERAL_ATTACHMENT_MIMES,
+);
 
 /**
  * Browser-executable or active content MIME types explicitly denied at upload.
  */
-const FORBIDDEN_ACTIVE_MIMES = new Set<string>([
+const FORBIDDEN_ACTIVE_MIMES = /*#__PURE__*/ new Set<string>([
   "text/html",
   "application/xhtml+xml",
   "image/svg+xml",
@@ -58,7 +66,7 @@ const FORBIDDEN_ACTIVE_MIMES = new Set<string>([
   "message/rfc822",
 ]);
 
-const FORBIDDEN_ACTIVE_EXTENSIONS = new Set<string>([
+const FORBIDDEN_ACTIVE_EXTENSIONS = /*#__PURE__*/ new Set<string>([
   ".html",
   ".htm",
   ".xhtml",

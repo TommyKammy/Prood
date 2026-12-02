@@ -10,6 +10,7 @@ export const shellEnMessages = {
   "nav.list": "List",
   "nav.board": "Board",
   "nav.dashboard": "Dashboard",
+  "nav.notes": "Notes",
   "nav.search": "Search",
   "nav.settings": "Settings",
   "nav.audit": "Audit",

@@ -355,6 +355,7 @@ function dispatchDashboardRefresh(): void {
   if (typeof window !== "undefined") {
     const EventCtor = window.Event ?? Event;
     window.dispatchEvent(new EventCtor("prood:dashboard-refresh"));
+    window.dispatchEvent(new EventCtor("prood:knowledge-refresh"));
   }
 }
 

@@ -36,6 +36,7 @@ export type ApiErrorCode =
   | "UNAUTHORIZED"
   | "UNSUPPORTED_MEDIA_TYPE"
   | "PAYLOAD_TOO_LARGE"
+  | "INVALID_NOTE_MEDIA_REFERENCE"
   | "INTERNAL_ERROR"
   | "SERVICE_UNAVAILABLE"
   | "AUDIT_UNAVAILABLE";
@@ -43,6 +44,7 @@ export type ApiErrorCode =
 export * from "./attachments.js";
 export * from "./audit.js";
 export * from "./dashboard.js";
+export * from "./notes.js";
 
 export type {
   TaskCompletionFilter,
