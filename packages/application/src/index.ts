@@ -14,6 +14,7 @@ export * from "./realtime-cursor.js";
 export * from "./realtime.js";
 export * from "./retention.js";
 export * from "./work.js";
+export { createCollaborationUseCases } from "./work/collaboration-use-cases.js";
 export {
   resolveActorProjectRole,
   resolveTaskEffectiveProject,

@@ -105,6 +105,25 @@ export function computeBoardDropNeighbors(
   };
 }
 
+function approvalBadge(
+  task: TaskDto,
+  t: I18nInstance["t"],
+): HTMLElement | null {
+  const status = task.approvalStatus;
+  if (!status || status === "cancelled") return null;
+  const key =
+    status === "pending"
+      ? "approval.badge.pending"
+      : status === "approved"
+        ? "approval.badge.approved"
+        : "approval.badge.rejected";
+  return el("span", {
+    cls: `prood-approval-badge is-${status}`,
+    attrs: { "data-approval-badge": status },
+    text: t(key),
+  });
+}
+
 export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   const { project, i18n } = opts;
   const { t, formatTaskCount } = i18n;
@@ -260,6 +279,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         el("code", { cls: "prood-mono", text: task.id }),
       ),
       el("p", { cls: "prood-board-card-title", text: task.title }),
+      approvalBadge(task, t),
       el(
         "div",
         { cls: "prood-board-card-meta" },

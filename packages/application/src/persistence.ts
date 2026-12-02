@@ -8,6 +8,8 @@ import type {
   EventChannel,
   EventId,
   EventOutcome,
+  InboxItemId,
+  InboxItemKind,
   InvitationId,
   LocaleCode,
   MembershipId,
@@ -24,6 +26,9 @@ import type {
   SignupMode,
   StatusCategory,
   StatusId,
+  TaskApprovalId,
+  TaskApprovalStatus,
+  TaskCommentId,
   TaskDependencyId,
   TaskDueBucket,
   TaskPublicId,
@@ -144,6 +149,116 @@ export interface CreateTaskDependencyInput {
   blockerTaskId: TaskPublicId;
   blockedTaskId: TaskPublicId;
   createdBy: UserId | null;
+  createdAt: string;
+}
+
+export interface TaskCommentRecord {
+  id: TaskCommentId;
+  workspaceId: WorkspaceId;
+  taskId: TaskPublicId;
+  authorUserId: UserId;
+  body: string;
+  mentionedUserIds: UserId[];
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
+export interface CreateTaskCommentInput {
+  id: TaskCommentId;
+  workspaceId: WorkspaceId;
+  taskId: TaskPublicId;
+  authorUserId: UserId;
+  body: string;
+  mentionedUserIds: readonly UserId[];
+  createdAt: string;
+}
+
+export type UpdateTaskCommentResult =
+  | { ok: true; record: TaskCommentRecord }
+  | { ok: false; reason: "VERSION_CONFLICT"; currentVersion: number }
+  | { ok: false; reason: "NOT_FOUND" };
+
+export interface TaskApprovalRecord {
+  id: TaskApprovalId;
+  workspaceId: WorkspaceId;
+  taskId: TaskPublicId;
+  requestedBy: UserId;
+  approverUserId: UserId | null;
+  status: TaskApprovalStatus;
+  requestNote: string;
+  decisionNote: string;
+  decidedBy: UserId | null;
+  decidedAt: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateTaskApprovalInput {
+  id: TaskApprovalId;
+  workspaceId: WorkspaceId;
+  taskId: TaskPublicId;
+  requestedBy: UserId;
+  approverUserId: UserId | null;
+  requestNote: string;
+  createdAt: string;
+}
+
+export interface TaskApprovalListQuery {
+  workspaceId: WorkspaceId;
+  status?: TaskApprovalStatus;
+  approverUserId?: UserId;
+  includeUnassignedApprover?: boolean;
+  requestedByUserId?: UserId;
+  cursor?: {
+    createdAt: string;
+    id: TaskApprovalId;
+  };
+  limit?: number;
+}
+
+export type DecideTaskApprovalResult =
+  | { ok: true; record: TaskApprovalRecord }
+  | { ok: false; reason: "VERSION_CONFLICT"; currentVersion: number }
+  | { ok: false; reason: "NOT_PENDING"; record: TaskApprovalRecord }
+  | { ok: false; reason: "NOT_FOUND" };
+
+export type CancelTaskApprovalResult =
+  | { ok: true; record: TaskApprovalRecord }
+  | { ok: false; reason: "VERSION_CONFLICT"; currentVersion: number }
+  | { ok: false; reason: "NOT_PENDING"; record: TaskApprovalRecord }
+  | { ok: false; reason: "NOT_FOUND" };
+
+export interface InboxItemRecord {
+  id: InboxItemId;
+  workspaceId: WorkspaceId;
+  recipientUserId: UserId;
+  kind: InboxItemKind;
+  actorUserId: UserId | null;
+  projectId: ProjectId | null;
+  taskId: TaskPublicId | null;
+  commentId: TaskCommentId | null;
+  approvalId: TaskApprovalId | null;
+  title: string;
+  bodyPreview: string;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export interface CreateInboxItemInput {
+  id: InboxItemId;
+  workspaceId: WorkspaceId;
+  recipientUserId: UserId;
+  kind: InboxItemKind;
+  actorUserId: UserId | null;
+  projectId: ProjectId | null;
+  taskId: TaskPublicId | null;
+  commentId: TaskCommentId | null;
+  approvalId: TaskApprovalId | null;
+  title: string;
+  bodyPreview: string;
   createdAt: string;
 }
 
@@ -567,7 +682,10 @@ export interface TaskRepository {
   create(input: CreateTaskInput): Promise<TaskRecord>;
   findById(id: TaskPublicId, forUpdate?: boolean): Promise<TaskRecord | null>;
   findByIdIncludingDeleted(id: TaskPublicId): Promise<TaskRecord | null>;
-  lockByIdsForUpdate(ids: readonly TaskPublicId[]): Promise<TaskRecord[]>;
+  lockByIdsForUpdate(
+    ids: readonly TaskPublicId[],
+    options?: { includeDeleted?: boolean },
+  ): Promise<TaskRecord[]>;
   listByProject(projectId: ProjectId): Promise<TaskRecord[]>;
   listTopLevelByProject(projectId: ProjectId): Promise<TaskRecord[]>;
   listFilteredByProject(
@@ -616,6 +734,12 @@ export interface TaskRepository {
     deletedAt: string,
     deletedBatchId: string,
   ): Promise<number>;
+  listDeletedByWorkspace(workspaceId: WorkspaceId): Promise<TaskRecord[]>;
+  listSubtreeIdsIncludingDeleted(
+    rootTaskId: TaskPublicId,
+  ): Promise<TaskPublicId[]>;
+  restoreByIds(ids: readonly TaskPublicId[], restoredAt: string): Promise<number>;
+  purgeByIds(ids: readonly TaskPublicId[]): Promise<number>;
   deleteById(id: TaskPublicId): Promise<boolean>;
 }
 
@@ -926,6 +1050,11 @@ export interface AttachmentRepository {
     expectedVersion?: number;
     deletedAt: string;
   }): Promise<SoftDeleteAttachmentResult>;
+  markDeletingByOwners(
+    ownerType: AttachmentOwnerType,
+    ownerIds: readonly string[],
+    deletedAt: string,
+  ): Promise<number>;
   listExpiredUploading(
     createdBeforeIso: string,
     limit?: number,
@@ -1040,6 +1169,9 @@ export interface NoteRepository {
     noteId: NoteId,
     revisionId: NoteRevisionId,
   ): Promise<NoteRevisionRecord | null>;
+  listDeletedByWorkspace(workspaceId: WorkspaceId): Promise<NoteRecord[]>;
+  restoreById(id: NoteId, restoredAt: string): Promise<NoteRecord | null>;
+  purgeById(id: NoteId): Promise<boolean>;
 }
 
 export interface InstanceSettingsRepository {
@@ -1197,6 +1329,89 @@ export interface TaskDependencyRepository {
   lockWorkspaceGraph?(workspaceId: WorkspaceId): Promise<void>;
 }
 
+export interface TaskCommentRepository {
+  create(input: CreateTaskCommentInput): Promise<TaskCommentRecord>;
+  findById(id: TaskCommentId): Promise<TaskCommentRecord | null>;
+  listByTask(
+    taskId: TaskPublicId,
+    options?: { includeDeleted?: boolean; limit?: number },
+  ): Promise<TaskCommentRecord[]>;
+  updateWithVersion(input: {
+    id: TaskCommentId;
+    body: string;
+    mentionedUserIds: readonly UserId[];
+    expectedVersion: number;
+    updatedAt: string;
+  }): Promise<UpdateTaskCommentResult>;
+  softDelete(input: {
+    id: TaskCommentId;
+    expectedVersion?: number;
+    deletedAt: string;
+  }): Promise<UpdateTaskCommentResult>;
+}
+
+export interface TaskApprovalRepository {
+  create(input: CreateTaskApprovalInput): Promise<TaskApprovalRecord>;
+  findById(id: TaskApprovalId): Promise<TaskApprovalRecord | null>;
+  /**
+   * PostgreSQL locks the approval row `FOR UPDATE`; SQLite relies on the
+   * surrounding write transaction for serialization.
+   */
+  findByIdForUpdate(id: TaskApprovalId): Promise<TaskApprovalRecord | null>;
+  lockApproval?(id: TaskApprovalId): Promise<TaskApprovalRecord | null>;
+  listByTask(taskId: TaskPublicId): Promise<TaskApprovalRecord[]>;
+  listByWorkspace(query: TaskApprovalListQuery): Promise<TaskApprovalRecord[]>;
+  /**
+   * Batch lookup of each task's most recent approval status to avoid N+1
+   * queries in task lists/boards. Returns an empty map on pre-v18 schemas.
+   */
+  latestStatusByTaskIds(
+    workspaceId: WorkspaceId,
+    taskIds: readonly TaskPublicId[],
+  ): Promise<Map<TaskPublicId, TaskApprovalStatus>>;
+  decideWithVersion(input: {
+    id: TaskApprovalId;
+    decision: "approved" | "rejected";
+    decisionNote: string;
+    decidedBy: UserId;
+    expectedVersion?: number;
+    decidedAt: string;
+  }): Promise<DecideTaskApprovalResult>;
+  cancelWithVersion(input: {
+    id: TaskApprovalId;
+    expectedVersion?: number;
+    updatedAt: string;
+  }): Promise<CancelTaskApprovalResult>;
+}
+
+export interface InboxItemRepository {
+  create(input: CreateInboxItemInput): Promise<InboxItemRecord>;
+  findById(id: InboxItemId): Promise<InboxItemRecord | null>;
+  listByRecipient(input: {
+    workspaceId: WorkspaceId;
+    recipientUserId: UserId;
+    cursor?: {
+      createdAt: string;
+      id: InboxItemId;
+    };
+    limit?: number;
+  }): Promise<InboxItemRecord[]>;
+  countUnread(
+    workspaceId: WorkspaceId,
+    recipientUserId: UserId,
+  ): Promise<number>;
+  markRead(input: {
+    id: InboxItemId;
+    recipientUserId: UserId;
+    readAt: string;
+  }): Promise<InboxItemRecord | null>;
+  markAllRead(input: {
+    workspaceId: WorkspaceId;
+    recipientUserId: UserId;
+    readAt: string;
+  }): Promise<number>;
+}
+
 export interface TransactionRepositories {
   readonly automation: import("./automation.js").AutomationRepository;
   readonly driver?: DbDriverKind;
@@ -1208,6 +1423,9 @@ export interface TransactionRepositories {
   readonly statuses: ProjectStatusRepository;
   readonly tasks: TaskRepository;
   readonly taskDependencies: TaskDependencyRepository;
+  readonly taskComments: TaskCommentRepository;
+  readonly taskApprovals: TaskApprovalRepository;
+  readonly inboxItems: InboxItemRepository;
   readonly dashboard: DashboardRepository;
   readonly issueKeys: IssueKeyRepository;
   readonly outbox: OutboxRepository;

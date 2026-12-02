@@ -1,5 +1,6 @@
 import { createAdminUseCases } from "./work/admin-use-cases.js";
 import { createAutomationUseCases } from "./work/automation-use-cases.js";
+import { createCollaborationUseCases } from "./work/collaboration-use-cases.js";
 import { createTaskDependencyUseCases } from "./work/dependencies-use-cases.js";
 import {
   createIssueKeyHelpers,
@@ -34,5 +35,6 @@ export function createWorkUseCases(deps: WorkUseCaseDeps) {
     ...createTaskDependencyUseCases(runtime),
     ...createIssueKeyUseCases(runtime),
     ...createTaskStartUseCase(runtime),
+    ...createCollaborationUseCases(runtime, issueKeyHelpers),
   };
 }

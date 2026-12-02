@@ -1,0 +1,219 @@
+import type {
+  ApprovalDecision,
+  EventId,
+  InboxItemId,
+  InboxItemKind,
+  NoteId,
+  ProjectId,
+  TaskApprovalId,
+  TaskCommentId,
+  TaskPublicId,
+  TrashItemType,
+  UserId,
+  WorkspaceId,
+} from "@prood/domain";
+import type { CONTRACT_VERSION } from "./index.js";
+import type { ProjectDto, TaskDto } from "./index.js";
+
+export type { ApprovalDecision, TaskApprovalStatus } from "@prood/domain";
+import type { TaskApprovalStatus } from "@prood/domain";
+
+export interface TaskCommentDto {
+  id: TaskCommentId;
+  workspaceId: WorkspaceId;
+  taskId: TaskPublicId;
+  authorUserId: UserId;
+  authorDisplayName?: string | null;
+  body: string;
+  mentionedUserIds: UserId[];
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
+export interface CreateTaskCommentRequest {
+  body: string;
+  idempotencyKey?: string;
+}
+
+export interface UpdateTaskCommentRequest {
+  body: string;
+  expectedVersion: number;
+}
+
+export interface TaskCommentResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  comment: TaskCommentDto;
+  idempotentReplay?: boolean;
+}
+
+export interface TaskCommentListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  comments: TaskCommentDto[];
+}
+
+/**
+ * Normal task approval (not portfolio/investment/budget approval).
+ */
+export interface TaskApprovalDto {
+  id: TaskApprovalId;
+  workspaceId: WorkspaceId;
+  taskId: TaskPublicId;
+  requestedBy: UserId;
+  requestedByDisplayName?: string | null;
+  approverUserId: UserId | null;
+  approverDisplayName?: string | null;
+  status: TaskApprovalStatus;
+  requestNote: string;
+  decisionNote: string;
+  decidedBy: UserId | null;
+  decidedByDisplayName?: string | null;
+  decidedAt: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RequestTaskApprovalRequest {
+  approverUserId?: UserId | null;
+  note?: string;
+  idempotencyKey?: string;
+}
+
+export interface DecideTaskApprovalRequest {
+  decision: ApprovalDecision;
+  note?: string;
+  expectedVersion?: number;
+}
+
+export interface TaskApprovalResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  approval: TaskApprovalDto;
+  idempotentReplay?: boolean;
+}
+
+export interface TaskApprovalListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  approvals: TaskApprovalDto[];
+}
+
+export interface TaskActivityItemDto {
+  id: EventId;
+  eventId: EventId;
+  eventType: string;
+  action: string;
+  actorUserId: UserId | null;
+  actorDisplayName?: string | null;
+  targetType: string;
+  targetId: string | null;
+  details: Record<string, unknown>;
+  occurredAt: string;
+}
+
+export interface TaskActivityResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  taskId: TaskPublicId;
+  items: TaskActivityItemDto[];
+}
+
+export interface InboxItemDto {
+  id: InboxItemId;
+  workspaceId: WorkspaceId;
+  recipientUserId: UserId;
+  kind: InboxItemKind;
+  actorUserId: UserId | null;
+  actorDisplayName?: string | null;
+  projectId: ProjectId | null;
+  taskId: TaskPublicId | null;
+  commentId: TaskCommentId | null;
+  approvalId: TaskApprovalId | null;
+  title: string;
+  bodyPreview: string;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export interface InboxListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  workspaceId: WorkspaceId;
+  items: InboxItemDto[];
+  unreadCount: number;
+}
+
+export interface InboxItemResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  item: InboxItemDto;
+}
+
+export interface MarkInboxReadResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  item: InboxItemDto;
+  unreadCount: number;
+}
+
+export interface MarkAllInboxReadResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  workspaceId: WorkspaceId;
+  updatedCount: number;
+  unreadCount: number;
+}
+
+export interface MyTasksResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  workspaceId: WorkspaceId;
+  timezone: string;
+  asOfDate: string;
+  tasks: TaskDto[];
+}
+
+/**
+ * Workspace home summary for the collaboration workbench. This contract is
+ * deliberately scoped to tasks/approvals/inbox only; it contains no portfolio,
+ * budget, or investment data.
+ */
+export interface HomeSummaryResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  workspaceId: WorkspaceId;
+  timezone: string;
+  asOfDate: string;
+  myTasksDueSoon: TaskDto[];
+  myOverdueTasks: TaskDto[];
+  pendingApprovalsForMe: TaskApprovalDto[];
+  myRequestedApprovals: TaskApprovalDto[];
+  unreadInboxCount: number;
+  recentProjects: ProjectDto[];
+}
+
+export interface TrashItemDto {
+  itemType: TrashItemType;
+  id: TaskPublicId | NoteId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId | null;
+  projectName: string;
+  title: string;
+  issueKey?: string | null;
+  deletedAt: string;
+  canRestore: boolean;
+  canPurge: boolean;
+}
+
+export interface TrashListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  workspaceId: WorkspaceId;
+  items: TrashItemDto[];
+}
+
+export interface RestoreTrashResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  itemType: TrashItemType;
+  id: TaskPublicId | NoteId;
+  restored: true;
+}
+
+export interface PurgeTrashResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  itemType: TrashItemType;
+  id: TaskPublicId | NoteId;
+  purged: true;
+}

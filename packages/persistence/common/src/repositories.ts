@@ -9,9 +9,11 @@ import type {
   AutomationReceiptPurgeResult,
   BootstrapTokenRecord,
   BootstrapTokenRepository,
+  CancelTaskApprovalResult,
   ClaimOutboxInput,
   CreateBootstrapTokenInput,
   CreateIdempotencyRecordInput,
+  CreateInboxItemInput,
   CreateIssueKeyNamespaceInput,
   CreateMembershipInput,
   CreateNoteRecordInput,
@@ -19,6 +21,8 @@ import type {
   CreatePasswordResetTokenInput,
   CreateProjectInput,
   CreateProjectStatusInput,
+  CreateTaskApprovalInput,
+  CreateTaskCommentInput,
   CreateTaskDependencyInput,
   CreateTaskInput,
   CreateTaskIssueKeyInput,
@@ -29,8 +33,11 @@ import type {
   DashboardLayoutRecord,
   DashboardRepository,
   DashboardTaskAggregateRecord,
+  DecideTaskApprovalResult,
   IdempotencyRecord,
   IdempotencyRepository,
+  InboxItemRecord,
+  InboxItemRepository,
   InstanceSettingsRecord,
   InstanceSettingsRepository,
   IssueKeyNamespaceRecord,
@@ -61,6 +68,11 @@ import type {
   RenewOutboxLeaseInput,
   SoftDeleteAttachmentResult,
   SoftDeleteNoteResult,
+  TaskApprovalListQuery,
+  TaskApprovalRecord,
+  TaskApprovalRepository,
+  TaskCommentRecord,
+  TaskCommentRepository,
   TaskDependencyRecord,
   TaskDependencyRepository,
   TaskIssueKeyView,
@@ -73,6 +85,7 @@ import type {
   UpdateNoteRecordResult,
   UpdateProjectStatusInput,
   UpdateTaskInput,
+  UpdateTaskCommentResult,
   UpsertDashboardLayoutInput,
   UpsertProjectMembershipInput,
   UpsertWorkspaceSettingsInput,
@@ -101,6 +114,8 @@ import {
   type EventChannel,
   type EventId,
   type EventOutcome,
+  type InboxItemId,
+  type InboxItemKind,
   type InvitationId,
   type LocaleCode,
   type MembershipId,
@@ -117,6 +132,9 @@ import {
   type SignupMode,
   type StatusCategory,
   type StatusId,
+  type TaskApprovalId,
+  type TaskApprovalStatus,
+  type TaskCommentId,
   type TaskDependencyId,
   type TaskDueBucket,
   type TaskPublicId,
@@ -129,6 +147,7 @@ import type {
   BootstrapTokenTable,
   DashboardLayoutTable,
   IdempotencyRecordTable,
+  InboxItemTable,
   InstanceSettingsTable,
   IssueKeyNamespaceTable,
   IssueKeyPrefixTable,
@@ -141,6 +160,8 @@ import type {
   ProjectStatusTable,
   ProjectTable,
   RealtimeEventTable,
+  TaskApprovalTable,
+  TaskCommentTable,
   TaskDependencyTable,
   TaskTable,
   UserTable,
@@ -317,6 +338,95 @@ function toTaskDependencyRecord(
     createdBy: row.created_by as UserId | null,
     createdAt: row.created_at,
   };
+}
+
+function parseMentionedUserIds(raw: string): UserId[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter((entry): entry is UserId => typeof entry === "string");
+  } catch {
+    return [];
+  }
+}
+
+function toTaskCommentRecord(
+  row: import("kysely").Selectable<TaskCommentTable>,
+): TaskCommentRecord {
+  return {
+    id: row.id as TaskCommentId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    taskId: row.task_id as TaskPublicId,
+    authorUserId: row.author_user_id as UserId,
+    body: row.body,
+    mentionedUserIds: parseMentionedUserIds(row.mentioned_user_ids_json),
+    version: Number(row.version),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    deletedAt: row.deleted_at ?? null,
+  };
+}
+
+function toTaskApprovalRecord(
+  row: import("kysely").Selectable<TaskApprovalTable>,
+): TaskApprovalRecord {
+  return {
+    id: row.id as TaskApprovalId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    taskId: row.task_id as TaskPublicId,
+    requestedBy: row.requested_by as UserId,
+    approverUserId: (row.approver_user_id as UserId | null) ?? null,
+    status: row.status as TaskApprovalStatus,
+    requestNote: row.request_note,
+    decisionNote: row.decision_note,
+    decidedBy: (row.decided_by as UserId | null) ?? null,
+    decidedAt: row.decided_at ?? null,
+    version: Number(row.version),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function toInboxItemRecord(
+  row: import("kysely").Selectable<InboxItemTable>,
+): InboxItemRecord {
+  return {
+    id: row.id as InboxItemId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    recipientUserId: row.recipient_user_id as UserId,
+    kind: row.kind as InboxItemKind,
+    actorUserId: (row.actor_user_id as UserId | null) ?? null,
+    projectId: (row.project_id as ProjectId | null) ?? null,
+    taskId: (row.task_id as TaskPublicId | null) ?? null,
+    commentId: (row.comment_id as TaskCommentId | null) ?? null,
+    approvalId: (row.approval_id as TaskApprovalId | null) ?? null,
+    title: row.title,
+    bodyPreview: row.body_preview,
+    readAt: row.read_at ?? null,
+    createdAt: row.created_at,
+  };
+}
+
+/**
+ * Detects a missing collaboration table so read paths can stay compatible with
+ * pre-v18 schemas (migration tests intentionally exercise older versions).
+ */
+function isMissingRelationError(error: unknown, table: string): boolean {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : "";
+  const lower = message.toLowerCase();
+  return (
+    lower.includes(table.toLowerCase()) &&
+    (lower.includes("no such table") ||
+      lower.includes("does not exist") ||
+      lower.includes("undefined table"))
+  );
 }
 
 function toOutboxEventRecord(row: OutboxEventTable): OutboxEventRecord {
@@ -1488,6 +1598,7 @@ export function createKyselyRepositories(
 
     async lockByIdsForUpdate(
       ids: readonly TaskPublicId[],
+      options?: { includeDeleted?: boolean },
     ): Promise<TaskRecord[]> {
       // Sort ascending to acquire row locks in a canonical order and prevent deadlocks.
       const sortedUniqueIds = Array.from(new Set(ids)).sort((a, b) =>
@@ -1505,9 +1616,11 @@ export function createKyselyRepositories(
             let query = executor
               .selectFrom("tasks")
               .selectAll()
-              .where("id", "in", chunk)
-              .where("deleted_at", "is", null)
-              .orderBy("id", "asc");
+              .where("id", "in", chunk);
+            if (!options?.includeDeleted) {
+              query = query.where("deleted_at", "is", null);
+            }
+            query = query.orderBy("id", "asc");
             if (driver === "postgres") {
               query = query.forUpdate();
             }
@@ -1981,6 +2094,108 @@ export function createKyselyRepositories(
               })
               .where("id", "in", chunk)
               .where("deleted_at", "is", null)
+              .returning("id")
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        total += rows.length;
+      }
+      return total;
+    },
+
+    async listDeletedByWorkspace(
+      workspaceId: WorkspaceId,
+    ): Promise<TaskRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("tasks")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("deleted_at", "is not", null)
+            .orderBy("deleted_at", "desc")
+            .orderBy("id", "desc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskRecord);
+    },
+
+    async restoreByIds(
+      ids: readonly TaskPublicId[],
+      restoredAt: string,
+    ): Promise<number> {
+      const uniqueIds = Array.from(new Set(ids));
+      let total = 0;
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .updateTable("tasks")
+              .set({
+                deleted_at: null,
+                deleted_batch_id: null,
+                updated_at: restoredAt,
+                version: sql<number>`version + 1`,
+              })
+              .where("id", "in", chunk)
+              .where("deleted_at", "is not", null)
+              .returning("id")
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        total += rows.length;
+      }
+      return total;
+    },
+
+    async listSubtreeIdsIncludingDeleted(
+      rootTaskId: TaskPublicId,
+    ): Promise<TaskPublicId[]> {
+      const visited = new Set<TaskPublicId>([rootTaskId]);
+      let frontier: TaskPublicId[] = [rootTaskId];
+      while (frontier.length > 0) {
+        const next: TaskPublicId[] = [];
+        for (let i = 0; i < frontier.length; i += IN_CLAUSE_BATCH_SIZE) {
+          const chunk = frontier.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+          const rows = await runQuery(
+            () =>
+              executor
+                .selectFrom("tasks")
+                .select("id")
+                .where("parent_task_id", "in", chunk)
+                .execute(),
+            mapError,
+            assertActive,
+          );
+          for (const row of rows) {
+            const childId = row.id as TaskPublicId;
+            if (!visited.has(childId)) {
+              visited.add(childId);
+              next.push(childId);
+            }
+          }
+        }
+        frontier = next;
+      }
+      return Array.from(visited);
+    },
+
+    async purgeByIds(ids: readonly TaskPublicId[]): Promise<number> {
+      const uniqueIds = Array.from(new Set(ids));
+      let total = 0;
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .deleteFrom("tasks")
+              .where("id", "in", chunk)
+              .where("deleted_at", "is not", null)
               .returning("id")
               .execute(),
           mapError,
@@ -4935,6 +5150,40 @@ export function createKyselyRepositories(
       return { ok: false, reason: "NOT_FOUND" };
     },
 
+    async markDeletingByOwners(
+      ownerType: AttachmentOwnerType,
+      ownerIds: readonly string[],
+      deletedAt: string,
+    ): Promise<number> {
+      const uniqueIds = Array.from(new Set(ownerIds));
+      if (uniqueIds.length === 0) {
+        return 0;
+      }
+      let total = 0;
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .updateTable("attachments")
+              .set({
+                upload_status: "deleting",
+                deleted_at: sql<string>`COALESCE(deleted_at, ${deletedAt})`,
+                updated_at: deletedAt,
+              })
+              .where("owner_type", "=", ownerType)
+              .where("owner_id", "in", chunk)
+              .where("upload_status", "!=", "deleting")
+              .returning("id")
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        total += rows.length;
+      }
+      return total;
+    },
+
     async listExpiredUploading(
       createdBeforeIso: string,
       limit = 100,
@@ -5535,6 +5784,678 @@ export function createKyselyRepositories(
       );
       return row ? toNoteRevisionRecord(row) : null;
     },
+
+    async listDeletedByWorkspace(workspaceId: WorkspaceId): Promise<NoteRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("notes")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("deleted_at", "is not", null)
+            .orderBy("deleted_at", "desc")
+            .orderBy("id", "desc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toNoteRecord);
+    },
+
+    async restoreById(id: NoteId, restoredAt: string): Promise<NoteRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("notes")
+            .set({
+              deleted_at: null,
+              updated_at: restoredAt,
+              version: sql<number>`version + 1`,
+            })
+            .where("id", "=", id)
+            .where("deleted_at", "is not", null)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toNoteRecord(row) : null;
+    },
+
+    async purgeById(id: NoteId): Promise<boolean> {
+      const row = await runQuery(
+        () =>
+          executor
+            .deleteFrom("notes")
+            .where("id", "=", id)
+            .where("deleted_at", "is not", null)
+            .returning("id")
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row !== undefined;
+    },
+  };
+
+  const taskComments: TaskCommentRepository = {
+    async create(input: CreateTaskCommentInput): Promise<TaskCommentRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("task_comments")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              task_id: input.taskId,
+              author_user_id: input.authorUserId,
+              body: input.body,
+              mentioned_user_ids_json: JSON.stringify(input.mentionedUserIds),
+              version: 1,
+              created_at: input.createdAt,
+              updated_at: input.createdAt,
+              deleted_at: null,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toTaskCommentRecord(row);
+    },
+
+    async findById(id: TaskCommentId): Promise<TaskCommentRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_comments")
+            .selectAll()
+            .where("id", "=", id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskCommentRecord(row) : null;
+    },
+
+    async listByTask(
+      taskId: TaskPublicId,
+      options?: { includeDeleted?: boolean; limit?: number },
+    ): Promise<TaskCommentRecord[]> {
+      const explicitLimit =
+        options?.limit !== undefined
+          ? Math.max(1, Math.min(options.limit, 500))
+          : null;
+      const rows = await runQuery(
+        () => {
+          let qb = executor
+            .selectFrom("task_comments")
+            .selectAll()
+            .where("task_id", "=", taskId);
+          if (!options?.includeDeleted) {
+            qb = qb.where("deleted_at", "is", null);
+          }
+          if (explicitLimit !== null) {
+            return qb
+              .orderBy("created_at", "desc")
+              .orderBy("id", "desc")
+              .limit(explicitLimit)
+              .execute();
+          }
+          return qb
+            .orderBy("created_at", "asc")
+            .orderBy("id", "asc")
+            .execute();
+        },
+        mapError,
+        assertActive,
+      );
+      const records = rows.map(toTaskCommentRecord);
+      return explicitLimit !== null ? records.reverse() : records;
+    },
+
+    async updateWithVersion(input: {
+      id: TaskCommentId;
+      body: string;
+      mentionedUserIds: readonly UserId[];
+      expectedVersion: number;
+      updatedAt: string;
+    }): Promise<UpdateTaskCommentResult> {
+      const updated = await runQuery(
+        () =>
+          executor
+            .updateTable("task_comments")
+            .set({
+              body: input.body,
+              mentioned_user_ids_json: JSON.stringify(input.mentionedUserIds),
+              version: sql<number>`version + 1`,
+              updated_at: input.updatedAt,
+            })
+            .where("id", "=", input.id)
+            .where("deleted_at", "is", null)
+            .where("version", "=", input.expectedVersion)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (updated) {
+        return { ok: true, record: toTaskCommentRecord(updated) };
+      }
+      const current = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_comments")
+            .select(["version", "deleted_at"])
+            .where("id", "=", input.id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (current && current.deleted_at === null) {
+        return {
+          ok: false,
+          reason: "VERSION_CONFLICT",
+          currentVersion: Number(current.version),
+        };
+      }
+      return { ok: false, reason: "NOT_FOUND" };
+    },
+
+    async softDelete(input: {
+      id: TaskCommentId;
+      expectedVersion?: number;
+      deletedAt: string;
+    }): Promise<UpdateTaskCommentResult> {
+      let qb = executor
+        .updateTable("task_comments")
+        .set({
+          deleted_at: input.deletedAt,
+          updated_at: input.deletedAt,
+          version: sql<number>`version + 1`,
+        })
+        .where("id", "=", input.id)
+        .where("deleted_at", "is", null);
+      if (input.expectedVersion !== undefined) {
+        qb = qb.where("version", "=", input.expectedVersion);
+      }
+      const updated = await runQuery(
+        () => qb.returningAll().executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (updated) {
+        return { ok: true, record: toTaskCommentRecord(updated) };
+      }
+      const current = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_comments")
+            .select(["version", "deleted_at"])
+            .where("id", "=", input.id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (current && current.deleted_at === null) {
+        return {
+          ok: false,
+          reason: "VERSION_CONFLICT",
+          currentVersion: Number(current.version),
+        };
+      }
+      return { ok: false, reason: "NOT_FOUND" };
+    },
+  };
+
+  const taskApprovals: TaskApprovalRepository = {
+    async create(input: CreateTaskApprovalInput): Promise<TaskApprovalRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("task_approvals")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              task_id: input.taskId,
+              requested_by: input.requestedBy,
+              approver_user_id: input.approverUserId,
+              status: "pending",
+              request_note: input.requestNote,
+              decision_note: "",
+              decided_by: null,
+              decided_at: null,
+              version: 1,
+              created_at: input.createdAt,
+              updated_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toTaskApprovalRecord(row);
+    },
+
+    async findById(id: TaskApprovalId): Promise<TaskApprovalRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approvals")
+            .selectAll()
+            .where("id", "=", id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskApprovalRecord(row) : null;
+    },
+
+    async findByIdForUpdate(
+      id: TaskApprovalId,
+    ): Promise<TaskApprovalRecord | null> {
+      const row = await runQuery(
+        () => {
+          const base = executor
+            .selectFrom("task_approvals")
+            .selectAll()
+            .where("id", "=", id);
+          return (driver === "postgres" ? base.forUpdate() : base).executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskApprovalRecord(row) : null;
+    },
+
+    async lockApproval(
+      id: TaskApprovalId,
+    ): Promise<TaskApprovalRecord | null> {
+      const row = await runQuery(
+        () => {
+          const base = executor
+            .selectFrom("task_approvals")
+            .selectAll()
+            .where("id", "=", id);
+          return (driver === "postgres" ? base.forUpdate() : base).executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskApprovalRecord(row) : null;
+    },
+
+    async listByTask(taskId: TaskPublicId): Promise<TaskApprovalRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approvals")
+            .selectAll()
+            .where("task_id", "=", taskId)
+            .orderBy("created_at", "desc")
+            .orderBy("id", "desc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskApprovalRecord);
+    },
+
+    async listByWorkspace(
+      query: TaskApprovalListQuery,
+    ): Promise<TaskApprovalRecord[]> {
+      const limit = Math.max(1, Math.min(query.limit ?? 200, 500));
+      const rows = await runQuery(
+        () => {
+          let qb = executor
+            .selectFrom("task_approvals")
+            .selectAll()
+            .where("workspace_id", "=", query.workspaceId);
+          if (query.status !== undefined) {
+            qb = qb.where("status", "=", query.status);
+          }
+          if (query.approverUserId !== undefined) {
+            if (query.includeUnassignedApprover) {
+              const approverUserId = query.approverUserId;
+              qb = qb.where((eb) =>
+                eb.or([
+                  eb("approver_user_id", "=", approverUserId),
+                  eb("approver_user_id", "is", null),
+                ]),
+              );
+            } else {
+              qb = qb.where("approver_user_id", "=", query.approverUserId);
+            }
+          }
+          if (query.requestedByUserId !== undefined) {
+            qb = qb.where("requested_by", "=", query.requestedByUserId);
+          }
+          if (query.cursor !== undefined) {
+            const cursorCreatedAt = query.cursor.createdAt;
+            const cursorId = query.cursor.id;
+            qb = qb.where((eb) =>
+              eb.or([
+                eb("created_at", "<", cursorCreatedAt),
+                eb.and([
+                  eb("created_at", "=", cursorCreatedAt),
+                  eb("id", "<", cursorId),
+                ]),
+              ]),
+            );
+          }
+          return qb
+            .orderBy("created_at", "desc")
+            .orderBy("id", "desc")
+            .limit(limit)
+            .execute();
+        },
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskApprovalRecord);
+    },
+
+    async latestStatusByTaskIds(
+      workspaceId: WorkspaceId,
+      taskIds: readonly TaskPublicId[],
+    ): Promise<Map<TaskPublicId, TaskApprovalStatus>> {
+      const uniqueIds = Array.from(new Set(taskIds));
+      const result = new Map<TaskPublicId, TaskApprovalStatus>();
+      if (uniqueIds.length === 0) {
+        return result;
+      }
+      try {
+        for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+          const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+          const rows = await executor
+            .selectFrom("task_approvals")
+            .select(["task_id", "status"])
+            .where("workspace_id", "=", workspaceId)
+            .where("task_id", "in", chunk)
+            .orderBy("created_at", "desc")
+            .orderBy("id", "desc")
+            .execute();
+          for (const row of rows) {
+            const taskId = row.task_id as TaskPublicId;
+            if (!result.has(taskId)) {
+              result.set(taskId, row.status as TaskApprovalStatus);
+            }
+          }
+        }
+      } catch (error) {
+        // Pre-v18 migration compatibility: task lists must remain readable even
+        // when the collaboration tables have not been created yet.
+        if (isMissingRelationError(error, "task_approvals")) {
+          return new Map();
+        }
+        return mapError(error);
+      }
+      return result;
+    },
+
+    async decideWithVersion(input: {
+      id: TaskApprovalId;
+      decision: "approved" | "rejected";
+      decisionNote: string;
+      decidedBy: UserId;
+      expectedVersion?: number;
+      decidedAt: string;
+    }): Promise<DecideTaskApprovalResult> {
+      let qb = executor
+        .updateTable("task_approvals")
+        .set({
+          status: input.decision,
+          decision_note: input.decisionNote,
+          decided_by: input.decidedBy,
+          decided_at: input.decidedAt,
+          updated_at: input.decidedAt,
+          version: sql<number>`version + 1`,
+        })
+        .where("id", "=", input.id)
+        .where("status", "=", "pending");
+      if (input.expectedVersion !== undefined) {
+        qb = qb.where("version", "=", input.expectedVersion);
+      }
+      const updated = await runQuery(
+        () => qb.returningAll().executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (updated) {
+        return { ok: true, record: toTaskApprovalRecord(updated) };
+      }
+      const current = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approvals")
+            .selectAll()
+            .where("id", "=", input.id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (!current) {
+        return { ok: false, reason: "NOT_FOUND" };
+      }
+      const record = toTaskApprovalRecord(current);
+      if (record.status !== "pending") {
+        return { ok: false, reason: "NOT_PENDING", record };
+      }
+      return {
+        ok: false,
+        reason: "VERSION_CONFLICT",
+        currentVersion: record.version,
+      };
+    },
+
+    async cancelWithVersion(input: {
+      id: TaskApprovalId;
+      expectedVersion?: number;
+      updatedAt: string;
+    }): Promise<CancelTaskApprovalResult> {
+      let qb = executor
+        .updateTable("task_approvals")
+        .set({
+          status: "cancelled",
+          updated_at: input.updatedAt,
+          version: sql<number>`version + 1`,
+        })
+        .where("id", "=", input.id)
+        .where("status", "=", "pending");
+      if (input.expectedVersion !== undefined) {
+        qb = qb.where("version", "=", input.expectedVersion);
+      }
+      const updated = await runQuery(
+        () => qb.returningAll().executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (updated) {
+        return { ok: true, record: toTaskApprovalRecord(updated) };
+      }
+      const current = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approvals")
+            .selectAll()
+            .where("id", "=", input.id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (!current) {
+        return { ok: false, reason: "NOT_FOUND" };
+      }
+      const record = toTaskApprovalRecord(current);
+      if (record.status !== "pending") {
+        return { ok: false, reason: "NOT_PENDING", record };
+      }
+      return {
+        ok: false,
+        reason: "VERSION_CONFLICT",
+        currentVersion: record.version,
+      };
+    },
+  };
+
+  const inboxItems: InboxItemRepository = {
+    async create(input: CreateInboxItemInput): Promise<InboxItemRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("inbox_items")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              recipient_user_id: input.recipientUserId,
+              kind: input.kind,
+              actor_user_id: input.actorUserId,
+              project_id: input.projectId,
+              task_id: input.taskId,
+              comment_id: input.commentId,
+              approval_id: input.approvalId,
+              title: input.title,
+              body_preview: input.bodyPreview,
+              read_at: null,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toInboxItemRecord(row);
+    },
+
+    async findById(id: InboxItemId): Promise<InboxItemRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("inbox_items")
+            .selectAll()
+            .where("id", "=", id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toInboxItemRecord(row) : null;
+    },
+
+    async listByRecipient(input: {
+      workspaceId: WorkspaceId;
+      recipientUserId: UserId;
+      cursor?: {
+        createdAt: string;
+        id: InboxItemId;
+      };
+      limit?: number;
+    }): Promise<InboxItemRecord[]> {
+      const limit = Math.max(1, Math.min(input.limit ?? 200, 500));
+      const rows = await runQuery(
+        () => {
+          let qb = executor
+            .selectFrom("inbox_items")
+            .selectAll()
+            .where("workspace_id", "=", input.workspaceId)
+            .where("recipient_user_id", "=", input.recipientUserId);
+          if (input.cursor !== undefined) {
+            const cursorCreatedAt = input.cursor.createdAt;
+            const cursorId = input.cursor.id;
+            qb = qb.where((eb) =>
+              eb.or([
+                eb("created_at", "<", cursorCreatedAt),
+                eb.and([
+                  eb("created_at", "=", cursorCreatedAt),
+                  eb("id", "<", cursorId),
+                ]),
+              ]),
+            );
+          }
+          return qb
+            .orderBy("created_at", "desc")
+            .orderBy("id", "desc")
+            .limit(limit)
+            .execute();
+        },
+        mapError,
+        assertActive,
+      );
+      return rows.map(toInboxItemRecord);
+    },
+
+    async countUnread(
+      workspaceId: WorkspaceId,
+      recipientUserId: UserId,
+    ): Promise<number> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("inbox_items")
+            .select((eb) => eb.fn.countAll<number | string>().as("count"))
+            .where("workspace_id", "=", workspaceId)
+            .where("recipient_user_id", "=", recipientUserId)
+            .where("read_at", "is", null)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(row?.count ?? 0);
+    },
+
+    async markRead(input: {
+      id: InboxItemId;
+      recipientUserId: UserId;
+      readAt: string;
+    }): Promise<InboxItemRecord | null> {
+      const updated = await runQuery(
+        () =>
+          executor
+            .updateTable("inbox_items")
+            .set({ read_at: input.readAt })
+            .where("id", "=", input.id)
+            .where("recipient_user_id", "=", input.recipientUserId)
+            .where("read_at", "is", null)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (updated) {
+        return toInboxItemRecord(updated);
+      }
+      const existing = await runQuery(
+        () =>
+          executor
+            .selectFrom("inbox_items")
+            .selectAll()
+            .where("id", "=", input.id)
+            .where("recipient_user_id", "=", input.recipientUserId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return existing ? toInboxItemRecord(existing) : null;
+    },
+
+    async markAllRead(input: {
+      workspaceId: WorkspaceId;
+      recipientUserId: UserId;
+      readAt: string;
+    }): Promise<number> {
+      const result = await runQuery(
+        () =>
+          executor
+            .updateTable("inbox_items")
+            .set({ read_at: input.readAt })
+            .where("workspace_id", "=", input.workspaceId)
+            .where("recipient_user_id", "=", input.recipientUserId)
+            .where("read_at", "is", null)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numUpdatedRows ?? 0);
+    },
   };
 
   const taskDependencies: TaskDependencyRepository = {
@@ -5717,6 +6638,9 @@ export function createKyselyRepositories(
     statuses,
     tasks,
     taskDependencies,
+    taskComments,
+    taskApprovals,
+    inboxItems,
     dashboard,
     issueKeys,
     outbox,

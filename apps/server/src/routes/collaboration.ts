@@ -1,0 +1,499 @@
+import type { Hono, MiddlewareHandler } from "hono";
+import type { createWorkUseCases } from "@prood/application";
+import type {
+  CreateTaskCommentRequest,
+  DecideTaskApprovalRequest,
+  RequestTaskApprovalRequest,
+  UpdateTaskCommentRequest,
+} from "@prood/contracts";
+import { isValidEntityId, type AuditActorContext, type TrashItemType, type WorkspaceId } from "@prood/domain";
+import {
+  errorBody,
+  parseJsonBody,
+  parseOptionalJsonBody,
+  parseWorkspaceQueryParam,
+  sendWorkResult,
+  type AppContext,
+  type AppEnv,
+  type createActorResolver,
+} from "../middleware.js";
+
+export interface CollaborationRouteDeps {
+  workUseCases: ReturnType<typeof createWorkUseCases> | null;
+  requireSessionWithCore: MiddlewareHandler<AppEnv>;
+  resolveActorOrRespond: ReturnType<typeof createActorResolver>;
+}
+
+export function registerCollaborationRoutes(
+  app: Hono<AppEnv>,
+  deps: CollaborationRouteDeps,
+): void {
+  const { workUseCases, requireSessionWithCore, resolveActorOrRespond } = deps;
+
+  async function resolveWorkspaceActor(
+    c: AppContext,
+  ): Promise<
+    | { ok: true; workspaceId: WorkspaceId; actor: AuditActorContext }
+    | { ok: false; response: Response }
+  > {
+    const workspaceId = c.req.param("workspaceId") ?? "";
+    if (!isValidEntityId("wks", workspaceId)) {
+      return {
+        ok: false,
+        response: c.json(errorBody("NOT_FOUND", "error.notFound"), 404),
+      };
+    }
+    const actorResult = await resolveActorOrRespond(c, c.get("session"));
+    if (!actorResult.ok) {
+      return { ok: false, response: actorResult.response };
+    }
+    return { ok: true, workspaceId, actor: actorResult.actor };
+  }
+
+  // Task comments -----------------------------------------------------------
+
+  app.get(
+    "/api/v1/tasks/:taskRef/comments",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.listTaskComments(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/tasks/:taskRef/comments",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const body = await parseJsonBody<
+        CreateTaskCommentRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const headerIdempotencyKey = c.req.header("idempotency-key");
+      if (headerIdempotencyKey !== undefined) {
+        if (
+          body.idempotencyKey !== undefined &&
+          (typeof body.idempotencyKey !== "string" ||
+            body.idempotencyKey.trim() !== headerIdempotencyKey.trim())
+        ) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        body.idempotencyKey = headerIdempotencyKey;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.createTaskComment(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        body,
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      const status = result.ok && result.data.idempotentReplay ? 200 : 201;
+      return sendWorkResult(c, result, status);
+    },
+  );
+
+  app.patch(
+    "/api/v1/tasks/:taskRef/comments/:commentId",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const body = await parseJsonBody<
+        UpdateTaskCommentRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.updateTaskComment(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        c.req.param("commentId"),
+        body,
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.delete(
+    "/api/v1/tasks/:taskRef/comments/:commentId",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const body = await parseOptionalJsonBody<{ expectedVersion?: number }>(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.deleteTaskComment(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        c.req.param("commentId"),
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+          ...(body.expectedVersion !== undefined
+            ? { expectedVersion: body.expectedVersion }
+            : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  // Normal task approvals ---------------------------------------------------
+
+  app.get(
+    "/api/v1/tasks/:taskRef/approvals",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.listTaskApprovals(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/tasks/:taskRef/approvals",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const body = await parseOptionalJsonBody<
+        RequestTaskApprovalRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const headerIdempotencyKey = c.req.header("idempotency-key");
+      if (headerIdempotencyKey !== undefined) {
+        if (
+          body.idempotencyKey !== undefined &&
+          (typeof body.idempotencyKey !== "string" ||
+            body.idempotencyKey.trim() !== headerIdempotencyKey.trim())
+        ) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        body.idempotencyKey = headerIdempotencyKey;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.requestTaskApproval(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        body,
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      const status = result.ok && result.data.idempotentReplay ? 200 : 201;
+      return sendWorkResult(c, result, status);
+    },
+  );
+
+  app.post(
+    "/api/v1/tasks/:taskRef/approvals/:approvalId/decide",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const body = await parseJsonBody<
+        DecideTaskApprovalRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.decideTaskApproval(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        c.req.param("approvalId"),
+        body,
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/tasks/:taskRef/approvals/:approvalId/cancel",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const body = await parseOptionalJsonBody<{ expectedVersion?: number }>(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.cancelTaskApproval(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        c.req.param("approvalId"),
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+          ...(body.expectedVersion !== undefined
+            ? { expectedVersion: body.expectedVersion }
+            : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.get(
+    "/api/v1/tasks/:taskRef/activity",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.listTaskActivity(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  // Workspace home / my tasks / inbox --------------------------------------
+
+  app.get(
+    "/api/v1/workspaces/:workspaceId/home",
+    requireSessionWithCore,
+    async (c) => {
+      const resolved = await resolveWorkspaceActor(c);
+      if (!resolved.ok) {
+        return resolved.response;
+      }
+      const asOfDate = c.req.query("asOfDate");
+      const result = await workUseCases!.getHomeSummary(
+        resolved.actor,
+        resolved.workspaceId,
+        asOfDate ? { asOfDate } : undefined,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.get(
+    "/api/v1/workspaces/:workspaceId/my-tasks",
+    requireSessionWithCore,
+    async (c) => {
+      const resolved = await resolveWorkspaceActor(c);
+      if (!resolved.ok) {
+        return resolved.response;
+      }
+      const asOfDate = c.req.query("asOfDate");
+      const result = await workUseCases!.listMyTasks(
+        resolved.actor,
+        resolved.workspaceId,
+        asOfDate ? { asOfDate } : undefined,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.get(
+    "/api/v1/workspaces/:workspaceId/inbox",
+    requireSessionWithCore,
+    async (c) => {
+      const resolved = await resolveWorkspaceActor(c);
+      if (!resolved.ok) {
+        return resolved.response;
+      }
+      const result = await workUseCases!.listInbox(
+        resolved.actor,
+        resolved.workspaceId,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/workspaces/:workspaceId/inbox/read-all",
+    requireSessionWithCore,
+    async (c) => {
+      const resolved = await resolveWorkspaceActor(c);
+      if (!resolved.ok) {
+        return resolved.response;
+      }
+      const result = await workUseCases!.markAllInboxRead(
+        resolved.actor,
+        resolved.workspaceId,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.get(
+    "/api/v1/workspaces/:workspaceId/inbox/:inboxItemId",
+    requireSessionWithCore,
+    async (c) => {
+      const resolved = await resolveWorkspaceActor(c);
+      if (!resolved.ok) {
+        return resolved.response;
+      }
+      const result = await workUseCases!.getInboxItemDetail(
+        resolved.actor,
+        resolved.workspaceId,
+        c.req.param("inboxItemId"),
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/workspaces/:workspaceId/inbox/:inboxItemId/read",
+    requireSessionWithCore,
+    async (c) => {
+      const resolved = await resolveWorkspaceActor(c);
+      if (!resolved.ok) {
+        return resolved.response;
+      }
+      const result = await workUseCases!.markInboxRead(
+        resolved.actor,
+        resolved.workspaceId,
+        c.req.param("inboxItemId"),
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  // Trash -------------------------------------------------------------------
+
+  app.get(
+    "/api/v1/workspaces/:workspaceId/trash",
+    requireSessionWithCore,
+    async (c) => {
+      const resolved = await resolveWorkspaceActor(c);
+      if (!resolved.ok) {
+        return resolved.response;
+      }
+      const result = await workUseCases!.listTrash(
+        resolved.actor,
+        resolved.workspaceId,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/workspaces/:workspaceId/trash/:itemType/:itemId/restore",
+    requireSessionWithCore,
+    async (c) => {
+      const resolved = await resolveWorkspaceActor(c);
+      if (!resolved.ok) {
+        return resolved.response;
+      }
+      const itemType = c.req.param("itemType");
+      if (itemType !== "task" && itemType !== "note") {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const result = await workUseCases!.restoreTrashItem(
+        resolved.actor,
+        resolved.workspaceId,
+        itemType as TrashItemType,
+        c.req.param("itemId"),
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.delete(
+    "/api/v1/workspaces/:workspaceId/trash/:itemType/:itemId",
+    requireSessionWithCore,
+    async (c) => {
+      const resolved = await resolveWorkspaceActor(c);
+      if (!resolved.ok) {
+        return resolved.response;
+      }
+      const itemType = c.req.param("itemType");
+      if (itemType !== "task" && itemType !== "note") {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const result = await workUseCases!.purgeTrashItem(
+        resolved.actor,
+        resolved.workspaceId,
+        itemType as TrashItemType,
+        c.req.param("itemId"),
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+}

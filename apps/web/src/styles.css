@@ -25,10 +25,6 @@
   --prood-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-:root[data-theme="light"] {
-  color-scheme: light;
-}
-
 :root[data-theme="dark"] {
   color-scheme: dark;
   --prood-bg: #0f172a;
@@ -120,11 +116,6 @@ body {
   display: none;
 }
 
-.prood-nav-item {
-  color: var(--prood-muted);
-  white-space: nowrap;
-}
-
 .prood-nav-btn {
   background: transparent;
   color: var(--prood-muted);
@@ -200,19 +191,6 @@ body {
   padding: 0 1.25rem;
 }
 
-.prood-workspace-layout {
-  display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
-  gap: 1.5rem;
-  align-items: start;
-}
-
-@media (max-width: 760px) {
-  .prood-workspace-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 .prood-auth-feedback {
   margin: 0;
   padding: 0.5rem 0.75rem;
@@ -223,7 +201,6 @@ body {
 }
 
 .prood-identity-bar,
-.prood-section-heading,
 .prood-count {
   margin: 0;
   color: var(--prood-muted);

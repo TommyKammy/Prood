@@ -22,7 +22,8 @@
     "@prood/domain": "workspace:*",
     "@prood/feature-dashboard": "workspace:*",
     "@prood/feature-knowledge": "workspace:*",
-    "@prood/feature-timeline": "workspace:*"
+    "@prood/feature-timeline": "workspace:*",
+    "@prood/feature-workbench": "workspace:*"
   },
   "devDependencies": {
     "esbuild": "^0.25.0"

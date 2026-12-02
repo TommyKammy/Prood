@@ -369,6 +369,38 @@ function dispatchTimelineRefresh(): void {
   }
 }
 
+function dispatchWorkbenchRefresh(): void {
+  if (typeof window !== "undefined") {
+    const EventCtor = window.Event ?? Event;
+    window.dispatchEvent(new EventCtor("prood:workbench-refresh"));
+  }
+}
+
+const WORKBENCH_REFRESH_EVENTS = new Set([
+  "task.restored",
+  "task.purged",
+  "task.moved",
+  "task.started",
+  "note.restored",
+  "note.purged",
+  "note.deleted",
+  "note.updated",
+  "task.deleted",
+  "task.updated",
+  "task.created",
+  "task.removed",
+]);
+
+function shouldRefreshWorkbench(eventType: string): boolean {
+  return (
+    eventType.startsWith("inbox.") ||
+    eventType.startsWith("task.approval.") ||
+    eventType.startsWith("task.comment.") ||
+    WORKBENCH_REFRESH_EVENTS.has(eventType) ||
+    (eventType.indexOf("task.") !== 0 && eventType.indexOf("note.") !== 0)
+  );
+}
+
 function shouldRefreshTimelineDependencies(eventType: string): boolean {
   return (
     eventType === "task.dependency.created" ||
@@ -376,6 +408,7 @@ function shouldRefreshTimelineDependencies(eventType: string): boolean {
     eventType === "task.deleted" ||
     eventType === "task.removed" ||
     eventType === "task.moved" ||
+    eventType === "task.restored" ||
     (eventType.indexOf("task.") !== 0 && eventType.indexOf("note.") !== 0)
   );
 }
@@ -387,18 +420,27 @@ export function createShellRealtimeController(
     onReady: (ev, initial) => {
       if (initial && host.getActiveWorkspaceId() === ev.workspaceId) {
         host.reloadWorkspace(ev.workspaceId);
+        dispatchWorkbenchRefresh();
         dispatchDashboardRefresh();
         dispatchTimelineRefresh();
       }
     },
     onChange: (ev) => {
       host.pushPendingEvent(ev);
+      if (shouldRefreshWorkbench(ev.eventType)) {
+        dispatchWorkbenchRefresh();
+      }
       dispatchDashboardRefresh();
       if (shouldRefreshTimelineDependencies(ev.eventType)) {
         dispatchTimelineRefresh();
       }
       const activeProjectId = host.getActiveProjectId();
-      if (host.onTaskChange?.(ev) === "reload") {
+      if (
+        host.onTaskChange?.(ev) === "reload" ||
+        (ev.eventType === "task.restored" &&
+          activeProjectId !== null &&
+          (!ev.projectId || ev.projectId === activeProjectId))
+      ) {
         if (activeProjectId) host.reloadProject(activeProjectId);
         return;
       }
@@ -438,6 +480,7 @@ export function createShellRealtimeController(
       host.onResync?.();
       dispatchDashboardRefresh();
       dispatchTimelineRefresh();
+      dispatchWorkbenchRefresh();
       if (typeof document !== "undefined") {
         const EventCtor = document.defaultView?.Event ?? Event;
         document.dispatchEvent(new EventCtor("prood:admin-refresh"));

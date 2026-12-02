@@ -26,6 +26,7 @@ import {
 import {
   isValidEntityId,
   type AuditActorContext,
+  type ProjectId,
   type StatusId,
   type UserId,
   type WorkspaceId,
@@ -80,6 +81,23 @@ const TOOL_REQUIRED_SCOPES = new Map<string, readonly string[]>([
   ["list_task_dependencies", [MCP_READ_SCOPE]],
   ["create_task_dependency", [MCP_WRITE_SCOPE]],
   ["delete_task_dependency", [MCP_WRITE_SCOPE]],
+  ["list_task_comments", [MCP_READ_SCOPE]],
+  ["create_task_comment", [MCP_WRITE_SCOPE]],
+  ["update_task_comment", [MCP_WRITE_SCOPE]],
+  ["delete_task_comment", [MCP_WRITE_SCOPE]],
+  ["list_task_approvals", [MCP_READ_SCOPE]],
+  ["request_task_approval", [MCP_WRITE_SCOPE]],
+  ["decide_task_approval", [MCP_WRITE_SCOPE]],
+  ["complete_task", [MCP_WRITE_SCOPE]],
+  ["move_task", [MCP_WRITE_SCOPE]],
+  ["list_trash", [MCP_READ_SCOPE]],
+  ["restore_trash_item", [MCP_WRITE_SCOPE]],
+  ["purge_trash_item", [MCP_WRITE_SCOPE]],
+  ["list_workspace_members", [MCP_READ_SCOPE]],
+  ["list_project_members", [MCP_READ_SCOPE]],
+  ["list_inbox", [MCP_READ_SCOPE]],
+  ["mark_inbox_read", [MCP_WRITE_SCOPE]],
+  ["list_task_activity", [MCP_READ_SCOPE]],
 ]);
 
 function sanitizeHeaderValue(value: string): string {
@@ -651,6 +669,535 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
             : {}),
         },
       );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "list_task_comments",
+    description:
+      "List viewer-authorized comments on a task by public ID or issue key.",
+    parameters: z.object({
+      taskRef: z.string().min(1),
+      workspaceId: z.string().optional(),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "List task comments",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      const result = await workUseCases.listTaskComments(actor, args.taskRef, {
+        ...(args.workspaceId !== undefined
+          ? { workspaceId: args.workspaceId as WorkspaceId }
+          : {}),
+      });
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "create_task_comment",
+    description:
+      "Create a comment on a task. Mentions of workspace members with project read access create inbox notifications.",
+    parameters: z.object({
+      taskRef: z.string().min(1),
+      body: z.string().min(1),
+      idempotencyKey: z.string().min(1).max(128).optional(),
+      workspaceId: z.string().optional(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      idempotentHint: true,
+      title: "Create task comment",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.createTaskComment(
+        actor,
+        args.taskRef,
+        {
+          body: args.body,
+          ...(args.idempotencyKey !== undefined
+            ? { idempotencyKey: args.idempotencyKey }
+            : {}),
+        },
+        {
+          ...(args.workspaceId !== undefined
+            ? { workspaceId: args.workspaceId as WorkspaceId }
+            : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "update_task_comment",
+    description:
+      "Update a comment's body. Only the author or a workspace admin may update it; expectedVersion prevents lost updates.",
+    parameters: z
+      .object({
+        taskRef: z.string().min(1),
+        commentId: z.string().min(1),
+        body: z.string().min(1),
+        expectedVersion: z.number().int().positive(),
+        workspaceId: z.string().optional(),
+      })
+      .strict(),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Update task comment",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.updateTaskComment(
+        actor,
+        args.taskRef,
+        args.commentId,
+        { body: args.body, expectedVersion: args.expectedVersion },
+        {
+          ...(args.workspaceId !== undefined
+            ? { workspaceId: args.workspaceId as WorkspaceId }
+            : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "delete_task_comment",
+    description:
+      "Soft-delete a comment. Only the author or a workspace admin may delete it.",
+    parameters: z.object({
+      taskRef: z.string().min(1),
+      commentId: z.string().min(1),
+      workspaceId: z.string().optional(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      idempotentHint: true,
+      title: "Delete task comment",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.deleteTaskComment(
+        actor,
+        args.taskRef,
+        args.commentId,
+        {
+          ...(args.workspaceId !== undefined
+            ? { workspaceId: args.workspaceId as WorkspaceId }
+            : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "list_task_approvals",
+    description:
+      "List normal task approvals (not portfolio/budget approvals) for a task.",
+    parameters: z.object({
+      taskRef: z.string().min(1),
+      workspaceId: z.string().optional(),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "List task approvals",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      const result = await workUseCases.listTaskApprovals(actor, args.taskRef, {
+        ...(args.workspaceId !== undefined
+          ? { workspaceId: args.workspaceId as WorkspaceId }
+          : {}),
+      });
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "request_task_approval",
+    description:
+      "Idempotently request approval for a normal task, optionally designating an approver with project write access.",
+    parameters: z.object({
+      taskRef: z.string().min(1),
+      approverUserId: z.string().nullable().optional(),
+      note: z.string().optional(),
+      idempotencyKey: z.string().min(1).max(128).optional(),
+      workspaceId: z.string().optional(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      idempotentHint: true,
+      title: "Request task approval",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.requestTaskApproval(
+        actor,
+        args.taskRef,
+        {
+          ...(args.approverUserId !== undefined
+            ? { approverUserId: args.approverUserId as UserId | null }
+            : {}),
+          ...(args.note !== undefined ? { note: args.note } : {}),
+          ...(args.idempotencyKey !== undefined
+            ? { idempotencyKey: args.idempotencyKey }
+            : {}),
+        },
+        {
+          ...(args.workspaceId !== undefined
+            ? { workspaceId: args.workspaceId as WorkspaceId }
+            : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "decide_task_approval",
+    description:
+      "Approve or reject a pending task approval. The designated approver or a workspace admin may decide.",
+    parameters: z.object({
+      taskRef: z.string().min(1),
+      approvalId: z.string().min(1),
+      decision: z.enum(["approved", "rejected"]),
+      note: z.string().optional(),
+      expectedVersion: z.number().int().positive().optional(),
+      workspaceId: z.string().optional(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Decide task approval",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.decideTaskApproval(
+        actor,
+        args.taskRef,
+        args.approvalId,
+        {
+          decision: args.decision,
+          ...(args.note !== undefined ? { note: args.note } : {}),
+          ...(args.expectedVersion !== undefined
+            ? { expectedVersion: args.expectedVersion }
+            : {}),
+        },
+        {
+          ...(args.workspaceId !== undefined
+            ? { workspaceId: args.workspaceId as WorkspaceId }
+            : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "complete_task",
+    description:
+      "Mark a task complete by setting completedAt to the current clock time.",
+    parameters: z.object({
+      taskRef: z.string().min(1).optional(),
+      taskId: z.string().min(1).optional(),
+      expectedVersion: z.number().int().positive().optional(),
+      workspaceId: z.string().optional(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Complete task",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const taskRef = args.taskRef ?? args.taskId;
+      if (!taskRef || (args.taskRef !== undefined && args.taskId !== undefined)) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const result = await workUseCases.updateTask(
+        actor,
+        taskRef,
+        {
+          completedAt: deps.clock.now().toISOString(),
+          ...(args.expectedVersion !== undefined
+            ? { expectedVersion: args.expectedVersion }
+            : {}),
+        },
+        {
+          ...(args.workspaceId !== undefined
+            ? { workspaceId: args.workspaceId as WorkspaceId }
+            : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "move_task",
+    description:
+      "Move a task to another project, optionally changing status with an expected version.",
+    parameters: z.object({
+      taskRef: z.string().min(1).optional(),
+      taskId: z.string().min(1).optional(),
+      projectId: z.string().min(1),
+      statusId: z.string().nullable().optional(),
+      expectedVersion: z.number().int().positive().optional(),
+      workspaceId: z.string().optional(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Move task",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const taskRef = args.taskRef ?? args.taskId;
+      if (
+        !taskRef ||
+        (args.taskRef !== undefined && args.taskId !== undefined) ||
+        !isValidEntityId("prj", args.projectId)
+      ) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const result = await workUseCases.moveTask(
+        actor,
+        taskRef,
+        {
+          projectId: args.projectId as ProjectId,
+          ...(args.statusId !== undefined
+            ? { statusId: args.statusId as StatusId | null }
+            : {}),
+          ...(args.expectedVersion !== undefined
+            ? { expectedVersion: args.expectedVersion }
+            : {}),
+        },
+        {
+          ...(args.workspaceId !== undefined
+            ? { workspaceId: args.workspaceId as WorkspaceId }
+            : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "list_trash",
+    description:
+      "List deleted tasks and notes in a workspace that the caller may currently read.",
+    parameters: z.object({ workspaceId: z.string().min(1) }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "List trash",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      const result = await workUseCases.listTrash(
+        actor,
+        args.workspaceId as WorkspaceId,
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "restore_trash_item",
+    description:
+      "Restore a deleted task or note when the caller currently has project write access.",
+    parameters: z.object({
+      workspaceId: z.string().min(1),
+      itemType: z.enum(["task", "note"]),
+      itemId: z.string().min(1),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      idempotentHint: true,
+      title: "Restore trash item",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.restoreTrashItem(
+        actor,
+        args.workspaceId as WorkspaceId,
+        args.itemType,
+        args.itemId,
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "purge_trash_item",
+    description:
+      "Permanently delete an already-trashed task or note. Active items are rejected with CONFLICT.",
+    parameters: z.object({
+      workspaceId: z.string().min(1),
+      itemType: z.enum(["task", "note"]),
+      itemId: z.string().min(1),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Purge trash item",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.purgeTrashItem(
+        actor,
+        args.workspaceId as WorkspaceId,
+        args.itemType,
+        args.itemId,
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "list_workspace_members",
+    description: "List members of a workspace the caller belongs to.",
+    parameters: z.object({ workspaceId: z.string().min(1) }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "List workspace members",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      const result = await workUseCases.listWorkspaceMembers(
+        actor,
+        args.workspaceId as WorkspaceId,
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "list_project_members",
+    description: "List members with access to a readable project.",
+    parameters: z.object({
+      projectId: z.string().min(1).optional(),
+      projectRef: z.string().min(1).optional(),
+      workspaceId: z.string().optional(),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "List project members",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      let projectId = args.projectId;
+      if (!projectId && args.projectRef) {
+        const project = await workUseCases.getProjectByRef(
+          actor,
+          args.projectRef,
+          {
+            ...(args.workspaceId !== undefined
+              ? { workspaceId: args.workspaceId as WorkspaceId }
+              : {}),
+          },
+        );
+        if (!project.ok) {
+          throwMcpToolError(project.status, project.code, project.messageKey, {
+            currentVersion: project.currentVersion,
+          });
+        }
+        projectId = project.data.project.id;
+      }
+      if (
+        !projectId ||
+        !isValidEntityId("prj", projectId) ||
+        (args.projectId !== undefined && args.projectRef !== undefined)
+      ) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const result = await workUseCases.listProjectMembers(
+        actor,
+        projectId as ProjectId,
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "list_inbox",
+    description:
+      "List the caller's inbox notifications, excluding revoked or deleted targets.",
+    parameters: z.object({ workspaceId: z.string().min(1) }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "List inbox",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      const result = await workUseCases.listInbox(
+        actor,
+        args.workspaceId as WorkspaceId,
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "mark_inbox_read",
+    description: "Mark one of the caller's inbox items as read.",
+    parameters: z.object({
+      workspaceId: z.string().min(1),
+      inboxItemId: z.string().min(1),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      idempotentHint: true,
+      title: "Mark inbox item read",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.markInboxRead(
+        actor,
+        args.workspaceId as WorkspaceId,
+        args.inboxItemId,
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "list_task_activity",
+    description:
+      "List sanitized audit activity for a task, including comments and approvals.",
+    parameters: z.object({
+      taskRef: z.string().min(1),
+      workspaceId: z.string().optional(),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "List task activity",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      const result = await workUseCases.listTaskActivity(actor, args.taskRef, {
+        ...(args.workspaceId !== undefined
+          ? { workspaceId: args.workspaceId as WorkspaceId }
+          : {}),
+      });
       return unwrapWorkResult(result);
     },
   });

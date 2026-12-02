@@ -56,6 +56,10 @@ const BaseElement =
 
 export type ShellAuthState = "loading" | "authenticated" | "unauthenticated";
 const SHELL_VIEWS = [
+  "home",
+  "my-tasks",
+  "inbox",
+  "trash",
   "list",
   "board",
   "timeline",
@@ -66,12 +70,25 @@ const SHELL_VIEWS = [
   "audit",
 ] as const;
 export type ShellView = (typeof SHELL_VIEWS)[number];
+const isWorkbenchView = (
+  v: ShellView,
+): v is "home" | "my-tasks" | "inbox" | "trash" =>
+  v === "home" || v === "my-tasks" || v === "inbox" || v === "trash";
 const isScheduleView = (v: ShellView): v is "timeline" | "calendar" =>
   v === "timeline" || v === "calendar";
 const isTaskPaneView = (v: ShellView): boolean =>
-  v === "list" || v === "board" || isScheduleView(v);
+  v === "list" ||
+  v === "board" ||
+  v === "home" ||
+  v === "my-tasks" ||
+  v === "inbox" ||
+  isScheduleView(v);
 const isFilterView = (v: ShellView): boolean =>
   v === "list" || isScheduleView(v);
+
+function loadingEl(t: I18nInstance["t"]): HTMLElement {
+  return el("p", { cls: "prood-count", text: t("auth.loading") });
+}
 
 declare const __PROOD_VIEWS_CSS_PATH__: string;
 
@@ -253,6 +270,7 @@ export class ProodShellElement extends BaseElement {
   private renderDashboardFn: typeof renderDashboardView | null = null;
   private renderKnowledgeFn: typeof renderKnowledgeView | null = null;
   private renderTimelineFn: typeof renderTimelineView | null = null;
+  private wbMod: typeof import("./workbench-view.js") | null = null;
   private taskPane: TaskPaneController | null = null;
   private taskPaneTaskId: TaskPublicId | null = null;
   private taskPaneSeq = 0;
@@ -504,6 +522,13 @@ export class ProodShellElement extends BaseElement {
               this.i18n.t("realtime.taskUpdated", { title }),
             onTaskChange: (ev) => {
               this.taskPane?.handleRealtimeEvent(ev);
+              if (
+                ev.eventType.indexOf("task.approval.") === 0 &&
+                this.activeProjectId &&
+                (this.activeView === "list" || this.activeView === "board")
+              ) {
+                return "reload";
+              }
               return ev.eventType.indexOf("task.") === 0 &&
                 isFilterView(this.activeView) &&
                 hasActiveTaskFilters(this.taskFilters)
@@ -683,8 +708,21 @@ export class ProodShellElement extends BaseElement {
     });
   }
 
+  private ensureWorkbench(): Promise<void> {
+    if (this.wbMod) return Promise.resolve();
+    return this.loadLazy("wb", async () => {
+      const [mod] = await Promise.all([
+        import("./workbench-view.js"),
+        this.ensureViewMessages(),
+      ]);
+      await mod.ensureWorkbenchFeature();
+      this.wbMod = mod;
+    });
+  }
+
   private ensureActiveView(): Promise<void> {
     const v = this.activeView;
+    if (isWorkbenchView(v)) return this.ensureWorkbench();
     if (v === "settings") return this.ensureSettingsPanel();
     if (v === "audit") return this.ensureAuditViewer();
     if (v === "board") return this.ensureBoard();
@@ -695,7 +733,9 @@ export class ProodShellElement extends BaseElement {
   }
 
   private async ensureTaskPane(taskId: TaskPublicId): Promise<void> {
-    const project = this.projects.find((p) => p.id === this.activeProjectId);
+    const project =
+      this.projects.find((p) => p.id === this.activeProjectId) ??
+      this.projects[0];
     if (!project || this.activeTaskId !== taskId) return;
     if (this.taskPane && this.taskPaneTaskId === taskId) return;
     const seq = ++this.taskPaneSeq;
@@ -709,7 +749,7 @@ export class ProodShellElement extends BaseElement {
       typeof document === "undefined" ||
       !this.isConnected ||
       this.activeTaskId !== taskId ||
-      this.activeProjectId !== project.id
+      !this.projects.some((item) => item.id === project.id)
     ) {
       return;
     }
@@ -722,8 +762,13 @@ export class ProodShellElement extends BaseElement {
       getTasks: () => this.tasks,
       i18n: this.i18n,
       canWrite: project.myRole !== "viewer",
+      currentUserId: this.sessionProfile?.user.id ?? null,
+      isWorkspaceAdmin:
+        this.sessionProfile?.memberships.find(
+          (membership) => membership.workspaceId === this.activeWorkspaceId,
+        )?.role === "admin",
       onClose: () => this.closeTaskPane(),
-      onTaskSaved: (task) => void this.handlePaneTaskSaved(task),
+      onTaskSaved: (task, moved) => void this.handlePaneTaskSaved(task, moved),
       onTaskDeleted: (deletedId) => void this.handlePaneTaskDeleted(deletedId),
       onOpenTask: (nextId) => void this.openTaskPane(nextId),
       onCopyCreated: (task) => void this.handlePaneCopyCreated(task),
@@ -813,7 +858,10 @@ export class ProodShellElement extends BaseElement {
     this.render();
   }
 
-  private async handlePaneTaskSaved(task: TaskDto): Promise<void> {
+  private async handlePaneTaskSaved(
+    task: TaskDto,
+    moved = false,
+  ): Promise<void> {
     const index = this.tasks.findIndex((item) => item.id === task.id);
     const existing = index >= 0 ? this.tasks[index] : undefined;
     if (
@@ -824,9 +872,10 @@ export class ProodShellElement extends BaseElement {
       return;
     }
     if (index >= 0) this.tasks[index] = task;
-    else this.tasks.push(task);
+    else if (task.effectiveProjectId === this.activeProjectId) this.tasks.push(task);
     this.highlightedTaskId = task.id;
     if (
+      moved &&
       task.effectiveProjectId !== this.activeProjectId &&
       this.projects.some((project) => project.id === task.effectiveProjectId)
     ) {
@@ -1075,6 +1124,7 @@ export class ProodShellElement extends BaseElement {
     this.activeWorkspaceId = null;
     this.activeView = "list";
     this.clearWorkspaceScopedData();
+    this.wbMod?.destroyWorkbenchView();
     this.searchPalette?.destroy();
     this.searchPalette = null;
   }
@@ -1930,7 +1980,7 @@ export class ProodShellElement extends BaseElement {
     const main = el("main", { cls: "prood-main" });
 
     if (this.authState === "loading") {
-      main.appendChild(el("p", { cls: "prood-count", text: t("auth.loading") }));
+      main.appendChild(loadingEl(t));
       root.append(header, main);
       return;
     }
@@ -1943,7 +1993,7 @@ export class ProodShellElement extends BaseElement {
         this.loginFormEl.setI18n(this.i18n);
         main.appendChild(this.loginFormEl);
       } else {
-        main.appendChild(el("p", { cls: "prood-count", text: t("auth.loading") }));
+        main.appendChild(loadingEl(t));
         void this.ensureLoginForm();
       }
       root.append(header, main);
@@ -1968,9 +2018,7 @@ export class ProodShellElement extends BaseElement {
             ? extractSignedOAuthQuery(window.location.search)
             : undefined;
         if (!this.consentViewMod) {
-          main.appendChild(
-            el("p", { cls: "prood-count", text: t("auth.loading") }),
-          );
+          main.appendChild(loadingEl(t));
           void this.ensureConsentView().then(() => this.render());
         } else {
           if (signedQuery) {
@@ -2033,9 +2081,7 @@ export class ProodShellElement extends BaseElement {
             );
           }
         } else {
-          main.appendChild(
-            el("p", { cls: "prood-count", text: t("auth.loading") }),
-          );
+          main.appendChild(loadingEl(t));
           void this.ensureEmptyWorkspaceView();
         }
         root.append(header, main);
@@ -2043,22 +2089,51 @@ export class ProodShellElement extends BaseElement {
       }
 
       const content = el("div", { cls: "prood-content-pane" });
+      const activeProj =
+        this.projects.find((p) => p.id === this.activeProjectId) ?? null;
       if (this.workspaceLoadError) {
         content.appendChild(alertBanner(this.workspaceLoadError)!);
       } else if (this.loadingWorkspace && this.projects.length === 0) {
-        content.appendChild(el("p", { cls: "prood-count", text: t("auth.loading") }));
+        content.appendChild(loadingEl(t));
+      } else if (
+        !activeProj &&
+        this.activeView !== "settings" &&
+        this.activeView !== "audit" &&
+        this.activeView !== "notes" &&
+        !isWorkbenchView(this.activeView)
+      ) {
+        content.appendChild(
+          el(
+            "section",
+            { cls: "prood-empty" },
+            el("p", { text: t("project.selectPrompt") }),
+          ),
+        );
+      } else if (isWorkbenchView(this.activeView) && this.activeWorkspaceId) {
+        if (!this.wbMod) {
+          void this.ensureWorkbench();
+          content.appendChild(loadingEl(t));
+        } else {
+          content.appendChild(
+            this.wbMod.renderWorkbenchView({
+              mode: this.activeView,
+              workspaceId: this.activeWorkspaceId,
+              userId: user.id,
+              i18n: this.i18n,
+              onOpenTask: (taskId) => void this.openTaskPane(taskId),
+              onNavigate: (view) => this.switchView(view),
+            }),
+          );
+        }
       } else if (this.activeView === "audit") {
         const auditViewer = this.mountAuditViewer();
         content.appendChild(
-          auditViewer ??
-            el("p", { cls: "prood-count", text: t("auth.loading") }),
+          auditViewer ?? loadingEl(t),
         );
       } else if (this.activeView === "settings") {
-        const activeProj =
-          this.projects.find((p) => p.id === this.activeProjectId) ?? null;
         if (!this.renderSettingsFn) {
           void this.ensureSettingsPanel();
-          content.appendChild(el("p", { cls: "prood-count", text: t("auth.loading") }));
+          content.appendChild(loadingEl(t));
         } else {
           content.appendChild(
             this.renderSettingsFn({
@@ -2105,40 +2180,30 @@ export class ProodShellElement extends BaseElement {
           );
         }
       } else if (this.activeView === "board") {
-        const activeProj =
-          this.projects.find((p) => p.id === this.activeProjectId) ?? null;
         if (activeProj && !this.renderBoardFn) {
           void this.ensureBoard();
-          content.appendChild(el("p", { cls: "prood-count", text: t("auth.loading") }));
-        } else {
+          content.appendChild(loadingEl(t));
+        } else if (activeProj && this.renderBoardFn) {
           content.appendChild(
-            activeProj && this.renderBoardFn
-              ? this.renderBoardFn({
-                  project: activeProj,
-                  tasks: this.tasks,
-                  i18n: this.i18n,
-                  loadError: this.taskLoadError,
-                  selectedTaskId: this.activeTaskId,
-                  onSelectTask: (taskId) => void this.openTaskPane(taskId),
-                  onRefresh: () => {
-                    if (this.activeProjectId) {
-                      void this.loadProjectData(this.activeProjectId);
-                    }
-                  },
-                })
-              : el(
-                  "section",
-                  { cls: "prood-empty" },
-                  el("p", { text: t("project.selectPrompt") }),
-                ),
+            this.renderBoardFn({
+              project: activeProj,
+              tasks: this.tasks,
+              i18n: this.i18n,
+              loadError: this.taskLoadError,
+              selectedTaskId: this.activeTaskId,
+              onSelectTask: (taskId) => void this.openTaskPane(taskId),
+              onRefresh: () => {
+                if (this.activeProjectId) {
+                  void this.loadProjectData(this.activeProjectId);
+                }
+              },
+            }),
           );
         }
       } else if (isScheduleView(this.activeView)) {
-        const activeProj =
-          this.projects.find((p) => p.id === this.activeProjectId) ?? null;
         if (activeProj && !this.renderTimelineFn) {
           void this.ensureTimeline();
-          content.appendChild(el("p", { cls: "prood-count", text: t("auth.loading") }));
+          content.appendChild(loadingEl(t));
         } else if (activeProj && this.renderTimelineFn) {
           content.appendChild(
             this.renderTimelineFn({
@@ -2158,21 +2223,11 @@ export class ProodShellElement extends BaseElement {
               },
             }),
           );
-        } else {
-          content.appendChild(
-            el(
-              "section",
-              { cls: "prood-empty" },
-              el("p", { text: t("project.selectPrompt") }),
-            ),
-          );
         }
       } else if (this.activeView === "dashboard") {
-        const activeProj =
-          this.projects.find((p) => p.id === this.activeProjectId) ?? null;
         if (activeProj && !this.renderDashboardFn) {
           void this.ensureDashboard();
-          content.appendChild(el("p", { cls: "prood-count", text: t("auth.loading") }));
+          content.appendChild(loadingEl(t));
         } else if (activeProj && this.renderDashboardFn) {
           content.appendChild(
             this.renderDashboardFn({
@@ -2181,19 +2236,9 @@ export class ProodShellElement extends BaseElement {
               onDrilldown: (filters) => this.setTaskFilters(filters, true),
             }),
           );
-        } else {
-          content.appendChild(
-            el(
-              "section",
-              { cls: "prood-empty" },
-              el("p", { text: t("project.selectPrompt") }),
-            ),
-          );
         }
       } else if (this.activeView === "notes") {
         const wsId = this.activeWorkspaceId;
-        const activeProj =
-          this.projects.find((p) => p.id === this.activeProjectId) ?? null;
         const wsRole =
           this.sessionProfile?.memberships.find((m) => m.workspaceId === wsId)?.role ??
           "viewer";
@@ -2202,7 +2247,7 @@ export class ProodShellElement extends BaseElement {
           : wsRole === "admin" || wsRole === "member";
         if (wsId && !this.renderKnowledgeFn) {
           void this.ensureKnowledge();
-          content.appendChild(el("p", { cls: "prood-count", text: t("auth.loading") }));
+          content.appendChild(loadingEl(t));
         } else if (wsId && this.renderKnowledgeFn) {
           content.appendChild(
             this.renderKnowledgeFn({
@@ -2216,43 +2261,35 @@ export class ProodShellElement extends BaseElement {
           );
         }
       } else {
-        const activeProj =
-          this.projects.find((p) => p.id === this.activeProjectId) ?? null;
         if (activeProj && !this.renderTaskListFn) {
           void this.ensureTaskList();
-          content.appendChild(el("p", { cls: "prood-count", text: t("auth.loading") }));
-        } else {
+          content.appendChild(loadingEl(t));
+        } else if (activeProj && this.renderTaskListFn) {
           content.appendChild(
-            activeProj && this.renderTaskListFn
-              ? this.renderTaskListFn({
-                  project: activeProj,
-                  tasks: this.tasks,
-                  i18n: this.i18n,
-                  draftTitle: this.taskTitleDraft,
-                  draftStatusId: this.taskStatusDraft,
-                  creating: this.creatingTask,
-                  createError: this.taskCreateError,
-                  createNotice: this.taskCreateNotice,
-                  loadError: this.taskLoadError,
-                  highlightedTaskId: this.highlightedTaskId,
-                  filters: this.taskFilters,
-                  selectedTaskId: this.activeTaskId,
-                  onFiltersChange: (filters) => this.setTaskFilters(filters),
-                  onResetFilters: () =>
-                    this.setTaskFilters({ ...DEFAULT_TASK_FILTERS }),
-                  onSelectTask: (taskId) => void this.openTaskPane(taskId),
-                  onDraftChange: (title, st) => {
-                    this.taskTitleDraft = title;
-                    this.taskStatusDraft = st;
-                  },
-                  onSubmitCreate: (title, st) =>
-                    void this.handleCreateTask(title, st),
-                })
-              : el(
-                  "section",
-                  { cls: "prood-empty" },
-                  el("p", { text: t("project.selectPrompt") }),
-                ),
+            this.renderTaskListFn({
+              project: activeProj,
+              tasks: this.tasks,
+              i18n: this.i18n,
+              draftTitle: this.taskTitleDraft,
+              draftStatusId: this.taskStatusDraft,
+              creating: this.creatingTask,
+              createError: this.taskCreateError,
+              createNotice: this.taskCreateNotice,
+              loadError: this.taskLoadError,
+              highlightedTaskId: this.highlightedTaskId,
+              filters: this.taskFilters,
+              selectedTaskId: this.activeTaskId,
+              onFiltersChange: (filters) => this.setTaskFilters(filters),
+              onResetFilters: () =>
+                this.setTaskFilters({ ...DEFAULT_TASK_FILTERS }),
+              onSelectTask: (taskId) => void this.openTaskPane(taskId),
+              onDraftChange: (title, st) => {
+                this.taskTitleDraft = title;
+                this.taskStatusDraft = st;
+              },
+              onSubmitCreate: (title, st) =>
+                void this.handleCreateTask(title, st),
+            }),
           );
         }
       }
@@ -2289,7 +2326,7 @@ export class ProodShellElement extends BaseElement {
       return el(
         "aside",
         { cls: "prood-sidebar", attrs: { "aria-label": t("aria.projectList") } },
-        el("p", { cls: "prood-count", text: t("auth.loading") }),
+        loadingEl(t),
       );
     }
     const isPendingDevRetry =

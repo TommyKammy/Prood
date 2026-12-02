@@ -21,6 +21,7 @@ import type {
   TaskCompletionFilter,
   TaskDependencyId,
   TaskDueBucket,
+  TaskApprovalStatus,
   TaskPublicId,
   UserId,
   WorkspaceId,
@@ -45,6 +46,7 @@ export type ApiErrorCode =
 
 export * from "./attachments.js";
 export * from "./audit.js";
+export * from "./collaboration.js";
 export * from "./dashboard.js";
 export * from "./notes.js";
 export * from "./timeline.js";
@@ -482,6 +484,7 @@ export interface TaskDto {
   completedAt: string | null;
   position: number;
   sortOrder: string;
+  approvalStatus?: TaskApprovalStatus | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -659,7 +662,19 @@ export type RealtimeChangeKind =
   | "note.updated"
   | "note.deleted"
   | "task.dependency.created"
-  | "task.dependency.deleted";
+  | "task.dependency.deleted"
+  | "task.comment.created"
+  | "task.comment.updated"
+  | "task.comment.deleted"
+  | "task.approval.requested"
+  | "task.approval.decided"
+  | "task.approval.cancelled"
+  | "inbox.created"
+  | "inbox.updated"
+  | "task.restored"
+  | "task.purged"
+  | "note.restored"
+  | "note.purged";
 
 export interface RealtimeReadyEventDto {
   contractVersion: typeof CONTRACT_VERSION;
@@ -679,6 +694,10 @@ export interface RealtimeChangeEventDto {
   fromProjectId?: ProjectId | null;
   taskId?: TaskPublicId;
   noteId?: NoteId;
+  commentId?: import("@prood/domain").TaskCommentId;
+  approvalId?: import("@prood/domain").TaskApprovalId;
+  inboxItemId?: import("@prood/domain").InboxItemId;
+  recipientUserId?: UserId;
   dependencyId?: TaskDependencyId;
   version?: number;
   rebalanced?: boolean;

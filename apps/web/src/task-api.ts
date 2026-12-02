@@ -1,7 +1,9 @@
 import type {
   ApiErrorResponse,
   CopyTaskRequest,
+  CreateTaskCommentRequest,
   CreateTaskDependencyRequest,
+  DecideTaskApprovalRequest,
   DeleteAttachmentResponse,
   DeleteTaskDependencyResponse,
   DeleteTaskResponse,
@@ -10,9 +12,16 @@ import type {
   ProjectMemberDto,
   ProjectMemberListResponse,
   ReorderTaskRequest,
+  RequestTaskApprovalRequest,
+  TaskActivityResponse,
+  TaskApprovalListResponse,
+  TaskApprovalResponse,
+  TaskCommentListResponse,
+  TaskCommentResponse,
   TaskDependenciesResponse,
   TaskDependencyResponse,
   TaskResponse,
+  UpdateTaskCommentRequest,
   UpdateTaskRequest,
   UploadAttachmentResponse,
 } from "@prood/contracts";
@@ -20,6 +29,8 @@ import type {
   AttachmentId,
   AttachmentOwnerType,
   ProjectId,
+  TaskApprovalId,
+  TaskCommentId,
   TaskDependencyId,
   TaskPublicId,
   WorkspaceId,
@@ -51,6 +62,69 @@ export const copyTask = (taskId: TaskPublicId, body: CopyTaskRequest = {}) =>
 
 export const deleteTask = (taskId: TaskPublicId) =>
   apiRequest<DeleteTaskResponse>(taskPath(taskId), "DELETE");
+
+export const listTaskComments = (taskId: TaskPublicId) =>
+  apiRequest<TaskCommentListResponse>(`${taskPath(taskId)}/comments`);
+
+export const createTaskComment = (
+  taskId: TaskPublicId,
+  body: CreateTaskCommentRequest,
+) => apiRequest<TaskCommentResponse>(`${taskPath(taskId)}/comments`, "POST", body);
+
+export const updateTaskComment = (
+  taskId: TaskPublicId,
+  commentId: TaskCommentId,
+  body: UpdateTaskCommentRequest,
+) =>
+  apiRequest<TaskCommentResponse>(
+    `${taskPath(taskId)}/comments/${encodeURIComponent(commentId)}`,
+    "PATCH",
+    body,
+  );
+
+export const deleteTaskComment = (
+  taskId: TaskPublicId,
+  commentId: TaskCommentId,
+  expectedVersion?: number,
+) =>
+  apiRequest<TaskCommentResponse>(
+    `${taskPath(taskId)}/comments/${encodeURIComponent(commentId)}`,
+    "DELETE",
+    expectedVersion !== undefined ? { expectedVersion } : undefined,
+  );
+
+export const listTaskApprovals = (taskId: TaskPublicId) =>
+  apiRequest<TaskApprovalListResponse>(`${taskPath(taskId)}/approvals`);
+
+export const requestTaskApproval = (
+  taskId: TaskPublicId,
+  body: RequestTaskApprovalRequest,
+) => apiRequest<TaskApprovalResponse>(`${taskPath(taskId)}/approvals`, "POST", body);
+
+export const decideTaskApproval = (
+  taskId: TaskPublicId,
+  approvalId: TaskApprovalId,
+  body: DecideTaskApprovalRequest,
+) =>
+  apiRequest<TaskApprovalResponse>(
+    `${taskPath(taskId)}/approvals/${encodeURIComponent(approvalId)}/decide`,
+    "POST",
+    body,
+  );
+
+export const cancelTaskApproval = (
+  taskId: TaskPublicId,
+  approvalId: TaskApprovalId,
+  expectedVersion?: number,
+) =>
+  apiRequest<TaskApprovalResponse>(
+    `${taskPath(taskId)}/approvals/${encodeURIComponent(approvalId)}/cancel`,
+    "POST",
+    expectedVersion !== undefined ? { expectedVersion } : undefined,
+  );
+
+export const listTaskActivity = (taskId: TaskPublicId) =>
+  apiRequest<TaskActivityResponse>(`${taskPath(taskId)}/activity`);
 
 export const listTaskAttachments = (taskId: TaskPublicId) =>
   apiRequest<ListAttachmentsResponse>(`${taskPath(taskId)}/attachments`);

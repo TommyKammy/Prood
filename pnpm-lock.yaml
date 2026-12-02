@@ -32,6 +32,9 @@ importers:
       '@prood/feature-knowledge':
         specifier: workspace:*
         version: link:packages/features/knowledge
+      '@prood/feature-workbench':
+        specifier: workspace:*
+        version: link:packages/features/workbench
       '@prood/integration-better-auth':
         specifier: workspace:*
         version: link:packages/integrations/better-auth
@@ -143,6 +146,9 @@ importers:
       '@prood/feature-timeline':
         specifier: workspace:*
         version: link:../../packages/features/timeline
+      '@prood/feature-workbench':
+        specifier: workspace:*
+        version: link:../../packages/features/workbench
     devDependencies:
       esbuild:
         specifier: ^0.25.0
@@ -229,6 +235,15 @@ importers:
         version: link:../../domain
 
   packages/features/timeline:
+    dependencies:
+      '@prood/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@prood/domain':
+        specifier: workspace:*
+        version: link:../../domain
+
+  packages/features/workbench:
     dependencies:
       '@prood/contracts':
         specifier: workspace:*

@@ -1,0 +1,86 @@
+import type {
+  LocaleCode,
+  ProjectId,
+  TaskPublicId,
+  WorkspaceId,
+} from "@prood/domain";
+import type { I18nInstance, MessageKey } from "./i18n/messages.js";
+
+export type WorkbenchViewMode = "home" | "my-tasks" | "inbox" | "trash";
+export type WorkbenchNavigateTarget = "inbox";
+
+export interface WorkbenchViewOptions {
+  mode: WorkbenchViewMode;
+  workspaceId: WorkspaceId;
+  userId?: string | null;
+  i18n: I18nInstance;
+  onOpenTask: (taskId: TaskPublicId) => void;
+  onNavigate?: (view: WorkbenchNavigateTarget) => void;
+  onOpenProject?: (projectId: ProjectId) => void;
+}
+
+type WorkbenchFeatureModule = Awaited<ReturnType<typeof loadFeature>>;
+type FeatureOptions = Parameters<
+  WorkbenchFeatureModule["createWorkbenchView"]
+>[0];
+type FeatureController = ReturnType<
+  WorkbenchFeatureModule["createWorkbenchView"]
+>;
+
+async function loadFeature() {
+  return import("@prood/feature-workbench/browser");
+}
+
+let featureModule: WorkbenchFeatureModule | null = null;
+let featurePromise: Promise<WorkbenchFeatureModule> | null = null;
+let controller: FeatureController | null = null;
+let controllerKey = "";
+
+/**
+ * Loads the collaboration workbench feature chunk on demand. The eager shell
+ * never links `@prood/feature-workbench`; both this wrapper and the feature
+ * package are reached through dynamic import().
+ */
+export async function ensureWorkbenchFeature(): Promise<void> {
+  if (featureModule) return;
+  if (!featurePromise) {
+    featurePromise = loadFeature().catch((error: unknown) => {
+      featurePromise = null;
+      throw error;
+    });
+  }
+  featureModule = await featurePromise;
+}
+
+/** Renders Home / My tasks / Inbox / Trash, retaining state across shell re-renders. */
+export function renderWorkbenchView(options: WorkbenchViewOptions): HTMLElement {
+  if (!featureModule) {
+    throw new Error("Workbench feature must be loaded before rendering");
+  }
+  const featureOptions: FeatureOptions = {
+    mode: options.mode,
+    workspaceId: options.workspaceId,
+    locale: options.i18n.getLocale() as LocaleCode,
+    t: (key: string, params?: Record<string, string | number>) =>
+      options.i18n.t(key as MessageKey, params),
+    onOpenTask: options.onOpenTask,
+    ...(options.onNavigate ? { onNavigate: options.onNavigate } : {}),
+    ...(options.onOpenProject ? { onOpenProject: options.onOpenProject } : {}),
+  };
+  const key = `${options.userId ?? ""}:${options.mode}:${options.workspaceId}`;
+  if (!controller || key !== controllerKey) {
+    controller?.destroy();
+    controller = featureModule.createWorkbenchView(featureOptions);
+    controllerKey = key;
+  } else {
+    controller.update(featureOptions);
+  }
+  return controller.element;
+}
+
+/** Disposes the cached workbench controller (workspace/session teardown). */
+export function destroyWorkbenchView(): void {
+  controller?.destroy();
+  controller = null;
+  controllerKey = "";
+}

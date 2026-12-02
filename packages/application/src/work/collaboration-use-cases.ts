@@ -1,0 +1,2838 @@
+import {
+  CONTRACT_VERSION,
+  type CreateTaskCommentRequest,
+  type DecideTaskApprovalRequest,
+  type HomeSummaryResponse,
+  type InboxItemDto,
+  type InboxItemResponse,
+  type InboxListResponse,
+  type MarkAllInboxReadResponse,
+  type MarkInboxReadResponse,
+  type MyTasksResponse,
+  type PurgeTrashResponse,
+  type RequestTaskApprovalRequest,
+  type RestoreTrashResponse,
+  type TaskActivityItemDto,
+  type TaskActivityResponse,
+  type TaskApprovalDto,
+  type TaskApprovalListResponse,
+  type TaskApprovalResponse,
+  type TaskCommentDto,
+  type TaskCommentListResponse,
+  type TaskCommentResponse,
+  type TrashItemDto,
+  type TrashListResponse,
+  type UpdateTaskCommentRequest,
+} from "@prood/contracts";
+import {
+  addDaysToIsoDate,
+  canDecideTaskApproval,
+  canManageProject,
+  canReadProject,
+  canWriteProjectTasks,
+  canonicalizeIdempotencyPayload,
+  DEFAULT_WORKSPACE_TIMEZONE,
+  extractMentionIdentifiers,
+  formatDateInTimezone,
+  formatIssueKey,
+  isTaskCompleted,
+  isValidApprovalDecision,
+  isValidEntityId,
+  isValidIsoDate,
+  normalizeIdempotencyKey,
+  resolveEffectiveProjectRole,
+  type AuditActorContext,
+  type InboxItemId,
+  type InboxItemKind,
+  type NoteId,
+  type ProjectId,
+  type ProjectRole,
+  type StatusCategory,
+  type StatusId,
+  type TaskApprovalId,
+  type TaskApprovalStatus,
+  type TaskCommentId,
+  type TaskPublicId,
+  type TrashItemType,
+  type UserId,
+  type WorkspaceId,
+} from "@prood/domain";
+import type {
+  InboxItemRecord,
+  NoteRecord,
+  ProjectRecord,
+  TaskApprovalRecord,
+  TaskCommentRecord,
+  TaskRecord,
+  TransactionRepositories,
+} from "../persistence.js";
+import {
+  resolveActorProjectRole,
+  resolveAssigneeDisplayNames,
+  resolveTaskEffectiveProject,
+  toTaskDto,
+  MAX_PARENT_HOPS,
+} from "../work-helpers.js";
+import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
+import {
+  fail,
+  IdempotencyRaceRollbackError,
+  isPlainObject,
+  MAX_IDEMPOTENCY_RACE_RETRIES,
+  type ResolvedTaskContext,
+  type WorkRuntime,
+  type WorkUseCaseResult,
+} from "./shared.js";
+
+const COMMENT_CREATE_OPERATION = "task.comment.create";
+const APPROVAL_REQUEST_OPERATION = "task.approval.request";
+
+const MAX_COMMENT_BODY_LENGTH = 20_000;
+const MAX_APPROVAL_NOTE_LENGTH = 4_000;
+
+function truncate(value: string, maxLength: number): string {
+  if (value.length <= maxLength) {
+    return value;
+  }
+  return value.slice(0, maxLength);
+}
+
+function preview(value: string, maxLength = 200): string {
+  return truncate(value.replace(/\s+/g, " ").trim(), maxLength);
+}
+
+function compareNullableIsoDate(a: string | null, b: string | null): number {
+  if (a === b) {
+    return 0;
+  }
+  if (a === null) {
+    return 1;
+  }
+  if (b === null) {
+    return -1;
+  }
+  return a < b ? -1 : 1;
+}
+
+export function createCollaborationUseCases(
+  runtime: WorkRuntime,
+  issueKeyHelpers?: Pick<IssueKeyHelpers, "assignMissingKeysForSubtreeInTx">,
+) {
+  const {
+    deps,
+    trackedUow,
+    appendOutbox,
+    collectProjectTasksInTx,
+    buildVisibleProjectDtosInTx,
+    resolveTaskRefInTx,
+  } = runtime;
+
+  async function userDisplayNames(
+    repos: TransactionRepositories,
+    ids: readonly UserId[],
+  ): Promise<Map<UserId, string>> {
+    const uniqueIds = Array.from(new Set(ids));
+    if (uniqueIds.length === 0) {
+      return new Map();
+    }
+    const users = await repos.users.findByIds(uniqueIds);
+    const names = new Map<UserId, string>();
+    for (const [id, user] of users) {
+      names.set(id, user.displayName);
+    }
+    return names;
+  }
+
+  async function isWorkspaceAdmin(
+    repos: TransactionRepositories,
+    workspaceId: WorkspaceId,
+    userId: UserId | null,
+  ): Promise<boolean> {
+    if (!userId) {
+      return false;
+    }
+    const membership = await repos.memberships.findByWorkspaceAndUser(
+      workspaceId,
+      userId,
+    );
+    return membership?.role === "admin";
+  }
+
+  async function recordDenied(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    params: {
+      workspaceId: WorkspaceId;
+      projectId: ProjectId;
+      taskId: TaskPublicId;
+      eventType: string;
+      action: string;
+    },
+  ): Promise<void> {
+    await appendOutbox(repos, {
+      workspaceId: params.workspaceId,
+      projectId: params.projectId,
+      eventType: params.eventType,
+      action: params.action,
+      outcome: "denied",
+      actor,
+      targetType: "task",
+      targetId: params.taskId,
+      reasonCode: "FORBIDDEN",
+      payload: {
+        taskId: params.taskId,
+        projectId: params.projectId,
+      },
+    });
+  }
+
+  async function loadReadableTask<T>(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    taskRef: string,
+    eventType: string,
+    action: string,
+    options?: { workspaceId?: WorkspaceId },
+  ): Promise<
+    | { ok: true; ctx: ResolvedTaskContext }
+    | { ok: false; result: WorkUseCaseResult<T> }
+  > {
+    const resolved = await resolveTaskRefInTx<T>(
+      repos,
+      actor,
+      taskRef,
+      options,
+    );
+    if (!resolved.found) {
+      if (resolved.deniedTarget) {
+        await recordDenied(repos, actor, {
+          workspaceId: resolved.deniedTarget.effectiveProject.workspaceId,
+          projectId: resolved.deniedTarget.effectiveProject.id,
+          taskId: resolved.deniedTarget.task.id,
+          eventType,
+          action,
+        });
+      }
+      return { ok: false, result: resolved.failure };
+    }
+    if (!canReadProject(resolved.ctx.role)) {
+      await recordDenied(repos, actor, {
+        workspaceId: resolved.ctx.effectiveProject.workspaceId,
+        projectId: resolved.ctx.effectiveProject.id,
+        taskId: resolved.ctx.task.id,
+        eventType,
+        action,
+      });
+      return {
+        ok: false,
+        result: fail(404, "NOT_FOUND", "error.notFound"),
+      };
+    }
+    return { ok: true, ctx: resolved.ctx };
+  }
+
+  function toCommentDto(
+    record: TaskCommentRecord,
+    names: Map<UserId, string>,
+  ): TaskCommentDto {
+    return {
+      id: record.id,
+      workspaceId: record.workspaceId,
+      taskId: record.taskId,
+      authorUserId: record.authorUserId,
+      authorDisplayName: names.get(record.authorUserId) ?? null,
+      body: record.body,
+      mentionedUserIds: record.mentionedUserIds,
+      version: record.version,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+      deletedAt: record.deletedAt,
+    };
+  }
+
+  async function toCommentDtos(
+    repos: TransactionRepositories,
+    records: readonly TaskCommentRecord[],
+  ): Promise<TaskCommentDto[]> {
+    const names = await userDisplayNames(
+      repos,
+      records.map((record) => record.authorUserId),
+    );
+    return records.map((record) => toCommentDto(record, names));
+  }
+
+  function toApprovalDto(
+    record: TaskApprovalRecord,
+    names: Map<UserId, string>,
+  ): TaskApprovalDto {
+    return {
+      id: record.id,
+      workspaceId: record.workspaceId,
+      taskId: record.taskId,
+      requestedBy: record.requestedBy,
+      requestedByDisplayName: names.get(record.requestedBy) ?? null,
+      approverUserId: record.approverUserId,
+      approverDisplayName: record.approverUserId
+        ? (names.get(record.approverUserId) ?? null)
+        : null,
+      status: record.status,
+      requestNote: record.requestNote,
+      decisionNote: record.decisionNote,
+      decidedBy: record.decidedBy,
+      decidedByDisplayName: record.decidedBy
+        ? (names.get(record.decidedBy) ?? null)
+        : null,
+      decidedAt: record.decidedAt,
+      version: record.version,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    };
+  }
+
+  async function toApprovalDtos(
+    repos: TransactionRepositories,
+    records: readonly TaskApprovalRecord[],
+  ): Promise<TaskApprovalDto[]> {
+    const ids: UserId[] = [];
+    for (const record of records) {
+      ids.push(record.requestedBy);
+      if (record.approverUserId) {
+        ids.push(record.approverUserId);
+      }
+      if (record.decidedBy) {
+        ids.push(record.decidedBy);
+      }
+    }
+    const names = await userDisplayNames(repos, ids);
+    return records.map((record) => toApprovalDto(record, names));
+  }
+
+  function toInboxDto(
+    record: InboxItemRecord,
+    names: Map<UserId, string>,
+    liveProjectId: ProjectId | null,
+  ): InboxItemDto {
+    return {
+      id: record.id,
+      workspaceId: record.workspaceId,
+      recipientUserId: record.recipientUserId,
+      kind: record.kind,
+      actorUserId: record.actorUserId,
+      actorDisplayName: record.actorUserId
+        ? (names.get(record.actorUserId) ?? null)
+        : null,
+      projectId: liveProjectId,
+      taskId: record.taskId,
+      commentId: record.commentId,
+      approvalId: record.approvalId,
+      title: record.title,
+      bodyPreview: record.bodyPreview,
+      readAt: record.readAt,
+      createdAt: record.createdAt,
+    };
+  }
+
+  async function resolveInboxVisibility(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    item: InboxItemRecord,
+  ): Promise<{ visible: boolean; projectId: ProjectId | null }> {
+    if (!actor.userId || item.recipientUserId !== actor.userId) {
+      return { visible: false, projectId: null };
+    }
+    if (item.taskId) {
+      const task = await repos.tasks.findById(item.taskId);
+      if (!task || task.workspaceId !== item.workspaceId) {
+        return { visible: false, projectId: null };
+      }
+      const resolved = await resolveTaskEffectiveProject(repos, task);
+      if (!resolved || resolved.project.workspaceId !== item.workspaceId) {
+        return { visible: false, projectId: null };
+      }
+      const role = await resolveActorProjectRole(
+        repos,
+        actor.userId,
+        resolved.project,
+      );
+      if (!canReadProject(role)) {
+        return { visible: false, projectId: null };
+      }
+      return { visible: true, projectId: resolved.project.id };
+    }
+    if (item.projectId) {
+      const project = await repos.projects.findById(item.projectId);
+      if (!project || project.workspaceId !== item.workspaceId) {
+        return { visible: false, projectId: null };
+      }
+      const role = await resolveActorProjectRole(repos, actor.userId, project);
+      if (!canReadProject(role)) {
+        return { visible: false, projectId: null };
+      }
+      return { visible: true, projectId: project.id };
+    }
+    const membership = await repos.memberships.findByWorkspaceAndUser(
+      item.workspaceId,
+      actor.userId,
+    );
+    return membership
+      ? { visible: true, projectId: null }
+      : { visible: false, projectId: null };
+  }
+
+  async function visibleInboxItems(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    workspaceId: WorkspaceId,
+  ): Promise<
+    Array<{ record: InboxItemRecord; projectId: ProjectId | null }>
+  > {
+    if (!actor.userId) {
+      return [];
+    }
+    const pageSize = 500;
+    let cursor: { createdAt: string; id: InboxItemId } | undefined;
+    const visible: Array<{
+      record: InboxItemRecord;
+      projectId: ProjectId | null;
+    }> = [];
+    while (true) {
+      const page = await repos.inboxItems.listByRecipient({
+        workspaceId,
+        recipientUserId: actor.userId,
+        ...(cursor ? { cursor } : {}),
+        limit: pageSize,
+      });
+      if (page.length === 0) {
+        break;
+      }
+      for (const record of page) {
+        const access = await resolveInboxVisibility(repos, actor, record);
+        if (access.visible) {
+          visible.push({ record, projectId: access.projectId });
+        }
+      }
+      if (page.length < pageSize) {
+        break;
+      }
+      const last = page[page.length - 1]!;
+      cursor = { createdAt: last.createdAt, id: last.id };
+    }
+    return visible;
+  }
+
+  async function createInboxItemsInTx(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    items: ReadonlyArray<{
+      workspaceId: WorkspaceId;
+      projectId: ProjectId | null;
+      recipientUserId: UserId;
+      kind: InboxItemKind;
+      taskId: TaskPublicId | null;
+      commentId: TaskCommentId | null;
+      approvalId: TaskApprovalId | null;
+      title: string;
+      bodyPreview: string;
+    }>,
+  ): Promise<void> {
+    const nowIso = deps.clock.now().toISOString();
+    for (const item of items) {
+      const record = await repos.inboxItems.create({
+        id: deps.idGenerator.next("ibx"),
+        workspaceId: item.workspaceId,
+        recipientUserId: item.recipientUserId,
+        kind: item.kind,
+        actorUserId: actor.userId,
+        projectId: item.projectId,
+        taskId: item.taskId,
+        commentId: item.commentId,
+        approvalId: item.approvalId,
+        title: item.title,
+        bodyPreview: item.bodyPreview,
+        createdAt: nowIso,
+      });
+      await appendOutbox(repos, {
+        workspaceId: item.workspaceId,
+        projectId: item.projectId,
+        eventType: "inbox.created",
+        action: "inbox.create",
+        outcome: "succeeded",
+        actor,
+        targetType: "inbox",
+        targetId: record.id,
+        reasonCode: null,
+        payload: {
+          inboxItemId: record.id,
+          recipientUserId: record.recipientUserId,
+          kind: record.kind,
+          taskId: record.taskId,
+          commentId: record.commentId,
+          approvalId: record.approvalId,
+        },
+      });
+    }
+  }
+
+  async function resolveMentionedUsersInTx(
+    repos: TransactionRepositories,
+    workspaceId: WorkspaceId,
+    project: ProjectRecord,
+    body: string,
+  ): Promise<UserId[]> {
+    const identifiers = extractMentionIdentifiers(body);
+    if (identifiers.length === 0) {
+      return [];
+    }
+    const identifierSet = new Set(identifiers);
+    const [memberships, projectMemberships] = await Promise.all([
+      repos.memberships.listByWorkspace(workspaceId),
+      repos.projects.listMemberships(project.id),
+    ]);
+    if (memberships.length === 0) {
+      return [];
+    }
+    const usersById = await repos.users.findByIds(
+      memberships.map((membership) => membership.userId),
+    );
+    const projectRoleByUser = new Map<UserId, ProjectRole>();
+    for (const membership of projectMemberships) {
+      projectRoleByUser.set(membership.userId, membership.role);
+    }
+
+    const resolved: UserId[] = [];
+    for (const membership of memberships) {
+      const user = usersById.get(membership.userId);
+      if (!user || user.disabledAt !== null) {
+        continue;
+      }
+      const email = user.email.toLowerCase();
+      const localPart = email.includes("@") ? email.slice(0, email.indexOf("@")) : email;
+      const compactName = user.displayName.toLowerCase().replace(/\s+/g, "");
+      const dottedName = user.displayName
+        .toLowerCase()
+        .trim()
+        .replace(/\s+/g, ".");
+      const candidates = new Set<string>([
+        email,
+        localPart,
+        compactName,
+        dottedName,
+      ]);
+      let matched = false;
+      for (const identifier of identifierSet) {
+        if (candidates.has(identifier)) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        continue;
+      }
+      const role = resolveEffectiveProjectRole({
+        workspaceRole: membership.role,
+        projectVisibility: project.visibility,
+        projectMembershipRole: projectRoleByUser.get(user.id) ?? null,
+      });
+      if (!canReadProject(role)) {
+        continue;
+      }
+      resolved.push(user.id);
+    }
+    return resolved;
+  }
+
+  async function hydrateTaskDtosInTx(
+    repos: TransactionRepositories,
+    workspaceId: WorkspaceId,
+    entries: ReadonlyArray<{ task: TaskRecord; project: ProjectRecord }>,
+  ): Promise<ReturnType<typeof toTaskDto>[]> {
+    if (entries.length === 0) {
+      return [];
+    }
+    const taskIds = entries.map((entry) => entry.task.id);
+    const projectIds = Array.from(
+      new Set(entries.map((entry) => entry.project.id)),
+    );
+    const [issueKeys, namespaces, assigneeNames, approvalStatuses] =
+      await Promise.all([
+        repos.issueKeys.findByTaskIds(taskIds),
+        repos.issueKeys.findNamespacesByProjectIds(projectIds),
+        resolveAssigneeDisplayNames(
+          repos,
+          entries.map((entry) => entry.task),
+        ),
+        repos.taskApprovals.latestStatusByTaskIds(workspaceId, taskIds),
+      ]);
+    const namespaceByProject = new Map<ProjectId, boolean>();
+    for (const namespace of namespaces) {
+      if (namespace.projectId) {
+        namespaceByProject.set(namespace.projectId, true);
+      }
+    }
+    return entries.map((entry) =>
+      toTaskDto(
+        entry.task,
+        entry.project.id,
+        issueKeys.get(entry.task.id) ?? null,
+        namespaceByProject.get(entry.project.id) === true,
+        entry.task.assigneeId
+          ? (assigneeNames.get(entry.task.assigneeId) ?? null)
+          : undefined,
+        approvalStatuses.get(entry.task.id),
+      ),
+    );
+  }
+
+  async function collectMyTaskEntriesInTx(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    workspaceId: WorkspaceId,
+  ): Promise<{
+    entries: Array<{ task: TaskRecord; project: ProjectRecord }>;
+    visibleProjects: Array<{ project: ProjectRecord; role: ProjectRole }>;
+  }> {
+    if (!actor.userId) {
+      return { entries: [], visibleProjects: [] };
+    }
+    const projects = await repos.projects.listByWorkspace(workspaceId);
+    const visibleProjects: Array<{ project: ProjectRecord; role: ProjectRole }> =
+      [];
+    for (const project of projects) {
+      const role = await resolveActorProjectRole(repos, actor.userId, project);
+      if (canReadProject(role) && role !== null) {
+        visibleProjects.push({ project, role });
+      }
+    }
+    const seen = new Set<TaskPublicId>();
+    const entries: Array<{ task: TaskRecord; project: ProjectRecord }> = [];
+    for (const { project } of visibleProjects) {
+      const projectTasks = await collectProjectTasksInTx(repos, project.id);
+      for (const task of projectTasks) {
+        if (seen.has(task.id) || task.assigneeId !== actor.userId) {
+          continue;
+        }
+        seen.add(task.id);
+        entries.push({ task, project });
+      }
+    }
+    entries.sort((a, b) => {
+      const dueOrder = compareNullableIsoDate(a.task.dueOn, b.task.dueOn);
+      if (dueOrder !== 0) {
+        return dueOrder;
+      }
+      return a.task.id < b.task.id ? -1 : a.task.id > b.task.id ? 1 : 0;
+    });
+    return { entries, visibleProjects };
+  }
+
+  async function resolveWorkspaceContextInTx(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    workspaceId: WorkspaceId,
+  ): Promise<
+    | {
+        ok: true;
+        timezone: string;
+        asOfDate: string;
+        membershipRole: "admin" | "member" | "viewer";
+      }
+    | { ok: false; result: WorkUseCaseResult<never> }
+  > {
+    if (!actor.userId || !isValidEntityId("wks", workspaceId)) {
+      return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+    }
+    const membership = await repos.memberships.findByWorkspaceAndUser(
+      workspaceId,
+      actor.userId,
+    );
+    if (!membership) {
+      return { ok: false, result: fail(403, "FORBIDDEN", "error.forbidden") };
+    }
+    const settings = await repos.workspaceSettings.findByWorkspaceId(workspaceId);
+    const timezone = settings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
+    const asOfDate = formatDateInTimezone(deps.clock.now(), timezone);
+    return {
+      ok: true,
+      timezone,
+      asOfDate,
+      membershipRole: membership.role,
+    };
+  }
+
+  async function resolveTrashTaskProjectInTx(
+    repos: TransactionRepositories,
+    task: TaskRecord,
+  ): Promise<ProjectRecord | null> {
+    let current: TaskRecord | null = task;
+    const visited = new Set<TaskPublicId>();
+    for (let hop = 0; hop < MAX_PARENT_HOPS && current; hop += 1) {
+      if (current.projectId) {
+        const project = await repos.projects.findById(current.projectId);
+        if (!project || project.workspaceId !== task.workspaceId) {
+          return null;
+        }
+        return project;
+      }
+      if (!current.parentTaskId || visited.has(current.parentTaskId)) {
+        return null;
+      }
+      visited.add(current.id);
+      current = await repos.tasks.findByIdIncludingDeleted(current.parentTaskId);
+      if (current && current.workspaceId !== task.workspaceId) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  async function isReadableProjectForActor(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    project: ProjectRecord,
+  ): Promise<boolean> {
+    const role = await resolveActorProjectRole(repos, actor.userId, project);
+    return canReadProject(role);
+  }
+
+  async function collectReadableApprovalsInTx(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    workspaceId: WorkspaceId,
+    baseQuery: Omit<import("../persistence.js").TaskApprovalListQuery, "cursor" | "limit">,
+    targetLimit: number,
+  ): Promise<TaskApprovalRecord[]> {
+    const collected: TaskApprovalRecord[] = [];
+    const pageSize = Math.max(targetLimit, 100);
+    let cursor: { createdAt: string; id: TaskApprovalId } | undefined;
+    while (collected.length < targetLimit) {
+      const page = await repos.taskApprovals.listByWorkspace({
+        ...baseQuery,
+        ...(cursor ? { cursor } : {}),
+        limit: pageSize,
+      });
+      if (page.length === 0) {
+        break;
+      }
+      const readable = await filterReadableApprovalsInTx(
+        repos,
+        actor,
+        workspaceId,
+        page,
+      );
+      for (const approval of readable) {
+        collected.push(approval);
+        if (collected.length >= targetLimit) {
+          break;
+        }
+      }
+      if (page.length < pageSize) {
+        break;
+      }
+      const last = page[page.length - 1]!;
+      cursor = { createdAt: last.createdAt, id: last.id };
+    }
+    return collected;
+  }
+
+  async function filterReadableApprovalsInTx(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    workspaceId: WorkspaceId,
+    records: readonly TaskApprovalRecord[],
+  ): Promise<TaskApprovalRecord[]> {
+    const visible: TaskApprovalRecord[] = [];
+    for (const record of records) {
+      const task = await repos.tasks.findById(record.taskId);
+      if (!task || task.workspaceId !== workspaceId) {
+        continue;
+      }
+      const resolved = await resolveTaskEffectiveProject(repos, task);
+      if (!resolved || resolved.project.workspaceId !== workspaceId) {
+        continue;
+      }
+      const role = await resolveActorProjectRole(
+        repos,
+        actor.userId,
+        resolved.project,
+      );
+      if (canReadProject(role)) {
+        visible.push(record);
+      }
+    }
+    return visible;
+  }
+
+  function sanitizeActivityDetails(
+    payload: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const allowedKeys = [
+      "taskId",
+      "taskVersion",
+      "version",
+      "commentId",
+      "approvalId",
+      "status",
+      "decision",
+      "deletedBatchId",
+      "deletedDescendantIds",
+      "fromProjectId",
+      "projectId",
+      "issueKey",
+    ];
+    const details: Record<string, unknown> = {};
+    for (const key of allowedKeys) {
+      const value = payload[key];
+      if (
+        typeof value === "string" ||
+        typeof value === "number" ||
+        typeof value === "boolean" ||
+        value === null
+      ) {
+        details[key] = value;
+      } else if (
+        Array.isArray(value) &&
+        value.every((entry) => typeof entry === "string")
+      ) {
+        details[key] = value;
+      }
+    }
+    return details;
+  }
+
+  return {
+    async listTaskComments(
+      actor: AuditActorContext,
+      taskRef: string,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskCommentListResponse>> {
+      return trackedUow.run(async (repos) => {
+        const loaded = await loadReadableTask<TaskCommentListResponse>(
+          repos,
+          actor,
+          taskRef,
+          "task.comment.read.denied",
+          "task.comment.list",
+          options,
+        );
+        if (!loaded.ok) {
+          return loaded.result;
+        }
+        const records = await repos.taskComments.listByTask(loaded.ctx.task.id);
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            comments: await toCommentDtos(repos, records),
+          },
+        };
+      });
+    },
+
+    async createTaskComment(
+      actor: AuditActorContext,
+      taskRef: string,
+      input: CreateTaskCommentRequest,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskCommentResponse>> {
+      if (!isPlainObject(input) || typeof input.body !== "string") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const body = input.body.trim();
+      if (body.length === 0 || body.length > MAX_COMMENT_BODY_LENGTH) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      let idempotencyKey: string | null = null;
+      if (input.idempotencyKey !== undefined) {
+        if (typeof input.idempotencyKey !== "string") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+        if (!idempotencyKey) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+
+      for (
+        let attempt = 0;
+        attempt < MAX_IDEMPOTENCY_RACE_RETRIES + 2;
+        attempt += 1
+      ) {
+        try {
+          return await trackedUow.run(async (repos) => {
+            const loaded = await loadReadableTask<TaskCommentResponse>(
+              repos,
+              actor,
+              taskRef,
+              "task.comment.create.denied",
+              "task.comment.create",
+              options,
+            );
+            if (!loaded.ok) {
+              return loaded.result;
+            }
+            const { task, effectiveProject, role } = loaded.ctx;
+            if (!canWriteProjectTasks(role)) {
+              await recordDenied(repos, actor, {
+                workspaceId: effectiveProject.workspaceId,
+                projectId: effectiveProject.id,
+                taskId: task.id,
+                eventType: "task.comment.create.denied",
+                action: "task.comment.create",
+              });
+              return fail(403, "FORBIDDEN", "error.forbidden");
+            }
+            if (!actor.userId) {
+              return fail(401, "UNAUTHORIZED", "error.unauthorized");
+            }
+
+            const fingerprint = canonicalizeIdempotencyPayload({
+              taskId: task.id,
+              body,
+            });
+            if (idempotencyKey !== null) {
+              const existing = await repos.idempotency.findByKey(
+                actor.userId,
+                COMMENT_CREATE_OPERATION,
+                idempotencyKey,
+              );
+              if (existing) {
+                if (existing.requestFingerprint !== fingerprint) {
+                  return fail(409, "CONFLICT", "error.idempotencyConflict");
+                }
+                const replay = await repos.taskComments.findById(
+                  existing.targetId as TaskCommentId,
+                );
+                if (
+                  !replay ||
+                  replay.taskId !== task.id ||
+                  replay.deletedAt !== null
+                ) {
+                  return fail(404, "NOT_FOUND", "error.notFound");
+                }
+                return {
+                  ok: true,
+                  data: {
+                    contractVersion: CONTRACT_VERSION,
+                    comment: (
+                      await toCommentDtos(repos, [replay])
+                    )[0]!,
+                    idempotentReplay: true,
+                  },
+                };
+              }
+            }
+
+            const mentionedUserIds = await resolveMentionedUsersInTx(
+              repos,
+              effectiveProject.workspaceId,
+              effectiveProject,
+              body,
+            );
+            const nowIso = deps.clock.now().toISOString();
+            const comment = await repos.taskComments.create({
+              id: deps.idGenerator.next("cmt"),
+              workspaceId: effectiveProject.workspaceId,
+              taskId: task.id,
+              authorUserId: actor.userId,
+              body,
+              mentionedUserIds,
+              createdAt: nowIso,
+            });
+
+            const response: TaskCommentResponse = {
+              contractVersion: CONTRACT_VERSION,
+              comment: (await toCommentDtos(repos, [comment]))[0]!,
+              ...(idempotencyKey !== null ? { idempotentReplay: false } : {}),
+            };
+
+            if (idempotencyKey !== null) {
+              const inserted = await repos.idempotency.createIfAbsent({
+                actorUserId: actor.userId,
+                operation: COMMENT_CREATE_OPERATION,
+                idempotencyKey,
+                requestFingerprint: fingerprint,
+                workspaceId: effectiveProject.workspaceId,
+                projectId: effectiveProject.id,
+                targetType: "task_comment",
+                targetId: comment.id,
+                responseJson: JSON.stringify(response),
+                createdAt: nowIso,
+              });
+              if (!inserted) {
+                throw new IdempotencyRaceRollbackError();
+              }
+            }
+
+            await appendOutbox(repos, {
+              workspaceId: effectiveProject.workspaceId,
+              projectId: effectiveProject.id,
+              eventType: "task.comment.created",
+              action: "task.comment.create",
+              outcome: "succeeded",
+              actor,
+              targetType: "comment",
+              targetId: comment.id,
+              reasonCode: null,
+              payload: {
+                taskId: task.id,
+                commentId: comment.id,
+                taskVersion: task.version,
+                commentVersion: comment.version,
+                mentionedUserIds,
+                bodyPreview: preview(body),
+              },
+            });
+
+            await createInboxItemsInTx(
+              repos,
+              actor,
+              mentionedUserIds.map((recipientUserId) => ({
+                workspaceId: effectiveProject.workspaceId,
+                projectId: effectiveProject.id,
+                recipientUserId,
+                kind: "mention" as const,
+                taskId: task.id,
+                commentId: comment.id,
+                approvalId: null,
+                title: `Mentioned in ${task.title}`,
+                bodyPreview: preview(body),
+              })),
+            );
+
+            return { ok: true, data: response };
+          });
+        } catch (error) {
+          if (error instanceof IdempotencyRaceRollbackError) {
+            continue;
+          }
+          throw error;
+        }
+      }
+      throw new Error("Idempotency race retry budget exceeded");
+    },
+
+    async updateTaskComment(
+      actor: AuditActorContext,
+      taskRef: string,
+      commentId: string,
+      input: UpdateTaskCommentRequest,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskCommentResponse>> {
+      if (!isValidEntityId("cmt", commentId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (!isPlainObject(input) || typeof input.body !== "string") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const body = input.body.trim();
+      if (body.length === 0 || body.length > MAX_COMMENT_BODY_LENGTH) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        typeof input.expectedVersion !== "number" ||
+        !Number.isSafeInteger(input.expectedVersion) ||
+        input.expectedVersion < 1
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      return trackedUow.run(async (repos) => {
+        const loaded = await loadReadableTask<TaskCommentResponse>(
+          repos,
+          actor,
+          taskRef,
+          "task.comment.update.denied",
+          "task.comment.update",
+          options,
+        );
+        if (!loaded.ok) {
+          return loaded.result;
+        }
+        const { task, effectiveProject, role } = loaded.ctx;
+        if (!canWriteProjectTasks(role)) {
+          await recordDenied(repos, actor, {
+            workspaceId: effectiveProject.workspaceId,
+            projectId: effectiveProject.id,
+            taskId: task.id,
+            eventType: "task.comment.update.denied",
+            action: "task.comment.update",
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        if (!actor.userId) {
+          return fail(401, "UNAUTHORIZED", "error.unauthorized");
+        }
+        const comment = await repos.taskComments.findById(commentId as TaskCommentId);
+        if (
+          !comment ||
+          comment.taskId !== task.id ||
+          comment.deletedAt !== null
+        ) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const wsAdmin = await isWorkspaceAdmin(
+          repos,
+          effectiveProject.workspaceId,
+          actor.userId,
+        );
+        if (comment.authorUserId !== actor.userId && !wsAdmin) {
+          await recordDenied(repos, actor, {
+            workspaceId: effectiveProject.workspaceId,
+            projectId: effectiveProject.id,
+            taskId: task.id,
+            eventType: "task.comment.update.denied",
+            action: "task.comment.update",
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const mentionedUserIds = await resolveMentionedUsersInTx(
+          repos,
+          effectiveProject.workspaceId,
+          effectiveProject,
+          body,
+        );
+        const previousMentions = new Set(comment.mentionedUserIds);
+        const addedMentions = mentionedUserIds.filter(
+          (userId) => !previousMentions.has(userId),
+        );
+        const updated = await repos.taskComments.updateWithVersion({
+          id: comment.id,
+          body,
+          mentionedUserIds,
+          expectedVersion: input.expectedVersion,
+          updatedAt: deps.clock.now().toISOString(),
+        });
+        if (!updated.ok) {
+          if (updated.reason === "VERSION_CONFLICT") {
+            return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+              currentVersion: updated.currentVersion,
+            });
+          }
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: effectiveProject.workspaceId,
+          projectId: effectiveProject.id,
+          eventType: "task.comment.updated",
+          action: "task.comment.update",
+          outcome: "succeeded",
+          actor,
+          targetType: "comment",
+          targetId: updated.record.id,
+          reasonCode: null,
+          payload: {
+            taskId: task.id,
+            commentId: updated.record.id,
+            commentVersion: updated.record.version,
+            mentionedUserIds,
+            addedMentionedUserIds: addedMentions,
+            bodyPreview: preview(body),
+          },
+        });
+
+        await createInboxItemsInTx(
+          repos,
+          actor,
+          addedMentions.map((recipientUserId) => ({
+            workspaceId: effectiveProject.workspaceId,
+            projectId: effectiveProject.id,
+            recipientUserId,
+            kind: "mention" as const,
+            taskId: task.id,
+            commentId: updated.record.id,
+            approvalId: null,
+            title: `Mentioned in ${task.title}`,
+            bodyPreview: preview(body),
+          })),
+        );
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            comment: (await toCommentDtos(repos, [updated.record]))[0]!,
+          },
+        };
+      });
+    },
+
+    async deleteTaskComment(
+      actor: AuditActorContext,
+      taskRef: string,
+      commentId: string,
+      options?: {
+        workspaceId?: WorkspaceId;
+        expectedVersion?: number;
+      },
+    ): Promise<WorkUseCaseResult<TaskCommentResponse>> {
+      if (!isValidEntityId("cmt", commentId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        options?.expectedVersion !== undefined &&
+        (!Number.isSafeInteger(options.expectedVersion) ||
+          options.expectedVersion < 1)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      return trackedUow.run(async (repos) => {
+        const loaded = await loadReadableTask<TaskCommentResponse>(
+          repos,
+          actor,
+          taskRef,
+          "task.comment.delete.denied",
+          "task.comment.delete",
+          options,
+        );
+        if (!loaded.ok) {
+          return loaded.result;
+        }
+        const { task, effectiveProject, role } = loaded.ctx;
+        if (!canWriteProjectTasks(role)) {
+          await recordDenied(repos, actor, {
+            workspaceId: effectiveProject.workspaceId,
+            projectId: effectiveProject.id,
+            taskId: task.id,
+            eventType: "task.comment.delete.denied",
+            action: "task.comment.delete",
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        if (!actor.userId) {
+          return fail(401, "UNAUTHORIZED", "error.unauthorized");
+        }
+        const comment = await repos.taskComments.findById(commentId as TaskCommentId);
+        if (
+          !comment ||
+          comment.taskId !== task.id ||
+          comment.deletedAt !== null
+        ) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const wsAdmin = await isWorkspaceAdmin(
+          repos,
+          effectiveProject.workspaceId,
+          actor.userId,
+        );
+        if (comment.authorUserId !== actor.userId && !wsAdmin) {
+          await recordDenied(repos, actor, {
+            workspaceId: effectiveProject.workspaceId,
+            projectId: effectiveProject.id,
+            taskId: task.id,
+            eventType: "task.comment.delete.denied",
+            action: "task.comment.delete",
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const deleted = await repos.taskComments.softDelete({
+          id: comment.id,
+          ...(options?.expectedVersion !== undefined
+            ? { expectedVersion: options.expectedVersion }
+            : {}),
+          deletedAt: deps.clock.now().toISOString(),
+        });
+        if (!deleted.ok) {
+          if (deleted.reason === "VERSION_CONFLICT") {
+            return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+              currentVersion: deleted.currentVersion,
+            });
+          }
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: effectiveProject.workspaceId,
+          projectId: effectiveProject.id,
+          eventType: "task.comment.deleted",
+          action: "task.comment.delete",
+          outcome: "succeeded",
+          actor,
+          targetType: "comment",
+          targetId: deleted.record.id,
+          reasonCode: null,
+          payload: {
+            taskId: task.id,
+            commentId: deleted.record.id,
+            commentVersion: deleted.record.version,
+          },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            comment: (await toCommentDtos(repos, [deleted.record]))[0]!,
+          },
+        };
+      });
+    },
+
+    async listTaskApprovals(
+      actor: AuditActorContext,
+      taskRef: string,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskApprovalListResponse>> {
+      return trackedUow.run(async (repos) => {
+        const loaded = await loadReadableTask<TaskApprovalListResponse>(
+          repos,
+          actor,
+          taskRef,
+          "task.approval.read.denied",
+          "task.approval.list",
+          options,
+        );
+        if (!loaded.ok) {
+          return loaded.result;
+        }
+        const records = await repos.taskApprovals.listByTask(loaded.ctx.task.id);
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            approvals: await toApprovalDtos(repos, records),
+          },
+        };
+      });
+    },
+
+    async requestTaskApproval(
+      actor: AuditActorContext,
+      taskRef: string,
+      input: RequestTaskApprovalRequest,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskApprovalResponse>> {
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (input.note !== undefined && typeof input.note !== "string") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const note = typeof input.note === "string" ? input.note.trim() : "";
+      if (note.length > MAX_APPROVAL_NOTE_LENGTH) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        input.approverUserId !== undefined &&
+        input.approverUserId !== null &&
+        (typeof input.approverUserId !== "string" ||
+          !isValidEntityId("usr", input.approverUserId))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const approverUserId = input.approverUserId ?? null;
+      let idempotencyKey: string | null = null;
+      if (input.idempotencyKey !== undefined) {
+        if (typeof input.idempotencyKey !== "string") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+        if (!idempotencyKey) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+
+      for (
+        let attempt = 0;
+        attempt < MAX_IDEMPOTENCY_RACE_RETRIES + 2;
+        attempt += 1
+      ) {
+        try {
+          return await trackedUow.run(async (repos) => {
+            const loaded = await loadReadableTask<TaskApprovalResponse>(
+              repos,
+              actor,
+              taskRef,
+              "task.approval.request.denied",
+              "task.approval.request",
+              options,
+            );
+            if (!loaded.ok) {
+              return loaded.result;
+            }
+            const { task, effectiveProject, role } = loaded.ctx;
+            if (!canWriteProjectTasks(role)) {
+              await recordDenied(repos, actor, {
+                workspaceId: effectiveProject.workspaceId,
+                projectId: effectiveProject.id,
+                taskId: task.id,
+                eventType: "task.approval.request.denied",
+                action: "task.approval.request",
+              });
+              return fail(403, "FORBIDDEN", "error.forbidden");
+            }
+            if (!actor.userId) {
+              return fail(401, "UNAUTHORIZED", "error.unauthorized");
+            }
+
+            if (approverUserId) {
+              const approverUser = await repos.users.findById(approverUserId);
+              const approverMembership =
+                await repos.memberships.findByWorkspaceAndUser(
+                  effectiveProject.workspaceId,
+                  approverUserId,
+                );
+              if (
+                !approverUser ||
+                approverUser.disabledAt !== null ||
+                !approverMembership
+              ) {
+                return fail(400, "VALIDATION_ERROR", "error.validation");
+              }
+              const approverRole = await resolveActorProjectRole(
+                repos,
+                approverUserId,
+                effectiveProject,
+              );
+              if (!canWriteProjectTasks(approverRole)) {
+                return fail(400, "VALIDATION_ERROR", "error.validation");
+              }
+            }
+
+            const fingerprint = canonicalizeIdempotencyPayload({
+              taskId: task.id,
+              approverUserId,
+              note,
+            });
+            if (idempotencyKey !== null) {
+              const existing = await repos.idempotency.findByKey(
+                actor.userId,
+                APPROVAL_REQUEST_OPERATION,
+                idempotencyKey,
+              );
+              if (existing) {
+                if (existing.requestFingerprint !== fingerprint) {
+                  return fail(409, "CONFLICT", "error.idempotencyConflict");
+                }
+                const replay = await repos.taskApprovals.findById(
+                  existing.targetId as TaskApprovalId,
+                );
+                if (!replay || replay.taskId !== task.id) {
+                  return fail(404, "NOT_FOUND", "error.notFound");
+                }
+                return {
+                  ok: true,
+                  data: {
+                    contractVersion: CONTRACT_VERSION,
+                    approval: (await toApprovalDtos(repos, [replay]))[0]!,
+                    idempotentReplay: true,
+                  },
+                };
+              }
+            }
+
+            const nowIso = deps.clock.now().toISOString();
+            const approval = await repos.taskApprovals.create({
+              id: deps.idGenerator.next("apr"),
+              workspaceId: effectiveProject.workspaceId,
+              taskId: task.id,
+              requestedBy: actor.userId,
+              approverUserId,
+              requestNote: note,
+              createdAt: nowIso,
+            });
+            const response: TaskApprovalResponse = {
+              contractVersion: CONTRACT_VERSION,
+              approval: (await toApprovalDtos(repos, [approval]))[0]!,
+              ...(idempotencyKey !== null ? { idempotentReplay: false } : {}),
+            };
+
+            if (idempotencyKey !== null) {
+              const inserted = await repos.idempotency.createIfAbsent({
+                actorUserId: actor.userId,
+                operation: APPROVAL_REQUEST_OPERATION,
+                idempotencyKey,
+                requestFingerprint: fingerprint,
+                workspaceId: effectiveProject.workspaceId,
+                projectId: effectiveProject.id,
+                targetType: "task_approval",
+                targetId: approval.id,
+                responseJson: JSON.stringify(response),
+                createdAt: nowIso,
+              });
+              if (!inserted) {
+                throw new IdempotencyRaceRollbackError();
+              }
+            }
+
+            await appendOutbox(repos, {
+              workspaceId: effectiveProject.workspaceId,
+              projectId: effectiveProject.id,
+              eventType: "task.approval.requested",
+              action: "task.approval.request",
+              outcome: "succeeded",
+              actor,
+              targetType: "approval",
+              targetId: approval.id,
+              reasonCode: null,
+              payload: {
+                taskId: task.id,
+                approvalId: approval.id,
+                status: approval.status,
+                approverUserId,
+                requestedBy: approval.requestedBy,
+                approvalVersion: approval.version,
+                taskVersion: task.version,
+              },
+            });
+
+            if (approverUserId) {
+              await createInboxItemsInTx(repos, actor, [
+                {
+                  workspaceId: effectiveProject.workspaceId,
+                  projectId: effectiveProject.id,
+                  recipientUserId: approverUserId,
+                  kind: "approval_requested",
+                  taskId: task.id,
+                  commentId: null,
+                  approvalId: approval.id,
+                  title: `Approval requested: ${task.title}`,
+                  bodyPreview: preview(note || task.title),
+                },
+              ]);
+            }
+
+            return { ok: true, data: response };
+          });
+        } catch (error) {
+          if (error instanceof IdempotencyRaceRollbackError) {
+            continue;
+          }
+          throw error;
+        }
+      }
+      throw new Error("Idempotency race retry budget exceeded");
+    },
+
+    async decideTaskApproval(
+      actor: AuditActorContext,
+      taskRef: string,
+      approvalId: string,
+      input: DecideTaskApprovalRequest,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskApprovalResponse>> {
+      if (!isValidEntityId("apr", approvalId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (!isPlainObject(input) || !isValidApprovalDecision(input.decision)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (input.note !== undefined && typeof input.note !== "string") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const note = typeof input.note === "string" ? input.note.trim() : "";
+      if (note.length > MAX_APPROVAL_NOTE_LENGTH) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        input.expectedVersion !== undefined &&
+        (typeof input.expectedVersion !== "number" ||
+          !Number.isSafeInteger(input.expectedVersion) ||
+          input.expectedVersion < 1)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      return trackedUow.run(async (repos) => {
+        const loaded = await loadReadableTask<TaskApprovalResponse>(
+          repos,
+          actor,
+          taskRef,
+          "task.approval.decide.denied",
+          "task.approval.decide",
+          options,
+        );
+        if (!loaded.ok) {
+          return loaded.result;
+        }
+        const { task, effectiveProject, role } = loaded.ctx;
+        if (!canWriteProjectTasks(role)) {
+          await recordDenied(repos, actor, {
+            workspaceId: effectiveProject.workspaceId,
+            projectId: effectiveProject.id,
+            taskId: task.id,
+            eventType: "task.approval.decide.denied",
+            action: "task.approval.decide",
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        if (!actor.userId) {
+          return fail(401, "UNAUTHORIZED", "error.unauthorized");
+        }
+
+        const locked =
+          (await repos.taskApprovals.findByIdForUpdate(
+            approvalId as TaskApprovalId,
+          )) ?? null;
+        if (!locked || locked.taskId !== task.id) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (!canDecideTaskApproval(locked.status)) {
+          return fail(409, "CONFLICT", "error.conflict", {
+            currentVersion: locked.version,
+          });
+        }
+
+        const wsAdmin = await isWorkspaceAdmin(
+          repos,
+          effectiveProject.workspaceId,
+          actor.userId,
+        );
+        const canDecide =
+          locked.approverUserId !== null
+            ? locked.approverUserId === actor.userId || wsAdmin
+            : wsAdmin || canWriteProjectTasks(role);
+        if (!canDecide) {
+          await recordDenied(repos, actor, {
+            workspaceId: effectiveProject.workspaceId,
+            projectId: effectiveProject.id,
+            taskId: task.id,
+            eventType: "task.approval.decide.denied",
+            action: "task.approval.decide",
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const decided = await repos.taskApprovals.decideWithVersion({
+          id: locked.id,
+          decision: input.decision,
+          decisionNote: note,
+          decidedBy: actor.userId,
+          ...(input.expectedVersion !== undefined
+            ? { expectedVersion: input.expectedVersion }
+            : {}),
+          decidedAt: deps.clock.now().toISOString(),
+        });
+        if (!decided.ok) {
+          if (decided.reason === "NOT_PENDING") {
+            return fail(409, "CONFLICT", "error.conflict", {
+              currentVersion: decided.record.version,
+            });
+          }
+          if (decided.reason === "VERSION_CONFLICT") {
+            return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+              currentVersion: decided.currentVersion,
+            });
+          }
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: effectiveProject.workspaceId,
+          projectId: effectiveProject.id,
+          eventType: "task.approval.decided",
+          action: "task.approval.decide",
+          outcome: "succeeded",
+          actor,
+          targetType: "approval",
+          targetId: decided.record.id,
+          reasonCode: null,
+          payload: {
+            taskId: task.id,
+            approvalId: decided.record.id,
+            status: decided.record.status,
+            decision: input.decision,
+            decidedBy: actor.userId,
+            approvalVersion: decided.record.version,
+          },
+        });
+
+        await createInboxItemsInTx(repos, actor, [
+          {
+            workspaceId: effectiveProject.workspaceId,
+            projectId: effectiveProject.id,
+            recipientUserId: decided.record.requestedBy,
+            kind: "approval_decided",
+            taskId: task.id,
+            commentId: null,
+            approvalId: decided.record.id,
+            title: `Approval ${decided.record.status}: ${task.title}`,
+            bodyPreview: preview(note || task.title),
+          },
+        ]);
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            approval: (await toApprovalDtos(repos, [decided.record]))[0]!,
+          },
+        };
+      });
+    },
+
+    async cancelTaskApproval(
+      actor: AuditActorContext,
+      taskRef: string,
+      approvalId: string,
+      options?: {
+        workspaceId?: WorkspaceId;
+        expectedVersion?: number;
+      },
+    ): Promise<WorkUseCaseResult<TaskApprovalResponse>> {
+      if (!isValidEntityId("apr", approvalId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        options?.expectedVersion !== undefined &&
+        (!Number.isSafeInteger(options.expectedVersion) ||
+          options.expectedVersion < 1)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      return trackedUow.run(async (repos) => {
+        const loaded = await loadReadableTask<TaskApprovalResponse>(
+          repos,
+          actor,
+          taskRef,
+          "task.approval.cancel.denied",
+          "task.approval.cancel",
+          options,
+        );
+        if (!loaded.ok) {
+          return loaded.result;
+        }
+        const { task, effectiveProject, role } = loaded.ctx;
+        if (!canWriteProjectTasks(role)) {
+          await recordDenied(repos, actor, {
+            workspaceId: effectiveProject.workspaceId,
+            projectId: effectiveProject.id,
+            taskId: task.id,
+            eventType: "task.approval.cancel.denied",
+            action: "task.approval.cancel",
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        if (!actor.userId) {
+          return fail(401, "UNAUTHORIZED", "error.unauthorized");
+        }
+        const locked =
+          (await repos.taskApprovals.findByIdForUpdate(
+            approvalId as TaskApprovalId,
+          )) ?? null;
+        if (!locked || locked.taskId !== task.id) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const wsAdmin = await isWorkspaceAdmin(
+          repos,
+          effectiveProject.workspaceId,
+          actor.userId,
+        );
+        if (locked.requestedBy !== actor.userId && !wsAdmin) {
+          await recordDenied(repos, actor, {
+            workspaceId: effectiveProject.workspaceId,
+            projectId: effectiveProject.id,
+            taskId: task.id,
+            eventType: "task.approval.cancel.denied",
+            action: "task.approval.cancel",
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        if (!canDecideTaskApproval(locked.status)) {
+          return fail(409, "CONFLICT", "error.conflict", {
+            currentVersion: locked.version,
+          });
+        }
+
+        const cancelled = await repos.taskApprovals.cancelWithVersion({
+          id: locked.id,
+          ...(options?.expectedVersion !== undefined
+            ? { expectedVersion: options.expectedVersion }
+            : {}),
+          updatedAt: deps.clock.now().toISOString(),
+        });
+        if (!cancelled.ok) {
+          if (cancelled.reason === "NOT_PENDING") {
+            return fail(409, "CONFLICT", "error.conflict", {
+              currentVersion: cancelled.record.version,
+            });
+          }
+          if (cancelled.reason === "VERSION_CONFLICT") {
+            return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+              currentVersion: cancelled.currentVersion,
+            });
+          }
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: effectiveProject.workspaceId,
+          projectId: effectiveProject.id,
+          eventType: "task.approval.cancelled",
+          action: "task.approval.cancel",
+          outcome: "succeeded",
+          actor,
+          targetType: "approval",
+          targetId: cancelled.record.id,
+          reasonCode: null,
+          payload: {
+            taskId: task.id,
+            approvalId: cancelled.record.id,
+            status: cancelled.record.status,
+            approvalVersion: cancelled.record.version,
+          },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            approval: (await toApprovalDtos(repos, [cancelled.record]))[0]!,
+          },
+        };
+      });
+    },
+
+    async listTaskActivity(
+      actor: AuditActorContext,
+      taskRef: string,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskActivityResponse>> {
+      return trackedUow.run(async (repos) => {
+        const loaded = await loadReadableTask<TaskActivityResponse>(
+          repos,
+          actor,
+          taskRef,
+          "task.activity.read.denied",
+          "task.activity.list",
+          options,
+        );
+        if (!loaded.ok) {
+          return loaded.result;
+        }
+        const { task, effectiveProject } = loaded.ctx;
+        const allEvents = await repos.outbox.listByWorkspace(
+          effectiveProject.workspaceId,
+        );
+        const relevant = allEvents.filter((event) => {
+          if (
+            event.eventType === "inbox.created" ||
+            event.eventType === "inbox.updated" ||
+            event.eventType.endsWith(".denied")
+          ) {
+            return false;
+          }
+          if (
+            event.targetType === "task" &&
+            event.targetId === task.id
+          ) {
+            return true;
+          }
+          return event.payload.taskId === task.id;
+        });
+        relevant.sort((a, b) =>
+          a.occurredAt !== b.occurredAt
+            ? a.occurredAt < b.occurredAt
+              ? 1
+              : -1
+            : a.id < b.id
+              ? 1
+              : a.id > b.id
+                ? -1
+                : 0,
+        );
+        const page = relevant.slice(0, 200);
+        const actorIds = page
+          .map((event) => event.actorUserId)
+          .filter((id): id is UserId => id !== null);
+        const names = await userDisplayNames(repos, actorIds);
+        const items: TaskActivityItemDto[] = page.map((event) => ({
+          id: event.eventId,
+          eventId: event.eventId,
+          eventType: event.eventType,
+          action: event.action,
+          actorUserId: event.actorUserId,
+          actorDisplayName: event.actorUserId
+            ? (names.get(event.actorUserId) ?? null)
+            : null,
+          targetType: event.targetType,
+          targetId: event.targetId,
+          details: sanitizeActivityDetails(event.payload),
+          occurredAt: event.occurredAt,
+        }));
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            taskId: task.id,
+            items,
+          },
+        };
+      });
+    },
+
+    async listInbox(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+    ): Promise<WorkUseCaseResult<InboxListResponse>> {
+      return trackedUow.run(async (repos) => {
+        const context = await resolveWorkspaceContextInTx(
+          repos,
+          actor,
+          workspaceId,
+        );
+        if (!context.ok) {
+          return context.result;
+        }
+        const visible = await visibleInboxItems(repos, actor, workspaceId);
+        const names = await userDisplayNames(
+          repos,
+          visible
+            .map(({ record }) => record.actorUserId)
+            .filter((id): id is UserId => id !== null),
+        );
+        const items = visible.map(({ record, projectId }) =>
+          toInboxDto(record, names, projectId),
+        );
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            workspaceId,
+            items,
+            unreadCount: items.filter((item) => item.readAt === null).length,
+          },
+        };
+      });
+    },
+
+    async getInboxItemDetail(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      inboxItemId: string,
+    ): Promise<WorkUseCaseResult<InboxItemResponse>> {
+      if (!isValidEntityId("ibx", inboxItemId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      return trackedUow.run(async (repos) => {
+        const context = await resolveWorkspaceContextInTx(
+          repos,
+          actor,
+          workspaceId,
+        );
+        if (!context.ok) {
+          return context.result;
+        }
+        const record = await repos.inboxItems.findById(
+          inboxItemId as InboxItemId,
+        );
+        if (
+          !record ||
+          record.workspaceId !== workspaceId ||
+          record.recipientUserId !== actor.userId
+        ) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const access = await resolveInboxVisibility(repos, actor, record);
+        if (!access.visible) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const names = await userDisplayNames(
+          repos,
+          record.actorUserId ? [record.actorUserId] : [],
+        );
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            item: toInboxDto(record, names, access.projectId),
+          },
+        };
+      });
+    },
+
+    async markInboxRead(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      inboxItemId: string,
+    ): Promise<WorkUseCaseResult<MarkInboxReadResponse>> {
+      if (!isValidEntityId("ibx", inboxItemId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      return trackedUow.run(async (repos) => {
+        const context = await resolveWorkspaceContextInTx(
+          repos,
+          actor,
+          workspaceId,
+        );
+        if (!context.ok) {
+          return context.result;
+        }
+        if (!actor.userId) {
+          return fail(401, "UNAUTHORIZED", "error.unauthorized");
+        }
+        const existing = await repos.inboxItems.findById(
+          inboxItemId as InboxItemId,
+        );
+        if (
+          !existing ||
+          existing.workspaceId !== workspaceId ||
+          existing.recipientUserId !== actor.userId
+        ) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        // Live target visibility: a notification whose task moved to an
+        // unreadable project (or whose project membership was revoked) must be
+        // indistinguishable from a missing item and must never be mutated.
+        const access = await resolveInboxVisibility(repos, actor, existing);
+        if (!access.visible) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const updated = await repos.inboxItems.markRead({
+          id: existing.id,
+          recipientUserId: actor.userId,
+          readAt: deps.clock.now().toISOString(),
+        });
+        if (!updated) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const wasUnread = existing.readAt === null;
+        const names = await userDisplayNames(
+          repos,
+          updated.actorUserId ? [updated.actorUserId] : [],
+        );
+        if (wasUnread) {
+          await appendOutbox(repos, {
+            workspaceId,
+            projectId: access.visible ? access.projectId : updated.projectId,
+            eventType: "inbox.updated",
+            action: "inbox.read",
+            outcome: "succeeded",
+            actor,
+            targetType: "inbox",
+            targetId: updated.id,
+            reasonCode: null,
+            payload: {
+              inboxItemId: updated.id,
+              recipientUserId: updated.recipientUserId,
+              kind: updated.kind,
+              taskId: updated.taskId,
+              commentId: updated.commentId,
+              approvalId: updated.approvalId,
+              readAt: updated.readAt,
+            },
+          });
+        }
+        const visible = await visibleInboxItems(repos, actor, workspaceId);
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            item: toInboxDto(
+              updated,
+              names,
+              access.visible ? access.projectId : null,
+            ),
+            unreadCount: visible.filter(
+              ({ record }) => record.readAt === null,
+            ).length,
+          },
+        };
+      });
+    },
+
+    async markAllInboxRead(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+    ): Promise<WorkUseCaseResult<MarkAllInboxReadResponse>> {
+      return trackedUow.run(async (repos) => {
+        const context = await resolveWorkspaceContextInTx(
+          repos,
+          actor,
+          workspaceId,
+        );
+        if (!context.ok) {
+          return context.result;
+        }
+        if (!actor.userId) {
+          return fail(401, "UNAUTHORIZED", "error.unauthorized");
+        }
+        const updatedCount = await repos.inboxItems.markAllRead({
+          workspaceId,
+          recipientUserId: actor.userId,
+          readAt: deps.clock.now().toISOString(),
+        });
+        await appendOutbox(repos, {
+          workspaceId,
+          projectId: null,
+          eventType: "inbox.updated",
+          action: "inbox.read_all",
+          outcome: "succeeded",
+          actor,
+          targetType: "workspace",
+          targetId: workspaceId,
+          reasonCode: null,
+          payload: {
+            recipientUserId: actor.userId,
+            updatedCount,
+          },
+        });
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            workspaceId,
+            updatedCount,
+            unreadCount: await repos.inboxItems.countUnread(
+              workspaceId,
+              actor.userId,
+            ),
+          },
+        };
+      });
+    },
+
+    async listMyTasks(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      input?: { asOfDate?: string },
+    ): Promise<WorkUseCaseResult<MyTasksResponse>> {
+      if (
+        input?.asOfDate !== undefined &&
+        (typeof input.asOfDate !== "string" ||
+          !isValidIsoDate(input.asOfDate))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      return trackedUow.run(async (repos) => {
+        const context = await resolveWorkspaceContextInTx(
+          repos,
+          actor,
+          workspaceId,
+        );
+        if (!context.ok) {
+          return context.result;
+        }
+        const asOfDate = input?.asOfDate ?? context.asOfDate;
+        const { entries } = await collectMyTaskEntriesInTx(
+          repos,
+          actor,
+          workspaceId,
+        );
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            workspaceId,
+            timezone: context.timezone,
+            asOfDate,
+            tasks: await hydrateTaskDtosInTx(repos, workspaceId, entries),
+          },
+        };
+      });
+    },
+
+    async getHomeSummary(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      input?: { asOfDate?: string },
+    ): Promise<WorkUseCaseResult<HomeSummaryResponse>> {
+      if (
+        input?.asOfDate !== undefined &&
+        (typeof input.asOfDate !== "string" ||
+          !isValidIsoDate(input.asOfDate))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      return trackedUow.run(async (repos) => {
+        const context = await resolveWorkspaceContextInTx(
+          repos,
+          actor,
+          workspaceId,
+        );
+        if (!context.ok) {
+          return context.result;
+        }
+        if (!actor.userId) {
+          return fail(401, "UNAUTHORIZED", "error.unauthorized");
+        }
+        const asOfDate = input?.asOfDate ?? context.asOfDate;
+        const dueSoonEnd = addDaysToIsoDate(asOfDate, 7);
+        const { entries, visibleProjects } = await collectMyTaskEntriesInTx(
+          repos,
+          actor,
+          workspaceId,
+        );
+        const statusCategoryById = new Map<StatusId, StatusCategory>();
+        const projectIdsWithStatus = Array.from(
+          new Set(
+            entries
+              .filter((entry) => entry.task.statusId !== null)
+              .map((entry) => entry.project.id),
+          ),
+        );
+        for (const projectId of projectIdsWithStatus) {
+          const statuses = await repos.statuses.listByProject(projectId);
+          for (const status of statuses) {
+            statusCategoryById.set(status.id, status.category);
+          }
+        }
+        const openEntries = entries.filter(
+          (entry) =>
+            !isTaskCompleted(
+              entry.task,
+              entry.task.statusId
+                ? (statusCategoryById.get(entry.task.statusId) ?? null)
+                : null,
+            ),
+        );
+        const dueSoonEntries = openEntries.filter(
+          (entry) =>
+            entry.task.dueOn !== null &&
+            entry.task.dueOn >= asOfDate &&
+            entry.task.dueOn <= dueSoonEnd,
+        );
+        const overdueEntries = openEntries.filter(
+          (entry) => entry.task.dueOn !== null && entry.task.dueOn < asOfDate,
+        );
+
+        const wsAdmin = context.membershipRole === "admin";
+        const pendingForMe = await collectReadableApprovalsInTx(
+          repos,
+          actor,
+          workspaceId,
+          {
+            workspaceId,
+            status: "pending",
+            approverUserId: actor.userId,
+            includeUnassignedApprover: wsAdmin,
+          },
+          200,
+        );
+        const readableRequested = await collectReadableApprovalsInTx(
+          repos,
+          actor,
+          workspaceId,
+          {
+            workspaceId,
+            requestedByUserId: actor.userId,
+          },
+          20,
+        );
+
+        const visible = await visibleInboxItems(repos, actor, workspaceId);
+        const recentProjects = await buildVisibleProjectDtosInTx(
+          repos,
+          visibleProjects
+            .slice()
+            .sort((a, b) =>
+              a.project.updatedAt !== b.project.updatedAt
+                ? a.project.updatedAt < b.project.updatedAt
+                  ? 1
+                  : -1
+                : a.project.id < b.project.id
+                  ? 1
+                  : -1,
+            )
+            .slice(0, 5),
+        );
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            workspaceId,
+            timezone: context.timezone,
+            asOfDate,
+            myTasksDueSoon: await hydrateTaskDtosInTx(
+              repos,
+              workspaceId,
+              dueSoonEntries,
+            ),
+            myOverdueTasks: await hydrateTaskDtosInTx(
+              repos,
+              workspaceId,
+              overdueEntries,
+            ),
+            pendingApprovalsForMe: await toApprovalDtos(repos, pendingForMe),
+            myRequestedApprovals: await toApprovalDtos(repos, readableRequested),
+            unreadInboxCount: visible.filter(
+              ({ record }) => record.readAt === null,
+            ).length,
+            recentProjects,
+          },
+        };
+      });
+    },
+
+    async listTrash(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+    ): Promise<WorkUseCaseResult<TrashListResponse>> {
+      return trackedUow.run(async (repos) => {
+        const context = await resolveWorkspaceContextInTx(
+          repos,
+          actor,
+          workspaceId,
+        );
+        if (!context.ok) {
+          return context.result;
+        }
+        if (!actor.userId) {
+          return fail(401, "UNAUTHORIZED", "error.unauthorized");
+        }
+        const workspace = await repos.workspaces.findById(workspaceId);
+        if (!workspace) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const deletedTasks = await repos.tasks.listDeletedByWorkspace(workspaceId);
+        const deletedNotes = await repos.notes.listDeletedByWorkspace(workspaceId);
+        const issueKeys = await repos.issueKeys.findByTaskIds(
+          deletedTasks.map((task) => task.id),
+        );
+        const projectCache = new Map<ProjectId, ProjectRecord | null>();
+        const items: TrashItemDto[] = [];
+
+        for (const task of deletedTasks) {
+          const project = await resolveTrashTaskProjectInTx(repos, task);
+          if (!project || project.workspaceId !== workspaceId) {
+            continue;
+          }
+          projectCache.set(project.id, project);
+          const role = await resolveActorProjectRole(repos, actor.userId, project);
+          if (!canReadProject(role)) {
+            continue;
+          }
+          const issueKey = issueKeys.get(task.id) ?? null;
+          items.push({
+            itemType: "task",
+            id: task.id,
+            workspaceId,
+            projectId: project.id,
+            projectName: project.name,
+            title: task.title,
+            issueKey: issueKey
+              ? formatIssueKey(issueKey.currentPrefix, issueKey.issueNumber)
+              : null,
+            deletedAt: task.deletedAt!,
+            canRestore: canWriteProjectTasks(role),
+            canPurge: canWriteProjectTasks(role),
+          });
+        }
+
+        for (const note of deletedNotes) {
+          let project: ProjectRecord | null = null;
+          let canRead = false;
+          let canWrite = false;
+          let projectName = workspace.name;
+          if (note.projectId) {
+            project = await repos.projects.findById(note.projectId);
+            if (!project || project.workspaceId !== workspaceId) {
+              continue;
+            }
+            projectCache.set(project.id, project);
+            const role = await resolveActorProjectRole(
+              repos,
+              actor.userId,
+              project,
+            );
+            canRead = canReadProject(role);
+            canWrite = canWriteProjectTasks(role);
+            projectName = project.name;
+          } else {
+            const membership = await repos.memberships.findByWorkspaceAndUser(
+              workspaceId,
+              actor.userId,
+            );
+            canRead = membership !== null;
+            canWrite =
+              membership?.role === "admin" || membership?.role === "member";
+          }
+          if (!canRead) {
+            continue;
+          }
+          items.push({
+            itemType: "note",
+            id: note.id,
+            workspaceId,
+            projectId: note.projectId,
+            projectName,
+            title: note.title,
+            issueKey: null,
+            deletedAt: note.deletedAt!,
+            canRestore: canWrite,
+            canPurge: canWrite,
+          });
+        }
+
+        items.sort((a, b) =>
+          a.deletedAt !== b.deletedAt
+            ? a.deletedAt < b.deletedAt
+              ? 1
+              : -1
+            : String(a.id) < String(b.id)
+              ? 1
+              : -1,
+        );
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            workspaceId,
+            items,
+          },
+        };
+      });
+    },
+
+    async restoreTrashItem(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      itemType: TrashItemType,
+      itemId: string,
+    ): Promise<WorkUseCaseResult<RestoreTrashResponse>> {
+      if (itemType !== "task" && itemType !== "note") {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (itemType === "task" && !isValidEntityId("tsk", itemId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (itemType === "note" && !isValidEntityId("not", itemId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      return trackedUow.run(async (repos) => {
+        const context = await resolveWorkspaceContextInTx(
+          repos,
+          actor,
+          workspaceId,
+        );
+        if (!context.ok) {
+          return context.result;
+        }
+        if (!actor.userId) {
+          return fail(401, "UNAUTHORIZED", "error.unauthorized");
+        }
+
+        if (itemType === "note") {
+          const note = await repos.notes.findById(itemId as NoteId);
+          if (!note || note.workspaceId !== workspaceId) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          let canRead = false;
+          let canWrite = false;
+          if (note.projectId) {
+            const project = await repos.projects.findById(note.projectId);
+            if (!project || project.workspaceId !== workspaceId) {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+            const role = await resolveActorProjectRole(
+              repos,
+              actor.userId,
+              project,
+            );
+            canRead = canReadProject(role);
+            canWrite = canWriteProjectTasks(role);
+          } else {
+            const membership = await repos.memberships.findByWorkspaceAndUser(
+              workspaceId,
+              actor.userId,
+            );
+            canRead = membership !== null;
+            canWrite =
+              membership?.role === "admin" || membership?.role === "member";
+          }
+          if (!canRead) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          if (!canWrite) {
+            return fail(403, "FORBIDDEN", "error.forbidden");
+          }
+          if (note.deletedAt === null) {
+            return fail(409, "CONFLICT", "error.conflict");
+          }
+          const restored = await repos.notes.restoreById(
+            note.id,
+            deps.clock.now().toISOString(),
+          );
+          if (!restored) {
+            return fail(409, "CONFLICT", "error.conflict");
+          }
+          await appendOutbox(repos, {
+            workspaceId,
+            projectId: note.projectId,
+            eventType: "note.restored",
+            action: "note.restore",
+            outcome: "succeeded",
+            actor,
+            targetType: "note",
+            targetId: note.id,
+            reasonCode: null,
+            payload: {
+              noteId: note.id,
+              noteVersion: restored.version,
+              title: restored.title,
+            },
+          });
+          return {
+            ok: true,
+            data: {
+              contractVersion: CONTRACT_VERSION,
+              itemType: "note",
+              id: note.id,
+              restored: true,
+            },
+          };
+        }
+
+        const task = await repos.tasks.findByIdIncludingDeleted(
+          itemId as TaskPublicId,
+        );
+        if (!task || task.workspaceId !== workspaceId) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (task.deletedAt === null) {
+          return fail(409, "CONFLICT", "error.conflict");
+        }
+        const project = await resolveTrashTaskProjectInTx(repos, task);
+        if (!project || project.workspaceId !== workspaceId) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        if (!canReadProject(role)) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (!canWriteProjectTasks(role)) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const deleted = await repos.tasks.listDeletedByWorkspace(workspaceId);
+        const batchIds =
+          task.deletedBatchId !== null
+            ? deleted
+                .filter(
+                  (candidate) =>
+                    candidate.deletedBatchId === task.deletedBatchId &&
+                    candidate.workspaceId === workspaceId,
+                )
+                .map((candidate) => candidate.id)
+            : [task.id];
+        const restoreIds = new Set<TaskPublicId>(batchIds);
+        restoreIds.add(task.id);
+
+        // Lock the restore batch AND its full ancestor chains `FOR UPDATE` in
+        // canonical ascending ID order so concurrent `deleteTask()` on an active
+        // ancestor serializes cleanly on PostgreSQL instead of leaving a restored
+        // child beneath a deleted parent.
+        let lockedRestoredRecords: TaskRecord[] | null = null;
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+          const idsToLock = new Set<TaskPublicId>(restoreIds);
+          for (const id of Array.from(restoreIds)) {
+            let cur = await repos.tasks.findByIdIncludingDeleted(id);
+            const seen = new Set<TaskPublicId>();
+            while (cur && cur.parentTaskId !== null) {
+              if (seen.has(cur.id)) {
+                return fail(409, "CONFLICT", "error.conflict");
+              }
+              seen.add(cur.id);
+              idsToLock.add(cur.parentTaskId);
+              cur = await repos.tasks.findByIdIncludingDeleted(cur.parentTaskId);
+            }
+          }
+
+          const lockedRows = await repos.tasks.lockByIdsForUpdate(
+            Array.from(idsToLock),
+            { includeDeleted: true },
+          );
+          const lockedById = new Map<TaskPublicId, TaskRecord>(
+            lockedRows.map((row) => [row.id, row]),
+          );
+
+          const batchRecords: TaskRecord[] = [];
+          for (const id of restoreIds) {
+            const lockedRec = lockedById.get(id);
+            if (
+              !lockedRec ||
+              lockedRec.workspaceId !== workspaceId ||
+              lockedRec.deletedAt === null
+            ) {
+              return fail(409, "CONFLICT", "error.conflict");
+            }
+            batchRecords.push(lockedRec);
+          }
+
+          let needsRelock = false;
+          const validatedAncestors = new Set<TaskPublicId>();
+          for (const rec of batchRecords) {
+            let cursor: TaskRecord = rec;
+            const visited = new Set<TaskPublicId>();
+            while (cursor.parentTaskId !== null) {
+              if (visited.has(cursor.id)) {
+                return fail(409, "CONFLICT", "error.conflict");
+              }
+              visited.add(cursor.id);
+              if (validatedAncestors.has(cursor.parentTaskId)) {
+                break;
+              }
+              if (!idsToLock.has(cursor.parentTaskId)) {
+                needsRelock = true;
+                break;
+              }
+              const parent = lockedById.get(cursor.parentTaskId);
+              if (!parent || parent.workspaceId !== workspaceId) {
+                return fail(409, "CONFLICT", "error.conflict");
+              }
+              if (parent.deletedAt === null) {
+                validatedAncestors.add(parent.id);
+                break;
+              }
+              if (restoreIds.has(parent.id)) {
+                cursor = parent;
+                continue;
+              }
+              return fail(409, "CONFLICT", "error.conflict");
+            }
+            if (needsRelock) {
+              break;
+            }
+            for (const seen of visited) {
+              validatedAncestors.add(seen);
+            }
+          }
+
+          if (!needsRelock) {
+            lockedRestoredRecords = batchRecords;
+            break;
+          }
+        }
+        if (!lockedRestoredRecords) {
+          return fail(409, "CONFLICT", "error.conflict");
+        }
+
+        const restoredRecords = lockedRestoredRecords;
+        const projectGroups = new Map<
+          ProjectId,
+          { project: ProjectRecord; tasks: TaskRecord[] }
+        >();
+        for (const rec of restoredRecords) {
+          const effective = await resolveTrashTaskProjectInTx(repos, rec);
+          if (!effective || effective.workspaceId !== workspaceId) {
+            continue;
+          }
+          const group = projectGroups.get(effective.id);
+          if (group) {
+            group.tasks.push(rec);
+          } else {
+            projectGroups.set(effective.id, { project: effective, tasks: [rec] });
+          }
+        }
+        const orderedGroups = Array.from(projectGroups.values()).sort((a, b) =>
+          a.project.id < b.project.id ? -1 : a.project.id > b.project.id ? 1 : 0,
+        );
+        for (const group of orderedGroups) {
+          await repos.projects.lockForTaskWrite(group.project.id);
+        }
+
+        const restoredAt = deps.clock.now().toISOString();
+        const restoredCount = await repos.tasks.restoreByIds(
+          Array.from(restoreIds),
+          restoredAt,
+        );
+        if (restoredCount === 0) {
+          return fail(409, "CONFLICT", "error.conflict");
+        }
+        if (issueKeyHelpers) {
+          for (const group of orderedGroups) {
+            const [first, ...rest] = group.tasks;
+            if (first) {
+              await issueKeyHelpers.assignMissingKeysForSubtreeInTx(
+                repos,
+                first,
+                rest,
+                group.project,
+                restoredAt,
+              );
+            }
+          }
+        }
+        await appendOutbox(repos, {
+          workspaceId,
+          projectId: project.id,
+          eventType: "task.restored",
+          action: "task.restore",
+          outcome: "succeeded",
+          actor,
+          targetType: "task",
+          targetId: task.id,
+          reasonCode: null,
+          payload: {
+            taskId: task.id,
+            taskVersion: task.version + 1,
+            projectId: project.id,
+            restoredTaskIds: Array.from(restoreIds),
+            deletedBatchId: task.deletedBatchId,
+          },
+        });
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            itemType: "task",
+            id: task.id,
+            restored: true,
+          },
+        };
+      });
+    },
+
+    async purgeTrashItem(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      itemType: TrashItemType,
+      itemId: string,
+    ): Promise<WorkUseCaseResult<PurgeTrashResponse>> {
+      if (itemType !== "task" && itemType !== "note") {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (itemType === "task" && !isValidEntityId("tsk", itemId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (itemType === "note" && !isValidEntityId("not", itemId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      return trackedUow.run(async (repos) => {
+        const context = await resolveWorkspaceContextInTx(
+          repos,
+          actor,
+          workspaceId,
+        );
+        if (!context.ok) {
+          return context.result;
+        }
+        if (!actor.userId) {
+          return fail(401, "UNAUTHORIZED", "error.unauthorized");
+        }
+
+        if (itemType === "note") {
+          const note = await repos.notes.findById(itemId as NoteId);
+          if (!note || note.workspaceId !== workspaceId) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          if (note.deletedAt === null) {
+            return fail(409, "CONFLICT", "error.conflict");
+          }
+          let canRead = false;
+          let canWrite = false;
+          if (note.projectId) {
+            const project = await repos.projects.findById(note.projectId);
+            if (!project || project.workspaceId !== workspaceId) {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+            const role = await resolveActorProjectRole(
+              repos,
+              actor.userId,
+              project,
+            );
+            canRead = canReadProject(role);
+            canWrite = canWriteProjectTasks(role);
+          } else {
+            const membership = await repos.memberships.findByWorkspaceAndUser(
+              workspaceId,
+              actor.userId,
+            );
+            canRead = membership !== null;
+            canWrite =
+              membership?.role === "admin" || membership?.role === "member";
+          }
+          if (!canRead) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          if (!canWrite) {
+            return fail(403, "FORBIDDEN", "error.forbidden");
+          }
+          const purgedAt = deps.clock.now().toISOString();
+          const purged = await repos.notes.purgeById(note.id);
+          if (!purged) {
+            return fail(409, "CONFLICT", "error.conflict");
+          }
+          await repos.attachments.markDeletingByOwners("note", [note.id], purgedAt);
+          await appendOutbox(repos, {
+            workspaceId,
+            projectId: note.projectId,
+            eventType: "note.purged",
+            action: "note.purge",
+            outcome: "succeeded",
+            actor,
+            targetType: "note",
+            targetId: note.id,
+            reasonCode: null,
+            payload: {
+              noteId: note.id,
+              title: note.title,
+            },
+          });
+          return {
+            ok: true,
+            data: {
+              contractVersion: CONTRACT_VERSION,
+              itemType: "note",
+              id: note.id,
+              purged: true,
+            },
+          };
+        }
+
+        const task = await repos.tasks.findByIdIncludingDeleted(
+          itemId as TaskPublicId,
+        );
+        if (!task || task.workspaceId !== workspaceId) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (task.deletedAt === null) {
+          return fail(409, "CONFLICT", "error.conflict");
+        }
+        const project = await resolveTrashTaskProjectInTx(repos, task);
+        if (!project || project.workspaceId !== workspaceId) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        if (!canReadProject(role)) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (!canWriteProjectTasks(role)) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const purgedAt = deps.clock.now().toISOString();
+        const subtreeTaskIds = await repos.tasks.listSubtreeIdsIncludingDeleted(
+          task.id,
+        );
+        const purgedCount = await repos.tasks.purgeByIds([task.id]);
+        if (purgedCount === 0) {
+          return fail(409, "CONFLICT", "error.conflict");
+        }
+        await repos.attachments.markDeletingByOwners(
+          "task",
+          subtreeTaskIds,
+          purgedAt,
+        );
+        await appendOutbox(repos, {
+          workspaceId,
+          projectId: project.id,
+          eventType: "task.purged",
+          action: "task.purge",
+          outcome: "succeeded",
+          actor,
+          targetType: "task",
+          targetId: task.id,
+          reasonCode: null,
+          payload: {
+            taskId: task.id,
+            projectId: project.id,
+            deletedBatchId: task.deletedBatchId,
+            title: task.title,
+          },
+        });
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            itemType: "task",
+            id: task.id,
+            purged: true,
+          },
+        };
+      });
+    },
+  };
+}
