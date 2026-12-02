@@ -375,6 +375,12 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
             ? input.locale
             : undefined;
       return trackedUow.run(async (repos) => {
+        const lockedUser = repos.users.findByIdForUpdate
+          ? await repos.users.findByIdForUpdate(userId)
+          : await repos.users.findById(userId);
+        if (!lockedUser) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
         const existing = await repos.userUiPreferences.findByUserId(userId);
         const current = toUserUiPreferencesDto(existing);
         const theme: UiTheme = themeInput ?? current.theme;

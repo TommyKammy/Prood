@@ -66,16 +66,39 @@ export const reorderProjectViewTabs = (
     body,
   );
 
-/** Converts a persisted tab filter into the list/timeline `TaskFilterState`. */
+function joinFilterTokens(values: readonly string[] | undefined): string {
+  if (!values || values.length === 0) return "";
+  const unique: string[] = [];
+  for (const value of values) {
+    const trimmed = value.trim();
+    if (trimmed !== "" && !unique.includes(trimmed)) {
+      unique.push(trimmed);
+    }
+  }
+  return unique.join(",");
+}
+
+function splitFilterTokens(value: string): string[] {
+  if (value === "") return [];
+  const unique: string[] = [];
+  for (const piece of value.split(",")) {
+    const trimmed = piece.trim();
+    if (trimmed !== "" && !unique.includes(trimmed)) {
+      unique.push(trimmed);
+    }
+  }
+  return unique;
+}
+
+/** Converts a persisted tab filter into the list/board/timeline `TaskFilterState`. */
 export function viewTabFiltersToTaskFilters(
   filters: ProjectViewTabFilterDto | undefined,
 ): TaskFilterState {
-  const dueBucket = filters?.dueBucket?.[0];
   const completion = filters?.completion;
   return {
-    status: filters?.status?.[0] ?? "",
-    assignee: filters?.assignee?.[0] ?? "",
-    dueBucket: dueBucket ?? "",
+    status: joinFilterTokens(filters?.status),
+    assignee: joinFilterTokens(filters?.assignee),
+    dueBucket: joinFilterTokens(filters?.dueBucket),
     completion:
       completion === "incomplete" || completion === "completed"
         ? completion
@@ -89,12 +112,13 @@ export function viewTabFiltersToTaskFilters(
 export function taskFiltersToViewTabFilters(
   filters: TaskFilterState,
 ): ProjectViewTabFilterDto {
+  const statuses = splitFilterTokens(filters.status);
+  const assignees = splitFilterTokens(filters.assignee);
+  const dueBuckets = splitFilterTokens(filters.dueBucket) as TaskDueBucket[];
   return {
-    ...(filters.status !== "" ? { status: [filters.status] } : {}),
-    ...(filters.assignee !== "" ? { assignee: [filters.assignee] } : {}),
-    ...(filters.dueBucket !== ""
-      ? { dueBucket: [filters.dueBucket as TaskDueBucket] }
-      : {}),
+    ...(statuses.length > 0 ? { status: statuses } : {}),
+    ...(assignees.length > 0 ? { assignee: assignees } : {}),
+    ...(dueBuckets.length > 0 ? { dueBucket: dueBuckets } : {}),
     completion: filters.completion,
     includeSubtasks: filters.includeSubtasks,
   };

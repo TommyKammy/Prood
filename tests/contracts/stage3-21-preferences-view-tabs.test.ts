@@ -1696,4 +1696,79 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       }
     }
   });
+
+  it("preserves unrelated user UI preference fields during concurrent PATCH requests", async () => {
+    const h = await createHarness();
+    const user = await signUpUser(
+      h.app,
+      "concurrent-prefs@example.com",
+      "Concurrent Prefs User",
+    );
+
+    // Concurrent first-time creation (no existing user_ui_preferences row yet).
+    const firstWave = await Promise.all([
+      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
+        theme: "dark",
+      }),
+      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
+        sidebarWidth: 320,
+      }),
+      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
+        sidebarCollapsed: true,
+      }),
+      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
+        locale: "ja",
+      }),
+    ]);
+    for (const res of firstWave) {
+      expect(res.status).toBe(200);
+    }
+
+    const afterFirstWave = await api<UserUiPreferencesResponse>(
+      h,
+      user.jar,
+      "GET",
+      "/api/v1/me/preferences",
+    );
+    expect(afterFirstWave.status).toBe(200);
+    expect(afterFirstWave.data.preferences).toMatchObject({
+      theme: "dark",
+      sidebarWidth: 320,
+      sidebarCollapsed: true,
+      locale: "ja",
+    });
+
+    // Concurrent updates against the existing row preserve disjoint fields too.
+    const secondWave = await Promise.all([
+      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
+        theme: "light",
+      }),
+      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
+        sidebarWidth: 280,
+      }),
+      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
+        sidebarCollapsed: false,
+      }),
+      api<UserUiPreferencesResponse>(h, user.jar, "PATCH", "/api/v1/me/preferences", {
+        locale: null,
+      }),
+    ]);
+    for (const res of secondWave) {
+      expect(res.status).toBe(200);
+    }
+
+    const afterSecondWave = await api<UserUiPreferencesResponse>(
+      h,
+      user.jar,
+      "GET",
+      "/api/v1/me/preferences",
+    );
+    expect(afterSecondWave.status).toBe(200);
+    expect(afterSecondWave.data.preferences).toMatchObject({
+      theme: "light",
+      sidebarWidth: 280,
+      sidebarCollapsed: false,
+      locale: null,
+    });
+  });
 });

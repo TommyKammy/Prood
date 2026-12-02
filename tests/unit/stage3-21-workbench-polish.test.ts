@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Window } from "happy-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ProjectDto, ProjectViewTabDto } from "@prood/contracts";
+import type { MeResponse, ProjectDto, ProjectViewTabDto } from "@prood/contracts";
 import type {
+  MembershipId,
   ProjectId,
   ProjectViewTabId,
   UserId,
@@ -17,7 +18,13 @@ import { viewsJaMessages } from "../../apps/web/src/i18n/views-ja.js";
 import { enMessages } from "../../apps/web/src/i18n/en.js";
 import { jaMessages } from "../../apps/web/src/i18n/ja.js";
 import { renderProjectSidebar } from "../../apps/web/src/project-sidebar.js";
-import { renderProjectViewTabs } from "../../apps/web/src/project-view-tabs.js";
+import {
+  renderProjectViewTabs,
+  taskFiltersToViewTabFilters,
+  viewTabFiltersToTaskFilters,
+} from "../../apps/web/src/project-view-tabs.js";
+import { ProodShellElement } from "../../apps/web/src/shell.js";
+import { ShellWorkspaceRuntime } from "../../apps/web/src/shell-workspace.js";
 
 const rootDir = resolve(import.meta.dirname, "../..");
 
@@ -789,5 +796,297 @@ describe("renderProjectViewTabs", () => {
     expect(
       error.bar.querySelector("[data-view-tabs-error]")?.getAttribute("role"),
     ).toBe("alert");
+  });
+
+  it("preserves every value in multi-value saved tab filter arrays", () => {
+    const taskFilters = viewTabFiltersToTaskFilters({
+      status: ["sts_00000000000000000000000001", "sts_00000000000000000000000002"],
+      assignee: ["me", "unassigned"],
+      dueBucket: ["overdue", "today"],
+      completion: "incomplete",
+      includeSubtasks: false,
+    });
+    expect(taskFilters).toEqual({
+      status: "sts_00000000000000000000000001,sts_00000000000000000000000002",
+      assignee: "me,unassigned",
+      dueBucket: "overdue,today",
+      completion: "incomplete",
+      includeSubtasks: false,
+      asOfDate: "",
+    });
+    expect(taskFiltersToViewTabFilters(taskFilters)).toEqual({
+      status: ["sts_00000000000000000000000001", "sts_00000000000000000000000002"],
+      assignee: ["me", "unassigned"],
+      dueBucket: ["overdue", "today"],
+      completion: "incomplete",
+      includeSubtasks: false,
+    });
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 5. ShellWorkspaceRuntime view-tab filters, race guards & locales    */
+/* ------------------------------------------------------------------ */
+
+describe("ShellWorkspaceRuntime view-tab & workspace locale regressions", () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+  });
+
+  function jsonResponse(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  function createRuntimeHost() {
+    const win = installDom();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const host = new ProodShellElement();
+    host.authState = "authenticated";
+    host.ensureMountNodes = () => container;
+    const i18n = createI18n({ locale: "en" });
+    host.setI18n(i18n);
+    const runtime = new ShellWorkspaceRuntime(host);
+    host.runtime = runtime;
+    return { win, host, container, runtime, i18n };
+  }
+
+  it("applies saved multi-value filters on custom board tabs and drops stale reorder responses after project switch", async () => {
+    const { host, container, runtime } = createRuntimeHost();
+    const prjA = "prj_00000000000000000000000001" as ProjectId;
+    const prjB = "prj_00000000000000000000000002" as ProjectId;
+    const sts1 = "sts_00000000000000000000000001";
+    const sts2 = "sts_00000000000000000000000002";
+    const tabA1 = viewTab(1, {
+      id: "vtb_00000000000000000000000001" as ProjectViewTabId,
+      projectId: prjA,
+      name: "Filtered Board",
+      viewKind: "board",
+      filters: {
+        status: [sts1, sts2],
+        dueBucket: ["overdue", "today"],
+        completion: "incomplete",
+        includeSubtasks: true,
+      },
+      position: 0,
+    });
+    const tabA2 = viewTab(2, {
+      id: "vtb_00000000000000000000000002" as ProjectViewTabId,
+      projectId: prjA,
+      name: "Second Tab",
+      viewKind: "list",
+      position: 1,
+    });
+    const tabB1 = viewTab(3, {
+      id: "vtb_00000000000000000000000003" as ProjectViewTabId,
+      projectId: prjB,
+      name: "Project B Tab",
+      viewKind: "list",
+      position: 0,
+    });
+
+    const taskRequestUrls: string[] = [];
+    let resolveReorder!: (res: Response) => void;
+    const reorderPromise = new Promise<Response>((res) => {
+      resolveReorder = res;
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith(`/api/v1/workspaces/${wksId}/projects`)) {
+        return jsonResponse({
+          contractVersion: 1,
+          projects: [
+            { ...project(), id: prjA, name: "Alpha" },
+            { ...project(), id: prjB, name: "Beta" },
+          ],
+        });
+      }
+      if (url.startsWith(`/api/v1/workspaces/${wksId}/settings`)) {
+        return jsonResponse({
+          contractVersion: 1,
+          settings: {
+            workspaceId: wksId,
+            defaultLocale: "en",
+            devProjectsEnabled: false,
+            timezone: "UTC",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+        });
+      }
+      if (url.includes("/tasks")) {
+        taskRequestUrls.push(url);
+        return jsonResponse({ contractVersion: 1, tasks: [] });
+      }
+      if (url.includes("/members")) {
+        return jsonResponse({ contractVersion: 1, members: [] });
+      }
+      if (url.includes("/dev-settings")) {
+        return jsonResponse({ contractVersion: 1, dev: null });
+      }
+      if (url === `/api/v1/projects/${prjA}/views/reorder` && init?.method === "POST") {
+        return reorderPromise;
+      }
+      if (url === `/api/v1/projects/${prjA}/views`) {
+        return jsonResponse({ contractVersion: 1, tabs: [tabA1, tabA2] });
+      }
+      if (url === `/api/v1/projects/${prjB}/views`) {
+        return jsonResponse({ contractVersion: 1, tabs: [tabB1] });
+      }
+      return jsonResponse({ contractVersion: 1 });
+    }) as typeof fetch;
+
+    const profile: MeResponse = {
+      contractVersion: 1,
+      user: {
+        id: usrId,
+        email: "dev@prood.test",
+        displayName: "Dev",
+        isInstanceAdmin: true,
+      },
+      memberships: [
+        {
+          membershipId: "mbr_00000000000000000000000001" as MembershipId,
+          workspaceId: wksId,
+          workspaceSlug: "main",
+          workspaceName: "Main",
+          role: "admin",
+        },
+      ],
+      preferences: {
+        theme: "light",
+        sidebarWidth: 240,
+        sidebarCollapsed: false,
+        locale: null,
+        updatedAt: null,
+      },
+    };
+    host.sessionProfile = profile;
+
+    await runtime.applySession(profile);
+    taskRequestUrls.length = 0;
+
+    // 1. Selecting custom board tab MUST send its saved multi-value filters.
+    const customBtn = container.querySelector<HTMLButtonElement>(
+      `[data-custom-view-tab="${tabA1.id}"]`,
+    )!;
+    customBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(taskRequestUrls.length).toBeGreaterThan(0);
+    const boardQuery = new URL(taskRequestUrls[taskRequestUrls.length - 1]!, "http://prood.test").searchParams;
+    expect(boardQuery.get("status")).toBe(`${sts1},${sts2}`);
+    expect(boardQuery.get("dueBucket")).toBe("overdue,today");
+    expect(boardQuery.get("completion")).toBe("incomplete");
+
+    // Switching back to built-in Board fetches unfiltered tasks.
+    taskRequestUrls.length = 0;
+    container.querySelector<HTMLButtonElement>('[data-builtin-view-tab="board"]')?.click();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(taskRequestUrls[taskRequestUrls.length - 1]).toBe(
+      `/api/v1/projects/${prjA}/tasks`,
+    );
+
+    // 2. Start a reorder on Project A, then switch to Project B BEFORE reorder resolves.
+    container.querySelector<HTMLButtonElement>(`[data-custom-view-tab="${tabA1.id}"]`)?.click();
+    await new Promise((r) => setTimeout(r, 10));
+    const moveRightBtn = container.querySelector<HTMLButtonElement>(
+      `[data-move-view-tab-right="${tabA1.id}"]`,
+    )!;
+    moveRightBtn.click();
+
+    // Switch to Project B while reorder for Project A is still pending.
+    await (runtime as unknown as { selectProject: (id: ProjectId) => Promise<void> }).selectProject(prjB);
+    expect(container.querySelector(`[data-custom-view-tab="${tabB1.id}"]`)).not.toBeNull();
+
+    // Resolve the stale Project A reorder response and confirm Project B's tabs stay untouched.
+    resolveReorder(jsonResponse({ contractVersion: 1, tabs: [tabA2, tabA1] }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(container.querySelector(`[data-custom-view-tab="${tabB1.id}"]`)).not.toBeNull();
+    expect(container.querySelector(`[data-custom-view-tab="${tabA1.id}"]`)).toBeNull();
+  });
+
+  it("inherits workspace defaultLocale across workspace switches until the user explicitly chooses a locale", async () => {
+    const { host, runtime, i18n } = createRuntimeHost();
+    const wksJa = "wks_00000000000000000000000001" as WorkspaceId;
+    const wksEn = "wks_00000000000000000000000002" as WorkspaceId;
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === `/api/v1/workspaces/${wksJa}/settings`) {
+        return jsonResponse({
+          contractVersion: 1,
+          settings: {
+            workspaceId: wksJa,
+            defaultLocale: "ja",
+            devProjectsEnabled: false,
+            timezone: "Asia/Tokyo",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+        });
+      }
+      if (url === `/api/v1/workspaces/${wksEn}/settings`) {
+        return jsonResponse({
+          contractVersion: 1,
+          settings: {
+            workspaceId: wksEn,
+            defaultLocale: "en",
+            devProjectsEnabled: false,
+            timezone: "UTC",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+        });
+      }
+      if (url.endsWith("/projects")) {
+        return jsonResponse({ contractVersion: 1, projects: [] });
+      }
+      return jsonResponse({ contractVersion: 1 });
+    }) as typeof fetch;
+
+    const profile: MeResponse = {
+      contractVersion: 1,
+      user: {
+        id: usrId,
+        email: "locale@prood.test",
+        displayName: "Locale User",
+        isInstanceAdmin: true,
+      },
+      memberships: [
+        {
+          membershipId: "mbr_00000000000000000000000002" as MembershipId,
+          workspaceId: wksJa,
+          workspaceSlug: "jp",
+          workspaceName: "JP Workspace",
+          role: "admin",
+        },
+        {
+          membershipId: "mbr_00000000000000000000000003" as MembershipId,
+          workspaceId: wksEn,
+          workspaceSlug: "en",
+          workspaceName: "EN Workspace",
+          role: "admin",
+        },
+      ],
+      preferences: {
+        theme: "light",
+        sidebarWidth: 240,
+        sidebarCollapsed: false,
+        locale: null,
+        updatedAt: null,
+      },
+    };
+    host.sessionProfile = profile;
+
+    await runtime.applySession(profile);
+    expect(i18n.getLocale()).toBe("ja");
+
+    // Switching to an English workspace MUST inherit "en" because "ja" was inherited, not explicitly chosen.
+    await (runtime as unknown as { selectWorkspace: (id: WorkspaceId) => Promise<void> }).selectWorkspace(wksEn);
+    expect(i18n.getLocale()).toBe("en");
   });
 });

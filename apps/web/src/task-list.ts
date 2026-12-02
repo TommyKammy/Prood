@@ -69,7 +69,18 @@ function appendAssigneeOptions(
     selected !== "unassigned" &&
     !members.some((member) => member.userId === selected)
   ) {
-    options.push(el("option", { val: selected, text: selected, selected: true }));
+    const label = selected.includes(",")
+      ? selected
+          .split(",")
+          .map((token) => {
+            if (token === "me") return t("filter.assigneeMe");
+            if (token === "unassigned") return t("filter.assigneeUnassigned");
+            const member = members.find((item) => item.userId === token);
+            return member ? `${member.displayName} (${member.email})` : token;
+          })
+          .join(", ")
+      : selected;
+    options.push(el("option", { val: selected, text: label, selected: true }));
   }
   select.replaceChildren(...options);
   select.value = selected;
@@ -102,6 +113,25 @@ export function renderFilterBar(
       asOfDate: current.asOfDate,
     });
   };
+  const knownStatusIds = new Set<string>(project.statuses.map((item) => item.id));
+  const extraStatusOption =
+    current.status !== "" &&
+    current.status !== "none" &&
+    !knownStatusIds.has(current.status)
+      ? el("option", {
+          val: current.status,
+          text: current.status
+            .split(",")
+            .map((token) =>
+              token === "none"
+                ? t("taskPane.statusNone")
+                : (project.statuses.find((item) => item.id === token)?.name ??
+                  token),
+            )
+            .join(", "),
+          selected: true,
+        })
+      : null;
   const status = el(
     "select",
     {
@@ -126,6 +156,7 @@ export function renderFilterBar(
       text: t("taskPane.statusNone"),
       selected: current.status === "none",
     }),
+    extraStatusOption,
   );
   const assignee = el("select", {
     id: "prood-filter-assignee",
@@ -153,6 +184,23 @@ export function renderFilterBar(
       }
     });
   }
+  const dueBucketValues = ["overdue", "today", "next_7_days", "later", "none"] as const;
+  const knownDueBuckets = new Set<string>(dueBucketValues);
+  const extraDueBucketOption =
+    current.dueBucket !== "" && !knownDueBuckets.has(current.dueBucket)
+      ? el("option", {
+          val: current.dueBucket,
+          text: current.dueBucket
+            .split(",")
+            .map((token) =>
+              knownDueBuckets.has(token)
+                ? t(`filter.due.${token as (typeof dueBucketValues)[number]}`)
+                : token,
+            )
+            .join(", "),
+          selected: true,
+        })
+      : null;
   const dueBucket = el(
     "select",
     {
@@ -165,14 +213,14 @@ export function renderFilterBar(
       text: t("filter.dueAll"),
       selected: current.dueBucket === "",
     }),
-    ...(["overdue", "today", "next_7_days", "later", "none"] as const).map(
-      (bucket) =>
-        el("option", {
-          val: bucket,
-          text: t(`filter.due.${bucket}`),
-          selected: current.dueBucket === bucket,
-        }),
+    ...dueBucketValues.map((bucket) =>
+      el("option", {
+        val: bucket,
+        text: t(`filter.due.${bucket}`),
+        selected: current.dueBucket === bucket,
+      }),
     ),
+    extraDueBucketOption,
   );
   const completion = el(
     "select",

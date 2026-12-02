@@ -155,22 +155,43 @@ function loadingEl(t: I18nInstance["t"]): HTMLElement {
   return el("p", { cls: "prood-count", text: t("auth.loading") });
 }
 
+function parseMultiTokenParam(
+  params: URLSearchParams,
+  key: string,
+  isValid: (token: string) => boolean,
+): string {
+  const unique: string[] = [];
+  for (const raw of params.getAll(key)) {
+    for (const piece of raw.split(",")) {
+      const token = piece.trim();
+      if (token !== "" && isValid(token) && !unique.includes(token)) {
+        unique.push(token);
+      }
+    }
+  }
+  return unique.join(",");
+}
+
 function parseTaskFilters(params: URLSearchParams): TaskFilterState {
-  const status = params.get("status") ?? "";
-  const assignee = params.get("assignee") ?? "";
-  const dueBucket = params.get("dueBucket") ?? "";
   const completion = params.get("completion") ?? "";
   const asOfDate = params.get("asOfDate") ?? "";
   return {
-    status:
-      status === "none" || isValidEntityId("sts", status) ? status : "",
-    assignee:
-      assignee === "me" ||
-      assignee === "unassigned" ||
-      isValidEntityId("usr", assignee)
-        ? assignee
-        : "",
-    dueBucket: DUE_BUCKETS.has(dueBucket) ? dueBucket : "",
+    status: parseMultiTokenParam(
+      params,
+      "status",
+      (token) => token === "none" || isValidEntityId("sts", token),
+    ),
+    assignee: parseMultiTokenParam(
+      params,
+      "assignee",
+      (token) =>
+        token === "me" ||
+        token === "unassigned" ||
+        isValidEntityId("usr", token),
+    ),
+    dueBucket: parseMultiTokenParam(params, "dueBucket", (token) =>
+      DUE_BUCKETS.has(token),
+    ),
     completion:
       completion === "incomplete" || completion === "completed"
         ? completion
@@ -248,6 +269,8 @@ export class ShellWorkspaceRuntime {
   private createTaskSeq = 0;
   private workspaceSettingsSaveSeq = 0;
   private projectSettingsSaveSeq = 0;
+  private viewTabMutationSeq = 0;
+  private viewTabsLoadSeq = 0;
   private pendingDevProjectId: ProjectId | null = null;
   private pendingDevWorkspaceId: WorkspaceId | null = null;
 
@@ -1447,8 +1470,7 @@ export class ShellWorkspaceRuntime {
                 return "reload";
               }
               return event.eventType.indexOf("task.") === 0 &&
-                isFilterView(this.activeView) &&
-                hasActiveTaskFilters(this.taskFilters)
+                this.shouldFilterTasksForActiveView()
                 ? "reload"
                 : undefined;
             },
@@ -1788,11 +1810,7 @@ export class ShellWorkspaceRuntime {
       await this.openTaskPane(task.id);
       return;
     }
-    if (
-      isFilterView(this.activeView) &&
-      this.activeProjectId &&
-      hasActiveTaskFilters(this.taskFilters)
-    ) {
+    if (this.shouldFilterTasksForActiveView() && this.activeProjectId) {
       await this.loadProjectData(this.activeProjectId);
       return;
     }
@@ -1961,11 +1979,21 @@ export class ShellWorkspaceRuntime {
     return this.searchPalettePromise;
   }
 
+  private shouldFilterTasksForActiveView(): boolean {
+    if (!hasActiveTaskFilters(this.taskFilters)) return false;
+    if (isFilterView(this.activeView)) return true;
+    return this.activeView === "board" && this.activeCustomViewTabId !== null;
+  }
+
   private cancelPendingProjectMutations(): void {
     this.createTaskSeq += 1;
     this.projectSettingsSaveSeq += 1;
+    this.viewTabMutationSeq += 1;
+    this.viewTabsLoadSeq += 1;
     this.creatingTask = false;
     this.savingProjectSettings = false;
+    this.viewTabSubmitting = false;
+    this.viewTabsLoading = false;
   }
 
   private cancelPendingWorkspaceMutations(): void {
@@ -2205,8 +2233,13 @@ export class ShellWorkspaceRuntime {
         isSupportedLocaleValue(this.workspaceSettings.defaultLocale) &&
         this.workspaceSettings.defaultLocale !== this.host.i18n.getLocale()
       ) {
-        this.localeExplicitlySet = true;
         await this.host.setLocale(this.workspaceSettings.defaultLocale);
+        if (
+          seq !== this.workspaceDataSeq ||
+          this.activeWorkspaceId !== workspaceId
+        ) {
+          return;
+        }
       }
     } else {
       this.workspaceSettings = null;
@@ -2258,10 +2291,10 @@ export class ShellWorkspaceRuntime {
     ) {
       this.taskStatusDraft = project.statuses[0]?.id ?? "";
     }
-    const useFilter =
-      isFilterView(this.activeView) && hasActiveTaskFilters(this.taskFilters);
+    const useFilter = this.shouldFilterTasksForActiveView();
     const needsViewTabs = this.viewTabsLoadedFor !== projectId;
     if (needsViewTabs) {
+      this.viewTabsLoadSeq += 1;
       this.viewTabsLoading = true;
       this.viewTabsError = "";
     }
@@ -2497,10 +2530,12 @@ export class ShellWorkspaceRuntime {
   }
 
   private async submitCreateViewTab(): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
     const projectId = this.activeProjectId;
-    if (!projectId || this.viewTabSubmitting) return;
+    if (!workspaceId || !projectId || this.viewTabSubmitting) return;
     const name = this.viewTabNameDraft.trim();
     if (!name) return;
+    const seq = ++this.viewTabMutationSeq;
     this.viewTabSubmitting = true;
     this.viewTabsError = "";
     this.render();
@@ -2517,6 +2552,13 @@ export class ShellWorkspaceRuntime {
       isDefault: this.viewTabMakeDefault,
       idempotencyKey,
     });
+    if (
+      seq !== this.viewTabMutationSeq ||
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeProjectId !== projectId
+    ) {
+      return;
+    }
     this.viewTabSubmitting = false;
     if (!res.ok) {
       this.viewTabsError = translateApiError(this.host.i18n, res.messageKey);
@@ -2530,9 +2572,11 @@ export class ShellWorkspaceRuntime {
   }
 
   private async submitRenameViewTab(tab: ProjectViewTabDto): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
     const projectId = this.activeProjectId;
     const name = this.renameViewTabDraft.trim();
-    if (!projectId || !name || this.viewTabSubmitting) return;
+    if (!workspaceId || !projectId || !name || this.viewTabSubmitting) return;
+    const seq = ++this.viewTabMutationSeq;
     this.viewTabSubmitting = true;
     this.viewTabsError = "";
     this.render();
@@ -2540,6 +2584,13 @@ export class ShellWorkspaceRuntime {
       name,
       expectedVersion: tab.version,
     });
+    if (
+      seq !== this.viewTabMutationSeq ||
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeProjectId !== projectId
+    ) {
+      return;
+    }
     this.viewTabSubmitting = false;
     if (!res.ok) {
       this.viewTabsError =
@@ -2559,17 +2610,26 @@ export class ShellWorkspaceRuntime {
     tab: ProjectViewTabDto,
     direction: -1 | 1,
   ): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
     const projectId = this.activeProjectId;
-    if (!projectId || this.viewTabSubmitting) return;
+    if (!workspaceId || !projectId || this.viewTabSubmitting) return;
     const index = this.viewTabs.findIndex((item) => item.id === tab.id);
     const nextIndex = index + direction;
     if (index < 0 || nextIndex < 0 || nextIndex >= this.viewTabs.length) return;
     const ids = this.viewTabs.map((item) => item.id);
     [ids[index], ids[nextIndex]] = [ids[nextIndex]!, ids[index]!];
+    const seq = ++this.viewTabMutationSeq;
     this.viewTabSubmitting = true;
     this.viewTabsError = "";
     this.render();
     const res = await reorderProjectViewTabs(projectId, { tabIds: ids });
+    if (
+      seq !== this.viewTabMutationSeq ||
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeProjectId !== projectId
+    ) {
+      return;
+    }
     this.viewTabSubmitting = false;
     if (!res.ok) {
       this.viewTabsError = translateApiError(this.host.i18n, res.messageKey);
@@ -2581,8 +2641,12 @@ export class ShellWorkspaceRuntime {
   }
 
   private async makeViewTabDefault(tab: ProjectViewTabDto): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
     const projectId = this.activeProjectId;
-    if (!projectId || this.viewTabSubmitting || tab.isDefault) return;
+    if (!workspaceId || !projectId || this.viewTabSubmitting || tab.isDefault) {
+      return;
+    }
+    const seq = ++this.viewTabMutationSeq;
     this.viewTabSubmitting = true;
     this.viewTabsError = "";
     this.render();
@@ -2590,6 +2654,13 @@ export class ShellWorkspaceRuntime {
       isDefault: true,
       expectedVersion: tab.version,
     });
+    if (
+      seq !== this.viewTabMutationSeq ||
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeProjectId !== projectId
+    ) {
+      return;
+    }
     this.viewTabSubmitting = false;
     if (!res.ok) {
       this.viewTabsError =
@@ -2603,12 +2674,21 @@ export class ShellWorkspaceRuntime {
   }
 
   private async removeViewTab(tab: ProjectViewTabDto): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
     const projectId = this.activeProjectId;
-    if (!projectId || this.viewTabSubmitting) return;
+    if (!workspaceId || !projectId || this.viewTabSubmitting) return;
+    const seq = ++this.viewTabMutationSeq;
     this.viewTabSubmitting = true;
     this.viewTabsError = "";
     this.render();
     const res = await deleteProjectViewTab(projectId, tab.id, tab.version);
+    if (
+      seq !== this.viewTabMutationSeq ||
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeProjectId !== projectId
+    ) {
+      return;
+    }
     this.viewTabSubmitting = false;
     if (!res.ok) {
       this.viewTabsError =
@@ -2628,12 +2708,20 @@ export class ShellWorkspaceRuntime {
   }
 
   private async reloadViewTabs(force = false): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
     const projectId = this.activeProjectId;
-    if (!projectId) return;
+    if (!workspaceId || !projectId) return;
     if (!force && this.viewTabsLoadedFor === projectId) return;
+    const seq = ++this.viewTabsLoadSeq;
     this.viewTabsLoading = true;
     const res = await listProjectViewTabs(projectId);
-    if (this.activeProjectId !== projectId) return;
+    if (
+      seq !== this.viewTabsLoadSeq ||
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeProjectId !== projectId
+    ) {
+      return;
+    }
     this.viewTabsLoading = false;
     this.viewTabsLoadedFor = projectId;
     if (res.ok) {
