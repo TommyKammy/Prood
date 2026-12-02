@@ -5211,50 +5211,112 @@ export function createKyselyRepositories(
         rec.title.toLowerCase().includes(needleLower) ||
         rec.searchText.toLowerCase().includes(needleLower);
 
+      const isAscii = /^[\x00-\x7f]*$/.test(trimmed);
+
       const queryWithScope = async (
         projectChunk: ProjectId[] | null,
         includeWorkspaceRoot: boolean,
       ): Promise<NoteRecord[]> => {
-        const rows = await runQuery(
-          () => {
-            let qb = executor
-              .selectFrom("notes")
-              .selectAll()
-              .where("workspace_id", "=", input.workspaceId)
-              .where("deleted_at", "is", null);
-            if (projectChunk && projectChunk.length > 0 && includeWorkspaceRoot) {
-              qb = qb.where((eb) =>
-                eb.or([
-                  eb("project_id", "in", projectChunk),
-                  eb("project_id", "is", null),
-                ]),
-              );
-            } else if (projectChunk && projectChunk.length > 0) {
-              qb = qb.where("project_id", "in", projectChunk);
-            } else {
-              qb = qb.where("project_id", "is", null);
-            }
-            // ASCII-only queries can use SQL lower() LIKE; non-ASCII queries
-            // still use SQL LIKE for UTF-8 substring narrowing and verify via JS.
-            const isAscii = /^[\x00-\x7f]*$/.test(trimmed);
-            if (isAscii) {
+        if (isAscii) {
+          const rows = await runQuery(
+            () => {
+              let qb = executor
+                .selectFrom("notes")
+                .selectAll()
+                .where("workspace_id", "=", input.workspaceId)
+                .where("deleted_at", "is", null);
+              if (projectChunk && projectChunk.length > 0 && includeWorkspaceRoot) {
+                qb = qb.where((eb) =>
+                  eb.or([
+                    eb("project_id", "in", projectChunk),
+                    eb("project_id", "is", null),
+                  ]),
+                );
+              } else if (projectChunk && projectChunk.length > 0) {
+                qb = qb.where("project_id", "in", projectChunk);
+              } else {
+                qb = qb.where("project_id", "is", null);
+              }
               qb = qb.where((eb) =>
                 eb.or([
                   sql<boolean>`lower(${eb.ref("title")}) LIKE ${pattern} ESCAPE '\\'`,
                   sql<boolean>`lower(${eb.ref("search_text")}) LIKE ${pattern} ESCAPE '\\'`,
                 ]),
               );
+              return qb
+                .orderBy("updated_at", "desc")
+                .orderBy("id", "desc")
+                .limit(limit)
+                .execute();
+            },
+            mapError,
+            assertActive,
+          );
+          return rows.map(toNoteRecord).filter(matchesQuery);
+        }
+
+        // Non-ASCII queries (e.g. Japanese / Unicode case-folding): scan via keyset
+        // pagination until `limit` matching notes are collected so older matches are
+        // never truncated by a fixed pre-filter candidate limit.
+        const matched: NoteRecord[] = [];
+        const batchSize = Math.max(limit * 2, 100);
+        let cursor: { updatedAt: string; id: string } | null = null;
+        for (;;) {
+          const batchCursor = cursor;
+          const rows = await runQuery(
+            () => {
+              let qb = executor
+                .selectFrom("notes")
+                .selectAll()
+                .where("workspace_id", "=", input.workspaceId)
+                .where("deleted_at", "is", null);
+              if (projectChunk && projectChunk.length > 0 && includeWorkspaceRoot) {
+                qb = qb.where((eb) =>
+                  eb.or([
+                    eb("project_id", "in", projectChunk),
+                    eb("project_id", "is", null),
+                  ]),
+                );
+              } else if (projectChunk && projectChunk.length > 0) {
+                qb = qb.where("project_id", "in", projectChunk);
+              } else {
+                qb = qb.where("project_id", "is", null);
+              }
+              if (batchCursor) {
+                qb = qb.where((eb) =>
+                  eb.or([
+                    eb("updated_at", "<", batchCursor.updatedAt),
+                    eb.and([
+                      eb("updated_at", "=", batchCursor.updatedAt),
+                      eb("id", "<", batchCursor.id),
+                    ]),
+                  ]),
+                );
+              }
+              return qb
+                .orderBy("updated_at", "desc")
+                .orderBy("id", "desc")
+                .limit(batchSize)
+                .execute();
+            },
+            mapError,
+            assertActive,
+          );
+          if (rows.length === 0) break;
+          for (const row of rows) {
+            const rec = toNoteRecord(row);
+            if (matchesQuery(rec)) {
+              matched.push(rec);
+              if (matched.length >= limit) {
+                return matched;
+              }
             }
-            return qb
-              .orderBy("updated_at", "desc")
-              .orderBy("id", "desc")
-              .limit(isAscii ? limit : Math.max(limit * 4, 200))
-              .execute();
-          },
-          mapError,
-          assertActive,
-        );
-        return rows.map(toNoteRecord).filter(matchesQuery);
+          }
+          if (rows.length < batchSize) break;
+          const last = rows[rows.length - 1]!;
+          cursor = { updatedAt: last.updated_at, id: last.id };
+        }
+        return matched;
       };
 
       if (input.projectId !== undefined && input.projectId !== null) {

@@ -1006,6 +1006,115 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
     expect(bPages).toHaveLength(0);
   });
 
+  it("finds older non-ASCII (Japanese) notes beyond 200 newer notes and accepts quote-heavy valid docs under noteMaxBytes (4764429837 / 4764429842)", async () => {
+    const harness = await createHarness({ noteMaxBytes: 100_000 });
+    const env = await setupEnv(harness);
+    const idGen = createSystemIdGenerator();
+
+    // 1. Seed an older note with Japanese text, then 215 newer unrelated notes in the same workspace.
+    const oldNoteId = idGen.next("not");
+    const oldDoc = JSON.stringify({
+      version: 1,
+      id: oldNoteId,
+      title: "設計メモ",
+      blocks: [
+        { id: "b1", type: "paragraph", text: [{ text: "古い日本語仕様書の詳細" }], props: {}, children: [] },
+      ],
+    });
+    await harness.db.uow.run(async (repos) => {
+      await repos.notes.create({
+        id: oldNoteId,
+        workspaceId: env.workspaceId,
+        projectId: null,
+        title: "設計メモ",
+        icon: null,
+        docJson: oldDoc,
+        searchText: "古い日本語仕様書の詳細",
+        createdBy: env.editorA.userId,
+        createdAt: "2026-12-01T00:00:00.000Z",
+      });
+      for (let i = 0; i < 215; i += 1) {
+        const nid = idGen.next("not");
+        const ts = new Date(Date.parse("2026-12-02T00:00:00.000Z") + i * 1000).toISOString();
+        await repos.notes.create({
+          id: nid,
+          workspaceId: env.workspaceId,
+          projectId: null,
+          title: `Recent English Note ${i}`,
+          icon: null,
+          docJson: JSON.stringify({ version: 1, id: nid, title: `Recent English Note ${i}`, blocks: [] }),
+          searchText: `Recent English content ${i}`,
+          createdBy: env.editorA.userId,
+          createdAt: ts,
+        });
+      }
+    });
+
+    const jpSearch = await harness.app.request(
+      `http://prood.test/api/v1/workspaces/${env.workspaceId}/notes/search?q=${encodeURIComponent("日本語仕様書")}`,
+      { headers: { cookie: env.memberB.jar.toHeader() } },
+    );
+    expect(jpSearch.status).toBe(200);
+    const jpBody = (await jpSearch.json()) as SearchNotesResponse;
+    expect(jpBody.total).toBe(1);
+    expect(jpBody.notes[0]!.id).toBe(oldNoteId);
+
+    // 2. Quote-heavy valid docJson (< noteMaxBytes decoded, > noteMaxBytes + 64KiB when JSON-escaped in outer body)
+    //    Wait: 45,000 raw quotes -> docJson ~90,100 bytes (< 100,000), outer JSON body ~180,200 bytes (> 100,000 + 64 KiB = 165,536)!
+    const quoteDoc = JSON.stringify({
+      version: 1,
+      id: oldNoteId,
+      title: "Quote Heavy",
+      blocks: [
+        { id: "b1", type: "paragraph", text: [{ text: '"'.repeat(45_000) }], props: {}, children: [] },
+      ],
+    });
+    expect(Buffer.byteLength(quoteDoc, "utf8")).toBeLessThan(100_000);
+    const outerBody = JSON.stringify({
+      title: "Quote Heavy",
+      docJson: quoteDoc,
+      expectedVersion: 1,
+    });
+    expect(Buffer.byteLength(outerBody, "utf8")).toBeGreaterThan(100_000 + 64 * 1024);
+
+    const saveQuoteRes = await harness.app.request(
+      `http://prood.test/api/v1/notes/${oldNoteId}`,
+      {
+        method: "PATCH",
+        headers: {
+          origin: "http://prood.test",
+          cookie: env.editorA.jar.toHeader(),
+          "content-type": "application/json",
+        },
+        body: outerBody,
+      },
+    );
+    expect(saveQuoteRes.status).toBe(200);
+
+    // Oversized decoded docJson (> 100,000 bytes) is still rejected with 413.
+    const tooBigDoc = JSON.stringify({
+      version: 1,
+      id: oldNoteId,
+      title: "Too Big",
+      blocks: [
+        { id: "b1", type: "paragraph", text: [{ text: "x".repeat(105_000) }], props: {}, children: [] },
+      ],
+    });
+    const tooBigRes = await harness.app.request(
+      `http://prood.test/api/v1/notes/${oldNoteId}`,
+      {
+        method: "PATCH",
+        headers: {
+          origin: "http://prood.test",
+          cookie: env.editorA.jar.toHeader(),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ title: "Too Big", docJson: tooBigDoc, expectedVersion: 2 }),
+      },
+    );
+    expect(tooBigRes.status).toBe(413);
+  });
+
   it("migrates cleanly from v15 to v16 and preserves notes and revisions across encrypted backup and restore", async () => {
     const driver = targetDriver();
     const keyMaterial = parseBackupKeyMaterial(randomBytes(32).toString("hex"));

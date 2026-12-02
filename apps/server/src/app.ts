@@ -172,6 +172,7 @@ export function createApp(deps: AppDeps): Hono {
           uow: deps.uow!,
           idGenerator: deps.idGenerator!,
           clock: deps.clock,
+          realtimeHub: deps.realtimeHub,
           ...(deps.noteMaxBytes !== undefined
             ? { maxNoteBytes: deps.noteMaxBytes }
             : {}),

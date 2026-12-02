@@ -162,7 +162,10 @@ export function registerNoteRoutes(
     deps.noteMaxBytes ?? DEFAULT_NOTE_MAX_BYTES,
     HARD_NOTE_MAX_BYTES,
   );
-  const maxJsonBodyBytes = maxNoteBytes + NOTE_JSON_OVERHEAD_BYTES;
+  // Valid JSON text embedded inside the outer `{ docJson: "..." }` JSON string
+  // expands by at most 2x when quotes and backslashes are escaped. The exact
+  // decoded `maxNoteBytes` ceiling is enforced inside `parseAndNormalizeNoteDoc`.
+  const maxJsonBodyBytes = maxNoteBytes * 2 + NOTE_JSON_OVERHEAD_BYTES;
 
   app.get(
     "/api/v1/workspaces/:workspaceId/notes",

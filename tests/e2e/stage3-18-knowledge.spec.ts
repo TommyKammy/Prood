@@ -307,9 +307,17 @@ test("Nobita Knowledge editor: Constructable Stylesheets CSP=0, IME composition 
     )
     .toBe(true);
 
-  // Save Tab 1 (v1 -> v2)
+  // Save Tab 1 (v1 -> v2) and wait for Tab 2's SSE refresh to settle while clean so
+  // Step 6 deterministically exercises the HTTP 409 Save conflict path on all DBs.
+  const tab2SseNoteCheck = tab2.waitForResponse(
+    (res) =>
+      res.url().endsWith(`/api/v1/notes/${sharedNoteId}`) &&
+      res.request().method() === "GET",
+  );
   await tab1.click("[data-knowledge-save]");
   await expect(tab1.locator("[data-knowledge-save-status]")).toContainText("v2");
+  await tab2SseNoteCheck;
+  await expect(tab2.locator(`[data-knowledge-note-id="${sharedNoteId}"]`)).toContainText("v2");
 
   // 6. Tab 2 (still holding stale v1) edits and clicks Save -> MUST receive 409 conflict banner!
   await tab2.evaluate(() => {
@@ -352,6 +360,78 @@ test("Nobita Knowledge editor: Constructable Stylesheets CSP=0, IME composition 
   await tab2.click('[data-knowledge-restore-version="1"]');
   await expect(tab2.locator("[data-knowledge-save-status]")).toContainText("v3");
   await expect(tab2.locator("[data-knowledge-conflict]")).toHaveCount(0);
+
+  // 7. Regression guard (4764429845): SSE note.* events and synchronous reparenting of <nobita-editor>
+  //    both preserve the live editor instance;
+  //    Regression guard (4764429831): switching notes within the 800ms autosave debounce flushes pending edits first!
+  await tab2.evaluate(() => {
+    const ed = document.querySelector("nobita-editor") as HTMLElement & { editor: unknown };
+    (window as unknown as { __proodBeforeEditor: unknown }).__proodBeforeEditor = ed.editor;
+  });
+
+  const secondNoteRes = await api<NoteResponse>(
+    server.baseURL,
+    `/api/v1/workspaces/${workspaceId}/notes`,
+    {
+      method: "POST",
+      jar: adminJar,
+      json: { projectId: pubProjectId, title: "Second Runbook" },
+    },
+  );
+  expect(secondNoteRes.status).toBe(201);
+  const secondNoteId = secondNoteRes.data.note.id;
+
+  // Wait for SSE `note.created` to populate the sidebar in tab2, and verify editor instance survived!
+  await expect(tab2.locator(`[data-knowledge-note-id="${secondNoteId}"]`)).toBeVisible();
+
+  const reparentPreserved = await tab2.evaluate(async () => {
+    const ed = document.querySelector("nobita-editor") as HTMLElement & { editor: unknown };
+    const beforeInstance = (window as unknown as { __proodBeforeEditor: unknown }).__proodBeforeEditor;
+    const survivedSse = ed.editor !== null && ed.editor === beforeInstance;
+    const parent = ed.parentElement!;
+    // Simulate synchronous shell reparenting (disconnect + immediate reconnect)
+    parent.replaceChildren(ed);
+    await Promise.resolve();
+    return survivedSse && ed.editor !== null && ed.editor === beforeInstance;
+  });
+  expect(reparentPreserved).toBe(true);
+
+  // Trigger a pending edit on sharedNoteId (v3), then IMMEDIATELY click secondNoteId before 800ms debounce expires!
+  await tab2.evaluate(() => {
+    const ed = document.querySelector("nobita-editor") as unknown as {
+      editor: { getDoc: () => { version: 1; id: string; title: string; blocks: unknown[] }; setDoc: (doc: unknown) => void };
+      dispatchEvent: (ev: Event) => boolean;
+    };
+    const current = ed.editor.getDoc();
+    const edited = {
+      ...current,
+      title: "Flushed Before Switch",
+      blocks: [
+        ...current.blocks,
+        { id: "b_flushed", type: "paragraph", text: [{ text: "Saved before switching notes" }], props: {}, children: [] },
+      ],
+    };
+    ed.editor.setDoc(edited);
+    ed.dispatchEvent(
+      new CustomEvent("nobita-change", {
+        detail: { doc: edited, source: "user" },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+  });
+  await tab2.click(`[data-knowledge-note-id="${secondNoteId}"]`);
+  await expect(tab2.locator(`[data-knowledge-note-id="${secondNoteId}"]`)).toHaveClass(/is-active/);
+
+  // Verify the previous note's pending edit WAS flushed to v4 before switching!
+  const afterSwitchCheck = await api<NoteResponse>(
+    server.baseURL,
+    `/api/v1/notes/${sharedNoteId}`,
+    { jar: adminJar },
+  );
+  expect(afterSwitchCheck.data.note.version).toBe(4);
+  expect(afterSwitchCheck.data.note.title).toBe("Flushed Before Switch");
+  expect(afterSwitchCheck.data.note.docJson).toContain("Saved before switching notes");
 
   // Collect CSP violations across both admin tabs
   for (const p of [tab1, tab2]) {

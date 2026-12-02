@@ -149,6 +149,7 @@ export function createKnowledgeView(
   let historyOpen = false;
   let searchQuery = "";
   let saving = false;
+  let saveInFlight: Promise<boolean> | null = null;
   let dirty = false;
   let conflictCurrentVersion: number | null = null;
   let statusText = "";
@@ -297,7 +298,7 @@ export function createKnowledgeView(
       reloadBtn.type = "button";
       reloadBtn.setAttribute("data-knowledge-conflict-reload", "true");
       reloadBtn.addEventListener("click", () => {
-        if (activeNote) void openNote(activeNote.id);
+        if (activeNote) void openNote(activeNote.id, { discardPending: true });
       });
       const openHistoryBtn = el("button", "prood-btn", options.t("knowledge.viewHistory"));
       openHistoryBtn.type = "button";
@@ -556,7 +557,24 @@ export function createKnowledgeView(
     }
   }
 
-  async function openNote(noteId: NoteId): Promise<void> {
+  async function ensureSavedBeforeLeave(): Promise<boolean> {
+    if (!activeNote || !options.canWrite) return true;
+    if (conflictCurrentVersion !== null) return false;
+    while (dirty || saving) {
+      const ok = await flushSave();
+      if (!ok || destroyed) return false;
+    }
+    return true;
+  }
+
+  async function openNote(
+    noteId: NoteId,
+    openOpts: { discardPending?: boolean } = {},
+  ): Promise<void> {
+    if (!openOpts.discardPending) {
+      const canLeave = await ensureSavedBeforeLeave();
+      if (!canLeave || destroyed) return;
+    }
     clearSaveTimer();
     const seq = ++loadNoteSeq;
     deleteArmed = false;
@@ -602,19 +620,21 @@ export function createKnowledgeView(
     renderHistory();
   }
 
-  async function flushSave(): Promise<void> {
+  async function flushSave(): Promise<boolean> {
     clearSaveTimer();
+    if (saveInFlight) {
+      return saveInFlight;
+    }
     if (
       destroyed ||
       !activeNote ||
       !options.canWrite ||
-      saving ||
       conflictCurrentVersion !== null
     ) {
-      return;
+      return conflictCurrentVersion === null;
     }
     const doc = pendingDoc ?? editorEl?.doc;
-    if (!doc) return;
+    if (!doc) return true;
     const noteId = activeNote.id;
     const expectedVersion = activeNote.version;
     const serialized = docToJSON(doc);
@@ -625,77 +645,90 @@ export function createKnowledgeView(
     renderStatus();
     renderBanners();
 
-    const res = await fetchJson<NoteResponse>(
-      `/api/v1/notes/${encodeURIComponent(noteId)}`,
-      {
-        method: "PATCH",
-        headers: {
-          "Idempotency-Key": newIdempotencyKey(),
+    const run = (async (): Promise<boolean> => {
+      const res = await fetchJson<NoteResponse>(
+        `/api/v1/notes/${encodeURIComponent(noteId)}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Idempotency-Key": newIdempotencyKey(),
+          },
+          body: JSON.stringify({
+            title,
+            docJson: serialized,
+            expectedVersion,
+          }),
         },
-        body: JSON.stringify({
-          title,
-          docJson: serialized,
-          expectedVersion,
-        }),
-      },
-    );
-    if (destroyed || activeNote?.id !== noteId) {
+      );
+      if (destroyed || activeNote?.id !== noteId) {
+        saving = false;
+        return false;
+      }
       saving = false;
-      return;
-    }
-    saving = false;
 
-    if (!res.ok) {
-      if (res.status === 409 && res.code === "VERSION_CONFLICT") {
-        conflictCurrentVersion = res.currentVersion ?? expectedVersion + 1;
+      if (!res.ok) {
+        if (res.status === 409 && res.code === "VERSION_CONFLICT") {
+          conflictCurrentVersion = res.currentVersion ?? expectedVersion + 1;
+          renderBanners();
+          renderStatus();
+          return false;
+        }
+        if (res.status === 422 && res.code === "INVALID_NOTE_MEDIA_REFERENCE") {
+          errorText = options.t("knowledge.invalidMediaError");
+        } else if (res.status === 413) {
+          errorText = options.t("knowledge.noteTooLarge");
+        } else {
+          errorText = options.t("knowledge.saveError");
+        }
         renderBanners();
         renderStatus();
-        return;
+        return false;
       }
-      if (res.status === 422 && res.code === "INVALID_NOTE_MEDIA_REFERENCE") {
-        errorText = options.t("knowledge.invalidMediaError");
-      } else if (res.status === 413) {
-        errorText = options.t("knowledge.noteTooLarge");
-      } else {
-        errorText = options.t("knowledge.saveError");
-      }
-      renderBanners();
-      renderStatus();
-      return;
-    }
 
-    activeNote = res.data.note;
-    applyAuthorizedPages(activeNote.resolvedPages);
-    const stillDirty = pendingDoc !== null && pendingDoc !== doc;
-    dirty = stillDirty;
-    if (!stillDirty) {
-      pendingDoc = null;
-    }
-    statusText = options.t("knowledge.savedVersion", { version: activeNote.version });
-    notes = notes.map((item) =>
-      item.id === activeNote!.id
-        ? {
-            ...item,
-            title: activeNote!.title,
-            version: activeNote!.version,
-            updatedAt: activeNote!.updatedAt,
-          }
-        : item,
-    );
-    renderNoteList();
-    renderStatus();
-    if (historyOpen) {
-      void loadRevisions(activeNote.id);
-    }
-    if (stillDirty) {
-      saveTimer = setTimeout(() => {
-        void flushSave();
-      }, 600);
+      activeNote = res.data.note;
+      applyAuthorizedPages(activeNote.resolvedPages);
+      const stillDirty = pendingDoc !== null && pendingDoc !== doc;
+      dirty = stillDirty;
+      if (!stillDirty) {
+        pendingDoc = null;
+      }
+      statusText = options.t("knowledge.savedVersion", { version: activeNote.version });
+      notes = notes.map((item) =>
+        item.id === activeNote!.id
+          ? {
+              ...item,
+              title: activeNote!.title,
+              version: activeNote!.version,
+              updatedAt: activeNote!.updatedAt,
+            }
+          : item,
+      );
+      renderNoteList();
+      renderStatus();
+      if (historyOpen) {
+        void loadRevisions(activeNote.id);
+      }
+      if (stillDirty) {
+        saveTimer = setTimeout(() => {
+          void flushSave();
+        }, 600);
+      }
+      return true;
+    })();
+
+    saveInFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (saveInFlight === run) {
+        saveInFlight = null;
+      }
     }
   }
 
   async function handleCreateNote(): Promise<void> {
     if (!options.canWrite) return;
+    if (!(await ensureSavedBeforeLeave()) || destroyed) return;
     createBtn.disabled = true;
     errorText = "";
     renderBanners();

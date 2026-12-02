@@ -6,6 +6,7 @@ import {
   type IdGenerator,
   type NoteRecord,
   type NoteRevisionRecord,
+  type RealtimeHub,
   type TransactionRepositories,
   type UnitOfWork,
 } from "@prood/application";
@@ -78,6 +79,7 @@ export interface KnowledgeUseCasesDeps {
   uow: UnitOfWork;
   idGenerator: IdGenerator;
   clock: Clock;
+  realtimeHub?: RealtimeHub;
   maxNoteBytes?: number;
 }
 
@@ -521,7 +523,8 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
 
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
-          return await deps.uow.run(async (repos) => {
+          let notifyWorkspaceId: WorkspaceId | null = null;
+          const result = await deps.uow.run(async (repos) => {
             const nowIso = deps.clock.now().toISOString();
 
             if (idempotencyKey !== null && actor.userId !== null) {
@@ -679,12 +682,17 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
             });
 
             const dto = await buildSanitizedNoteDto(repos, actor, created);
+            notifyWorkspaceId = created.workspaceId;
             return ok(201, {
               contractVersion: CONTRACT_VERSION,
               note: dto,
               ...(idempotencyKey !== null ? { idempotentReplay: false } : {}),
             });
           });
+          if (notifyWorkspaceId) {
+            deps.realtimeHub?.notify(notifyWorkspaceId);
+          }
+          return result;
         } catch (error) {
           if (error instanceof ConcurrentNoteIdempotencyConflict && attempt === 0) {
             continue;
@@ -906,7 +914,8 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
 
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
-          return await deps.uow.run(async (repos) => {
+          let notifyWorkspaceId: WorkspaceId | null = null;
+          const result = await deps.uow.run(async (repos) => {
             const nowIso = deps.clock.now().toISOString();
 
             if (idempotencyKey !== null && actor.userId !== null) {
@@ -1129,12 +1138,17 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
             });
 
             const dto = await buildSanitizedNoteDto(repos, actor, updated.record);
+            notifyWorkspaceId = updated.record.workspaceId;
             return ok(200, {
               contractVersion: CONTRACT_VERSION,
               note: dto,
               ...(idempotencyKey !== null ? { idempotentReplay: false } : {}),
             });
           });
+          if (notifyWorkspaceId) {
+            deps.realtimeHub?.notify(notifyWorkspaceId);
+          }
+          return result;
         } catch (error) {
           if (error instanceof ConcurrentNoteIdempotencyConflict && attempt === 0) {
             continue;
@@ -1270,7 +1284,8 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
 
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
-          return await deps.uow.run(async (repos) => {
+          let notifyWorkspaceId: WorkspaceId | null = null;
+          const result = await deps.uow.run(async (repos) => {
             const nowIso = deps.clock.now().toISOString();
 
             if (idempotencyKey !== null && actor.userId !== null) {
@@ -1463,12 +1478,17 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
             });
 
             const dto = await buildSanitizedNoteDto(repos, actor, updated.record);
+            notifyWorkspaceId = updated.record.workspaceId;
             return ok(200, {
               contractVersion: CONTRACT_VERSION,
               note: dto,
               ...(idempotencyKey !== null ? { idempotentReplay: false } : {}),
             });
           });
+          if (notifyWorkspaceId) {
+            deps.realtimeHub?.notify(notifyWorkspaceId);
+          }
+          return result;
         } catch (error) {
           if (error instanceof ConcurrentNoteIdempotencyConflict && attempt === 0) {
             continue;
@@ -1510,7 +1530,8 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
 
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
-          return await deps.uow.run(async (repos) => {
+          let notifyWorkspaceId: WorkspaceId | null = null;
+          const result = await deps.uow.run(async (repos) => {
             const nowIso = deps.clock.now().toISOString();
 
             if (idempotencyKey !== null && actor.userId !== null) {
@@ -1686,8 +1707,13 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
               createdAt: nowIso,
             });
 
+            notifyWorkspaceId = current.workspaceId;
             return ok(200, response);
           });
+          if (notifyWorkspaceId) {
+            deps.realtimeHub?.notify(notifyWorkspaceId);
+          }
+          return result;
         } catch (error) {
           if (error instanceof ConcurrentNoteIdempotencyConflict && attempt === 0) {
             continue;

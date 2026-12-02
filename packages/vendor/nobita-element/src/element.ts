@@ -124,10 +124,17 @@ export class NobitaEditorElement extends Base {
   }
 
   disconnectedCallback(): void {
-    if (!this.#editor) return;
-    this.#lastDoc = this.#editor.getDoc();
-    this.#editor.destroy();
-    this.#editor = null;
+    const editor = this.#editor;
+    if (!editor) return;
+    // Defer teardown by a microtask so synchronous reparenting (e.g. shell
+    // re-renders moving a cached element) preserves the live EditorStore,
+    // undo history, and caret selection.
+    queueMicrotask(() => {
+      if (this.isConnected || this.#editor !== editor) return;
+      this.#lastDoc = editor.getDoc();
+      editor.destroy();
+      this.#editor = null;
+    });
   }
 
   attributeChangedCallback(name: string, _old: string | null, value: string | null): void {
