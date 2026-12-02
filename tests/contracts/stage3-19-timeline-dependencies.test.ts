@@ -665,6 +665,26 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     const conflictCount = [r1, r2].filter((r) => !r.ok && r.status === 409).length;
     expect(okCount).toBe(1);
     expect(conflictCount).toBe(1);
+
+    // 11. Overlapping concurrent idempotent DELETE race: both requests must replay 200 (never 404)
+    const winner = r1.ok ? r1 : r2;
+    if (!winner.ok) throw new Error("expected winner dependency");
+    const winDepId = winner.data.dependency.id;
+    const winAnchorId = winner.data.dependency.blockerTaskId;
+    const [del1, del2] = await Promise.all([
+      h.workUseCases.deleteTaskDependency(actor, winAnchorId, winDepId, {
+        idempotencyKey: "race-del-dep-1",
+      }),
+      h.workUseCases.deleteTaskDependency(actor, winAnchorId, winDepId, {
+        idempotencyKey: "race-del-dep-1",
+      }),
+    ]);
+    expect(del1.ok).toBe(true);
+    expect(del2.ok).toBe(true);
+    if (del1.ok && del2.ok) {
+      const replayFlags = [del1.data.idempotentReplay, del2.data.idempotentReplay].sort();
+      expect(replayFlags).toEqual([false, true]);
+    }
   });
 
   it("exposes symmetric MCP tools for startOn and task dependencies", async () => {

@@ -551,6 +551,11 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
               return fail(403, "FORBIDDEN", "error.forbidden");
             }
 
+            // Serialize overlapping dependency mutations in the same workspace
+            // (especially idempotent DELETE races on PostgreSQL) before reading
+            // idempotency state or mutating task_dependencies.
+            await repos.workspaces.findByIdForUpdate?.(anchorProject.workspaceId);
+
             const fingerprint =
               idempotencyKey !== null
                 ? canonicalizeIdempotencyPayload({
@@ -603,6 +608,26 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
 
             const deleted = await repos.taskDependencies.delete(dependencyId);
             if (!deleted) {
+              if (idempotencyKey !== null && actor.userId !== null) {
+                const racedKey = await repos.idempotency.findByKey(
+                  actor.userId,
+                  DEPENDENCY_DELETE_OPERATION,
+                  idempotencyKey,
+                );
+                if (racedKey) {
+                  if (racedKey.requestFingerprint !== fingerprint) {
+                    return fail(409, "CONFLICT", "error.idempotencyConflict");
+                  }
+                  return {
+                    ok: true,
+                    data: {
+                      contractVersion: CONTRACT_VERSION,
+                      deletedDependencyId: dependencyId,
+                      idempotentReplay: true,
+                    },
+                  };
+                }
+              }
               return fail(404, "NOT_FOUND", "error.notFound");
             }
 

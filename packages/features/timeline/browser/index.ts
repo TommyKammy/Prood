@@ -211,6 +211,7 @@ export function createScheduleView(
   let noticeText = "";
   let savingTaskIds = new Set<TaskPublicId>();
   let savedScrollLeft: number | null = null;
+  let projectGeneration = 0;
 
   const initTodayIso = formatDateInTimezone(
     new Date(),
@@ -300,6 +301,8 @@ export function createScheduleView(
       return;
     }
     if (savingTaskIds.has(task.id)) return;
+    const genAtStart = projectGeneration;
+    const projectIdAtStart = opts.project.id;
     savingTaskIds.add(task.id);
     setNotice("");
     const result = await patchTaskSchedule(task.id, {
@@ -307,8 +310,16 @@ export function createScheduleView(
       dueOn: nextDueOn,
       expectedVersion: task.version,
     });
-    savingTaskIds.delete(task.id);
-    if (destroyed) return;
+    if (genAtStart === projectGeneration) {
+      savingTaskIds.delete(task.id);
+    }
+    if (
+      destroyed ||
+      genAtStart !== projectGeneration ||
+      opts.project.id !== projectIdAtStart
+    ) {
+      return;
+    }
     if (!result.ok) {
       if (result.status === 409 && result.code === "VERSION_CONFLICT") {
         setNotice(opts.t("schedule.conflictReload"));
@@ -521,6 +532,7 @@ export function createScheduleView(
           "div",
           `prood-timeline-bar${isCritical ? " is-critical" : ""}${task.completedAt ? " is-completed" : ""}`,
         );
+        bar.id = `prood-tl-bar-${task.id}`;
         bar.setAttribute("data-timeline-bar", task.id);
         bar.setAttribute("data-start-on", task.startOn ?? "");
         bar.setAttribute("data-due-on", task.dueOn ?? "");
@@ -920,6 +932,7 @@ export function createScheduleView(
     }
 
     let draggedTaskId: TaskPublicId | null = null;
+    let draggedSourceDay: number | null = null;
 
     for (let i = 0; i < totalCells; i += 1) {
       const dayNum = gridStartDay + i;
@@ -950,7 +963,16 @@ export function createScheduleView(
           const droppedId =
             (ev.dataTransfer?.getData("text/plain") as TaskPublicId | "") ||
             draggedTaskId;
+          const rawDay = ev.dataTransfer?.getData("application/x-prood-calendar-day");
+          const parsedDay = rawDay ? Number(rawDay) : NaN;
+          const sourceDay =
+            draggedSourceDay !== null
+              ? draggedSourceDay
+              : Number.isFinite(parsedDay)
+                ? parsedDay
+                : null;
           draggedTaskId = null;
+          draggedSourceDay = null;
           if (!droppedId) return;
           const task = opts.tasks.find((item) => item.id === droppedId);
           if (!task) return;
@@ -959,7 +981,7 @@ export function createScheduleView(
             void commitScheduleUpdate(task, iso, iso);
             return;
           }
-          const delta = dayNum - span.startDay;
+          const delta = dayNum - (sourceDay ?? span.startDay);
           if (delta === 0) return;
           const shifted = shiftTaskDates(task, delta, "move");
           if (shifted) {
@@ -983,7 +1005,9 @@ export function createScheduleView(
           chip.draggable = true;
           chip.addEventListener("dragstart", (ev) => {
             draggedTaskId = task.id;
+            draggedSourceDay = dayNum;
             ev.dataTransfer?.setData("text/plain", task.id);
+            ev.dataTransfer?.setData("application/x-prood-calendar-day", String(dayNum));
           });
         }
         chip.addEventListener("click", () => opts.onSelectTask(task.id));
@@ -1046,14 +1070,75 @@ export function createScheduleView(
     bodyHost.append(gridWrap);
   }
 
+  interface CapturedFocus {
+    primary: string;
+    fallback?: string;
+  }
+
+  function escapeAttr(val: string): string {
+    return val.replace(/["\\]/g, "\\$&");
+  }
+
+  function captureFocus(): CapturedFocus | null {
+    if (typeof document === "undefined") return null;
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !root.contains(active)) return null;
+    const barId = active.getAttribute("data-timeline-bar");
+    if (barId) {
+      return { primary: `[data-timeline-bar="${escapeAttr(barId)}"]` };
+    }
+    const calTaskId = active.getAttribute("data-calendar-task");
+    if (calTaskId) {
+      const calDay = active.getAttribute("data-calendar-task-day");
+      return {
+        primary: calDay
+          ? `[data-calendar-task="${escapeAttr(calTaskId)}"][data-calendar-task-day="${escapeAttr(calDay)}"]`
+          : `[data-calendar-task="${escapeAttr(calTaskId)}"]`,
+        fallback: `[data-calendar-task="${escapeAttr(calTaskId)}"]`,
+      };
+    }
+    const attrs = [
+      "data-timeline-zoom",
+      "data-timeline-pan",
+      "data-timeline-today",
+      "data-timeline-critical-toggle",
+      "data-calendar-nav",
+      "data-timeline-schedule",
+      "data-calendar-schedule",
+    ] as const;
+    for (const attr of attrs) {
+      const val = active.getAttribute(attr);
+      if (val !== null) {
+        return { primary: `[${attr}="${escapeAttr(val)}"]` };
+      }
+    }
+    return null;
+  }
+
+  function restoreFocus(captured: CapturedFocus | null): void {
+    if (!captured || typeof document === "undefined") return;
+    const target =
+      root.querySelector<HTMLElement>(captured.primary) ??
+      (captured.fallback ? root.querySelector<HTMLElement>(captured.fallback) : null);
+    if (target && typeof target.focus === "function") {
+      try {
+        target.focus({ preventScroll: true });
+      } catch {
+        target.focus();
+      }
+    }
+  }
+
   function render(): void {
     if (destroyed) return;
+    const savedFocus = captureFocus();
     root.setAttribute("data-schedule-view", opts.mode);
     if (opts.mode === "timeline") {
       renderTimeline();
     } else {
       renderCalendar();
     }
+    restoreFocus(savedFocus);
   }
 
   const onRefreshEvent = () => {
@@ -1081,6 +1166,9 @@ export function createScheduleView(
         calendarMonth = Number(fresh.slice(5, 7));
       }
       if (projectChanged) {
+        projectGeneration += 1;
+        savingTaskIds.clear();
+        savedScrollLeft = null;
         dependencies = [];
         ensureWindowCoversTasks();
         void fetchDependencies();

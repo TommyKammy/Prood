@@ -329,10 +329,10 @@ test("Timeline & Calendar: lazy load, critical path, SVG deps, drag & IME-safe k
       { timeout: 10_000 },
     );
 
-    // Shift+ArrowRight extends dueOn by +1 day
+    // Shift+ArrowRight extends dueOn by +1 day WITHOUT manually refocusing,
+    // verifying keyboard focus survives SSE-triggered dependency refreshes.
     const dDEnd2 = addDaysToIsoDate(dDEnd1, 1);
-    await page1.locator(`[data-timeline-bar='${taskD.id}']`).focus();
-    await page1.locator(`[data-timeline-bar='${taskD.id}']`).press("Shift+ArrowRight");
+    await page1.keyboard.press("Shift+ArrowRight");
     await expect(page1.locator(`[data-timeline-bar='${taskD.id}']`)).toHaveAttribute(
       "data-due-on",
       dDEnd2,
@@ -414,6 +414,32 @@ test("Timeline & Calendar: lazy load, critical path, SVG deps, drag & IME-safe k
       expectedToday,
     );
     await expect(page1.locator(`[data-calendar-task='${taskA.id}']`)).toHaveCount(5);
+
+    // Multi-day Calendar occurrence drag: dragging Day 3 of Milestone A onto Day 4 shifts by +1 day (not +3)
+    const dA3 = addDaysToIsoDate(d0, 2);
+    const dA4 = addDaysToIsoDate(d0, 3);
+    const dAShiftedStart = addDaysToIsoDate(d0, 1);
+    await page1
+      .locator(`[data-calendar-task='${taskA.id}'][data-calendar-task-day='${dA3}']`)
+      .dragTo(page1.locator(`[data-calendar-day='${dA4}']`));
+    await expect(
+      page1.locator(`[data-calendar-task='${taskA.id}'][data-calendar-task-day='${d0}']`),
+    ).toHaveCount(0);
+    await expect(
+      page1.locator(
+        `[data-calendar-task='${taskA.id}'][data-calendar-task-day='${dAShiftedStart}']`,
+      ),
+    ).toHaveCount(1);
+    // Shift Milestone A back by -1 day via keyboard arrow on the focused chip
+    await page1
+      .locator(
+        `[data-calendar-task='${taskA.id}'][data-calendar-task-day='${dAShiftedStart}']`,
+      )
+      .focus();
+    await page1.keyboard.press("ArrowLeft");
+    await expect(
+      page1.locator(`[data-calendar-task='${taskA.id}'][data-calendar-task-day='${d0}']`),
+    ).toHaveCount(1);
 
     // Verify 15a filter bar parity: mark taskD completed via its project's done status, then filter completion=open
     const doneStatus = projRes.data.project.statuses.find((s) => s.category === "done");

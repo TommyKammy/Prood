@@ -251,8 +251,11 @@ export function captureFocusState(root: HTMLElement): SavedFocusState | null {
     return null;
   }
   let selector = "";
+  const calTask = active.getAttribute("data-calendar-task");
   if (active.id) {
     selector = `[id="${escapeAttrValue(active.id)}"]`;
+  } else if (calTask) {
+    selector = `[data-calendar-task="${escapeAttrValue(calTask)}"]`;
   } else {
     const dataParts: string[] = [];
     for (const attr of Array.from(active.attributes)) {
