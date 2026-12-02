@@ -114,6 +114,7 @@ export function toTaskDto(
     assigneeId: task.assigneeId,
     ...(assigneeDisplayName !== undefined ? { assigneeDisplayName } : {}),
     createdBy: task.createdBy,
+    startOn: task.startOn,
     dueOn: task.dueOn,
     completedAt: task.completedAt,
     position: task.position,

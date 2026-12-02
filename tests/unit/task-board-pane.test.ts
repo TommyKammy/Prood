@@ -50,6 +50,7 @@ function task(
     description: "",
     assigneeId: null,
     createdBy: null,
+    startOn: null,
     dueOn: null,
     completedAt: null,
     position: 0,

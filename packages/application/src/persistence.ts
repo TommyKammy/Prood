@@ -24,6 +24,7 @@ import type {
   SignupMode,
   StatusCategory,
   StatusId,
+  TaskDependencyId,
   TaskDueBucket,
   TaskPublicId,
   UserId,
@@ -117,6 +118,7 @@ export interface TaskRecord {
   description: string;
   assigneeId: UserId | null;
   createdBy: UserId | null;
+  startOn: string | null;
   dueOn: string | null;
   completedAt: string | null;
   position: number;
@@ -125,6 +127,24 @@ export interface TaskRecord {
   deletedBatchId: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TaskDependencyRecord {
+  id: TaskDependencyId;
+  workspaceId: WorkspaceId;
+  blockerTaskId: TaskPublicId;
+  blockedTaskId: TaskPublicId;
+  createdBy: UserId | null;
+  createdAt: string;
+}
+
+export interface CreateTaskDependencyInput {
+  id: TaskDependencyId;
+  workspaceId: WorkspaceId;
+  blockerTaskId: TaskPublicId;
+  blockedTaskId: TaskPublicId;
+  createdBy: UserId | null;
+  createdAt: string;
 }
 
 export interface IssueKeyNamespaceRecord {
@@ -292,6 +312,7 @@ export interface CreateTaskInput {
   description: string;
   assigneeId: UserId | null;
   createdBy: UserId | null;
+  startOn?: string | null;
   dueOn: string | null;
   position: number;
   sortOrder?: string;
@@ -305,6 +326,7 @@ export interface UpdateTaskInput {
   parentTaskId?: TaskPublicId | null;
   statusId?: StatusId | null;
   assigneeId?: UserId | null;
+  startOn?: string | null;
   dueOn?: string | null;
   completedAt?: string | null;
   sortOrder?: string;
@@ -1155,6 +1177,21 @@ export interface RealtimeEventsRepository {
   finalizeRestore?(epoch: string, nowIso: string): Promise<void>;
 }
 
+export interface TaskDependencyRepository {
+  create(input: CreateTaskDependencyInput): Promise<TaskDependencyRecord>;
+  findById(id: TaskDependencyId): Promise<TaskDependencyRecord | null>;
+  findByPair(
+    blockerTaskId: TaskPublicId,
+    blockedTaskId: TaskPublicId,
+  ): Promise<TaskDependencyRecord | null>;
+  listActiveByWorkspace(workspaceId: WorkspaceId): Promise<TaskDependencyRecord[]>;
+  listByTaskIds(
+    workspaceId: WorkspaceId,
+    taskIds: readonly TaskPublicId[],
+  ): Promise<TaskDependencyRecord[]>;
+  delete(id: TaskDependencyId): Promise<boolean>;
+}
+
 export interface TransactionRepositories {
   readonly automation: import("./automation.js").AutomationRepository;
   readonly driver?: DbDriverKind;
@@ -1165,6 +1202,7 @@ export interface TransactionRepositories {
   readonly projects: ProjectRepository;
   readonly statuses: ProjectStatusRepository;
   readonly tasks: TaskRepository;
+  readonly taskDependencies: TaskDependencyRepository;
   readonly dashboard: DashboardRepository;
   readonly issueKeys: IssueKeyRepository;
   readonly outbox: OutboxRepository;

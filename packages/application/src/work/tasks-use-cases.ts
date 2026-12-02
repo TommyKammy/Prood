@@ -24,6 +24,7 @@ import {
   isValidEntityId,
   isValidIsoDate,
   isValidIsoTimestamp,
+  isValidTaskDateRange,
   needsRebalance,
   normalizeIdempotencyKey,
   parseIssueKey,
@@ -342,11 +343,21 @@ export function createTaskUseCases(
       return fail(400, "VALIDATION_ERROR", "error.validation");
     }
     if (
+      input.startOn !== undefined &&
+      input.startOn !== null &&
+      (typeof input.startOn !== "string" || !isValidIsoDate(input.startOn))
+    ) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+    if (
       input.dueOn !== undefined &&
       input.dueOn !== null &&
       (typeof input.dueOn !== "string" || !isValidIsoDate(input.dueOn))
     ) {
       return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+    if (!isValidTaskDateRange(input.startOn ?? null, input.dueOn ?? null)) {
+      return fail(400, "VALIDATION_ERROR", "error.invalidDateRange");
     }
 
     let idempotencyKey: string | null = null;
@@ -562,6 +573,7 @@ export function createTaskUseCases(
                   statusId:
                     input.statusId === undefined ? "__default__" : input.statusId,
                   assigneeId: input.assigneeId ?? null,
+                  startOn: input.startOn ?? null,
                   dueOn: input.dueOn ?? null,
                 })
               : null;
@@ -707,6 +719,7 @@ export function createTaskUseCases(
             title,
             description,
             assigneeId,
+            startOn: input.startOn ?? null,
             dueOn: input.dueOn ?? null,
             creationKind: resolvedParentTaskId ? "subtask" : "create",
             rebalanced: didRebalance,
@@ -1068,6 +1081,13 @@ export function createTaskUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       if (
+        patch.startOn !== undefined &&
+        patch.startOn !== null &&
+        (typeof patch.startOn !== "string" || !isValidIsoDate(patch.startOn))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
         patch.dueOn !== undefined &&
         patch.dueOn !== null &&
         (typeof patch.dueOn !== "string" || !isValidIsoDate(patch.dueOn))
@@ -1335,6 +1355,14 @@ export function createTaskUseCases(
           moveSortOrder = nextSort;
         }
 
+        const nextStartOn =
+          patch.startOn !== undefined ? patch.startOn : existing.startOn;
+        const nextDueOn =
+          patch.dueOn !== undefined ? patch.dueOn : existing.dueOn;
+        if (!isValidTaskDateRange(nextStartOn, nextDueOn)) {
+          return fail(400, "VALIDATION_ERROR", "error.invalidDateRange");
+        }
+
         const nowIso = deps.clock.now().toISOString();
         const updated = await repos.tasks.update(existing.id, {
           ...(patch.title !== undefined ? { title: patch.title.trim() } : {}),
@@ -1354,6 +1382,7 @@ export function createTaskUseCases(
           ...(patch.assigneeId !== undefined
             ? { assigneeId: patch.assigneeId }
             : {}),
+          ...(patch.startOn !== undefined ? { startOn: patch.startOn } : {}),
           ...(patch.dueOn !== undefined ? { dueOn: patch.dueOn } : {}),
           ...(patch.completedAt !== undefined ? { completedAt: patch.completedAt } : {}),
           updatedAt: nowIso,
@@ -1423,6 +1452,7 @@ export function createTaskUseCases(
               ...(patch.assigneeId !== undefined
                 ? { assigneeId: updated.assigneeId }
                 : {}),
+              ...(patch.startOn !== undefined ? { startOn: updated.startOn } : {}),
               ...(patch.dueOn !== undefined ? { dueOn: updated.dueOn } : {}),
               ...(patch.completedAt !== undefined
                 ? { completedAt: updated.completedAt }
@@ -1942,6 +1972,7 @@ export function createTaskUseCases(
           title: typeof input.title === "string" ? input.title.trim() : sourceTask.title,
           description: sourceTask.description,
           assigneeId: sourceTask.assigneeId,
+          startOn: sourceTask.startOn,
           dueOn: sourceTask.dueOn,
           creationKind: "copy",
           copiedFromTaskId: sourceTask.id,

@@ -206,6 +206,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       title: string;
       description: string;
       assigneeId: UserId | null;
+      startOn?: string | null;
       dueOn: string | null;
       creationKind: "create" | "subtask" | "copy";
       copiedFromTaskId?: TaskPublicId;
@@ -244,6 +245,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       description: params.description,
       assigneeId: params.assigneeId,
       createdBy: params.actor.userId,
+      startOn: params.startOn ?? null,
       dueOn: params.dueOn,
       position: 0,
       sortOrder,

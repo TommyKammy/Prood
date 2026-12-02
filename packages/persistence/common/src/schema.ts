@@ -206,6 +206,7 @@ export interface TaskTable {
   description: string;
   assignee_id: string | null;
   created_by: string | null;
+  start_on: import("kysely").Generated<string | null>;
   due_on: string | null;
   completed_at: string | null;
   position: number;
@@ -214,6 +215,15 @@ export interface TaskTable {
   deleted_batch_id: import("kysely").Generated<string | null>;
   created_at: string;
   updated_at: string;
+}
+
+export interface TaskDependencyTable {
+  id: string;
+  workspace_id: string;
+  blocker_task_id: string;
+  blocked_task_id: string;
+  created_by: string | null;
+  created_at: string;
 }
 
 export interface DashboardLayoutTable {
@@ -461,6 +471,7 @@ export interface ProodDatabase {
   project_memberships: ProjectMembershipTable;
   project_statuses: ProjectStatusTable;
   tasks: TaskTable;
+  task_dependencies: TaskDependencyTable;
   dashboard_layouts: DashboardLayoutTable;
   issue_key_namespaces: IssueKeyNamespaceTable;
   issue_key_counters: IssueKeyCounterTable;

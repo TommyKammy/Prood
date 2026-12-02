@@ -19,6 +19,7 @@ import type {
   CreatePasswordResetTokenInput,
   CreateProjectInput,
   CreateProjectStatusInput,
+  CreateTaskDependencyInput,
   CreateTaskInput,
   CreateTaskIssueKeyInput,
   CreateUploadingAttachmentInput,
@@ -60,6 +61,8 @@ import type {
   RenewOutboxLeaseInput,
   SoftDeleteAttachmentResult,
   SoftDeleteNoteResult,
+  TaskDependencyRecord,
+  TaskDependencyRepository,
   TaskIssueKeyView,
   TaskRecord,
   TaskRepository,
@@ -114,6 +117,7 @@ import {
   type SignupMode,
   type StatusCategory,
   type StatusId,
+  type TaskDependencyId,
   type TaskDueBucket,
   type TaskPublicId,
   type UserId,
@@ -137,6 +141,7 @@ import type {
   ProjectStatusTable,
   ProjectTable,
   RealtimeEventTable,
+  TaskDependencyTable,
   TaskTable,
   UserTable,
   WorkspaceInvitationTable,
@@ -273,6 +278,7 @@ function toProjectStatusRecord(row: ProjectStatusTable): ProjectStatusRecord {
 function toTaskRecord(row: import("kysely").Selectable<TaskTable>): TaskRecord {
   const ext = row as {
     version?: number;
+    start_on?: string | null;
     sort_order?: string;
     deleted_at?: string | null;
     deleted_batch_id?: string | null;
@@ -288,6 +294,7 @@ function toTaskRecord(row: import("kysely").Selectable<TaskTable>): TaskRecord {
     description: row.description,
     assigneeId: row.assignee_id as UserId | null,
     createdBy: row.created_by as UserId | null,
+    startOn: ext.start_on ?? null,
     dueOn: row.due_on,
     completedAt: row.completed_at,
     position: Number(row.position),
@@ -296,6 +303,19 @@ function toTaskRecord(row: import("kysely").Selectable<TaskTable>): TaskRecord {
     deletedBatchId: ext.deleted_batch_id ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function toTaskDependencyRecord(
+  row: import("kysely").Selectable<TaskDependencyTable>,
+): TaskDependencyRecord {
+  return {
+    id: row.id as TaskDependencyId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    blockerTaskId: row.blocker_task_id as TaskPublicId,
+    blockedTaskId: row.blocked_task_id as TaskPublicId,
+    createdBy: row.created_by as UserId | null,
+    createdAt: row.created_at,
   };
 }
 
@@ -1418,6 +1438,7 @@ export function createKyselyRepositories(
               description: input.description,
               assignee_id: input.assigneeId,
               created_by: input.createdBy,
+              ...(input.startOn !== undefined ? { start_on: input.startOn } : {}),
               due_on: input.dueOn,
               completed_at: null,
               position: input.position,
@@ -1798,6 +1819,9 @@ export function createKyselyRepositories(
       }
       if (input.assigneeId !== undefined) {
         patch.assignee_id = input.assigneeId;
+      }
+      if (input.startOn !== undefined) {
+        patch.start_on = input.startOn;
       }
       if (input.dueOn !== undefined) {
         patch.due_on = input.dueOn;
@@ -5513,6 +5537,163 @@ export function createKyselyRepositories(
     },
   };
 
+  const taskDependencies: TaskDependencyRepository = {
+    async create(input: CreateTaskDependencyInput): Promise<TaskDependencyRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("task_dependencies")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              blocker_task_id: input.blockerTaskId,
+              blocked_task_id: input.blockedTaskId,
+              created_by: input.createdBy,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toTaskDependencyRecord(row);
+    },
+
+    async findById(id: TaskDependencyId): Promise<TaskDependencyRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_dependencies")
+            .selectAll()
+            .where("id", "=", id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskDependencyRecord(row) : null;
+    },
+
+    async findByPair(
+      blockerTaskId: TaskPublicId,
+      blockedTaskId: TaskPublicId,
+    ): Promise<TaskDependencyRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_dependencies")
+            .selectAll()
+            .where("blocker_task_id", "=", blockerTaskId)
+            .where("blocked_task_id", "=", blockedTaskId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskDependencyRecord(row) : null;
+    },
+
+    async listActiveByWorkspace(
+      workspaceId: WorkspaceId,
+    ): Promise<TaskDependencyRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_dependencies as d")
+            .innerJoin("tasks as blocker", "blocker.id", "d.blocker_task_id")
+            .innerJoin("tasks as blocked", "blocked.id", "d.blocked_task_id")
+            .select([
+              "d.id",
+              "d.workspace_id",
+              "d.blocker_task_id",
+              "d.blocked_task_id",
+              "d.created_by",
+              "d.created_at",
+            ])
+            .where("d.workspace_id", "=", workspaceId)
+            .where("blocker.deleted_at", "is", null)
+            .where("blocked.deleted_at", "is", null)
+            .orderBy("d.created_at", "asc")
+            .orderBy("d.id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskDependencyRecord);
+    },
+
+    async listByTaskIds(
+      workspaceId: WorkspaceId,
+      taskIds: readonly TaskPublicId[],
+    ): Promise<TaskDependencyRecord[]> {
+      const uniqueIds = Array.from(new Set(taskIds));
+      if (uniqueIds.length === 0) {
+        return [];
+      }
+      const byId = new Map<TaskDependencyId, TaskDependencyRecord>();
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .selectFrom("task_dependencies as d")
+              .innerJoin("tasks as blocker", "blocker.id", "d.blocker_task_id")
+              .innerJoin("tasks as blocked", "blocked.id", "d.blocked_task_id")
+              .select([
+                "d.id",
+                "d.workspace_id",
+                "d.blocker_task_id",
+                "d.blocked_task_id",
+                "d.created_by",
+                "d.created_at",
+              ])
+              .where("d.workspace_id", "=", workspaceId)
+              .where("blocker.deleted_at", "is", null)
+              .where("blocked.deleted_at", "is", null)
+              .where((eb) =>
+                eb.or([
+                  eb("d.blocker_task_id", "in", chunk),
+                  eb("d.blocked_task_id", "in", chunk),
+                ]),
+              )
+              .orderBy("d.created_at", "asc")
+              .orderBy("d.id", "asc")
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          const rec = toTaskDependencyRecord(row);
+          if (!byId.has(rec.id)) {
+            byId.set(rec.id, rec);
+          }
+        }
+      }
+      return Array.from(byId.values()).sort((a, b) =>
+        a.createdAt !== b.createdAt
+          ? a.createdAt < b.createdAt
+            ? -1
+            : 1
+          : a.id < b.id
+            ? -1
+            : a.id > b.id
+              ? 1
+              : 0,
+      );
+    },
+
+    async delete(id: TaskDependencyId): Promise<boolean> {
+      const result = await runQuery(
+        () =>
+          executor
+            .deleteFrom("task_dependencies")
+            .where("id", "=", id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numDeletedRows) > 0;
+    },
+  };
+
   return {
     automation,
     driver,
@@ -5523,6 +5704,7 @@ export function createKyselyRepositories(
     projects,
     statuses,
     tasks,
+    taskDependencies,
     dashboard,
     issueKeys,
     outbox,

@@ -140,6 +140,9 @@ importers:
       '@prood/feature-knowledge':
         specifier: workspace:*
         version: link:../../packages/features/knowledge
+      '@prood/feature-timeline':
+        specifier: workspace:*
+        version: link:../../packages/features/timeline
     devDependencies:
       esbuild:
         specifier: ^0.25.0
@@ -218,6 +221,15 @@ importers:
       '@prood/application':
         specifier: workspace:*
         version: link:../../application
+      '@prood/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@prood/domain':
+        specifier: workspace:*
+        version: link:../../domain
+
+  packages/features/timeline:
+    dependencies:
       '@prood/contracts':
         specifier: workspace:*
         version: link:../../contracts

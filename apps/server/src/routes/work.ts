@@ -3,6 +3,7 @@ import type { createWorkUseCases } from "@prood/application";
 import type {
   CopyTaskRequest,
   CreateProjectRequest,
+  CreateTaskDependencyRequest,
   CreateTaskRequest,
   DeleteProjectStatusRequest,
   EnableDevProjectRequest,
@@ -659,4 +660,111 @@ export function registerWorkRoutes(
     });
     return sendWorkResult(c, result);
   });
+
+  app.get(
+    "/api/v1/projects/:projectId/dependencies",
+    requireSessionWithCore,
+    async (c) => {
+      const projectId = c.req.param("projectId");
+      if (!isValidEntityId("prj", projectId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.listProjectDependencies(
+        actorResult.actor,
+        projectId,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.get(
+    "/api/v1/tasks/:taskRef/dependencies",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const taskRef = c.req.param("taskRef");
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.listTaskDependencies(
+        actorResult.actor,
+        taskRef,
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/tasks/:taskRef/dependencies",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const taskRef = c.req.param("taskRef");
+      const body = await parseJsonBody<
+        CreateTaskDependencyRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const idempotencyKey = c.req.header("idempotency-key") ?? null;
+      const result = await workUseCases!.createTaskDependency(
+        actorResult.actor,
+        taskRef,
+        body,
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+          ...(idempotencyKey !== null ? { idempotencyKey } : {}),
+        },
+      );
+      const status =
+        result.ok && result.data.idempotentReplay ? 200 : 201;
+      return sendWorkResult(c, result, status);
+    },
+  );
+
+  app.delete(
+    "/api/v1/tasks/:taskRef/dependencies/:dependencyId",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const taskRef = c.req.param("taskRef");
+      const dependencyId = c.req.param("dependencyId");
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const idempotencyKey = c.req.header("idempotency-key") ?? null;
+      const result = await workUseCases!.deleteTaskDependency(
+        actorResult.actor,
+        taskRef,
+        dependencyId,
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+          ...(idempotencyKey !== null ? { idempotencyKey } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
 }

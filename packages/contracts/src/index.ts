@@ -19,6 +19,7 @@ import type {
   StatusCategory,
   StatusId,
   TaskCompletionFilter,
+  TaskDependencyId,
   TaskDueBucket,
   TaskPublicId,
   UserId,
@@ -46,6 +47,7 @@ export * from "./attachments.js";
 export * from "./audit.js";
 export * from "./dashboard.js";
 export * from "./notes.js";
+export * from "./timeline.js";
 
 export type {
   TaskCompletionFilter,
@@ -475,6 +477,7 @@ export interface TaskDto {
   assigneeId: UserId | null;
   assigneeDisplayName?: string | null;
   createdBy: UserId | null;
+  startOn: string | null;
   dueOn: string | null;
   completedAt: string | null;
   position: number;
@@ -567,6 +570,7 @@ export interface CreateTaskRequest {
   inheritParentProject?: boolean;
   statusId?: StatusId | null;
   assigneeId?: UserId | null;
+  startOn?: string | null;
   dueOn?: string | null;
   idempotencyKey?: string;
 }
@@ -577,6 +581,7 @@ export interface UpdateTaskRequest {
   projectId?: ProjectId;
   statusId?: StatusId | null;
   assigneeId?: UserId | null;
+  startOn?: string | null;
   dueOn?: string | null;
   completedAt?: string | null;
   expectedVersion?: number;
@@ -652,7 +657,9 @@ export type RealtimeChangeKind =
   | "workspace.settings.updated"
   | "note.created"
   | "note.updated"
-  | "note.deleted";
+  | "note.deleted"
+  | "task.dependency.created"
+  | "task.dependency.deleted";
 
 export interface RealtimeReadyEventDto {
   contractVersion: typeof CONTRACT_VERSION;
@@ -672,6 +679,7 @@ export interface RealtimeChangeEventDto {
   fromProjectId?: ProjectId | null;
   taskId?: TaskPublicId;
   noteId?: NoteId;
+  dependencyId?: TaskDependencyId;
   version?: number;
   rebalanced?: boolean;
   task?: TaskDto;

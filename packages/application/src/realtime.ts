@@ -12,6 +12,7 @@ import {
   type AuditActorContext,
   type NoteId,
   type ProjectId,
+  type TaskDependencyId,
   type TaskPublicId,
   type WorkspaceId,
 } from "@prood/domain";
@@ -60,6 +61,8 @@ export const REALTIME_EVENT_TYPES = new Set<string>([
   "note.created",
   "note.updated",
   "note.deleted",
+  "task.dependency.created",
+  "task.dependency.deleted",
 ]);
 
 /**
@@ -728,6 +731,55 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
                 projectId: authorizedProjectId,
                 ...(noteId ? { noteId } : {}),
                 ...(noteVersion !== undefined ? { version: noteVersion } : {}),
+                occurredAt: ev.occurredAt,
+                cursor: itemCursor,
+              },
+              runningCursor,
+            );
+            continue;
+          }
+
+          if (
+            ev.eventType === "task.dependency.created" ||
+            ev.eventType === "task.dependency.deleted"
+          ) {
+            const anchorAccess = await getProjectAccess(ev.projectId);
+            const rawTargetProjectId =
+              typeof ev.payload.targetProjectId === "string" &&
+              isValidEntityId("prj", ev.payload.targetProjectId)
+                ? (ev.payload.targetProjectId as ProjectId)
+                : null;
+            const targetAccess = rawTargetProjectId
+              ? await getProjectAccess(rawTargetProjectId)
+              : { project: null, readable: false };
+            // Require readability of BOTH endpoints' projects (or the single project
+            // when same-project) so cross-project private links never leak over SSE.
+            const otherChecked =
+              rawTargetProjectId === null || targetAccess.readable;
+            if (!anchorAccess.readable || !anchorAccess.project || !otherChecked) {
+              continue;
+            }
+            const matchesRequestedProject =
+              !requestedProjectId ||
+              anchorAccess.project.id === requestedProjectId ||
+              (targetAccess.readable &&
+                targetAccess.project?.id === requestedProjectId);
+            if (!matchesRequestedProject) {
+              continue;
+            }
+            const dependencyId =
+              ev.targetId && isValidEntityId("dep", ev.targetId)
+                ? (ev.targetId as TaskDependencyId)
+                : undefined;
+            emitItem(
+              {
+                contractVersion: CONTRACT_VERSION,
+                type: "change",
+                eventId: ev.eventId,
+                eventType: ev.eventType as RealtimeChangeKind,
+                workspaceId,
+                projectId: anchorAccess.project.id,
+                ...(dependencyId ? { dependencyId } : {}),
                 occurredAt: ev.occurredAt,
                 cursor: itemCursor,
               },

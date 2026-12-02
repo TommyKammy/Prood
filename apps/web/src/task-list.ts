@@ -76,7 +76,12 @@ function appendAssigneeOptions(
   void projectId;
 }
 
-function renderFilterBar(opts: TaskListViewOptions): HTMLElement {
+export function renderFilterBar(
+  opts: Pick<
+    TaskListViewOptions,
+    "project" | "i18n" | "filters" | "onFiltersChange" | "onResetFilters"
+  >,
+): HTMLElement {
   const { project, i18n, filters } = opts;
   const { t } = i18n;
   const current: TaskFilterState = filters ?? {

@@ -9,6 +9,8 @@ export const shellEnMessages = {
   "app.name": "Prood",
   "nav.list": "List",
   "nav.board": "Board",
+  "nav.timeline": "Timeline",
+  "nav.calendar": "Calendar",
   "nav.dashboard": "Dashboard",
   "nav.notes": "Notes",
   "nav.search": "Search",

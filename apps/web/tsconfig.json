@@ -10,7 +10,8 @@
     { "path": "../../packages/domain" },
     { "path": "../../packages/contracts" },
     { "path": "../../packages/features/dashboard" },
-    { "path": "../../packages/features/knowledge" }
+    { "path": "../../packages/features/knowledge" },
+    { "path": "../../packages/features/timeline" }
   ],
   "include": ["src"]
 }

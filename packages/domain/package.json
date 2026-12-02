@@ -13,9 +13,37 @@
       "types": "./dist/attachment.d.ts",
       "default": "./dist/attachment.js"
     },
+    "./dev-projects": {
+      "types": "./dist/dev-projects.d.ts",
+      "default": "./dist/dev-projects.js"
+    },
+    "./id": {
+      "types": "./dist/id.d.ts",
+      "default": "./dist/id.js"
+    },
+    "./iso-date": {
+      "types": "./dist/iso-date.d.ts",
+      "default": "./dist/iso-date.js"
+    },
+    "./locale": {
+      "types": "./dist/locale.d.ts",
+      "default": "./dist/locale.js"
+    },
     "./note": {
       "types": "./dist/note.d.ts",
       "default": "./dist/note.js"
+    },
+    "./schedule": {
+      "types": "./dist/schedule.d.ts",
+      "default": "./dist/schedule.js"
+    },
+    "./task-filter": {
+      "types": "./dist/task-filter.d.ts",
+      "default": "./dist/task-filter.js"
+    },
+    "./timezone": {
+      "types": "./dist/timezone.d.ts",
+      "default": "./dist/timezone.js"
     }
   },
   "scripts": {

@@ -77,6 +77,9 @@ const TOOL_REQUIRED_SCOPES = new Map<string, readonly string[]>([
   ["create_task", [MCP_WRITE_SCOPE]],
   ["update_task", [MCP_WRITE_SCOPE]],
   ["start_task", [MCP_WRITE_SCOPE]],
+  ["list_task_dependencies", [MCP_READ_SCOPE]],
+  ["create_task_dependency", [MCP_WRITE_SCOPE]],
+  ["delete_task_dependency", [MCP_WRITE_SCOPE]],
 ]);
 
 function sanitizeHeaderValue(value: string): string {
@@ -434,6 +437,7 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
       inheritParentProject: z.boolean().optional(),
       statusId: z.string().nullable().optional(),
       assigneeId: z.string().nullable().optional(),
+      startOn: z.string().nullable().optional(),
       dueOn: z.string().nullable().optional(),
     }),
     scopes: [MCP_WRITE_SCOPE],
@@ -455,6 +459,7 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
           inheritParentProject: args.inheritParentProject,
           statusId: args.statusId as StatusId | null | undefined,
           assigneeId: args.assigneeId as UserId | null | undefined,
+          startOn: args.startOn,
           dueOn: args.dueOn,
         },
         {
@@ -469,12 +474,14 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
 
   server.addTool({
     name: "update_task",
-    description: "Update a task's status or assignee.",
+    description: "Update a task's status, assignee, start date, or due date.",
     parameters: z
       .object({
         taskId: z.string().min(1),
         statusId: z.string().nullable().optional(),
         assigneeId: z.string().nullable().optional(),
+        startOn: z.string().nullable().optional(),
+        dueOn: z.string().nullable().optional(),
         expectedVersion: z.number().int().positive().optional(),
       })
       .strict(),
@@ -487,7 +494,10 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
       const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
       if (
         !isValidEntityId("tsk", args.taskId) ||
-        (args.statusId === undefined && args.assigneeId === undefined)
+        (args.statusId === undefined &&
+          args.assigneeId === undefined &&
+          args.startOn === undefined &&
+          args.dueOn === undefined)
       ) {
         throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -498,10 +508,116 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
         ...(args.assigneeId !== undefined
           ? { assigneeId: args.assigneeId as UserId | null }
           : {}),
+        ...(args.startOn !== undefined ? { startOn: args.startOn } : {}),
+        ...(args.dueOn !== undefined ? { dueOn: args.dueOn } : {}),
         ...(args.expectedVersion !== undefined
           ? { expectedVersion: args.expectedVersion }
           : {}),
       });
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "list_task_dependencies",
+    description: "List viewer-authorized blocker and blocking dependencies for a task.",
+    parameters: z.object({
+      taskRef: z.string().min(1),
+      workspaceId: z.string().optional(),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "List task dependencies",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      const result = await workUseCases.listTaskDependencies(
+        actor,
+        args.taskRef,
+        {
+          ...(args.workspaceId !== undefined
+            ? { workspaceId: args.workspaceId as WorkspaceId }
+            : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "create_task_dependency",
+    description:
+      "Create a cycle-checked same-workspace dependency (blocks or blocked_by) between two tasks.",
+    parameters: z.object({
+      taskRef: z.string().min(1),
+      targetTaskId: z.string().min(1),
+      type: z.enum(["blocks", "blocked_by"]),
+      idempotencyKey: z.string().min(1).max(128).optional(),
+      expectedVersion: z.number().int().positive().optional(),
+      workspaceId: z.string().optional(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      idempotentHint: true,
+      title: "Create task dependency",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.createTaskDependency(
+        actor,
+        args.taskRef,
+        {
+          targetTaskId: args.targetTaskId as import("@prood/domain").TaskPublicId,
+          type: args.type,
+          ...(args.expectedVersion !== undefined
+            ? { expectedVersion: args.expectedVersion }
+            : {}),
+        },
+        {
+          ...(args.workspaceId !== undefined
+            ? { workspaceId: args.workspaceId as WorkspaceId }
+            : {}),
+          ...(args.idempotencyKey !== undefined
+            ? { idempotencyKey: args.idempotencyKey }
+            : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "delete_task_dependency",
+    description: "Remove a dependency attached to a task.",
+    parameters: z.object({
+      taskRef: z.string().min(1),
+      dependencyId: z.string().min(1),
+      idempotencyKey: z.string().min(1).max(128).optional(),
+      workspaceId: z.string().optional(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      idempotentHint: true,
+      title: "Delete task dependency",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.deleteTaskDependency(
+        actor,
+        args.taskRef,
+        args.dependencyId,
+        {
+          ...(args.workspaceId !== undefined
+            ? { workspaceId: args.workspaceId as WorkspaceId }
+            : {}),
+          ...(args.idempotencyKey !== undefined
+            ? { idempotencyKey: args.idempotencyKey }
+            : {}),
+        },
+      );
       return unwrapWorkResult(result);
     },
   });
