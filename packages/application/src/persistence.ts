@@ -1190,6 +1190,11 @@ export interface TaskDependencyRepository {
     taskIds: readonly TaskPublicId[],
   ): Promise<TaskDependencyRecord[]>;
   delete(id: TaskDependencyId): Promise<boolean>;
+  /**
+   * Acquires a transaction-scoped graph lock for the workspace without locking
+   * the `workspaces` row (avoiding FK `FOR KEY SHARE` deadlocks on PostgreSQL).
+   */
+  lockWorkspaceGraph?(workspaceId: WorkspaceId): Promise<void>;
 }
 
 export interface TransactionRepositories {

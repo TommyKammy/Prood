@@ -208,10 +208,14 @@ export function createScheduleView(
   let showCriticalPath = true;
   let dependencies: TaskDependencyDto[] = [];
   let depFetchSeq = 0;
+  let depFetchInFlight = false;
+  let depFetchTrailing = false;
   let noticeText = "";
   let savingTaskIds = new Set<TaskPublicId>();
   let savedScrollLeft: number | null = null;
   let projectGeneration = 0;
+  let windowFittedForProject = false;
+  let userPanned = false;
 
   const initTodayIso = formatDateInTimezone(
     new Date(),
@@ -266,11 +270,15 @@ export function createScheduleView(
     }
     windowStartDay = startDay;
     windowSpanDays = spanDays;
+    if (opts.tasks.length > 0) {
+      windowFittedForProject = true;
+    }
   }
 
-  async function fetchDependencies(): Promise<void> {
+  async function runDependencyFetch(): Promise<void> {
     const seq = ++depFetchSeq;
     const projectId = opts.project.id;
+    depFetchInFlight = true;
     try {
       const res = await fetch(
         `/api/v1/projects/${encodeURIComponent(projectId)}/dependencies`,
@@ -304,7 +312,25 @@ export function createScheduleView(
       }
     } catch {
       // Non-fatal network error; retain previous dependency snapshot
+    } finally {
+      if (seq === depFetchSeq) {
+        depFetchInFlight = false;
+        if (depFetchTrailing && !destroyed) {
+          depFetchTrailing = false;
+          void runDependencyFetch();
+        }
+      }
     }
+  }
+
+  function fetchDependencies(force = false): void {
+    if (destroyed) return;
+    if (!force && depFetchInFlight) {
+      depFetchTrailing = true;
+      return;
+    }
+    depFetchTrailing = false;
+    void runDependencyFetch();
   }
 
   async function commitScheduleUpdate(
@@ -422,6 +448,7 @@ export function createScheduleView(
     prevBtn.setAttribute("data-timeline-pan", "prev");
     prevBtn.addEventListener("click", () => {
       const step = zoom === "month" ? 30 : zoom === "week" ? 14 : 7;
+      userPanned = true;
       windowStartDay -= step;
       render();
     });
@@ -430,6 +457,7 @@ export function createScheduleView(
     todayBtn.type = "button";
     todayBtn.setAttribute("data-timeline-today", "true");
     todayBtn.addEventListener("click", () => {
+      userPanned = true;
       windowStartDay = todayDay - 14;
       savedScrollLeft = Math.max(0, (todayDay - windowStartDay) * pxPerDay - 100);
       render();
@@ -440,6 +468,7 @@ export function createScheduleView(
     nextBtn.setAttribute("data-timeline-pan", "next");
     nextBtn.addEventListener("click", () => {
       const step = zoom === "month" ? 30 : zoom === "week" ? 14 : 7;
+      userPanned = true;
       windowStartDay += step;
       render();
     });
@@ -1163,7 +1192,7 @@ export function createScheduleView(
 
   const onRefreshEvent = () => {
     if (!destroyed) {
-      void fetchDependencies();
+      fetchDependencies();
     }
   };
   if (typeof window !== "undefined") {
@@ -1172,7 +1201,7 @@ export function createScheduleView(
 
   ensureWindowCoversTasks();
   render();
-  void fetchDependencies();
+  fetchDependencies(true);
 
   return {
     element: root,
@@ -1189,15 +1218,20 @@ export function createScheduleView(
         projectGeneration += 1;
         savingTaskIds.clear();
         savedScrollLeft = null;
+        windowFittedForProject = false;
+        userPanned = false;
         dependencies = [];
         ensureWindowCoversTasks();
-        void fetchDependencies();
+        fetchDependencies(true);
+      } else if (!windowFittedForProject && !userPanned && opts.tasks.length > 0) {
+        ensureWindowCoversTasks();
+        savedScrollLeft = null;
       }
       render();
     },
     handleRealtimeEvent(): void {
       if (!destroyed) {
-        void fetchDependencies();
+        fetchDependencies();
       }
     },
     destroy(): void {

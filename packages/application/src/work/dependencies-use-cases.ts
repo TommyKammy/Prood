@@ -317,10 +317,14 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
 
-            // Serialize workspace dependency graph mutations (PostgreSQL FOR UPDATE;
-            // SQLite already serializes write TXs) so concurrent cycle-forming writes
-            // cannot both pass cycle detection.
-            await repos.workspaces.findByIdForUpdate?.(anchorProject.workspaceId);
+            // Serialize workspace dependency graph mutations with a transaction-scoped
+            // advisory lock on PostgreSQL (compatible with FK KEY SHARE locks on
+            // `workspaces`, avoiding deadlocks with concurrent task creation; SQLite
+            // already serializes write TXs) so concurrent cycle-forming writes cannot
+            // both pass cycle detection.
+            await repos.taskDependencies.lockWorkspaceGraph?.(
+              anchorProject.workspaceId,
+            );
 
             // Lock both endpoint task chains in deterministic ID order and reauthorize
             // against live effective projects so a concurrent move to a private project
@@ -611,9 +615,12 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
             }
 
             // Serialize overlapping dependency mutations in the same workspace
-            // (especially idempotent DELETE races on PostgreSQL) before reading
-            // idempotency state or mutating task_dependencies.
-            await repos.workspaces.findByIdForUpdate?.(anchorProject.workspaceId);
+            // with a transaction-scoped graph lock (compatible with FK KEY SHARE
+            // checks on `workspaces`) before reading idempotency state or mutating
+            // task_dependencies.
+            await repos.taskDependencies.lockWorkspaceGraph?.(
+              anchorProject.workspaceId,
+            );
 
             const fingerprint =
               idempotencyKey !== null

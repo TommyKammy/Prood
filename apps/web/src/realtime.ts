@@ -359,8 +359,25 @@ function dispatchDashboardRefresh(): void {
     const EventCtor = window.Event ?? Event;
     window.dispatchEvent(new EventCtor("prood:dashboard-refresh"));
     window.dispatchEvent(new EventCtor("prood:knowledge-refresh"));
+  }
+}
+
+function dispatchTimelineRefresh(): void {
+  if (typeof window !== "undefined") {
+    const EventCtor = window.Event ?? Event;
     window.dispatchEvent(new EventCtor("prood:timeline-refresh"));
   }
+}
+
+function shouldRefreshTimelineDependencies(eventType: string): boolean {
+  return (
+    eventType === "task.dependency.created" ||
+    eventType === "task.dependency.deleted" ||
+    eventType === "task.deleted" ||
+    eventType === "task.removed" ||
+    eventType === "task.moved" ||
+    (eventType.indexOf("task.") !== 0 && eventType.indexOf("note.") !== 0)
+  );
 }
 
 export function createShellRealtimeController(
@@ -371,11 +388,15 @@ export function createShellRealtimeController(
       if (initial && host.getActiveWorkspaceId() === ev.workspaceId) {
         host.reloadWorkspace(ev.workspaceId);
         dispatchDashboardRefresh();
+        dispatchTimelineRefresh();
       }
     },
     onChange: (ev) => {
       host.pushPendingEvent(ev);
       dispatchDashboardRefresh();
+      if (shouldRefreshTimelineDependencies(ev.eventType)) {
+        dispatchTimelineRefresh();
+      }
       const activeProjectId = host.getActiveProjectId();
       if (host.onTaskChange?.(ev) === "reload") {
         if (activeProjectId) host.reloadProject(activeProjectId);
@@ -416,6 +437,7 @@ export function createShellRealtimeController(
       }
       host.onResync?.();
       dispatchDashboardRefresh();
+      dispatchTimelineRefresh();
       if (typeof document !== "undefined") {
         const EventCtor = document.defaultView?.Event ?? Event;
         document.dispatchEvent(new EventCtor("prood:admin-refresh"));

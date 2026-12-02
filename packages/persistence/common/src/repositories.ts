@@ -5692,6 +5692,18 @@ export function createKyselyRepositories(
       );
       return Number(result.numDeletedRows) > 0;
     },
+
+    async lockWorkspaceGraph(workspaceId: WorkspaceId): Promise<void> {
+      if (driver !== "postgres") return;
+      await runQuery(
+        () =>
+          sql`SELECT pg_advisory_xact_lock(hashtext('prood_dep_graph:' || current_schema() || ':' || ${workspaceId})::bigint)`.execute(
+            executor,
+          ),
+        mapError,
+        assertActive,
+      );
+    },
   };
 
   return {
