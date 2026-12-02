@@ -1286,4 +1286,118 @@ describe("ShellWorkspaceRuntime view-tab & workspace locale regressions", () => 
     expect(patchPayloads).toHaveLength(2);
     expect(patchPayloads[1]).toEqual({ sidebarWidth: 300 });
   });
+
+  it("clears the previous project's custom view tabs immediately on project switch before the new project loads", async () => {
+    const { host, container, runtime } = createRuntimeHost();
+    const prjA = "prj_00000000000000000000000001" as ProjectId;
+    const prjB = "prj_00000000000000000000000002" as ProjectId;
+    const tabA = viewTab(1, {
+      id: "vtb_00000000000000000000000021" as ProjectViewTabId,
+      projectId: prjA,
+      name: "Project A Only Tab",
+      viewKind: "list",
+      filters: {
+        status: ["sts_00000000000000000000000099"],
+        completion: "incomplete",
+        includeSubtasks: true,
+      },
+      position: 0,
+    });
+    const tabB = viewTab(2, {
+      id: "vtb_00000000000000000000000022" as ProjectViewTabId,
+      projectId: prjB,
+      name: "Project B Tab",
+      viewKind: "list",
+      position: 0,
+    });
+
+    let resolvePrjBTabs!: (res: Response) => void;
+    const prjBTabsPromise = new Promise<Response>((res) => {
+      resolvePrjBTabs = res;
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith(`/api/v1/workspaces/${wksId}/projects`)) {
+        return jsonResponse({
+          contractVersion: 1,
+          projects: [
+            { ...project(), id: prjA, name: "Alpha" },
+            { ...project(), id: prjB, name: "Beta" },
+          ],
+        });
+      }
+      if (url.startsWith(`/api/v1/workspaces/${wksId}/settings`)) {
+        return jsonResponse({
+          contractVersion: 1,
+          settings: {
+            workspaceId: wksId,
+            defaultLocale: "en",
+            devProjectsEnabled: false,
+            timezone: "UTC",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+        });
+      }
+      if (url.includes("/tasks")) {
+        return jsonResponse({ contractVersion: 1, tasks: [] });
+      }
+      if (url.includes("/members")) {
+        return jsonResponse({ contractVersion: 1, members: [] });
+      }
+      if (url.includes("/dev-settings")) {
+        return jsonResponse({ contractVersion: 1, dev: null });
+      }
+      if (url === `/api/v1/projects/${prjA}/views`) {
+        return jsonResponse({ contractVersion: 1, tabs: [tabA] });
+      }
+      if (url === `/api/v1/projects/${prjB}/views`) {
+        return prjBTabsPromise;
+      }
+      return jsonResponse({ contractVersion: 1 });
+    }) as typeof fetch;
+
+    const profile: MeResponse = {
+      contractVersion: 1,
+      user: {
+        id: usrId,
+        email: "switch-tabs@prood.test",
+        displayName: "Switch Tabs User",
+        isInstanceAdmin: true,
+      },
+      memberships: [
+        {
+          membershipId: "mbr_00000000000000000000000011" as MembershipId,
+          workspaceId: wksId,
+          workspaceSlug: "main",
+          workspaceName: "Main",
+          role: "admin",
+        },
+      ],
+      preferences: {
+        theme: "light",
+        sidebarWidth: 240,
+        sidebarCollapsed: false,
+        locale: null,
+        updatedAt: null,
+      },
+    };
+    host.sessionProfile = profile;
+    await runtime.applySession(profile);
+    expect(container.querySelector(`[data-custom-view-tab="${tabA.id}"]`)).not.toBeNull();
+
+    // Start switching to Project B while Project B's /views request is still pending.
+    const switchPromise = (
+      runtime as unknown as { selectProject: (id: ProjectId) => Promise<void> }
+    ).selectProject(prjB);
+
+    // Project A's custom tab MUST already be cleared from the rendered tab bar!
+    expect(container.querySelector(`[data-custom-view-tab="${tabA.id}"]`)).toBeNull();
+
+    // Resolve Project B's tabs and confirm only Project B's tab appears.
+    resolvePrjBTabs(jsonResponse({ contractVersion: 1, tabs: [tabB] }));
+    await switchPromise;
+    expect(container.querySelector(`[data-custom-view-tab="${tabB.id}"]`)).not.toBeNull();
+    expect(container.querySelector(`[data-custom-view-tab="${tabA.id}"]`)).toBeNull();
+  });
 });

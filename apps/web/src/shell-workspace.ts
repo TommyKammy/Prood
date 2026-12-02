@@ -1175,7 +1175,7 @@ export class ShellWorkspaceRuntime {
   private renderViewTabs(project: ProjectDto): HTMLElement {
     return renderProjectViewTabs({
       i18n: this.host.i18n,
-      tabs: this.viewTabs,
+      tabs: this.viewTabsLoadedFor === project.id ? this.viewTabs : [],
       activeView: isProjectView(this.activeView) ? this.activeView : "list",
       activeCustomTabId: this.activeCustomViewTabId,
       canManage: project.myRole !== "viewer",
@@ -2028,6 +2028,17 @@ export class ShellWorkspaceRuntime {
     return this.activeView === "board" && this.activeCustomViewTabId !== null;
   }
 
+  private clearProjectViewTabs(): void {
+    this.viewTabs = [];
+    this.viewTabsLoadedFor = null;
+    this.viewTabsError = "";
+    this.viewTabFormOpen = false;
+    this.viewTabNameDraft = "";
+    this.viewTabMakeDefault = false;
+    this.renamingViewTabId = null;
+    this.renameViewTabDraft = "";
+  }
+
   private cancelPendingProjectMutations(): void {
     this.createTaskSeq += 1;
     this.projectSettingsSaveSeq += 1;
@@ -2269,6 +2280,8 @@ export class ShellWorkspaceRuntime {
     if (!projRes.ok) {
       this.projects = [];
       this.activeProjectId = null;
+      this.activeCustomViewTabId = null;
+      this.clearProjectViewTabs();
       this.tasks = [];
       this.activeDevSettings = null;
       this.taskLoadError = "";
@@ -2311,8 +2324,10 @@ export class ShellWorkspaceRuntime {
       if (this.activeProjectId !== null) {
         this.disposeTaskPane();
         this.activeTaskId = null;
+        this.activeCustomViewTabId = null;
       }
       this.activeProjectId = this.projects[0]?.id ?? null;
+      this.clearProjectViewTabs();
       this.tasks = [];
       this.activeDevSettings = null;
       this.taskLoadError = "";
@@ -2521,6 +2536,7 @@ export class ShellWorkspaceRuntime {
     if (projectId !== this.activeProjectId) {
       if (this.taskPane?.hasUnsavedChanges()) return;
       this.cancelPendingProjectMutations();
+      this.clearProjectViewTabs();
       this.tasks = [];
       this.activeDevSettings = null;
       this.taskLoadError = "";
@@ -2590,6 +2606,7 @@ export class ShellWorkspaceRuntime {
 
   private selectCustomViewTab(tab: ProjectViewTabDto): void {
     if (this.taskPane?.hasUnsavedChanges()) return;
+    if (tab.projectId !== this.activeProjectId) return;
     this.activeView = tab.viewKind;
     this.taskFilters = viewTabFiltersToTaskFilters(tab.filters);
     this.activeCustomViewTabId = tab.id;
@@ -2889,8 +2906,10 @@ export class ShellWorkspaceRuntime {
           !this.taskPane?.hasUnsavedChanges();
         if (canSwitch && targetProjectId !== this.activeProjectId) {
           this.cancelPendingProjectMutations();
+          this.clearProjectViewTabs();
           this.disposeTaskPane();
           this.activeTaskId = null;
+          this.activeCustomViewTabId = null;
           this.tasks = [];
           this.activeDevSettings = null;
           this.taskLoadError = "";
@@ -2916,6 +2935,7 @@ export class ShellWorkspaceRuntime {
       !this.taskPane?.hasUnsavedChanges();
     if (canSwitch) {
       this.cancelPendingProjectMutations();
+      this.clearProjectViewTabs();
       if (targetProjectId !== this.activeProjectId) {
         this.disposeTaskPane();
         this.activeTaskId = null;
