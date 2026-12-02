@@ -16,6 +16,7 @@
     { "path": "packages/features/dashboard" },
     { "path": "packages/features/knowledge" },
     { "path": "packages/features/timeline" },
+    { "path": "packages/features/workbench" },
     { "path": "apps/worker" },
     { "path": "apps/server" },
     { "path": "apps/web" }

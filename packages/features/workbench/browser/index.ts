@@ -1,0 +1,959 @@
+import type {
+  HomeSummaryResponse,
+  InboxItemDto,
+  InboxItemResponse,
+  InboxListResponse,
+  MarkAllInboxReadResponse,
+  MarkInboxReadResponse,
+  MyTasksResponse,
+  ProjectDto,
+  PurgeTrashResponse,
+  RestoreTrashResponse,
+  TaskApprovalDto,
+  TaskApprovalStatus,
+  TaskDto,
+  TrashItemDto,
+  TrashListResponse,
+} from "@prood/contracts";
+import type {
+  LocaleCode,
+  ProjectId,
+  TaskPublicId,
+  WorkspaceId,
+} from "@prood/domain";
+
+export type WorkbenchMode = "home" | "my-tasks" | "inbox" | "trash";
+export type WorkbenchNavigateTarget = "inbox";
+
+export interface WorkbenchViewOptions {
+  mode: WorkbenchMode;
+  workspaceId: WorkspaceId;
+  locale: LocaleCode;
+  t: (key: string, params?: Record<string, string | number>) => string;
+  onOpenTask: (taskId: TaskPublicId) => void;
+  onNavigate?: (view: WorkbenchNavigateTarget) => void;
+  onOpenProject?: (projectId: ProjectId) => void;
+}
+
+export interface WorkbenchViewController {
+  element: HTMLElement;
+  update(next: WorkbenchViewOptions): void;
+  refresh(): void;
+  destroy(): void;
+}
+
+type ApiResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; status: number; code: string; messageKey: string };
+
+interface ElOptions {
+  cls?: string;
+  text?: string;
+  type?: string;
+  disabled?: boolean;
+  attrs?: Record<string, string | number | boolean | null | undefined>;
+  on?: Record<string, (event: Event) => void>;
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  options?: ElOptions,
+  ...children: Array<Node | string | null | undefined | false>
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (tag === "button") {
+    node.setAttribute("type", options?.type ?? "button");
+  } else if (options?.type) {
+    node.setAttribute("type", options.type);
+  }
+  if (options?.cls) node.className = options.cls;
+  if (options?.text !== undefined) node.textContent = options.text;
+  if (options?.disabled !== undefined) {
+    (node as unknown as { disabled: boolean }).disabled = options.disabled;
+  }
+  if (options?.attrs) {
+    for (const [key, value] of Object.entries(options.attrs)) {
+      if (value !== null && value !== undefined && value !== false) {
+        node.setAttribute(key, value === true ? "" : String(value));
+      }
+    }
+  }
+  if (options?.on) {
+    for (const [event, handler] of Object.entries(options.on)) {
+      node.addEventListener(event, handler);
+    }
+  }
+  for (const child of children) {
+    if (child !== null && child !== undefined && child !== false) {
+      node.append(child);
+    }
+  }
+  return node;
+}
+
+async function request<T>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+): Promise<ApiResult<T>> {
+  if (typeof fetch === "undefined") {
+    return {
+      ok: false,
+      status: 0,
+      code: "NETWORK_ERROR",
+      messageKey: "auth.networkError",
+    };
+  }
+  try {
+    const response = await fetch(path, {
+      method,
+      credentials: "same-origin",
+      ...(body !== undefined
+        ? {
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          }
+        : {}),
+    });
+    const parsed = (await response.json().catch(() => null)) as
+      | (T & { error?: { code?: unknown; messageKey?: unknown } })
+      | null;
+    if (response.ok && parsed) {
+      return { ok: true, data: parsed as T };
+    }
+    const error = parsed?.error;
+    return {
+      ok: false,
+      status: response.status,
+      code: typeof error?.code === "string" ? error.code : "INTERNAL_ERROR",
+      messageKey:
+        typeof error?.messageKey === "string"
+          ? error.messageKey
+          : response.status >= 500
+            ? "auth.serverError"
+            : "error.generic",
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      code: "NETWORK_ERROR",
+      messageKey: "auth.networkError",
+    };
+  }
+}
+
+type ModeData =
+  | { mode: "home"; home: HomeSummaryResponse }
+  | { mode: "my-tasks"; myTasks: MyTasksResponse }
+  | { mode: "inbox"; inbox: InboxListResponse }
+  | { mode: "trash"; trash: TrashListResponse };
+
+const MODE_TITLE_KEYS: Record<WorkbenchMode, string> = {
+  home: "workbench.home.title",
+  "my-tasks": "workbench.myTasks.title",
+  inbox: "workbench.inbox.title",
+  trash: "workbench.trash.title",
+};
+
+const INBOX_KIND_KEYS: Record<InboxItemDto["kind"], string> = {
+  mention: "workbench.inbox.kind.mention",
+  comment: "workbench.inbox.kind.comment",
+  approval_requested: "workbench.inbox.kind.approvalRequested",
+  approval_decided: "workbench.inbox.kind.approvalDecided",
+  task_assigned: "workbench.inbox.kind.taskAssigned",
+};
+
+function formatDateTime(locale: LocaleCode, value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(date);
+  } catch {
+    return value;
+  }
+}
+
+function compareNullableDate(a: string | null, b: string | null): number {
+  if (a === b) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return a < b ? -1 : 1;
+}
+
+class WorkbenchController implements WorkbenchViewController {
+  readonly element: HTMLElement;
+  private opts: WorkbenchViewOptions;
+  private data: ModeData | null = null;
+  private loading = true;
+  private error = "";
+  private notice = "";
+  private busy = false;
+  private inboxFilter: "unread" | "all" = "all";
+  private seq = 0;
+  private destroyed = false;
+
+  private readonly refreshListener = (): void => {
+    if (this.destroyed) return;
+    void this.load(true);
+  };
+
+  constructor(options: WorkbenchViewOptions) {
+    this.opts = options;
+    this.element = el("section", {
+      cls: "prood-workbench",
+      attrs: { "data-workbench-view": options.mode },
+    });
+    if (typeof window !== "undefined") {
+      window.addEventListener("prood:workbench-refresh", this.refreshListener);
+    }
+    void this.load();
+  }
+
+  update(next: WorkbenchViewOptions): void {
+    const reset =
+      next.mode !== this.opts.mode ||
+      next.workspaceId !== this.opts.workspaceId;
+    this.opts = next;
+    if (reset) {
+      this.data = null;
+      this.loading = true;
+      this.error = "";
+      this.notice = "";
+      this.inboxFilter = "all";
+      void this.load();
+      return;
+    }
+    this.render();
+  }
+
+  refresh(): void {
+    void this.load(true);
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    this.seq += 1;
+    if (typeof window !== "undefined") {
+      window.removeEventListener("prood:workbench-refresh", this.refreshListener);
+    }
+    this.element.remove();
+  }
+
+  private tr(key: string): string {
+    const translated = this.opts.t(key);
+    return translated === key ? this.opts.t("error.generic") : translated;
+  }
+
+  private alertMessage(result: { messageKey: string }): string {
+    return this.tr(result.messageKey);
+  }
+
+  private async fetchMode(mode: WorkbenchMode): Promise<ApiResult<ModeData>> {
+    const base = `/api/v1/workspaces/${encodeURIComponent(this.opts.workspaceId)}`;
+    if (mode === "home") {
+      const res = await request<HomeSummaryResponse>(`${base}/home`);
+      return res.ok ? { ok: true, data: { mode, home: res.data } } : res;
+    }
+    if (mode === "my-tasks") {
+      const res = await request<MyTasksResponse>(`${base}/my-tasks`);
+      return res.ok ? { ok: true, data: { mode, myTasks: res.data } } : res;
+    }
+    if (mode === "inbox") {
+      const res = await request<InboxListResponse>(`${base}/inbox`);
+      return res.ok ? { ok: true, data: { mode, inbox: res.data } } : res;
+    }
+    const res = await request<TrashListResponse>(`${base}/trash`);
+    return res.ok ? { ok: true, data: { mode, trash: res.data } } : res;
+  }
+
+  private async load(silent = false): Promise<void> {
+    const mode = this.opts.mode;
+    const workspaceId = this.opts.workspaceId;
+    const seq = ++this.seq;
+    if (!silent) {
+      this.loading = true;
+      this.error = "";
+      this.render();
+    }
+    const result = await this.fetchMode(mode);
+    if (
+      this.destroyed ||
+      seq !== this.seq ||
+      this.opts.mode !== mode ||
+      this.opts.workspaceId !== workspaceId
+    ) {
+      return;
+    }
+    this.loading = false;
+    if (result.ok) {
+      this.data = result.data;
+      this.error = "";
+    } else {
+      this.error = this.alertMessage(result);
+    }
+    this.render();
+  }
+
+  private applyRootAttributes(): void {
+    this.element.setAttribute("data-workbench-view", this.opts.mode);
+    this.element.setAttribute("aria-busy", this.loading ? "true" : "false");
+    if (this.data?.mode === "my-tasks") {
+      this.element.setAttribute(
+        "data-workbench-timezone",
+        this.data.myTasks.timezone,
+      );
+      this.element.setAttribute(
+        "data-workbench-asof",
+        this.data.myTasks.asOfDate,
+      );
+    } else {
+      this.element.removeAttribute("data-workbench-timezone");
+      this.element.removeAttribute("data-workbench-asof");
+    }
+  }
+
+  private render(): void {
+    if (typeof document === "undefined") return;
+    this.applyRootAttributes();
+    const nodes: Array<Node | null> = [];
+    const title = this.opts.t(MODE_TITLE_KEYS[this.opts.mode]);
+    nodes.push(
+      el(
+        "div",
+        { cls: "prood-workbench-head" },
+        el("h1", { cls: "prood-view-title", text: title }),
+        el("button", {
+          cls: "prood-btn-secondary prood-btn-compact",
+          text: this.opts.t("workbench.refresh"),
+          attrs: { "data-workbench-refresh": true },
+          disabled: this.loading,
+          on: { click: () => this.refresh() },
+        }),
+      ),
+    );
+    if (this.error) {
+      nodes.push(
+        el("p", {
+          cls: "prood-auth-feedback",
+          attrs: { role: "alert", "data-workbench-error": true },
+          text: this.error,
+        }),
+      );
+    }
+    if (this.notice) {
+      nodes.push(
+        el("p", {
+          cls: "prood-status-banner",
+          attrs: { role: "status", "data-workbench-notice": true },
+          text: this.notice,
+        }),
+      );
+    }
+    if (this.data && this.data.mode === this.opts.mode) {
+      nodes.push(...this.renderData(this.data));
+    } else if (this.loading) {
+      nodes.push(
+        el("p", {
+          cls: "prood-count",
+          text: this.opts.t("auth.loading"),
+        }),
+      );
+    } else {
+      nodes.push(
+        el("button", {
+          cls: "prood-btn-secondary",
+          text: this.opts.t("workbench.retry"),
+          attrs: { "data-workbench-retry": true },
+          on: { click: () => this.refresh() },
+        }),
+      );
+    }
+    this.element.replaceChildren(...nodes.filter((node): node is Node => node !== null));
+  }
+
+  private renderData(data: ModeData): Array<Node | null> {
+    if (data.mode === "home") return this.renderHome(data.home);
+    if (data.mode === "my-tasks") return this.renderMyTasks(data.myTasks);
+    if (data.mode === "inbox") return this.renderInbox(data.inbox);
+    return this.renderTrash(data.trash);
+  }
+
+  private section(
+    title: string,
+    children: Array<Node | null>,
+    emptyText: string,
+  ): HTMLElement {
+    const present = children.filter((child): child is Node => child !== null);
+    return el(
+      "section",
+      { cls: "prood-workbench-section" },
+      el("h2", { cls: "prood-view-subtitle", text: title }),
+      ...(present.length > 0
+        ? present
+        : [el("p", { cls: "prood-count", text: emptyText })]),
+    );
+  }
+
+  private approvalBadge(
+    status: TaskApprovalStatus | null | undefined,
+  ): HTMLElement | null {
+    if (!status || status === "cancelled") return null;
+    return el("span", {
+      cls: `prood-approval-badge is-${status}`,
+      attrs: { "data-approval-badge": status },
+      text: this.opts.t(`approval.badge.${status}`),
+    });
+  }
+
+  private taskButton(task: TaskDto): HTMLElement {
+    return el(
+      "button",
+      {
+        cls: "prood-workbench-task",
+        attrs: {
+          "data-workbench-task": task.id,
+          "aria-label": this.opts.t("workbench.openTask", { title: task.title }),
+        },
+        on: { click: () => this.opts.onOpenTask(task.id) },
+      },
+      task.issueKey
+        ? el("code", { cls: "prood-key-badge", text: task.issueKey })
+        : null,
+      el("span", { cls: "prood-workbench-task-title", text: task.title }),
+      task.dueOn
+        ? el("span", {
+            cls: "prood-workbench-meta",
+            text: this.opts.t("workbench.dueOn", { date: task.dueOn }),
+          })
+        : null,
+      this.approvalBadge(task.approvalStatus),
+    );
+  }
+
+  private renderHome(home: HomeSummaryResponse): Array<Node | null> {
+    const openTask = (task: TaskDto): HTMLElement =>
+      this.taskButton(task);
+    return [
+      el(
+        "div",
+        { cls: "prood-workbench-grid" },
+        el(
+          "section",
+          { cls: "prood-workbench-section prood-workbench-inbox-card" },
+          el("h2", {
+            cls: "prood-view-subtitle",
+            text: this.opts.t("workbench.home.unread"),
+          }),
+          el(
+            "button",
+            {
+              cls: "prood-workbench-unread",
+              attrs: { "data-workbench-inbox-link": true },
+              on: { click: () => this.opts.onNavigate?.("inbox") },
+            },
+            el("span", {
+              cls: "prood-workbench-unread-count",
+              text: String(home.unreadInboxCount),
+            }),
+            el("span", {
+              text: this.opts.t("workbench.home.unreadCta", {
+                count: home.unreadInboxCount,
+              }),
+            }),
+          ),
+        ),
+        this.section(
+          this.opts.t("workbench.home.overdue"),
+          home.myOverdueTasks.map(openTask),
+          this.opts.t("workbench.home.noOverdue"),
+        ),
+        this.section(
+          this.opts.t("workbench.home.dueSoon"),
+          home.myTasksDueSoon.map(openTask),
+          this.opts.t("workbench.home.noDueSoon"),
+        ),
+        this.section(
+          this.opts.t("workbench.home.pendingForMe"),
+          home.pendingApprovalsForMe.map((approval) =>
+            this.approvalCard(approval),
+          ),
+          this.opts.t("workbench.home.noApprovals"),
+        ),
+        this.section(
+          this.opts.t("workbench.home.myRequests"),
+          home.myRequestedApprovals.map((approval) =>
+            this.approvalCard(approval),
+          ),
+          this.opts.t("workbench.home.noRequests"),
+        ),
+        this.section(
+          this.opts.t("workbench.home.projects"),
+          home.recentProjects.map((project) => this.projectRow(project)),
+          this.opts.t("workbench.home.noProjects"),
+        ),
+      ),
+    ];
+  }
+
+  private approvalCard(approval: TaskApprovalDto): HTMLElement {
+    return el(
+      "article",
+      {
+        cls: "prood-workbench-approval",
+        attrs: { "data-workbench-approval": approval.id },
+      },
+      el(
+        "div",
+        { cls: "prood-workbench-approval-head" },
+        el("span", {
+          cls: `prood-approval-badge is-${approval.status}`,
+          attrs: { "data-approval-badge": approval.status },
+          text: this.opts.t(`approval.status.${approval.status}`),
+        }),
+        el("code", { cls: "prood-mono", text: approval.taskId }),
+      ),
+      el("p", {
+        cls: "prood-count",
+        text: this.opts.t("workbench.approval.requestedBy", {
+          name: approval.requestedByDisplayName ?? approval.requestedBy,
+        }),
+      }),
+      el("p", {
+        cls: "prood-count",
+        text: approval.approverUserId
+          ? this.opts.t("workbench.approval.approver", {
+              name:
+                approval.approverDisplayName ?? approval.approverUserId,
+            })
+          : this.opts.t("workbench.approval.anyApprover"),
+      }),
+      approval.requestNote
+        ? el("p", {
+            cls: "prood-workbench-note",
+            text: approval.requestNote,
+          })
+        : null,
+      el("button", {
+        cls: "prood-btn-secondary prood-btn-compact",
+        text: this.opts.t("workbench.approval.openTask"),
+        attrs: { "data-workbench-approval-task": approval.taskId },
+        on: { click: () => this.opts.onOpenTask(approval.taskId) },
+      }),
+    );
+  }
+
+  private projectRow(project: ProjectDto): HTMLElement {
+    const content: Array<Node | null> = [
+      el("span", { cls: "prood-workbench-task-title", text: project.name }),
+      el("span", {
+        cls: "prood-badge",
+        text: this.opts.t(`role.${project.myRole}`),
+      }),
+    ];
+    if (this.opts.onOpenProject) {
+      return el(
+        "button",
+        {
+          cls: "prood-workbench-task",
+          attrs: {
+            "data-workbench-project": project.id,
+            "aria-label": this.opts.t("workbench.openProject", {
+              name: project.name,
+            }),
+          },
+          on: { click: () => this.opts.onOpenProject?.(project.id) },
+        },
+        ...content,
+      );
+    }
+    return el("div", { cls: "prood-workbench-task" }, ...content);
+  }
+
+  private renderMyTasks(data: MyTasksResponse): Array<Node | null> {
+    const overdue: TaskDto[] = [];
+    const today: TaskDto[] = [];
+    const upcoming: TaskDto[] = [];
+    const none: TaskDto[] = [];
+    const sorted = [...data.tasks].sort((a, b) =>
+      compareNullableDate(a.dueOn, b.dueOn),
+    );
+    for (const task of sorted) {
+      if (task.dueOn === null) none.push(task);
+      else if (task.dueOn < data.asOfDate) overdue.push(task);
+      else if (task.dueOn === data.asOfDate) today.push(task);
+      else upcoming.push(task);
+    }
+    return [
+      el("p", {
+        cls: "prood-workbench-asof",
+        attrs: {
+          "data-workbench-timezone": data.timezone,
+          "data-workbench-asof": data.asOfDate,
+        },
+        text: this.opts.t("workbench.timezone", {
+          timezone: data.timezone,
+          date: data.asOfDate,
+        }),
+      }),
+      el(
+        "div",
+        { cls: "prood-workbench-grid" },
+        this.section(
+          this.opts.t("workbench.myTasks.overdue"),
+          overdue.map((task) => this.taskButton(task)),
+          this.opts.t("workbench.myTasks.emptyGroup"),
+        ),
+        this.section(
+          this.opts.t("workbench.myTasks.today"),
+          today.map((task) => this.taskButton(task)),
+          this.opts.t("workbench.myTasks.emptyGroup"),
+        ),
+        this.section(
+          this.opts.t("workbench.myTasks.upcoming"),
+          upcoming.map((task) => this.taskButton(task)),
+          this.opts.t("workbench.myTasks.emptyGroup"),
+        ),
+        this.section(
+          this.opts.t("workbench.myTasks.noDue"),
+          none.map((task) => this.taskButton(task)),
+          this.opts.t("workbench.myTasks.emptyGroup"),
+        ),
+      ),
+      data.tasks.length === 0
+        ? el("p", {
+            cls: "prood-count",
+            attrs: { "data-workbench-empty": true },
+            text: this.opts.t("workbench.myTasks.empty"),
+          })
+        : null,
+    ];
+  }
+
+  private renderInbox(data: InboxListResponse): Array<Node | null> {
+    const items =
+      this.inboxFilter === "unread"
+        ? data.items.filter((item) => item.readAt === null)
+        : data.items;
+    const filters = el(
+      "div",
+      { cls: "prood-workbench-filters" },
+      ...(["unread", "all"] as const).map((filter) =>
+        el("button", {
+          cls:
+            this.inboxFilter === filter
+              ? "prood-workbench-filter is-active"
+              : "prood-workbench-filter",
+          text: this.opts.t(
+            filter === "unread"
+              ? "workbench.inbox.filterUnread"
+              : "workbench.inbox.filterAll",
+          ),
+          attrs: {
+            "data-inbox-filter": filter,
+            "aria-pressed": this.inboxFilter === filter,
+          },
+          on: {
+            click: () => {
+              this.inboxFilter = filter;
+              this.render();
+            },
+          },
+        }),
+      ),
+    );
+    const readAll = el("button", {
+      cls: "prood-btn-secondary prood-btn-compact",
+      text: this.opts.t("workbench.inbox.markAllRead"),
+      attrs: { "data-inbox-read-all": true },
+      disabled: this.busy || data.unreadCount === 0,
+      on: { click: () => void this.markAllInboxRead() },
+    });
+    return [
+      el(
+        "div",
+        { cls: "prood-workbench-head" },
+        filters,
+        el("span", {
+          cls: "prood-badge",
+          attrs: { "data-inbox-unread-count": data.unreadCount },
+          text: this.opts.t("workbench.inbox.unreadCount", {
+            count: data.unreadCount,
+          }),
+        }),
+        readAll,
+      ),
+      this.section(
+        this.opts.t("workbench.inbox.title"),
+        items.map((item) => this.inboxRow(item)),
+        this.opts.t(
+          this.inboxFilter === "unread"
+            ? "workbench.inbox.emptyUnread"
+            : "workbench.inbox.empty",
+        ),
+      ),
+    ];
+  }
+
+  private inboxRow(item: InboxItemDto): HTMLElement {
+    const unread = item.readAt === null;
+    return el(
+      "article",
+      {
+        cls: unread ? "prood-inbox-item is-unread" : "prood-inbox-item",
+        attrs: {
+          "data-inbox-item": item.id,
+          "data-inbox-unread": unread ? "true" : "false",
+        },
+      },
+      el(
+        "div",
+        { cls: "prood-inbox-item-head" },
+        el("span", {
+          cls: "prood-badge",
+          text: this.opts.t(INBOX_KIND_KEYS[item.kind]),
+        }),
+        el("h3", { cls: "prood-inbox-item-title", text: item.title }),
+      ),
+      el("p", {
+        cls: "prood-count",
+        text: this.opts.t("workbench.inbox.itemMeta", {
+          actor: item.actorDisplayName ?? item.actorUserId ?? "—",
+          date: formatDateTime(this.opts.locale, item.createdAt),
+        }),
+      }),
+      item.bodyPreview
+        ? el("p", {
+            cls: "prood-inbox-item-preview",
+            text: item.bodyPreview,
+          })
+        : null,
+      el(
+        "div",
+        { cls: "prood-workbench-row" },
+        unread
+          ? el("button", {
+              cls: "prood-btn-secondary prood-btn-compact",
+              text: this.opts.t("workbench.inbox.markRead"),
+              attrs: { "data-inbox-read": item.id },
+              disabled: this.busy,
+              on: { click: () => void this.markInboxRead(item) },
+            })
+          : null,
+        item.taskId
+          ? el("button", {
+              cls: "prood-btn-primary prood-btn-compact",
+              text: this.opts.t("workbench.inbox.openTask"),
+              attrs: { "data-inbox-open": item.id },
+              disabled: this.busy,
+              on: { click: () => void this.openInboxItem(item) },
+            })
+          : null,
+      ),
+    );
+  }
+
+  private async markInboxRead(item: InboxItemDto): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.error = "";
+    this.render();
+    const base = `/api/v1/workspaces/${encodeURIComponent(this.opts.workspaceId)}/inbox`;
+    const result = await request<MarkInboxReadResponse>(
+      `${base}/${encodeURIComponent(item.id)}/read`,
+      "POST",
+    );
+    if (this.destroyed) return;
+    this.busy = false;
+    if (!result.ok) {
+      this.error = this.alertMessage(result);
+      this.render();
+      return;
+    }
+    this.notice = this.opts.t("workbench.inbox.markedRead");
+    await this.load(true);
+  }
+
+  private async markAllInboxRead(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.error = "";
+    this.render();
+    const base = `/api/v1/workspaces/${encodeURIComponent(this.opts.workspaceId)}/inbox`;
+    const result = await request<MarkAllInboxReadResponse>(
+      `${base}/read-all`,
+      "POST",
+    );
+    if (this.destroyed) return;
+    this.busy = false;
+    if (!result.ok) {
+      this.error = this.alertMessage(result);
+      this.render();
+      return;
+    }
+    this.notice = this.opts.t("workbench.inbox.readAllDone", {
+      count: result.data.updatedCount,
+    });
+    await this.load(true);
+  }
+
+  private async openInboxItem(item: InboxItemDto): Promise<void> {
+    if (this.busy || !item.taskId) return;
+    this.busy = true;
+    this.error = "";
+    this.render();
+    const base = `/api/v1/workspaces/${encodeURIComponent(this.opts.workspaceId)}/inbox`;
+    const detail = await request<InboxItemResponse>(
+      `${base}/${encodeURIComponent(item.id)}`,
+    );
+    if (this.destroyed) return;
+    this.busy = false;
+    if (!detail.ok) {
+      const accessError =
+        detail.status === 404
+          ? this.opts.t("workbench.inbox.accessDenied")
+          : "";
+      this.error = accessError || this.alertMessage(detail);
+      this.render();
+      if (detail.status === 404) {
+        void this.load(true).then(() => {
+          if (this.destroyed) return;
+          this.error = accessError;
+          this.render();
+        });
+      }
+      return;
+    }
+    if (detail.data.item.readAt === null) {
+      await request<MarkInboxReadResponse>(
+        `${base}/${encodeURIComponent(item.id)}/read`,
+        "POST",
+      );
+    }
+    if (this.destroyed) return;
+    const taskId = detail.data.item.taskId;
+    if (taskId) {
+      this.opts.onOpenTask(taskId);
+    } else {
+      this.notice = this.opts.t("workbench.inbox.itemUnavailable");
+    }
+    void this.load(true);
+  }
+
+  private renderTrash(data: TrashListResponse): Array<Node | null> {
+    return [
+      this.section(
+        this.opts.t("workbench.trash.title"),
+        data.items.map((item) => this.trashRow(item)),
+        this.opts.t("workbench.trash.empty"),
+      ),
+    ];
+  }
+
+  private trashRow(item: TrashItemDto): HTMLElement {
+    return el(
+      "article",
+      {
+        cls: "prood-trash-item",
+        attrs: {
+          "data-trash-item-id": item.id,
+          "data-trash-item-type": item.itemType,
+        },
+      },
+      el(
+        "div",
+        { cls: "prood-trash-item-head" },
+        el("span", {
+          cls: "prood-badge",
+          text: this.opts.t(`workbench.trash.${item.itemType}`),
+        }),
+        item.issueKey
+          ? el("code", { cls: "prood-key-badge", text: item.issueKey })
+          : null,
+        el("h3", { cls: "prood-inbox-item-title", text: item.title }),
+      ),
+      el("p", {
+        cls: "prood-count",
+        text: this.opts.t("workbench.trash.itemMeta", {
+          project: item.projectName,
+          date: formatDateTime(this.opts.locale, item.deletedAt),
+        }),
+      }),
+      el(
+        "div",
+        { cls: "prood-workbench-row" },
+        item.canRestore
+          ? el("button", {
+              cls: "prood-btn-secondary prood-btn-compact",
+              text: this.opts.t("workbench.trash.restore"),
+              attrs: { "data-trash-restore": item.id },
+              disabled: this.busy,
+              on: { click: () => void this.restoreItem(item) },
+            })
+          : null,
+        item.canPurge
+          ? el("button", {
+              cls: "prood-btn-danger prood-btn-compact",
+              text: this.opts.t("workbench.trash.purge"),
+              attrs: { "data-trash-purge": item.id },
+              disabled: this.busy,
+              on: { click: () => void this.purgeItem(item) },
+            })
+          : null,
+      ),
+    );
+  }
+
+  private trashPath(item: TrashItemDto): string {
+    return `/api/v1/workspaces/${encodeURIComponent(this.opts.workspaceId)}/trash/${item.itemType}/${encodeURIComponent(item.id)}`;
+  }
+
+  private async restoreItem(item: TrashItemDto): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.error = "";
+    this.render();
+    const result = await request<RestoreTrashResponse>(
+      `${this.trashPath(item)}/restore`,
+      "POST",
+    );
+    if (this.destroyed) return;
+    this.busy = false;
+    if (!result.ok) {
+      this.error = this.alertMessage(result);
+      this.render();
+      return;
+    }
+    this.notice = this.opts.t("workbench.trash.restored");
+    await this.load(true);
+  }
+
+  private async purgeItem(item: TrashItemDto): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.error = "";
+    this.render();
+    const result = await request<PurgeTrashResponse>(
+      this.trashPath(item),
+      "DELETE",
+    );
+    if (this.destroyed) return;
+    this.busy = false;
+    if (!result.ok) {
+      this.error = this.alertMessage(result);
+      this.render();
+      return;
+    }
+    this.notice = this.opts.t("workbench.trash.purged");
+    await this.load(true);
+  }
+}
+
+export function createWorkbenchView(
+  options: WorkbenchViewOptions,
+): WorkbenchViewController {
+  return new WorkbenchController(options);
+}

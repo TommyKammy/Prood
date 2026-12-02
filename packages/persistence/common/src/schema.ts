@@ -420,6 +420,51 @@ export interface NoteRevisionTable {
   created_at: string;
 }
 
+export interface TaskCommentTable {
+  id: string;
+  workspace_id: string;
+  task_id: string;
+  author_user_id: string;
+  body: string;
+  mentioned_user_ids_json: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface TaskApprovalTable {
+  id: string;
+  workspace_id: string;
+  task_id: string;
+  requested_by: string;
+  approver_user_id: string | null;
+  status: string;
+  request_note: string;
+  decision_note: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InboxItemTable {
+  id: string;
+  workspace_id: string;
+  recipient_user_id: string;
+  kind: string;
+  actor_user_id: string | null;
+  project_id: string | null;
+  task_id: string | null;
+  comment_id: string | null;
+  approval_id: string | null;
+  title: string;
+  body_preview: string;
+  read_at: string | null;
+  created_at: string;
+}
+
 export interface ProodDatabase {
   automation_receipts: {
     workspace: string;
@@ -472,6 +517,9 @@ export interface ProodDatabase {
   project_statuses: ProjectStatusTable;
   tasks: TaskTable;
   task_dependencies: TaskDependencyTable;
+  task_comments: TaskCommentTable;
+  task_approvals: TaskApprovalTable;
+  inbox_items: InboxItemTable;
   dashboard_layouts: DashboardLayoutTable;
   issue_key_namespaces: IssueKeyNamespaceTable;
   issue_key_counters: IssueKeyCounterTable;

@@ -193,11 +193,12 @@ export function createShellI18n(options: I18nOptions = {}): ShellI18nInstance {
       }
 
       const fallbackRule = new Intl.PluralRules(DEFAULT_LOCALE).select(count);
-      const fallbackKey: MessageKey =
-        fallbackRule === "one" ? "task.count.one" : "task.count.other";
-      return interpolate(shellEnMessages[fallbackKey], {
-        count: new Intl.NumberFormat(DEFAULT_LOCALE).format(count),
-      });
+      return interpolate(
+        fallbackRule === "one" ? "{count} task" : "{count} tasks",
+        {
+          count: new Intl.NumberFormat(DEFAULT_LOCALE).format(count),
+        },
+      );
     },
 
     registerCatalog(locale: LocaleCode, catalog: PartialMessageCatalog): void {

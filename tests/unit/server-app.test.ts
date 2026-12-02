@@ -253,6 +253,9 @@ describe("@prood/server Web-Standard app", () => {
             updateStatusForTaskIds: async () => {},
             replaceStatusInProject: async () => {},
             softDeleteSubtree: async () => 0,
+            listDeletedByWorkspace: async () => [],
+            restoreByIds: async () => 0,
+            purgeByIds: async () => 0,
             deleteById: async () => false,
           },
           dashboard: {
@@ -413,6 +416,40 @@ describe("@prood/server Web-Standard app", () => {
             },
             listRevisions: async () => [],
             findRevisionById: async () => null,
+            listDeletedByWorkspace: async () => [],
+            restoreById: async () => null,
+            purgeById: async () => false,
+          },
+          taskComments: {
+            create: async () => {
+              throw new Error("not implemented");
+            },
+            findById: async () => null,
+            listByTask: async () => [],
+            updateWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
+            softDelete: async () => ({ ok: false, reason: "NOT_FOUND" }),
+          },
+          taskApprovals: {
+            create: async () => {
+              throw new Error("not implemented");
+            },
+            findById: async () => null,
+            findByIdForUpdate: async () => null,
+            listByTask: async () => [],
+            listByWorkspace: async () => [],
+            latestStatusByTaskIds: async () => new Map(),
+            decideWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
+            cancelWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
+          },
+          inboxItems: {
+            create: async () => {
+              throw new Error("not implemented");
+            },
+            findById: async () => null,
+            listByRecipient: async () => [],
+            countUnread: async () => 0,
+            markRead: async () => null,
+            markAllRead: async () => 0,
           },
           taskDependencies: {
             create: async () => {

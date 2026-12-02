@@ -6,6 +6,10 @@
  */
 export const shellJaMessages = {
   "app.name": "Prood",
+  "nav.home": "ホーム",
+  "nav.my-tasks": "自分のタスク",
+  "nav.inbox": "受信トレイ",
+  "nav.trash": "ゴミ箱",
   "nav.list": "一覧",
   "nav.board": "ボード",
   "nav.timeline": "タイムライン",
@@ -16,7 +20,6 @@ export const shellJaMessages = {
   "nav.settings": "設定",
   "nav.audit": "監査",
   "nav.searchShortcut": "⌘K",
-  "action.createTask": "タスクを作成",
   "auth.loading": "セッションを読み込み中...",
   "auth.signOutButton": "サインアウト",
   "auth.signingOut": "サインアウト中...",
@@ -36,8 +39,6 @@ export const shellJaMessages = {
   "aria.taskList": "タスク一覧",
   "aria.workspaceSelect": "ワークスペースを選択",
   "aria.projectList": "プロジェクト",
-  "task.count.one": "{count} 件のタスク",
-  "task.count.other": "{count} 件のタスク",
   "theme.light": "ライト",
   "theme.dark": "ダーク",
   "theme.toggleToDark": "ダークテーマに切り替える",

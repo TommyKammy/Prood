@@ -369,6 +369,33 @@ function dispatchTimelineRefresh(): void {
   }
 }
 
+function dispatchWorkbenchRefresh(): void {
+  if (typeof window !== "undefined") {
+    const EventCtor = window.Event ?? Event;
+    window.dispatchEvent(new EventCtor("prood:workbench-refresh"));
+  }
+}
+
+const WORKBENCH_REFRESH_EVENTS = new Set([
+  "task.restored",
+  "task.purged",
+  "note.restored",
+  "note.purged",
+  "task.deleted",
+  "task.updated",
+  "task.created",
+  "task.removed",
+]);
+
+function shouldRefreshWorkbench(eventType: string): boolean {
+  return (
+    eventType.startsWith("inbox.") ||
+    eventType.startsWith("task.approval.") ||
+    eventType.startsWith("task.comment.") ||
+    WORKBENCH_REFRESH_EVENTS.has(eventType)
+  );
+}
+
 function shouldRefreshTimelineDependencies(eventType: string): boolean {
   return (
     eventType === "task.dependency.created" ||
@@ -393,6 +420,9 @@ export function createShellRealtimeController(
     },
     onChange: (ev) => {
       host.pushPendingEvent(ev);
+      if (shouldRefreshWorkbench(ev.eventType)) {
+        dispatchWorkbenchRefresh();
+      }
       dispatchDashboardRefresh();
       if (shouldRefreshTimelineDependencies(ev.eventType)) {
         dispatchTimelineRefresh();
@@ -438,6 +468,7 @@ export function createShellRealtimeController(
       host.onResync?.();
       dispatchDashboardRefresh();
       dispatchTimelineRefresh();
+      dispatchWorkbenchRefresh();
       if (typeof document !== "undefined") {
         const EventCtor = document.defaultView?.Event ?? Event;
         document.dispatchEvent(new EventCtor("prood:admin-refresh"));

@@ -266,6 +266,10 @@ export function createTaskUseCases(
         selected.map((s) => s.task),
       ),
     ]);
+    const approvalStatuses = await repos.taskApprovals.latestStatusByTaskIds(
+      workspaceId,
+      selected.map((s) => s.task.id),
+    );
 
     return {
       ok: true,
@@ -279,6 +283,7 @@ export function createTaskUseCases(
           entry.task.assigneeId
             ? (assigneeNames.get(entry.task.assigneeId) ?? null)
             : undefined,
+          approvalStatuses.get(entry.task.id),
         ),
       })),
     };
@@ -819,6 +824,10 @@ export function createTaskUseCases(
       repos,
       filteredTasks,
     );
+    const approvalStatuses = await repos.taskApprovals.latestStatusByTaskIds(
+      project.workspaceId,
+      filteredTasks.map((task) => task.id),
+    );
 
     return {
       ok: true,
@@ -833,6 +842,7 @@ export function createTaskUseCases(
             t.assigneeId
               ? (assigneeNames.get(t.assigneeId) ?? null)
               : undefined,
+            approvalStatuses.get(t.id),
           ),
         ),
         filter: toAppliedTaskFilterDto(resolvedFilter.filter),
@@ -921,6 +931,10 @@ export function createTaskUseCases(
           repos.issueKeys.findNamespaceByProjectId(effectiveProject.id),
           resolveAssigneeDisplayNames(repos, [task]),
         ]);
+        const approvalStatuses = await repos.taskApprovals.latestStatusByTaskIds(
+          task.workspaceId,
+          [task.id],
+        );
 
         return {
           ok: true,
@@ -932,6 +946,7 @@ export function createTaskUseCases(
               issueKey,
               activeNamespace !== null,
               task.assigneeId ? (assigneeNames.get(task.assigneeId) ?? null) : undefined,
+              approvalStatuses.get(task.id),
             ),
           },
         };

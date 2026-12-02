@@ -693,6 +693,10 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
       ? await repos.issueKeys.findByTaskIds(collectedTasks.map((t) => t.id))
       : new Map<TaskPublicId, TaskIssueKeyView>();
     const assigneeNames = await resolveAssigneeDisplayNames(repos, collectedTasks);
+    const approvalStatuses = await repos.taskApprovals.latestStatusByTaskIds(
+      project.workspaceId,
+      collectedTasks.map((task) => task.id),
+    );
 
     return {
       contractVersion: CONTRACT_VERSION,
@@ -703,6 +707,7 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
           issueKeysByTaskId.get(t.id) ?? null,
           showKeys,
           t.assigneeId ? (assigneeNames.get(t.assigneeId) ?? null) : undefined,
+          approvalStatuses.get(t.id),
         ),
       ),
     };

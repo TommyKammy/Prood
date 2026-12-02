@@ -1,0 +1,2218 @@
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createRealtimeHub,
+  createSystemIdGenerator,
+  createWorkUseCases,
+} from "@prood/application";
+import type {
+  ApiErrorResponse,
+  CreateWorkspaceResponse,
+  DbDriverKind,
+  HomeSummaryResponse,
+  InboxItemResponse,
+  InboxListResponse,
+  MarkAllInboxReadResponse,
+  MarkInboxReadResponse,
+  MyTasksResponse,
+  NoteResponse,
+  ProjectResponse,
+  TaskApprovalListResponse,
+  TaskApprovalResponse,
+  TaskCommentListResponse,
+  TaskCommentResponse,
+  TaskResponse,
+  TrashListResponse,
+} from "@prood/contracts";
+import type { AuditActorContext, UserId } from "@prood/domain";
+import { createBetterAuthAdapter } from "@prood/integration-better-auth";
+import { createProodMcpServer } from "@prood/integration-fastmcp";
+import {
+  parseBackupKeyMaterial,
+  type KyselyBackedDatabaseClient,
+} from "@prood/persistence-common";
+import {
+  createPostgresDatabase,
+  createPostgresSchema,
+  dropPostgresSchema,
+  exportPostgresSchemaSnapshot,
+  importPostgresSchemaSnapshot,
+} from "@prood/persistence-postgres";
+import {
+  backupSqliteDatabase,
+  createSqliteDatabase,
+  restoreSqliteDatabase,
+} from "@prood/persistence-sqlite";
+import { createApp } from "@prood/server";
+
+const AUTH_SECRET = "prood-stage3-20-collaboration-secret-at-least-32";
+
+function targetDriver(): DbDriverKind {
+  const value = process.env.PROOD_TEST_DB;
+  if (value !== "sqlite" && value !== "postgres") {
+    throw new Error(
+      `PROOD_TEST_DB must be "sqlite" or "postgres" (received: ${String(value)})`,
+    );
+  }
+  return value;
+}
+
+class CookieJar {
+  private readonly cookies = new Map<string, string>();
+  updateFrom(res: Response): void {
+    for (const header of res.headers.getSetCookie()) {
+      const first = header.split(";")[0];
+      if (!first) continue;
+      const eq = first.indexOf("=");
+      if (eq <= 0) continue;
+      const name = first.slice(0, eq).trim();
+      const val = first.slice(eq + 1).trim();
+      if (!val) this.cookies.delete(name);
+      else this.cookies.set(name, val);
+    }
+  }
+  toHeader(): string {
+    return Array.from(this.cookies.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join("; ");
+  }
+}
+
+interface Harness {
+  driver: DbDriverKind;
+  db: KyselyBackedDatabaseClient;
+  app: ReturnType<typeof createApp>;
+  workUseCases: ReturnType<typeof createWorkUseCases>;
+  realtimeHub: ReturnType<typeof createRealtimeHub>;
+  clock: { now: () => Date; set: (iso: string) => void; advance: (ms: number) => void };
+  close(): Promise<void>;
+}
+
+const activeHarnesses: Harness[] = [];
+const extraTempDirs: string[] = [];
+const extraSchemas: string[] = [];
+const activeSseClients: SseClientHandle[] = [];
+
+afterEach(async () => {
+  for (const client of activeSseClients.splice(0)) {
+    client.close();
+  }
+  while (activeHarnesses.length > 0) {
+    await activeHarnesses.pop()!.close();
+  }
+  while (extraTempDirs.length > 0) {
+    rmSync(extraTempDirs.pop()!, { recursive: true, force: true });
+  }
+  if (targetDriver() === "postgres" && process.env.DATABASE_URL) {
+    while (extraSchemas.length > 0) {
+      await dropPostgresSchema(process.env.DATABASE_URL, extraSchemas.pop()!);
+    }
+  }
+});
+
+async function createHarness(): Promise<Harness> {
+  const driver = targetDriver();
+  let currentNow = new Date("2026-12-02T09:00:00.000Z");
+  const clock = {
+    now: () => new Date(currentNow.getTime()),
+    set: (iso: string) => {
+      currentNow = new Date(iso);
+    },
+    advance: (ms: number) => {
+      currentNow = new Date(currentNow.getTime() + ms);
+    },
+  };
+
+  let db: KyselyBackedDatabaseClient;
+  let tempDir: string | null = null;
+  let schemaName: string | null = null;
+
+  if (driver === "sqlite") {
+    tempDir = mkdtempSync(join(tmpdir(), "prood-20-sqlite-"));
+    db = createSqliteDatabase({ filePath: join(tempDir, "prood.sqlite") });
+  } else {
+    const databaseUrl = process.env.DATABASE_URL;
+    if (!databaseUrl) {
+      throw new Error("DATABASE_URL is required for PROOD_TEST_DB=postgres");
+    }
+    schemaName = `prood_20_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    await createPostgresSchema(databaseUrl, schemaName);
+    db = createPostgresDatabase({ connectionString: databaseUrl, schema: schemaName });
+  }
+
+  await db.migrate();
+  await db.uow.run(async (repos) => {
+    await repos.instanceSettings.update({
+      signupMode: "allowed_domains",
+      allowedDomains: ["example.com"],
+      updatedAt: clock.now().toISOString(),
+    });
+  });
+
+  const idGenerator = createSystemIdGenerator();
+  const auth = createBetterAuthAdapter({
+    db,
+    baseURL: "http://prood.test",
+    secret: AUTH_SECRET,
+    trustedOrigins: ["http://prood.test"],
+  });
+  const realtimeHub = createRealtimeHub();
+  const workUseCases = createWorkUseCases({
+    uow: db.uow,
+    idGenerator,
+    clock,
+    realtimeHub,
+  });
+  const app = createApp({
+    clock,
+    dbHealth: { driver, ping: () => db.ping() },
+    uow: db.uow,
+    idGenerator,
+    auth,
+    trustedOrigins: ["http://prood.test"],
+    realtimeHub,
+    realtime: { pollIntervalMs: 40, heartbeatIntervalMs: 15_000 },
+  });
+
+  const harness: Harness = {
+    driver,
+    db,
+    app,
+    workUseCases,
+    realtimeHub,
+    clock,
+    async close() {
+      await db.close();
+      if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+      if (schemaName && process.env.DATABASE_URL) {
+        await dropPostgresSchema(process.env.DATABASE_URL, schemaName);
+      }
+    },
+  };
+  activeHarnesses.push(harness);
+  return harness;
+}
+
+async function signUpUser(
+  app: ReturnType<typeof createApp>,
+  email: string,
+  name: string,
+): Promise<{ jar: CookieJar; userId: UserId }> {
+  const jar = new CookieJar();
+  const res = await app.request("http://prood.test/api/auth/sign-up/email", {
+    method: "POST",
+    headers: { origin: "http://prood.test", "content-type": "application/json" },
+    body: JSON.stringify({ email, password: "Password123!", name }),
+  });
+  expect(res.status).toBe(200);
+  jar.updateFrom(res);
+  const me = await app.request("http://prood.test/api/v1/me", {
+    headers: { cookie: jar.toHeader() },
+  });
+  expect(me.status).toBe(200);
+  const body = (await me.json()) as { user: { id: UserId } };
+  return { jar, userId: body.user.id };
+}
+
+interface ApiCallResult<T> {
+  status: number;
+  data: T;
+  raw: string;
+}
+
+async function api<T>(
+  h: Harness,
+  jar: CookieJar | null,
+  method: string,
+  path: string,
+  body?: unknown,
+  headers: Record<string, string> = {},
+): Promise<ApiCallResult<T>> {
+  const hasJson = body !== undefined;
+  const res = await h.app.request(`http://prood.test${path}`, {
+    method,
+    headers: {
+      origin: "http://prood.test",
+      ...(jar ? { cookie: jar.toHeader() } : {}),
+      ...(hasJson ? { "content-type": "application/json" } : {}),
+      ...headers,
+    },
+    ...(hasJson ? { body: JSON.stringify(body) } : {}),
+  });
+  const raw = await res.text();
+  return {
+    status: res.status,
+    raw,
+    data: (raw ? JSON.parse(raw) : null) as T,
+  };
+}
+
+async function createWorkspace(
+  h: Harness,
+  jar: CookieJar,
+  name: string,
+  timezone = "UTC",
+): Promise<string> {
+  const res = await api<CreateWorkspaceResponse>(h, jar, "POST", "/api/v1/workspaces", {
+    name,
+    timezone,
+  });
+  expect(res.status).toBe(201);
+  return res.data.workspace.id;
+}
+
+async function createProject(
+  h: Harness,
+  jar: CookieJar,
+  workspaceId: string,
+  name: string,
+  visibility: "workspace" | "private" = "workspace",
+): Promise<string> {
+  const res = await api<ProjectResponse>(
+    h,
+    jar,
+    "POST",
+    `/api/v1/workspaces/${workspaceId}/projects`,
+    { name, visibility, kind: "general" },
+  );
+  expect(res.status).toBe(201);
+  return res.data.project.id;
+}
+
+async function addWorkspaceMember(
+  h: Harness,
+  workspaceId: string,
+  userId: UserId,
+  role: "admin" | "member" | "viewer" = "member",
+): Promise<void> {
+  await h.db.uow.run(async (repos) => {
+    await repos.memberships.create({
+      id: createSystemIdGenerator().next("mbr"),
+      workspaceId: workspaceId as never,
+      userId,
+      role,
+      createdAt: h.clock.now().toISOString(),
+    });
+  });
+}
+
+async function addProjectMember(
+  h: Harness,
+  projectId: string,
+  userId: UserId,
+  role: "admin" | "member" | "viewer" = "member",
+): Promise<void> {
+  await h.db.uow.run(async (repos) => {
+    await repos.projects.upsertMembership({
+      id: createSystemIdGenerator().next("mbr"),
+      projectId: projectId as never,
+      userId,
+      role,
+      createdAt: h.clock.now().toISOString(),
+    });
+  });
+}
+
+async function createTask(
+  h: Harness,
+  jar: CookieJar,
+  projectId: string,
+  body: Record<string, unknown>,
+): Promise<TaskResponse["task"]> {
+  const res = await api<TaskResponse>(
+    h,
+    jar,
+    "POST",
+    `/api/v1/projects/${projectId}/tasks`,
+    body,
+  );
+  expect(res.status).toBe(201);
+  return res.data.task;
+}
+
+async function createNote(
+  h: Harness,
+  jar: CookieJar,
+  workspaceId: string,
+  body: Record<string, unknown> = {},
+): Promise<NoteResponse["note"]> {
+  const res = await api<NoteResponse>(
+    h,
+    jar,
+    "POST",
+    `/api/v1/workspaces/${workspaceId}/notes`,
+    body,
+  );
+  expect(res.status).toBe(201);
+  return res.data.note;
+}
+
+async function deleteTask(h: Harness, jar: CookieJar, taskId: string): Promise<void> {
+  const res = await api(h, jar, "DELETE", `/api/v1/tasks/${taskId}`);
+  expect(res.status).toBe(200);
+}
+
+async function deleteNote(h: Harness, jar: CookieJar, noteId: string): Promise<void> {
+  const res = await api(h, jar, "DELETE", `/api/v1/notes/${noteId}`, {});
+  expect(res.status).toBe(200);
+}
+
+interface ParsedSseFrame {
+  id: string | null;
+  event: string;
+  data: unknown;
+}
+
+interface SseClientHandle {
+  frames: ParsedSseFrame[];
+  waitForFrame(
+    predicate: (frame: ParsedSseFrame) => boolean,
+    label: string,
+    timeoutMs?: number,
+  ): Promise<ParsedSseFrame>;
+  close(): void;
+}
+
+async function connectSse(
+  h: Harness,
+  jar: CookieJar,
+  workspaceId: string,
+): Promise<SseClientHandle> {
+  const controller = new AbortController();
+  const res = await h.app.request(
+    `http://prood.test/api/v1/workspaces/${workspaceId}/events`,
+    {
+      method: "GET",
+      headers: {
+        accept: "text/event-stream",
+        cookie: jar.toHeader(),
+      },
+      signal: controller.signal,
+    },
+  );
+  expect(res.status).toBe(200);
+  expect(res.body).toBeTruthy();
+
+  const frames: ParsedSseFrame[] = [];
+  let closed = false;
+  const waiters: Array<() => void> = [];
+  const notify = () => {
+    for (const waiter of waiters.splice(0)) waiter();
+  };
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  void (async () => {
+    let buffer = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let index: number;
+        while ((index = buffer.indexOf("\n\n")) !== -1) {
+          const block = buffer.slice(0, index);
+          buffer = buffer.slice(index + 2);
+          if (!block.trim() || block.startsWith(":")) continue;
+          let id: string | null = null;
+          let event = "message";
+          const dataLines: string[] = [];
+          for (const line of block.split("\n")) {
+            if (line.startsWith(":")) continue;
+            const colon = line.indexOf(":");
+            const field = colon === -1 ? line : line.slice(0, colon);
+            const rawValue = colon === -1 ? "" : line.slice(colon + 1);
+            const value = rawValue.startsWith(" ") ? rawValue.slice(1) : rawValue;
+            if (field === "id") id = value;
+            else if (field === "event") event = value;
+            else if (field === "data") dataLines.push(value);
+          }
+          if (dataLines.length > 0) {
+            const rawData = dataLines.join("\n");
+            let parsed: unknown = rawData;
+            try {
+              parsed = JSON.parse(rawData);
+            } catch {
+              // Keep raw non-JSON frames.
+            }
+            frames.push({ id, event, data: parsed });
+            notify();
+          }
+        }
+      }
+    } catch {
+      // Expected when the subscription is aborted.
+    } finally {
+      closed = true;
+      notify();
+    }
+  })();
+
+  const handle: SseClientHandle = {
+    frames,
+    async waitForFrame(predicate, label, timeoutMs = 8000) {
+      const existing = frames.find(predicate);
+      if (existing) return existing;
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const hit = frames.find(predicate);
+        if (hit) return hit;
+        if (closed) throw new Error(`SSE closed before frame: ${label}`);
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 40);
+          waiters.push(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
+      throw new Error(`Timed out waiting for SSE frame: ${label}`);
+    },
+    close() {
+      controller.abort();
+      closed = true;
+      notify();
+    },
+  };
+  activeSseClients.push(handle);
+  return handle;
+}
+
+function expectNoForbiddenBudgetFields(raw: string): void {
+  expect(raw).not.toMatch(/portfolio/i);
+  expect(raw).not.toMatch(/investment/i);
+  expect(raw).not.toMatch(/budget/i);
+}
+
+describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_TEST_DB ?? "unset"})`, () => {
+  it("handles comment CRUD/idempotency/versioning/RBAC and mention inbox scoping", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "admin20@example.com", "Admin 20");
+    const member = await signUpUser(h.app, "member20@example.com", "Member 20");
+    const viewer = await signUpUser(h.app, "viewer20@example.com", "Viewer 20");
+    const outsider = await signUpUser(h.app, "outsider20@example.com", "Outsider 20");
+    const pmember = await signUpUser(h.app, "pmember20@example.com", "Private Member 20");
+    const stranger = await signUpUser(h.app, "stranger20@example.com", "Stranger 20");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+
+    const ws1 = await createWorkspace(h, admin.jar, "Collab WS 1", "Asia/Tokyo");
+    const ws2 = await createWorkspace(h, admin.jar, "Collab WS 2", "UTC");
+    await addWorkspaceMember(h, ws1, member.userId, "member");
+    await addWorkspaceMember(h, ws1, viewer.userId, "viewer");
+    await addWorkspaceMember(h, ws1, outsider.userId, "member");
+    await addWorkspaceMember(h, ws1, pmember.userId, "member");
+
+    const publicProject = await createProject(h, admin.jar, ws1, "Public Project");
+    const privateProject = await createProject(h, admin.jar, ws1, "Private Project", "private");
+    await addProjectMember(h, privateProject, pmember.userId, "member");
+    const ws2Project = await createProject(h, admin.jar, ws2, "Foreign Project");
+
+    const publicTask = await createTask(h, admin.jar, publicProject, { title: "Public Task" });
+    const privateTask = await createTask(h, admin.jar, privateProject, {
+      title: "CLASSIFIED_COLLAB_TASK",
+    });
+    const foreignTask = await createTask(h, admin.jar, ws2Project, { title: "Foreign Task" });
+
+    // Create + list comments, with mention resolution limited to project readers.
+    const createRes = await api<TaskCommentResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${publicTask.id}/comments`,
+      {
+        body: "Hello @member20@example.com and @viewer20@example.com, plus @outsider20 and @pmember20@example.com.",
+      },
+    );
+    expect(createRes.status).toBe(201);
+    const comment = createRes.data.comment;
+    expect(comment.body).toContain("@member20@example.com");
+    expect(new Set(comment.mentionedUserIds)).toEqual(
+      new Set([member.userId, viewer.userId, outsider.userId, pmember.userId]),
+    );
+    expect(comment.version).toBe(1);
+
+    const listRes = await api<TaskCommentListResponse>(
+      h,
+      viewer.jar,
+      "GET",
+      `/api/v1/tasks/${publicTask.id}/comments`,
+    );
+    expect(listRes.status).toBe(200);
+    expect(listRes.data.comments).toHaveLength(1);
+    expect(listRes.data.comments[0]!.id).toBe(comment.id);
+
+    // Viewer can read but never write comments.
+    const viewerCreate = await api<ApiErrorResponse>(
+      h,
+      viewer.jar,
+      "POST",
+      `/api/v1/tasks/${publicTask.id}/comments`,
+      { body: "viewer comment" },
+    );
+    expect(viewerCreate.status).toBe(403);
+    expect(viewerCreate.data.error.code).toBe("FORBIDDEN");
+
+    // Non-members and foreign-workspace task refs are indistinguishable from missing.
+    const outsiderCreate = await api<ApiErrorResponse>(
+      h,
+      stranger.jar,
+      "POST",
+      `/api/v1/tasks/${publicTask.id}/comments`,
+      { body: "stranger comment" },
+    );
+    expect(outsiderCreate.status).toBe(404);
+    const crossWorkspaceRead = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/tasks/${foreignTask.id}/comments?workspaceId=${ws1}`,
+    );
+    expect(crossWorkspaceRead.status).toBe(404);
+
+    // A workspace member without private project access gets 404 on the private task.
+    const memberPrivateRead = await api<ApiErrorResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/tasks/${privateTask.id}/comments`,
+    );
+    expect(memberPrivateRead.status).toBe(404);
+    expect(memberPrivateRead.raw).not.toContain("CLASSIFIED_COLLAB_TASK");
+
+    // Private mentions only resolve for explicit private-project members.
+    const privateCommentRes = await api<TaskCommentResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${privateTask.id}/comments`,
+      {
+        body: "Secret review for @pmember20@example.com, @member20@example.com and @viewer20@example.com",
+      },
+    );
+    expect(privateCommentRes.status).toBe(201);
+    expect(privateCommentRes.data.comment.mentionedUserIds).toEqual([pmember.userId]);
+
+    const pmemberInbox = await api<InboxListResponse>(
+      h,
+      pmember.jar,
+      "GET",
+      `/api/v1/workspaces/${ws1}/inbox`,
+    );
+    expect(pmemberInbox.status).toBe(200);
+    expect(pmemberInbox.data.items.map((item) => item.taskId)).toContain(privateTask.id);
+
+    for (const jar of [member.jar, viewer.jar, outsider.jar]) {
+      const inbox = await api<InboxListResponse>(
+        h,
+        jar,
+        "GET",
+        `/api/v1/workspaces/${ws1}/inbox`,
+      );
+      expect(inbox.status).toBe(200);
+      expect(inbox.raw).not.toContain("CLASSIFIED_COLLAB_TASK");
+      expect(
+        inbox.data.items.filter((item) => item.taskId === privateTask.id),
+      ).toHaveLength(0);
+    }
+
+    // Idempotent replay -> 200 idempotentReplay true; same key/different payload -> 409.
+    const idemBody = { body: "Idempotent comment body" };
+    const idem1 = await api<TaskCommentResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${publicTask.id}/comments`,
+      idemBody,
+      { "Idempotency-Key": "comment-idem-1" },
+    );
+    expect(idem1.status).toBe(201);
+    expect(idem1.data.idempotentReplay).toBe(false);
+    const idem2 = await api<TaskCommentResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${publicTask.id}/comments`,
+      idemBody,
+      { "Idempotency-Key": "comment-idem-1" },
+    );
+    expect(idem2.status).toBe(200);
+    expect(idem2.data.idempotentReplay).toBe(true);
+    expect(idem2.data.comment.id).toBe(idem1.data.comment.id);
+    const idemConflict = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${publicTask.id}/comments`,
+      { body: "Different body" },
+      { "Idempotency-Key": "comment-idem-1" },
+    );
+    expect(idemConflict.status).toBe(409);
+    expect(idemConflict.data.error.code).toBe("CONFLICT");
+
+    // Optimistic edit: stale expectedVersion -> 409 VERSION_CONFLICT.
+    const edit = await api<TaskCommentResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/tasks/${publicTask.id}/comments/${comment.id}`,
+      { body: "Edited body @member20@example.com", expectedVersion: 1 },
+    );
+    expect(edit.status).toBe(200);
+    expect(edit.data.comment.version).toBe(2);
+    expect(edit.data.comment.body).toBe("Edited body @member20@example.com");
+    const staleEdit = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/tasks/${publicTask.id}/comments/${comment.id}`,
+      { body: "Stale body", expectedVersion: 1 },
+    );
+    expect(staleEdit.status).toBe(409);
+    expect(staleEdit.data.error.code).toBe("VERSION_CONFLICT");
+
+    // Non-author non-admin cannot edit/delete another user's comment.
+    const memberComment = await api<TaskCommentResponse>(
+      h,
+      member.jar,
+      "POST",
+      `/api/v1/tasks/${publicTask.id}/comments`,
+      { body: "Member comment" },
+    );
+    expect(memberComment.status).toBe(201);
+    const memberCommentId = memberComment.data.comment.id;
+    const outsideEdit = await api<ApiErrorResponse>(
+      h,
+      outsider.jar,
+      "PATCH",
+      `/api/v1/tasks/${publicTask.id}/comments/${memberCommentId}`,
+      { body: "Hijacked", expectedVersion: 1 },
+    );
+    expect(outsideEdit.status).toBe(403);
+    const outsideDelete = await api<ApiErrorResponse>(
+      h,
+      outsider.jar,
+      "DELETE",
+      `/api/v1/tasks/${publicTask.id}/comments/${memberCommentId}`,
+    );
+    expect(outsideDelete.status).toBe(403);
+
+    // Logical delete removes the comment from subsequent listing; repeat -> 404.
+    const del = await api<TaskCommentResponse>(
+      h,
+      member.jar,
+      "DELETE",
+      `/api/v1/tasks/${publicTask.id}/comments/${memberCommentId}`,
+    );
+    expect(del.status).toBe(200);
+    expect(del.data.comment.deletedAt).not.toBeNull();
+    const afterDelete = await api<TaskCommentListResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/tasks/${publicTask.id}/comments`,
+    );
+    expect(afterDelete.data.comments.map((item) => item.id)).not.toContain(
+      memberCommentId,
+    );
+    const deleteAgain = await api<ApiErrorResponse>(
+      h,
+      member.jar,
+      "DELETE",
+      `/api/v1/tasks/${publicTask.id}/comments/${memberCommentId}`,
+    );
+    expect(deleteAgain.status).toBe(404);
+
+    // Inbox ownership, read management, and cross-user 404 isolation.
+    const memberInbox = await api<InboxListResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${ws1}/inbox`,
+    );
+    expect(memberInbox.status).toBe(200);
+    expect(memberInbox.data.unreadCount).toBeGreaterThan(0);
+    const mentionItem = memberInbox.data.items.find(
+      (item) => item.kind === "mention" && item.taskId === publicTask.id,
+    );
+    expect(mentionItem).toBeTruthy();
+
+    const detail = await api<InboxItemResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${ws1}/inbox/${mentionItem!.id}`,
+    );
+    expect(detail.status).toBe(200);
+    expect(detail.data.item.recipientUserId).toBe(member.userId);
+
+    const otherDetail = await api<ApiErrorResponse>(
+      h,
+      outsider.jar,
+      "GET",
+      `/api/v1/workspaces/${ws1}/inbox/${mentionItem!.id}`,
+    );
+    expect(otherDetail.status).toBe(404);
+    const otherRead = await api<ApiErrorResponse>(
+      h,
+      outsider.jar,
+      "POST",
+      `/api/v1/workspaces/${ws1}/inbox/${mentionItem!.id}/read`,
+    );
+    expect(otherRead.status).toBe(404);
+
+    const read = await api<MarkInboxReadResponse>(
+      h,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${ws1}/inbox/${mentionItem!.id}/read`,
+    );
+    expect(read.status).toBe(200);
+    expect(read.data.item.readAt).not.toBeNull();
+    const readAgain = await api<MarkInboxReadResponse>(
+      h,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${ws1}/inbox/${mentionItem!.id}/read`,
+    );
+    expect(readAgain.status).toBe(200);
+    expect(readAgain.data.unreadCount).toBe(read.data.unreadCount);
+
+    const readAll = await api<MarkAllInboxReadResponse>(
+      h,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${ws1}/inbox/read-all`,
+    );
+    expect(readAll.status).toBe(200);
+    expect(readAll.data.unreadCount).toBe(0);
+
+    // SSE: inbox.created/inbox.updated are delivered only to the recipient.
+    const memberSse = await connectSse(h, member.jar, ws1);
+    const outsiderSse = await connectSse(h, outsider.jar, ws1);
+    await memberSse.waitForFrame(
+      (frame) => (frame.data as { type?: string }).type === "ready",
+      "member ready",
+    );
+    await outsiderSse.waitForFrame(
+      (frame) => (frame.data as { type?: string }).type === "ready",
+      "outsider ready",
+    );
+
+    const sseComment = await api<TaskCommentResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${publicTask.id}/comments`,
+      { body: "SSE ping @member20@example.com" },
+    );
+    expect(sseComment.status).toBe(201);
+
+    const memberCreated = await memberSse.waitForFrame(
+      (frame) => {
+        const data = frame.data as { eventType?: string; recipientUserId?: string };
+        return (
+          data.eventType === "inbox.created" &&
+          data.recipientUserId === member.userId
+        );
+      },
+      "member inbox.created",
+    );
+    expect((memberCreated.data as { eventType: string }).eventType).toBe(
+      "inbox.created",
+    );
+
+    const newInboxItem = await api<InboxListResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${ws1}/inbox`,
+    );
+    const unreadItem = newInboxItem.data.items.find((item) => item.readAt === null);
+    expect(unreadItem).toBeTruthy();
+    const markRead = await api<MarkInboxReadResponse>(
+      h,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${ws1}/inbox/${unreadItem!.id}/read`,
+    );
+    expect(markRead.status).toBe(200);
+
+    const memberUpdated = await memberSse.waitForFrame(
+      (frame) => {
+        const data = frame.data as { eventType?: string; recipientUserId?: string };
+        return (
+          data.eventType === "inbox.updated" &&
+          data.recipientUserId === member.userId
+        );
+      },
+      "member inbox.updated",
+    );
+    expect((memberUpdated.data as { eventType: string }).eventType).toBe(
+      "inbox.updated",
+    );
+
+    // Ensure the outsider received no private inbox frames.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const leaked = outsiderSse.frames.filter((frame) => {
+      const data = frame.data as { eventType?: string; recipientUserId?: string };
+      return (
+        (data.eventType === "inbox.created" || data.eventType === "inbox.updated") &&
+        (data.recipientUserId === member.userId || data.recipientUserId === pmember.userId)
+      );
+    });
+    expect(leaked).toEqual([]);
+  });
+
+  it("enforces normal-task approval lifecycle and exactly one winner under concurrent decisions", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "admin20a@example.com", "Admin 20A");
+    const member = await signUpUser(h.app, "member20a@example.com", "Member 20A");
+    const viewer = await signUpUser(h.app, "viewer20a@example.com", "Viewer 20A");
+    const stranger = await signUpUser(h.app, "stranger20a@example.com", "Stranger 20A");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    const ws = await createWorkspace(h, admin.jar, "Approval WS");
+    await addWorkspaceMember(h, ws, member.userId, "member");
+    await addWorkspaceMember(h, ws, viewer.userId, "viewer");
+    const project = await createProject(h, admin.jar, ws, "Approval Project");
+    const task = await createTask(h, admin.jar, project, { title: "Needs Approval" });
+
+    const viewerRequest = await api<ApiErrorResponse>(
+      h,
+      viewer.jar,
+      "POST",
+      `/api/v1/tasks/${task.id}/approvals`,
+      { note: "viewer request" },
+    );
+    expect(viewerRequest.status).toBe(403);
+
+    const strangerRequest = await api<ApiErrorResponse>(
+      h,
+      stranger.jar,
+      "POST",
+      `/api/v1/tasks/${task.id}/approvals`,
+      { note: "stranger request" },
+    );
+    expect(strangerRequest.status).toBe(404);
+
+    const requested = await api<TaskApprovalResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${task.id}/approvals`,
+      { note: "Please review" },
+      { "Idempotency-Key": "approval-idem-1" },
+    );
+    expect(requested.status).toBe(201);
+    expect(requested.data.approval.status).toBe("pending");
+    expect(requested.data.approval.requestNote).toBe("Please review");
+    expect(requested.data.idempotentReplay).toBe(false);
+    expectNoForbiddenBudgetFields(requested.raw);
+
+    const replay = await api<TaskApprovalResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${task.id}/approvals`,
+      { note: "Please review" },
+      { "Idempotency-Key": "approval-idem-1" },
+    );
+    expect(replay.status).toBe(200);
+    expect(replay.data.idempotentReplay).toBe(true);
+    expect(replay.data.approval.id).toBe(requested.data.approval.id);
+
+    const conflict = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${task.id}/approvals`,
+      { note: "Different note" },
+      { "Idempotency-Key": "approval-idem-1" },
+    );
+    expect(conflict.status).toBe(409);
+
+    const listed = await api<TaskApprovalListResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/tasks/${task.id}/approvals`,
+    );
+    expect(listed.status).toBe(200);
+    expect(listed.data.approvals).toHaveLength(1);
+    expect(listed.data.approvals[0]!.status).toBe("pending");
+    expectNoForbiddenBudgetFields(listed.raw);
+
+    const taskPending = await api<TaskResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/tasks/${task.id}`,
+    );
+    expect(taskPending.status).toBe(200);
+    expect(taskPending.data.task.approvalStatus).toBe("pending");
+
+    // Concurrent approve/reject race: exactly one 200 winner, one 409 conflict.
+    const approvalId = requested.data.approval.id;
+    const [decisionA, decisionB] = await Promise.all([
+      api<TaskApprovalResponse | ApiErrorResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/tasks/${task.id}/approvals/${approvalId}/decide`,
+        { decision: "approved", note: "admin approves" },
+      ),
+      api<TaskApprovalResponse | ApiErrorResponse>(
+        h,
+        member.jar,
+        "POST",
+        `/api/v1/tasks/${task.id}/approvals/${approvalId}/decide`,
+        { decision: "rejected", note: "member rejects" },
+      ),
+    ]);
+    const statuses = [decisionA.status, decisionB.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+    const winner = decisionA.status === 200 ? decisionA : decisionB;
+    const loser = decisionA.status === 200 ? decisionB : decisionA;
+    expect((loser.data as ApiErrorResponse).error.code).toBe("CONFLICT");
+    const winnerStatus = (
+      winner.data as TaskApprovalResponse
+    ).approval.status;
+    expect(["approved", "rejected"]).toContain(winnerStatus);
+
+    const approvalsAfter = await api<TaskApprovalListResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/tasks/${task.id}/approvals`,
+    );
+    expect(approvalsAfter.data.approvals).toHaveLength(1);
+    expect(approvalsAfter.data.approvals[0]!.status).toBe(winnerStatus);
+    expect(approvalsAfter.data.approvals[0]!.version).toBe(2);
+    expect(approvalsAfter.data.approvals[0]!.decidedBy).not.toBeNull();
+
+    const taskAfter = await api<TaskResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/tasks/${task.id}`,
+    );
+    expect(taskAfter.data.task.approvalStatus).toBe(winnerStatus);
+
+    // Viewer cannot decide a pending approval.
+    const pendingAgain = await api<TaskApprovalResponse>(
+      h,
+      member.jar,
+      "POST",
+      `/api/v1/tasks/${task.id}/approvals`,
+      { note: "Second round" },
+    );
+    expect(pendingAgain.status).toBe(201);
+    const viewerDecision = await api<ApiErrorResponse>(
+      h,
+      viewer.jar,
+      "POST",
+      `/api/v1/tasks/${task.id}/approvals/${pendingAgain.data.approval.id}/decide`,
+      { decision: "approved" },
+    );
+    expect(viewerDecision.status).toBe(403);
+
+    // Requester may cancel; terminal approvals reject further decisions.
+    const cancelled = await api<TaskApprovalResponse>(
+      h,
+      member.jar,
+      "POST",
+      `/api/v1/tasks/${task.id}/approvals/${pendingAgain.data.approval.id}/cancel`,
+    );
+    expect(cancelled.status).toBe(200);
+    expect(cancelled.data.approval.status).toBe("cancelled");
+    const decideCancelled = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${task.id}/approvals/${pendingAgain.data.approval.id}/decide`,
+      { decision: "approved" },
+    );
+    expect(decideCancelled.status).toBe(409);
+
+    // A designated approver receives an approval_requested inbox notification.
+    const designated = await api<TaskApprovalResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${task.id}/approvals`,
+      { approverUserId: member.userId, note: "Member must review this" },
+    );
+    expect(designated.status).toBe(201);
+    const memberInbox = await api<InboxListResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${ws}/inbox`,
+    );
+    expect(memberInbox.status).toBe(200);
+    const approvalItem = memberInbox.data.items.find(
+      (item) =>
+        item.kind === "approval_requested" &&
+        item.approvalId === designated.data.approval.id,
+    );
+    expect(approvalItem).toBeTruthy();
+    const approvalDetail = await api<InboxItemResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${ws}/inbox/${approvalItem!.id}`,
+    );
+    expect(approvalDetail.status).toBe(200);
+    expect(approvalDetail.data.item.taskId).toBe(task.id);
+    const readApproval = await api<MarkInboxReadResponse>(
+      h,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${ws}/inbox/${approvalItem!.id}/read`,
+    );
+    expect(readApproval.status).toBe(200);
+    const readAllInbox = await api<MarkAllInboxReadResponse>(
+      h,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${ws}/inbox/read-all`,
+    );
+    expect(readAllInbox.status).toBe(200);
+    expect(readAllInbox.data.unreadCount).toBe(0);
+
+    // Activity contains comments, task updates, and approval events chronologically.
+    h.clock.advance(1000);
+    const updatedTask = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/tasks/${task.id}`,
+      { title: "Needs Approval (updated)", expectedVersion: task.version },
+    );
+    expect(updatedTask.status).toBe(200);
+    h.clock.advance(1000);
+    const activityComment = await api<TaskCommentResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${task.id}/comments`,
+      { body: "Activity comment @member20a@example.com" },
+    );
+    expect(activityComment.status).toBe(201);
+
+    const activity = await api<{
+      contractVersion: string;
+      taskId: string;
+      items: Array<{
+        eventType: string;
+        action: string;
+        actorUserId: string | null;
+        occurredAt: string;
+        details: Record<string, unknown>;
+      }>;
+    }>(h, member.jar, "GET", `/api/v1/tasks/${task.id}/activity`);
+    expect(activity.status).toBe(200);
+    expect(activity.data.taskId).toBe(task.id);
+    const types = activity.data.items.map((item) => item.eventType);
+    expect(types).toContain("task.comment.created");
+    expect(types).toContain("task.approval.requested");
+    expect(types).toContain("task.approval.decided");
+    expect(types).toContain("task.updated");
+    expect(types.every((type) => !type.endsWith(".denied"))).toBe(true);
+    for (let i = 1; i < activity.data.items.length; i += 1) {
+      expect(
+        activity.data.items[i - 1]!.occurredAt >= activity.data.items[i]!.occurredAt,
+      ).toBe(true);
+    }
+    const commentActivity = activity.data.items.find(
+      (item) => item.eventType === "task.comment.created",
+    );
+    expect(commentActivity?.actorUserId).toBe(admin.userId);
+    expect(commentActivity?.details.taskId).toBe(task.id);
+
+    // A task moved to a private project is invisible to non-members on all surfaces.
+    const privateProject = await createProject(
+      h,
+      admin.jar,
+      ws,
+      "Approval Private",
+      "private",
+    );
+    const privateTask = await createTask(h, admin.jar, privateProject, {
+      title: "PRIVATE_APPROVAL_TASK",
+    });
+    const privateApproval = await api<TaskApprovalResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${privateTask.id}/approvals`,
+      { note: "private" },
+    );
+    expect(privateApproval.status).toBe(201);
+    const privateRequest = await api<ApiErrorResponse>(
+      h,
+      member.jar,
+      "POST",
+      `/api/v1/tasks/${privateTask.id}/approvals`,
+      { note: "member should not request" },
+    );
+    expect(privateRequest.status).toBe(404);
+    for (const path of [
+      `/api/v1/tasks/${privateTask.id}/approvals`,
+      `/api/v1/tasks/${privateTask.id}/activity`,
+    ]) {
+      const res = await api<ApiErrorResponse>(h, member.jar, "GET", path);
+      expect(res.status).toBe(404);
+      expect(res.raw).not.toContain("PRIVATE_APPROVAL_TASK");
+    }
+  });
+
+  it("computes Inbox/My tasks/Home in the workspace IANA timezone without private leakage", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "admin20t@example.com", "Admin 20T");
+    const member = await signUpUser(h.app, "member20t@example.com", "Member 20T");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    // 15:30 UTC is still 2026-12-02 in Honolulu but already 2026-12-03 in Tokyo.
+    h.clock.set("2026-12-02T15:30:00.000Z");
+
+    const setupWorkspace = async (timezone: string, label: string) => {
+      const ws = await createWorkspace(h, admin.jar, label, timezone);
+      await addWorkspaceMember(h, ws, member.userId, "member");
+      const project = await createProject(h, admin.jar, ws, `${label} Public`);
+      const secret = await createProject(h, admin.jar, ws, `${label} Secret`, "private");
+      const completed = await createTask(h, admin.jar, project, {
+        title: `${label} Completed`,
+        assigneeId: member.userId,
+        dueOn: "2026-12-02",
+      });
+      const completedRes = await api<TaskResponse>(
+        h,
+        admin.jar,
+        "PATCH",
+        `/api/v1/tasks/${completed.id}`,
+        {
+          completedAt: "2026-12-02T10:00:00.000Z",
+          expectedVersion: completed.version,
+        },
+      );
+      expect(completedRes.status).toBe(200);
+      expect(completedRes.data.task.completedAt).not.toBeNull();
+      const overdue = await createTask(h, admin.jar, project, {
+        title: `${label} Overdue`,
+        assigneeId: member.userId,
+        dueOn: "2026-12-01",
+      });
+      const today = await createTask(h, admin.jar, project, {
+        title: `${label} Today`,
+        assigneeId: member.userId,
+        dueOn: timezone === "Pacific/Honolulu" ? "2026-12-02" : "2026-12-03",
+      });
+      const soon = await createTask(h, admin.jar, project, {
+        title: `${label} Soon`,
+        assigneeId: member.userId,
+        dueOn: "2026-12-05",
+      });
+      const secretTask = await createTask(h, admin.jar, secret, {
+        title: "CLASSIFIED_HOME_TASK",
+        assigneeId: member.userId,
+        dueOn: "2026-12-02",
+      });
+      return { ws, overdue, today, soon, secretTask, completed };
+    };
+
+    const honolulu = await setupWorkspace("Pacific/Honolulu", "Honolulu WS");
+    const tokyo = await setupWorkspace("Asia/Tokyo", "Tokyo WS");
+
+    const homeHnl = await api<HomeSummaryResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${honolulu.ws}/home`,
+    );
+    expect(homeHnl.status).toBe(200);
+    expect(homeHnl.data.timezone).toBe("Pacific/Honolulu");
+    expect(homeHnl.data.asOfDate).toBe("2026-12-02");
+    expect(homeHnl.data.myOverdueTasks.map((task) => task.id)).toEqual([
+      honolulu.overdue.id,
+    ]);
+    expect(homeHnl.data.myTasksDueSoon.map((task) => task.id).sort()).toEqual(
+      [honolulu.today.id, honolulu.soon.id].sort(),
+    );
+    expect(homeHnl.raw).not.toContain("CLASSIFIED_HOME_TASK");
+    expect(homeHnl.raw).not.toContain(honolulu.secretTask.id);
+    expectNoForbiddenBudgetFields(homeHnl.raw);
+
+    const myHnl = await api<MyTasksResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${honolulu.ws}/my-tasks`,
+    );
+    expect(myHnl.status).toBe(200);
+    expect(myHnl.data.timezone).toBe("Pacific/Honolulu");
+    expect(myHnl.data.asOfDate).toBe("2026-12-02");
+    expect(myHnl.data.tasks.every((task) => task.id !== honolulu.secretTask.id)).toBe(
+      true,
+    );
+    expect(myHnl.raw).not.toContain("CLASSIFIED_HOME_TASK");
+
+    const homeTky = await api<HomeSummaryResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${tokyo.ws}/home`,
+    );
+    expect(homeTky.status).toBe(200);
+    expect(homeTky.data.timezone).toBe("Asia/Tokyo");
+    expect(homeTky.data.asOfDate).toBe("2026-12-03");
+    // Honolulu's overdue/today tasks belong to a different workspace and never leak.
+    expect(homeTky.data.myOverdueTasks.map((task) => task.id)).toEqual([
+      tokyo.overdue.id,
+    ]);
+    expect(homeTky.raw).not.toContain("Honolulu WS");
+    expect(homeTky.raw).not.toContain("CLASSIFIED_HOME_TASK");
+
+    const myTky = await api<MyTasksResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${tokyo.ws}/my-tasks`,
+    );
+    expect(myTky.data.asOfDate).toBe("2026-12-03");
+    expect(myTky.data.tasks.map((task) => task.id).sort()).toEqual(
+      [
+        tokyo.overdue.id,
+        tokyo.today.id,
+        tokyo.soon.id,
+        tokyo.completed.id,
+      ].sort(),
+    );
+
+    const explicitDate = await api<MyTasksResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${tokyo.ws}/my-tasks?asOfDate=2026-12-02`,
+    );
+    expect(explicitDate.status).toBe(200);
+    expect(explicitDate.data.asOfDate).toBe("2026-12-02");
+
+    const invalidDate = await api<ApiErrorResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${tokyo.ws}/my-tasks?asOfDate=2026-13-99`,
+    );
+    expect(invalidDate.status).toBe(400);
+
+    const nonMember = await api<ApiErrorResponse>(
+      h,
+      (await signUpUser(h.app, "nobody20t@example.com", "Nobody 20T")).jar,
+      "GET",
+      `/api/v1/workspaces/${tokyo.ws}/my-tasks`,
+    );
+    expect(nonMember.status).toBe(403);
+  });
+
+  it("filters, restores and purges trashed tasks/notes with parent-child batches and RBAC", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "admin20tr@example.com", "Admin 20TR");
+    const viewer = await signUpUser(h.app, "viewer20tr@example.com", "Viewer 20TR");
+    const member = await signUpUser(h.app, "member20tr@example.com", "Member 20TR");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    const ws = await createWorkspace(h, admin.jar, "Trash WS");
+    await addWorkspaceMember(h, ws, viewer.userId, "viewer");
+    await addWorkspaceMember(h, ws, member.userId, "member");
+    const project = await createProject(h, admin.jar, ws, "Trash Project");
+    const privateProject = await createProject(
+      h,
+      admin.jar,
+      ws,
+      "Trash Private Project",
+      "private",
+    );
+
+    const parent = await createTask(h, admin.jar, project, { title: "Trash Parent" });
+    const child = await createTask(h, admin.jar, project, {
+      title: "Trash Child",
+      parentTaskId: parent.id,
+      inheritParentProject: true,
+    });
+    const liveTask = await createTask(h, admin.jar, project, { title: "Live Task" });
+    const purgeTask = await createTask(h, admin.jar, project, { title: "Purge Task" });
+    const privateTask = await createTask(h, admin.jar, privateProject, {
+      title: "PRIVATE_TRASH_TASK",
+    });
+    const noteDeleted = await createNote(h, admin.jar, ws, {
+      title: "Deleted Note",
+      projectId: project,
+    });
+    const noteLive = await createNote(h, admin.jar, ws, {
+      title: "Live Note",
+      projectId: project,
+    });
+
+    h.clock.advance(1000);
+    await deleteTask(h, admin.jar, parent.id);
+    h.clock.advance(1000);
+    await deleteTask(h, admin.jar, privateTask.id);
+    h.clock.advance(1000);
+    await deleteNote(h, admin.jar, noteDeleted.id);
+
+    const adminTrash = await api<TrashListResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/workspaces/${ws}/trash`,
+    );
+    expect(adminTrash.status).toBe(200);
+    const adminTrashIds = adminTrash.data.items.map((item) => item.id);
+    expect(adminTrashIds).toContain(parent.id);
+    expect(adminTrashIds).toContain(child.id);
+    expect(adminTrashIds).toContain(noteDeleted.id);
+    expect(adminTrashIds).toContain(privateTask.id);
+    expect(adminTrashIds).not.toContain(liveTask.id);
+    expect(adminTrashIds).not.toContain(noteLive.id);
+    expect(
+      adminTrash.data.items.find((item) => item.id === child.id)?.projectId,
+    ).toBe(project);
+
+    const viewerTrash = await api<TrashListResponse>(
+      h,
+      viewer.jar,
+      "GET",
+      `/api/v1/workspaces/${ws}/trash`,
+    );
+    expect(viewerTrash.status).toBe(200);
+    expect(viewerTrash.raw).not.toContain("PRIVATE_TRASH_TASK");
+    expect(viewerTrash.data.items.every((item) => item.id !== privateTask.id)).toBe(true);
+    const viewerTaskItem = viewerTrash.data.items.find((item) => item.id === parent.id);
+    expect(viewerTaskItem?.canRestore).toBe(false);
+    expect(viewerTaskItem?.canPurge).toBe(false);
+    const viewerNoteItem = viewerTrash.data.items.find(
+      (item) => item.id === noteDeleted.id,
+    );
+    expect(viewerNoteItem?.canRestore).toBe(false);
+    expect(viewerNoteItem?.canPurge).toBe(false);
+
+    const memberTrash = await api<TrashListResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${ws}/trash`,
+    );
+    expect(memberTrash.status).toBe(200);
+    expect(memberTrash.raw).not.toContain("PRIVATE_TRASH_TASK");
+    expect(memberTrash.data.items.every((item) => item.id !== privateTask.id)).toBe(true);
+
+    const viewerRestore = await api<ApiErrorResponse>(
+      h,
+      viewer.jar,
+      "POST",
+      `/api/v1/workspaces/${ws}/trash/task/${parent.id}/restore`,
+    );
+    expect(viewerRestore.status).toBe(403);
+    const viewerPurge = await api<ApiErrorResponse>(
+      h,
+      viewer.jar,
+      "DELETE",
+      `/api/v1/workspaces/${ws}/trash/task/${parent.id}`,
+    );
+    expect(viewerPurge.status).toBe(403);
+
+    const memberPrivateRestore = await api<ApiErrorResponse>(
+      h,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${ws}/trash/task/${privateTask.id}/restore`,
+    );
+    expect(memberPrivateRestore.status).toBe(404);
+    const memberPrivatePurge = await api<ApiErrorResponse>(
+      h,
+      member.jar,
+      "DELETE",
+      `/api/v1/workspaces/${ws}/trash/task/${privateTask.id}`,
+    );
+    expect(memberPrivatePurge.status).toBe(404);
+
+    // Active items cannot be purged.
+    const purgeLiveTask = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "DELETE",
+      `/api/v1/workspaces/${ws}/trash/task/${liveTask.id}`,
+    );
+    expect(purgeLiveTask.status).toBe(409);
+    const purgeLiveNote = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "DELETE",
+      `/api/v1/workspaces/${ws}/trash/note/${noteLive.id}`,
+    );
+    expect(purgeLiveNote.status).toBe(409);
+
+    // Restoring the parent restores the whole same-batch subtree.
+    const restoreParent = await api(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${ws}/trash/task/${parent.id}/restore`,
+    );
+    expect(restoreParent.status).toBe(200);
+    const afterRestore = await api<TrashListResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/workspaces/${ws}/trash`,
+    );
+    expect(afterRestore.data.items.map((item) => item.id)).not.toContain(parent.id);
+    expect(afterRestore.data.items.map((item) => item.id)).not.toContain(child.id);
+    const projectTasks = await api<{ tasks: Array<{ id: string }> }>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/projects/${project}/tasks`,
+    );
+    expect(projectTasks.status).toBe(200);
+    expect(projectTasks.data.tasks.map((t) => t.id)).toEqual(
+      expect.arrayContaining([parent.id, child.id]),
+    );
+
+    // Note restore -> normal list; delete and purge -> restore 404.
+    const restoreNote = await api(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${ws}/trash/note/${noteDeleted.id}/restore`,
+    );
+    expect(restoreNote.status).toBe(200);
+    const notesAfterRestore = await api<{ notes: Array<{ id: string }> }>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/workspaces/${ws}/notes`,
+    );
+    expect(notesAfterRestore.data.notes.map((note) => note.id)).toContain(
+      noteDeleted.id,
+    );
+    h.clock.advance(1000);
+    await deleteNote(h, admin.jar, noteDeleted.id);
+    const purgeNote = await api(
+      h,
+      admin.jar,
+      "DELETE",
+      `/api/v1/workspaces/${ws}/trash/note/${noteDeleted.id}`,
+    );
+    expect(purgeNote.status).toBe(200);
+    const restorePurgedNote = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${ws}/trash/note/${noteDeleted.id}/restore`,
+    );
+    expect(restorePurgedNote.status).toBe(404);
+    const getPurgedNote = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/notes/${noteDeleted.id}`,
+    );
+    expect(getPurgedNote.status).toBe(404);
+
+    // Task purge -> restore and read both 404.
+    h.clock.advance(1000);
+    await deleteTask(h, admin.jar, purgeTask.id);
+    const purgeTaskRes = await api(
+      h,
+      admin.jar,
+      "DELETE",
+      `/api/v1/workspaces/${ws}/trash/task/${purgeTask.id}`,
+    );
+    expect(purgeTaskRes.status).toBe(200);
+    const restorePurgedTask = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${ws}/trash/task/${purgeTask.id}/restore`,
+    );
+    expect(restorePurgedTask.status).toBe(404);
+    const getPurgedTask = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/tasks/${purgeTask.id}`,
+    );
+    expect(getPurgedTask.status).toBe(404);
+  });
+
+  it("immediately hides inbox items and returns 404 after target access is revoked", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "admin20r@example.com", "Admin 20R");
+    const member = await signUpUser(h.app, "member20r@example.com", "Member 20R");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    const ws = await createWorkspace(h, admin.jar, "Revocation WS");
+    await addWorkspaceMember(h, ws, member.userId, "member");
+    const publicProject = await createProject(h, admin.jar, ws, "Revocation Public");
+    const privateProject = await createProject(
+      h,
+      admin.jar,
+      ws,
+      "Revocation Private",
+      "private",
+    );
+    const memberProject = await createProject(
+      h,
+      admin.jar,
+      ws,
+      "Member Private",
+      "private",
+    );
+    await addProjectMember(h, memberProject, member.userId, "member");
+
+    const moveTask = await createTask(h, admin.jar, publicProject, {
+      title: "Will Move Private",
+    });
+    const memberTask = await createTask(h, admin.jar, memberProject, {
+      title: "Will Lose Membership",
+    });
+
+    const moveComment = await api<TaskCommentResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${moveTask.id}/comments`,
+      { body: "Ping @member20r@example.com before the move" },
+    );
+    expect(moveComment.status).toBe(201);
+    const memberComment = await api<TaskCommentResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${memberTask.id}/comments`,
+      { body: "Ping @member20r@example.com before removal" },
+    );
+    expect(memberComment.status).toBe(201);
+
+    const before = await api<InboxListResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${ws}/inbox`,
+    );
+    expect(before.status).toBe(200);
+    const moveItem = before.data.items.find((item) => item.taskId === moveTask.id);
+    const memberItem = before.data.items.find(
+      (item) => item.taskId === memberTask.id,
+    );
+    expect(moveItem).toBeTruthy();
+    expect(memberItem).toBeTruthy();
+
+    const moveRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/tasks/${moveTask.id}`,
+      { projectId: privateProject, expectedVersion: moveTask.version },
+    );
+    expect(moveRes.status).toBe(200);
+
+    const afterMove = await api<InboxListResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${ws}/inbox`,
+    );
+    expect(afterMove.data.items.every((item) => item.taskId !== moveTask.id)).toBe(
+      true,
+    );
+    const moveDetail = await api<ApiErrorResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${ws}/inbox/${moveItem!.id}`,
+    );
+    expect(moveDetail.status).toBe(404);
+    const moveRead = await api<ApiErrorResponse>(
+      h,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${ws}/inbox/${moveItem!.id}/read`,
+    );
+    // Marking a revoked item read must never mutate or leak it.
+    expect(moveRead.status).toBe(404);
+
+    await h.db.uow.run(async (repos) => {
+      await repos.projects.deleteMembership(memberProject as never, member.userId);
+    });
+    const afterRemoval = await api<InboxListResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${ws}/inbox`,
+    );
+    expect(
+      afterRemoval.data.items.every((item) => item.taskId !== memberTask.id),
+    ).toBe(true);
+    const memberDetail = await api<ApiErrorResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${ws}/inbox/${memberItem!.id}`,
+    );
+    expect(memberDetail.status).toBe(404);
+
+    // Re-granting access makes the existing notification visible again, proving
+    // visibility is computed live rather than by deleting inbox rows.
+    await addProjectMember(h, memberProject, member.userId, "member");
+    const afterRegrant = await api<InboxListResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${ws}/inbox`,
+    );
+    expect(
+      afterRegrant.data.items.some((item) => item.taskId === memberTask.id),
+    ).toBe(true);
+  });
+
+  it("exposes symmetric MCP tools for comments, approvals, inbox, trash, members, activity and task mutations", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "mcp20@example.com", "MCP Admin 20");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    const ws = await createWorkspace(h, admin.jar, "MCP WS 20");
+    const projectA = await createProject(h, admin.jar, ws, "MCP Project A");
+    const projectB = await createProject(h, admin.jar, ws, "MCP Project B");
+    const task1 = await createTask(h, admin.jar, projectA, { title: "MCP Task 1" });
+    const task2 = await createTask(h, admin.jar, projectA, { title: "MCP Task 2" });
+    const note1 = await createNote(h, admin.jar, ws, {
+      title: "MCP Note 1",
+      projectId: projectA,
+    });
+    const note2 = await createNote(h, admin.jar, ws, {
+      title: "MCP Note 2",
+      projectId: projectA,
+    });
+    const trashTask1 = await createTask(h, admin.jar, projectA, {
+      title: "MCP Trash Task 1",
+    });
+    const trashTask2 = await createTask(h, admin.jar, projectA, {
+      title: "MCP Trash Task 2",
+    });
+
+    const identityRow = await h.db.kysely
+      .selectFrom("auth_identities")
+      .select("auth_subject")
+      .where("user_id", "=", admin.userId)
+      .executeTakeFirstOrThrow();
+
+    const mcp = createProodMcpServer({
+      resource: "http://prood.test/mcp",
+      trustedOrigins: ["http://prood.test"],
+      uow: h.db.uow,
+      idGenerator: createSystemIdGenerator(),
+      clock: h.clock,
+      tokenVerifier: {
+        verifyBearerToken: async () => ({
+          ok: true as const,
+          token: {
+            subject: identityRow.auth_subject,
+            clientId: "mcp-collab-test-client",
+            scopes: ["prood:read", "prood:write", "prood:whoami"],
+            audience: "http://prood.test/mcp",
+            issuer: "http://prood.test",
+            expiresAt: Math.floor(h.clock.now().getTime() / 1000) + 3600,
+            email: "mcp20@example.com",
+            emailVerified: true,
+            name: "MCP Admin 20",
+          },
+        }),
+        getProtectedResourceMetadata: () => ({}),
+        getAuthorizationServerMetadata: async () => ({}),
+      },
+    });
+
+    const initRes = await mcp.handleRequest(
+      new Request("http://prood.test/mcp", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-token",
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+            clientInfo: { name: "test", version: "1.0" },
+          },
+        }),
+      }),
+    );
+    expect(initRes.status).toBe(200);
+    const sessionId = initRes.headers.get("mcp-session-id")!;
+    expect(sessionId).toBeTruthy();
+
+    let requestId = 2;
+    const callTool = async (name: string, args: Record<string, unknown>) => {
+      const res = await mcp.handleRequest(
+        new Request("http://prood.test/mcp", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer test-token",
+            "mcp-session-id": sessionId,
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: requestId++,
+            method: "tools/call",
+            params: { name, arguments: args },
+          }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      const raw = await res.text();
+      const dataLine = raw.split("\n").find((line) => line.startsWith("data: "));
+      const rpc = JSON.parse(dataLine ? dataLine.slice(6) : raw) as {
+        result?: { isError?: boolean; content: Array<{ text: string }> };
+      };
+      const text = rpc.result?.content[0]?.text ?? raw;
+      let payload: Record<string, unknown>;
+      try {
+        payload = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        throw new Error(`MCP tool ${name} returned non-JSON: ${text}`);
+      }
+      return { isError: Boolean(rpc.result?.isError), payload };
+    };
+
+    const emptyComments = await callTool("list_task_comments", { taskRef: task1.id });
+    expect(emptyComments.isError).toBe(false);
+    expect(emptyComments.payload.comments).toEqual([]);
+
+    const createdComment = await callTool("create_task_comment", {
+      taskRef: task1.id,
+      body: "MCP comment @mcp20@example.com",
+      idempotencyKey: "mcp-comment-1",
+    });
+    expect(createdComment.isError).toBe(false);
+    const mcpComment = createdComment.payload.comment as {
+      id: string;
+      version: number;
+      mentionedUserIds: string[];
+    };
+    expect(mcpComment.mentionedUserIds).toEqual([admin.userId]);
+
+    const listedComments = await callTool("list_task_comments", {
+      taskRef: task1.id,
+    });
+    expect(
+      (
+        listedComments.payload.comments as Array<{ id: string }>
+      )[0]!.id,
+    ).toBe(mcpComment.id);
+
+    const updatedComment = await callTool("update_task_comment", {
+      taskRef: task1.id,
+      commentId: mcpComment.id,
+      body: "MCP comment updated",
+      expectedVersion: 1,
+    });
+    expect(updatedComment.isError).toBe(false);
+    expect(
+      (updatedComment.payload.comment as { version: number }).version,
+    ).toBe(2);
+
+    const deletedComment = await callTool("delete_task_comment", {
+      taskRef: task1.id,
+      commentId: mcpComment.id,
+    });
+    expect(deletedComment.isError).toBe(false);
+    expect(
+      (deletedComment.payload.comment as { deletedAt: string | null }).deletedAt,
+    ).not.toBeNull();
+
+    const emptyApprovals = await callTool("list_task_approvals", {
+      taskRef: task1.id,
+    });
+    expect(emptyApprovals.isError).toBe(false);
+    expect(emptyApprovals.payload.approvals).toEqual([]);
+
+    const requestedApproval = await callTool("request_task_approval", {
+      taskRef: task1.id,
+      approverUserId: admin.userId,
+      note: "MCP approval please",
+      idempotencyKey: "mcp-approval-1",
+    });
+    expect(requestedApproval.isError).toBe(false);
+    const approval = requestedApproval.payload.approval as {
+      id: string;
+      status: string;
+      version: number;
+    };
+    expect(approval.status).toBe("pending");
+
+    const listedApprovals = await callTool("list_task_approvals", {
+      taskRef: task1.id,
+    });
+    expect(
+      (listedApprovals.payload.approvals as Array<{ id: string }>)[0]!.id,
+    ).toBe(approval.id);
+
+    const decided = await callTool("decide_task_approval", {
+      taskRef: task1.id,
+      approvalId: approval.id,
+      decision: "approved",
+      note: "MCP approved",
+    });
+    expect(decided.isError).toBe(false);
+    expect(
+      (decided.payload.approval as { status: string }).status,
+    ).toBe("approved");
+
+    const completed = await callTool("complete_task", { taskRef: task2.id });
+    expect(completed.isError).toBe(false);
+    expect(
+      (completed.payload.task as { completedAt: string | null }).completedAt,
+    ).not.toBeNull();
+
+    const moved = await callTool("move_task", {
+      taskRef: task2.id,
+      projectId: projectB,
+    });
+    expect(moved.isError).toBe(false);
+    expect((moved.payload.task as { projectId: string }).projectId).toBe(
+      projectB,
+    );
+
+    h.clock.advance(1000);
+    await deleteTask(h, admin.jar, trashTask1.id);
+    await deleteTask(h, admin.jar, trashTask2.id);
+    await deleteNote(h, admin.jar, note1.id);
+    await deleteNote(h, admin.jar, note2.id);
+
+    const trash = await callTool("list_trash", { workspaceId: ws });
+    expect(trash.isError).toBe(false);
+    const trashItems = trash.payload.items as Array<{
+      id: string;
+      itemType: string;
+    }>;
+    expect(trashItems.map((item) => item.id).sort()).toEqual(
+      [trashTask1.id, trashTask2.id, note1.id, note2.id].sort(),
+    );
+    expect(trashItems.map((item) => item.itemType).sort()).toEqual([
+      "note",
+      "note",
+      "task",
+      "task",
+    ]);
+
+    const restoreTask = await callTool("restore_trash_item", {
+      workspaceId: ws,
+      itemType: "task",
+      itemId: trashTask1.id,
+    });
+    expect(restoreTask.isError).toBe(false);
+    expect(restoreTask.payload).toMatchObject({
+      itemType: "task",
+      id: trashTask1.id,
+      restored: true,
+    });
+
+    const restoreNote = await callTool("restore_trash_item", {
+      workspaceId: ws,
+      itemType: "note",
+      itemId: note1.id,
+    });
+    expect(restoreNote.isError).toBe(false);
+    expect(restoreNote.payload).toMatchObject({
+      itemType: "note",
+      id: note1.id,
+      restored: true,
+    });
+
+    const purgeTask = await callTool("purge_trash_item", {
+      workspaceId: ws,
+      itemType: "task",
+      itemId: trashTask2.id,
+    });
+    expect(purgeTask.isError).toBe(false);
+    expect(purgeTask.payload).toMatchObject({
+      itemType: "task",
+      id: trashTask2.id,
+      purged: true,
+    });
+
+    const purgeNote = await callTool("purge_trash_item", {
+      workspaceId: ws,
+      itemType: "note",
+      itemId: note2.id,
+    });
+    expect(purgeNote.isError).toBe(false);
+    expect(purgeNote.payload).toMatchObject({
+      itemType: "note",
+      id: note2.id,
+      purged: true,
+    });
+
+    const trashAfter = await callTool("list_trash", { workspaceId: ws });
+    expect(trashAfter.payload.items).toEqual([]);
+
+    const workspaceMembers = await callTool("list_workspace_members", {
+      workspaceId: ws,
+    });
+    expect(workspaceMembers.isError).toBe(false);
+    expect(
+      (
+        workspaceMembers.payload.members as Array<{ userId: string }>
+      ).some((member) => member.userId === admin.userId),
+    ).toBe(true);
+
+    const projectMembers = await callTool("list_project_members", {
+      projectId: projectA,
+    });
+    expect(projectMembers.isError).toBe(false);
+    expect(
+      (
+        projectMembers.payload.members as Array<{ userId?: string; id?: string }>
+      ).some(
+        (member) =>
+          member.userId === admin.userId || member.id === admin.userId,
+      ),
+    ).toBe(true);
+
+    const inbox = await callTool("list_inbox", { workspaceId: ws });
+    expect(inbox.isError).toBe(false);
+    const inboxItems = inbox.payload.items as Array<{
+      id: string;
+      readAt: string | null;
+    }>;
+    expect(inboxItems.length).toBeGreaterThan(0);
+    const unreadInbox = inboxItems.find((item) => item.readAt === null);
+    expect(unreadInbox).toBeTruthy();
+    const markedRead = await callTool("mark_inbox_read", {
+      workspaceId: ws,
+      inboxItemId: unreadInbox!.id,
+    });
+    expect(markedRead.isError).toBe(false);
+    expect(
+      (markedRead.payload.item as { readAt: string | null }).readAt,
+    ).not.toBeNull();
+
+    const activity = await callTool("list_task_activity", { taskRef: task1.id });
+    expect(activity.isError).toBe(false);
+    const activityTypes = (
+      activity.payload.items as Array<{ eventType: string }>
+    ).map((item) => item.eventType);
+    expect(activityTypes).toContain("task.comment.created");
+    expect(activityTypes).toContain("task.comment.updated");
+    expect(activityTypes).toContain("task.comment.deleted");
+    expect(activityTypes).toContain("task.approval.requested");
+    expect(activityTypes).toContain("task.approval.decided");
+  });
+
+  it("migrates v17 to v18 and preserves collaboration tables across encrypted backup/restore", async () => {
+    const driver = targetDriver();
+    const keyMaterial = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
+    const idGen = createSystemIdGenerator();
+    const wsId = idGen.next("wks");
+    const prjId = idGen.next("prj");
+    const usrId = idGen.next("usr");
+    const tskId = idGen.next("tsk");
+    const cmtId = idGen.next("cmt");
+    const aprId = idGen.next("apr");
+    const ibxId = idGen.next("ibx");
+    const nowIso = "2026-12-02T09:00:00.000Z";
+
+    const seed = async (db: KyselyBackedDatabaseClient) => {
+      await db.uow.run(async (repos) => {
+        await repos.users.create({
+          id: usrId,
+          email: "mig20@example.com",
+          displayName: "Migration User 20",
+          createdAt: nowIso,
+        });
+        await repos.workspaces.create({
+          id: wsId,
+          slug: "mig-20",
+          name: "Migration 20",
+          createdAt: nowIso,
+        });
+        await repos.projects.create({
+          id: prjId,
+          workspaceId: wsId,
+          kind: "general",
+          visibility: "workspace",
+          name: "Collab Migration",
+          description: "",
+          createdAt: nowIso,
+        });
+        await repos.tasks.create({
+          id: tskId,
+          workspaceId: wsId,
+          projectId: prjId,
+          parentTaskId: null,
+          statusId: null,
+          title: "Migrated Collab Task",
+          description: "",
+          assigneeId: usrId,
+          createdBy: usrId,
+          startOn: null,
+          dueOn: "2026-12-05",
+          position: 0,
+          sortOrder: "a0",
+          createdAt: nowIso,
+        });
+        await repos.taskComments.create({
+          id: cmtId,
+          workspaceId: wsId,
+          taskId: tskId,
+          authorUserId: usrId,
+          body: "Migrated @mig20@example.com comment",
+          mentionedUserIds: [usrId],
+          createdAt: nowIso,
+        });
+        await repos.taskApprovals.create({
+          id: aprId,
+          workspaceId: wsId,
+          taskId: tskId,
+          requestedBy: usrId,
+          approverUserId: usrId,
+          requestNote: "Migrated approval",
+          createdAt: nowIso,
+        });
+        await repos.inboxItems.create({
+          id: ibxId,
+          workspaceId: wsId,
+          recipientUserId: usrId,
+          kind: "mention",
+          actorUserId: usrId,
+          projectId: prjId,
+          taskId: tskId,
+          commentId: cmtId,
+          approvalId: aprId,
+          title: "Migrated inbox",
+          bodyPreview: "Migrated preview",
+          createdAt: nowIso,
+        });
+      });
+    };
+
+    const verify = async (db: KyselyBackedDatabaseClient) => {
+      await db.uow.run(async (repos) => {
+        const comment = await repos.taskComments.findById(cmtId);
+        expect(comment?.body).toBe("Migrated @mig20@example.com comment");
+        expect(comment?.mentionedUserIds).toEqual([usrId]);
+        const approval = await repos.taskApprovals.findById(aprId);
+        expect(approval?.status).toBe("pending");
+        expect(approval?.requestNote).toBe("Migrated approval");
+        const inbox = await repos.inboxItems.findById(ibxId);
+        expect(inbox?.recipientUserId).toBe(usrId);
+        expect(inbox?.taskId).toBe(tskId);
+        expect(inbox?.commentId).toBe(cmtId);
+        expect(inbox?.approvalId).toBe(aprId);
+        const task = await repos.tasks.findById(tskId);
+        expect(task?.title).toBe("Migrated Collab Task");
+      });
+    };
+
+    if (driver === "sqlite") {
+      const dir = mkdtempSync(join(tmpdir(), "prood-20-mig-sqlite-"));
+      extraTempDirs.push(dir);
+      const srcPath = join(dir, "src.sqlite");
+      const dstPath = join(dir, "dst.sqlite");
+      const bakPath = join(dir, "backup.proodbak");
+
+      const srcDb = createSqliteDatabase({ filePath: srcPath });
+      await srcDb.migrate({ targetVersion: 17 });
+      const upgraded = await srcDb.migrate();
+      expect(upgraded).toEqual({ appliedVersions: [18], currentVersion: 18 });
+      await seed(srcDb);
+
+      const backup = await backupSqliteDatabase({
+        sourcePath: srcPath,
+        outputPath: bakPath,
+        encryptionKey: keyMaterial,
+        nextEpoch: idGen.next("epc"),
+      });
+      expect(backup.encrypted).toBe(true);
+      await srcDb.close();
+
+      const restored = await restoreSqliteDatabase({
+        inputPath: bakPath,
+        targetPath: dstPath,
+        decryptionKey: keyMaterial,
+        overwrite: true,
+      });
+      expect(restored.encrypted).toBe(true);
+      const dstDb = createSqliteDatabase({ filePath: dstPath });
+      try {
+        await verify(dstDb);
+      } finally {
+        await dstDb.close();
+      }
+    } else {
+      const databaseUrl = process.env.DATABASE_URL!;
+      const srcSchema = `prood_20_src_${Date.now()}_${Math.floor(Math.random() * 1e5)}`;
+      const dstSchema = `prood_20_dst_${Date.now()}_${Math.floor(Math.random() * 1e5)}`;
+      extraSchemas.push(srcSchema, dstSchema);
+      await createPostgresSchema(databaseUrl, srcSchema);
+      await createPostgresSchema(databaseUrl, dstSchema);
+
+      const srcDb = createPostgresDatabase({
+        connectionString: databaseUrl,
+        schema: srcSchema,
+      });
+      await srcDb.migrate({ targetVersion: 17 });
+      const upgraded = await srcDb.migrate();
+      expect(upgraded).toEqual({ appliedVersions: [18], currentVersion: 18 });
+      await seed(srcDb);
+
+      const pgTmpDir = mkdtempSync(join(tmpdir(), "prood-20-pg-bak-"));
+      extraTempDirs.push(pgTmpDir);
+      const bakPath = join(pgTmpDir, "backup-pg.enc");
+      const exported = await exportPostgresSchemaSnapshot({
+        connectionString: databaseUrl,
+        schema: srcSchema,
+        outputPath: bakPath,
+        encryptionKey: keyMaterial,
+      });
+      expect(exported.encrypted).toBe(true);
+      await srcDb.close();
+
+      const imported = await importPostgresSchemaSnapshot({
+        connectionString: databaseUrl,
+        schema: dstSchema,
+        inputPath: bakPath,
+        decryptionKey: keyMaterial,
+      });
+      expect(imported.encrypted).toBe(true);
+      const dstDb = createPostgresDatabase({
+        connectionString: databaseUrl,
+        schema: dstSchema,
+      });
+      try {
+        await verify(dstDb);
+      } finally {
+        await dstDb.close();
+      }
+    }
+  });
+});

@@ -2,6 +2,9 @@ import type {
   AttachmentDto,
   ProjectDto,
   RealtimeChangeEventDto,
+  TaskActivityItemDto,
+  TaskApprovalDto,
+  TaskCommentDto,
   TaskDependencyDto,
   TaskDependencyType,
   TaskDto,
@@ -10,6 +13,8 @@ import {
   isValidIsoTimestamp,
   type ProjectId,
   type StatusId,
+  type TaskApprovalId,
+  type TaskCommentId,
   type TaskDependencyId,
   type TaskPublicId,
   type UserId,
@@ -18,18 +23,28 @@ import { createTask, listProjectTasks } from "./api.js";
 import { createCopyControl } from "./clipboard.js";
 import { el, fieldGroup } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
+import { isImeComposing } from "./ime.js";
 import {
+  cancelTaskApproval,
   copyTask,
+  createTaskComment,
   createTaskDependency,
+  decideTaskApproval,
   deleteAttachment,
   deleteTask,
+  deleteTaskComment,
   deleteTaskDependency,
   getTask,
+  listTaskActivity,
+  listTaskApprovals,
   listTaskAttachments,
+  listTaskComments,
   listTaskDependencies,
   loadProjectMembersCached,
   moveTask,
+  requestTaskApproval,
   updateTask,
+  updateTaskComment,
   uploadAttachment,
 } from "./task-api.js";
 
@@ -60,6 +75,12 @@ function eventTargetsTask(
 ): boolean {
   const targetId = event.taskId ?? event.task?.id;
   return targetId !== undefined && targetId === taskId;
+}
+
+function idempotencyKey(): string | undefined {
+  return typeof globalThis.crypto?.randomUUID === "function"
+    ? globalThis.crypto.randomUUID()
+    : undefined;
 }
 
 function isNewerTaskSnapshot(candidate: TaskDto, current: TaskDto): boolean {
@@ -117,6 +138,8 @@ export interface TaskPaneOptions {
   getTasks?: () => readonly TaskDto[];
   i18n: I18nInstance;
   canWrite: boolean;
+  currentUserId?: UserId | null;
+  isWorkspaceAdmin?: boolean;
   onClose: () => void;
   onTaskSaved: (task: TaskDto) => void;
   onTaskDeleted: (taskId: TaskPublicId) => void;
@@ -174,6 +197,30 @@ export class TaskPaneController {
   private depsSeq = 0;
   private depError = "";
   private addingDep = false;
+  private comments: TaskCommentDto[] = [];
+  private commentsLoaded = false;
+  private commentsSeq = 0;
+  private commentError = "";
+  private commentNotice = "";
+  private commentDraft = "";
+  private commentPosting = false;
+  private editingCommentId: TaskCommentId | null = null;
+  private commentEditDraft = "";
+  private commentBusyId: TaskCommentId | null = null;
+  private approvals: TaskApprovalDto[] = [];
+  private approvalsLoaded = false;
+  private approvalsSeq = 0;
+  private approvalError = "";
+  private approvalNotice = "";
+  private approvalApproverDraft = "";
+  private approvalNoteDraft = "";
+  private approvalDecisionNotes = new Map<TaskApprovalId, string>();
+  private approvalRequesting = false;
+  private approvalBusyId: TaskApprovalId | null = null;
+  private activity: TaskActivityItemDto[] = [];
+  private activityLoaded = false;
+  private activitySeq = 0;
+  private activityError = "";
   private deleteArmed = false;
   private destroyed = false;
 
@@ -204,7 +251,10 @@ export class TaskPaneController {
     return (
       this.draftDirty ||
       this.subtaskTitleDraft.trim() !== "" ||
-      this.creatingSubtask
+      this.creatingSubtask ||
+      this.commentDraft.trim() !== "" ||
+      this.approvalNoteDraft.trim() !== "" ||
+      this.approvalApproverDraft !== ""
     );
   }
 
@@ -248,6 +298,9 @@ export class TaskPaneController {
     }
     if (!this.destroyed && !this.deleted) {
       void this.loadDependencies();
+      void this.loadComments();
+      void this.loadApprovals();
+      void this.loadActivity();
     }
   }
 
@@ -417,6 +470,25 @@ export class TaskPaneController {
       }
       return;
     }
+    const collaborationTaskId = event.taskId ?? event.task?.id;
+    if (collaborationTaskId === this.opts.taskId) {
+      if (event.eventType.startsWith("task.comment.")) {
+        void this.loadComments();
+      }
+      if (event.eventType.startsWith("task.approval.")) {
+        void this.loadApprovals();
+      }
+      if (
+        event.eventType === "task.updated" ||
+        event.eventType === "task.started" ||
+        event.eventType === "task.moved" ||
+        event.eventType === "task.created" ||
+        event.eventType.startsWith("task.comment.") ||
+        event.eventType.startsWith("task.approval.")
+      ) {
+        void this.loadActivity();
+      }
+    }
     if (
       event.eventType === "task.dependency.created" ||
       event.eventType === "task.dependency.deleted"
@@ -565,6 +637,9 @@ export class TaskPaneController {
     void this.loadSubtasks();
     void this.loadAttachments();
     void this.loadDependencies();
+    void this.loadComments();
+    void this.loadApprovals();
+    void this.loadActivity();
     const queued = this.pendingRealtimeEvents;
     this.pendingRealtimeEvents = [];
     for (const event of queued) {
@@ -1128,6 +1203,12 @@ export class TaskPaneController {
         el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.attachments") }),
         attachmentList,
         attachmentUpload,
+        el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.comments") }),
+        el("div", { attrs: { "data-task-pane-comments": true } }),
+        el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.approvals") }),
+        el("div", { attrs: { "data-task-pane-approvals": true } }),
+        el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.activity") }),
+        el("div", { attrs: { "data-task-pane-activity": true } }),
       ),
     );
     this.renderBanners();
@@ -1135,6 +1216,9 @@ export class TaskPaneController {
     this.renderSubtasks();
     this.renderAttachments();
     this.renderAttachmentUploadSlot();
+    this.renderComments();
+    this.renderApprovals();
+    this.renderActivity();
     void this.populateAssignees();
   }
 
@@ -1534,6 +1618,851 @@ export class TaskPaneController {
       );
     }
     host.replaceChildren(...children.filter((n): n is Node => n !== null));
+  }
+
+  private formatDateTime(value: string): string {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return value;
+    try {
+      return this.opts.i18n.formatDate(date, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      });
+    } catch {
+      return value;
+    }
+  }
+
+  private commentAuthor(comment: TaskCommentDto): string {
+    if (
+      this.opts.currentUserId &&
+      comment.authorUserId === this.opts.currentUserId
+    ) {
+      return this.t("taskPane.commentYou");
+    }
+    return comment.authorDisplayName ?? comment.authorUserId;
+  }
+
+  private async loadComments(): Promise<void> {
+    if (this.destroyed || this.deleted) return;
+    const seq = ++this.commentsSeq;
+    const res = await listTaskComments(this.opts.taskId);
+    if (this.destroyed || this.deleted || seq !== this.commentsSeq) return;
+    this.commentsLoaded = true;
+    if (res.ok) {
+      this.comments = res.data.comments.filter(
+        (comment) => comment.deletedAt === null,
+      );
+      this.commentError = "";
+    } else {
+      this.commentError = this.t("taskPane.commentsLoadError");
+    }
+    this.renderComments();
+  }
+
+  private renderCommentForm(): HTMLElement {
+    const input = el("textarea", {
+      cls: "prood-input",
+      val: this.commentDraft,
+      disabled: this.commentPosting,
+      placeholder: this.t("taskPane.commentPlaceholder"),
+      attrs: {
+        rows: 3,
+        "data-task-pane-comment-input": true,
+        "aria-label": this.t("taskPane.commentPlaceholder"),
+      },
+    });
+    input.value = this.commentDraft;
+    input.addEventListener("input", () => {
+      this.commentDraft = input.value;
+    });
+    input.addEventListener("keydown", (event) => {
+      const keyboard = event as KeyboardEvent;
+      if (
+        keyboard.key !== "Enter" ||
+        (!keyboard.metaKey && !keyboard.ctrlKey) ||
+        keyboard.altKey
+      ) {
+        return;
+      }
+      if (isImeComposing(keyboard)) return;
+      event.preventDefault();
+      void this.submitComment();
+    });
+    const submit = el("button", {
+      type: "submit",
+      cls: "prood-btn-primary prood-btn-compact",
+      disabled: this.commentPosting,
+      attrs: { "data-task-pane-comment-submit": true },
+      text: this.commentPosting
+        ? this.t("taskPane.commentPosting")
+        : this.t("taskPane.commentSubmit"),
+    });
+    return el(
+      "form",
+      {
+        cls: "prood-comment-form",
+        attrs: { "data-task-pane-comment-form": true },
+        on: {
+          submit: (event) => {
+            event.preventDefault();
+            void this.submitComment();
+          },
+        },
+      },
+      input,
+      el("p", {
+        cls: "prood-count",
+        text: this.t("taskPane.commentHint"),
+      }),
+      submit,
+    );
+  }
+
+  private renderCommentItem(comment: TaskCommentDto): HTMLElement {
+    const canModify =
+      this.canWrite &&
+      !this.deleted &&
+      (this.opts.currentUserId === undefined ||
+        comment.authorUserId === this.opts.currentUserId ||
+        this.opts.isWorkspaceAdmin === true);
+    const editing = this.editingCommentId === comment.id;
+    let body: HTMLElement;
+    if (editing) {
+      const editInput = el("textarea", {
+        cls: "prood-input",
+        val: this.commentEditDraft,
+        disabled: this.commentBusyId === comment.id,
+        attrs: {
+          rows: 3,
+          "data-task-pane-comment-edit-input": comment.id,
+          "aria-label": this.t("taskPane.commentEdit"),
+        },
+      });
+      editInput.value = this.commentEditDraft;
+      editInput.addEventListener("input", () => {
+        this.commentEditDraft = editInput.value;
+      });
+      body = el(
+        "div",
+        { cls: "prood-comment-edit" },
+        editInput,
+        el(
+          "div",
+          { cls: "prood-workbench-row" },
+          el("button", {
+            cls: "prood-btn-primary prood-btn-compact",
+            text: this.t("taskPane.commentSave"),
+            disabled: this.commentBusyId === comment.id,
+            attrs: { "data-task-pane-comment-save": comment.id },
+            on: { click: () => void this.saveCommentEdit(comment) },
+          }),
+          el("button", {
+            cls: "prood-btn-secondary prood-btn-compact",
+            text: this.t("taskPane.commentCancel"),
+            attrs: { "data-task-pane-comment-cancel": comment.id },
+            on: {
+              click: () => {
+                this.editingCommentId = null;
+                this.commentEditDraft = "";
+                this.renderComments();
+              },
+            },
+          }),
+        ),
+      );
+    } else {
+      body = el("p", { cls: "prood-comment-body", text: comment.body });
+    }
+    return el(
+      "article",
+      {
+        cls: "prood-comment-item",
+        attrs: { "data-task-comment-id": comment.id },
+      },
+      el(
+        "div",
+        { cls: "prood-comment-head" },
+        el("strong", { text: this.commentAuthor(comment) }),
+        el("span", {
+          cls: "prood-count",
+          text: this.formatDateTime(comment.createdAt),
+        }),
+      ),
+      body,
+      !editing && canModify
+        ? el(
+            "div",
+            { cls: "prood-workbench-row" },
+            el("button", {
+              cls: "prood-btn-secondary prood-btn-compact",
+              text: this.t("taskPane.commentEdit"),
+              attrs: { "data-task-pane-comment-edit": comment.id },
+              on: {
+                click: () => {
+                  this.editingCommentId = comment.id;
+                  this.commentEditDraft = comment.body;
+                  this.renderComments();
+                },
+              },
+            }),
+            el("button", {
+              cls: "prood-btn-danger prood-btn-compact",
+              text: this.t("taskPane.commentDelete"),
+              disabled: this.commentBusyId === comment.id,
+              attrs: { "data-task-pane-comment-delete": comment.id },
+              on: { click: () => void this.deleteComment(comment) },
+            }),
+          )
+        : null,
+    );
+  }
+
+  private renderComments(): void {
+    if (typeof document === "undefined") return;
+    const host = this.element.querySelector("[data-task-pane-comments]");
+    if (!host) return;
+    const nodes: Array<Node | null> = [];
+    if (this.commentError) {
+      nodes.push(
+        el("p", {
+          cls: "prood-error",
+          attrs: { role: "alert", "data-task-pane-comments-error": true },
+          text: this.commentError,
+        }),
+      );
+    }
+    if (this.commentNotice) {
+      nodes.push(
+        el("p", {
+          cls: "prood-notice",
+          attrs: { "data-task-pane-comments-notice": true },
+          text: this.commentNotice,
+        }),
+      );
+    }
+    if (!this.commentsLoaded) {
+      nodes.push(
+        el("p", { cls: "prood-count", text: this.t("auth.loading") }),
+      );
+    } else if (this.comments.length === 0) {
+      nodes.push(
+        el("p", { cls: "prood-count", text: this.t("taskPane.commentsEmpty") }),
+      );
+    } else {
+      for (const comment of this.comments) {
+        nodes.push(this.renderCommentItem(comment));
+      }
+    }
+    if (this.canWrite && !this.deleted) {
+      nodes.push(this.renderCommentForm());
+    }
+    host.replaceChildren(...nodes.filter((node): node is Node => node !== null));
+  }
+
+  private async submitComment(): Promise<void> {
+    if (!this.canWrite || this.deleted || this.commentPosting) {
+      return;
+    }
+    const input = this.element.querySelector<HTMLTextAreaElement>(
+      "[data-task-pane-comment-input]",
+    );
+    const body = (input?.value ?? this.commentDraft).trim();
+    if (body === "") return;
+    this.commentPosting = true;
+    this.commentError = "";
+    this.renderComments();
+    const res = await createTaskComment(this.opts.taskId, {
+      body,
+      ...(idempotencyKey() ? { idempotencyKey: idempotencyKey() } : {}),
+    });
+    if (this.destroyed) return;
+    this.commentPosting = false;
+    if (!res.ok) {
+      this.commentError = this.t("taskPane.commentPostError");
+      this.renderComments();
+      return;
+    }
+    if (this.commentDraft.trim() === body) {
+      this.commentDraft = "";
+    }
+    this.renderComments();
+    void this.loadComments();
+    void this.loadActivity();
+  }
+
+  private async saveCommentEdit(comment: TaskCommentDto): Promise<void> {
+    if (!this.canWrite || this.deleted || this.commentBusyId !== null) {
+      return;
+    }
+    const input = this.element.querySelector<HTMLTextAreaElement>(
+      `[data-task-pane-comment-edit-input="${comment.id}"]`,
+    );
+    const body = (input?.value ?? this.commentEditDraft).trim();
+    if (body === "") return;
+    this.commentBusyId = comment.id;
+    this.commentError = "";
+    this.renderComments();
+    const res = await updateTaskComment(this.opts.taskId, comment.id, {
+      body,
+      expectedVersion: comment.version,
+    });
+    if (this.destroyed) return;
+    this.commentBusyId = null;
+    if (!res.ok) {
+      this.commentError =
+        res.status === 409
+          ? this.t("taskPane.commentConflict")
+          : this.t("taskPane.commentUpdateError");
+      this.renderComments();
+      if (res.status === 409) void this.loadComments();
+      return;
+    }
+    this.editingCommentId = null;
+    this.commentEditDraft = "";
+    void this.loadComments();
+    void this.loadActivity();
+  }
+
+  private async deleteComment(comment: TaskCommentDto): Promise<void> {
+    if (
+      !this.canWrite ||
+      this.deleted ||
+      this.commentBusyId !== null
+    ) {
+      return;
+    }
+    this.commentBusyId = comment.id;
+    this.commentError = "";
+    this.renderComments();
+    const res = await deleteTaskComment(
+      this.opts.taskId,
+      comment.id,
+      comment.version,
+    );
+    if (this.destroyed) return;
+    this.commentBusyId = null;
+    if (!res.ok) {
+      this.commentError =
+        res.status === 409
+          ? this.t("taskPane.commentConflict")
+          : this.t("taskPane.commentDeleteError");
+      this.renderComments();
+      if (res.status === 409) void this.loadComments();
+      return;
+    }
+    void this.loadComments();
+    void this.loadActivity();
+  }
+
+  private approvalStatusLabel(approval: TaskApprovalDto): string {
+    return this.t(`approval.status.${approval.status}` as MessageKey);
+  }
+
+  private async loadApprovals(): Promise<void> {
+    if (this.destroyed || this.deleted) return;
+    const seq = ++this.approvalsSeq;
+    const res = await listTaskApprovals(this.opts.taskId);
+    if (this.destroyed || this.deleted || seq !== this.approvalsSeq) return;
+    this.approvalsLoaded = true;
+    if (res.ok) {
+      this.approvals = res.data.approvals;
+    } else {
+      this.approvalError = this.t("taskPane.approvalsLoadError");
+    }
+    this.renderApprovals();
+  }
+
+  private canDecideApproval(approval: TaskApprovalDto): boolean {
+    if (!this.canWrite || this.deleted || approval.status !== "pending") {
+      return false;
+    }
+    if (
+      approval.approverUserId === null ||
+      this.opts.currentUserId === undefined
+    ) {
+      return true;
+    }
+    return (
+      approval.approverUserId === this.opts.currentUserId ||
+      this.opts.isWorkspaceAdmin === true
+    );
+  }
+
+  private canCancelApproval(approval: TaskApprovalDto): boolean {
+    if (!this.canWrite || this.deleted || approval.status !== "pending") {
+      return false;
+    }
+    return (
+      this.opts.currentUserId === undefined ||
+      approval.requestedBy === this.opts.currentUserId ||
+      this.opts.isWorkspaceAdmin === true
+    );
+  }
+
+  private renderApprovalCard(approval: TaskApprovalDto): HTMLElement {
+    const busy = this.approvalBusyId === approval.id;
+    const decide = this.canDecideApproval(approval);
+    const cancel = this.canCancelApproval(approval);
+    let decisionForm: HTMLElement | null = null;
+    if (decide) {
+      const note = el("input", {
+        cls: "prood-input",
+        type: "text",
+        val: this.approvalDecisionNotes.get(approval.id) ?? "",
+        disabled: busy,
+        placeholder: this.t("taskPane.approvalDecisionNote"),
+        attrs: {
+          "data-task-pane-approval-decision-note": approval.id,
+          "aria-label": this.t("taskPane.approvalDecisionNote"),
+        },
+      });
+      note.value = this.approvalDecisionNotes.get(approval.id) ?? "";
+      note.addEventListener("input", () => {
+        this.approvalDecisionNotes.set(approval.id, note.value);
+      });
+      decisionForm = el(
+        "div",
+        { cls: "prood-approval-decision" },
+        note,
+        el(
+          "div",
+          { cls: "prood-workbench-row" },
+          el("button", {
+            cls: "prood-btn-primary prood-btn-compact",
+            text: this.t("taskPane.approvalApprove"),
+            disabled: busy,
+            attrs: { "data-task-pane-approval-approve": approval.id },
+            on: {
+              click: () => void this.decideApproval(approval, "approved"),
+            },
+          }),
+          el("button", {
+            cls: "prood-btn-danger prood-btn-compact",
+            text: this.t("taskPane.approvalReject"),
+            disabled: busy,
+            attrs: { "data-task-pane-approval-reject": approval.id },
+            on: {
+              click: () => void this.decideApproval(approval, "rejected"),
+            },
+          }),
+        ),
+      );
+    }
+    return el(
+      "article",
+      {
+        cls: "prood-approval-item",
+        attrs: {
+          "data-task-pane-approval-id": approval.id,
+          "data-task-pane-approval-status": approval.status,
+        },
+      },
+      el(
+        "div",
+        { cls: "prood-comment-head" },
+        el("span", {
+          cls: `prood-approval-badge is-${approval.status}`,
+          text: this.approvalStatusLabel(approval),
+        }),
+        el("span", {
+          cls: "prood-count",
+          text: this.t("taskPane.approvalRequester", {
+            name:
+              approval.requestedByDisplayName ?? approval.requestedBy,
+          }),
+        }),
+      ),
+      el("p", {
+        cls: "prood-count",
+        text: approval.approverUserId
+          ? this.t("taskPane.approvalApproverLabel", {
+              name:
+                approval.approverDisplayName ?? approval.approverUserId,
+            })
+          : this.t("taskPane.approvalAnyApproverLabel"),
+      }),
+      approval.requestNote
+        ? el("p", {
+            cls: "prood-comment-body",
+            text: this.t("taskPane.approvalRequestNote", {
+              note: approval.requestNote,
+            }),
+          })
+        : null,
+      approval.decisionNote
+        ? el("p", {
+            cls: "prood-comment-body",
+            text: this.t("taskPane.approvalDecisionNoteLabel", {
+              note: approval.decisionNote,
+            }),
+          })
+        : null,
+      approval.decidedAt && approval.decidedBy
+        ? el("p", {
+            cls: "prood-count",
+            text: this.t("taskPane.approvalDecided", {
+              name:
+                approval.decidedByDisplayName ?? approval.decidedBy,
+              date: this.formatDateTime(approval.decidedAt),
+            }),
+          })
+        : null,
+      decisionForm,
+      cancel
+        ? el("button", {
+            cls: "prood-btn-secondary prood-btn-compact",
+            text: this.t("taskPane.approvalCancel"),
+            disabled: busy,
+            attrs: { "data-task-pane-approval-cancel": approval.id },
+            on: { click: () => void this.cancelApproval(approval) },
+          })
+        : null,
+    );
+  }
+
+  private renderApprovalForm(): HTMLElement {
+    const select = el("select", {
+      id: "prood-task-pane-approval-approver",
+      cls: "prood-select",
+      attrs: {
+        "data-task-pane-approval-approver": true,
+        "aria-label": this.t("taskPane.approvalApprover"),
+      },
+    });
+    select.append(
+      el("option", {
+        val: "",
+        text: this.t("taskPane.approvalAnyApprover"),
+        selected: this.approvalApproverDraft === "",
+      }),
+    );
+    select.value = this.approvalApproverDraft;
+    select.addEventListener("change", () => {
+      this.approvalApproverDraft = select.value;
+    });
+    const projectId = this.project.id;
+    void loadProjectMembersCached(projectId).then((members) => {
+      if (
+        this.destroyed ||
+        select !==
+          this.element.querySelector("[data-task-pane-approval-approver]")
+      ) {
+        return;
+      }
+      const options: HTMLOptionElement[] = [
+        el("option", {
+          val: "",
+          text: this.t("taskPane.approvalAnyApprover"),
+          selected: this.approvalApproverDraft === "",
+        }),
+      ];
+      for (const member of members) {
+        if (
+          member.effectiveRole !== "admin" &&
+          member.effectiveRole !== "member"
+        ) {
+          continue;
+        }
+        options.push(
+          el("option", {
+            val: member.userId,
+            text: `${member.displayName} (${member.email})`,
+            selected: member.userId === this.approvalApproverDraft,
+          }),
+        );
+      }
+      if (
+        this.approvalApproverDraft !== "" &&
+        !options.some((option) => option.value === this.approvalApproverDraft)
+      ) {
+        options.push(
+          el("option", {
+            val: this.approvalApproverDraft,
+            text: this.approvalApproverDraft,
+            selected: true,
+          }),
+        );
+      }
+      select.replaceChildren(...options);
+      select.value = this.approvalApproverDraft;
+    });
+    const note = el("textarea", {
+      cls: "prood-input",
+      val: this.approvalNoteDraft,
+      disabled: this.approvalRequesting,
+      placeholder: this.t("taskPane.approvalNote"),
+      attrs: {
+        rows: 2,
+        "data-task-pane-approval-note": true,
+        "aria-label": this.t("taskPane.approvalNote"),
+      },
+    });
+    note.value = this.approvalNoteDraft;
+    note.addEventListener("input", () => {
+      this.approvalNoteDraft = note.value;
+    });
+    const submit = el("button", {
+      type: "submit",
+      cls: "prood-btn-primary prood-btn-compact",
+      text: this.approvalRequesting
+        ? this.t("taskPane.approvalRequesting")
+        : this.t("taskPane.approvalRequest"),
+      disabled: this.approvalRequesting,
+      attrs: { "data-task-pane-approval-request-submit": true },
+    });
+    return el(
+      "form",
+      {
+        cls: "prood-approval-request",
+        attrs: { "data-task-pane-approval-request": true },
+        on: {
+          submit: (event) => {
+            event.preventDefault();
+            void this.submitApprovalRequest();
+          },
+        },
+      },
+      fieldGroup(
+        "prood-task-pane-approval-approver",
+        this.t("taskPane.approvalApprover"),
+        select,
+      ),
+      note,
+      submit,
+    );
+  }
+
+  private renderApprovals(): void {
+    if (typeof document === "undefined") return;
+    const host = this.element.querySelector("[data-task-pane-approvals]");
+    if (!host) return;
+    const nodes: Array<Node | null> = [];
+    if (this.approvalError) {
+      nodes.push(
+        el("p", {
+          cls: "prood-error",
+          attrs: { role: "alert", "data-task-pane-approvals-error": true },
+          text: this.approvalError,
+        }),
+      );
+    }
+    if (this.approvalNotice) {
+      nodes.push(
+        el("p", {
+          cls: "prood-notice",
+          attrs: { "data-task-pane-approvals-notice": true },
+          text: this.approvalNotice,
+        }),
+      );
+    }
+    if (!this.approvalsLoaded) {
+      nodes.push(
+        el("p", { cls: "prood-count", text: this.t("auth.loading") }),
+      );
+    } else if (this.approvals.length === 0) {
+      nodes.push(
+        el("p", { cls: "prood-count", text: this.t("taskPane.approvalsEmpty") }),
+      );
+    } else {
+      for (const approval of this.approvals) {
+        nodes.push(this.renderApprovalCard(approval));
+      }
+    }
+    if (this.canWrite && !this.deleted) {
+      nodes.push(this.renderApprovalForm());
+    }
+    host.replaceChildren(...nodes.filter((node): node is Node => node !== null));
+  }
+
+  private async submitApprovalRequest(): Promise<void> {
+    if (
+      !this.canWrite ||
+      this.deleted ||
+      this.approvalRequesting
+    ) {
+      return;
+    }
+    const approverSelect = this.element.querySelector<HTMLSelectElement>(
+      "[data-task-pane-approval-approver]",
+    );
+    const noteInput = this.element.querySelector<HTMLTextAreaElement>(
+      "[data-task-pane-approval-note]",
+    );
+    const approverDraft =
+      approverSelect?.value ?? this.approvalApproverDraft;
+    const noteDraft = noteInput?.value ?? this.approvalNoteDraft;
+    this.approvalRequesting = true;
+    this.approvalError = "";
+    this.approvalNotice = "";
+    this.renderApprovals();
+    const res = await requestTaskApproval(this.opts.taskId, {
+      approverUserId: approverDraft ? (approverDraft as UserId) : null,
+      ...(noteDraft.trim() !== "" ? { note: noteDraft.trim() } : {}),
+      ...(idempotencyKey() ? { idempotencyKey: idempotencyKey() } : {}),
+    });
+    if (this.destroyed) return;
+    this.approvalRequesting = false;
+    if (!res.ok) {
+      this.approvalError = this.t("taskPane.approvalRequestError");
+      this.renderApprovals();
+      return;
+    }
+    this.approvalApproverDraft = "";
+    this.approvalNoteDraft = "";
+    this.approvalNotice = this.t("taskPane.approvalRequested");
+    void this.loadApprovals();
+    void this.loadActivity();
+  }
+
+  private async decideApproval(
+    approval: TaskApprovalDto,
+    decision: "approved" | "rejected",
+  ): Promise<void> {
+    if (
+      this.approvalBusyId !== null ||
+      !this.canDecideApproval(approval)
+    ) {
+      return;
+    }
+    const noteInput = this.element.querySelector<HTMLInputElement>(
+      `[data-task-pane-approval-decision-note="${approval.id}"]`,
+    );
+    const note = (
+      noteInput?.value ??
+      this.approvalDecisionNotes.get(approval.id) ??
+      ""
+    ).trim();
+    this.approvalBusyId = approval.id;
+    this.approvalError = "";
+    this.approvalNotice = "";
+    this.renderApprovals();
+    const res = await decideTaskApproval(this.opts.taskId, approval.id, {
+      decision,
+      ...(note !== "" ? { note } : {}),
+      expectedVersion: approval.version,
+    });
+    if (this.destroyed) return;
+    this.approvalBusyId = null;
+    if (!res.ok) {
+      if (res.status === 409) {
+        this.approvalError = this.t("taskPane.approvalConflict");
+        this.renderApprovals();
+        void this.loadApprovals();
+      } else {
+        this.approvalError = this.t("taskPane.approvalDecideError");
+        this.renderApprovals();
+      }
+      return;
+    }
+    this.approvalDecisionNotes.delete(approval.id);
+    void this.loadApprovals();
+    void this.loadActivity();
+  }
+
+  private async cancelApproval(approval: TaskApprovalDto): Promise<void> {
+    if (
+      this.approvalBusyId !== null ||
+      !this.canCancelApproval(approval)
+    ) {
+      return;
+    }
+    this.approvalBusyId = approval.id;
+    this.approvalError = "";
+    this.approvalNotice = "";
+    this.renderApprovals();
+    const res = await cancelTaskApproval(
+      this.opts.taskId,
+      approval.id,
+      approval.version,
+    );
+    if (this.destroyed) return;
+    this.approvalBusyId = null;
+    if (!res.ok) {
+      this.approvalError =
+        res.status === 409
+          ? this.t("taskPane.approvalConflict")
+          : this.t("taskPane.approvalCancelError");
+      this.renderApprovals();
+      if (res.status === 409) void this.loadApprovals();
+      return;
+    }
+    void this.loadApprovals();
+    void this.loadActivity();
+  }
+
+  private async loadActivity(): Promise<void> {
+    if (this.destroyed || this.deleted) return;
+    const seq = ++this.activitySeq;
+    const res = await listTaskActivity(this.opts.taskId);
+    if (this.destroyed || this.deleted || seq !== this.activitySeq) return;
+    this.activityLoaded = true;
+    if (res.ok) {
+      this.activity = res.data.items;
+      this.activityError = "";
+    } else {
+      this.activityError = this.t("taskPane.activityLoadError");
+    }
+    this.renderActivity();
+  }
+
+  private renderActivity(): void {
+    if (typeof document === "undefined") return;
+    const host = this.element.querySelector("[data-task-pane-activity]");
+    if (!host) return;
+    const nodes: Array<Node | null> = [];
+    if (this.activityError) {
+      nodes.push(
+        el("p", {
+          cls: "prood-error",
+          attrs: { role: "alert", "data-task-pane-activity-error": true },
+          text: this.activityError,
+        }),
+      );
+    }
+    if (!this.activityLoaded) {
+      nodes.push(
+        el("p", { cls: "prood-count", text: this.t("auth.loading") }),
+      );
+    } else if (this.activity.length === 0) {
+      nodes.push(
+        el("p", { cls: "prood-count", text: this.t("taskPane.activityEmpty") }),
+      );
+    } else {
+      for (const item of this.activity) {
+        nodes.push(
+          el(
+            "article",
+            {
+              cls: "prood-activity-item",
+              attrs: {
+                "data-task-pane-activity-item": item.id,
+                "data-task-pane-activity-type": item.eventType,
+              },
+            },
+            el("p", {
+              cls: "prood-activity-action",
+              text:
+                item.action ||
+                item.eventType ||
+                this.t("taskPane.activityUnknownAction"),
+            }),
+            el(
+              "p",
+              { cls: "prood-count" },
+              item.actorDisplayName
+                ? this.t("taskPane.activityActor", {
+                    name: item.actorDisplayName,
+                  })
+                : this.t("taskPane.activitySystem"),
+              " · ",
+              this.formatDateTime(item.occurredAt),
+            ),
+          ),
+        );
+      }
+    }
+    host.replaceChildren(...nodes.filter((node): node is Node => node !== null));
   }
 
   private renderSubtasks(): void {

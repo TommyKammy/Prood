@@ -236,6 +236,25 @@ export function renderFilterBar(
   );
 }
 
+function approvalBadge(
+  task: TaskDto,
+  t: I18nInstance["t"],
+): HTMLElement | null {
+  const status = task.approvalStatus;
+  if (!status || status === "cancelled") return null;
+  const key =
+    status === "pending"
+      ? "approval.badge.pending"
+      : status === "approved"
+        ? "approval.badge.approved"
+        : "approval.badge.rejected";
+  return el("span", {
+    cls: `prood-approval-badge is-${status}`,
+    attrs: { "data-approval-badge": status },
+    text: t(key),
+  });
+}
+
 export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const { project, tasks, i18n } = opts;
   const { t, formatTaskCount } = i18n;
@@ -477,7 +496,12 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           : undefined,
       },
       keyCell,
-      el("th", { attrs: { scope: "row" }, text: task.title }),
+      el(
+        "th",
+        { attrs: { scope: "row" } },
+        el("span", { cls: "prood-task-title", text: task.title }),
+        approvalBadge(task, t),
+      ),
       el("td", {
         attrs: {
           "data-label": t("task.col.status"),

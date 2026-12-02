@@ -10,10 +10,14 @@ import {
   isValidEntityId,
   OUTBOX_SCHEMA_VERSION,
   type AuditActorContext,
+  type InboxItemId,
   type NoteId,
   type ProjectId,
+  type TaskApprovalId,
+  type TaskCommentId,
   type TaskDependencyId,
   type TaskPublicId,
+  type UserId,
   type WorkspaceId,
 } from "@prood/domain";
 import type { IdGenerator } from "./id.js";
@@ -63,6 +67,18 @@ export const REALTIME_EVENT_TYPES = new Set<string>([
   "note.deleted",
   "task.dependency.created",
   "task.dependency.deleted",
+  "task.comment.created",
+  "task.comment.updated",
+  "task.comment.deleted",
+  "task.approval.requested",
+  "task.approval.decided",
+  "task.approval.cancelled",
+  "inbox.created",
+  "inbox.updated",
+  "task.restored",
+  "task.purged",
+  "note.restored",
+  "note.purged",
 ]);
 
 /**
@@ -720,6 +736,241 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             const noteVersion =
               typeof ev.payload.version === "number"
                 ? ev.payload.version
+                : undefined;
+            emitItem(
+              {
+                contractVersion: CONTRACT_VERSION,
+                type: "change",
+                eventId: ev.eventId,
+                eventType: ev.eventType as RealtimeChangeKind,
+                workspaceId,
+                projectId: authorizedProjectId,
+                ...(noteId ? { noteId } : {}),
+                ...(noteVersion !== undefined ? { version: noteVersion } : {}),
+                occurredAt: ev.occurredAt,
+                cursor: itemCursor,
+              },
+              runningCursor,
+            );
+            continue;
+          }
+
+          if (
+            ev.eventType === "task.comment.created" ||
+            ev.eventType === "task.comment.updated" ||
+            ev.eventType === "task.comment.deleted" ||
+            ev.eventType === "task.approval.requested" ||
+            ev.eventType === "task.approval.decided" ||
+            ev.eventType === "task.approval.cancelled"
+          ) {
+            const access = await getProjectAccess(ev.projectId);
+            if (!access.readable || !access.project) {
+              continue;
+            }
+            if (requestedProjectId && access.project.id !== requestedProjectId) {
+              continue;
+            }
+            const taskId =
+              typeof ev.payload.taskId === "string" &&
+              isValidEntityId("tsk", ev.payload.taskId)
+                ? (ev.payload.taskId as TaskPublicId)
+                : undefined;
+            const isComment = ev.eventType.startsWith("task.comment.");
+            const rawCommentId =
+              typeof ev.payload.commentId === "string"
+                ? ev.payload.commentId
+                : ev.targetType === "comment"
+                  ? ev.targetId
+                  : null;
+            const commentId =
+              isComment &&
+              rawCommentId !== null &&
+              isValidEntityId("cmt", rawCommentId)
+                ? (rawCommentId as TaskCommentId)
+                : undefined;
+            const rawApprovalId =
+              typeof ev.payload.approvalId === "string"
+                ? ev.payload.approvalId
+                : ev.targetType === "approval"
+                  ? ev.targetId
+                  : null;
+            const approvalId =
+              !isComment &&
+              rawApprovalId !== null &&
+              isValidEntityId("apr", rawApprovalId)
+                ? (rawApprovalId as TaskApprovalId)
+                : undefined;
+            const version =
+              typeof ev.payload.commentVersion === "number"
+                ? ev.payload.commentVersion
+                : typeof ev.payload.approvalVersion === "number"
+                  ? ev.payload.approvalVersion
+                  : undefined;
+            emitItem(
+              {
+                contractVersion: CONTRACT_VERSION,
+                type: "change",
+                eventId: ev.eventId,
+                eventType: ev.eventType as RealtimeChangeKind,
+                workspaceId,
+                projectId: access.project.id,
+                ...(taskId ? { taskId } : {}),
+                ...(commentId ? { commentId } : {}),
+                ...(approvalId ? { approvalId } : {}),
+                ...(version !== undefined ? { version } : {}),
+                occurredAt: ev.occurredAt,
+                cursor: itemCursor,
+              },
+              runningCursor,
+            );
+            continue;
+          }
+
+          if (
+            ev.eventType === "inbox.created" ||
+            ev.eventType === "inbox.updated"
+          ) {
+            const recipientUserId = ev.payload.recipientUserId;
+            // Inbox events are private to their recipient. Never emit them to
+            // another user, even if the event belongs to a readable project.
+            if (
+              typeof recipientUserId !== "string" ||
+              actor.userId === null ||
+              recipientUserId !== actor.userId
+            ) {
+              continue;
+            }
+            let authorizedProjectId: ProjectId | null = null;
+            if (ev.projectId !== null) {
+              const access = await getProjectAccess(ev.projectId);
+              if (!access.readable || !access.project) {
+                continue;
+              }
+              if (
+                requestedProjectId &&
+                access.project.id !== requestedProjectId
+              ) {
+                continue;
+              }
+              authorizedProjectId = access.project.id;
+            } else if (requestedProjectId) {
+              continue;
+            }
+            const inboxItemId =
+              ev.targetId && isValidEntityId("ibx", ev.targetId)
+                ? (ev.targetId as InboxItemId)
+                : undefined;
+            const taskId =
+              typeof ev.payload.taskId === "string" &&
+              isValidEntityId("tsk", ev.payload.taskId)
+                ? (ev.payload.taskId as TaskPublicId)
+                : undefined;
+            const commentId =
+              typeof ev.payload.commentId === "string" &&
+              isValidEntityId("cmt", ev.payload.commentId)
+                ? (ev.payload.commentId as TaskCommentId)
+                : undefined;
+            const approvalId =
+              typeof ev.payload.approvalId === "string" &&
+              isValidEntityId("apr", ev.payload.approvalId)
+                ? (ev.payload.approvalId as TaskApprovalId)
+                : undefined;
+            emitItem(
+              {
+                contractVersion: CONTRACT_VERSION,
+                type: "change",
+                eventId: ev.eventId,
+                eventType: ev.eventType as RealtimeChangeKind,
+                workspaceId,
+                projectId: authorizedProjectId,
+                ...(inboxItemId ? { inboxItemId } : {}),
+                recipientUserId: recipientUserId as UserId,
+                ...(taskId ? { taskId } : {}),
+                ...(commentId ? { commentId } : {}),
+                ...(approvalId ? { approvalId } : {}),
+                occurredAt: ev.occurredAt,
+                cursor: itemCursor,
+              },
+              runningCursor,
+            );
+            continue;
+          }
+
+          if (ev.eventType === "task.restored" || ev.eventType === "task.purged") {
+            const taskId =
+              ev.targetId && isValidEntityId("tsk", ev.targetId)
+                ? (ev.targetId as TaskPublicId)
+                : undefined;
+            const access = await getProjectAccess(ev.projectId);
+            if (!access.readable || !access.project) {
+              continue;
+            }
+            if (requestedProjectId && access.project.id !== requestedProjectId) {
+              continue;
+            }
+            const taskVersion =
+              typeof ev.payload.taskVersion === "number"
+                ? ev.payload.taskVersion
+                : undefined;
+            const payloadProjectId =
+              typeof ev.payload.projectId === "string" &&
+              isValidEntityId("prj", ev.payload.projectId)
+                ? (ev.payload.projectId as ProjectId)
+                : null;
+            if (
+              payloadProjectId !== null &&
+              payloadProjectId !== access.project.id
+            ) {
+              const payloadAccess = await getProjectAccess(payloadProjectId);
+              if (!payloadAccess.readable) {
+                continue;
+              }
+            }
+            emitItem(
+              {
+                contractVersion: CONTRACT_VERSION,
+                type: "change",
+                eventId: ev.eventId,
+                eventType: ev.eventType as RealtimeChangeKind,
+                workspaceId,
+                projectId: access.project.id,
+                ...(taskId ? { taskId } : {}),
+                ...(taskVersion !== undefined ? { version: taskVersion } : {}),
+                occurredAt: ev.occurredAt,
+                cursor: itemCursor,
+              },
+              runningCursor,
+            );
+            continue;
+          }
+
+          if (ev.eventType === "note.restored" || ev.eventType === "note.purged") {
+            let authorizedProjectId: ProjectId | null = null;
+            if (ev.projectId !== null) {
+              const access = await getProjectAccess(ev.projectId);
+              if (!access.readable || !access.project) {
+                continue;
+              }
+              if (
+                requestedProjectId &&
+                access.project.id !== requestedProjectId
+              ) {
+                continue;
+              }
+              authorizedProjectId = access.project.id;
+            } else if (requestedProjectId) {
+              continue;
+            }
+            const noteId =
+              ev.targetId && isValidEntityId("not", ev.targetId)
+                ? (ev.targetId as NoteId)
+                : typeof ev.payload.noteId === "string" &&
+                    isValidEntityId("not", ev.payload.noteId)
+                  ? (ev.payload.noteId as NoteId)
+                  : undefined;
+            const noteVersion =
+              typeof ev.payload.noteVersion === "number"
+                ? ev.payload.noteVersion
                 : undefined;
             emitItem(
               {

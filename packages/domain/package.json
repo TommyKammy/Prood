@@ -13,6 +13,10 @@
       "types": "./dist/attachment.d.ts",
       "default": "./dist/attachment.js"
     },
+    "./collaboration": {
+      "types": "./dist/collaboration.d.ts",
+      "default": "./dist/collaboration.js"
+    },
     "./dev-projects": {
       "types": "./dist/dev-projects.d.ts",
       "default": "./dist/dev-projects.js"

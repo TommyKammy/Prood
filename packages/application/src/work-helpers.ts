@@ -93,6 +93,7 @@ export function toTaskDto(
   issueKeyView: TaskIssueKeyView | null = null,
   showIssueKey = true,
   assigneeDisplayName?: string | null,
+  approvalStatus?: import("@prood/domain").TaskApprovalStatus | null,
 ): TaskDto {
   const visibleKey = showIssueKey ? issueKeyView : null;
   return {
@@ -119,6 +120,7 @@ export function toTaskDto(
     completedAt: task.completedAt,
     position: task.position,
     sortOrder: task.sortOrder,
+    ...(approvalStatus !== undefined ? { approvalStatus } : {}),
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
   };
