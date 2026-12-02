@@ -34,10 +34,13 @@ export type ApiErrorCode =
   | "CONFLICT"
   | "VERSION_CONFLICT"
   | "UNAUTHORIZED"
+  | "UNSUPPORTED_MEDIA_TYPE"
+  | "PAYLOAD_TOO_LARGE"
   | "INTERNAL_ERROR"
   | "SERVICE_UNAVAILABLE"
   | "AUDIT_UNAVAILABLE";
 
+export * from "./attachments.js";
 export * from "./audit.js";
 export * from "./dashboard.js";
 

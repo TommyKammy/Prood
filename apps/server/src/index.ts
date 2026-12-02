@@ -30,6 +30,10 @@ import {
   type RetracedClient,
 } from "@prood/integration-retraced";
 import {
+  createAttachmentStorageFromEnv,
+  resolveAttachmentLimitsFromEnv,
+} from "@prood/integration-storage";
+import {
   isValidEntityId,
   isValidSignupMode,
   normalizeSignupDomain,
@@ -1482,6 +1486,16 @@ export async function startNodeServer(): Promise<void> {
     throw error;
   }
 
+  let attachmentStorage: ReturnType<typeof createAttachmentStorageFromEnv>;
+  let attachmentLimits: ReturnType<typeof resolveAttachmentLimitsFromEnv>;
+  try {
+    attachmentStorage = createAttachmentStorageFromEnv(process.env);
+    attachmentLimits = resolveAttachmentLimitsFromEnv(process.env);
+  } catch (error) {
+    await closePreServeResources();
+    throw error;
+  }
+
   const apiApp = createApp({
     operatorConsole:operatorConsole?.href,
     clock,
@@ -1498,6 +1512,10 @@ export async function startNodeServer(): Promise<void> {
     },
     ...(retracedClient
       ? { auditLog: createRetracedAuditLogPort(retracedClient) }
+      : {}),
+    attachmentStorage,
+    ...(attachmentLimits.maxBytes !== undefined
+      ? { attachmentMaxBytes: attachmentLimits.maxBytes }
       : {}),
   });
 
@@ -1574,6 +1592,15 @@ export async function startNodeServer(): Promise<void> {
         ...(embeddedAutomationDispatcher
           ? { automationDispatcher: embeddedAutomationDispatcher }
           : {}),
+        attachmentStorage,
+        attachmentGc: {
+          ...(attachmentLimits.uploadGraceMs !== undefined
+            ? { uploadGraceMs: attachmentLimits.uploadGraceMs }
+            : {}),
+          ...(attachmentLimits.deletedRetentionMs !== undefined
+            ? { deletedRetentionMs: attachmentLimits.deletedRetentionMs }
+            : {}),
+        },
       })
     : undefined;
 

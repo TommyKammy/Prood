@@ -31,6 +31,7 @@ import {
   SYSTEM_ENTRY_AUDIT_GROUP_ID,
   type RetracedEventNode,
 } from "@prood/integration-retraced";
+import { createLocalFsAttachmentStorage } from "@prood/integration-storage";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
 import {
   createPostgresDatabase,
@@ -314,6 +315,10 @@ export async function startE2EServer(
         detail: info.detail,
       }),
   });
+  const attachmentDir = mkdtempSync(join(tmpdir(), "prood-e2e-att-"));
+  const attachmentStorage = createLocalFsAttachmentStorage({
+    rootDir: attachmentDir,
+  });
   const app = createApp({
     clock,
     dbHealth: db,
@@ -323,6 +328,7 @@ export async function startE2EServer(
     mcpAuth: auth,
     mcpHandler,
     ...(auditHarness ? { auditLog: auditHarness.auditLog } : {}),
+    attachmentStorage,
     trustedOrigins: [baseURL],
     realtimeHub,
     realtime: {
@@ -365,6 +371,7 @@ export async function startE2EServer(
         await separateWorkerDb.close();
       }
       await db.close();
+      rmSync(attachmentDir, { recursive: true, force: true });
       if (sqliteDir) rmSync(sqliteDir, { recursive: true, force: true });
       if (schema && process.env.DATABASE_URL) {
         await dropPostgresSchema(process.env.DATABASE_URL, schema);

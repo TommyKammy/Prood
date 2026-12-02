@@ -188,3 +188,32 @@ Because Prood commits business mutations, `outbox_events` (`event_id`), and `aut
    ```
 2. **Unacknowledged Deliveries (`d.run IS NULL AND d.reason IS NULL`)**: Once `prood-worker` resumes, leased deliveries retry against Draflow using the same `(event, rule)` idempotency identity.
 3. **Completed Receipts (`r.run IS NOT NULL`)**: `automation_receipts` retains `(workspace, run)` and `(event, rule)` uniqueness across its independent retention window (30 days), preventing duplicate rule executions even if an automation callback is replayed after recovery.
+
+---
+
+## 7. Attachment Binary Storage & Restore Reconciliation (Stage 3 / PR 17)
+
+Prood stores attachment metadata (including `storage_key`, `sha256`, `verified_mime`, `upload_status`, `version`, and `deleted_at`) in the `attachments` database table, which is automatically included in encrypted full-table backups and restores.
+
+Attachment binary payloads live outside the database in either:
+
+- **Local filesystem** (`PROOD_ATTACHMENT_STORAGE_BACKEND=local`, `PROOD_ATTACHMENT_LOCAL_DIR=/data/attachments`), or
+- **S3-compatible object storage** (`PROOD_ATTACHMENT_STORAGE_BACKEND=s3`, `PROOD_S3_ENDPOINT`, `PROOD_S3_BUCKET`, `PROOD_S3_REGION`, `PROOD_S3_ACCESS_KEY_ID`, `PROOD_S3_SECRET_ACCESS_KEY`).
+
+### Backup & Restore Guidelines for Attachment Payloads
+
+1. **Snapshot Ordering & Versioning (Consistent Backup Procedure)**:
+   - **Never take the object storage snapshot *before* the DB backup while uploads are active** — an upload completing between the two snapshots would leave a committed `upload_status = 'ready'` row in the DB backup whose bytes are missing from the object snapshot (permanent data loss on restore).
+   - **Option A — Quiesced backup (recommended for local filesystem storage)**: Quiesce writes/uploads and stop `prood-worker` (attachment GC) for the snapshot window, then take the encrypted DB backup and encrypted snapshot of `PROOD_ATTACHMENT_LOCAL_DIR` (`ws/<workspaceId>/att/<attachmentId>`).
+   - **Option B — Online DB-first backup (zero-downtime local or S3)**:
+     1. Pause `prood-worker` (or disable attachment GC) so no object referenced by the upcoming DB snapshot can be physically purged before object archival completes.
+     2. Take the encrypted DB backup **first**.
+     3. Take the encrypted object storage snapshot (or verify S3 replication/versioning watermark) **second**.
+     4. Resume `prood-worker` / attachment GC.
+     Because the object snapshot is strictly newer than the DB backup while GC is paused, every `upload_status = 'ready'` row in the DB backup is guaranteed to have its object present; any extra objects uploaded *after* the DB backup are safely ignored on restore and reclaimed later by the worker's unregistered-object sweep.
+   - For S3-compatible buckets, enable bucket versioning and cross-region/off-site replication, and keep object deletion protection / lifecycle retention aligned with `PROOD_ATTACHMENT_DELETED_RETENTION_SECONDS`.
+2. **Credential Isolation**:
+   - Store `PROOD_S3_ACCESS_KEY_ID` and `PROOD_S3_SECRET_ACCESS_KEY` exclusively in server/worker runtime secrets. They are never exposed to `apps/web`, and presigned URLs are never issued to browsers (all reads go through the same-origin `/api/v1/attachments/:attachmentId` authorization proxy).
+3. **Post-Restore Consistency Check**:
+   - After restoring both the DB (including `prood restore finalize`) and the attachment storage directory/bucket, verify that every active row (`SELECT id, storage_key, sha256 FROM attachments WHERE upload_status = 'ready' AND deleted_at IS NULL`) resolves in storage and matches its recorded `sha256`.
+   - Any extra objects written after the DB backup point without a matching DB row are safely reclaimed by the worker's periodic unregistered-object sweep after `PROOD_ATTACHMENT_UPLOAD_GRACE_SECONDS` (default 3600 s).

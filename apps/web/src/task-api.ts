@@ -1,15 +1,25 @@
 import type {
+  ApiErrorResponse,
   CopyTaskRequest,
+  DeleteAttachmentResponse,
   DeleteTaskResponse,
+  ListAttachmentsResponse,
   MoveTaskRequest,
   ProjectMemberDto,
   ProjectMemberListResponse,
   ReorderTaskRequest,
   TaskResponse,
   UpdateTaskRequest,
+  UploadAttachmentResponse,
 } from "@prood/contracts";
-import type { ProjectId, TaskPublicId } from "@prood/domain";
-import { apiRequest } from "./api.js";
+import type {
+  AttachmentId,
+  AttachmentOwnerType,
+  ProjectId,
+  TaskPublicId,
+  WorkspaceId,
+} from "@prood/domain";
+import { apiRequest, type ApiCallResult } from "./api.js";
 
 /**
  * Lazily loaded task-detail API helpers. This module and its dependents are
@@ -36,6 +46,129 @@ export const copyTask = (taskId: TaskPublicId, body: CopyTaskRequest = {}) =>
 
 export const deleteTask = (taskId: TaskPublicId) =>
   apiRequest<DeleteTaskResponse>(taskPath(taskId), "DELETE");
+
+export const listTaskAttachments = (taskId: TaskPublicId) =>
+  apiRequest<ListAttachmentsResponse>(`${taskPath(taskId)}/attachments`);
+
+export async function deleteAttachment(
+  attachmentId: AttachmentId,
+  expectedVersion: number,
+  idempotencyKey?: string,
+): Promise<ApiCallResult<DeleteAttachmentResponse>> {
+  if (typeof fetch === "undefined") {
+    return {
+      ok: false,
+      status: 0,
+      code: "NETWORK_ERROR",
+      messageKey: "auth.networkError",
+    };
+  }
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  if (idempotencyKey) {
+    headers["Idempotency-Key"] = idempotencyKey;
+  }
+  try {
+    const res = await fetch(
+      `/api/v1/attachments/${encodeURIComponent(attachmentId)}`,
+      {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers,
+        body: JSON.stringify({ expectedVersion }),
+      },
+    );
+    const parsed = (await res.json().catch(() => null)) as
+      | (DeleteAttachmentResponse & ApiErrorResponse)
+      | null;
+    if (res.ok && parsed) {
+      return { ok: true, data: parsed as DeleteAttachmentResponse };
+    }
+    const err = parsed?.error;
+    return {
+      ok: false,
+      status: res.status,
+      code: typeof err?.code === "string" ? err.code : "INTERNAL_ERROR",
+      messageKey:
+        typeof err?.messageKey === "string" ? err.messageKey : "error.generic",
+      ...(typeof err?.currentVersion === "number"
+        ? { currentVersion: err.currentVersion }
+        : {}),
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      code: "NETWORK_ERROR",
+      messageKey: "auth.networkError",
+    };
+  }
+}
+
+export async function uploadAttachment(input: {
+  workspaceId: WorkspaceId;
+  ownerType: AttachmentOwnerType;
+  ownerId: string;
+  file: File;
+  idempotencyKey?: string;
+}): Promise<ApiCallResult<UploadAttachmentResponse>> {
+  if (typeof fetch === "undefined") {
+    return {
+      ok: false,
+      status: 0,
+      code: "NETWORK_ERROR",
+      messageKey: "auth.networkError",
+    };
+  }
+  const formData = new FormData();
+  formData.set("workspaceId", input.workspaceId);
+  formData.set("ownerType", input.ownerType);
+  formData.set("ownerId", input.ownerId);
+  formData.set("filename", input.file.name);
+  formData.set("file", input.file, input.file.name);
+
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "X-Prood-Upload": "1",
+  };
+  if (input.idempotencyKey) {
+    headers["Idempotency-Key"] = input.idempotencyKey;
+  }
+  try {
+    const res = await fetch("/api/v1/attachments", {
+      method: "POST",
+      credentials: "same-origin",
+      headers,
+      body: formData,
+    });
+    const parsed = (await res.json().catch(() => null)) as
+      | (UploadAttachmentResponse & ApiErrorResponse)
+      | null;
+    if (res.ok && parsed) {
+      return { ok: true, data: parsed as UploadAttachmentResponse };
+    }
+    const err = parsed?.error;
+    return {
+      ok: false,
+      status: res.status,
+      code: typeof err?.code === "string" ? err.code : "INTERNAL_ERROR",
+      messageKey:
+        typeof err?.messageKey === "string" ? err.messageKey : "error.generic",
+      ...(typeof err?.currentVersion === "number"
+        ? { currentVersion: err.currentVersion }
+        : {}),
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      code: "NETWORK_ERROR",
+      messageKey: "auth.networkError",
+    };
+  }
+}
 
 export const listProjectMembers = (projectId: ProjectId) =>
   apiRequest<ProjectMemberListResponse>(

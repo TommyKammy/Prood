@@ -2,6 +2,8 @@ import { sql, type Kysely, type Transaction } from "kysely";
 import type {
   AppendOutboxEventInput,
   AppendRealtimeEventInput,
+  AttachmentRecord,
+  AttachmentRepository,
   AuthIdentityRecord,
   AutomationDeliveryStats,
   AutomationReceiptPurgeResult,
@@ -17,6 +19,7 @@ import type {
   CreateProjectStatusInput,
   CreateTaskInput,
   CreateTaskIssueKeyInput,
+  CreateUploadingAttachmentInput,
   CreateUserInput,
   CreateWorkspaceInput,
   CreateWorkspaceInvitationInput,
@@ -50,6 +53,7 @@ import type {
   RealtimeHeadState,
   RealtimeSnapshotState,
   RenewOutboxLeaseInput,
+  SoftDeleteAttachmentResult,
   TaskIssueKeyView,
   TaskRecord,
   TaskRepository,
@@ -79,6 +83,9 @@ import {
   DEFAULT_WORKSPACE_TIMEZONE,
   normalizeEmail,
   type ActorType,
+  type AttachmentId,
+  type AttachmentOwnerType,
+  type AttachmentUploadStatus,
   type BootstrapTokenId,
   type EventChannel,
   type EventId,
@@ -3449,6 +3456,46 @@ export function createKyselyRepositories(
       );
       return row ? toIdempotencyRecord(row) : null;
     },
+
+    async deleteByKey(
+      actorUserId: UserId,
+      operation: string,
+      idempotencyKey: string,
+    ): Promise<boolean> {
+      const result = await runQuery(
+        () =>
+          executor
+            .deleteFrom("idempotency_records")
+            .where("actor_user_id", "=", actorUserId)
+            .where("operation", "=", operation)
+            .where("idempotency_key", "=", idempotencyKey)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numDeletedRows) > 0;
+    },
+
+    async updateResponse(
+      actorUserId: UserId,
+      operation: string,
+      idempotencyKey: string,
+      responseJson: string,
+    ): Promise<boolean> {
+      const result = await runQuery(
+        () =>
+          executor
+            .updateTable("idempotency_records")
+            .set({ response_json: responseJson })
+            .where("actor_user_id", "=", actorUserId)
+            .where("operation", "=", operation)
+            .where("idempotency_key", "=", idempotencyKey)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numUpdatedRows) > 0;
+    },
   };
   function toRealtimeEventRecord(row: {
     seq: number | string;
@@ -4585,6 +4632,342 @@ export function createKyselyRepositories(
     },
   };
 
+  function toAttachmentRecord(row: {
+    id: string;
+    workspace_id: string;
+    project_id: string | null;
+    owner_type: string;
+    owner_id: string;
+    storage_key: string;
+    filename: string;
+    declared_mime: string | null;
+    verified_mime: string;
+    is_inline_image: number;
+    size_bytes: number | string;
+    sha256: string;
+    upload_status: string;
+    version: number;
+    uploaded_by: string | null;
+    idempotency_actor_id: string | null;
+    idempotency_key: string | null;
+    created_at: string;
+    updated_at: string;
+    deleted_at: string | null;
+  }): AttachmentRecord {
+    return {
+      id: row.id as AttachmentId,
+      workspaceId: row.workspace_id as WorkspaceId,
+      projectId: row.project_id as ProjectId | null,
+      ownerType: row.owner_type as AttachmentOwnerType,
+      ownerId: row.owner_id,
+      storageKey: row.storage_key,
+      filename: row.filename,
+      declaredMime: row.declared_mime,
+      verifiedMime: row.verified_mime,
+      isInlineImage: Number(row.is_inline_image) === 1,
+      sizeBytes: Number(row.size_bytes),
+      sha256: row.sha256,
+      uploadStatus: row.upload_status as AttachmentUploadStatus,
+      version: Number(row.version),
+      uploadedBy: row.uploaded_by as UserId | null,
+      idempotencyActorId: row.idempotency_actor_id as UserId | null,
+      idempotencyKey: row.idempotency_key,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      deletedAt: row.deleted_at,
+    };
+  }
+
+  const attachments: AttachmentRepository = {
+    async createUploading(
+      input: CreateUploadingAttachmentInput,
+    ): Promise<AttachmentRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("attachments")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              project_id: input.projectId,
+              owner_type: input.ownerType,
+              owner_id: input.ownerId,
+              storage_key: input.storageKey,
+              filename: input.filename,
+              declared_mime: input.declaredMime,
+              verified_mime: input.verifiedMime,
+              is_inline_image: input.isInlineImage ? 1 : 0,
+              size_bytes: input.sizeBytes,
+              sha256: input.sha256,
+              upload_status: "uploading",
+              version: 1,
+              uploaded_by: input.uploadedBy,
+              idempotency_actor_id: input.idempotencyActorId,
+              idempotency_key: input.idempotencyKey,
+              created_at: input.createdAt,
+              updated_at: input.createdAt,
+              deleted_at: null,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toAttachmentRecord(row);
+    },
+
+    async findById(id: AttachmentId): Promise<AttachmentRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("attachments")
+            .selectAll()
+            .where("id", "=", id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toAttachmentRecord(row) : null;
+    },
+
+    async findByStorageKey(storageKey: string): Promise<AttachmentRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("attachments")
+            .selectAll()
+            .where("storage_key", "=", storageKey)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toAttachmentRecord(row) : null;
+    },
+
+    async listReadyByOwner(
+      ownerType: AttachmentOwnerType,
+      ownerId: string,
+    ): Promise<AttachmentRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("attachments")
+            .selectAll()
+            .where("owner_type", "=", ownerType)
+            .where("owner_id", "=", ownerId)
+            .where("upload_status", "=", "ready")
+            .where("deleted_at", "is", null)
+            .orderBy("created_at", "asc")
+            .orderBy("id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toAttachmentRecord);
+    },
+
+    async markReadyFromUploading(
+      id: AttachmentId,
+      updatedAt: string,
+    ): Promise<AttachmentRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("attachments")
+            .set({
+              upload_status: "ready",
+              updated_at: updatedAt,
+            })
+            .where("id", "=", id)
+            .where("upload_status", "=", "uploading")
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toAttachmentRecord(row) : null;
+    },
+
+    async markDeletingFromUploading(
+      id: AttachmentId,
+      updatedAt: string,
+      options?: { createdBeforeIso?: string },
+    ): Promise<AttachmentRecord | null> {
+      const row = await runQuery(
+        () => {
+          let query = executor
+            .updateTable("attachments")
+            .set({
+              upload_status: "deleting",
+              updated_at: updatedAt,
+            })
+            .where("id", "=", id)
+            .where("upload_status", "=", "uploading");
+          if (options?.createdBeforeIso !== undefined) {
+            query = query.where("created_at", "<", options.createdBeforeIso);
+          }
+          return query.returningAll().executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? toAttachmentRecord(row) : null;
+    },
+
+    async markDeletingFromDeletedReady(
+      id: AttachmentId,
+      deletedBeforeIso: string,
+      updatedAt: string,
+    ): Promise<AttachmentRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("attachments")
+            .set({
+              upload_status: "deleting",
+              updated_at: updatedAt,
+            })
+            .where("id", "=", id)
+            .where("upload_status", "=", "ready")
+            .where("deleted_at", "is not", null)
+            .where("deleted_at", "<", deletedBeforeIso)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toAttachmentRecord(row) : null;
+    },
+
+    async softDelete(input: {
+      id: AttachmentId;
+      expectedVersion?: number;
+      deletedAt: string;
+    }): Promise<SoftDeleteAttachmentResult> {
+      const row = await runQuery(
+        () => {
+          let query = executor
+            .updateTable("attachments")
+            .set({
+              deleted_at: input.deletedAt,
+              updated_at: input.deletedAt,
+              version: sql`version + 1`,
+            })
+            .where("id", "=", input.id)
+            .where("upload_status", "=", "ready")
+            .where("deleted_at", "is", null);
+          if (input.expectedVersion !== undefined) {
+            query = query.where("version", "=", input.expectedVersion);
+          }
+          return query.returningAll().executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      if (row) {
+        return { ok: true, record: toAttachmentRecord(row) };
+      }
+      if (input.expectedVersion !== undefined) {
+        const current = await runQuery(
+          () =>
+            executor
+              .selectFrom("attachments")
+              .select(["version", "upload_status", "deleted_at"])
+              .where("id", "=", input.id)
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+        if (
+          current &&
+          current.upload_status === "ready" &&
+          current.deleted_at === null
+        ) {
+          return {
+            ok: false,
+            reason: "VERSION_CONFLICT",
+            currentVersion: Number(current.version),
+          };
+        }
+      }
+      return { ok: false, reason: "NOT_FOUND" };
+    },
+
+    async listExpiredUploading(
+      createdBeforeIso: string,
+      limit = 100,
+    ): Promise<AttachmentRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("attachments")
+            .selectAll()
+            .where("upload_status", "=", "uploading")
+            .where("created_at", "<", createdBeforeIso)
+            .orderBy("created_at", "asc")
+            .orderBy("id", "asc")
+            .limit(limit)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toAttachmentRecord);
+    },
+
+    async listExpiredDeletedReady(
+      deletedBeforeIso: string,
+      limit = 100,
+    ): Promise<AttachmentRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("attachments")
+            .selectAll()
+            .where("upload_status", "=", "ready")
+            .where("deleted_at", "is not", null)
+            .where("deleted_at", "<", deletedBeforeIso)
+            .orderBy("deleted_at", "asc")
+            .orderBy("id", "asc")
+            .limit(limit)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toAttachmentRecord);
+    },
+
+    async listDeleting(limit = 100): Promise<AttachmentRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("attachments")
+            .selectAll()
+            .where("upload_status", "=", "deleting")
+            .orderBy("updated_at", "asc")
+            .orderBy("id", "asc")
+            .limit(limit)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toAttachmentRecord);
+    },
+
+    async deleteDeletingRow(id: AttachmentId): Promise<boolean> {
+      const result = await runQuery(
+        () =>
+          executor
+            .deleteFrom("attachments")
+            .where("id", "=", id)
+            .where("upload_status", "=", "deleting")
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numDeletedRows) > 0;
+    },
+  };
+
   return {
     automation,
     driver,
@@ -4604,5 +4987,6 @@ export function createKyselyRepositories(
     bootstrapTokens,
     workspaceInvitations,
     passwordResetTokens,
+    attachments,
   };
 }

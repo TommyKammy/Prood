@@ -54,6 +54,23 @@ function hasJsonContentType(c: Context): boolean {
   return mediaType === "application/json";
 }
 
+function isAllowedMultipartAttachmentUpload(c: Context): boolean {
+  if (c.req.method.toUpperCase() !== "POST" || c.req.path !== "/api/v1/attachments") {
+    return false;
+  }
+  const rawContentType = c.req.header("content-type");
+  if (rawContentType === undefined) {
+    return false;
+  }
+  const mediaType = rawContentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (mediaType !== "multipart/form-data") {
+    return false;
+  }
+  // Require a custom non-CORS-safelisted header so plain cross-site HTML forms
+  // cannot submit multipart uploads even when Sec-Fetch-Site is absent.
+  return c.req.header("x-prood-upload")?.trim() === "1";
+}
+
 export function createMutatingApiGuardMiddleware(
   recordAuthFailure: AuthFailureRecorder,
 ): MiddlewareHandler<AppEnv> {
@@ -79,7 +96,7 @@ export function createMutatingApiGuardMiddleware(
 
     const rawContentType = c.req.header("content-type");
     if (rawContentType !== undefined) {
-      if (!hasJsonContentType(c)) {
+      if (!hasJsonContentType(c) && !isAllowedMultipartAttachmentUpload(c)) {
         c.header("Cache-Control", "no-store");
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }

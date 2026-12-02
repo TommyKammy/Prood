@@ -5,6 +5,7 @@ import {
   type HealthResponse,
 } from "@prood/contracts";
 
+export * from "./attachments.js";
 export * from "./auth.js";
 export * from "./id.js";
 export * from "./mcp.js";

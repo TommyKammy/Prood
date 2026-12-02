@@ -41,10 +41,11 @@ COPY --from=build /app/packages ./packages
 COPY --from=build /app/apps ./apps
 
 # Pre-create writable mount points owned by `node` so fresh named Docker volumes
-# mounted at /data (SQLite DB) and /backups inherit node:node 0700 ownership.
-RUN mkdir -p /data /backups \
+# mounted at /data (SQLite DB), /data/attachments (local attachment store), and
+# /backups inherit node:node 0700 ownership.
+RUN mkdir -p /data /data/attachments /backups \
   && chown -R node:node /data /backups \
-  && chmod 0700 /data /backups
+  && chmod 0700 /data /data/attachments /backups
 
 USER node
 EXPOSE 3000

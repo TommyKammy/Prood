@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import {
+  createAttachmentUseCases,
   createAuditUseCases,
   createHealthCheckUseCase,
   createIdentityUseCases,
@@ -7,6 +8,7 @@ import {
   createWorkUseCases,
   isEmailVerificationRequiredError,
   isUserDisabledError,
+  type AttachmentStoragePort,
   type AuditLogReaderPort,
   type AuthPort,
   type Clock,
@@ -28,6 +30,7 @@ import {
   type AppEnv,
 } from "./middleware.js";
 import { registerAdminRoutes } from "./routes/admin.js";
+import { registerAttachmentRoutes } from "./routes/attachments.js";
 import { registerAuditRoutes } from "./routes/audit.js";
 import { registerAutomationRoutes } from "./routes/automation.js";
 import { registerDashboardRoutes } from "./routes/dashboard.js";
@@ -66,6 +69,12 @@ export interface AppDeps {
    * integration (Cloudflare Workers portability boundary).
    */
   auditLog?: AuditLogReaderPort;
+  /**
+   * Pure Web-Standard attachment storage port injected from the Node entrypoint
+   * so `app.ts` never imports Node filesystem or S3 adapters directly.
+   */
+  attachmentStorage?: AttachmentStoragePort;
+  attachmentMaxBytes?: number;
 }
 
 /**
@@ -155,6 +164,18 @@ export function createApp(deps: AppDeps): Hono {
           clock: deps.clock,
         })
       : null;
+    const attachmentUseCases =
+      hasCoreDeps && deps.attachmentStorage
+        ? createAttachmentUseCases({
+            uow: deps.uow!,
+            idGenerator: deps.idGenerator!,
+            clock: deps.clock,
+            storage: deps.attachmentStorage,
+            ...(deps.attachmentMaxBytes !== undefined
+              ? { maxBytes: deps.attachmentMaxBytes }
+              : {}),
+          })
+        : null;
 
     async function recordAuthFailure(
       path: string,
@@ -434,6 +455,12 @@ export function createApp(deps: AppDeps): Hono {
 
     registerDashboardRoutes(api, {
       dashboardUseCases,
+      requireSessionWithCore,
+      resolveActorOrRespond,
+    });
+
+    registerAttachmentRoutes(api, {
+      attachmentUseCases,
       requireSessionWithCore,
       resolveActorOrRespond,
     });

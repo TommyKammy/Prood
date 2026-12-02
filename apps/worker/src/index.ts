@@ -7,6 +7,10 @@ import {
   type PostgresTxidGuardMode,
 } from "@prood/application";
 import { createRetracedOutboxDispatcherFromEnv } from "@prood/integration-retraced";
+import {
+  createAttachmentStorageFromEnv,
+  resolveAttachmentLimitsFromEnv,
+} from "@prood/integration-storage";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
 import { createPostgresDatabase } from "@prood/persistence-postgres";
 import { createSqliteDatabase } from "@prood/persistence-sqlite";
@@ -26,6 +30,7 @@ export * from "./worker.js";
 export interface WorkerProcessOptions {
   outboxDispatcher?: Parameters<typeof createProodWorker>[0]["outboxDispatcher"];
   automationDispatcher?: Parameters<typeof createProodWorker>[0]["automationDispatcher"];
+  attachmentStorage?: Parameters<typeof createProodWorker>[0]["attachmentStorage"];
   fetch?: DraflowFetch;
   clock?: Clock;
 }
@@ -156,6 +161,13 @@ export async function startWorkerProcess(
       processOptions.outboxDispatcher ??
       createRetracedOutboxDispatcherFromEnv(env, processOptions.fetch);
 
+    const attachmentStorage =
+      processOptions.attachmentStorage ??
+      createAttachmentStorageFromEnv(env, {
+        ...(processOptions.fetch ? { fetch: processOptions.fetch } : {}),
+      });
+    const attachmentLimits = resolveAttachmentLimitsFromEnv(env);
+
     const retryOptions = resolveWorkerOutboxRetryOptions(env);
     const worker = createProodWorker({
       uow: db.uow,
@@ -163,6 +175,15 @@ export async function startWorkerProcess(
       ...(processOptions.clock ? { clock: processOptions.clock } : {}),
       ...(outboxDispatcher ? { outboxDispatcher } : {}),
       ...(automationDispatcher ? { automationDispatcher } : {}),
+      attachmentStorage,
+      attachmentGc: {
+        ...(attachmentLimits.uploadGraceMs !== undefined
+          ? { uploadGraceMs: attachmentLimits.uploadGraceMs }
+          : {}),
+        ...(attachmentLimits.deletedRetentionMs !== undefined
+          ? { deletedRetentionMs: attachmentLimits.deletedRetentionMs }
+          : {}),
+      },
     });
     await worker.start();
     console.log(
