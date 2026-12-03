@@ -39,6 +39,7 @@ const WORKER_FORBIDDEN = [
   "@draflow/host-conformance",
   "@prood/web",
   "@nobita/element",
+  "@timelinekit/element",
   /(?:^|\/)apps\/web(?:\/|$)/,
   ...FEATURE_BROWSER_IMPORT_RULES,
 ];
@@ -46,6 +47,7 @@ const WORKER_FORBIDDEN = [
 const RETRACED_EXTRA_FORBIDDEN = [
   "@prood/web",
   "@nobita/element",
+  "@timelinekit/element",
   ...FEATURE_BROWSER_IMPORT_RULES,
 ];
 
@@ -340,6 +342,7 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "@prood/server",
     "@prood/web",
     "@nobita/element",
+    "@timelinekit/element",
     "hono",
     "@hono/node-server",
   ];
@@ -380,6 +383,7 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     /^@prood\/integration-/,
     "@prood/server",
     "@prood/web",
+    "@timelinekit/element",
   ];
   assertNoForbiddenImports(
     resolve(resolvedRoot, "packages/persistence/common/src"),
@@ -415,6 +419,7 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "@hono/node-server",
     "@prood/web",
     "@nobita/element",
+    "@timelinekit/element",
   ];
   assertNoForbiddenImports(
     resolve(resolvedRoot, "apps/server/src"),
@@ -506,6 +511,7 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     const serverFeatureForbidden = [
       "@prood/web",
       "@nobita/element",
+      "@timelinekit/element",
       ...FEATURE_BROWSER_IMPORT_RULES,
     ];
     assertNoForbiddenImports(
@@ -714,6 +720,16 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
       ) {
         errors.push(
           `[web-metafile] Nobita module "${normalized}" must not be in the shell eager graph; load it lazily from @prood/feature-knowledge/browser`,
+        );
+      }
+      if (
+        /(?:^|\/)node_modules\/@timelinekit\/(?:core|element)(?:\/|$)/.test(
+          normalized,
+        ) &&
+        eagerInputs.has(normalized)
+      ) {
+        errors.push(
+          `[web-metafile] TimelineKit module "${normalized}" must not be in the shell eager graph; load it lazily from @prood/feature-task-timeline/browser`,
         );
       }
     }

@@ -36,6 +36,7 @@
     "@prood/contracts": "workspace:*",
     "@prood/domain": "workspace:*",
     "@prood/feature-knowledge": "workspace:*",
+    "@prood/feature-task-timeline": "workspace:*",
     "@prood/feature-workbench": "workspace:*",
     "@prood/integration-better-auth": "workspace:*",
     "@prood/integration-fastmcp": "workspace:*",
@@ -47,6 +48,7 @@
     "@prood/server": "workspace:*",
     "@prood/web": "workspace:*",
     "@prood/worker": "workspace:*",
+    "@timelinekit/core": "file:./packages/vendor/timelinekit-core-0.0.0.tgz",
     "@types/node": "^22.15.0",
     "esbuild": "^0.25.0",
     "happy-dom": "^21.0.4",
@@ -54,6 +56,9 @@
     "vitest": "^3.2.0"
   },
   "pnpm": {
+    "overrides": {
+      "@timelinekit/core": "file:./packages/vendor/timelinekit-core-0.0.0.tgz"
+    },
     "onlyBuiltDependencies": [
       "better-sqlite3",
       "esbuild"

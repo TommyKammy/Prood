@@ -448,6 +448,15 @@ describe("@prood/server Web-Standard app", () => {
             updateWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
             softDelete: async () => ({ ok: false, reason: "NOT_FOUND" }),
           },
+          taskTimeline: {
+            createCursor: async () => {
+              throw new Error("not implemented");
+            },
+            findCursorByToken: async () => null,
+            deleteExpiredCursors: async () => 0,
+            findSubmission: async () => null,
+            createSubmissionIfAbsent: async () => true,
+          },
           taskApprovals: {
             create: async () => {
               throw new Error("not implemented");

@@ -4,6 +4,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@timelinekit/core': file:./packages/vendor/timelinekit-core-0.0.0.tgz
+
 importers:
 
   .:
@@ -35,6 +38,9 @@ importers:
       '@prood/feature-knowledge':
         specifier: workspace:*
         version: link:packages/features/knowledge
+      '@prood/feature-task-timeline':
+        specifier: workspace:*
+        version: link:packages/features/task-timeline
       '@prood/feature-workbench':
         specifier: workspace:*
         version: link:packages/features/workbench
@@ -68,6 +74,9 @@ importers:
       '@prood/worker':
         specifier: workspace:*
         version: link:apps/worker
+      '@timelinekit/core':
+        specifier: file:packages/vendor/timelinekit-core-0.0.0.tgz
+        version: file:packages/vendor/timelinekit-core-0.0.0.tgz
       '@types/node':
         specifier: ^22.15.0
         version: 22.20.7
@@ -146,6 +155,9 @@ importers:
       '@prood/feature-knowledge':
         specifier: workspace:*
         version: link:../../packages/features/knowledge
+      '@prood/feature-task-timeline':
+        specifier: workspace:*
+        version: link:../../packages/features/task-timeline
       '@prood/feature-timeline':
         specifier: workspace:*
         version: link:../../packages/features/timeline
@@ -192,12 +204,18 @@ importers:
       '@prood/domain':
         specifier: workspace:*
         version: link:../domain
+      '@timelinekit/core':
+        specifier: file:../vendor/timelinekit-core-0.0.0.tgz
+        version: file:packages/vendor/timelinekit-core-0.0.0.tgz
 
   packages/contracts:
     dependencies:
       '@prood/domain':
         specifier: workspace:*
         version: link:../domain
+      '@timelinekit/core':
+        specifier: file:../vendor/timelinekit-core-0.0.0.tgz
+        version: file:packages/vendor/timelinekit-core-0.0.0.tgz
 
   packages/domain: {}
 
@@ -236,6 +254,21 @@ importers:
       '@prood/domain':
         specifier: workspace:*
         version: link:../../domain
+
+  packages/features/task-timeline:
+    dependencies:
+      '@prood/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@prood/domain':
+        specifier: workspace:*
+        version: link:../../domain
+      '@timelinekit/core':
+        specifier: file:../../vendor/timelinekit-core-0.0.0.tgz
+        version: file:packages/vendor/timelinekit-core-0.0.0.tgz
+      '@timelinekit/element':
+        specifier: file:../../vendor/timelinekit-element-0.0.0.tgz
+        version: file:packages/vendor/timelinekit-element-0.0.0.tgz
 
   packages/features/timeline:
     dependencies:
@@ -1004,6 +1037,16 @@ packages:
 
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
+
+  '@timelinekit/core@file:packages/vendor/timelinekit-core-0.0.0.tgz':
+    resolution: {integrity: sha512-BnFJT4rva1K9y08rkVSxd7yCCua2Z8q9zn2IkTv6DTwC4i0ogfvJ+bDKqf66IBsfhFexxhJBFsz56GAiCvtuQQ==, tarball: file:packages/vendor/timelinekit-core-0.0.0.tgz}
+    version: 0.0.0
+    engines: {node: '>=22.0.0'}
+
+  '@timelinekit/element@file:packages/vendor/timelinekit-element-0.0.0.tgz':
+    resolution: {integrity: sha512-V3laRBwTN3bqD6A4QJXkcmcGtW2vUUCmWVbPCpmjGN4rlOeqs2yXcqWFE7Y24bSUi1N1DnX60IrOxKru4zE5kg==, tarball: file:packages/vendor/timelinekit-element-0.0.0.tgz}
+    version: 0.0.0
+    engines: {node: '>=22.0.0'}
 
   '@tokenizer/inflate@0.4.1':
     resolution: {integrity: sha512-2mAv+8pkG6GIZiF1kNg1jAjh27IDxEPKwdGul3snfztFerfPGI1LjDezZp3i7BElXompqEtPmoPx6c2wgtWsOA==}
@@ -2422,6 +2465,12 @@ snapshots:
   '@sindresorhus/merge-streams@4.0.0': {}
 
   '@standard-schema/spec@1.1.0': {}
+
+  '@timelinekit/core@file:packages/vendor/timelinekit-core-0.0.0.tgz': {}
+
+  '@timelinekit/element@file:packages/vendor/timelinekit-element-0.0.0.tgz':
+    dependencies:
+      '@timelinekit/core': file:packages/vendor/timelinekit-core-0.0.0.tgz
 
   '@tokenizer/inflate@0.4.1':
     dependencies:

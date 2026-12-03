@@ -2,9 +2,7 @@ import type {
   AttachmentDto,
   ProjectDto,
   RealtimeChangeEventDto,
-  TaskActivityItemDto,
   TaskApprovalDto,
-  TaskCommentDto,
   TaskDependencyDto,
   TaskDependencyType,
   TaskDto,
@@ -27,7 +25,6 @@ import { isImeComposing } from "./ime.js";
 import {
   cancelTaskApproval,
   copyTask,
-  createTaskComment,
   createTaskDependency,
   decideTaskApproval,
   deleteAttachment,
@@ -35,10 +32,8 @@ import {
   deleteTaskComment,
   deleteTaskDependency,
   getTask,
-  listTaskActivity,
   listTaskApprovals,
   listTaskAttachments,
-  listTaskComments,
   listTaskDependencies,
   loadProjectMembersCached,
   moveTask,
@@ -47,6 +42,26 @@ import {
   updateTaskComment,
   uploadAttachment,
 } from "./task-api.js";
+import { getTheme } from "./theme.js";
+
+interface TaskTimelineHandle {
+  readonly element: HTMLElement;
+  refresh(): void;
+  setReadonly(readonly: boolean): void;
+  setTheme(theme: "light" | "dark"): void;
+  setLocale(locale: "en" | "ja"): void;
+  setAuthContext(next: {
+    currentUserId?: UserId | null;
+    isWorkspaceAdmin?: boolean;
+    readonly?: boolean;
+  }): void;
+  hasDraft(): boolean;
+  destroy(): void;
+}
+
+async function loadTaskTimelineFeature() {
+  return import("@prood/feature-task-timeline/browser");
+}
 
 /** Pure draft/version state used by the SSE and conflict unit tests. */
 export interface TaskPaneState {
@@ -197,18 +212,20 @@ export class TaskPaneController {
   private depsSeq = 0;
   private depError = "";
   private addingDep = false;
-  private comments: TaskCommentDto[] = [];
-  private commentsLoaded = false;
-  private commentsSeq = 0;
   private commentError = "";
   private commentNotice = "";
-  private commentDraft = "";
-  private commentPosting = false;
   private editingCommentId: TaskCommentId | null = null;
   private editingCommentVersion: number | null = null;
   private editingCommentOriginalBody = "";
   private commentEditDraft = "";
+  private deletingCommentId: TaskCommentId | null = null;
+  private deletingCommentVersion: number | null = null;
   private commentBusyId: TaskCommentId | null = null;
+  private taskTimeline: TaskTimelineHandle | null = null;
+  private taskTimelineLoading = false;
+  private taskTimelineLoadError = "";
+  private taskTimelineDraftPresent = false;
+  private themeObserver: MutationObserver | null = null;
   private approvals: TaskApprovalDto[] = [];
   private approvalsLoaded = false;
   private approvalsSeq = 0;
@@ -219,10 +236,6 @@ export class TaskPaneController {
   private approvalDecisionNotes = new Map<TaskApprovalId, string>();
   private approvalRequesting = false;
   private approvalBusyId: TaskApprovalId | null = null;
-  private activity: TaskActivityItemDto[] = [];
-  private activityLoaded = false;
-  private activitySeq = 0;
-  private activityError = "";
   private deleteArmed = false;
   private destroyed = false;
 
@@ -246,6 +259,10 @@ export class TaskPaneController {
     this.destroyed = true;
     this.pendingRealtimeEvents = [];
     this.pendingSyncAfterLoad = false;
+    this.themeObserver?.disconnect();
+    this.themeObserver = null;
+    this.taskTimeline?.destroy();
+    this.taskTimeline = null;
     this.element.remove();
   }
 
@@ -260,7 +277,8 @@ export class TaskPaneController {
       this.draftDirty ||
       this.subtaskTitleDraft.trim() !== "" ||
       this.creatingSubtask ||
-      this.commentDraft.trim() !== "" ||
+      this.taskTimelineDraftPresent ||
+      (this.taskTimeline?.hasDraft() ?? false) ||
       hasCommentEdit ||
       this.approvalNoteDraft.trim() !== "" ||
       this.approvalApproverDraft !== "" ||
@@ -308,9 +326,8 @@ export class TaskPaneController {
     }
     if (!this.destroyed && !this.deleted) {
       void this.loadDependencies();
-      void this.loadComments();
       void this.loadApprovals();
-      void this.loadActivity();
+      this.refreshTimeline();
     }
   }
 
@@ -463,6 +480,9 @@ export class TaskPaneController {
     const changed = target.id !== this.project.id;
     this.project = target;
     this.canWrite = target.myRole !== "viewer";
+    this.taskTimeline?.setAuthContext({
+      readonly: !this.canWrite || this.deleted,
+    });
     if (changed) {
       this.subtasksSeq += 1;
       this.subtasks = [];
@@ -482,9 +502,6 @@ export class TaskPaneController {
     }
     const collaborationTaskId = event.taskId ?? event.task?.id;
     if (collaborationTaskId === this.opts.taskId) {
-      if (event.eventType.startsWith("task.comment.")) {
-        void this.loadComments();
-      }
       if (event.eventType.startsWith("task.approval.")) {
         void this.loadApprovals();
       }
@@ -496,7 +513,7 @@ export class TaskPaneController {
         event.eventType.startsWith("task.comment.") ||
         event.eventType.startsWith("task.approval.")
       ) {
-        void this.loadActivity();
+        this.refreshTimeline();
       }
     }
     if (
@@ -647,9 +664,8 @@ export class TaskPaneController {
     void this.loadSubtasks();
     void this.loadAttachments();
     void this.loadDependencies();
-    void this.loadComments();
     void this.loadApprovals();
-    void this.loadActivity();
+    void this.mountTimeline();
     const queued = this.pendingRealtimeEvents;
     this.pendingRealtimeEvents = [];
     for (const event of queued) {
@@ -1121,114 +1137,146 @@ export class TaskPaneController {
           })
         : null;
 
-    this.element.replaceChildren(
-      el(
+    let inner = this.element.querySelector<HTMLElement>(
+      ":scope > .prood-task-pane-inner",
+    );
+    let formBody = inner?.querySelector<HTMLElement>(
+      ":scope > [data-task-pane-form-body]",
+    );
+    let timelineSection = inner?.querySelector<HTMLElement>(
+      ":scope > [data-task-pane-timeline-section]",
+    );
+    if (!inner || !formBody || !timelineSection) {
+      formBody = el("div", {
+        cls: "prood-task-pane-form-body",
+        attrs: { "data-task-pane-form-body": true },
+      });
+      timelineSection = el(
+        "div",
+        {
+          cls: "prood-task-pane-timeline-section",
+          attrs: { "data-task-pane-timeline-section": true },
+        },
+        el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.timeline") }),
+        el(
+          "div",
+          { attrs: { "data-task-pane-comments": true } },
+          el("div", { attrs: { "data-task-pane-comment-actions-host": true } }),
+          el("div", { attrs: { "data-task-pane-timeline-slot": true } }),
+        ),
+      );
+      inner = el(
         "div",
         { cls: "prood-task-pane-inner" },
-        header,
-        readOnly && this.canWrite
-          ? el("p", {
-              cls: "prood-notice",
-              attrs: { "data-task-pane-readonly": true },
-              text: this.t("taskPane.deleted"),
-            })
-          : null,
-        this.canWrite
-          ? null
-          : el("p", {
-              cls: "prood-notice",
-              attrs: { "data-task-pane-viewer": true },
-              text: this.t("taskPane.viewerNotice"),
-            }),
-        el("div", { attrs: { "data-task-pane-banners": true } }),
-        fieldGroup("prood-task-pane-title", this.t("taskPane.title"), title),
-        fieldGroup(
-          "prood-task-pane-description",
-          this.t("taskPane.description"),
-          description,
-        ),
-        el(
-          "div",
-          { cls: "prood-task-pane-grid" },
-          fieldGroup("prood-task-pane-status", this.t("taskPane.status"), status),
-          fieldGroup(
-            "prood-task-pane-assignee",
-            this.t("taskPane.assignee"),
-            assignee,
-          ),
-        ),
-        el(
-          "div",
-          { cls: "prood-task-pane-grid" },
-          fieldGroup("prood-task-pane-start", this.t("taskPane.startOn"), start),
-          fieldGroup("prood-task-pane-due", this.t("taskPane.dueOn"), due),
-        ),
-        fieldGroup(
-          "prood-task-pane-completed-at",
-          this.t("taskPane.completedAt"),
-          completedAt,
-          "prood-field",
-          el("div", { cls: "prood-task-pane-row" }, completeToggle),
-        ),
-        el(
-          "div",
-          { cls: "prood-task-pane-row" },
-          el("button", {
-            type: "button",
-            cls: "prood-btn-secondary prood-btn-compact",
-            disabled: fieldsLocked,
-            attrs: { "data-task-pane-clear-start": true },
-            text: this.t("taskPane.clearStart"),
-            on: {
-              click: () => {
-                if (this.moving || this.deleted || !this.canWrite) return;
-                start.value = "";
-                this.markDirty();
-              },
-            },
+        formBody,
+        timelineSection,
+      );
+      this.element.replaceChildren(inner);
+    }
+
+    const formNodes: Array<Node | null> = [
+      header,
+      readOnly && this.canWrite
+        ? el("p", {
+            cls: "prood-notice",
+            attrs: { "data-task-pane-readonly": true },
+            text: this.t("taskPane.deleted"),
+          })
+        : null,
+      this.canWrite
+        ? null
+        : el("p", {
+            cls: "prood-notice",
+            attrs: { "data-task-pane-viewer": true },
+            text: this.t("taskPane.viewerNotice"),
           }),
-          el("button", {
-            type: "button",
-            cls: "prood-btn-secondary prood-btn-compact",
-            disabled: fieldsLocked,
-            attrs: { "data-task-pane-clear-due": true },
-            text: this.t("taskPane.clearDue"),
-            on: {
-              click: () => {
-                if (this.moving || this.deleted || !this.canWrite) return;
-                due.value = "";
-                this.markDirty();
-              },
-            },
-          }),
-          saveButton,
-        ),
-        el("div", { cls: "prood-task-pane-row" }, copyButton, deleteButton),
-        moveForm,
-        el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.dependencies") }),
-        el("div", { attrs: { "data-task-pane-deps": true } }),
-        el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.subtasks") }),
-        subtaskList,
-        subtaskForm,
-        el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.attachments") }),
-        attachmentList,
-        attachmentUpload,
-        el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.comments") }),
-        el("div", { attrs: { "data-task-pane-comments": true } }),
-        el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.approvals") }),
-        el("div", { attrs: { "data-task-pane-approvals": true } }),
-        el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.activity") }),
-        el("div", { attrs: { "data-task-pane-activity": true } }),
+      el("div", { attrs: { "data-task-pane-banners": true } }),
+      fieldGroup("prood-task-pane-title", this.t("taskPane.title"), title),
+      fieldGroup(
+        "prood-task-pane-description",
+        this.t("taskPane.description"),
+        description,
       ),
+      el(
+        "div",
+        { cls: "prood-task-pane-grid" },
+        fieldGroup("prood-task-pane-status", this.t("taskPane.status"), status),
+        fieldGroup(
+          "prood-task-pane-assignee",
+          this.t("taskPane.assignee"),
+          assignee,
+        ),
+      ),
+      el(
+        "div",
+        { cls: "prood-task-pane-grid" },
+        fieldGroup("prood-task-pane-start", this.t("taskPane.startOn"), start),
+        fieldGroup("prood-task-pane-due", this.t("taskPane.dueOn"), due),
+      ),
+      fieldGroup(
+        "prood-task-pane-completed-at",
+        this.t("taskPane.completedAt"),
+        completedAt,
+        "prood-field",
+        el("div", { cls: "prood-task-pane-row" }, completeToggle),
+      ),
+      el(
+        "div",
+        { cls: "prood-task-pane-row" },
+        el("button", {
+          type: "button",
+          cls: "prood-btn-secondary prood-btn-compact",
+          disabled: fieldsLocked,
+          attrs: { "data-task-pane-clear-start": true },
+          text: this.t("taskPane.clearStart"),
+          on: {
+            click: () => {
+              if (this.moving || this.deleted || !this.canWrite) return;
+              start.value = "";
+              this.markDirty();
+            },
+          },
+        }),
+        el("button", {
+          type: "button",
+          cls: "prood-btn-secondary prood-btn-compact",
+          disabled: fieldsLocked,
+          attrs: { "data-task-pane-clear-due": true },
+          text: this.t("taskPane.clearDue"),
+          on: {
+            click: () => {
+              if (this.moving || this.deleted || !this.canWrite) return;
+              due.value = "";
+              this.markDirty();
+            },
+          },
+        }),
+        saveButton,
+      ),
+      el("div", { cls: "prood-task-pane-row" }, copyButton, deleteButton),
+      moveForm,
+      el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.dependencies") }),
+      el("div", { attrs: { "data-task-pane-deps": true } }),
+      el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.subtasks") }),
+      subtaskList,
+      subtaskForm,
+      el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.attachments") }),
+      attachmentList,
+      attachmentUpload,
+      el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.approvals") }),
+      el("div", { attrs: { "data-task-pane-approvals": true } }),
+    ];
+    formBody.replaceChildren(
+      ...formNodes.filter((node): node is Node => node !== null),
     );
     this.renderBanners();
     this.renderDependencies();
     this.renderSubtasks();
     this.renderAttachments();
     this.renderAttachmentUploadSlot();
-    this.renderComments();
     this.renderApprovals();
-    this.renderActivity();
+    this.renderCommentActionsHost();
+    this.attachTimelineSlot();
     void this.populateAssignees();
   }
 
@@ -1643,209 +1691,171 @@ export class TaskPaneController {
     }
   }
 
-  private commentAuthor(comment: TaskCommentDto): string {
+  private async mountTimeline(): Promise<void> {
     if (
-      this.opts.currentUserId &&
-      comment.authorUserId === this.opts.currentUserId
+      this.destroyed ||
+      this.deleted ||
+      !this.state ||
+      this.taskTimeline !== null ||
+      this.taskTimelineLoading
     ) {
-      return this.t("taskPane.commentYou");
+      return;
     }
-    return comment.authorDisplayName ?? comment.authorUserId;
-  }
-
-  private async loadComments(options?: { preserveError?: boolean }): Promise<void> {
-    if (this.destroyed || this.deleted) return;
-    const seq = ++this.commentsSeq;
-    const res = await listTaskComments(this.opts.taskId);
-    if (this.destroyed || this.deleted || seq !== this.commentsSeq) return;
-    this.commentsLoaded = true;
-    if (res.ok) {
-      this.comments = res.data.comments.filter(
-        (comment) => comment.deletedAt === null,
-      );
-      if (
-        this.editingCommentId !== null &&
-        !this.comments.some((comment) => comment.id === this.editingCommentId)
-      ) {
-        this.editingCommentId = null;
-        this.editingCommentVersion = null;
-        this.editingCommentOriginalBody = "";
-        this.commentEditDraft = "";
-      }
-      if (!options?.preserveError) {
-        this.commentError = "";
-      }
-    } else {
-      this.commentError = this.t("taskPane.commentsLoadError");
-    }
-    this.renderComments();
-  }
-
-  private renderCommentForm(): HTMLElement {
-    const input = el("textarea", {
-      cls: "prood-input",
-      val: this.commentDraft,
-      disabled: this.commentPosting,
-      placeholder: this.t("taskPane.commentPlaceholder"),
-      attrs: {
-        rows: 3,
-        "data-task-pane-comment-input": true,
-        "aria-label": this.t("taskPane.commentPlaceholder"),
-      },
-    });
-    input.value = this.commentDraft;
-    input.addEventListener("input", () => {
-      this.commentDraft = input.value;
-    });
-    input.addEventListener("keydown", (event) => {
-      const keyboard = event as KeyboardEvent;
-      if (
-        keyboard.key !== "Enter" ||
-        (!keyboard.metaKey && !keyboard.ctrlKey) ||
-        keyboard.altKey
-      ) {
+    this.taskTimelineLoading = true;
+    this.taskTimelineLoadError = "";
+    this.attachTimelineSlot();
+    try {
+      const mod = await loadTaskTimelineFeature();
+      if (this.destroyed || this.deleted || !this.state) {
         return;
       }
-      if (isImeComposing(keyboard)) return;
-      event.preventDefault();
-      void this.submitComment();
-    });
-    const submit = el("button", {
-      type: "submit",
-      cls: "prood-btn-primary prood-btn-compact",
-      disabled: this.commentPosting,
-      attrs: { "data-task-pane-comment-submit": true },
-      text: this.commentPosting
-        ? this.t("taskPane.commentPosting")
-        : this.t("taskPane.commentSubmit"),
-    });
-    return el(
-      "form",
-      {
-        cls: "prood-comment-form",
-        attrs: { "data-task-pane-comment-form": true },
-        on: {
-          submit: (event) => {
-            event.preventDefault();
-            void this.submitComment();
-          },
+      const viewerKey = this.opts.currentUserId ?? "session";
+      this.taskTimeline = mod.createTaskTimelineView({
+        workspaceId: this.project.workspaceId,
+        taskId: this.opts.taskId,
+        viewerKey,
+        ...(this.opts.currentUserId !== undefined
+          ? { currentUserId: this.opts.currentUserId }
+          : {}),
+        ...(this.opts.isWorkspaceAdmin !== undefined
+          ? { isWorkspaceAdmin: this.opts.isWorkspaceAdmin }
+          : {}),
+        readonly: !this.canWrite || this.deleted,
+        locale: this.opts.i18n.getLocale(),
+        theme: getTheme(),
+        t: (key, params) => this.t(key as MessageKey, params),
+        onEditComment: ({ commentId, expectedVersion, body }) => {
+          this.openCommentEditPanel(commentId, expectedVersion, body);
         },
-      },
-      input,
-      el("p", {
-        cls: "prood-count",
-        text: this.t("taskPane.commentHint"),
-      }),
-      submit,
-    );
-  }
-
-  private renderCommentItem(comment: TaskCommentDto): HTMLElement {
-    const canModify =
-      this.canWrite &&
-      !this.deleted &&
-      (this.opts.currentUserId === undefined ||
-        comment.authorUserId === this.opts.currentUserId ||
-        this.opts.isWorkspaceAdmin === true);
-    const editing = this.editingCommentId === comment.id;
-    let body: HTMLElement;
-    if (editing) {
-      const editInput = el("textarea", {
-        cls: "prood-input",
-        val: this.commentEditDraft,
-        disabled: this.commentBusyId === comment.id,
-        attrs: {
-          rows: 3,
-          "data-task-pane-comment-edit-input": comment.id,
-          "aria-label": this.t("taskPane.commentEdit"),
+        onDeleteComment: ({ commentId, expectedVersion }) => {
+          this.openCommentDeletePanel(commentId, expectedVersion);
+        },
+        onDraftStateChange: ({ hasDraft, frozen }) => {
+          this.taskTimelineDraftPresent = hasDraft || frozen;
         },
       });
-      editInput.value = this.commentEditDraft;
-      editInput.addEventListener("input", () => {
-        this.commentEditDraft = editInput.value;
-      });
-      body = el(
-        "div",
-        { cls: "prood-comment-edit" },
-        editInput,
-        el(
-          "div",
-          { cls: "prood-workbench-row" },
-          el("button", {
-            cls: "prood-btn-primary prood-btn-compact",
-            text: this.t("taskPane.commentSave"),
-            disabled: this.commentBusyId === comment.id,
-            attrs: { "data-task-pane-comment-save": comment.id },
-            on: { click: () => void this.saveCommentEdit(comment) },
-          }),
-          el("button", {
-            cls: "prood-btn-secondary prood-btn-compact",
-            text: this.t("taskPane.commentCancel"),
-            attrs: { "data-task-pane-comment-cancel": comment.id },
-            on: {
-              click: () => {
-                this.editingCommentId = null;
-                this.editingCommentVersion = null;
-                this.editingCommentOriginalBody = "";
-                this.commentEditDraft = "";
-                this.renderComments();
-              },
-            },
-          }),
-        ),
-      );
-    } else {
-      body = el("p", { cls: "prood-comment-body", text: comment.body });
+      this.ensureThemeObserver();
+      this.attachTimelineSlot();
+    } catch {
+      if (this.destroyed) return;
+      this.taskTimelineLoadError = this.t("taskPane.timelineLoadError");
+      this.attachTimelineSlot();
+    } finally {
+      this.taskTimelineLoading = false;
     }
-    return el(
-      "article",
-      {
-        cls: "prood-comment-item",
-        attrs: { "data-task-comment-id": comment.id },
-      },
-      el(
-        "div",
-        { cls: "prood-comment-head" },
-        el("strong", { text: this.commentAuthor(comment) }),
-        el("span", {
-          cls: "prood-count",
-          text: this.formatDateTime(comment.createdAt),
+  }
+
+  private ensureThemeObserver(): void {
+    if (
+      this.themeObserver ||
+      typeof document === "undefined" ||
+      typeof MutationObserver === "undefined" ||
+      !document.documentElement
+    ) {
+      return;
+    }
+    this.themeObserver = new MutationObserver(() => {
+      if (this.destroyed) return;
+      this.taskTimeline?.setTheme(getTheme());
+      const docLang = document.documentElement.lang?.toLowerCase() ?? "";
+      this.taskTimeline?.setLocale(docLang.startsWith("ja") ? "ja" : "en");
+    });
+    this.themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "lang"],
+    });
+  }
+
+  private refreshTimeline(): void {
+    if (this.destroyed || this.deleted) return;
+    if (this.taskTimeline) {
+      this.taskTimeline.refresh();
+    } else if (this.state && !this.taskTimelineLoading) {
+      void this.mountTimeline();
+    }
+  }
+
+  private attachTimelineSlot(): void {
+    if (typeof document === "undefined") return;
+    const slot = this.element.querySelector("[data-task-pane-timeline-slot]");
+    if (!slot) return;
+    if (this.taskTimeline) {
+      this.taskTimeline.setAuthContext({
+        readonly: !this.canWrite || this.deleted,
+      });
+      if (this.taskTimeline.element.parentNode !== slot) {
+        slot.replaceChildren(this.taskTimeline.element);
+      }
+      return;
+    }
+    if (this.taskTimelineLoadError) {
+      slot.replaceChildren(
+        el("p", {
+          cls: "prood-error",
+          attrs: { role: "alert", "data-task-pane-comments-error": true },
+          text: this.taskTimelineLoadError,
         }),
-      ),
-      body,
-      !editing && canModify
-        ? el(
-            "div",
-            { cls: "prood-workbench-row" },
-            el("button", {
-              cls: "prood-btn-secondary prood-btn-compact",
-              text: this.t("taskPane.commentEdit"),
-              attrs: { "data-task-pane-comment-edit": comment.id },
-              on: {
-                click: () => {
-                  this.editingCommentId = comment.id;
-                  this.editingCommentVersion = comment.version;
-                  this.editingCommentOriginalBody = comment.body;
-                  this.commentEditDraft = comment.body;
-                  this.renderComments();
-                },
-              },
-            }),
-            el("button", {
-              cls: "prood-btn-danger prood-btn-compact",
-              text: this.t("taskPane.commentDelete"),
-              disabled: this.commentBusyId === comment.id,
-              attrs: { "data-task-pane-comment-delete": comment.id },
-              on: { click: () => void this.deleteComment(comment) },
-            }),
-          )
-        : null,
+      );
+      return;
+    }
+    slot.replaceChildren(
+      el("p", { cls: "prood-count", text: this.t("auth.loading") }),
     );
   }
 
-  private renderComments(): void {
+  private openCommentEditPanel(
+    commentId: TaskCommentId,
+    expectedVersion: number,
+    body: string,
+  ): void {
+    if (!this.canWrite || this.deleted) return;
+    this.deletingCommentId = null;
+    this.deletingCommentVersion = null;
+    this.editingCommentId = commentId;
+    this.editingCommentVersion = expectedVersion;
+    this.editingCommentOriginalBody = body;
+    this.commentEditDraft = body;
+    this.commentError = "";
+    this.commentNotice = "";
+    this.renderCommentActionsHost();
+    const input = this.element.querySelector<HTMLTextAreaElement>(
+      `[data-task-pane-comment-edit-input="${commentId}"]`,
+    );
+    input?.focus();
+  }
+
+  private openCommentDeletePanel(
+    commentId: TaskCommentId,
+    expectedVersion: number,
+  ): void {
+    if (!this.canWrite || this.deleted) return;
+    this.editingCommentId = null;
+    this.editingCommentVersion = null;
+    this.editingCommentOriginalBody = "";
+    this.commentEditDraft = "";
+    this.deletingCommentId = commentId;
+    this.deletingCommentVersion = expectedVersion;
+    this.commentError = "";
+    this.commentNotice = "";
+    this.renderCommentActionsHost();
+    const confirmBtn = this.element.querySelector<HTMLButtonElement>(
+      `[data-task-pane-comment-delete-confirm="${commentId}"]`,
+    );
+    confirmBtn?.focus();
+  }
+
+  private clearCommentActionPanels(): void {
+    this.editingCommentId = null;
+    this.editingCommentVersion = null;
+    this.editingCommentOriginalBody = "";
+    this.commentEditDraft = "";
+    this.deletingCommentId = null;
+    this.deletingCommentVersion = null;
+  }
+
+  private renderCommentActionsHost(): void {
     if (typeof document === "undefined") return;
-    const host = this.element.querySelector("[data-task-pane-comments]");
+    const host = this.element.querySelector("[data-task-pane-comment-actions-host]");
     if (!host) return;
     const nodes: Array<Node | null> = [];
     if (this.commentError) {
@@ -1861,79 +1871,163 @@ export class TaskPaneController {
       nodes.push(
         el("p", {
           cls: "prood-notice",
-          attrs: { "data-task-pane-comments-notice": true },
+          attrs: { role: "status", "data-task-pane-comments-notice": true },
           text: this.commentNotice,
         }),
       );
     }
-    if (!this.commentsLoaded) {
+    if (this.editingCommentId !== null && this.canWrite && !this.deleted) {
+      const commentId = this.editingCommentId;
+      const busy = this.commentBusyId === commentId;
+      const editInput = el("textarea", {
+        cls: "prood-input",
+        val: this.commentEditDraft,
+        disabled: busy,
+        attrs: {
+          rows: 3,
+          "data-task-pane-comment-edit-input": commentId,
+          "aria-label": this.t("taskPane.commentEdit"),
+        },
+      });
+      editInput.value = this.commentEditDraft;
+      editInput.addEventListener("input", () => {
+        this.commentEditDraft = editInput.value;
+      });
+      editInput.addEventListener("keydown", (event) => {
+        const keyboard = event as KeyboardEvent;
+        if (keyboard.key === "Escape") {
+          event.preventDefault();
+          this.clearCommentActionPanels();
+          this.renderCommentActionsHost();
+          return;
+        }
+        if (
+          keyboard.key === "Enter" &&
+          (keyboard.metaKey || keyboard.ctrlKey) &&
+          !keyboard.altKey &&
+          !isImeComposing(keyboard)
+        ) {
+          event.preventDefault();
+          void this.saveCommentEdit(commentId);
+        }
+      });
       nodes.push(
-        el("p", { cls: "prood-count", text: this.t("auth.loading") }),
+        el(
+          "div",
+          {
+            cls: "prood-task-timeline-action-panel",
+            attrs: {
+              role: "region",
+              "aria-label": this.t("taskPane.commentEditTitle"),
+              "data-task-pane-comment-edit-dialog": commentId,
+            },
+          },
+          el("p", {
+            cls: "prood-task-timeline-action-title",
+            text: this.t("taskPane.commentEditTitle"),
+          }),
+          editInput,
+          el(
+            "div",
+            { cls: "prood-workbench-row" },
+            el("button", {
+              type: "button",
+              cls: "prood-btn-primary prood-btn-compact",
+              text: this.t("taskPane.commentSave"),
+              disabled: busy,
+              attrs: { "data-task-pane-comment-save": commentId },
+              on: { click: () => void this.saveCommentEdit(commentId) },
+            }),
+            el("button", {
+              type: "button",
+              cls: "prood-btn-secondary prood-btn-compact",
+              text: this.t("taskPane.commentCancel"),
+              disabled: busy,
+              attrs: { "data-task-pane-comment-cancel": commentId },
+              on: {
+                click: () => {
+                  this.clearCommentActionPanels();
+                  this.renderCommentActionsHost();
+                },
+              },
+            }),
+          ),
+        ),
       );
-    } else if (this.comments.length === 0) {
-      nodes.push(
-        el("p", { cls: "prood-count", text: this.t("taskPane.commentsEmpty") }),
-      );
-    } else {
-      for (const comment of this.comments) {
-        nodes.push(this.renderCommentItem(comment));
-      }
     }
-    if (this.canWrite && !this.deleted) {
-      nodes.push(this.renderCommentForm());
+    if (this.deletingCommentId !== null && this.canWrite && !this.deleted) {
+      const commentId = this.deletingCommentId;
+      const busy = this.commentBusyId === commentId;
+      nodes.push(
+        el(
+          "div",
+          {
+            cls: "prood-task-timeline-action-panel",
+            attrs: {
+              role: "region",
+              "aria-label": this.t("taskPane.commentDeleteTitle"),
+              "data-task-pane-comment-delete-dialog": commentId,
+            },
+          },
+          el("p", {
+            cls: "prood-task-timeline-action-title",
+            text: this.t("taskPane.commentDeleteTitle"),
+          }),
+          el("p", {
+            cls: "prood-count",
+            text: this.t("taskPane.commentDeleteConfirm"),
+          }),
+          el(
+            "div",
+            { cls: "prood-workbench-row" },
+            el("button", {
+              type: "button",
+              cls: "prood-btn-danger prood-btn-compact",
+              text: this.t("taskPane.commentDeleteConfirmBtn"),
+              disabled: busy,
+              attrs: { "data-task-pane-comment-delete-confirm": commentId },
+              on: { click: () => void this.confirmCommentDelete(commentId) },
+            }),
+            el("button", {
+              type: "button",
+              cls: "prood-btn-secondary prood-btn-compact",
+              text: this.t("taskPane.commentCancel"),
+              disabled: busy,
+              attrs: { "data-task-pane-comment-delete-cancel": commentId },
+              on: {
+                click: () => {
+                  this.clearCommentActionPanels();
+                  this.renderCommentActionsHost();
+                },
+              },
+            }),
+          ),
+        ),
+      );
     }
     host.replaceChildren(...nodes.filter((node): node is Node => node !== null));
   }
 
-  private async submitComment(): Promise<void> {
-    if (!this.canWrite || this.deleted || this.commentPosting) {
+  private async saveCommentEdit(commentId: TaskCommentId): Promise<void> {
+    if (
+      !this.canWrite ||
+      this.deleted ||
+      this.commentBusyId !== null ||
+      this.editingCommentId !== commentId ||
+      this.editingCommentVersion === null
+    ) {
       return;
     }
     const input = this.element.querySelector<HTMLTextAreaElement>(
-      "[data-task-pane-comment-input]",
-    );
-    const body = (input?.value ?? this.commentDraft).trim();
-    if (body === "") return;
-    this.commentPosting = true;
-    this.commentError = "";
-    this.renderComments();
-    const res = await createTaskComment(this.opts.taskId, {
-      body,
-      ...(idempotencyKey() ? { idempotencyKey: idempotencyKey() } : {}),
-    });
-    if (this.destroyed) return;
-    this.commentPosting = false;
-    if (!res.ok) {
-      this.commentError = this.t("taskPane.commentPostError");
-      this.renderComments();
-      return;
-    }
-    if (this.commentDraft.trim() === body) {
-      this.commentDraft = "";
-    }
-    this.renderComments();
-    void this.loadComments();
-    void this.loadActivity();
-  }
-
-  private async saveCommentEdit(comment: TaskCommentDto): Promise<void> {
-    if (!this.canWrite || this.deleted || this.commentBusyId !== null) {
-      return;
-    }
-    const input = this.element.querySelector<HTMLTextAreaElement>(
-      `[data-task-pane-comment-edit-input="${comment.id}"]`,
+      `[data-task-pane-comment-edit-input="${commentId}"]`,
     );
     const body = (input?.value ?? this.commentEditDraft).trim();
     if (body === "") return;
-    this.commentBusyId = comment.id;
+    this.commentBusyId = commentId;
     this.commentError = "";
-    this.renderComments();
-    const expectedVersion =
-      this.editingCommentId === comment.id &&
-      this.editingCommentVersion !== null
-        ? this.editingCommentVersion
-        : comment.version;
-    const res = await updateTaskComment(this.opts.taskId, comment.id, {
+    this.renderCommentActionsHost();
+    const expectedVersion = this.editingCommentVersion;
+    const res = await updateTaskComment(this.opts.taskId, commentId, {
       body,
       expectedVersion,
     });
@@ -1944,33 +2038,34 @@ export class TaskPaneController {
         res.status === 409
           ? this.t("taskPane.commentConflict")
           : this.t("taskPane.commentUpdateError");
-      this.renderComments();
-      if (res.status === 409) void this.loadComments({ preserveError: true });
+      this.renderCommentActionsHost();
+      if (res.status === 409) {
+        this.refreshTimeline();
+      }
       return;
     }
-    this.editingCommentId = null;
-    this.editingCommentVersion = null;
-    this.editingCommentOriginalBody = "";
-    this.commentEditDraft = "";
-    void this.loadComments();
-    void this.loadActivity();
+    this.clearCommentActionPanels();
+    this.renderCommentActionsHost();
+    this.refreshTimeline();
   }
 
-  private async deleteComment(comment: TaskCommentDto): Promise<void> {
+  private async confirmCommentDelete(commentId: TaskCommentId): Promise<void> {
     if (
       !this.canWrite ||
       this.deleted ||
-      this.commentBusyId !== null
+      this.commentBusyId !== null ||
+      this.deletingCommentId !== commentId ||
+      this.deletingCommentVersion === null
     ) {
       return;
     }
-    this.commentBusyId = comment.id;
+    this.commentBusyId = commentId;
     this.commentError = "";
-    this.renderComments();
+    this.renderCommentActionsHost();
     const res = await deleteTaskComment(
       this.opts.taskId,
-      comment.id,
-      comment.version,
+      commentId,
+      this.deletingCommentVersion,
     );
     if (this.destroyed) return;
     this.commentBusyId = null;
@@ -1979,12 +2074,15 @@ export class TaskPaneController {
         res.status === 409
           ? this.t("taskPane.commentConflict")
           : this.t("taskPane.commentDeleteError");
-      this.renderComments();
-      if (res.status === 409) void this.loadComments({ preserveError: true });
+      this.renderCommentActionsHost();
+      if (res.status === 409) {
+        this.refreshTimeline();
+      }
       return;
     }
-    void this.loadComments();
-    void this.loadActivity();
+    this.clearCommentActionPanels();
+    this.renderCommentActionsHost();
+    this.refreshTimeline();
   }
 
   private approvalStatusLabel(approval: TaskApprovalDto): string {
@@ -2354,7 +2452,7 @@ export class TaskPaneController {
     this.approvalNoteDraft = "";
     this.approvalNotice = this.t("taskPane.approvalRequested");
     void this.loadApprovals();
-    void this.loadActivity();
+    this.refreshTimeline();
   }
 
   private async decideApproval(
@@ -2399,7 +2497,7 @@ export class TaskPaneController {
     }
     this.approvalDecisionNotes.delete(approval.id);
     void this.loadApprovals();
-    void this.loadActivity();
+    this.refreshTimeline();
   }
 
   private async cancelApproval(approval: TaskApprovalDto): Promise<void> {
@@ -2431,81 +2529,7 @@ export class TaskPaneController {
     }
     this.approvalDecisionNotes.delete(approval.id);
     void this.loadApprovals();
-    void this.loadActivity();
-  }
-
-  private async loadActivity(): Promise<void> {
-    if (this.destroyed || this.deleted) return;
-    const seq = ++this.activitySeq;
-    const res = await listTaskActivity(this.opts.taskId);
-    if (this.destroyed || this.deleted || seq !== this.activitySeq) return;
-    this.activityLoaded = true;
-    if (res.ok) {
-      this.activity = res.data.items;
-      this.activityError = "";
-    } else {
-      this.activityError = this.t("taskPane.activityLoadError");
-    }
-    this.renderActivity();
-  }
-
-  private renderActivity(): void {
-    if (typeof document === "undefined") return;
-    const host = this.element.querySelector("[data-task-pane-activity]");
-    if (!host) return;
-    const nodes: Array<Node | null> = [];
-    if (this.activityError) {
-      nodes.push(
-        el("p", {
-          cls: "prood-error",
-          attrs: { role: "alert", "data-task-pane-activity-error": true },
-          text: this.activityError,
-        }),
-      );
-    }
-    if (!this.activityLoaded) {
-      nodes.push(
-        el("p", { cls: "prood-count", text: this.t("auth.loading") }),
-      );
-    } else if (this.activity.length === 0) {
-      nodes.push(
-        el("p", { cls: "prood-count", text: this.t("taskPane.activityEmpty") }),
-      );
-    } else {
-      for (const item of this.activity) {
-        nodes.push(
-          el(
-            "article",
-            {
-              cls: "prood-activity-item",
-              attrs: {
-                "data-task-pane-activity-item": item.id,
-                "data-task-pane-activity-type": item.eventType,
-              },
-            },
-            el("p", {
-              cls: "prood-activity-action",
-              text:
-                item.action ||
-                item.eventType ||
-                this.t("taskPane.activityUnknownAction"),
-            }),
-            el(
-              "p",
-              { cls: "prood-count" },
-              item.actorDisplayName
-                ? this.t("taskPane.activityActor", {
-                    name: item.actorDisplayName,
-                  })
-                : this.t("taskPane.activitySystem"),
-              " · ",
-              this.formatDateTime(item.occurredAt),
-            ),
-          ),
-        );
-      }
-    }
-    host.replaceChildren(...nodes.filter((node): node is Node => node !== null));
+    this.refreshTimeline();
   }
 
   private renderSubtasks(): void {
@@ -3011,6 +3035,9 @@ export class TaskPaneController {
       if (control.hasAttribute("data-task-pane-reload-latest")) continue;
       control.disabled = true;
     }
+    this.clearCommentActionPanels();
+    this.renderCommentActionsHost();
+    this.taskTimeline?.setReadonly(true);
     this.renderBanners();
   }
 }

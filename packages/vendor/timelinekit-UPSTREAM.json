@@ -1,0 +1,28 @@
+{
+  "repository": "https://github.com/TommyKammy/TimelineKit.git",
+  "commit": "425db30fa4ce8d9e2bbc171d9ec6c6c9fb261423",
+  "pr": 8,
+  "syncedAt": "2026-12-03",
+  "license": "MIT",
+  "packedWith": {
+    "node": "v24.22.2",
+    "pnpm": "10.34.9"
+  },
+  "packages": [
+    {
+      "name": "@timelinekit/core",
+      "version": "0.0.0",
+      "tarball": "timelinekit-core-0.0.0.tgz",
+      "bytes": 130734,
+      "sha256": "a09600e7e83e247ba3e0d4f4cded251da2680941d3205a7827b97327c0c380d2"
+    },
+    {
+      "name": "@timelinekit/element",
+      "version": "0.0.0",
+      "tarball": "timelinekit-element-0.0.0.tgz",
+      "bytes": 85113,
+      "sha256": "1940063c28c8c301e38e6dded3ee200881f59300a4b57177b487986eea5b5460"
+    }
+  ],
+  "localPatches": []
+}

@@ -125,8 +125,16 @@ function comment(overrides: Partial<TaskCommentDto> = {}): TaskCommentDto {
   };
 }
 
+let sharedWindow: Window | null = null;
+
 function installDom() {
-  const win = new Window({ url: "http://127.0.0.1:3000/" });
+  if (!sharedWindow) {
+    sharedWindow = new Window({ url: "http://127.0.0.1:3000/" });
+  }
+  const win = sharedWindow;
+  win.document.body.replaceChildren();
+  win.document.documentElement.removeAttribute("data-theme");
+  win.localStorage.clear();
   vi.stubGlobal("window", win);
   vi.stubGlobal("document", win.document);
   vi.stubGlobal("HTMLElement", win.HTMLElement);
@@ -135,7 +143,14 @@ function installDom() {
   vi.stubGlobal("Event", win.Event);
   vi.stubGlobal("KeyboardEvent", win.KeyboardEvent);
   vi.stubGlobal("CustomEvent", win.CustomEvent);
+  vi.stubGlobal("customElements", win.customElements);
+  vi.stubGlobal("MutationObserver", win.MutationObserver);
   return win;
+}
+
+function timelineShadow(pane: HTMLElement): ShadowRoot | null {
+  const el = pane.querySelector("timeline-kit");
+  return el?.shadowRoot ?? null;
 }
 
 function json(body: unknown, status = 200): Response {
@@ -504,6 +519,100 @@ describe("TaskPane collaboration sections", () => {
             blocking: [],
           });
         }
+        if (method === "GET" && path.endsWith("/timeline")) {
+          const scope = {
+            tenantId: wksId,
+            subject: { type: "task", id: taskId },
+          };
+          return json({
+            contractVersion: CONTRACT_VERSION,
+            page: {
+              scope,
+              viewId: "view_001",
+              accessVersion: "v1:prj:member:m:d0:0",
+              entries: [
+                ...comments.map((item) => ({
+                  schemaVersion: 1,
+                  id: item.id,
+                  scope,
+                  projectionVersion: item.version,
+                  family: "comment",
+                  eventType: "task.comment.created",
+                  recordedAt: item.createdAt,
+                  audience: "participants",
+                  actor: {
+                    kind: "user",
+                    id: item.authorUserId,
+                    label: item.authorDisplayName ?? item.authorUserId,
+                  },
+                  summary: item.body,
+                  source: { name: "prood.comments" },
+                  contentState: "visible",
+                  content: {
+                    kind: "comment",
+                    body: { format: "plain", text: item.body },
+                  },
+                })),
+                ...activity.map((item) => ({
+                  schemaVersion: 1,
+                  id: item.eventId,
+                  scope,
+                  projectionVersion: 1,
+                  family: "activity",
+                  eventType: item.eventType,
+                  recordedAt: item.occurredAt,
+                  audience: "participants",
+                  actor: item.actorUserId
+                    ? {
+                        kind: "user",
+                        id: item.actorUserId,
+                        label: item.actorDisplayName ?? item.actorUserId,
+                      }
+                    : { kind: "system", label: "System" },
+                  summary: item.action,
+                  source: { name: "prood.activity", eventId: item.eventId },
+                  contentState: "visible",
+                  content: { kind: "activity" },
+                })),
+              ],
+              nextCursor: null,
+              capabilities: {
+                commentAudiences: ["participants"],
+                maxCommentBytes: 16384,
+              },
+            },
+          });
+        }
+        if (method === "POST" && path.endsWith("/timeline/comments")) {
+          const body = JSON.parse(String(init?.body ?? "{}")) as {
+            submissionId: string;
+            body: { text: string };
+          };
+          const created = comment({
+            id: "cmt_00000000000000000000000001" as TaskCommentId,
+            body: body.body.text,
+          });
+          comments = [...comments, created];
+          return json(
+            {
+              contractVersion: CONTRACT_VERSION,
+              submission: {
+                status: "committed",
+                receipt: {
+                  submissionId: body.submissionId,
+                  scope: {
+                    tenantId: wksId,
+                    subject: { type: "task", id: taskId },
+                  },
+                  entryId: created.id,
+                  committedAt: created.createdAt,
+                  projection: "ready",
+                },
+              },
+            },
+            201,
+          );
+        }
         if (method === "GET" && path.endsWith("/comments")) {
           return json({ contractVersion: CONTRACT_VERSION, comments });
         }
@@ -591,29 +700,30 @@ describe("TaskPane collaboration sections", () => {
     });
     (win.document as unknown as Document).body.appendChild(pane.element);
 
-    await waitFor(
-      () =>
-        pane.element.querySelector("[data-task-comment-id]") !== null &&
-        pane.element.querySelector("[data-task-pane-approval-id]") !== null &&
-        pane.element.querySelector("[data-task-pane-activity-item]") !== null,
-      "collaboration sections",
-    );
+    await waitFor(() => {
+      const shadow = timelineShadow(pane.element);
+      return (
+        shadow !== null &&
+        shadow.querySelector("[part~='comment']") !== null &&
+        shadow.querySelector("[part~='activity']") !== null &&
+        pane.element.querySelector("[data-task-pane-approval-id]") !== null
+      );
+    }, "collaboration sections");
     expect(
       pane.element.querySelector("[data-task-pane-approval-status]")?.getAttribute(
         "data-task-pane-approval-status",
       ),
     ).toBe("pending");
 
-    const input = pane.element.querySelector<HTMLTextAreaElement>(
-      "[data-task-pane-comment-input]",
-    )!;
+    const shadow = timelineShadow(pane.element)!;
+    const input = shadow.querySelector<HTMLTextAreaElement>("textarea")!;
     input.value = "Hello @alice";
     input.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
-    pane.element
-      .querySelector<HTMLButtonElement>("[data-task-pane-comment-submit]")!
+    shadow
+      .querySelector<HTMLButtonElement>("[part~='submit-button']")!
       .click();
     await waitFor(
-      () => calls.filter((call) => call.startsWith("POST ") && call.endsWith("/comments")).length > 0,
+      () => calls.filter((call) => call.startsWith("POST ") && call.endsWith("/timeline/comments")).length > 0,
       "comment post",
     );
 
@@ -628,7 +738,7 @@ describe("TaskPane collaboration sections", () => {
     pane.destroy();
   });
 
-  it("guards the Cmd/Ctrl+Enter comment shortcut during IME composition", async () => {
+  it("guards the Cmd/Ctrl+Enter comment edit shortcut during IME composition", async () => {
     const win = installDom();
     const { calls } = taskPaneFetch();
     const i18n = createI18n();
@@ -648,15 +758,21 @@ describe("TaskPane collaboration sections", () => {
     });
     (win.document as unknown as Document).body.appendChild(pane.element);
     await waitFor(
-      () => pane.element.querySelector("[data-task-pane-comment-input]") !== null,
-      "comment form",
+      () =>
+        Boolean(
+          timelineShadow(pane.element)?.querySelector(
+            "[part~='composer'] textarea",
+          ),
+        ),
+      "timeline composer",
     );
-    const input = pane.element.querySelector<HTMLTextAreaElement>(
-      "[data-task-pane-comment-input]",
+    const input = timelineShadow(pane.element)!.querySelector<HTMLTextAreaElement>(
+      "[part~='composer'] textarea",
     )!;
     input.value = "Composing";
     input.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
 
+    // TimelineKit's composer treats Enter / Cmd+Enter as newline and never auto-submits during IME composition.
     input.dispatchEvent(
       new win.KeyboardEvent("keydown", {
         key: "Enter",
@@ -667,19 +783,19 @@ describe("TaskPane collaboration sections", () => {
       }) as unknown as Event,
     );
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(calls.some((call) => call.startsWith("POST ") && call.endsWith("/comments"))).toBe(false);
+    expect(
+      calls.some((call) => call.startsWith("POST ") && call.endsWith("/timeline/comments")),
+    ).toBe(false);
 
-    input.dispatchEvent(
-      new win.KeyboardEvent("keydown", {
-        key: "Enter",
-        metaKey: true,
-        bubbles: true,
-        cancelable: true,
-      }) as unknown as Event,
-    );
+    timelineShadow(pane.element)!
+      .querySelector<HTMLButtonElement>("[part~='submit-button']")!
+      .click();
     await waitFor(
-      () => calls.some((call) => call.startsWith("POST ") && call.endsWith("/comments")),
-      "comment post after IME guard",
+      () =>
+        calls.some(
+          (call) => call.startsWith("POST ") && call.endsWith("/timeline/comments"),
+        ),
+      "comment post via submit button",
     );
     pane.destroy();
   });
@@ -795,6 +911,45 @@ describe("TaskPane collaboration sections", () => {
         if (method === "GET" && url.pathname.endsWith("/dependencies")) {
           return json({ contractVersion: CONTRACT_VERSION, blockers: [], blocking: [] });
         }
+        if (method === "GET" && url.pathname.endsWith("/timeline")) {
+          const scope = {
+            tenantId: wksId,
+            subject: { type: "task", id: taskId },
+          };
+          return json({
+            contractVersion: CONTRACT_VERSION,
+            page: {
+              scope,
+              viewId: `view_${commentVersion}`,
+              accessVersion: "v1:prj:member:m:d0:0",
+              entries: [
+                {
+                  schemaVersion: 1,
+                  id: commentId,
+                  scope,
+                  projectionVersion: commentVersion,
+                  family: "comment",
+                  eventType: "task.comment.created",
+                  recordedAt: "2026-12-01T00:00:00.000Z",
+                  audience: "participants",
+                  actor: { kind: "user", id: usrId, label: "Alice" },
+                  summary: serverBody,
+                  source: { name: "prood.comments" },
+                  contentState: "visible",
+                  content: {
+                    kind: "comment",
+                    body: { format: "plain", text: serverBody },
+                  },
+                },
+              ],
+              nextCursor: null,
+              capabilities: {
+                commentAudiences: ["participants"],
+                maxCommentBytes: 16384,
+              },
+            },
+          });
+        }
         if (method === "GET" && url.pathname.endsWith("/comments")) {
           const item: TaskCommentDto = {
             id: commentId,
@@ -855,14 +1010,20 @@ describe("TaskPane collaboration sections", () => {
     });
     (win.document as unknown as Document).body.appendChild(pane.element);
     await waitFor(
-      () => pane.element.querySelector(`[data-task-pane-comment-edit="${commentId}"]`) !== null,
+      () =>
+        Boolean(
+          timelineShadow(pane.element)?.querySelector("[part~='entry-action']"),
+        ),
       "comment edit button",
     );
 
-    // Begin editing at version 1.
-    pane.element
-      .querySelector<HTMLButtonElement>(`[data-task-pane-comment-edit="${commentId}"]`)!
-      .click();
+    // Begin editing at version 1 via TimelineKit entryActions -> Prood external edit dialog.
+    const editBtn = Array.from(
+      timelineShadow(pane.element)!.querySelectorAll<HTMLButtonElement>(
+        "[part~='entry-action']",
+      ),
+    ).find((btn) => btn.textContent?.trim() === "Edit")!;
+    editBtn.click();
     const editInput = pane.element.querySelector<HTMLTextAreaElement>(
       `[data-task-pane-comment-edit-input="${commentId}"]`,
     )!;
@@ -923,16 +1084,22 @@ describe("TaskPane collaboration sections", () => {
     (win.document as unknown as Document).body.appendChild(pane.element);
     await waitFor(
       () =>
-        pane.element.querySelector("[data-task-pane-comment-edit]") !== null &&
-        pane.element.querySelector("[data-task-pane-approval-decision-note]") !== null,
+        Boolean(
+          timelineShadow(pane.element)?.querySelector("[part~='entry-action']"),
+        ) &&
+        pane.element.querySelector("[data-task-pane-approval-decision-note]") !==
+          null,
       "comment edit and decision note controls",
     );
     expect(pane.hasUnsavedChanges()).toBe(false);
 
     // Editing a comment without changing text is not dirty; modifying text marks unsaved.
-    pane.element
-      .querySelector<HTMLButtonElement>("[data-task-pane-comment-edit]")!
-      .click();
+    const editBtn = Array.from(
+      timelineShadow(pane.element)!.querySelectorAll<HTMLButtonElement>(
+        "[part~='entry-action']",
+      ),
+    ).find((btn) => btn.textContent?.trim() === "Edit")!;
+    editBtn.click();
     expect(pane.hasUnsavedChanges()).toBe(false);
 
     const editInput = pane.element.querySelector<HTMLTextAreaElement>(
@@ -1084,6 +1251,25 @@ describe("TaskPane collaboration sections", () => {
         if (method === "GET" && url.pathname.endsWith("/dependencies")) {
           return json({ contractVersion: CONTRACT_VERSION, blockers: [], blocking: [] });
         }
+        if (method === "GET" && url.pathname.endsWith("/timeline")) {
+          return json({
+            contractVersion: CONTRACT_VERSION,
+            page: {
+              scope: {
+                tenantId: wksId,
+                subject: { type: "task", id: taskId },
+              },
+              viewId: "view_cross_project",
+              accessVersion: "v1:prj:member:m:d0:0",
+              entries: [],
+              nextCursor: null,
+              capabilities: {
+                commentAudiences: ["participants"],
+                maxCommentBytes: 16384,
+              },
+            },
+          });
+        }
         if (method === "GET" && url.pathname.endsWith("/comments")) {
           return json({ contractVersion: CONTRACT_VERSION, comments: [] });
         }
@@ -1123,12 +1309,18 @@ describe("TaskPane collaboration sections", () => {
     });
     (win.document as unknown as Document).body.appendChild(pane.element);
     await waitFor(
-      () => pane.element.querySelector("[data-task-pane-title]") !== null,
+      () =>
+        pane.element.querySelector("[data-task-pane-title]") !== null &&
+        Boolean(
+          timelineShadow(pane.element)?.querySelector(
+            "[part~='composer'] textarea",
+          ),
+        ),
       "cross-project pane loaded",
     );
 
-    const commentInput = pane.element.querySelector<HTMLTextAreaElement>(
-      "[data-task-pane-comment-input]",
+    const commentInput = timelineShadow(pane.element)!.querySelector<HTMLTextAreaElement>(
+      "[part~='composer'] textarea",
     )!;
     commentInput.value = "Unsaved comment draft";
     commentInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
@@ -1146,8 +1338,8 @@ describe("TaskPane collaboration sections", () => {
     expect(savedCalls[0]).toEqual({ projectId: projectB.id, moved: false });
     expect(pane.hasUnsavedChanges()).toBe(true);
     expect(
-      pane.element.querySelector<HTMLTextAreaElement>(
-        "[data-task-pane-comment-input]",
+      timelineShadow(pane.element)?.querySelector<HTMLTextAreaElement>(
+        "[part~='composer'] textarea",
       )?.value,
     ).toBe("Unsaved comment draft");
     pane.destroy();

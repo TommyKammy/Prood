@@ -22,6 +22,7 @@
     "@prood/domain": "workspace:*",
     "@prood/feature-dashboard": "workspace:*",
     "@prood/feature-knowledge": "workspace:*",
+    "@prood/feature-task-timeline": "workspace:*",
     "@prood/feature-timeline": "workspace:*",
     "@prood/feature-workbench": "workspace:*"
   },

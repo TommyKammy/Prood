@@ -4,6 +4,7 @@ import type {
   CreateTaskCommentRequest,
   DecideTaskApprovalRequest,
   RequestTaskApprovalRequest,
+  SubmitTaskTimelineCommentRequest,
   UpdateTaskCommentRequest,
 } from "@prood/contracts";
 import { isValidEntityId, type AuditActorContext, type TrashItemType, type WorkspaceId } from "@prood/domain";
@@ -323,6 +324,111 @@ export function registerCollaborationRoutes(
       const result = await workUseCases!.listTaskActivity(
         actorResult.actor,
         c.req.param("taskRef"),
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  // Unified Task Timeline (Stage 3.5 / TimelineKit v1) ----------------------
+
+  app.get(
+    "/api/v1/tasks/:taskRef/timeline",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const rawLimit = c.req.query("limit");
+      let limit: number | undefined;
+      if (rawLimit !== undefined && rawLimit !== "") {
+        if (!/^\d+$/.test(rawLimit)) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        limit = Number(rawLimit);
+      }
+      const cursor = c.req.query("cursor");
+      const rawEventTypes = c.req.queries("eventType");
+      const eventTypes =
+        rawEventTypes && rawEventTypes.length > 0 ? rawEventTypes : undefined;
+
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.listTaskTimeline(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+          ...(cursor !== undefined ? { cursor } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(eventTypes !== undefined ? { eventTypes } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/tasks/:taskRef/timeline/comments",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const body = await parseJsonBody<
+        SubmitTaskTimelineCommentRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.submitTaskTimelineComment(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        body,
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      if (!result.ok) {
+        return sendWorkResult(c, result);
+      }
+      const status = result.data.idempotentReplay ? 200 : 201;
+      return c.json(
+        {
+          contractVersion: result.data.contractVersion,
+          submission: result.data.submission,
+        },
+        status,
+      );
+    },
+  );
+
+  app.get(
+    "/api/v1/tasks/:taskRef/timeline/submissions/:submissionId",
+    requireSessionWithCore,
+    async (c) => {
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.getTaskTimelineSubmissionStatus(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        c.req.param("submissionId"),
         {
           ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
         },

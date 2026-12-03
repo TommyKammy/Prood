@@ -1794,6 +1794,50 @@ export interface WorkflowApprovalRepository {
   ): Promise<OutboxEventRecord[]>;
 }
 
+export interface TimelineCursorRecord {
+  readonly token: string;
+  readonly workspaceId: WorkspaceId;
+  readonly taskId: TaskPublicId;
+  readonly viewerUserId: UserId;
+  readonly viewId: string;
+  readonly accessVersion: string;
+  readonly filterJson: string;
+  readonly upperSortKey: string;
+  readonly lastSortKey: string;
+  readonly expiresAt: string;
+  readonly createdAt: string;
+}
+
+export interface TimelineCommentSubmissionRecord {
+  readonly workspaceId: WorkspaceId;
+  readonly actorUserId: UserId;
+  readonly submissionId: string;
+  readonly taskId: TaskPublicId;
+  readonly audience: "participants" | "internal";
+  readonly bodyFormat: "plain";
+  readonly requestFingerprint: string;
+  readonly status: "committed" | "rejected";
+  readonly commentId: TaskCommentId | null;
+  readonly committedAt: string | null;
+  readonly rejectedCode: string | null;
+  readonly rejectedMessage: string | null;
+  readonly createdAt: string;
+}
+
+export interface TaskTimelineRepository {
+  createCursor(input: TimelineCursorRecord): Promise<TimelineCursorRecord>;
+  findCursorByToken(token: string): Promise<TimelineCursorRecord | null>;
+  deleteExpiredCursors(nowIso: string): Promise<number>;
+  findSubmission(
+    workspaceId: WorkspaceId,
+    actorUserId: UserId,
+    submissionId: string,
+  ): Promise<TimelineCommentSubmissionRecord | null>;
+  createSubmissionIfAbsent(
+    input: TimelineCommentSubmissionRecord,
+  ): Promise<boolean>;
+}
+
 export interface TransactionRepositories {
   readonly automation: import("./automation.js").AutomationRepository;
   readonly driver?: DbDriverKind;
@@ -1808,6 +1852,7 @@ export interface TransactionRepositories {
   readonly tasks: TaskRepository;
   readonly taskDependencies: TaskDependencyRepository;
   readonly taskComments: TaskCommentRepository;
+  readonly taskTimeline: TaskTimelineRepository;
   readonly taskApprovals: TaskApprovalRepository;
   readonly approvalPolicies: ApprovalPolicyRepository;
   readonly approvalOperations: ApprovalOperationRepository;

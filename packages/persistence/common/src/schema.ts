@@ -584,6 +584,36 @@ export interface InboxItemTable {
   created_at: string;
 }
 
+export interface TimelineCursorTable {
+  token: string;
+  workspace_id: string;
+  task_id: string;
+  viewer_user_id: string;
+  view_id: string;
+  access_version: string;
+  filter_json: string;
+  upper_sort_key: string;
+  last_sort_key: string;
+  expires_at: string;
+  created_at: string;
+}
+
+export interface TimelineCommentSubmissionTable {
+  workspace_id: string;
+  actor_user_id: string;
+  submission_id: string;
+  task_id: string;
+  audience: "participants" | "internal";
+  body_format: "plain";
+  request_fingerprint: string;
+  status: "committed" | "rejected";
+  comment_id: string | null;
+  committed_at: string | null;
+  rejected_code: string | null;
+  rejected_message: string | null;
+  created_at: string;
+}
+
 export interface ProodDatabase {
   automation_receipts: {
     workspace: string;
@@ -639,6 +669,8 @@ export interface ProodDatabase {
   tasks: TaskTable;
   task_dependencies: TaskDependencyTable;
   task_comments: TaskCommentTable;
+  timeline_cursors: TimelineCursorTable;
+  timeline_comment_submissions: TimelineCommentSubmissionTable;
   task_approvals: TaskApprovalTable;
   approval_policies: ApprovalPolicyTable;
   approval_operations: ApprovalOperationTable;

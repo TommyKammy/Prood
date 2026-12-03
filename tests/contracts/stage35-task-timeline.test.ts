@@ -1,0 +1,700 @@
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createRealtimeHub,
+  createSystemIdGenerator,
+} from "@prood/application";
+import type {
+  ApiErrorResponse,
+  CreateWorkspaceResponse,
+  DbDriverKind,
+  ProjectResponse,
+  TaskCommentResponse,
+  TaskResponse,
+  TaskTimelineListResponse,
+  TaskTimelineSubmissionResponse,
+} from "@prood/contracts";
+import type { ProjectRole, UserId, WorkspaceId } from "@prood/domain";
+import { createBetterAuthAdapter } from "@prood/integration-better-auth";
+import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
+import {
+  createPostgresDatabase,
+  createPostgresSchema,
+  dropPostgresSchema,
+} from "@prood/persistence-postgres";
+import { createSqliteDatabase } from "@prood/persistence-sqlite";
+import { createApp } from "@prood/server";
+import { validateSubmissionStatus, validateTimelinePage } from "@timelinekit/core";
+import { enableExampleDomainSignups } from "./v12-helpers.js";
+
+const AUTH_SECRET = "prood-stage35-task-timeline-secret-at-least-32-chars";
+
+function targetDriver(): DbDriverKind {
+  const value = process.env.PROOD_TEST_DB;
+  if (value !== "sqlite" && value !== "postgres") {
+    throw new Error(
+      `PROOD_TEST_DB must be "sqlite" or "postgres" (received: ${String(value)})`,
+    );
+  }
+  return value;
+}
+
+class CookieJar {
+  private readonly cookies = new Map<string, string>();
+  capture(res: Response): void {
+    const getSetCookie = (
+      res.headers as Headers & { getSetCookie?: () => string[] }
+    ).getSetCookie;
+    const raw =
+      typeof getSetCookie === "function"
+        ? getSetCookie.call(res.headers)
+        : res.headers.get("set-cookie")
+          ? [res.headers.get("set-cookie")!]
+          : [];
+    for (const entry of raw) {
+      const pair = entry.split(";")[0]?.trim();
+      if (!pair) continue;
+      const eq = pair.indexOf("=");
+      if (eq <= 0) continue;
+      const name = pair.slice(0, eq).trim();
+      const val = pair.slice(eq + 1).trim();
+      if (val === "") {
+        this.cookies.delete(name);
+      } else {
+        this.cookies.set(name, val);
+      }
+    }
+  }
+  header(): string {
+    return Array.from(this.cookies.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join("; ");
+  }
+}
+
+interface Harness {
+  readonly driver: DbDriverKind;
+  readonly db: KyselyBackedDatabaseClient;
+  readonly app: ReturnType<typeof createApp>;
+  nowMs: number;
+  cleanup(): Promise<void>;
+}
+
+const harnesses: Harness[] = [];
+
+afterEach(async () => {
+  while (harnesses.length > 0) {
+    await harnesses.pop()!.cleanup();
+  }
+});
+
+async function createHarness(): Promise<Harness> {
+  const driver = targetDriver();
+  let db: KyselyBackedDatabaseClient;
+  let cleanupDb: () => Promise<void>;
+
+  if (driver === "sqlite") {
+    const dir = mkdtempSync(join(tmpdir(), "prood-stage35-timeline-"));
+    const dbPath = join(dir, "test.sqlite");
+    db = createSqliteDatabase({ filePath: dbPath });
+    cleanupDb = async () => {
+      await db.close();
+      rmSync(dir, { recursive: true, force: true });
+    };
+  } else {
+    const connectionString = process.env.DATABASE_URL;
+    if (!connectionString) {
+      throw new Error("DATABASE_URL is required when PROOD_TEST_DB=postgres");
+    }
+    const schema = `prood_s35_${randomBytes(6).toString("hex")}`;
+    await createPostgresSchema(connectionString, schema);
+    db = createPostgresDatabase({ connectionString, schema });
+    cleanupDb = async () => {
+      await db.close();
+      await dropPostgresSchema(connectionString, schema);
+    };
+  }
+
+  let nowMs = Date.parse("2026-12-03T10:00:00.000Z");
+  await db.migrate();
+  await enableExampleDomainSignups(db);
+
+  const auth = createBetterAuthAdapter({
+    db,
+    secret: AUTH_SECRET,
+    baseURL: "http://localhost:3000",
+    trustedOrigins: ["http://localhost:3000"],
+  });
+  const realtimeHub = createRealtimeHub();
+  const app = createApp({
+    dbHealth: { driver, ping: () => db.ping() },
+    uow: db.uow,
+    idGenerator: createSystemIdGenerator(),
+    clock: { now: () => new Date(nowMs) },
+    auth,
+    realtimeHub,
+  });
+
+  const harness: Harness = {
+    driver,
+    db,
+    app,
+    get nowMs() {
+      return nowMs;
+    },
+    set nowMs(value: number) {
+      nowMs = value;
+    },
+    async cleanup() {
+      await cleanupDb();
+    },
+  };
+  harnesses.push(harness);
+  return harness;
+}
+
+async function reqJson<T>(
+  app: ReturnType<typeof createApp>,
+  path: string,
+  options: {
+    method?: string;
+    jar?: CookieJar;
+    body?: unknown;
+  } = {},
+): Promise<{ status: number; data: T }> {
+  const headers: Record<string, string> = {
+    origin: "http://localhost:3000",
+  };
+  if (options.jar) {
+    const cookie = options.jar.header();
+    if (cookie) headers.cookie = cookie;
+  }
+  let body: string | undefined;
+  if (options.body !== undefined) {
+    headers["content-type"] = "application/json";
+    body = JSON.stringify(options.body);
+  }
+  const res = await app.request(`http://localhost:3000${path}`, {
+    method: options.method ?? "GET",
+    headers,
+    ...(body !== undefined ? { body } : {}),
+  });
+  options.jar?.capture(res);
+  const data = (await res.json()) as T;
+  return { status: res.status, data };
+}
+
+async function signUpAndCreateUser(
+  app: ReturnType<typeof createApp>,
+  email: string,
+  name: string,
+): Promise<{ jar: CookieJar; userId: UserId }> {
+  const jar = new CookieJar();
+  const signUp = await reqJson(app, "/api/auth/sign-up/email", {
+    method: "POST",
+    jar,
+    body: { email, password: "Password123!", name },
+  });
+  expect(signUp.status).toBe(200);
+  const me = await reqJson<{ user: { id: UserId } }>(app, "/api/v1/me", {
+    jar,
+  });
+  expect(me.status).toBe(200);
+  return { jar, userId: me.data.user.id };
+}
+
+async function addWorkspaceAndProjectMember(
+  db: KyselyBackedDatabaseClient,
+  workspaceId: WorkspaceId,
+  projectId: string,
+  userId: UserId,
+  projectRole: ProjectRole,
+): Promise<void> {
+  const idGen = createSystemIdGenerator();
+  const nowIso = new Date().toISOString();
+  await db.uow.run(async (repos) => {
+    await repos.memberships.create({
+      id: idGen.next("mbr"),
+      workspaceId,
+      userId,
+      role: "member",
+      createdAt: nowIso,
+    });
+    await repos.projects.upsertMembership({
+      id: idGen.next("mbr"),
+      projectId: projectId as never,
+      userId,
+      role: projectRole,
+      createdAt: nowIso,
+    });
+  });
+}
+
+describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => {
+  it("upgrades cleanly from v22 to v23 and supports opaque cursor pagination, idempotent submissions, projectionVersion, and soft-delete redaction", async () => {
+    // 1. Verify v22 -> v23 upgrade path cleanly applies migration v23.
+    const driver = targetDriver();
+    if (driver === "sqlite") {
+      const dir = mkdtempSync(join(tmpdir(), "prood-stage35-mig-"));
+      const migDb = createSqliteDatabase({ filePath: join(dir, "mig.sqlite") });
+      try {
+        const atV22 = await migDb.migrate({ targetVersion: 22 });
+        expect(atV22.currentVersion).toBe(22);
+        const atV23 = await migDb.migrate();
+        expect(atV23).toEqual({ appliedVersions: [23], currentVersion: 23 });
+        const reRun = await migDb.migrate();
+        expect(reRun).toEqual({ appliedVersions: [], currentVersion: 23 });
+      } finally {
+        await migDb.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    const harness = await createHarness();
+    const admin = await signUpAndCreateUser(
+      harness.app,
+      "admin@example.com",
+      "Admin User",
+    );
+    await harness.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(
+        admin.userId,
+        true,
+        new Date(harness.nowMs).toISOString(),
+      );
+    });
+    const member = await signUpAndCreateUser(
+      harness.app,
+      "member@example.com",
+      "Member User",
+    );
+    const viewer = await signUpAndCreateUser(
+      harness.app,
+      "viewer@example.com",
+      "Viewer User",
+    );
+
+    const wsRes = await reqJson<CreateWorkspaceResponse>(
+      harness.app,
+      "/api/v1/workspaces",
+      {
+        method: "POST",
+        jar: admin.jar,
+        body: { name: "Timeline WS", slug: "timeline-ws" },
+      },
+    );
+    expect(wsRes.status).toBe(201);
+    const workspaceId = wsRes.data.workspace.id;
+
+    const projRes = await reqJson<ProjectResponse>(
+      harness.app,
+      `/api/v1/workspaces/${workspaceId}/projects`,
+      {
+        method: "POST",
+        jar: admin.jar,
+        body: { name: "Core", kind: "general", visibility: "private" },
+      },
+    );
+    expect(projRes.status).toBe(201);
+    const projectId = projRes.data.project.id;
+
+    await addWorkspaceAndProjectMember(
+      harness.db,
+      workspaceId,
+      projectId,
+      member.userId,
+      "member",
+    );
+    await addWorkspaceAndProjectMember(
+      harness.db,
+      workspaceId,
+      projectId,
+      viewer.userId,
+      "viewer",
+    );
+
+    const taskRes = await reqJson<TaskResponse>(
+      harness.app,
+      `/api/v1/projects/${projectId}/tasks`,
+      {
+        method: "POST",
+        jar: admin.jar,
+        body: { title: "Stage 3.5 Timeline Task" },
+      },
+    );
+    expect(taskRes.status).toBe(201);
+    const taskId = taskRes.data.task.id;
+
+    // 2. Closed DTO rejects unknown properties (actor spoofing) and unauthorized audiences / viewer posts.
+    const spoofed = await reqJson<ApiErrorResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline/comments?workspaceId=${workspaceId}`,
+      {
+        method: "POST",
+        jar: member.jar,
+        body: {
+          submissionId: "sub_spoof_1",
+          audience: "participants",
+          actor: { kind: "user", id: admin.userId, label: "Spoof" },
+          body: { format: "plain", text: "Spoofed" },
+        },
+      },
+    );
+    expect(spoofed.status).toBe(422);
+    expect(spoofed.data.error.code).toBe("CONTRACT_INVALID");
+
+    const internalAudience = await reqJson<ApiErrorResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline/comments?workspaceId=${workspaceId}`,
+      {
+        method: "POST",
+        jar: member.jar,
+        body: {
+          submissionId: "sub_internal_1",
+          audience: "internal",
+          body: { format: "plain", text: "Not allowed in v1" },
+        },
+      },
+    );
+    expect(internalAudience.status).toBe(403);
+
+    const viewerSubmit = await reqJson<ApiErrorResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline/comments?workspaceId=${workspaceId}`,
+      {
+        method: "POST",
+        jar: viewer.jar,
+        body: {
+          submissionId: "sub_viewer_1",
+          audience: "participants",
+          body: { format: "plain", text: "Viewer cannot comment" },
+        },
+      },
+    );
+    expect(viewerSubmit.status).toBe(403);
+
+    // 3. Initial list & stable accessVersion across new comment submissions.
+    const beforePost = await reqJson<TaskTimelineListResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline?workspaceId=${workspaceId}`,
+      { jar: member.jar },
+    );
+    expect(beforePost.status).toBe(200);
+    expect(
+      validateTimelinePage(beforePost.data.page, {
+        expectedScope: {
+          tenantId: workspaceId,
+          subject: { type: "task", id: taskId },
+        },
+      }).ok,
+    ).toBe(true);
+    const initialAccessVersion = beforePost.data.page.accessVersion;
+    expect(beforePost.data.page.capabilities).toEqual({
+      commentAudiences: ["participants"],
+      maxCommentBytes: 16384,
+    });
+
+    // Viewer capabilities must be empty.
+    const viewerPage = await reqJson<TaskTimelineListResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline?workspaceId=${workspaceId}`,
+      { jar: viewer.jar },
+    );
+    expect(viewerPage.status).toBe(200);
+    expect(viewerPage.data.page.capabilities).toEqual({
+      commentAudiences: [],
+      maxCommentBytes: 0,
+    });
+
+    // 4. Idempotent comment submission + CRLF normalization (without trim) + conflict detection.
+    harness.nowMs += 1000;
+    const sub1 = await reqJson<TaskTimelineSubmissionResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline/comments?workspaceId=${workspaceId}`,
+      {
+        method: "POST",
+        jar: member.jar,
+        body: {
+          submissionId: "sub_idem_1",
+          audience: "participants",
+          body: { format: "plain", text: "  Line 1\r\nLine 2  " },
+        },
+      },
+    );
+    expect(sub1.status).toBe(201);
+    expect(sub1.data.submission.status).toBe("committed");
+    expect(
+      validateSubmissionStatus(sub1.data.submission, {
+        expectedSubmissionId: "sub_idem_1",
+      }).ok,
+    ).toBe(true);
+    const comment1Id =
+      sub1.data.submission.status === "committed"
+        ? sub1.data.submission.receipt.entryId
+        : "";
+
+    // Exact replay (with LF equivalent) returns 200 and the identical receipt.
+    const sub1Replay = await reqJson<TaskTimelineSubmissionResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline/comments?workspaceId=${workspaceId}`,
+      {
+        method: "POST",
+        jar: member.jar,
+        body: {
+          submissionId: "sub_idem_1",
+          audience: "participants",
+          body: { format: "plain", text: "  Line 1\nLine 2  " },
+        },
+      },
+    );
+    expect(sub1Replay.status).toBe(200);
+    expect(sub1Replay.data.submission).toEqual(sub1.data.submission);
+
+    // Same submissionId with different payload -> 409 IDEMPOTENCY_CONFLICT.
+    const sub1Conflict = await reqJson<ApiErrorResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline/comments?workspaceId=${workspaceId}`,
+      {
+        method: "POST",
+        jar: member.jar,
+        body: {
+          submissionId: "sub_idem_1",
+          audience: "participants",
+          body: { format: "plain", text: "Different text" },
+        },
+      },
+    );
+    expect(sub1Conflict.status).toBe(409);
+    expect(sub1Conflict.data.error.code).toBe("IDEMPOTENCY_CONFLICT");
+
+    // Unknown submissionId lookup -> 200 { status: "unknown" }.
+    const unknownLookup = await reqJson<TaskTimelineSubmissionResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline/submissions/sub_never_seen?workspaceId=${workspaceId}`,
+      { jar: member.jar },
+    );
+    expect(unknownLookup.status).toBe(200);
+    expect(unknownLookup.data.submission).toEqual({ status: "unknown" });
+
+    // Committed lookup returns saved receipt.
+    const committedLookup = await reqJson<TaskTimelineSubmissionResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline/submissions/sub_idem_1?workspaceId=${workspaceId}`,
+      { jar: member.jar },
+    );
+    expect(committedLookup.status).toBe(200);
+    expect(committedLookup.data.submission).toEqual(sub1.data.submission);
+
+    // Post 2 more comments to test opaque cursor pagination.
+    harness.nowMs += 1000;
+    const sub2 = await reqJson<TaskTimelineSubmissionResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline/comments?workspaceId=${workspaceId}`,
+      {
+        method: "POST",
+        jar: member.jar,
+        body: {
+          submissionId: "sub_idem_2",
+          audience: "participants",
+          body: { format: "plain", text: "Second comment" },
+        },
+      },
+    );
+    expect(sub2.status).toBe(201);
+
+    harness.nowMs += 1000;
+    const sub3 = await reqJson<TaskTimelineSubmissionResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline/comments?workspaceId=${workspaceId}`,
+      {
+        method: "POST",
+        jar: admin.jar,
+        body: {
+          submissionId: "sub_admin_3",
+          audience: "participants",
+          body: { format: "plain", text: "Third comment by admin" },
+        },
+      },
+    );
+    expect(sub3.status).toBe(201);
+
+    // 5. Opaque cursor pagination (limit=2) + accessVersion stability + cursor binding.
+    const page1 = await reqJson<TaskTimelineListResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline?workspaceId=${workspaceId}&limit=2`,
+      { jar: member.jar },
+    );
+    expect(page1.status).toBe(200);
+    expect(page1.data.page.accessVersion).toBe(initialAccessVersion);
+    expect(page1.data.page.entries).toHaveLength(2);
+    const cursor1 = page1.data.page.nextCursor;
+    expect(cursor1).toBeTruthy();
+    // Cursor must be opaque: no task ID, user ID, or timestamp leaked.
+    expect(cursor1!).not.toContain(taskId);
+    expect(cursor1!).not.toContain(member.userId);
+    expect(cursor1!).not.toContain("2026");
+
+    // Cross-viewer cursor use is rejected (CONTRACT_INVALID).
+    const crossViewer = await reqJson<ApiErrorResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline?workspaceId=${workspaceId}&limit=2&cursor=${encodeURIComponent(cursor1!)}`,
+      { jar: viewer.jar },
+    );
+    expect(crossViewer.status).toBe(400);
+    expect(crossViewer.data.error.code).toBe("CONTRACT_INVALID");
+
+    // Filter mismatch on cursor is rejected (CONTRACT_INVALID).
+    const filterMismatch = await reqJson<ApiErrorResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline?workspaceId=${workspaceId}&limit=2&eventType=task.created&cursor=${encodeURIComponent(cursor1!)}`,
+      { jar: member.jar },
+    );
+    expect(filterMismatch.status).toBe(400);
+    expect(filterMismatch.data.error.code).toBe("CONTRACT_INVALID");
+
+    // Empty cursor is rejected (CONTRACT_INVALID).
+    const emptyCursor = await reqJson<ApiErrorResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline?workspaceId=${workspaceId}&cursor=`,
+      { jar: member.jar },
+    );
+    expect(emptyCursor.status).toBe(400);
+    expect(emptyCursor.data.error.code).toBe("CONTRACT_INVALID");
+
+    // Valid page 2 returns remaining entries with same viewId and no duplicate IDs.
+    const page2 = await reqJson<TaskTimelineListResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline?workspaceId=${workspaceId}&limit=2&cursor=${encodeURIComponent(cursor1!)}`,
+      { jar: member.jar },
+    );
+    expect(page2.status).toBe(200);
+    expect(page2.data.page.viewId).toBe(page1.data.page.viewId);
+    const page1Ids = new Set(page1.data.page.entries.map((e) => e.id));
+    for (const entry of page2.data.page.entries) {
+      expect(page1Ids.has(entry.id)).toBe(false);
+    }
+    if (page2.data.page.nextCursor !== null) {
+      expect(page2.data.page.nextCursor).not.toBe(cursor1);
+    }
+
+    // No duplicate task.comment.created activity rows alongside comment entries.
+    const fullPage = await reqJson<TaskTimelineListResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline?workspaceId=${workspaceId}`,
+      { jar: member.jar },
+    );
+    expect(fullPage.status).toBe(200);
+    const commentEntries = fullPage.data.page.entries.filter(
+      (e) => e.family === "comment",
+    );
+    expect(commentEntries).toHaveLength(3);
+    expect(
+      fullPage.data.page.entries.some(
+        (e) =>
+          e.family === "activity" &&
+          e.eventType.startsWith("task.comment."),
+      ),
+    ).toBe(false);
+
+    // 6. Edit comment -> projectionVersion bumps (1 -> 2), body updated, accessVersion unchanged.
+    const edited = await reqJson<TaskCommentResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/comments/${comment1Id}?workspaceId=${workspaceId}`,
+      {
+        method: "PATCH",
+        jar: member.jar,
+        body: { body: "Updated comment body", expectedVersion: 1 },
+      },
+    );
+    expect(edited.status).toBe(200);
+    expect(edited.data.comment.version).toBe(2);
+
+    const afterEdit = await reqJson<TaskTimelineListResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline?workspaceId=${workspaceId}`,
+      { jar: member.jar },
+    );
+    expect(afterEdit.status).toBe(200);
+    expect(afterEdit.data.page.accessVersion).toBe(initialAccessVersion);
+    const editedEntry = afterEdit.data.page.entries.find(
+      (e) => e.id === comment1Id,
+    );
+    expect(editedEntry?.projectionVersion).toBe(2);
+    expect(editedEntry?.contentState).toBe("visible");
+    if (
+      editedEntry?.contentState === "visible" &&
+      editedEntry.content.kind === "comment" &&
+      editedEntry.content.body.format === "plain"
+    ) {
+      expect(editedEntry.content.body.text).toBe("Updated comment body");
+    }
+
+    // 7. Soft delete -> projectionVersion bumps (2 -> 3), accessVersion changes, body & author stripped.
+    const deleted = await reqJson<TaskCommentResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/comments/${comment1Id}?workspaceId=${workspaceId}`,
+      {
+        method: "DELETE",
+        jar: member.jar,
+        body: { expectedVersion: 2 },
+      },
+    );
+    expect(deleted.status).toBe(200);
+
+    const afterDelete = await reqJson<TaskTimelineListResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline?workspaceId=${workspaceId}`,
+      { jar: member.jar },
+    );
+    expect(afterDelete.status).toBe(200);
+    expect(afterDelete.data.page.accessVersion).not.toBe(initialAccessVersion);
+    expect(
+      validateTimelinePage(afterDelete.data.page, {
+        expectedScope: {
+          tenantId: workspaceId,
+          subject: { type: "task", id: taskId },
+        },
+      }).ok,
+    ).toBe(true);
+    const deletedEntry = afterDelete.data.page.entries.find(
+      (e) => e.id === comment1Id,
+    );
+    expect(deletedEntry?.projectionVersion).toBe(3);
+    expect(deletedEntry?.contentState).toBe("deleted");
+    expect("content" in (deletedEntry ?? {})).toBe(false);
+    expect(JSON.stringify(deletedEntry)).not.toContain("Updated comment body");
+    expect(JSON.stringify(deletedEntry)).not.toContain("Line 1");
+    expect(JSON.stringify(deletedEntry)).not.toContain(member.userId);
+
+    // Old cursor from before soft-delete must now fail with 410 CURSOR_EXPIRED.
+    const staleCursor = await reqJson<ApiErrorResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline?workspaceId=${workspaceId}&limit=2&cursor=${encodeURIComponent(cursor1!)}`,
+      { jar: member.jar },
+    );
+    expect(staleCursor.status).toBe(410);
+    expect(staleCursor.data.error.code).toBe("CURSOR_EXPIRED");
+
+    // 8. C06: Demote member to viewer -> can STILL look up their committed submission receipt!
+    const demoteIdGen = createSystemIdGenerator();
+    await harness.db.uow.run(async (repos) => {
+      await repos.projects.upsertMembership({
+        id: demoteIdGen.next("mbr"),
+        projectId: projectId as never,
+        userId: member.userId,
+        role: "viewer",
+        createdAt: new Date(harness.nowMs).toISOString(),
+      });
+    });
+    const receiptAfterDemote = await reqJson<TaskTimelineSubmissionResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline/submissions/sub_idem_1?workspaceId=${workspaceId}`,
+      { jar: member.jar },
+    );
+    expect(receiptAfterDemote.status).toBe(200);
+    expect(receiptAfterDemote.data.submission).toEqual(sub1.data.submission);
+  });
+});

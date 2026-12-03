@@ -307,12 +307,13 @@ test("Collaboration workbench: lazy load, comment IME/SSE inbox, revocation, app
       memberPage.locator("[data-workbench-view='inbox']"),
     ).toBeVisible();
 
-    // Comment with IME-safe Ctrl+Enter guard then a real submit.
+    // Comment via TimelineKit composer with IME-safe guard then a real submit.
     await openTaskFromList(adminPage, mainTask.id);
     const pane = adminPage.locator("aside[data-task-pane]");
-    await expect(pane.locator("[data-task-pane-comment-input]")).toBeVisible();
-    const initialCommentCount = await pane.locator("[data-task-comment-id]").count();
-    const commentInput = pane.locator("[data-task-pane-comment-input]");
+    const timeline = pane.locator("timeline-kit");
+    const commentInput = timeline.locator("[part~='composer'] textarea");
+    await expect(commentInput).toBeVisible({ timeout: 10_000 });
+    const initialCommentCount = await timeline.locator("[part~='comment']").count();
     await commentInput.fill(
       `IME guard check @${MEMBER_EMAIL} and @handle-mention`,
     );
@@ -329,12 +330,12 @@ test("Collaboration workbench: lazy load, comment IME/SSE inbox, revocation, app
     });
     await adminPage.waitForTimeout(350);
     expect(commentPosts).toBe(0);
-    expect(await pane.locator("[data-task-comment-id]").count()).toBe(
+    expect(await timeline.locator("[part~='comment']").count()).toBe(
       initialCommentCount,
     );
 
-    await pane.locator("[data-task-pane-comment-submit]").click();
-    await expect(pane.locator("[data-task-comment-id]")).toHaveCount(
+    await timeline.locator("[part~='submit-button']").click();
+    await expect(timeline.locator("[part~='comment']")).toHaveCount(
       initialCommentCount + 1,
       { timeout: 10_000 },
     );
@@ -424,21 +425,15 @@ test("Collaboration workbench: lazy load, comment IME/SSE inbox, revocation, app
     await expect(
       pane.locator("[data-task-pane-approval-status='approved']"),
     ).toBeVisible({ timeout: 10_000 });
-    await expect(
-      pane.locator(
-        "[data-task-pane-activity-type='task.comment.created']",
-      ),
-    ).toHaveCount(1, { timeout: 10_000 });
-    await expect(
-      pane.locator(
-        "[data-task-pane-activity-type='task.approval.requested']",
-      ),
-    ).toHaveCount(1);
-    await expect(
-      pane.locator(
-        "[data-task-pane-activity-type='task.approval.decided']",
-      ),
-    ).toHaveCount(1);
+    await expect(timeline.locator("[part~='comment']")).toHaveCount(1, {
+      timeout: 10_000,
+    });
+    await expect(timeline.locator("[part~='activity']").filter({
+      hasText: "task.approval.request",
+    })).toHaveCount(1, { timeout: 10_000 });
+    await expect(timeline.locator("[part~='activity']").filter({
+      hasText: "task.approval.decide",
+    })).toHaveCount(1, { timeout: 10_000 });
     await adminPage.locator("[data-task-pane-close]").click();
 
     await expect(
@@ -480,9 +475,14 @@ test("Collaboration workbench: lazy load, comment IME/SSE inbox, revocation, app
       collabProject.id,
     );
     await openTaskFromList(viewerPage, mainTask.id);
-    await expect(
-      viewerPage.locator("[data-task-pane-comment-form]"),
-    ).toHaveCount(0);
+    const viewerTimeline = viewerPage.locator("aside[data-task-pane] timeline-kit");
+    await expect(viewerTimeline.locator("[part~='comment']")).toHaveCount(1, {
+      timeout: 10_000,
+    });
+    await expect(viewerTimeline.locator("[part~='composer']")).toBeHidden();
+    await expect(viewerTimeline.locator("[part~='composer'] textarea")).toHaveCount(0);
+    await expect(viewerTimeline.locator("[part~='submit-button']")).toHaveCount(0);
+    await expect(viewerTimeline.locator("[part~='entry-action']")).toHaveCount(0);
     await expect(
       viewerPage.locator("[data-task-pane-approval-request]"),
     ).toHaveCount(0);
@@ -492,9 +492,6 @@ test("Collaboration workbench: lazy load, comment IME/SSE inbox, revocation, app
     await expect(
       viewerPage.locator("[data-task-pane-approval-reject]"),
     ).toHaveCount(0);
-    await expect(
-      viewerPage.locator("[data-task-comment-id]"),
-    ).toHaveCount(1);
     await viewerPage.locator("[data-task-pane-close]").click();
 
     await viewerPage.locator("[data-nav-view='trash']").click();

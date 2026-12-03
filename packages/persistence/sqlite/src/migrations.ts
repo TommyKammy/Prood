@@ -1016,4 +1016,42 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS approval_command_results_operation_idx ON approval_command_results (workspace_id, operation_id)`,
     ],
   },
+  {
+    version: 23,
+    name: "0023_task_timeline_cursors_and_submissions",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS timeline_cursors (
+        token TEXT NOT NULL PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        viewer_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        view_id TEXT NOT NULL,
+        access_version TEXT NOT NULL,
+        filter_json TEXT NOT NULL,
+        upper_sort_key TEXT NOT NULL,
+        last_sort_key TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS timeline_cursors_expires_idx ON timeline_cursors (expires_at)`,
+      `CREATE INDEX IF NOT EXISTS timeline_cursors_scope_idx ON timeline_cursors (workspace_id, task_id, viewer_user_id)`,
+      `CREATE TABLE IF NOT EXISTS timeline_comment_submissions (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        actor_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        submission_id TEXT NOT NULL,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        audience TEXT NOT NULL CHECK (audience IN ('participants', 'internal')),
+        body_format TEXT NOT NULL CHECK (body_format IN ('plain')),
+        request_fingerprint TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('committed', 'rejected')),
+        comment_id TEXT REFERENCES task_comments(id) ON DELETE SET NULL,
+        committed_at TEXT,
+        rejected_code TEXT,
+        rejected_message TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, actor_user_id, submission_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS timeline_comment_submissions_task_idx ON timeline_comment_submissions (workspace_id, task_id, created_at)`,
+    ],
+  },
 ];
