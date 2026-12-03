@@ -201,15 +201,24 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
     expect(shadowStyleInfo.styleTagCount).toBe(0);
     expect(shadowStyleInfo.adoptedSheetCount).toBeGreaterThan(0);
 
-    // 2. Member A posts a comment via <timeline-kit> composer.
-    await composerA.fill("Initial comment from Member A");
+    // 2. Member A posts a multiline, >2,000-char comment via <timeline-kit> composer and verifies full body + Show full text toggle.
+    const longMultilineComment = `Initial comment from Member A\nSecond line preserved\n${"detail ".repeat(300)}\nTAIL_MARKER_2050`;
+    await composerA.fill(longMultilineComment);
     await timelineA.locator("[part~='submit-button']").click();
     await expect(timelineA.locator("[part~='comment']")).toHaveCount(1, {
       timeout: 10_000,
     });
-    await expect(timelineA.locator("[part~='comment']")).toContainText(
-      "Initial comment from Member A",
-    );
+    const commentCard = timelineA.locator("[part~='comment']").first();
+    await expect(commentCard).toContainText("Initial comment from Member A");
+    await expect(commentCard).toContainText("Second line preserved");
+    // Preview starts truncated at 2,000 code points; clicking "Show full text" reveals full text.
+    const showMoreBtn = commentCard.locator("button").filter({ hasText: /Show full text/i });
+    await expect(showMoreBtn).toBeVisible();
+    await showMoreBtn.click();
+    await expect(commentCard).toContainText("TAIL_MARKER_2050");
+    // Verify newline preservation (not whitespace-flattened summary).
+    const bodyText = await commentCard.evaluate((el) => el.textContent ?? "");
+    expect(bodyText).toContain("Initial comment from Member A\nSecond line preserved");
     // Member A sees Edit & Delete on own comment.
     await expect(timelineA.locator("[part~='entry-action']")).toHaveCount(2);
 
@@ -307,8 +316,8 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
       .locator("[part~='entry-action']")
       .filter({ hasText: "Edit" })
       .first();
-    // Focus the "View details" button before Edit, then press Tab so browser enters keyboard modality (:focus-visible).
-    await timelineA.locator("button").filter({ hasText: "View details" }).first().focus();
+    // Focus the button right before Edit ("Show less"), then press Tab so browser enters keyboard modality (:focus-visible).
+    await timelineA.locator("button").filter({ hasText: /Show less/i }).first().focus();
     await pageA.keyboard.press("Tab");
     await expect(editBtn).toBeFocused();
     const hasFocusOutline = await editBtn.evaluate((btn) => {
@@ -325,7 +334,7 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
     await expect(editDialog).toBeVisible();
     // Verify edit dialog is outside <timeline-kit> shadow root.
     const editInput = pageA.locator("[data-task-pane-comment-edit-input]");
-    await expect(editInput).toHaveValue("Initial comment from Member A");
+    await expect(editInput).toHaveValue(longMultilineComment);
     await editInput.fill("Edited comment from Member A");
     await pageA.locator("[data-task-pane-comment-save]").click();
 

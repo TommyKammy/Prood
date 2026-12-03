@@ -73,7 +73,7 @@ Nobita / Draflow（ローカルパッチが必要なためソース展開）と�
 - **Scope**: `{ tenantId: workspaceId, subject: { type: "task", id: task.id } }`
 - **順序**: 確定登録順の降順（`strictUtcIso(recordedAt) + "|" + id` の降順）。
 - **コメント行（`task_comments`、`includeDeleted: true`）**:
-  - `id = comment.id`、`family = "comment"`、`eventType = "task.comment.created"`、`audience = "participants"`、`projectionVersion = comment.version`。
+  - `id = comment.id`、`family = "comment"`、`eventType = "comment.created"`（TimelineKit 標準イベント種別）、`audience = "participants"`、`projectionVersion = comment.version`。
   - 既存の `updateWithVersion` / `softDelete` がともに `version = version + 1` を原子的に実行するため、編集・削除のたびに `projectionVersion` が確実に単調増加する。
   - 削除済み（`deleted_at IS NOT NULL`）の行は `contentState = "deleted"` とし、`content` を省略、`actor = { kind: "system", label: "System" }`・`summary = "Deleted"` として本文・メンション・作成者 ID を一切含めない。
 - **アクティビティ行（`outbox_events`）**:

@@ -537,7 +537,7 @@ describe("TaskPane collaboration sections", () => {
                   scope,
                   projectionVersion: item.version,
                   family: "comment",
-                  eventType: "task.comment.created",
+                  eventType: "comment.created",
                   recordedAt: item.createdAt,
                   audience: "participants",
                   actor: {
@@ -929,7 +929,7 @@ describe("TaskPane collaboration sections", () => {
                   scope,
                   projectionVersion: commentVersion,
                   family: "comment",
-                  eventType: "task.comment.created",
+                  eventType: "comment.created",
                   recordedAt: "2026-12-01T00:00:00.000Z",
                   audience: "participants",
                   actor: { kind: "user", id: usrId, label: "Alice" },

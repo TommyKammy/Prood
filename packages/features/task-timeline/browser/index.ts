@@ -158,7 +158,7 @@ function resolveBrowserTimeZone(preferred?: string): string {
 
 function buildDictionary(locale: LocaleCode): TimelineDictionary {
   const eventLabelsJa: Record<string, string> = {
-    "eventType.task.comment.created": "コメント",
+    "eventType.comment.created": "コメント",
     "eventType.task.created": "タスク作成",
     "eventType.task.updated": "タスク更新",
     "eventType.task.started": "作業開始",
@@ -172,7 +172,7 @@ function buildDictionary(locale: LocaleCode): TimelineDictionary {
     "eventType.attachment.deleted": "添付削除",
   };
   const eventLabelsEn: Record<string, string> = {
-    "eventType.task.comment.created": "Comment",
+    "eventType.comment.created": "Comment",
     "eventType.task.created": "Task created",
     "eventType.task.updated": "Task updated",
     "eventType.task.started": "Task started",
@@ -374,6 +374,8 @@ export function createTaskTimelineView(
   let currentUserId = options.currentUserId;
   let isWorkspaceAdmin = options.isWorkspaceAdmin === true;
   let isReadonly = options.readonly;
+  let currentLocale: LocaleCode = options.locale;
+  let currentTheme: TimelineTheme = options.theme === "dark" ? "dark" : "light";
   let draftPresent = false;
   let lastSubmissionPhase = "editing";
   let destroyed = false;
@@ -501,11 +503,14 @@ export function createTaskTimelineView(
       timelineEl.entryActions = buildEntryActions();
     },
     setTheme(nextTheme: "light" | "dark") {
-      if (destroyed) return;
-      timelineEl.theme = nextTheme === "dark" ? "dark" : "light";
+      const normalized: TimelineTheme = nextTheme === "dark" ? "dark" : "light";
+      if (destroyed || currentTheme === normalized) return;
+      currentTheme = normalized;
+      timelineEl.theme = normalized;
     },
     setLocale(nextLocale: LocaleCode) {
-      if (destroyed) return;
+      if (destroyed || currentLocale === nextLocale) return;
+      currentLocale = nextLocale;
       timelineEl.locale = nextLocale === "ja" ? "ja-JP" : "en-US";
       timelineEl.dictionary = buildDictionary(nextLocale);
       timelineEl.entryActions = buildEntryActions();

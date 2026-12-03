@@ -591,6 +591,9 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
       (e) => e.family === "comment",
     );
     expect(commentEntries).toHaveLength(3);
+    for (const entry of commentEntries) {
+      expect(entry.eventType).toBe("comment.created");
+    }
     expect(
       fullPage.data.page.entries.some(
         (e) =>
@@ -598,6 +601,53 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
           e.eventType.startsWith("task.comment."),
       ),
     ).toBe(false);
+
+    // 5b. Control-character payload whose JSON-escaped entry exceeds 64 KiB must be rejected on all comment write paths so the timeline stays readable.
+    const poisonBody = "\u0001".repeat(12_000);
+    const poisonTimelineSubmit = await reqJson<ApiErrorResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline/comments?workspaceId=${workspaceId}`,
+      {
+        method: "POST",
+        jar: member.jar,
+        body: {
+          submissionId: "sub_poison_64k",
+          audience: "participants",
+          body: { format: "plain", text: poisonBody },
+        },
+      },
+    );
+    expect(poisonTimelineSubmit.status).toBe(400);
+    expect(poisonTimelineSubmit.data.error.code).toBe("VALIDATION_ERROR");
+
+    const poisonLegacyCreate = await reqJson<ApiErrorResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/comments?workspaceId=${workspaceId}`,
+      {
+        method: "POST",
+        jar: member.jar,
+        body: { body: poisonBody },
+      },
+    );
+    expect(poisonLegacyCreate.status).toBe(400);
+
+    const poisonLegacyEdit = await reqJson<ApiErrorResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/comments/${comment1Id}?workspaceId=${workspaceId}`,
+      {
+        method: "PATCH",
+        jar: member.jar,
+        body: { body: poisonBody, expectedVersion: 1 },
+      },
+    );
+    expect(poisonLegacyEdit.status).toBe(400);
+
+    const stillReadable = await reqJson<TaskTimelineListResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline?workspaceId=${workspaceId}`,
+      { jar: member.jar },
+    );
+    expect(stillReadable.status).toBe(200);
 
     // 6. Edit comment -> projectionVersion bumps (1 -> 2), body updated, accessVersion unchanged.
     const edited = await reqJson<TaskCommentResponse>(

@@ -1,6 +1,7 @@
 import {
   LIMITS,
   validateSubmissionStatus,
+  validateTimelineEntry,
   validateTimelinePage,
   type Scope as TimelineScope,
   type SubmissionStatus as TimelineSubmissionStatus,
@@ -202,6 +203,67 @@ function safeActorLabel(raw: string | null | undefined, fallback: string): strin
 
 function normalizeTimelineCommentText(raw: string): string {
   return raw.replace(/\r\n?/g, "\n");
+}
+
+function buildVisibleCommentTimelineEntry(input: {
+  id: string;
+  scope: TimelineScope;
+  projectionVersion: number;
+  recordedAt: string;
+  authorUserId: UserId;
+  authorLabel: string;
+  body: string;
+}): TimelineEntry {
+  return {
+    schemaVersion: 1,
+    id: input.id,
+    scope: input.scope,
+    projectionVersion: input.projectionVersion,
+    family: "comment",
+    eventType: "comment.created",
+    recordedAt: input.recordedAt,
+    audience: "participants",
+    actor: {
+      kind: "user",
+      id: input.authorUserId,
+      label: safeActorLabel(input.authorLabel, input.authorUserId),
+    },
+    summary: safeTimelineSummary(input.body, "Comment"),
+    source: { name: "prood.comments" },
+    contentState: "visible",
+    content: {
+      kind: "comment",
+      body: {
+        format: "plain",
+        text: input.body,
+      },
+    },
+  };
+}
+
+/**
+ * Verifies that a comment body will produce a valid TimelineKit v1 entry
+ * within `LIMITS.entryBytesMax` (64 KiB) after JSON serialization/escaping
+ * (e.g., rejecting control-character payloads that fit in raw UTF-8 bytes
+ * but expand past 64 KiB when JSON-escaped).
+ */
+function fitsTimelineCommentEntryLimit(body: string): boolean {
+  const probeEntry = buildVisibleCommentTimelineEntry({
+    id: "cmt_00000000000000000000000000",
+    scope: {
+      tenantId: "wks_00000000000000000000000000",
+      subject: { type: "task", id: "tsk_00000000000000000000000000" },
+    },
+    projectionVersion: 999_999,
+    recordedAt: "2026-12-03T00:00:00.000Z",
+    authorUserId: "usr_00000000000000000000000000" as UserId,
+    authorLabel: "a".repeat(256),
+    body,
+  });
+  if (utf8ByteLength(JSON.stringify(probeEntry)) > LIMITS.entryBytesMax) {
+    return false;
+  }
+  return validateTimelineEntry(probeEntry).ok;
 }
 
 function computeTimelineAccessVersion(
@@ -1045,7 +1107,11 @@ export function createCollaborationUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const body = input.body.trim();
-      if (body.length === 0 || body.length > MAX_COMMENT_BODY_LENGTH) {
+      if (
+        body.length === 0 ||
+        body.length > MAX_COMMENT_BODY_LENGTH ||
+        !fitsTimelineCommentEntryLimit(body)
+      ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       let idempotencyKey: string | null = null;
@@ -1232,7 +1298,11 @@ export function createCollaborationUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const body = input.body.trim();
-      if (body.length === 0 || body.length > MAX_COMMENT_BODY_LENGTH) {
+      if (
+        body.length === 0 ||
+        body.length > MAX_COMMENT_BODY_LENGTH ||
+        !fitsTimelineCommentEntryLimit(body)
+      ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       if (
@@ -2236,7 +2306,7 @@ export function createCollaborationUseCases(
                 scope,
                 projectionVersion: comment.version,
                 family: "comment",
-                eventType: "task.comment.created",
+                eventType: "comment.created",
                 recordedAt,
                 audience: "participants",
                 actor: { kind: "system", label: "System" },
@@ -2248,34 +2318,16 @@ export function createCollaborationUseCases(
           } else {
             ranked.push({
               sortKey,
-              entry: {
-                schemaVersion: 1,
+              entry: buildVisibleCommentTimelineEntry({
                 id: comment.id,
                 scope,
                 projectionVersion: comment.version,
-                family: "comment",
-                eventType: "task.comment.created",
                 recordedAt,
-                audience: "participants",
-                actor: {
-                  kind: "user",
-                  id: comment.authorUserId,
-                  label: safeActorLabel(
-                    names.get(comment.authorUserId),
-                    comment.authorUserId,
-                  ),
-                },
-                summary: safeTimelineSummary(comment.body, "Comment"),
-                source: { name: "prood.comments" },
-                contentState: "visible",
-                content: {
-                  kind: "comment",
-                  body: {
-                    format: "plain",
-                    text: comment.body,
-                  },
-                },
-              },
+                authorUserId: comment.authorUserId,
+                authorLabel:
+                  names.get(comment.authorUserId) ?? comment.authorUserId,
+                body: comment.body,
+              }),
             });
           }
         }
@@ -2471,7 +2523,8 @@ export function createCollaborationUseCases(
       const normalizedText = normalizeTimelineCommentText(input.body.text);
       if (
         normalizedText.trim().length === 0 ||
-        utf8ByteLength(normalizedText) > LIMITS.plainTextBytesMax
+        utf8ByteLength(normalizedText) > LIMITS.plainTextBytesMax ||
+        !fitsTimelineCommentEntryLimit(normalizedText)
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
