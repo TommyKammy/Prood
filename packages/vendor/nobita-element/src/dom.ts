@@ -165,6 +165,76 @@ export function nativeSelection(root: ShadowRoot): Selection | null {
   return window.getSelection();
 }
 
+export interface ShadowSelectionEndpoints {
+  anchorNode: Node;
+  anchorOffset: number;
+  focusNode: Node;
+  focusOffset: number;
+}
+
+/**
+ * Resolves selection endpoints inside `root` across Chromium (`shadowRoot.getSelection`),
+ * Firefox (`window.getSelection`), and Safari/WebKit (`Selection#getComposedRanges`).
+ */
+export function shadowSelectionEndpoints(root: ShadowRoot): ShadowSelectionEndpoints | null {
+  const selection = nativeSelection(root);
+  if (!selection) return null;
+  if (
+    selection.rangeCount > 0 &&
+    selection.anchorNode &&
+    selection.focusNode &&
+    isNodeInside(selection.anchorNode, root) &&
+    isNodeInside(selection.focusNode, root)
+  ) {
+    return {
+      anchorNode: selection.anchorNode,
+      anchorOffset: selection.anchorOffset,
+      focusNode: selection.focusNode,
+      focusOffset: selection.focusOffset,
+    };
+  }
+  const getComposedRanges = (
+    selection as Selection & {
+      getComposedRanges?: (...args: unknown[]) => StaticRange[];
+    }
+  ).getComposedRanges;
+  if (typeof getComposedRanges === 'function') {
+    let ranges: StaticRange[] = [];
+    try {
+      ranges = getComposedRanges.call(selection, { shadowRoots: [root] });
+    } catch {
+      try {
+        ranges = getComposedRanges.call(selection, root);
+      } catch {
+        ranges = [];
+      }
+    }
+    const first = ranges[0];
+    if (
+      first &&
+      isNodeInside(first.startContainer, root) &&
+      isNodeInside(first.endContainer, root)
+    ) {
+      const backward =
+        (selection as Selection & { direction?: string }).direction === 'backward';
+      return backward
+        ? {
+            anchorNode: first.endContainer,
+            anchorOffset: first.endOffset,
+            focusNode: first.startContainer,
+            focusOffset: first.startOffset,
+          }
+        : {
+            anchorNode: first.startContainer,
+            anchorOffset: first.startOffset,
+            focusNode: first.endContainer,
+            focusOffset: first.endOffset,
+          };
+    }
+  }
+  return null;
+}
+
 /** Place a collapsed caret at the start or end of an element's contents. */
 export function placeCaret(element: HTMLElement, at: 'start' | 'end'): void {
   const selection = nativeSelection(element.getRootNode() as ShadowRoot);
