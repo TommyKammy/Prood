@@ -516,20 +516,29 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
         createdAt: now,
       });
       await repos.issueKeys.initCounter(nsId, 2);
-      await repos.tasks.create({
+    });
+    // Seed through the v6 column set; TaskRepository.create always includes the
+    // v20 normalized search columns and therefore cannot run on a v6 schema.
+    await db.kysely
+      .insertInto("tasks")
+      .values({
         id: tskId,
-        workspaceId: wksId,
-        projectId: prjId,
-        parentTaskId: null,
-        statusId: null,
+        workspace_id: wksId,
+        project_id: prjId,
+        parent_task_id: null,
+        status_id: null,
         title: "Pre-v7 task",
         description: "",
-        assigneeId: null,
-        createdBy: usrId,
-        dueOn: null,
+        assignee_id: null,
+        created_by: usrId,
+        due_on: null,
+        completed_at: null,
         position: 0,
-        createdAt: now,
-      });
+        created_at: now,
+        updated_at: now,
+      })
+      .execute();
+    await db.uow.run(async (repos) => {
       await repos.issueKeys.createTaskKeys([
         { taskId: tskId, namespaceId: nsId, issueNumber: 1, createdAt: now },
       ]);
@@ -548,8 +557,8 @@ describe(`MCP read tools & idempotent task creation (${targetDb})`, () => {
 
     const upgrade = await db.migrate();
     expect(upgrade).toEqual({
-      appliedVersions: [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-      currentVersion: 19,
+      appliedVersions: [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+      currentVersion: 20,
     });
 
     const fetched = await work.getTask(actor, "LEG-1", { workspaceId: wksId });

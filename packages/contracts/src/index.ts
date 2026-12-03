@@ -50,6 +50,7 @@ export * from "./audit.js";
 export * from "./collaboration.js";
 export * from "./dashboard.js";
 export * from "./notes.js";
+export * from "./search.js";
 export * from "./timeline.js";
 export * from "./workbench-ui.js";
 

@@ -1,10 +1,16 @@
-import type { ProjectDto, TaskSearchItemDto } from "@prood/contracts";
+import type {
+  ProjectDto,
+  TaskSearchItemDto,
+  WorkspaceSearchEntityType,
+  WorkspaceSearchItemDto,
+  WorkspaceSearchMatchField,
+} from "@prood/contracts";
 import type { ProjectId, WorkspaceId } from "@prood/domain";
-import { searchTasks } from "./api.js";
+import { searchTasks, searchWorkspace } from "./api.js";
 import { createCopyControl } from "./clipboard.js";
 import { el } from "./dom.js";
 import { isImeComposing } from "./ime.js";
-import { translateApiError, type I18nInstance } from "./i18n/messages.js";
+import { translateApiError, type I18nInstance, type MessageKey } from "./i18n/messages.js";
 
 export interface SearchPaletteCallbacks {
   getContext: () => {
@@ -13,12 +19,16 @@ export interface SearchPaletteCallbacks {
     projects: ProjectDto[];
     i18n: I18nInstance;
   };
-  onSelectItem: (item: TaskSearchItemDto) => void;
+  onSelectItem: (item: WorkspaceSearchItemDto) => void;
 }
 
+type SearchEntityFilter = "all" | WorkspaceSearchEntityType;
+
 /**
- * Native modal search palette triggered via button click or Cmd/Ctrl+K.
- * Keeps results DOM isolated from parent re-renders so focus stays in the search box.
+ * Native modal cross-entity search palette triggered via button click or
+ * Cmd/Ctrl+K. Searches tasks and knowledge notes through
+ * `/api/v1/workspaces/:workspaceId/search` while keeping results DOM isolated
+ * from parent re-renders so focus stays in the search box.
  */
 export class SearchPaletteController {
   readonly element: HTMLDialogElement;
@@ -27,11 +37,14 @@ export class SearchPaletteController {
   private searchInput: HTMLInputElement;
   private scopeLabel: HTMLSpanElement;
   private scopeCheckbox: HTMLInputElement;
+  private filterBar: HTMLDivElement;
+  private filterButtons = new Map<SearchEntityFilter, HTMLButtonElement>();
   private statusEl: HTMLParagraphElement;
   private resultsList: HTMLUListElement;
-  private items: TaskSearchItemDto[] = [];
+  private items: WorkspaceSearchItemDto[] = [];
   private activeIndex = -1;
   private searchSeq = 0;
+  private filter: SearchEntityFilter = "all";
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private callbacks: SearchPaletteCallbacks;
 
@@ -91,6 +104,42 @@ export class SearchPaletteController {
       on: { change: () => void this.executeSearch() },
     });
     this.scopeLabel = el("span");
+
+    this.filterBar = el("div", {
+      cls: "prood-search-filters",
+      attrs: {
+        role: "group",
+        "data-search-filters": true,
+      },
+    });
+    const filterChoices: Array<{ value: SearchEntityFilter; labelKey: string }> = [
+      { value: "all", labelKey: "search.filter.all" },
+      { value: "task", labelKey: "search.filter.task" },
+      { value: "note", labelKey: "search.filter.note" },
+    ];
+    for (const choice of filterChoices) {
+      const button = el("button", {
+        type: "button",
+        cls: "prood-search-filter-btn",
+        text: "",
+        attrs: {
+          "data-search-type-filter": true,
+          "data-search-type": choice.value,
+        },
+        on: {
+          click: () => {
+            if (this.filter === choice.value) return;
+            this.filter = choice.value;
+            this.syncLabels();
+            void this.executeSearch();
+          },
+        },
+      });
+      button.dataset.labelKey = choice.labelKey;
+      this.filterButtons.set(choice.value, button);
+      this.filterBar.appendChild(button);
+    }
+
     this.statusEl = el("p", { cls: "prood-count", attrs: { role: "status" } });
     this.resultsList = el("ul", {
       cls: "prood-search-results",
@@ -109,6 +158,7 @@ export class SearchPaletteController {
         on: {
           close: () => {
             dialog.returnValue = "";
+            if (dialog.open) return;
             this.clearDebounce();
             this.searchSeq += 1;
           },
@@ -133,6 +183,7 @@ export class SearchPaletteController {
           },
         },
         this.searchInput,
+        this.filterBar,
         el("label", { cls: "prood-checkbox-row" }, this.scopeCheckbox, this.scopeLabel),
       ),
       this.statusEl,
@@ -184,6 +235,14 @@ export class SearchPaletteController {
     this.scopeLabel.textContent = t("search.scopeCurrentProject");
     this.scopeCheckbox.disabled = !activeProjectId;
     if (!activeProjectId) this.scopeCheckbox.checked = false;
+    this.filterBar.setAttribute("aria-label", t("search.filterLabel"));
+    for (const [value, button] of this.filterButtons.entries()) {
+      const labelKey = button.dataset.labelKey ?? "";
+      button.textContent = t(labelKey as MessageKey);
+      const active = value === this.filter;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    }
     this.resultsList.setAttribute("aria-label", t("aria.searchResults"));
     if (!this.element.open && this.items.length === 0) {
       this.statusEl.textContent = t("search.emptyPrompt");
@@ -191,6 +250,7 @@ export class SearchPaletteController {
   }
 
   open(): void {
+    this.filter = "all";
     this.syncLabels();
     if (!this.element.open) {
       if (typeof this.element.showModal === "function") {
@@ -231,10 +291,12 @@ export class SearchPaletteController {
     this.searchSeq += 1;
     this.searchInput.value = "";
     this.scopeCheckbox.checked = false;
+    this.filter = "all";
     this.items = [];
     this.activeIndex = -1;
     this.resultsList.innerHTML = "";
     this.statusEl.textContent = "";
+    this.syncLabels();
     if (this.element.open) {
       this.close();
     }
@@ -261,6 +323,25 @@ export class SearchPaletteController {
     }, 150);
   }
 
+  private fallbackMatchField(item: TaskSearchItemDto): WorkspaceSearchMatchField {
+    if (item.matchKind === "exact_id") return "exact_id";
+    if (item.matchKind === "exact_key") return "exact_key";
+    return "title_match";
+  }
+
+  private toCrossItem(item: TaskSearchItemDto): WorkspaceSearchItemDto {
+    return {
+      entityType: "task",
+      id: item.task.id,
+      projectId: item.task.effectiveProjectId,
+      title: item.task.title,
+      snippet: item.task.description,
+      matchField: this.fallbackMatchField(item),
+      issueKey: item.task.issueKey ?? null,
+      updatedAt: item.task.updatedAt,
+    };
+  }
+
   async executeSearch(): Promise<void> {
     this.clearDebounce();
     const seq = ++this.searchSeq;
@@ -276,31 +357,57 @@ export class SearchPaletteController {
     }
 
     this.statusEl.textContent = t("search.loading");
+    const types: WorkspaceSearchEntityType[] | undefined =
+      this.filter === "all" ? undefined : [this.filter];
+    const projectId =
+      this.scopeCheckbox.checked && activeProjectId ? activeProjectId : undefined;
 
-    const res = await searchTasks(workspaceId, {
+    const res = await searchWorkspace(workspaceId, {
       query,
-      ...(this.scopeCheckbox.checked && activeProjectId
-        ? { projectId: activeProjectId }
-        : {}),
+      ...(types ? { types } : {}),
+      ...(projectId ? { projectId } : {}),
       limit: 20,
     });
     if (seq !== this.searchSeq) return;
-    if (!res.ok) {
-      this.items = [];
-      this.activeIndex = -1;
-      this.statusEl.textContent = translateApiError(i18n, res.messageKey);
+    if (res.ok) {
+      this.items = res.data.items;
+      this.activeIndex = this.items.length > 0 ? 0 : -1;
+      this.statusEl.textContent =
+        this.items.length === 0 ? t("search.noResults") : "";
       this.renderResults();
       return;
     }
 
-    this.items = res.data.items;
-    this.activeIndex = this.items.length > 0 ? 0 : -1;
-    this.statusEl.textContent =
-      this.items.length === 0 ? t("search.noResults") : "";
+    // Compatibility fallback for older servers (and legacy shell mocks) that
+    // only expose `/tasks/search`. Real deployments always hit the cross-search
+    // endpoint above.
+    if (
+      (res.status === 0 || res.status === 404 || res.status === 405) &&
+      this.filter !== "note"
+    ) {
+      const legacy = await searchTasks(workspaceId, {
+        query,
+        ...(projectId ? { projectId } : {}),
+        limit: 20,
+      });
+      if (seq !== this.searchSeq) return;
+      if (legacy.ok) {
+        this.items = legacy.data.items.map((item) => this.toCrossItem(item));
+        this.activeIndex = this.items.length > 0 ? 0 : -1;
+        this.statusEl.textContent =
+          this.items.length === 0 ? t("search.noResults") : "";
+        this.renderResults();
+        return;
+      }
+    }
+
+    this.items = [];
+    this.activeIndex = -1;
+    this.statusEl.textContent = translateApiError(i18n, res.messageKey);
     this.renderResults();
   }
 
-  private selectItem(item: TaskSearchItemDto): void {
+  private selectItem(item: WorkspaceSearchItemDto): void {
     this.close();
     this.callbacks.onSelectItem(item);
   }
@@ -312,11 +419,13 @@ export class SearchPaletteController {
 
     this.resultsList.innerHTML = "";
     this.items.forEach((entry, index) => {
-      const projectName = projectNameById.get(entry.task.effectiveProjectId);
+      const projectName = entry.projectId
+        ? projectNameById.get(entry.projectId)
+        : undefined;
       const idCode = el("code", {
-        id: `search-id-${entry.task.id}`,
+        id: `search-id-${entry.id}`,
         cls: "prood-mono",
-        text: entry.task.id,
+        text: entry.id,
       });
 
       this.resultsList.appendChild(
@@ -328,8 +437,9 @@ export class SearchPaletteController {
                 ? "prood-search-item is-active"
                 : "prood-search-item",
             attrs: {
-              "data-search-result-id": entry.task.id,
-              "data-match-kind": entry.matchKind,
+              "data-search-result-id": entry.id,
+              "data-match-kind": entry.matchField,
+              "data-entity-type": entry.entityType,
             },
           },
           el(
@@ -337,21 +447,31 @@ export class SearchPaletteController {
             { cls: "prood-search-item-main" },
             el("span", {
               cls: "prood-badge",
-              text: t(`search.match.${entry.matchKind}`),
+              text: t(`search.match.${entry.matchField}`),
             }),
-            entry.task.issueKey
+            el("span", {
+              cls: "prood-count prood-search-entity",
+              text: t(`search.entity.${entry.entityType}`),
+            }),
+            entry.entityType === "task" && entry.issueKey
               ? el("code", {
-                  id: `search-key-${entry.task.id}`,
+                  id: `search-key-${entry.id}`,
                   cls: "prood-key-badge",
-                  text: entry.task.issueKey,
+                  text: entry.issueKey,
                 })
               : null,
             el("button", {
               cls: "prood-search-select-btn",
-              attrs: { "data-search-select": entry.task.id },
-              text: entry.task.title,
+              attrs: { "data-search-select": entry.id },
+              text: entry.title,
               on: { click: () => this.selectItem(entry) },
             }),
+            entry.snippet
+              ? el("span", {
+                  cls: "prood-count prood-search-snippet",
+                  text: entry.snippet,
+                })
+              : null,
             projectName
               ? el("span", { cls: "prood-count", text: projectName })
               : null,
@@ -359,11 +479,11 @@ export class SearchPaletteController {
           el(
             "div",
             { cls: "prood-search-item-meta" },
-            entry.task.issueKey
+            entry.entityType === "task" && entry.issueKey
               ? createCopyControl({
-                  targetId: `search-key-${entry.task.id}`,
+                  targetId: `search-key-${entry.id}`,
                   buttonText: t("action.copyKey"),
-                  screenReaderSuffix: entry.task.issueKey,
+                  screenReaderSuffix: entry.issueKey,
                   copyKind: "key",
                 })
               : null,
@@ -371,7 +491,7 @@ export class SearchPaletteController {
             createCopyControl({
               targetId: idCode.id,
               buttonText: t("action.copyId"),
-              screenReaderSuffix: entry.task.id,
+              screenReaderSuffix: entry.id,
               copyKind: "id",
             }),
           ),

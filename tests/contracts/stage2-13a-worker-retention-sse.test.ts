@@ -742,20 +742,6 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
         description: "kept across v13",
         createdAt: occurredAt,
       });
-      await repos.tasks.create({
-        id: taskId,
-        workspaceId,
-        projectId,
-        parentTaskId: null,
-        statusId: null,
-        title: "V12 Task",
-        description: "",
-        assigneeId: null,
-        createdBy: null,
-        dueOn: null,
-        position: 0,
-        createdAt: occurredAt,
-      });
       await repos.outbox.append({
         id: ids.next("out") as never,
         eventId: eventId as never,
@@ -817,11 +803,30 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
         occurredAt,
       );
     });
+    await dbV12.kysely
+      .insertInto("tasks")
+      .values({
+        id: taskId,
+        workspace_id: workspaceId,
+        project_id: projectId,
+        parent_task_id: null,
+        status_id: null,
+        title: "V12 Task",
+        description: "",
+        assignee_id: null,
+        created_by: null,
+        due_on: null,
+        completed_at: null,
+        position: 0,
+        created_at: occurredAt,
+        updated_at: occurredAt,
+      })
+      .execute();
     await dbV12.close();
 
     const dbV13 = isolated.openClient();
     const upgrade = await dbV13.migrate();
-    expect(upgrade).toEqual({ appliedVersions: [13, 14, 15, 16, 17, 18, 19], currentVersion: 19 });
+    expect(upgrade).toEqual({ appliedVersions: [13, 14, 15, 16, 17, 18, 19, 20], currentVersion: 20 });
 
     const deliveryRow = await dbV13.kysely
       .selectFrom("automation_deliveries")

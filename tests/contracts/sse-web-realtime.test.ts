@@ -797,28 +797,33 @@ describe(`PR 12: SSE Realtime Web Sync & Commit-Order Visibility (${targetDb})`,
         description: "",
         createdAt: now,
       });
-      await repos.tasks.create({
+    });
+    await dbV9.kysely
+      .insertInto("tasks")
+      .values({
         id: tskId,
-        workspaceId: wksId,
-        projectId: prjId,
-        parentTaskId: null,
-        statusId: null,
+        workspace_id: wksId,
+        project_id: prjId,
+        parent_task_id: null,
+        status_id: null,
         title: "Legacy V9 Task",
         description: "",
-        assigneeId: null,
-        createdBy: null,
-        dueOn: null,
+        assignee_id: null,
+        created_by: null,
+        due_on: null,
+        completed_at: null,
         position: 0,
-        createdAt: now,
-      });
-    });
+        created_at: now,
+        updated_at: now,
+      })
+      .execute();
     await dbV9.close();
 
     const dbV10 = isolated.openClient();
     const upgrade = await dbV10.migrate();
     expect(upgrade).toEqual({
-      appliedVersions: [10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-      currentVersion: 19,
+      appliedVersions: [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+      currentVersion: 20,
     });
 
     const existing = await dbV10.uow.run((repos) => repos.tasks.findById(tskId));

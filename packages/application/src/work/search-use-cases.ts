@@ -1,0 +1,608 @@
+import {
+  CONTRACT_VERSION,
+  type SearchNotesResponse,
+  type WorkspaceSearchEntityType,
+  type WorkspaceSearchItemDto,
+  type WorkspaceSearchMatchField,
+  type WorkspaceSearchResponse,
+} from "@prood/contracts";
+import {
+  buildNoteSearchSnippet,
+  canReadProject,
+  formatIssueKey,
+  isValidEntityId,
+  normalizeSearchText,
+  parseIssueKey,
+  type AuditActorContext,
+  type NoteId,
+  type ProjectId,
+  type TaskPublicId,
+  type WorkspaceId,
+} from "@prood/domain";
+import type {
+  NoteRecord,
+  ProjectRecord,
+  TaskIssueKeyView,
+  TaskRecord,
+  TransactionRepositories,
+} from "../persistence.js";
+import {
+  resolveActorProjectRole,
+  resolveTaskEffectiveProject,
+} from "../work-helpers.js";
+import type { WorkRuntime } from "./shared.js";
+import { fail, type WorkUseCaseResult } from "./shared.js";
+
+const MATCH_RANK: Record<WorkspaceSearchMatchField, number> = {
+  exact_id: 0,
+  exact_key: 1,
+  title_exact: 2,
+  title_prefix: 3,
+  title_match: 4,
+  body_match: 5,
+};
+
+const MAX_SEARCH_LIMIT = 100;
+const DEFAULT_SEARCH_LIMIT = 20;
+
+function isSearchEntityType(value: unknown): value is WorkspaceSearchEntityType {
+  return value === "task" || value === "note";
+}
+
+function classifyTextMatch(
+  titleNorm: string,
+  bodyNorm: string,
+  queryNorm: string,
+): WorkspaceSearchMatchField | null {
+  if (titleNorm === queryNorm) return "title_exact";
+  if (titleNorm.startsWith(queryNorm)) return "title_prefix";
+  if (titleNorm.includes(queryNorm)) return "title_match";
+  if (bodyNorm.includes(queryNorm)) return "body_match";
+  return null;
+}
+
+export function compareWorkspaceSearchItems(
+  a: WorkspaceSearchItemDto,
+  b: WorkspaceSearchItemDto,
+): number {
+  const rankDiff = MATCH_RANK[a.matchField] - MATCH_RANK[b.matchField];
+  if (rankDiff !== 0) return rankDiff;
+  if (a.updatedAt !== b.updatedAt) {
+    return a.updatedAt > b.updatedAt ? -1 : 1;
+  }
+  if (a.entityType !== b.entityType) {
+    return a.entityType === "task" ? -1 : 1;
+  }
+  if (a.id !== b.id) {
+    return a.id > b.id ? -1 : 1;
+  }
+  return 0;
+}
+
+function toNoteSummary(record: NoteRecord) {
+  return {
+    id: record.id,
+    workspaceId: record.workspaceId,
+    projectId: record.projectId,
+    title: record.title,
+    icon: record.icon,
+    version: record.version,
+    createdBy: record.createdBy,
+    updatedBy: record.updatedBy,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+    deletedAt: record.deletedAt,
+  };
+}
+
+export function createSearchUseCases(runtime: WorkRuntime) {
+  const { deps, appendOutbox, trackedUow } = runtime;
+
+  function runRead<T>(
+    fn: (repos: TransactionRepositories) => Promise<T>,
+  ): Promise<T> {
+    return deps.uow.runReadOnly
+      ? deps.uow.runReadOnly(fn)
+      : deps.uow.run(fn);
+  }
+
+  async function listReadableProjects(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    workspaceId: WorkspaceId,
+  ): Promise<ProjectRecord[] | null> {
+    if (!actor.userId) return null;
+    const membership = await repos.memberships.findByWorkspaceAndUser(
+      workspaceId,
+      actor.userId,
+    );
+    if (!membership) return null;
+    const projects = await repos.projects.listByWorkspace(workspaceId);
+    const readable: ProjectRecord[] = [];
+    for (const project of projects) {
+      const role = await resolveActorProjectRole(repos, actor.userId, project);
+      if (canReadProject(role)) {
+        readable.push(project);
+      }
+    }
+    return readable;
+  }
+
+  async function resolveNoteReadable(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    note: NoteRecord,
+    allowedProjectIds: ReadonlySet<ProjectId>,
+  ): Promise<boolean> {
+    if (note.deletedAt !== null) return false;
+    if (note.projectId === null) {
+      return actor.userId
+        ? (await repos.memberships.findByWorkspaceAndUser(
+            note.workspaceId,
+            actor.userId,
+          )) !== null
+        : false;
+    }
+    return allowedProjectIds.has(note.projectId);
+  }
+
+  return {
+    async searchWorkspace(
+      actor: AuditActorContext,
+      workspaceIdRaw: string,
+      input: {
+        query?: string;
+        types?: readonly string[];
+        projectId?: string | null;
+        limit?: number;
+      },
+    ): Promise<WorkUseCaseResult<WorkspaceSearchResponse>> {
+      if (!actor.userId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      if (!isValidEntityId("wks", workspaceIdRaw)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      const workspaceId = workspaceIdRaw as WorkspaceId;
+      const rawQuery = typeof input.query === "string" ? input.query : "";
+      const trimmedQuery = rawQuery.trim();
+      const rawLimit =
+        typeof input.limit === "number" && Number.isFinite(input.limit)
+          ? Math.trunc(input.limit)
+          : DEFAULT_SEARCH_LIMIT;
+      const limit = Math.min(Math.max(rawLimit, 1), MAX_SEARCH_LIMIT);
+
+      let types: WorkspaceSearchEntityType[];
+      if (input.types === undefined || input.types.length === 0) {
+        types = ["task", "note"];
+      } else {
+        const unique = new Set<WorkspaceSearchEntityType>();
+        for (const rawType of input.types) {
+          if (!isSearchEntityType(rawType)) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          unique.add(rawType);
+        }
+        types = Array.from(unique);
+      }
+      const includeTasks = types.includes("task");
+      const includeNotes = types.includes("note");
+
+      let projectFilter: ProjectId | null | undefined;
+      if (input.projectId === null) {
+        projectFilter = null;
+      } else if (input.projectId !== undefined && input.projectId !== "") {
+        if (
+          typeof input.projectId !== "string" ||
+          !isValidEntityId("prj", input.projectId)
+        ) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        projectFilter = input.projectId as ProjectId;
+      }
+
+      const readResult = await runRead(async (repos) => {
+        const readableProjects = await listReadableProjects(
+          repos,
+          actor,
+          workspaceId,
+        );
+        if (!readableProjects) {
+          return { kind: "not_found" as const };
+        }
+        const allowedProjectIds = new Set(
+          readableProjects.map((project) => project.id),
+        );
+
+        let scopedProject: ProjectRecord | null = null;
+        if (projectFilter !== undefined && projectFilter !== null) {
+          const candidate = readableProjects.find(
+            (project) => project.id === projectFilter,
+          );
+          if (!candidate) {
+            const denied = await repos.projects.findById(projectFilter);
+            return {
+              kind: "denied" as const,
+              project: denied && denied.workspaceId === workspaceId ? denied : null,
+            };
+          }
+          scopedProject = candidate;
+        }
+
+        if (!trimmedQuery) {
+          return { kind: "ok" as const, items: [] as WorkspaceSearchItemDto[] };
+        }
+
+        const workspaceRootOnly = projectFilter === null;
+        const queryNorm = normalizeSearchText(trimmedQuery);
+        const searchableProjectIds = workspaceRootOnly
+          ? []
+          : scopedProject !== null
+            ? [scopedProject.id]
+            : readableProjects.map((project) => project.id);
+        const activeNamespaces =
+          searchableProjectIds.length > 0
+            ? await repos.issueKeys.findNamespacesByProjectIds(
+                searchableProjectIds,
+              )
+            : [];
+        const devProjectIds = new Set<ProjectId>(
+          activeNamespaces
+            .map((ns) => ns.projectId)
+            .filter((id): id is ProjectId => id !== null),
+        );
+
+        const selected: WorkspaceSearchItemDto[] = [];
+        const seen = new Set<string>();
+
+        const pushItem = (item: WorkspaceSearchItemDto): void => {
+          if (seen.has(`${item.entityType}:${item.id}`)) return;
+          seen.add(`${item.entityType}:${item.id}`);
+          selected.push(item);
+        };
+
+        const resolveTaskItem = async (
+          task: TaskRecord,
+        ): Promise<WorkspaceSearchItemDto | null> => {
+          if (workspaceRootOnly) {
+            return null;
+          }
+          const effective = await resolveTaskEffectiveProject(repos, task);
+          if (!effective || !allowedProjectIds.has(effective.project.id)) {
+            return null;
+          }
+          if (scopedProject && effective.project.id !== scopedProject.id) {
+            return null;
+          }
+          return {
+            entityType: "task",
+            id: task.id,
+            projectId: effective.project.id,
+            title: task.title,
+            snippet: buildNoteSearchSnippet(
+              task.description || task.title,
+              trimmedQuery,
+            ),
+            matchField: "body_match",
+            updatedAt: task.updatedAt,
+          };
+        };
+
+        const resolveNoteItem = async (
+          note: NoteRecord,
+          matchField: WorkspaceSearchMatchField,
+        ): Promise<WorkspaceSearchItemDto | null> => {
+          if (!(await resolveNoteReadable(repos, actor, note, allowedProjectIds))) {
+            return null;
+          }
+          if (workspaceRootOnly && note.projectId !== null) {
+            return null;
+          }
+          if (scopedProject && note.projectId !== scopedProject.id) {
+            return null;
+          }
+          return {
+            entityType: "note",
+            id: note.id,
+            projectId: note.projectId,
+            title: note.title,
+            snippet: buildNoteSearchSnippet(
+              note.searchText || note.title,
+              trimmedQuery,
+            ),
+            matchField,
+            icon: note.icon,
+            updatedAt: note.updatedAt,
+          };
+        };
+
+        // 1) exact task public ID
+        if (includeTasks && !workspaceRootOnly && isValidEntityId("tsk", trimmedQuery)) {
+          const task = await repos.tasks.findById(trimmedQuery as TaskPublicId);
+          if (task && task.workspaceId === workspaceId) {
+            const item = await resolveTaskItem(task);
+            if (item) pushItem({ ...item, matchField: "exact_id" });
+          }
+        }
+
+        // 1b) exact note ID
+        if (includeNotes && isValidEntityId("not", trimmedQuery)) {
+          const note = await repos.notes.findById(trimmedQuery as NoteId);
+          if (note && note.workspaceId === workspaceId) {
+            const item = await resolveNoteItem(note, "exact_id");
+            if (item) pushItem(item);
+          }
+        }
+
+        // 2) exact issue key (current or historical prefix alias, NFKC-normalized)
+        if (includeTasks && !workspaceRootOnly) {
+          const parsedKey = parseIssueKey(trimmedQuery.normalize("NFKC"));
+          if (parsedKey) {
+            const taskId = await repos.issueKeys.findTaskIdByWorkspaceKey(
+              workspaceId,
+              parsedKey.prefix,
+              parsedKey.number,
+            );
+            if (taskId) {
+              const task = await repos.tasks.findById(taskId);
+              if (task && task.workspaceId === workspaceId) {
+                const item = await resolveTaskItem(task);
+                if (item) pushItem({ ...item, matchField: "exact_key" });
+              }
+            }
+          }
+        }
+
+        // 3) title/body text matches via normalized FTS5 / pg_trgm indexes
+        //    ordered in SQL by match tier (title_exact > title_prefix > title_match > body_match)
+        //    so older higher-tier matches are never truncated by newer body-only rows.
+        if (includeTasks && !workspaceRootOnly && searchableProjectIds.length > 0) {
+          const pageSize = Math.min(Math.max(limit * 4, 50), 200);
+          let cursor:
+            | { updatedAt: string; id: TaskPublicId; matchRank: number }
+            | undefined;
+          let visibleTextTasks = 0;
+          while (visibleTextTasks < limit) {
+            const tasks = await repos.tasks.searchInWorkspace({
+              workspaceId,
+              allowedProjectIds: searchableProjectIds,
+              query: trimmedQuery,
+              limit: pageSize,
+              orderByMatchRank: true,
+              ...(cursor ? { before: cursor } : {}),
+            });
+            if (tasks.length === 0) break;
+            for (const task of tasks) {
+              if (visibleTextTasks >= limit) break;
+              const matchField = classifyTextMatch(
+                normalizeSearchText(task.title),
+                normalizeSearchText(task.description),
+                queryNorm,
+              );
+              if (!matchField) continue;
+              const item = await resolveTaskItem(task);
+              if (item) {
+                const alreadySeen = seen.has(`task:${item.id}`);
+                pushItem({ ...item, matchField });
+                if (!alreadySeen) {
+                  visibleTextTasks += 1;
+                }
+              }
+            }
+            if (tasks.length < pageSize) break;
+            const last = tasks[tasks.length - 1]!;
+            const lastTitleNorm = normalizeSearchText(last.title);
+            const lastMatchRank =
+              lastTitleNorm === queryNorm
+                ? 0
+                : lastTitleNorm.startsWith(queryNorm)
+                  ? 1
+                  : lastTitleNorm.includes(queryNorm)
+                    ? 2
+                    : 3;
+            cursor = {
+              updatedAt: last.updatedAt,
+              id: last.id,
+              matchRank: lastMatchRank,
+            };
+          }
+        }
+
+        if (includeNotes) {
+          const notes = await repos.notes.searchVisible({
+            workspaceId,
+            allowedProjectIds: searchableProjectIds,
+            ...(workspaceRootOnly
+              ? { projectId: null }
+              : scopedProject
+                ? { projectId: scopedProject.id }
+                : {}),
+            query: trimmedQuery,
+            limit: limit + 1,
+            orderByMatchRank: true,
+          });
+          for (const note of notes) {
+            const matchField = classifyTextMatch(
+              normalizeSearchText(note.title),
+              normalizeSearchText(note.searchText),
+              queryNorm,
+            );
+            if (!matchField) continue;
+            const item = await resolveNoteItem(note, matchField);
+            if (item) pushItem(item);
+          }
+        }
+
+        selected.sort(compareWorkspaceSearchItems);
+        const items = selected.slice(0, limit);
+
+        const issueKeys = new Map<TaskPublicId, TaskIssueKeyView>();
+        const taskIds = items
+          .filter((item) => item.entityType === "task")
+          .map((item) => item.id as TaskPublicId);
+        if (taskIds.length > 0) {
+          const found = await repos.issueKeys.findByTaskIds(taskIds);
+          for (const [taskId, key] of found) {
+            issueKeys.set(taskId, key);
+          }
+        }
+        for (const item of items) {
+          if (item.entityType === "task") {
+            const key = issueKeys.get(item.id as TaskPublicId);
+            item.issueKey =
+              key && item.projectId && devProjectIds.has(item.projectId)
+                ? formatIssueKey(key.currentPrefix, key.issueNumber)
+                : null;
+          }
+        }
+
+        return { kind: "ok" as const, items };
+      });
+
+      if (readResult.kind === "not_found") {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (readResult.kind === "denied") {
+        await trackedUow.run(async (repos) => {
+          await appendOutbox(repos, {
+            workspaceId,
+            projectId: readResult.project?.id ?? null,
+            eventType: "workspace.search.denied",
+            action: "workspace.search",
+            outcome: "denied",
+            actor,
+            targetType: "project",
+            targetId: readResult.project?.id ?? input.projectId ?? workspaceId,
+            reasonCode: "FORBIDDEN",
+            payload: {
+              workspaceId,
+              projectId: readResult.project?.id ?? input.projectId ?? null,
+              query: trimmedQuery,
+            },
+          });
+        });
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+
+      return {
+        ok: true,
+        data: {
+          contractVersion: CONTRACT_VERSION,
+          query: rawQuery,
+          items: readResult.items,
+        },
+      };
+    },
+
+    async searchWorkspaceNotes(
+      actor: AuditActorContext,
+      workspaceIdRaw: string,
+      input: {
+        query?: string;
+        projectId?: string | null;
+        limit?: number;
+      },
+    ): Promise<WorkUseCaseResult<SearchNotesResponse>> {
+      if (!actor.userId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      if (!isValidEntityId("wks", workspaceIdRaw)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      const workspaceId = workspaceIdRaw as WorkspaceId;
+      const rawQuery = typeof input.query === "string" ? input.query : "";
+      const trimmedQuery = rawQuery.trim();
+      const rawLimit =
+        typeof input.limit === "number" && Number.isFinite(input.limit)
+          ? Math.trunc(input.limit)
+          : 50;
+      const limit = Math.min(Math.max(rawLimit, 1), MAX_SEARCH_LIMIT);
+
+      let projectFilter: ProjectId | null | undefined;
+      if (input.projectId === null) {
+        projectFilter = null;
+      } else if (input.projectId !== undefined && input.projectId !== "") {
+        if (
+          typeof input.projectId !== "string" ||
+          !isValidEntityId("prj", input.projectId)
+        ) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        projectFilter = input.projectId as ProjectId;
+      }
+
+      return runRead(async (repos) => {
+        const readableProjects = await listReadableProjects(
+          repos,
+          actor,
+          workspaceId,
+        );
+        if (!readableProjects) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const allowedProjectIds = readableProjects.map((project) => project.id);
+        if (
+          projectFilter !== undefined &&
+          projectFilter !== null &&
+          !allowedProjectIds.includes(projectFilter)
+        ) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (!trimmedQuery) {
+          return {
+            ok: true,
+            data: { contractVersion: CONTRACT_VERSION, notes: [], total: 0 },
+          };
+        }
+        const queryNorm = normalizeSearchText(trimmedQuery);
+        const rows = await repos.notes.searchVisible({
+          workspaceId,
+          allowedProjectIds,
+          ...(projectFilter !== undefined ? { projectId: projectFilter } : {}),
+          query: trimmedQuery,
+          limit,
+          orderByMatchRank: true,
+        });
+        const ranked = rows
+          .filter((row) => row.deletedAt === null)
+          .map((row) => ({
+            row,
+            matchField:
+              classifyTextMatch(
+                normalizeSearchText(row.title),
+                normalizeSearchText(row.searchText),
+                queryNorm,
+              ) ?? "body_match",
+          }))
+          .sort((a, b) => {
+            const rankDiff =
+              MATCH_RANK[a.matchField] - MATCH_RANK[b.matchField];
+            if (rankDiff !== 0) return rankDiff;
+            if (a.row.updatedAt !== b.row.updatedAt) {
+              return a.row.updatedAt > b.row.updatedAt ? -1 : 1;
+            }
+            if (a.row.id !== b.row.id) {
+              return a.row.id > b.row.id ? -1 : 1;
+            }
+            return 0;
+          })
+          .slice(0, limit);
+        const notes = ranked.map(({ row }) => ({
+          ...toNoteSummary(row),
+          snippet: buildNoteSearchSnippet(
+            row.searchText || row.title,
+            trimmedQuery,
+          ),
+        }));
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            notes,
+            total: notes.length,
+          },
+        };
+      });
+    },
+  };
+}

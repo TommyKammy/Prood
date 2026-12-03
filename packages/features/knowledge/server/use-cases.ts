@@ -786,6 +786,11 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
       }
 
       const query = typeof input.query === "string" ? input.query.trim() : "";
+      const rawLimit =
+        typeof input.limit === "number" && Number.isFinite(input.limit)
+          ? Math.trunc(input.limit)
+          : 50;
+      const limit = Math.min(Math.max(rawLimit, 1), 100);
 
       const runRead = deps.uow.runReadOnly
         ? deps.uow.runReadOnly.bind(deps.uow)
@@ -819,7 +824,8 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
           allowedProjectIds,
           ...(projectFilter !== undefined ? { projectId: projectFilter } : {}),
           query,
-          limit: input.limit ?? 50,
+          limit,
+          orderByMatchRank: true,
         });
         const hits = rows.map((row) => ({
           ...toNoteSummaryDto(row),

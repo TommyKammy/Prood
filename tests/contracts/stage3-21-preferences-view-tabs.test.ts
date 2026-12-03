@@ -1619,8 +1619,8 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       await srcDb.migrate({ targetVersion: 18 });
       const upgraded = await srcDb.migrate();
       expect(upgraded).toEqual({
-        appliedVersions: [19],
-        currentVersion: 19,
+        appliedVersions: [19, 20],
+        currentVersion: 20,
       });
       await seed(srcDb);
       const backup = await backupSqliteDatabase({
@@ -1660,8 +1660,8 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       await srcDb.migrate({ targetVersion: 18 });
       const upgraded = await srcDb.migrate();
       expect(upgraded).toEqual({
-        appliedVersions: [19],
-        currentVersion: 19,
+        appliedVersions: [19, 20],
+        currentVersion: 20,
       });
       await seed(srcDb);
 

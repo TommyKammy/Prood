@@ -100,3 +100,53 @@ Dataset: **1 project**, **250 scheduled tasks** (1–5 day spans staggered acros
 | Zoom switch (`week` / `month` / `day`, `n = 5`, p50 / max) | `117.56 ms` / `133.86 ms` | `116.83 ms` / `134.22 ms` | Includes Playwright click + full re-render + paint |
 
 - **Reproducible E2E & Benchmark Spec**: `tests/e2e/stage3-19-timeline-calendar.spec.ts` (`[PR19_TIMELINE_BENCH]`).
+
+### Stage 3 Exit (PR 22) — Full-Text Search, FTS5 / pg_trgm and Exit Evidence
+
+Measured on 2026-12-03 (Apple M3 Ultra, macOS arm64, Node.js v22.23.0, schema `v20`) after `pnpm build` via `pnpm measure:shell`, `PROOD_BENCH_BOTH=1 DATABASE_URL=... node scripts/bench-stage3.mjs`, and `tests/e2e/stage3-22-exit-journey.spec.ts` on both SQLite (local file WAL) and PostgreSQL 16.
+
+#### 1. Common Web Shell Critical-Path Transfer (Stage 3 Target)
+
+| Asset | Raw (B) | Gzip-9 (B) | Brotli-11 (B) |
+|---|---:|---:|---:|
+| `index.html` | 372 | 250 | 158 |
+| `assets/shell-OPBPSVKR.js` | 6,156 | 1,920 | 1,686 |
+| Eager chunks (3 chunks) | 4,271 | 2,122 | 1,840 |
+| `assets/shell-VW6BYR4M.css` | 3,968 | 1,381 | 1,134 |
+| **TOTAL** | **14,767** | **5,673** | **4,818** |
+
+- **Stage 3 Target (`<= 12,288 B` gzip)**: **PASS** (`5,673 B`, `6,615 B` headroom; Brotli `4,818 B`).
+- **Stage 2 Hard Gate (`<= 16,384 B` gzip)**: **PASS**.
+- `search-dialog`, `knowledge-view`, Timeline, Dashboard, Board and TaskPane remain dynamically imported outside the eager shell graph (`pnpm check:boundaries` verified).
+
+#### 2. Cross-Entity Search & Note Save Benchmarks (Fixed 1,000-Task + 300-Note Dataset)
+
+Dataset: **2 workspaces**, **4 projects** (general + development, workspace + private), **1,000 tasks** (including 1 issue-key task and 19 soft-deleted tasks), **300 notes** with Japanese, English, NFKC full-width, deleted, and private rows. Cold = fresh DB handle; Warm = `n = 20` (`n = 30` for initial display).
+
+| Metric | SQLite (Local WAL) | PostgreSQL (PG 16) | Notes |
+|---|---:|---:|---|
+| Initial task display — Cold (246 visible tasks) | `2.79 ms` | `17.96 ms` | Fresh connection |
+| Initial task display — Warm p50 / p95 | `1.23 ms` / `1.77 ms` | `8.87 ms` / `10.59 ms` | Recorded baseline |
+| Cross search, Japanese partial (`日本語`) Cold / Warm p50 / p95 | `3.39 ms` / `1.95 ms` / `2.22 ms` | `30.42 ms` / `19.64 ms` / `22.60 ms` | 20 ranked results |
+| Cross search, NFKC full-width (`ＡＢＣ`) Cold / Warm p50 / p95 | `1.19 ms` / `0.89 ms` / `1.05 ms` | `19.71 ms` / `10.17 ms` / `11.80 ms` | 12 ranked results |
+| Cross search, exact issue key (`APP-1`) Cold / Warm p50 / p95 | `1.00 ms` / `0.50 ms` / `0.56 ms` | `13.60 ms` / `6.00 ms` / `7.13 ms` | 1 exact-key result |
+| Cross search, note body (`ノート本文`) Cold / Warm p50 / p95 | `0.78 ms` / `0.41 ms` / `0.53 ms` | `11.70 ms` / `4.66 ms` / `4.96 ms` | 18 notes |
+| Nobita note save HTTP — create p50 / p95 | `3.35 ms` / `5.10 ms` | `9.03 ms` / `10.09 ms` | `POST /api/v1/workspaces/:id/notes` |
+| Nobita note save HTTP — update p50 / p95 | `3.09 ms` / `4.00 ms` | `10.02 ms` / `11.03 ms` | `PATCH /api/v1/notes/:id` |
+
+Index evidence recorded by the benchmark:
+
+- **SQLite**: `EXPLAIN QUERY PLAN` reports `SCAN tasks_fts VIRTUAL TABLE INDEX 0:M2` (external-content FTS5 trigram); `notes_fts` is created with the same `content=`/`trigram` contract.
+- **PostgreSQL**: `pg_trgm` is installed in `public`; `tasks_search_{title,body}_trgm_idx`, `notes_search_{title,body}_trgm_idx`, `tasks_search_tsv_idx`, and `notes_search_tsv_idx` exist. `EXPLAIN` shows `Bitmap Index Scan on tasks_search_title_trgm_idx` for `search_title_norm LIKE '%日本語%'`.
+
+#### 3. Stage 3 Exit Timeline Evidence
+
+The Stage 3 exit Playwright journey (`tests/e2e/stage3-22-exit-journey.spec.ts`) re-verifies the PR 19 Timeline keyboard contract on both databases: ArrowRight shifts `start_on`/`due_on`, the IME composition guard blocks the same key while composing, and a second tab receives the SSE-updated bar without reload. The PR 19 measured Timeline numbers remain the fixed baseline:
+
+| Metric | SQLite (Local WAL) | PostgreSQL (PG 16) |
+|---|---:|---:|
+| Initial Timeline render (250 bars + 80 SVG edges) | `174.18 ms` | `467.47 ms` |
+| Horizontal pan p50 / max | `124.62 ms` / `133.74 ms` | `118.40 ms` / `133.45 ms` |
+| Zoom switch p50 / max | `117.56 ms` / `133.86 ms` | `116.83 ms` / `134.22 ms` |
+
+- **Reproducible exit evidence**: `tests/unit/stage3-22-search.test.ts`, `tests/contracts/stage3-22-search-fts.test.ts`, `tests/e2e/stage3-22-exit-journey.spec.ts`, `scripts/bench-stage3.mjs`.

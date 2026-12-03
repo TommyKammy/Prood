@@ -39,12 +39,15 @@ export interface KnowledgeViewOptions {
   locale: LocaleCode;
   t: (key: string, params?: Record<string, string | number>) => string;
   onOpenTask?: (taskId: TaskPublicId) => void;
+  /** Opens this note after the initial list load without auto-selecting another. */
+  initialNoteId?: NoteId;
 }
 
 export interface KnowledgeViewController {
   element: HTMLElement;
   destroy(): void;
   handleRealtimeEvent(): void;
+  openNote(noteId: NoteId): Promise<void>;
 }
 
 type ApiResult<T> =
@@ -193,6 +196,7 @@ export function createKnowledgeView(
   let loadListSeq = 0;
   let loadNoteSeq = 0;
   let needsInitialAutoSelect = true;
+  let explicitNoteRequested = false;
   let pendingDoc: Doc | null = null;
   let editorEl: NobitaEditorElement | null = null;
   let applyingRemoteDoc = false;
@@ -620,7 +624,8 @@ export function createKnowledgeView(
     notes = res.data.notes;
     renderNoteList();
 
-    const shouldAutoSelect = selectFirstIfNone || needsInitialAutoSelect;
+    const shouldAutoSelect =
+      (selectFirstIfNone || needsInitialAutoSelect) && !explicitNoteRequested;
     if (shouldAutoSelect && !activeNote && notes.length > 0) {
       needsInitialAutoSelect = false;
       await openNote(notes[0]!.id);
@@ -1299,11 +1304,23 @@ export function createKnowledgeView(
   }
 
   renderStatus();
-  void loadNotesList(true);
+  if (options.initialNoteId) {
+    needsInitialAutoSelect = false;
+    explicitNoteRequested = true;
+    void loadNotesList(false);
+    void openNote(options.initialNoteId);
+  } else {
+    void loadNotesList(true);
+  }
 
   return {
     element: root,
     handleRealtimeEvent,
+    openNote(noteId: NoteId): Promise<void> {
+      explicitNoteRequested = true;
+      needsInitialAutoSelect = false;
+      return openNote(noteId);
+    },
     destroy(): void {
       if (destroyed) return;
       clearSaveTimer();

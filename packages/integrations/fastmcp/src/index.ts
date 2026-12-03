@@ -83,6 +83,8 @@ const TOOL_REQUIRED_SCOPES = new Map<string, readonly string[]>([
   ["list_tasks", [MCP_READ_SCOPE]],
   ["get_task", [MCP_READ_SCOPE]],
   ["search_tasks", [MCP_READ_SCOPE]],
+  ["search_workspace", [MCP_READ_SCOPE]],
+  ["search_notes", [MCP_READ_SCOPE]],
   ["create_task", [MCP_WRITE_SCOPE]],
   ["update_task", [MCP_WRITE_SCOPE]],
   ["start_task", [MCP_WRITE_SCOPE]],
@@ -645,6 +647,72 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
           : {}),
         ...(args.limit !== undefined ? { limit: args.limit } : {}),
       });
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "search_workspace",
+    description:
+      "Search readable tasks and notes across a workspace by public ID, issue key, title, or body keyword. Results use deterministic exact ID > exact key > title exact/prefix/match > body ranking.",
+    parameters: z.object({
+      workspaceId: z.string().min(1),
+      query: z.string().min(1),
+      types: z.array(z.enum(["task", "note"])).optional(),
+      projectId: z.string().optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "Search workspace",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      const result = await workUseCases.searchWorkspace(
+        actor,
+        args.workspaceId as WorkspaceId,
+        {
+          query: args.query,
+          ...(args.types !== undefined ? { types: args.types } : {}),
+          ...(args.projectId !== undefined
+            ? { projectId: args.projectId as ProjectId }
+            : {}),
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "search_notes",
+    description:
+      "Search readable notes in a workspace by title or body keyword (knowledge page search).",
+    parameters: z.object({
+      workspaceId: z.string().min(1),
+      query: z.string().min(1),
+      projectId: z.string().optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "Search notes",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      const result = await workUseCases.searchWorkspaceNotes(
+        actor,
+        args.workspaceId as WorkspaceId,
+        {
+          query: args.query,
+          ...(args.projectId !== undefined
+            ? { projectId: args.projectId as ProjectId }
+            : {}),
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+        },
+      );
       return unwrapWorkResult(result);
     },
   });

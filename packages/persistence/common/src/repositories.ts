@@ -122,6 +122,7 @@ import {
   isSupportedUiLocale,
   isUiTheme,
   normalizeEmail,
+  normalizeSearchText,
   TASK_COMPLETION_FILTERS,
   TASK_DUE_BUCKETS,
   type ActorType,
@@ -202,22 +203,27 @@ import {
 
 type DbExecutor = Kysely<ProodDatabase> | Transaction<ProodDatabase>;
 
-/**
- * Returns true when a trimmed query requires JavaScript Unicode NFC/lowercase
- * matching rather than SQL `lower()`, because SQLite's built-in `lower()` only
- * folds ASCII A-Z while PostgreSQL depends on collation.
- */
-function needsUnicodeJsFilter(query: string): boolean {
-  const nfc = query.normalize("NFC");
-  if (nfc !== query) {
-    return true;
-  }
-  for (const ch of nfc) {
-    if (ch.charCodeAt(0) > 0x7f && ch.toLowerCase() !== ch.toUpperCase()) {
-      return true;
-    }
-  }
-  return false;
+function escapeSqlLikePattern(normalizedValue: string): string {
+  return `%${normalizedValue.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+}
+
+function escapeSqlPrefixPattern(normalizedValue: string): string {
+  return `${normalizedValue.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+}
+
+function computeTextMatchRank(titleNorm: string, queryNorm: string): number {
+  if (titleNorm === queryNorm) return 0;
+  if (titleNorm.startsWith(queryNorm)) return 1;
+  if (titleNorm.includes(queryNorm)) return 2;
+  return 3;
+}
+
+function buildSqliteFtsMatch(
+  normalizedQuery: string,
+  titleOnly: boolean,
+): string {
+  const phrase = `"${normalizedQuery.replaceAll('"', '""')}"`;
+  return titleOnly ? `search_title_norm : ${phrase}` : phrase;
 }
 
 function toWorkspaceRecord(row: WorkspaceTable): WorkspaceRecord {
@@ -1930,6 +1936,8 @@ export function createKyselyRepositories(
               status_id: input.statusId,
               title: input.title,
               description: input.description,
+              search_title_norm: normalizeSearchText(input.title),
+              search_body_norm: normalizeSearchText(input.description),
               assignee_id: input.assigneeId,
               created_by: input.createdBy,
               ...(input.startOn !== undefined ? { start_on: input.startOn } : {}),
@@ -2159,20 +2167,30 @@ export function createKyselyRepositories(
       query: string;
       limit: number;
       titleOnly?: boolean;
-      before?: { updatedAt: string; id: TaskPublicId };
+      orderByMatchRank?: boolean;
+      before?: { updatedAt: string; id: TaskPublicId; matchRank?: number };
     }): Promise<TaskRecord[]> {
       const uniqueProjectIds = Array.from(new Set(input.allowedProjectIds));
-      if (uniqueProjectIds.length === 0 || input.limit <= 0) {
+      const limit = Number.isFinite(input.limit) ? Math.trunc(input.limit) : 0;
+      if (uniqueProjectIds.length === 0 || limit <= 0) {
         return [];
       }
 
       const fetchPage = async (
-        beforeCursor: { updatedAt: string; id: TaskPublicId } | undefined,
+        beforeCursor:
+          | { updatedAt: string; id: TaskPublicId; matchRank?: number }
+          | undefined,
         pageLimit: number,
-        sqlLowerPattern: string | null,
+        search: {
+          normQuery: string;
+          prefixPattern: string;
+          likePattern: string;
+          ftsMatch: string | null;
+        } | null,
       ): Promise<TaskRecord[]> => {
         const byId = new Map<TaskPublicId, TaskRecord>();
         let chunkCount = 0;
+        const rankByMatch = input.orderByMatchRank === true && search !== null;
 
         for (let i = 0; i < uniqueProjectIds.length; i += IN_CLAUSE_BATCH_SIZE) {
           const chunk = uniqueProjectIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
@@ -2193,29 +2211,64 @@ export function createKyselyRepositories(
                       ])
                     : eb("project_id", "in", chunk),
                 );
-              if (sqlLowerPattern !== null) {
+              if (search !== null) {
+                if (search.ftsMatch !== null) {
+                  queryBuilder = queryBuilder.where(
+                    sql<boolean>`tasks.rowid IN (SELECT rowid FROM tasks_fts WHERE tasks_fts MATCH ${search.ftsMatch})`,
+                  );
+                }
+                const pattern = search.likePattern;
                 queryBuilder = input.titleOnly
-                  ? queryBuilder.where((eb) =>
-                      sql<boolean>`lower(${eb.ref("title")}) LIKE ${sqlLowerPattern} ESCAPE '\\'`,
+                  ? queryBuilder.where(
+                      sql<boolean>`${sql.ref("search_title_norm")} LIKE ${pattern} ESCAPE '\\'`,
                     )
                   : queryBuilder.where((eb) =>
                       eb.or([
-                        sql<boolean>`lower(${eb.ref("title")}) LIKE ${sqlLowerPattern} ESCAPE '\\'`,
-                        sql<boolean>`lower(${eb.ref("description")}) LIKE ${sqlLowerPattern} ESCAPE '\\'`,
+                        sql<boolean>`${sql.ref("search_title_norm")} LIKE ${pattern} ESCAPE '\\'`,
+                        sql<boolean>`${sql.ref("search_body_norm")} LIKE ${pattern} ESCAPE '\\'`,
                       ]),
                     );
               }
+              const rankExpr =
+                rankByMatch && search !== null
+                  ? sql<number>`CASE
+                      WHEN ${sql.ref("search_title_norm")} = ${search.normQuery} THEN 0
+                      WHEN ${sql.ref("search_title_norm")} LIKE ${search.prefixPattern} ESCAPE '\\' THEN 1
+                      WHEN ${sql.ref("search_title_norm")} LIKE ${search.likePattern} ESCAPE '\\' THEN 2
+                      ELSE 3
+                    END`
+                  : null;
               if (beforeCursor) {
-                const { updatedAt, id } = beforeCursor;
-                queryBuilder = queryBuilder.where((eb) =>
-                  eb.or([
-                    eb("updated_at", "<", updatedAt),
-                    eb.and([
-                      eb("updated_at", "=", updatedAt),
-                      eb("id", "<", id),
+                const { updatedAt, id, matchRank } = beforeCursor;
+                if (rankExpr !== null && matchRank !== undefined) {
+                  queryBuilder = queryBuilder.where((eb) =>
+                    eb.or([
+                      sql<boolean>`(${rankExpr}) > ${matchRank}`,
+                      eb.and([
+                        sql<boolean>`(${rankExpr}) = ${matchRank}`,
+                        eb("updated_at", "<", updatedAt),
+                      ]),
+                      eb.and([
+                        sql<boolean>`(${rankExpr}) = ${matchRank}`,
+                        eb("updated_at", "=", updatedAt),
+                        eb("id", "<", id),
+                      ]),
                     ]),
-                  ]),
-                );
+                  );
+                } else {
+                  queryBuilder = queryBuilder.where((eb) =>
+                    eb.or([
+                      eb("updated_at", "<", updatedAt),
+                      eb.and([
+                        eb("updated_at", "=", updatedAt),
+                        eb("id", "<", id),
+                      ]),
+                    ]),
+                  );
+                }
+              }
+              if (rankExpr !== null) {
+                queryBuilder = queryBuilder.orderBy(rankExpr, "asc");
               }
               return queryBuilder
                 .orderBy("updated_at", "desc")
@@ -2237,6 +2290,12 @@ export function createKyselyRepositories(
         const results = Array.from(byId.values());
         if (chunkCount > 1) {
           results.sort((a, b) => {
+            if (rankByMatch && search !== null) {
+              const rankDiff =
+                computeTextMatchRank(normalizeSearchText(a.title), search.normQuery) -
+                computeTextMatchRank(normalizeSearchText(b.title), search.normQuery);
+              if (rankDiff !== 0) return rankDiff;
+            }
             if (a.updatedAt !== b.updatedAt) {
               return a.updatedAt > b.updatedAt ? -1 : 1;
             }
@@ -2251,45 +2310,22 @@ export function createKyselyRepositories(
 
       const trimmedQuery = input.query.trim();
       if (trimmedQuery.length === 0) {
-        return fetchPage(input.before, input.limit, null);
+        return fetchPage(input.before, limit, null);
       }
-
-      if (!needsUnicodeJsFilter(trimmedQuery)) {
-        const folded = trimmedQuery.toLowerCase();
-        const escapedPattern = `%${folded.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
-        return fetchPage(input.before, input.limit, escapedPattern);
-      }
-
-      const needle = trimmedQuery.normalize("NFC").toLowerCase();
-      const matched: TaskRecord[] = [];
-      let scanBefore = input.before;
-      const scanBatchSize = Math.min(Math.max(input.limit * 4, 200), 500);
-
-      while (matched.length < input.limit) {
-        const rawRows = await fetchPage(scanBefore, scanBatchSize, null);
-        if (rawRows.length === 0) {
-          break;
-        }
-        for (const row of rawRows) {
-          if (
-            row.title.normalize("NFC").toLowerCase().includes(needle) ||
-            (!input.titleOnly &&
-              row.description.normalize("NFC").toLowerCase().includes(needle))
-          ) {
-            matched.push(row);
-            if (matched.length >= input.limit) {
-              break;
-            }
-          }
-        }
-        if (matched.length >= input.limit || rawRows.length < scanBatchSize) {
-          break;
-        }
-        const lastRaw = rawRows[rawRows.length - 1]!;
-        scanBefore = { updatedAt: lastRaw.updatedAt, id: lastRaw.id };
-      }
-
-      return matched;
+      const normQuery = normalizeSearchText(trimmedQuery);
+      const prefixPattern = escapeSqlPrefixPattern(normQuery);
+      const likePattern = escapeSqlLikePattern(normQuery);
+      const useFts =
+        driver === "sqlite" && Array.from(normQuery).length >= 3;
+      const ftsMatch = useFts
+        ? buildSqliteFtsMatch(normQuery, input.titleOnly === true)
+        : null;
+      return fetchPage(input.before, limit, {
+        normQuery,
+        prefixPattern,
+        likePattern,
+        ftsMatch,
+      });
     },
 
     async update(
@@ -2301,9 +2337,11 @@ export function createKyselyRepositories(
       };
       if (input.title !== undefined) {
         patch.title = input.title;
+        patch.search_title_norm = normalizeSearchText(input.title);
       }
       if (input.description !== undefined) {
         patch.description = input.description;
+        patch.search_body_norm = normalizeSearchText(input.description);
       }
       if (input.projectId !== undefined) {
         patch.project_id = input.projectId;
@@ -2515,24 +2553,43 @@ export function createKyselyRepositories(
       let total = 0;
       for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
         const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        // Restore computes normalized columns from the authoritative title /
+        // description so rows written by pre-v20 servers become searchable
+        // immediately after Trash restore.
         const rows = await runQuery(
           () =>
             executor
-              .updateTable("tasks")
-              .set({
-                deleted_at: null,
-                deleted_batch_id: null,
-                updated_at: restoredAt,
-                version: sql<number>`version + 1`,
-              })
+              .selectFrom("tasks")
+              .select(["id", "title", "description"])
               .where("id", "in", chunk)
               .where("deleted_at", "is not", null)
-              .returning("id")
               .execute(),
           mapError,
           assertActive,
         );
-        total += rows.length;
+        for (const row of rows) {
+          const restored = await runQuery(
+            () =>
+              executor
+                .updateTable("tasks")
+                .set({
+                  deleted_at: null,
+                  deleted_batch_id: null,
+                  updated_at: restoredAt,
+                  version: sql<number>`version + 1`,
+                  search_title_norm: normalizeSearchText(row.title),
+                  search_body_norm: normalizeSearchText(row.description),
+                })
+                .where("id", "=", row.id)
+                .returning("id")
+                .executeTakeFirst(),
+            mapError,
+            assertActive,
+          );
+          if (restored) {
+            total += 1;
+          }
+        }
       }
       return total;
     },
@@ -5643,7 +5700,9 @@ export function createKyselyRepositories(
     },
   };
 
-  function toNoteRecord(row: NoteTable): NoteRecord {
+  function toNoteRecord(
+    row: import("kysely").Selectable<NoteTable>,
+  ): NoteRecord {
     return {
       id: row.id as NoteId,
       workspaceId: row.workspace_id as WorkspaceId,
@@ -5674,10 +5733,6 @@ export function createKyselyRepositories(
     };
   }
 
-  function escapeNoteLikePattern(raw: string): string {
-    return `%${raw.toLowerCase().replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
-  }
-
   const notes: NoteRepository = {
     async create(input: CreateNoteRecordInput): Promise<NoteRecord> {
       const row = await runQuery(
@@ -5692,6 +5747,8 @@ export function createKyselyRepositories(
               icon: input.icon,
               doc_json: input.docJson,
               search_text: input.searchText,
+              search_title_norm: normalizeSearchText(input.title),
+              search_body_norm: normalizeSearchText(input.searchText),
               version: 1,
               created_by: input.createdBy,
               updated_by: input.createdBy,
@@ -5863,123 +5920,75 @@ export function createKyselyRepositories(
       projectId?: ProjectId | null;
       query: string;
       limit?: number;
+      orderByMatchRank?: boolean;
     }): Promise<NoteRecord[]> {
-      const limit = input.limit ?? 50;
+      const rawLimit = input.limit ?? 50;
+      const limit = Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 0;
       const trimmed = input.query.trim();
       if (limit <= 0 || !trimmed) return [];
       const uniqueAllowed = Array.from(new Set(input.allowedProjectIds));
-      const pattern = escapeNoteLikePattern(trimmed);
-      const needleLower = trimmed.toLowerCase();
-      const matchesQuery = (rec: NoteRecord): boolean =>
-        rec.title.toLowerCase().includes(needleLower) ||
-        rec.searchText.toLowerCase().includes(needleLower);
-
-      const isAscii = /^[\x00-\x7f]*$/.test(trimmed);
+      const normQuery = normalizeSearchText(trimmed);
+      const prefixPattern = escapeSqlPrefixPattern(normQuery);
+      const likePattern = escapeSqlLikePattern(normQuery);
+      const ftsMatch =
+        driver === "sqlite" && Array.from(normQuery).length >= 3
+          ? buildSqliteFtsMatch(normQuery, false)
+          : null;
+      const rankByMatch = input.orderByMatchRank === true;
 
       const queryWithScope = async (
         projectChunk: ProjectId[] | null,
         includeWorkspaceRoot: boolean,
       ): Promise<NoteRecord[]> => {
-        if (isAscii) {
-          const rows = await runQuery(
-            () => {
-              let qb = executor
-                .selectFrom("notes")
-                .selectAll()
-                .where("workspace_id", "=", input.workspaceId)
-                .where("deleted_at", "is", null);
-              if (projectChunk && projectChunk.length > 0 && includeWorkspaceRoot) {
-                qb = qb.where((eb) =>
-                  eb.or([
-                    eb("project_id", "in", projectChunk),
-                    eb("project_id", "is", null),
-                  ]),
-                );
-              } else if (projectChunk && projectChunk.length > 0) {
-                qb = qb.where("project_id", "in", projectChunk);
-              } else {
-                qb = qb.where("project_id", "is", null);
-              }
+        const rows = await runQuery(
+          () => {
+            let qb = executor
+              .selectFrom("notes")
+              .selectAll()
+              .where("workspace_id", "=", input.workspaceId)
+              .where("deleted_at", "is", null);
+            if (projectChunk && projectChunk.length > 0 && includeWorkspaceRoot) {
               qb = qb.where((eb) =>
                 eb.or([
-                  sql<boolean>`lower(${eb.ref("title")}) LIKE ${pattern} ESCAPE '\\'`,
-                  sql<boolean>`lower(${eb.ref("search_text")}) LIKE ${pattern} ESCAPE '\\'`,
+                  eb("project_id", "in", projectChunk),
+                  eb("project_id", "is", null),
                 ]),
               );
-              return qb
-                .orderBy("updated_at", "desc")
-                .orderBy("id", "desc")
-                .limit(limit)
-                .execute();
-            },
-            mapError,
-            assertActive,
-          );
-          return rows.map(toNoteRecord).filter(matchesQuery);
-        }
-
-        // Non-ASCII queries (e.g. Japanese / Unicode case-folding): scan via keyset
-        // pagination until `limit` matching notes are collected so older matches are
-        // never truncated by a fixed pre-filter candidate limit.
-        const matched: NoteRecord[] = [];
-        const batchSize = Math.max(limit * 2, 100);
-        let cursor: { updatedAt: string; id: string } | null = null;
-        for (;;) {
-          const batchCursor = cursor;
-          const rows = await runQuery(
-            () => {
-              let qb = executor
-                .selectFrom("notes")
-                .selectAll()
-                .where("workspace_id", "=", input.workspaceId)
-                .where("deleted_at", "is", null);
-              if (projectChunk && projectChunk.length > 0 && includeWorkspaceRoot) {
-                qb = qb.where((eb) =>
-                  eb.or([
-                    eb("project_id", "in", projectChunk),
-                    eb("project_id", "is", null),
-                  ]),
-                );
-              } else if (projectChunk && projectChunk.length > 0) {
-                qb = qb.where("project_id", "in", projectChunk);
-              } else {
-                qb = qb.where("project_id", "is", null);
-              }
-              if (batchCursor) {
-                qb = qb.where((eb) =>
-                  eb.or([
-                    eb("updated_at", "<", batchCursor.updatedAt),
-                    eb.and([
-                      eb("updated_at", "=", batchCursor.updatedAt),
-                      eb("id", "<", batchCursor.id),
-                    ]),
-                  ]),
-                );
-              }
-              return qb
-                .orderBy("updated_at", "desc")
-                .orderBy("id", "desc")
-                .limit(batchSize)
-                .execute();
-            },
-            mapError,
-            assertActive,
-          );
-          if (rows.length === 0) break;
-          for (const row of rows) {
-            const rec = toNoteRecord(row);
-            if (matchesQuery(rec)) {
-              matched.push(rec);
-              if (matched.length >= limit) {
-                return matched;
-              }
+            } else if (projectChunk && projectChunk.length > 0) {
+              qb = qb.where("project_id", "in", projectChunk);
+            } else {
+              qb = qb.where("project_id", "is", null);
             }
-          }
-          if (rows.length < batchSize) break;
-          const last = rows[rows.length - 1]!;
-          cursor = { updatedAt: last.updated_at, id: last.id };
-        }
-        return matched;
+            if (ftsMatch !== null) {
+              qb = qb.where(
+                sql<boolean>`notes.rowid IN (SELECT rowid FROM notes_fts WHERE notes_fts MATCH ${ftsMatch})`,
+              );
+            }
+            qb = qb.where((eb) =>
+              eb.or([
+                sql<boolean>`${eb.ref("search_title_norm")} LIKE ${likePattern} ESCAPE '\\'`,
+                sql<boolean>`${eb.ref("search_body_norm")} LIKE ${likePattern} ESCAPE '\\'`,
+              ]),
+            );
+            if (rankByMatch) {
+              const rankExpr = sql<number>`CASE
+                WHEN ${sql.ref("search_title_norm")} = ${normQuery} THEN 0
+                WHEN ${sql.ref("search_title_norm")} LIKE ${prefixPattern} ESCAPE '\\' THEN 1
+                WHEN ${sql.ref("search_title_norm")} LIKE ${likePattern} ESCAPE '\\' THEN 2
+                ELSE 3
+              END`;
+              qb = qb.orderBy(rankExpr, "asc");
+            }
+            return qb
+              .orderBy("updated_at", "desc")
+              .orderBy("id", "desc")
+              .limit(limit)
+              .execute();
+          },
+          mapError,
+          assertActive,
+        );
+        return rows.map(toNoteRecord);
       };
 
       if (input.projectId !== undefined && input.projectId !== null) {
@@ -6003,11 +6012,17 @@ export function createKyselyRepositories(
         }
       }
       return Array.from(byId.values())
-        .sort((a, b) =>
-          b.updatedAt !== a.updatedAt
+        .sort((a, b) => {
+          if (rankByMatch) {
+            const rankDiff =
+              computeTextMatchRank(normalizeSearchText(a.title), normQuery) -
+              computeTextMatchRank(normalizeSearchText(b.title), normQuery);
+            if (rankDiff !== 0) return rankDiff;
+          }
+          return b.updatedAt !== a.updatedAt
             ? b.updatedAt.localeCompare(a.updatedAt)
-            : b.id.localeCompare(a.id),
-        )
+            : b.id.localeCompare(a.id);
+        })
         .slice(0, limit);
     },
 
@@ -6023,6 +6038,8 @@ export function createKyselyRepositories(
               icon: input.icon,
               doc_json: input.docJson,
               search_text: input.searchText,
+              search_title_norm: normalizeSearchText(input.title),
+              search_body_norm: normalizeSearchText(input.searchText),
               version: sql<number>`version + 1`,
               updated_by: input.updatedBy,
               updated_at: input.updatedAt,
@@ -6187,6 +6204,20 @@ export function createKyselyRepositories(
     },
 
     async restoreById(id: NoteId, restoredAt: string): Promise<NoteRecord | null> {
+      const existing = await runQuery(
+        () =>
+          executor
+            .selectFrom("notes")
+            .select(["title", "search_text"])
+            .where("id", "=", id)
+            .where("deleted_at", "is not", null)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (!existing) {
+        return null;
+      }
       const row = await runQuery(
         () =>
           executor
@@ -6195,6 +6226,8 @@ export function createKyselyRepositories(
               deleted_at: null,
               updated_at: restoredAt,
               version: sql<number>`version + 1`,
+              search_title_norm: normalizeSearchText(existing.title),
+              search_body_norm: normalizeSearchText(existing.search_text),
             })
             .where("id", "=", id)
             .where("deleted_at", "is not", null)

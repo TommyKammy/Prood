@@ -30,6 +30,10 @@ export {
 } from "./shell.js";
 export type { TaskFilterState } from "./api.js";
 export {
+  SearchPaletteController,
+  type SearchPaletteCallbacks,
+} from "./search-dialog.js";
+export {
   applyTaskPaneConflictState,
   applyTaskPaneRealtimeState,
   initialTaskPaneState,

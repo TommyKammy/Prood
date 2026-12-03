@@ -1,11 +1,89 @@
+import { sql } from "kysely";
 import {
   automationMigration,
   backfillV11Data,
   backfillV13Data,
+  backfillV20SearchData,
   effectMigration,
   RETENTION_CREATED_AT_DEFAULT,
+  type MigrationContext,
   type MigrationDefinition,
 } from "@prood/persistence-common";
+
+function quotePgIdentifier(identifier: string): string {
+  return `"${identifier.replaceAll('"', '""')}"`;
+}
+
+async function findPgTrgmExtensionSchema(
+  ctx: MigrationContext,
+): Promise<string | null> {
+  const res = await sql<{ schema_name: string }>`
+    SELECT n.nspname AS schema_name
+    FROM pg_extension e
+    JOIN pg_namespace n ON n.oid = e.extnamespace
+    WHERE e.extname = 'pg_trgm'
+    LIMIT 1
+  `.execute(ctx.db);
+  return res.rows[0]?.schema_name ?? null;
+}
+
+/**
+ * Creates the optional `pg_trgm` extension behind a savepoint so concurrent
+ * test schemas racing on the database-global extension (`duplicate_object` /
+ * `unique_violation`) or a non-superuser (`insufficient_privilege`) never
+ * abort the v20 migration transaction. Always re-queries `pg_extension`
+ * afterwards and only adds trigram indexes when the extension is available.
+ */
+async function ensurePostgresSearchIndexes(ctx: MigrationContext): Promise<void> {
+  let trgmSchema = await findPgTrgmExtensionSchema(ctx);
+  if (!trgmSchema) {
+    await sql.raw("SAVEPOINT prood_v20_pg_trgm").execute(ctx.db);
+    try {
+      await sql.raw(
+        "CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public",
+      ).execute(ctx.db);
+      await sql.raw("RELEASE SAVEPOINT prood_v20_pg_trgm").execute(ctx.db);
+      trgmSchema = (await findPgTrgmExtensionSchema(ctx)) ?? "public";
+    } catch {
+      await sql.raw("ROLLBACK TO SAVEPOINT prood_v20_pg_trgm").execute(ctx.db);
+      await sql.raw("RELEASE SAVEPOINT prood_v20_pg_trgm").execute(ctx.db);
+      trgmSchema = await findPgTrgmExtensionSchema(ctx);
+    }
+  }
+
+  if (trgmSchema) {
+    const ops = `${quotePgIdentifier(trgmSchema)}.gin_trgm_ops`;
+    const trgmIndexes: Array<[string, string, string]> = [
+      ["tasks", "search_title_norm", "tasks_search_title_trgm_idx"],
+      ["tasks", "search_body_norm", "tasks_search_body_trgm_idx"],
+      ["notes", "search_title_norm", "notes_search_title_trgm_idx"],
+      ["notes", "search_body_norm", "notes_search_body_trgm_idx"],
+    ];
+    for (const [table, column, indexName] of trgmIndexes) {
+      await sql
+        .raw(
+          `CREATE INDEX IF NOT EXISTS ${indexName} ON ${table} USING gin (${column} ${ops})`,
+        )
+        .execute(ctx.db);
+    }
+  }
+
+  // Bound the tsvector input to 131,072 characters (~128 KiB ASCII / well under
+  // PostgreSQL's 1 MiB tsvector hard limit even for 2 MiB notes with 120k+
+  // distinct lexemes). Substring searches rely on the full-length pg_trgm GIN
+  // indexes above, which are not subject to the tsvector size limit.
+  await sql
+    .raw(
+      `CREATE INDEX IF NOT EXISTS tasks_search_tsv_idx ON tasks USING gin (to_tsvector('simple', left(search_title_norm || ' ' || search_body_norm, 131072)))`,
+    )
+    .execute(ctx.db);
+  await sql
+    .raw(
+      `CREATE INDEX IF NOT EXISTS notes_search_tsv_idx ON notes USING gin (to_tsvector('simple', left(search_title_norm || ' ' || search_body_norm, 131072)))`,
+    )
+    .execute(ctx.db);
+}
+
 
 export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
   {
@@ -724,5 +802,23 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS idx_project_view_tabs_project_pos ON project_view_tabs(project_id, position, id)`,
       `CREATE UNIQUE INDEX IF NOT EXISTS idx_project_view_tabs_single_default ON project_view_tabs(project_id) WHERE is_default = 1`,
     ],
+  },
+  {
+    version: 20,
+    name: "0020_search_fulltext_indexes",
+    statements: [
+      // Parent tables: strictly ALTER TABLE ADD COLUMN (never drop/recreate).
+      // Generated columns are intentionally avoided so
+      // `exportPostgresSchemaSnapshot` / `importPostgresSchemaSnapshot`
+      // remain a plain column-by-column copy.
+      `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS search_title_norm TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS search_body_norm TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE notes ADD COLUMN IF NOT EXISTS search_title_norm TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE notes ADD COLUMN IF NOT EXISTS search_body_norm TEXT NOT NULL DEFAULT ''`,
+    ],
+    async up(ctx) {
+      await backfillV20SearchData(ctx);
+      await ensurePostgresSearchIndexes(ctx);
+    },
   },
 ];
