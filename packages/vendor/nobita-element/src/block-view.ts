@@ -4,7 +4,7 @@ import { createDatabaseData, createTableData, isCustomBlockType, safeImageSrc } 
 import type { BlockHost } from './bridge.js';
 import { DatabaseView, type DatabaseHost } from './database-view.js';
 import { SimpleTableView } from './table-view.js';
-import { el, domPointToOffset, nativeSelection } from './dom.js';
+import { el, domPointToOffset, shadowSelectionEndpoints } from './dom.js';
 import { icon } from './icons.js';
 import { renderInlineRuns } from './inline-dom.js';
 
@@ -627,11 +627,9 @@ export class BlockView {
   caretOffset(): number {
     const text = this.#text;
     if (!text) return 0;
-    const selection = nativeSelection(this.element.getRootNode() as ShadowRoot);
-    if (!selection || selection.rangeCount === 0) return 0;
-    const range = selection.getRangeAt(0);
-    if (!text.contains(range.startContainer)) return 0;
-    return domPointToOffset(text, range.startContainer, range.startOffset);
+    const endpoints = shadowSelectionEndpoints(this.element.getRootNode() as ShadowRoot);
+    if (!endpoints || !text.contains(endpoints.anchorNode)) return 0;
+    return domPointToOffset(text, endpoints.anchorNode, endpoints.anchorOffset);
   }
 
   destroy(evicted = false): void {

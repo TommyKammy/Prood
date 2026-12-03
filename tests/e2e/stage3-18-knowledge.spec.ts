@@ -736,6 +736,12 @@ test("Nobita Knowledge editor: typing '/' opens slash command menu instead of Se
   const editableBlock = page.locator("nobita-editor .nb-text").first();
   await expect(editableBlock).toBeVisible();
   await editableBlock.click();
+  await page.evaluate(() => {
+    const ed = document.querySelector("nobita-editor") as
+      | (HTMLElement & { focus: () => void })
+      | null;
+    ed?.focus();
+  });
 
   // Type "/" — must open Nobita's slash command menu and MUST NOT open Prood's global Search dialog
   await page.keyboard.type("/");

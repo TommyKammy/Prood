@@ -88,6 +88,7 @@ import {
   el,
   caretRect,
   closestElement,
+  shadowSelectionEndpoints,
   domPointToOffset,
   handleHistoryKey,
   isNodeInside,
@@ -2193,10 +2194,10 @@ export class NobitaEditor implements BlockHost {
   }
 
   #currentSelection(): EditorSelection | null {
-    const selection = nativeSelection(this.root);
-    if (!selection || selection.rangeCount === 0) return null;
-    const anchor = this.#pointForNode(selection.anchorNode, selection.anchorOffset);
-    const focus = this.#pointForNode(selection.focusNode, selection.focusOffset);
+    const endpoints = shadowSelectionEndpoints(this.root);
+    if (!endpoints) return null;
+    const anchor = this.#pointForNode(endpoints.anchorNode, endpoints.anchorOffset);
+    const focus = this.#pointForNode(endpoints.focusNode, endpoints.focusOffset);
     if (!anchor || !focus) return null;
     return { anchor, focus };
   }
