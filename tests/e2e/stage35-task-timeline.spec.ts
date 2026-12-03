@@ -259,10 +259,25 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
 
     // 5. Light & Dark WCAG AA contrast (>= 4.5:1) on submit button & entry-action button.
     const measureButtonContrast = async (page: Page, selector: string) => {
-      return page.locator("aside[data-task-pane] timeline-kit").evaluate((el, sel) => {
-        const btn = el.shadowRoot?.querySelector(sel) as HTMLElement | null;
-        if (!btn) return null;
-        const parseRgb = (css: string): [number, number, number] | null => {
+      return page
+        .locator("aside[data-task-pane] timeline-kit")
+        .evaluate(async (el, sel) => {
+          const btn = el.shadowRoot?.querySelector(sel) as HTMLElement | null;
+          if (!btn) return null;
+          // Wait for any CSS color/background transitions (e.g. TimelineKit's 120ms button transition) to settle after theme changes.
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          );
+          const running = [
+            ...btn.getAnimations(),
+            ...(btn.parentElement?.getAnimations() ?? []),
+          ];
+          if (running.length > 0) {
+            await Promise.all(
+              running.map((anim) => anim.finished.catch(() => undefined)),
+            );
+          }
+          const parseRgb = (css: string): [number, number, number] | null => {
           const m = css.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
           if (!m) return null;
           return [Number(m[1]), Number(m[2]), Number(m[3])];
