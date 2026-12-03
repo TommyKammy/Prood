@@ -215,12 +215,21 @@ export function shadowSelectionEndpoints(root: ShadowRoot): ShadowSelectionEndpo
       isNodeInside(first.startContainer, root) &&
       isNodeInside(first.endContainer, root)
     ) {
-      return {
-        anchorNode: first.startContainer,
-        anchorOffset: first.startOffset,
-        focusNode: first.endContainer,
-        focusOffset: first.endOffset,
-      };
+      const backward =
+        (selection as Selection & { direction?: string }).direction === 'backward';
+      return backward
+        ? {
+            anchorNode: first.endContainer,
+            anchorOffset: first.endOffset,
+            focusNode: first.startContainer,
+            focusOffset: first.startOffset,
+          }
+        : {
+            anchorNode: first.startContainer,
+            anchorOffset: first.startOffset,
+            focusNode: first.endContainer,
+            focusOffset: first.endOffset,
+          };
     }
   }
   return null;

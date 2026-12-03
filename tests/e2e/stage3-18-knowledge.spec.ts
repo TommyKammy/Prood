@@ -757,4 +757,19 @@ test("Nobita Knowledge editor: typing '/' opens slash command menu instead of Se
   await expect(page.locator("nobita-editor[data-knowledge-editor]")).toBeVisible();
   await expect(page.locator("[data-search-dialog]")).toHaveCount(0);
   await expect(editableBlock).toContainText("bldjk");
+
+  // Backward selection inside Shadow DOM preserves anchor > focus across Chromium, WebKit, and Firefox
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const ed = document.querySelector("nobita-editor") as unknown as {
+          editor: { store: { selection: { anchor: { offset: number }; focus: { offset: number } } | null } };
+        };
+        const sel = ed?.editor?.store?.selection;
+        return sel ? { anchor: sel.anchor.offset, focus: sel.focus.offset } : null;
+      }),
+    )
+    .toEqual({ anchor: 5, focus: 3 });
 });

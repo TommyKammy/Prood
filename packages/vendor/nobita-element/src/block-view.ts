@@ -628,8 +628,8 @@ export class BlockView {
     const text = this.#text;
     if (!text) return 0;
     const endpoints = shadowSelectionEndpoints(this.element.getRootNode() as ShadowRoot);
-    if (!endpoints || !text.contains(endpoints.anchorNode)) return 0;
-    return domPointToOffset(text, endpoints.anchorNode, endpoints.anchorOffset);
+    if (!endpoints || !text.contains(endpoints.focusNode)) return 0;
+    return domPointToOffset(text, endpoints.focusNode, endpoints.focusOffset);
   }
 
   destroy(evicted = false): void {
