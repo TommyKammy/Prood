@@ -36,6 +36,7 @@ const FEATURE_BROWSER_IMPORT_RULES = [
 ];
 
 const WORKER_FORBIDDEN = [
+  "@draflow/host-conformance",
   "@prood/web",
   "@nobita/element",
   /(?:^|\/)apps\/web(?:\/|$)/,
@@ -324,6 +325,7 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
 
   // 3. contracts & application must remain pure / Cloudflare-portable
   const portableForbiddenBase = [
+    "@draflow/host-conformance",
     "NODE_BUILTIN",
     "pg",
     "better-sqlite3",

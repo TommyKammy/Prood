@@ -1643,6 +1643,11 @@ export function createCollaborationUseCases(
         if (!locked || locked.taskId !== task.id) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
+        if (locked.source === "workflow") {
+          return fail(409, "CONFLICT", "error.conflict", {
+            currentVersion: locked.version,
+          });
+        }
         if (!canDecideTaskApproval(locked.status)) {
           return fail(409, "CONFLICT", "error.conflict", {
             currentVersion: locked.version,
@@ -1788,6 +1793,11 @@ export function createCollaborationUseCases(
           )) ?? null;
         if (!locked || locked.taskId !== task.id) {
           return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (locked.source === "workflow") {
+          return fail(409, "CONFLICT", "error.conflict", {
+            currentVersion: locked.version,
+          });
         }
         const wsAdmin = await isWorkspaceAdmin(
           repos,

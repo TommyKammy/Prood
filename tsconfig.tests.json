@@ -7,6 +7,7 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"]
   },
   "references": [
+    { "path": "packages/vendor/draflow-host-conformance" },
     { "path": "packages/vendor/nobita-core" },
     { "path": "packages/vendor/nobita-element" },
     { "path": "packages/domain" },

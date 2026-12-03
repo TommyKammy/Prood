@@ -221,6 +221,7 @@ export interface ProjectViewTabTable {
 
 export interface TaskTable {
   version: import("kysely").Generated<number>;
+  subject_content_version: import("kysely").Generated<number>;
   id: string;
   workspace_id: string;
   project_id: string | null;
@@ -473,8 +474,88 @@ export interface TaskApprovalTable {
   decided_by: string | null;
   decided_at: string | null;
   version: number;
+  source: import("kysely").Generated<string>;
+  operation_id: import("kysely").Generated<string | null>;
+  approval_step_id: import("kysely").Generated<string | null>;
+  occurrence: import("kysely").Generated<number | null>;
+  policy_id: import("kysely").Generated<string | null>;
+  policy_revision: import("kysely").Generated<number | null>;
+  approval_mode: import("kysely").Generated<string>;
+  purpose: import("kysely").Generated<string | null>;
+  subject_content_version: import("kysely").Generated<number | null>;
+  due_at_ms: import("kysely").Generated<number | string | null>;
+  decided_at_ms: import("kysely").Generated<number | string | null>;
+  create_idempotency_key: import("kysely").Generated<string | null>;
+  create_fingerprint: import("kysely").Generated<string | null>;
+  cancel_idempotency_key: import("kysely").Generated<string | null>;
   created_at: string;
   updated_at: string;
+}
+
+export interface ApprovalPolicyTable {
+  workspace_id: string;
+  policy_id: string;
+  revision: number;
+  mode: string;
+  approval_ms: number | string;
+  approvers_json: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApprovalOperationTable {
+  id: string;
+  workspace_id: string;
+  task_id: string;
+  purpose: string;
+  requester_user_id: string;
+  previous_due_on: string | null;
+  requested_due_on: string;
+  reason: string;
+  subject_content_version: number;
+  state: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskApprovalAssigneeTable {
+  approval_id: string;
+  workspace_id: string;
+  user_id: string;
+  position: number;
+}
+
+export interface TaskApprovalAnswerTable {
+  id: string;
+  approval_id: string;
+  workspace_id: string;
+  actor_user_id: string;
+  answer: string;
+  request_key: string;
+  seq: number;
+  decided_result: string | null;
+  created_at: string;
+}
+
+export interface TaskApprovalReceiptTable {
+  id: string;
+  approval_id: string;
+  workspace_id: string;
+  resource_type: string;
+  resource_id: string;
+  purpose: string;
+  operation_id: string;
+  approval_step_id: string;
+  occurrence: number;
+  subject_content_version: number;
+  definition_id: string;
+  definition_revision: number;
+  result: string;
+  decided_at_ms: number | string;
+  mode: string;
+  assignees_json: string;
+  decisions_json: string;
+  created_at: string;
 }
 
 export interface InboxItemTable {
@@ -549,6 +630,11 @@ export interface ProodDatabase {
   task_dependencies: TaskDependencyTable;
   task_comments: TaskCommentTable;
   task_approvals: TaskApprovalTable;
+  approval_policies: ApprovalPolicyTable;
+  approval_operations: ApprovalOperationTable;
+  task_approval_assignees: TaskApprovalAssigneeTable;
+  task_approval_answers: TaskApprovalAnswerTable;
+  task_approval_receipts: TaskApprovalReceiptTable;
   inbox_items: InboxItemTable;
   dashboard_layouts: DashboardLayoutTable;
   issue_key_namespaces: IssueKeyNamespaceTable;

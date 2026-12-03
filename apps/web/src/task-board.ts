@@ -116,7 +116,9 @@ function approvalBadge(
       ? "approval.badge.pending"
       : status === "approved"
         ? "approval.badge.approved"
-        : "approval.badge.rejected";
+        : status === "expired"
+          ? "approval.badge.expired"
+          : "approval.badge.rejected";
   return el("span", {
     cls: `prood-approval-badge is-${status}`,
     attrs: { "data-approval-badge": status },
