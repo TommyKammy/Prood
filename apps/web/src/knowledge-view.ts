@@ -1,4 +1,4 @@
-import type { LocaleCode, ProjectId, TaskPublicId, WorkspaceId } from "@prood/domain";
+import type { LocaleCode, NoteId, ProjectId, TaskPublicId, WorkspaceId } from "@prood/domain";
 
 export interface KnowledgeViewOptions {
   workspaceId: WorkspaceId;
@@ -7,12 +7,14 @@ export interface KnowledgeViewOptions {
   locale: LocaleCode;
   t: (key: string, params?: Record<string, string | number>) => string;
   onOpenTask?: (taskId: TaskPublicId) => void;
+  initialNoteId?: NoteId;
 }
 
 export interface KnowledgeViewController {
   element: HTMLElement;
   destroy(): void;
   handleRealtimeEvent(): void;
+  openNote(noteId: NoteId): Promise<void>;
 }
 
 type KnowledgeFeatureModule = Awaited<ReturnType<typeof loadFeature>>;
@@ -26,6 +28,27 @@ let featurePromise: Promise<KnowledgeFeatureModule> | null = null;
 let controller: KnowledgeViewController | null = null;
 let controllerKey: string | null = null;
 let controllerObserver: MutationObserver | null = null;
+let pendingNoteId: NoteId | null = null;
+
+/**
+ * Opens a specific note in the Knowledge view. If the lazy feature or its
+ * controller is not mounted yet, the request is queued and consumed by
+ * `renderKnowledgeView` once the editor view exists.
+ */
+export function requestKnowledgeNote(noteId: NoteId): void {
+  if (controller) {
+    pendingNoteId = null;
+    void controller.openNote(noteId);
+    return;
+  }
+  pendingNoteId = noteId;
+}
+
+/** Disposes the current controller (used when navigating to a different project). */
+export function resetKnowledgeView(): void {
+  pendingNoteId = null;
+  disposeController();
+}
 
 function disposeController(): void {
   controllerObserver?.disconnect();
@@ -57,7 +80,12 @@ export function renderKnowledgeView(options: KnowledgeViewOptions): HTMLElement 
   const key = `${options.workspaceId}:${options.projectId ?? ""}:${options.canWrite ? "w" : "r"}:${options.locale}`;
   if (!controller || controllerKey !== key) {
     disposeController();
-    controller = featureModule.createKnowledgeView(options);
+    const requestedNoteId = pendingNoteId;
+    pendingNoteId = null;
+    controller = featureModule.createKnowledgeView({
+      ...options,
+      ...(requestedNoteId ? { initialNoteId: requestedNoteId } : {}),
+    });
     controllerKey = key;
     const element = controller.element;
     if (document.body) {

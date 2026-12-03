@@ -7,6 +7,7 @@ import type {
   TaskDto,
   UpdateUserUiPreferencesRequest,
   UserUiPreferencesDto,
+  WorkspaceSearchItemDto,
   WorkspaceSettingsDto,
 } from "@prood/contracts";
 import {
@@ -16,6 +17,7 @@ import {
   isValidEntityId,
   isValidIsoDate,
   normalizeDevPrefix,
+  type NoteId,
   type ProjectId,
   type ProjectViewKind,
   type ProjectViewTabId,
@@ -1974,6 +1976,36 @@ export class ShellWorkspaceRuntime {
     return this.auditViewer.element;
   }
 
+  private async selectSearchNote(item: WorkspaceSearchItemDto): Promise<void> {
+    if (this.taskPane?.hasUnsavedChanges()) return;
+    this.disposeTaskPane();
+    this.activeTaskId = null;
+    this.highlightedTaskId = null;
+    const projectChanged =
+      Boolean(item.projectId) && item.projectId !== this.activeProjectId;
+    if (item.projectId && projectChanged) {
+      await this.selectProject(item.projectId as ProjectId, false);
+    }
+    if (!this.host.isConnected) return;
+    if (this.activeView !== "notes") {
+      this.switchView("notes");
+    } else {
+      this.render();
+    }
+    const mod = await import("./knowledge-view.js");
+    if (projectChanged) {
+      mod.resetKnowledgeView();
+    }
+    // Queue/open the note before the lazy controller mounts so the initial
+    // list load cannot auto-select a different note first.
+    mod.requestKnowledgeNote(item.id as NoteId);
+    if (this.activeView === "notes") {
+      this.render();
+    }
+    await this.ensureKnowledge();
+    if (!this.host.isConnected || this.activeView !== "notes") return;
+  }
+
   private async ensureSearchPalette(): Promise<SearchPaletteController | null> {
     if (this.searchPalette) return this.searchPalette;
     if (!this.searchPalettePromise) {
@@ -1992,26 +2024,30 @@ export class ShellWorkspaceRuntime {
               i18n: this.host.i18n,
             }),
             onSelectItem: (item) => {
+              if (item.entityType === "note") {
+                void this.selectSearchNote(item);
+                return;
+              }
               if (
                 this.taskPane &&
-                this.taskPaneTaskId !== item.task.id &&
+                this.taskPaneTaskId !== item.id &&
                 this.taskPane.hasUnsavedChanges()
               ) {
                 return;
               }
-              this.highlightedTaskId = item.task.id;
+              this.highlightedTaskId = item.id as TaskPublicId;
               this.taskFilters = { ...DEFAULT_TASK_FILTERS };
               void this.selectProject(
-                item.task.effectiveProjectId,
+                item.projectId as ProjectId,
                 true,
                 true,
               ).then(() => {
                 if (
                   this.host.isConnected &&
-                  this.highlightedTaskId === item.task.id &&
-                  this.activeProjectId === item.task.effectiveProjectId
+                  this.highlightedTaskId === item.id &&
+                  this.activeProjectId === item.projectId
                 ) {
-                  void this.openTaskPane(item.task.id);
+                  void this.openTaskPane(item.id as TaskPublicId);
                 }
               });
             },

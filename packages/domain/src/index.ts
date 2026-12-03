@@ -12,6 +12,7 @@ export * from "./idempotency.js";
 export * from "./identity.js";
 export * from "./locale.js";
 export * from "./schedule.js";
+export * from "./search.js";
 export * from "./task-filter.js";
 export * from "./task-start.js";
 export * from "./timezone.js";

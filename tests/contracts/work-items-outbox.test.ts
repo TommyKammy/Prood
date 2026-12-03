@@ -261,8 +261,8 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
 
     const v5 = await db.migrate();
     expect(v5).toEqual({
-      appliedVersions: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-      currentVersion: 19,
+      appliedVersions: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+      currentVersion: 20,
     });
 
     const loaded = await db.uow.run(async (repos) => ({
@@ -1454,8 +1454,8 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     const projectId = ids.next("prj");
     const statusId = ids.next("sts");
     const taskId = ids.next("tsk");
+    const createdAt = new Date().toISOString();
     await db.uow.run(async (r) => {
-      const createdAt = new Date().toISOString();
       await r.workspaces.create({
         id: workspace,
         slug: "effects",
@@ -1487,21 +1487,26 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
         position: 0,
         createdAt,
       });
-      await r.tasks.create({
+    });
+    await db.kysely
+      .insertInto("tasks")
+      .values({
         id: taskId,
-        workspaceId: workspace,
-        projectId,
-        parentTaskId: null,
-        statusId,
+        workspace_id: workspace,
+        project_id: projectId,
+        parent_task_id: null,
+        status_id: statusId,
         title: "Review",
         description: "",
-        assigneeId: null,
-        createdBy: owner.userId,
-        dueOn: null,
+        assignee_id: null,
+        created_by: owner.userId,
+        due_on: null,
+        completed_at: null,
         position: 0,
-        createdAt,
-      });
-    });
+        created_at: createdAt,
+        updated_at: createdAt,
+      })
+      .execute();
     const project = { id: projectId };
     const task = { id: taskId };
     const legacyEventId = ids.next("evt");
@@ -1562,7 +1567,7 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
       await r.automation.save(legacyRule as never, 0);
       await r.automation.enqueue(legacyEnvelope as never, null);
     });
-    expect((await db.migrate()).appliedVersions).toEqual([9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+    expect((await db.migrate()).appliedVersions).toEqual([9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
     await enableExampleDomainSignups(db);
     const h = createServerHarness(db);
     const deps = { uow: db.uow, idGenerator: ids, clock: { now: () => new Date() } };
@@ -1837,20 +1842,6 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
         position: 1,
         createdAt: now,
       });
-      await repos.tasks.create({
-        id: tskId,
-        workspaceId: wksId,
-        projectId: prjId,
-        parentTaskId: null,
-        statusId: stsDone,
-        title: "Pre-v8 task",
-        description: "",
-        assigneeId: null,
-        createdBy: usrId,
-        dueOn: null,
-        position: 0,
-        createdAt: now,
-      });
       await repos.idempotency.createIfAbsent({
         actorUserId: usrId,
         operation: "task.create",
@@ -1882,10 +1873,29 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
         occurredAt: now,
       });
     });
+    await db.kysely
+      .insertInto("tasks")
+      .values({
+        id: tskId,
+        workspace_id: wksId,
+        project_id: prjId,
+        parent_task_id: null,
+        status_id: stsDone,
+        title: "Pre-v8 task",
+        description: "",
+        assignee_id: null,
+        created_by: usrId,
+        due_on: null,
+        completed_at: null,
+        position: 0,
+        created_at: now,
+        updated_at: now,
+      })
+      .execute();
 
     expect(await db.migrate()).toEqual({
-      appliedVersions: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-      currentVersion: 19,
+      appliedVersions: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+      currentVersion: 20,
     });
 
     const loaded = await db.uow.run(async (repos) => ({

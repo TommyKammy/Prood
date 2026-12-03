@@ -1211,7 +1211,7 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
       const srcDb = createSqliteDatabase({ filePath: srcPath });
       await srcDb.migrate({ targetVersion: 15 });
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [16, 17, 18, 19], currentVersion: 19 });
+      expect(upgraded).toEqual({ appliedVersions: [16, 17, 18, 19, 20], currentVersion: 20 });
 
       await srcDb.uow.run(async (repos) => {
         await repos.workspaces.create({ id: wsId, slug: "mig-18", name: "Mig 18", createdAt: nowIso });
@@ -1266,7 +1266,7 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
       const srcDb = createPostgresDatabase({ connectionString: url, schema: srcSchema });
       await srcDb.migrate({ targetVersion: 15 });
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [16, 17, 18, 19], currentVersion: 19 });
+      expect(upgraded).toEqual({ appliedVersions: [16, 17, 18, 19, 20], currentVersion: 20 });
 
       await srcDb.uow.run(async (repos) => {
         await repos.workspaces.create({ id: wsId, slug: "mig-18-pg", name: "Mig 18 PG", createdAt: nowIso });

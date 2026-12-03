@@ -1,7 +1,9 @@
+import { sql } from "kysely";
 import {
   automationMigration,
   backfillV11Data,
   backfillV13Data,
+  backfillV20SearchData,
   effectMigration,
   RETENTION_CREATED_AT_DEFAULT,
   type MigrationDefinition,
@@ -790,5 +792,85 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS idx_project_view_tabs_project_pos ON project_view_tabs(project_id, position, id)`,
       `CREATE UNIQUE INDEX IF NOT EXISTS idx_project_view_tabs_single_default ON project_view_tabs(project_id) WHERE is_default = 1`,
     ],
+  },
+  {
+    version: 20,
+    name: "0020_search_fulltext_indexes",
+    statements: [
+      // Parent tables: strictly ALTER TABLE ADD COLUMN (never drop/recreate).
+      // Generated columns are intentionally avoided so logical snapshot
+      // export/import remains a plain column-by-column table copy.
+      `ALTER TABLE tasks ADD COLUMN search_title_norm TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE tasks ADD COLUMN search_body_norm TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE notes ADD COLUMN search_title_norm TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE notes ADD COLUMN search_body_norm TEXT NOT NULL DEFAULT ''`,
+      // External-content FTS5 tables keep the parent rowid as the join key.
+      `CREATE VIRTUAL TABLE IF NOT EXISTS tasks_fts USING fts5(
+        search_title_norm,
+        search_body_norm,
+        content='tasks',
+        content_rowid='rowid',
+        tokenize='trigram'
+      )`,
+      `CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+        search_title_norm,
+        search_body_norm,
+        content='notes',
+        content_rowid='rowid',
+        tokenize='trigram'
+      )`,
+    ],
+    async up(ctx) {
+      // Backfill normalized columns first (no sync triggers exist yet), then
+      // install triggers and rebuild the external-content indexes in one
+      // transaction so v19 -> v20 upgrades are immediately searchable.
+      await backfillV20SearchData(ctx);
+      await sql.raw(
+        `CREATE TRIGGER IF NOT EXISTS tasks_fts_ai AFTER INSERT ON tasks BEGIN
+          INSERT INTO tasks_fts(rowid, search_title_norm, search_body_norm)
+          VALUES (new.rowid, new.search_title_norm, new.search_body_norm);
+        END`,
+      ).execute(ctx.db);
+      await sql.raw(
+        `CREATE TRIGGER IF NOT EXISTS tasks_fts_ad AFTER DELETE ON tasks BEGIN
+          INSERT INTO tasks_fts(tasks_fts, rowid, search_title_norm, search_body_norm)
+          VALUES ('delete', old.rowid, old.search_title_norm, old.search_body_norm);
+        END`,
+      ).execute(ctx.db);
+      await sql.raw(
+        `CREATE TRIGGER IF NOT EXISTS tasks_fts_au AFTER UPDATE OF search_title_norm, search_body_norm ON tasks BEGIN
+          INSERT INTO tasks_fts(tasks_fts, rowid, search_title_norm, search_body_norm)
+          VALUES ('delete', old.rowid, old.search_title_norm, old.search_body_norm);
+          INSERT INTO tasks_fts(rowid, search_title_norm, search_body_norm)
+          VALUES (new.rowid, new.search_title_norm, new.search_body_norm);
+        END`,
+      ).execute(ctx.db);
+      await sql.raw(
+        `CREATE TRIGGER IF NOT EXISTS notes_fts_ai AFTER INSERT ON notes BEGIN
+          INSERT INTO notes_fts(rowid, search_title_norm, search_body_norm)
+          VALUES (new.rowid, new.search_title_norm, new.search_body_norm);
+        END`,
+      ).execute(ctx.db);
+      await sql.raw(
+        `CREATE TRIGGER IF NOT EXISTS notes_fts_ad AFTER DELETE ON notes BEGIN
+          INSERT INTO notes_fts(notes_fts, rowid, search_title_norm, search_body_norm)
+          VALUES ('delete', old.rowid, old.search_title_norm, old.search_body_norm);
+        END`,
+      ).execute(ctx.db);
+      await sql.raw(
+        `CREATE TRIGGER IF NOT EXISTS notes_fts_au AFTER UPDATE OF search_title_norm, search_body_norm ON notes BEGIN
+          INSERT INTO notes_fts(notes_fts, rowid, search_title_norm, search_body_norm)
+          VALUES ('delete', old.rowid, old.search_title_norm, old.search_body_norm);
+          INSERT INTO notes_fts(rowid, search_title_norm, search_body_norm)
+          VALUES (new.rowid, new.search_title_norm, new.search_body_norm);
+        END`,
+      ).execute(ctx.db);
+      await sql.raw(`INSERT INTO tasks_fts(tasks_fts) VALUES('rebuild')`).execute(
+        ctx.db,
+      );
+      await sql.raw(`INSERT INTO notes_fts(notes_fts) VALUES('rebuild')`).execute(
+        ctx.db,
+      );
+    },
   },
 ];

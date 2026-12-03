@@ -375,6 +375,51 @@ export function registerWorkRoutes(
   );
 
   app.get(
+    "/api/v1/workspaces/:workspaceId/search",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      if (!isValidEntityId("wks", workspaceId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const limitParam = c.req.query("limit");
+      const parsedLimit =
+        limitParam !== undefined && limitParam !== ""
+          ? Number(limitParam)
+          : undefined;
+      if (parsedLimit !== undefined && !Number.isFinite(parsedLimit)) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const typesParam = c.req.query("types");
+      const types =
+        typesParam !== undefined && typesParam !== ""
+          ? typesParam
+              .split(",")
+              .map((entry) => entry.trim())
+              .filter((entry) => entry !== "")
+          : undefined;
+      const projectId = c.req.query("projectId");
+      const result = await workUseCases!.searchWorkspace(
+        actorResult.actor,
+        workspaceId,
+        {
+          query: c.req.query("q") ?? "",
+          ...(types !== undefined ? { types } : {}),
+          ...(projectId !== undefined && projectId !== ""
+            ? { projectId }
+            : {}),
+          ...(parsedLimit !== undefined ? { limit: parsedLimit } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.get(
     "/api/v1/workspaces/:workspaceId/tasks/search",
     requireSessionWithCore,
     async (c) => {

@@ -539,6 +539,40 @@ dialog.prood-search-dialog::backdrop {
   gap: 0.5rem;
 }
 
+.prood-search-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.prood-search-filter-btn {
+  padding: 0.3rem 0.65rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 999px;
+  background: var(--prood-surface-subtle);
+  color: var(--prood-fg);
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.prood-search-filter-btn.is-active {
+  border-color: var(--prood-accent);
+  background: var(--prood-accent-tint);
+  font-weight: 700;
+}
+
+.prood-search-entity {
+  font-weight: 600;
+}
+
+.prood-search-snippet {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
 .prood-search-results {
   list-style: none;
   margin: 0;

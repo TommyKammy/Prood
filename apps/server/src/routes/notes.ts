@@ -176,6 +176,14 @@ export function registerNoteRoutes(
 
       const projectFilter = parseProjectFilter(c.req.query("projectId"));
       const q = c.req.query("q");
+      const limitParam = c.req.query("limit");
+      const parsedLimit =
+        limitParam !== undefined && limitParam !== ""
+          ? Number(limitParam)
+          : undefined;
+      if (parsedLimit !== undefined && !Number.isFinite(parsedLimit)) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
       if (q !== undefined && q.trim().length > 0) {
         const result = await knowledgeUseCases!.searchNotes(
           resolved.actor,
@@ -183,6 +191,7 @@ export function registerNoteRoutes(
           {
             query: q,
             ...(projectFilter !== undefined ? { projectId: projectFilter } : {}),
+            ...(parsedLimit !== undefined ? { limit: parsedLimit } : {}),
           },
         );
         return respondKnowledgeResult(c, result);
@@ -207,12 +216,21 @@ export function registerNoteRoutes(
       if (!resolved.ok) return resolved.response;
 
       const projectFilter = parseProjectFilter(c.req.query("projectId"));
+      const limitParam = c.req.query("limit");
+      const parsedLimit =
+        limitParam !== undefined && limitParam !== ""
+          ? Number(limitParam)
+          : undefined;
+      if (parsedLimit !== undefined && !Number.isFinite(parsedLimit)) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
       const result = await knowledgeUseCases!.searchNotes(
         resolved.actor,
         c.req.param("workspaceId"),
         {
           query: c.req.query("q") ?? "",
           ...(projectFilter !== undefined ? { projectId: projectFilter } : {}),
+          ...(parsedLimit !== undefined ? { limit: parsedLimit } : {}),
         },
       );
       return respondKnowledgeResult(c, result);

@@ -12,6 +12,8 @@ import type {
   TaskSearchResponse,
   UpdateDevProjectSettingsRequest,
   UpdateWorkspaceSettingsRequest,
+  WorkspaceSearchEntityType,
+  WorkspaceSearchResponse,
   WorkspaceSettingsResponse,
 } from "@prood/contracts";
 import type { ProjectId, WorkspaceId } from "@prood/domain";
@@ -113,6 +115,24 @@ export function searchTasks(
   if (input.projectId) q.set("projectId", input.projectId);
   if (input.limit !== undefined) q.set("limit", String(input.limit));
   return req<TaskSearchResponse>(`/api/v1/workspaces/${wsId}/tasks/search?${q.toString()}`);
+}
+
+export function searchWorkspace(
+  wsId: WorkspaceId,
+  input: {
+    query: string;
+    types?: WorkspaceSearchEntityType[];
+    projectId?: ProjectId;
+    limit?: number;
+  },
+): Promise<ApiCallResult<WorkspaceSearchResponse>> {
+  const q = new URLSearchParams({ q: input.query });
+  if (input.types && input.types.length > 0) q.set("types", input.types.join(","));
+  if (input.projectId) q.set("projectId", input.projectId);
+  if (input.limit !== undefined) q.set("limit", String(input.limit));
+  return req<WorkspaceSearchResponse>(
+    `/api/v1/workspaces/${wsId}/search?${q.toString()}`,
+  );
 }
 
 export const getWorkspaceSettings = (wsId: WorkspaceId) =>

@@ -235,6 +235,8 @@ export interface TaskTable {
   completed_at: string | null;
   position: number;
   sort_order: import("kysely").Generated<string>;
+  search_title_norm: import("kysely").Generated<string>;
+  search_body_norm: import("kysely").Generated<string>;
   deleted_at: import("kysely").Generated<string | null>;
   deleted_batch_id: import("kysely").Generated<string | null>;
   created_at: string;
@@ -425,6 +427,8 @@ export interface NoteTable {
   icon: string | null;
   doc_json: string;
   search_text: string;
+  search_title_norm: import("kysely").Generated<string>;
+  search_body_norm: import("kysely").Generated<string>;
   version: number;
   created_by: string | null;
   updated_by: string | null;

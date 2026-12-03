@@ -514,27 +514,32 @@ describe(`stage2 15 project dashboard (${targetDb})`, () => {
         description: "",
         createdAt: FIXED_NOW_ISO,
       });
-      await repos.tasks.create({
+    });
+    await db.kysely
+      .insertInto("tasks")
+      .values({
         id: taskId,
-        workspaceId,
-        projectId,
-        parentTaskId: null,
-        statusId: null,
+        workspace_id: workspaceId,
+        project_id: projectId,
+        parent_task_id: null,
+        status_id: null,
         title: "Upgrade Task",
         description: "",
-        assigneeId: null,
-        createdBy: userId,
-        dueOn: null,
+        assignee_id: null,
+        created_by: userId,
+        due_on: null,
+        completed_at: null,
         position: 0,
-        createdAt: FIXED_NOW_ISO,
-      });
-    });
+        created_at: FIXED_NOW_ISO,
+        updated_at: FIXED_NOW_ISO,
+      })
+      .execute();
 
     const upgrade = await db.migrate();
-    expect(upgrade).toEqual({ appliedVersions: [14, 15, 16, 17, 18, 19], currentVersion: 19 });
+    expect(upgrade).toEqual({ appliedVersions: [14, 15, 16, 17, 18, 19, 20], currentVersion: 20 });
     expect(
       (await db.getAppliedMigrationVersions()).slice(-1)[0],
-    ).toBe(19);
+    ).toBe(20);
 
     const verified = await db.uow.run(async (repos) => ({
       workspace: await repos.workspaces.findById(workspaceId),
@@ -575,7 +580,7 @@ describe(`stage2 15 project dashboard (${targetDb})`, () => {
     ).rejects.toThrow();
 
     const reRun = await db.migrate();
-    expect(reRun).toEqual({ appliedVersions: [], currentVersion: 19 });
+    expect(reRun).toEqual({ appliedVersions: [], currentVersion: 20 });
   });
 
   it("returns summary counts that match every 15a drill-down list exactly", async () => {

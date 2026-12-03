@@ -61,16 +61,27 @@ export function buildNoteSearchSnippet(
 ): string {
   const normalizedText = searchText.replace(/\s+/g, " ").trim();
   if (!normalizedText) return "";
-  const needle = query.trim().toLowerCase();
-  if (!needle) {
+  const trimmedQuery = query.trim();
+  if (!trimmedQuery) {
     return truncateCodePoints(normalizedText, maxLength);
   }
-  const idx = normalizedText.toLowerCase().indexOf(needle);
+  const needleLower = trimmedQuery.toLowerCase();
+  let source = normalizedText;
+  let idx = source.toLowerCase().indexOf(needleLower);
+  if (idx < 0) {
+    const foldedText = normalizedText.normalize("NFKC");
+    const foldedNeedle = trimmedQuery.normalize("NFKC").toLowerCase();
+    const foldedIdx = foldedText.toLowerCase().indexOf(foldedNeedle);
+    if (foldedIdx >= 0) {
+      source = foldedText;
+      idx = foldedIdx;
+    }
+  }
   if (idx < 0) {
     return truncateCodePoints(normalizedText, maxLength);
   }
   const start = Math.max(0, idx - 40);
-  const end = Math.min(normalizedText.length, start + maxLength);
-  const slice = normalizedText.slice(start, end).trim();
-  return `${start > 0 ? "…" : ""}${slice}${end < normalizedText.length ? "…" : ""}`;
+  const end = Math.min(source.length, start + maxLength);
+  const slice = source.slice(start, end).trim();
+  return `${start > 0 ? "…" : ""}${slice}${end < source.length ? "…" : ""}`;
 }

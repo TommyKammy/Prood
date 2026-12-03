@@ -172,7 +172,7 @@ export function createTaskUseCases(
         }
       }
     } else {
-      const parsedKey = parseIssueKey(input.trimmedQuery);
+      const parsedKey = parseIssueKey(input.trimmedQuery.normalize("NFKC"));
       if (parsedKey) {
         const candidateId = await repos.issueKeys.findTaskIdByWorkspaceKey(
           workspaceId,

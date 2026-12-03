@@ -14,6 +14,7 @@ import type { DbDriverKind } from "@prood/contracts";
 import {
   createMonotonicIdGenerator,
   generateInitialSortOrders,
+  normalizeSearchText,
 } from "@prood/domain";
 import { PersistenceError } from "./errors.js";
 import type { ProodDatabase } from "./schema.js";
@@ -306,8 +307,47 @@ export async function backfillV13Data(ctx: MigrationContext): Promise<void> {
   ).execute(ctx.db);
 }
 
-export async function backfillV11Data(ctx: MigrationContext): Promise<void> {
-  const existingTasks = await ctx.db
+/**
+ * Shared v20 data migration executed inside the migration transaction on both
+ * SQLite and PostgreSQL. Backfills NFKC/lowercase normalized search columns for
+ * every existing task and note so v19 -> v20 upgrades become immediately
+ * searchable through the new LIKE/FTS indexes.
+ */
+export async function backfillV20SearchData(
+  ctx: MigrationContext,
+): Promise<void> {
+  const tasks = await ctx.db
+    .selectFrom("tasks")
+    .select(["id", "title", "description"])
+    .execute();
+  for (const task of tasks) {
+    await ctx.db
+      .updateTable("tasks")
+      .set({
+        search_title_norm: normalizeSearchText(task.title),
+        search_body_norm: normalizeSearchText(task.description),
+      })
+      .where("id", "=", task.id)
+      .execute();
+  }
+
+  const notes = await ctx.db
+    .selectFrom("notes")
+    .select(["id", "title", "search_text"])
+    .execute();
+  for (const note of notes) {
+    await ctx.db
+      .updateTable("notes")
+      .set({
+        search_title_norm: normalizeSearchText(note.title),
+        search_body_norm: normalizeSearchText(note.search_text),
+      })
+      .where("id", "=", note.id)
+      .execute();
+  }
+}
+
+export async function backfillV11Data(ctx: MigrationContext): Promise<void> {  const existingTasks = await ctx.db
     .selectFrom("tasks")
     .select([
       "id",
