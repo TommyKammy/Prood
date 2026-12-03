@@ -68,14 +68,18 @@ async function ensurePostgresSearchIndexes(ctx: MigrationContext): Promise<void>
     }
   }
 
+  // Bound the tsvector input to 131,072 characters (~128 KiB ASCII / well under
+  // PostgreSQL's 1 MiB tsvector hard limit even for 2 MiB notes with 120k+
+  // distinct lexemes). Substring searches rely on the full-length pg_trgm GIN
+  // indexes above, which are not subject to the tsvector size limit.
   await sql
     .raw(
-      `CREATE INDEX IF NOT EXISTS tasks_search_tsv_idx ON tasks USING gin (to_tsvector('simple', search_title_norm || ' ' || search_body_norm))`,
+      `CREATE INDEX IF NOT EXISTS tasks_search_tsv_idx ON tasks USING gin (to_tsvector('simple', left(search_title_norm || ' ' || search_body_norm, 131072)))`,
     )
     .execute(ctx.db);
   await sql
     .raw(
-      `CREATE INDEX IF NOT EXISTS notes_search_tsv_idx ON notes USING gin (to_tsvector('simple', search_title_norm || ' ' || search_body_norm))`,
+      `CREATE INDEX IF NOT EXISTS notes_search_tsv_idx ON notes USING gin (to_tsvector('simple', left(search_title_norm || ' ' || search_body_norm, 131072)))`,
     )
     .execute(ctx.db);
 }

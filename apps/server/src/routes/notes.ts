@@ -181,7 +181,10 @@ export function registerNoteRoutes(
         limitParam !== undefined && limitParam !== ""
           ? Number(limitParam)
           : undefined;
-      if (parsedLimit !== undefined && !Number.isFinite(parsedLimit)) {
+      if (
+        parsedLimit !== undefined &&
+        (!Number.isInteger(parsedLimit) || parsedLimit < 1)
+      ) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
       if (q !== undefined && q.trim().length > 0) {
@@ -221,7 +224,10 @@ export function registerNoteRoutes(
         limitParam !== undefined && limitParam !== ""
           ? Number(limitParam)
           : undefined;
-      if (parsedLimit !== undefined && !Number.isFinite(parsedLimit)) {
+      if (
+        parsedLimit !== undefined &&
+        (!Number.isInteger(parsedLimit) || parsedLimit < 1)
+      ) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
       const result = await knowledgeUseCases!.searchNotes(

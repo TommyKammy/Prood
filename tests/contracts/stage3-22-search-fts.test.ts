@@ -717,7 +717,7 @@ describe(`Stage 3 PR 22 search / FTS contracts (${targetDb})`, () => {
           trgmPlan.rows.map((row) => row["QUERY PLAN"]).join("\n"),
         ).toMatch(/tasks_search_title_trgm_idx|Bitmap Index Scan/);
         const tsvPlan = await trx.executeQuery<{ "QUERY PLAN": string }>({
-          sql: "EXPLAIN SELECT id FROM tasks WHERE to_tsvector('simple', search_title_norm || ' ' || search_body_norm) @@ plainto_tsquery('simple', 'search')",
+          sql: "EXPLAIN SELECT id FROM tasks WHERE to_tsvector('simple', left(search_title_norm || ' ' || search_body_norm, 131072)) @@ plainto_tsquery('simple', 'search')",
           parameters: [],
           query: { kind: "RawNode", sqlFragments: [""], parameters: [] },
         } as never);
@@ -990,6 +990,52 @@ describe(`Stage 3 PR 22 search / FTS contracts (${targetDb})`, () => {
     const noteSearchBody = (await noteSearch.json()) as SearchNotesResponse;
     expect(noteSearchBody.notes).toHaveLength(1);
     expect(noteSearchBody.notes[0]?.id).toBe(data.japaneseNoteId);
+
+    // Fractional or non-positive limits are rejected cleanly with 400 (never SQL errors).
+    const fractionalNotesSearch = await h.requestAs(
+      h.viewer.jar,
+      `/api/v1/workspaces/${h.workspaceId}/notes/search?q=${encodeURIComponent("日本語")}&limit=1.5`,
+    );
+    expect(fractionalNotesSearch.status).toBe(400);
+    const fractionalNotesList = await h.requestAs(
+      h.viewer.jar,
+      `/api/v1/workspaces/${h.workspaceId}/notes?q=${encodeURIComponent("日本語")}&limit=1.5`,
+    );
+    expect(fractionalNotesList.status).toBe(400);
+    const zeroNotesSearch = await h.requestAs(
+      h.viewer.jar,
+      `/api/v1/workspaces/${h.workspaceId}/notes/search?q=${encodeURIComponent("日本語")}&limit=0`,
+    );
+    expect(zeroNotesSearch.status).toBe(400);
+
+    // Large notes (120k distinct 10-char words, ~1.3 MB within the 2 MiB limit)
+    // must not fail PostgreSQL's 1 MiB tsvector ceiling and remain searchable
+    // at the tail via the full-length pg_trgm / FTS5 indexes.
+    const distinctWords: string[] = [];
+    for (let i = 0; i < 120_000; i += 1) {
+      distinctWords.push(`w${String(i).padStart(9, "0")}`);
+    }
+    const tailNeedle = "large_note_tail_sentinel_xyz";
+    const largeSearchText = `${distinctWords.join(" ")} ${tailNeedle}`;
+    const largeNoteId = h.ids.next("not");
+    await h.db.uow.run((repos) =>
+      repos.notes.create({
+        id: largeNoteId,
+        workspaceId: h.workspaceId,
+        projectId: h.publicProjectId as ProjectId,
+        title: "Large Supported Note",
+        icon: null,
+        docJson: "{}",
+        searchText: largeSearchText,
+        createdBy: h.admin.userId,
+        createdAt: h.clock.now().toISOString(),
+      }),
+    );
+    const largeHit = await search(h, h.actor, {
+      query: tailNeedle,
+      types: ["note"],
+    });
+    expect(largeHit.items.map((item) => item.id)).toEqual([largeNoteId]);
 
     const denied = await h.requestAs(
       h.viewer.jar,

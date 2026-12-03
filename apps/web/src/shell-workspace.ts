@@ -350,6 +350,7 @@ export class ShellWorkspaceRuntime {
   private taskPane: TaskPaneController | null = null;
   private taskPaneTaskId: TaskPublicId | null = null;
   private taskPaneSeq = 0;
+  private noteNavigationSeq = 0;
   private emptyViewMod: typeof import("./empty-workspace-view.js") | null = null;
   private sidebarMod: typeof import("./project-sidebar.js") | null = null;
   private readonly lazyLoads = new Map<string, Promise<void>>();
@@ -1981,31 +1982,52 @@ export class ShellWorkspaceRuntime {
     this.disposeTaskPane();
     this.activeTaskId = null;
     this.highlightedTaskId = null;
+    const startWorkspaceId = this.activeWorkspaceId;
     const targetProjectId = (item.projectId as ProjectId | null) ?? null;
     const projectChanged = targetProjectId !== this.activeProjectId;
 
+    let expectedNavSeq: number;
     if (targetProjectId && projectChanged) {
-      await this.selectProject(targetProjectId, false);
-      if (!this.host.isConnected) return;
-    } else if (targetProjectId === null && projectChanged) {
-      // Transition explicitly to workspace scope so the Knowledge controller
-      // receives `projectId: null` and workspace-level `canWrite` permissions.
-      this.cancelPendingProjectMutations();
-      this.clearProjectViewTabs();
-      this.activeProjectId = null;
-      this.tasks = [];
-      this.activeDevSettings = null;
-      this.taskLoadError = "";
-      this.resetDevSettingsDrafts();
-      this.activeCustomViewTabId = null;
-      this.defaultAppliedForProject = null;
-      this.clearFeedback();
-      this.syncUrlState();
-      this.syncRealtime();
+      const selectPromise = this.selectProject(targetProjectId, false);
+      expectedNavSeq = this.noteNavigationSeq;
+      await selectPromise;
+      if (
+        !this.host.isConnected ||
+        this.activeWorkspaceId !== startWorkspaceId ||
+        this.activeProjectId !== targetProjectId ||
+        this.noteNavigationSeq !== expectedNavSeq
+      ) {
+        return;
+      }
+    } else {
+      expectedNavSeq = ++this.noteNavigationSeq;
+      if (targetProjectId === null && projectChanged) {
+        // Transition explicitly to workspace scope so the Knowledge controller
+        // receives `projectId: null` and workspace-level `canWrite` permissions.
+        this.cancelPendingProjectMutations();
+        this.clearProjectViewTabs();
+        this.activeProjectId = null;
+        this.tasks = [];
+        this.activeDevSettings = null;
+        this.taskLoadError = "";
+        this.resetDevSettingsDrafts();
+        this.activeCustomViewTabId = null;
+        this.defaultAppliedForProject = null;
+        this.clearFeedback();
+        this.syncUrlState();
+        this.syncRealtime();
+      }
     }
 
     const mod = await import("./knowledge-view.js");
-    if (!this.host.isConnected) return;
+    if (
+      !this.host.isConnected ||
+      this.activeWorkspaceId !== startWorkspaceId ||
+      this.activeProjectId !== targetProjectId ||
+      this.noteNavigationSeq !== expectedNavSeq
+    ) {
+      return;
+    }
     if (projectChanged) {
       mod.resetKnowledgeView();
     }
@@ -2015,11 +2037,20 @@ export class ShellWorkspaceRuntime {
 
     if (this.activeView !== "notes") {
       this.switchView("notes");
+      expectedNavSeq = this.noteNavigationSeq;
     } else {
       this.render();
     }
     await this.ensureKnowledge();
-    if (!this.host.isConnected || this.activeView !== "notes") return;
+    if (
+      !this.host.isConnected ||
+      this.activeWorkspaceId !== startWorkspaceId ||
+      this.activeProjectId !== targetProjectId ||
+      this.activeView !== "notes" ||
+      this.noteNavigationSeq !== expectedNavSeq
+    ) {
+      return;
+    }
     this.render();
   }
 
@@ -2154,6 +2185,7 @@ export class ShellWorkspaceRuntime {
   }
 
   private clearWorkspaceScopedData(): void {
+    this.noteNavigationSeq += 1;
     this.projectDataSeq += 1;
     this.auditViewer?.destroy();
     this.auditViewer = null;
@@ -2213,6 +2245,7 @@ export class ShellWorkspaceRuntime {
       )?.workspaceId ?? memberships[0]!.workspaceId;
     const previousView = this.activeView;
     const previousTaskId = this.activeTaskId;
+    this.noteNavigationSeq += 1;
     this.activeView = route.view;
     this.taskFilters = route.filters;
     this.activeTaskId = route.taskId;
@@ -2603,6 +2636,7 @@ export class ShellWorkspaceRuntime {
   ): Promise<void> {
     if (projectId !== this.activeProjectId) {
       if (this.taskPane?.hasUnsavedChanges()) return;
+      this.noteNavigationSeq += 1;
       this.cancelPendingProjectMutations();
       this.clearProjectViewTabs();
       this.tasks = [];
@@ -2623,6 +2657,7 @@ export class ShellWorkspaceRuntime {
     }
     this.activeProjectId = projectId;
     if (switchToList) {
+      this.noteNavigationSeq += 1;
       this.activeView = "list";
       this.activeCustomViewTabId = null;
       this.allowDefaultViewTab = false;
@@ -2636,6 +2671,7 @@ export class ShellWorkspaceRuntime {
 
   private switchView(view: ShellView): void {
     if (this.activeView === view && this.activeCustomViewTabId === null) return;
+    this.noteNavigationSeq += 1;
     this.activeView = view;
     this.activeCustomViewTabId = null;
     this.allowDefaultViewTab = false;
@@ -2665,6 +2701,7 @@ export class ShellWorkspaceRuntime {
 
   private selectBuiltinView(kind: ProjectViewKind): void {
     if (this.activeView === kind && this.activeCustomViewTabId === null) return;
+    this.noteNavigationSeq += 1;
     this.activeView = kind;
     this.activeCustomViewTabId = null;
     this.allowDefaultViewTab = false;
@@ -2679,6 +2716,7 @@ export class ShellWorkspaceRuntime {
   private selectCustomViewTab(tab: ProjectViewTabDto): void {
     if (this.taskPane?.hasUnsavedChanges()) return;
     if (tab.projectId !== this.activeProjectId) return;
+    this.noteNavigationSeq += 1;
     this.activeView = tab.viewKind;
     this.taskFilters = viewTabFiltersToTaskFilters(tab.filters);
     this.activeCustomViewTabId = tab.id;

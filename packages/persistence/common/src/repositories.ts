@@ -2171,7 +2171,8 @@ export function createKyselyRepositories(
       before?: { updatedAt: string; id: TaskPublicId; matchRank?: number };
     }): Promise<TaskRecord[]> {
       const uniqueProjectIds = Array.from(new Set(input.allowedProjectIds));
-      if (uniqueProjectIds.length === 0 || input.limit <= 0) {
+      const limit = Number.isFinite(input.limit) ? Math.trunc(input.limit) : 0;
+      if (uniqueProjectIds.length === 0 || limit <= 0) {
         return [];
       }
 
@@ -2309,7 +2310,7 @@ export function createKyselyRepositories(
 
       const trimmedQuery = input.query.trim();
       if (trimmedQuery.length === 0) {
-        return fetchPage(input.before, input.limit, null);
+        return fetchPage(input.before, limit, null);
       }
       const normQuery = normalizeSearchText(trimmedQuery);
       const prefixPattern = escapeSqlPrefixPattern(normQuery);
@@ -2319,7 +2320,7 @@ export function createKyselyRepositories(
       const ftsMatch = useFts
         ? buildSqliteFtsMatch(normQuery, input.titleOnly === true)
         : null;
-      return fetchPage(input.before, input.limit, {
+      return fetchPage(input.before, limit, {
         normQuery,
         prefixPattern,
         likePattern,
@@ -5921,7 +5922,8 @@ export function createKyselyRepositories(
       limit?: number;
       orderByMatchRank?: boolean;
     }): Promise<NoteRecord[]> {
-      const limit = input.limit ?? 50;
+      const rawLimit = input.limit ?? 50;
+      const limit = Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 0;
       const trimmed = input.query.trim();
       if (limit <= 0 || !trimmed) return [];
       const uniqueAllowed = Array.from(new Set(input.allowedProjectIds));
