@@ -24,6 +24,7 @@ import {
   normalizeSearchText,
   type AuditActorContext,
   type NoteId,
+  type ProjectId,
   type TaskPublicId,
   type UserId,
   type WorkspaceId,
@@ -809,6 +810,89 @@ describe(`Stage 3 PR 22 search / FTS contracts (${targetDb})`, () => {
     expect(noNotes.items.some((item) => item.id === data.deletedNoteId)).toBe(
       false,
     );
+  });
+
+  it("ranks older title_exact tasks and notes ahead of >200 newer body-only matches", async () => {
+    const h = await createHarness();
+    const token = "tierburst";
+    const oldTs = "2026-11-01T00:00:00.000Z";
+    const oldTaskId = h.ids.next("tsk");
+    const oldNoteId = h.ids.next("not");
+
+    await h.db.uow.run(async (repos) => {
+      await repos.tasks.create({
+        id: oldTaskId,
+        workspaceId: h.workspaceId,
+        projectId: h.publicProjectId as ProjectId,
+        parentTaskId: null,
+        statusId: null,
+        title: token,
+        description: "legacy exact title task",
+        assigneeId: null,
+        createdBy: h.admin.userId,
+        dueOn: null,
+        position: 0,
+        createdAt: oldTs,
+      });
+      await repos.notes.create({
+        id: oldNoteId,
+        workspaceId: h.workspaceId,
+        projectId: h.publicProjectId as ProjectId,
+        title: token,
+        icon: null,
+        docJson: "{}",
+        searchText: "legacy exact title note",
+        createdBy: h.admin.userId,
+        createdAt: oldTs,
+      });
+
+      for (let i = 0; i < 210; i += 1) {
+        const ts = new Date(Date.parse("2026-12-01T00:00:00.000Z") + i * 1000).toISOString();
+        await repos.tasks.create({
+          id: h.ids.next("tsk"),
+          workspaceId: h.workspaceId,
+          projectId: h.publicProjectId as ProjectId,
+          parentTaskId: null,
+          statusId: null,
+          title: `Noise task ${i}`,
+          description: `body mentions ${token} item ${i}`,
+          assigneeId: null,
+          createdBy: h.admin.userId,
+          dueOn: null,
+          position: i + 1,
+          createdAt: ts,
+        });
+        await repos.notes.create({
+          id: h.ids.next("not"),
+          workspaceId: h.workspaceId,
+          projectId: h.publicProjectId as ProjectId,
+          title: `Noise note ${i}`,
+          icon: null,
+          docJson: "{}",
+          searchText: `body mentions ${token} note ${i}`,
+          createdBy: h.admin.userId,
+          createdAt: ts,
+        });
+      }
+    });
+
+    const cross = await search(h, h.actor, { query: token, limit: 5 });
+    expect(cross.items.slice(0, 2).map((item) => item.id)).toEqual([
+      oldTaskId,
+      oldNoteId,
+    ]);
+    expect(cross.items.slice(0, 2).map((item) => item.matchField)).toEqual([
+      "title_exact",
+      "title_exact",
+    ]);
+
+    const notesOnly = await h.work.searchWorkspaceNotes(h.actor, h.workspaceId, {
+      query: token,
+      limit: 5,
+    });
+    expect(notesOnly.ok).toBe(true);
+    if (!notesOnly.ok) throw new Error("expected ok");
+    expect(notesOnly.data.notes[0]?.id).toBe(oldNoteId);
   });
 
   it("isolates private/deleted data, restores Trash rows, and records denied project audit", async () => {

@@ -158,6 +158,7 @@ export class SearchPaletteController {
         on: {
           close: () => {
             dialog.returnValue = "";
+            if (dialog.open) return;
             this.clearDebounce();
             this.searchSeq += 1;
           },

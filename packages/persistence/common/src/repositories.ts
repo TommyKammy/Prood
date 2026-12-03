@@ -207,6 +207,17 @@ function escapeSqlLikePattern(normalizedValue: string): string {
   return `%${normalizedValue.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
 }
 
+function escapeSqlPrefixPattern(normalizedValue: string): string {
+  return `${normalizedValue.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+}
+
+function computeTextMatchRank(titleNorm: string, queryNorm: string): number {
+  if (titleNorm === queryNorm) return 0;
+  if (titleNorm.startsWith(queryNorm)) return 1;
+  if (titleNorm.includes(queryNorm)) return 2;
+  return 3;
+}
+
 function buildSqliteFtsMatch(
   normalizedQuery: string,
   titleOnly: boolean,
@@ -2156,7 +2167,8 @@ export function createKyselyRepositories(
       query: string;
       limit: number;
       titleOnly?: boolean;
-      before?: { updatedAt: string; id: TaskPublicId };
+      orderByMatchRank?: boolean;
+      before?: { updatedAt: string; id: TaskPublicId; matchRank?: number };
     }): Promise<TaskRecord[]> {
       const uniqueProjectIds = Array.from(new Set(input.allowedProjectIds));
       if (uniqueProjectIds.length === 0 || input.limit <= 0) {
@@ -2164,12 +2176,20 @@ export function createKyselyRepositories(
       }
 
       const fetchPage = async (
-        beforeCursor: { updatedAt: string; id: TaskPublicId } | undefined,
+        beforeCursor:
+          | { updatedAt: string; id: TaskPublicId; matchRank?: number }
+          | undefined,
         pageLimit: number,
-        search: { likePattern: string; ftsMatch: string | null } | null,
+        search: {
+          normQuery: string;
+          prefixPattern: string;
+          likePattern: string;
+          ftsMatch: string | null;
+        } | null,
       ): Promise<TaskRecord[]> => {
         const byId = new Map<TaskPublicId, TaskRecord>();
         let chunkCount = 0;
+        const rankByMatch = input.orderByMatchRank === true && search !== null;
 
         for (let i = 0; i < uniqueProjectIds.length; i += IN_CLAUSE_BATCH_SIZE) {
           const chunk = uniqueProjectIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
@@ -2208,17 +2228,46 @@ export function createKyselyRepositories(
                       ]),
                     );
               }
+              const rankExpr =
+                rankByMatch && search !== null
+                  ? sql<number>`CASE
+                      WHEN ${sql.ref("search_title_norm")} = ${search.normQuery} THEN 0
+                      WHEN ${sql.ref("search_title_norm")} LIKE ${search.prefixPattern} ESCAPE '\\' THEN 1
+                      WHEN ${sql.ref("search_title_norm")} LIKE ${search.likePattern} ESCAPE '\\' THEN 2
+                      ELSE 3
+                    END`
+                  : null;
               if (beforeCursor) {
-                const { updatedAt, id } = beforeCursor;
-                queryBuilder = queryBuilder.where((eb) =>
-                  eb.or([
-                    eb("updated_at", "<", updatedAt),
-                    eb.and([
-                      eb("updated_at", "=", updatedAt),
-                      eb("id", "<", id),
+                const { updatedAt, id, matchRank } = beforeCursor;
+                if (rankExpr !== null && matchRank !== undefined) {
+                  queryBuilder = queryBuilder.where((eb) =>
+                    eb.or([
+                      sql<boolean>`(${rankExpr}) > ${matchRank}`,
+                      eb.and([
+                        sql<boolean>`(${rankExpr}) = ${matchRank}`,
+                        eb("updated_at", "<", updatedAt),
+                      ]),
+                      eb.and([
+                        sql<boolean>`(${rankExpr}) = ${matchRank}`,
+                        eb("updated_at", "=", updatedAt),
+                        eb("id", "<", id),
+                      ]),
                     ]),
-                  ]),
-                );
+                  );
+                } else {
+                  queryBuilder = queryBuilder.where((eb) =>
+                    eb.or([
+                      eb("updated_at", "<", updatedAt),
+                      eb.and([
+                        eb("updated_at", "=", updatedAt),
+                        eb("id", "<", id),
+                      ]),
+                    ]),
+                  );
+                }
+              }
+              if (rankExpr !== null) {
+                queryBuilder = queryBuilder.orderBy(rankExpr, "asc");
               }
               return queryBuilder
                 .orderBy("updated_at", "desc")
@@ -2240,6 +2289,12 @@ export function createKyselyRepositories(
         const results = Array.from(byId.values());
         if (chunkCount > 1) {
           results.sort((a, b) => {
+            if (rankByMatch && search !== null) {
+              const rankDiff =
+                computeTextMatchRank(normalizeSearchText(a.title), search.normQuery) -
+                computeTextMatchRank(normalizeSearchText(b.title), search.normQuery);
+              if (rankDiff !== 0) return rankDiff;
+            }
             if (a.updatedAt !== b.updatedAt) {
               return a.updatedAt > b.updatedAt ? -1 : 1;
             }
@@ -2257,6 +2312,7 @@ export function createKyselyRepositories(
         return fetchPage(input.before, input.limit, null);
       }
       const normQuery = normalizeSearchText(trimmedQuery);
+      const prefixPattern = escapeSqlPrefixPattern(normQuery);
       const likePattern = escapeSqlLikePattern(normQuery);
       const useFts =
         driver === "sqlite" && Array.from(normQuery).length >= 3;
@@ -2264,6 +2320,8 @@ export function createKyselyRepositories(
         ? buildSqliteFtsMatch(normQuery, input.titleOnly === true)
         : null;
       return fetchPage(input.before, input.limit, {
+        normQuery,
+        prefixPattern,
         likePattern,
         ftsMatch,
       });
@@ -5861,17 +5919,20 @@ export function createKyselyRepositories(
       projectId?: ProjectId | null;
       query: string;
       limit?: number;
+      orderByMatchRank?: boolean;
     }): Promise<NoteRecord[]> {
       const limit = input.limit ?? 50;
       const trimmed = input.query.trim();
       if (limit <= 0 || !trimmed) return [];
       const uniqueAllowed = Array.from(new Set(input.allowedProjectIds));
       const normQuery = normalizeSearchText(trimmed);
+      const prefixPattern = escapeSqlPrefixPattern(normQuery);
       const likePattern = escapeSqlLikePattern(normQuery);
       const ftsMatch =
         driver === "sqlite" && Array.from(normQuery).length >= 3
           ? buildSqliteFtsMatch(normQuery, false)
           : null;
+      const rankByMatch = input.orderByMatchRank === true;
 
       const queryWithScope = async (
         projectChunk: ProjectId[] | null,
@@ -5907,6 +5968,15 @@ export function createKyselyRepositories(
                 sql<boolean>`${eb.ref("search_body_norm")} LIKE ${likePattern} ESCAPE '\\'`,
               ]),
             );
+            if (rankByMatch) {
+              const rankExpr = sql<number>`CASE
+                WHEN ${sql.ref("search_title_norm")} = ${normQuery} THEN 0
+                WHEN ${sql.ref("search_title_norm")} LIKE ${prefixPattern} ESCAPE '\\' THEN 1
+                WHEN ${sql.ref("search_title_norm")} LIKE ${likePattern} ESCAPE '\\' THEN 2
+                ELSE 3
+              END`;
+              qb = qb.orderBy(rankExpr, "asc");
+            }
             return qb
               .orderBy("updated_at", "desc")
               .orderBy("id", "desc")
@@ -5940,11 +6010,17 @@ export function createKyselyRepositories(
         }
       }
       return Array.from(byId.values())
-        .sort((a, b) =>
-          b.updatedAt !== a.updatedAt
+        .sort((a, b) => {
+          if (rankByMatch) {
+            const rankDiff =
+              computeTextMatchRank(normalizeSearchText(a.title), normQuery) -
+              computeTextMatchRank(normalizeSearchText(b.title), normQuery);
+            if (rankDiff !== 0) return rankDiff;
+          }
+          return b.updatedAt !== a.updatedAt
             ? b.updatedAt.localeCompare(a.updatedAt)
-            : b.id.localeCompare(a.id),
-        )
+            : b.id.localeCompare(a.id);
+        })
         .slice(0, limit);
     },
 

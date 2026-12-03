@@ -804,7 +804,8 @@ export interface TaskRepository {
     query: string;
     limit: number;
     titleOnly?: boolean;
-    before?: { updatedAt: string; id: TaskPublicId };
+    orderByMatchRank?: boolean;
+    before?: { updatedAt: string; id: TaskPublicId; matchRank?: number };
   }): Promise<TaskRecord[]>;
   update(id: TaskPublicId, input: UpdateTaskInput): Promise<TaskRecord | null>;
   updateSortOrder(
@@ -1257,6 +1258,7 @@ export interface NoteRepository {
     projectId?: ProjectId | null;
     query: string;
     limit?: number;
+    orderByMatchRank?: boolean;
   }): Promise<NoteRecord[]>;
   updateWithVersion(input: UpdateNoteRecordInput): Promise<UpdateNoteRecordResult>;
   softDelete(input: {

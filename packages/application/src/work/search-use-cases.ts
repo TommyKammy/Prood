@@ -44,7 +44,6 @@ const MATCH_RANK: Record<WorkspaceSearchMatchField, number> = {
 
 const MAX_SEARCH_LIMIT = 100;
 const DEFAULT_SEARCH_LIMIT = 20;
-const MAX_CANDIDATE_LIMIT = 500;
 
 function isSearchEntityType(value: unknown): value is WorkspaceSearchEntityType {
   return value === "task" || value === "note";
@@ -252,10 +251,6 @@ export function createSearchUseCases(runtime: WorkRuntime) {
             .map((ns) => ns.projectId)
             .filter((id): id is ProjectId => id !== null),
         );
-        const candidateLimit = Math.min(
-          Math.max(limit * 10, 200),
-          MAX_CANDIDATE_LIMIT,
-        );
 
         const selected: WorkspaceSearchItemDto[] = [];
         const seen = new Set<string>();
@@ -359,21 +354,26 @@ export function createSearchUseCases(runtime: WorkRuntime) {
         }
 
         // 3) title/body text matches via normalized FTS5 / pg_trgm indexes
+        //    ordered in SQL by match tier (title_exact > title_prefix > title_match > body_match)
+        //    so older higher-tier matches are never truncated by newer body-only rows.
         if (includeTasks && !workspaceRootOnly && searchableProjectIds.length > 0) {
           const pageSize = Math.min(Math.max(limit * 4, 50), 200);
-          let cursor: { updatedAt: string; id: TaskPublicId } | undefined;
-          let matchedTaskCount = 0;
-          while (matchedTaskCount < candidateLimit) {
+          let cursor:
+            | { updatedAt: string; id: TaskPublicId; matchRank: number }
+            | undefined;
+          let visibleTextTasks = 0;
+          while (visibleTextTasks < limit) {
             const tasks = await repos.tasks.searchInWorkspace({
               workspaceId,
               allowedProjectIds: searchableProjectIds,
               query: trimmedQuery,
               limit: pageSize,
+              orderByMatchRank: true,
               ...(cursor ? { before: cursor } : {}),
             });
             if (tasks.length === 0) break;
             for (const task of tasks) {
-              if (matchedTaskCount >= candidateLimit) break;
+              if (visibleTextTasks >= limit) break;
               const matchField = classifyTextMatch(
                 normalizeSearchText(task.title),
                 normalizeSearchText(task.description),
@@ -382,13 +382,29 @@ export function createSearchUseCases(runtime: WorkRuntime) {
               if (!matchField) continue;
               const item = await resolveTaskItem(task);
               if (item) {
+                const alreadySeen = seen.has(`task:${item.id}`);
                 pushItem({ ...item, matchField });
-                matchedTaskCount += 1;
+                if (!alreadySeen) {
+                  visibleTextTasks += 1;
+                }
               }
             }
             if (tasks.length < pageSize) break;
             const last = tasks[tasks.length - 1]!;
-            cursor = { updatedAt: last.updatedAt, id: last.id };
+            const lastTitleNorm = normalizeSearchText(last.title);
+            const lastMatchRank =
+              lastTitleNorm === queryNorm
+                ? 0
+                : lastTitleNorm.startsWith(queryNorm)
+                  ? 1
+                  : lastTitleNorm.includes(queryNorm)
+                    ? 2
+                    : 3;
+            cursor = {
+              updatedAt: last.updatedAt,
+              id: last.id,
+              matchRank: lastMatchRank,
+            };
           }
         }
 
@@ -402,7 +418,8 @@ export function createSearchUseCases(runtime: WorkRuntime) {
                 ? { projectId: scopedProject.id }
                 : {}),
             query: trimmedQuery,
-            limit: candidateLimit,
+            limit: limit + 1,
+            orderByMatchRank: true,
           });
           for (const note of notes) {
             const matchField = classifyTextMatch(
@@ -537,17 +554,14 @@ export function createSearchUseCases(runtime: WorkRuntime) {
             data: { contractVersion: CONTRACT_VERSION, notes: [], total: 0 },
           };
         }
-        const candidateLimit = Math.min(
-          Math.max(limit * 4, 100),
-          MAX_CANDIDATE_LIMIT,
-        );
         const queryNorm = normalizeSearchText(trimmedQuery);
         const rows = await repos.notes.searchVisible({
           workspaceId,
           allowedProjectIds,
           ...(projectFilter !== undefined ? { projectId: projectFilter } : {}),
           query: trimmedQuery,
-          limit: candidateLimit,
+          limit,
+          orderByMatchRank: true,
         });
         const ranked = rows
           .filter((row) => row.deletedAt === null)

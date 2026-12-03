@@ -305,6 +305,22 @@ test("Stage 3 exit journey: IME-safe search, Nobita conflict/history, attachment
   expect(noteRes.status).toBe(201);
   const sharedNoteId = noteRes.data.note.id;
 
+  const wsNoteRes = await api<NoteResponse>(
+    server.baseURL,
+    `/api/v1/workspaces/${workspaceId}/notes`,
+    {
+      method: "POST",
+      jar: adminJar,
+      json: {
+        projectId: null,
+        title: "ワークスペース運用メモ",
+        docJson: JSON.stringify(docWithTitle("ワークスペース運用メモ")),
+      },
+    },
+  );
+  expect(wsNoteRes.status).toBe(201);
+  const workspaceNoteId = wsNoteRes.data.note.id;
+
   const adminCtx = await browser.newContext();
   const tab1 = await adminCtx.newPage();
   const tab2 = await adminCtx.newPage();
@@ -616,6 +632,21 @@ test("Stage 3 exit journey: IME-safe search, Nobita conflict/history, attachment
     tab1.locator(`[data-search-result-id="${deletedTask.id}"]`),
   ).toHaveCount(0);
   await tab1.keyboard.press("Escape");
+  await expect(tab1.locator("[data-search-dialog]")).not.toBeVisible();
+  // clears the project scope and opens the workspace Knowledge view with write access.
+  await openSearchPalette(tab1);
+  await tab1.locator("[data-search-input]").fill("ワークスペース運用メモ");
+  const wsNoteResult = tab1.locator(
+    `[data-search-result-id="${workspaceNoteId}"]`,
+  );
+  await expect(wsNoteResult).toBeVisible();
+  await wsNoteResult.locator(`[data-search-select="${workspaceNoteId}"]`).click();
+  await expect(tab1.locator("[data-knowledge-view]")).toBeVisible();
+  await expect(
+    tab1.locator(`[data-knowledge-note-id="${workspaceNoteId}"]`),
+  ).toBeVisible();
+  await expect(tab1.locator("[data-knowledge-save]")).toBeVisible();
+  expect(new URL(tab1.url()).searchParams.get("project")).toBeNull();
 
   // --- Viewer permission split across daily screens, private isolation, custom tab ---
   const viewerCtx = await browser.newContext();

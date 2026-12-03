@@ -1981,29 +1981,46 @@ export class ShellWorkspaceRuntime {
     this.disposeTaskPane();
     this.activeTaskId = null;
     this.highlightedTaskId = null;
-    const projectChanged =
-      Boolean(item.projectId) && item.projectId !== this.activeProjectId;
-    if (item.projectId && projectChanged) {
-      await this.selectProject(item.projectId as ProjectId, false);
+    const targetProjectId = (item.projectId as ProjectId | null) ?? null;
+    const projectChanged = targetProjectId !== this.activeProjectId;
+
+    if (targetProjectId && projectChanged) {
+      await this.selectProject(targetProjectId, false);
+      if (!this.host.isConnected) return;
+    } else if (targetProjectId === null && projectChanged) {
+      // Transition explicitly to workspace scope so the Knowledge controller
+      // receives `projectId: null` and workspace-level `canWrite` permissions.
+      this.cancelPendingProjectMutations();
+      this.clearProjectViewTabs();
+      this.activeProjectId = null;
+      this.tasks = [];
+      this.activeDevSettings = null;
+      this.taskLoadError = "";
+      this.resetDevSettingsDrafts();
+      this.activeCustomViewTabId = null;
+      this.defaultAppliedForProject = null;
+      this.clearFeedback();
+      this.syncUrlState();
+      this.syncRealtime();
     }
+
+    const mod = await import("./knowledge-view.js");
     if (!this.host.isConnected) return;
+    if (projectChanged) {
+      mod.resetKnowledgeView();
+    }
+    // Queue the requested note before any view switch/render so the newly
+    // mounted controller opens it directly instead of auto-selecting another.
+    mod.requestKnowledgeNote(item.id as NoteId);
+
     if (this.activeView !== "notes") {
       this.switchView("notes");
     } else {
       this.render();
     }
-    const mod = await import("./knowledge-view.js");
-    if (projectChanged) {
-      mod.resetKnowledgeView();
-    }
-    // Queue/open the note before the lazy controller mounts so the initial
-    // list load cannot auto-select a different note first.
-    mod.requestKnowledgeNote(item.id as NoteId);
-    if (this.activeView === "notes") {
-      this.render();
-    }
     await this.ensureKnowledge();
     if (!this.host.isConnected || this.activeView !== "notes") return;
+    this.render();
   }
 
   private async ensureSearchPalette(): Promise<SearchPaletteController | null> {
