@@ -21,6 +21,7 @@
     { "path": "packages/integrations/retraced" },
     { "path": "packages/features/dashboard" },
     { "path": "packages/features/knowledge" },
+    { "path": "packages/features/task-timeline" },
     { "path": "apps/worker" },
     { "path": "apps/server" },
     { "path": "apps/web" }

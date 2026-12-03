@@ -88,6 +88,9 @@ import type {
   TaskApprovalRepository,
   TaskCommentRecord,
   TaskCommentRepository,
+  TaskTimelineRepository,
+  TimelineCommentSubmissionRecord,
+  TimelineCursorRecord,
   TaskDependencyRecord,
   TaskDependencyRepository,
   TaskIssueKeyView,
@@ -8202,6 +8205,160 @@ export function createKyselyRepositories(
     },
   };
 
+  const taskTimeline: TaskTimelineRepository = {
+    async createCursor(
+      input: TimelineCursorRecord,
+    ): Promise<TimelineCursorRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("timeline_cursors")
+            .values({
+              token: input.token,
+              workspace_id: input.workspaceId,
+              task_id: input.taskId,
+              viewer_user_id: input.viewerUserId,
+              view_id: input.viewId,
+              access_version: input.accessVersion,
+              filter_json: input.filterJson,
+              upper_sort_key: input.upperSortKey,
+              last_sort_key: input.lastSortKey,
+              expires_at: input.expiresAt,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return {
+        token: row.token,
+        workspaceId: row.workspace_id as WorkspaceId,
+        taskId: row.task_id as TaskPublicId,
+        viewerUserId: row.viewer_user_id as UserId,
+        viewId: row.view_id,
+        accessVersion: row.access_version,
+        filterJson: row.filter_json,
+        upperSortKey: row.upper_sort_key,
+        lastSortKey: row.last_sort_key,
+        expiresAt: row.expires_at,
+        createdAt: row.created_at,
+      };
+    },
+
+    async findCursorByToken(
+      token: string,
+    ): Promise<TimelineCursorRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("timeline_cursors")
+            .selectAll()
+            .where("token", "=", token)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (!row) return null;
+      return {
+        token: row.token,
+        workspaceId: row.workspace_id as WorkspaceId,
+        taskId: row.task_id as TaskPublicId,
+        viewerUserId: row.viewer_user_id as UserId,
+        viewId: row.view_id,
+        accessVersion: row.access_version,
+        filterJson: row.filter_json,
+        upperSortKey: row.upper_sort_key,
+        lastSortKey: row.last_sort_key,
+        expiresAt: row.expires_at,
+        createdAt: row.created_at,
+      };
+    },
+
+    async deleteExpiredCursors(nowIso: string): Promise<number> {
+      const res = await runQuery(
+        () =>
+          executor
+            .deleteFrom("timeline_cursors")
+            .where("expires_at", "<=", nowIso)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(res.numDeletedRows ?? 0);
+    },
+
+    async findSubmission(
+      workspaceId: WorkspaceId,
+      actorUserId: UserId,
+      submissionId: string,
+    ): Promise<TimelineCommentSubmissionRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("timeline_comment_submissions")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("actor_user_id", "=", actorUserId)
+            .where("submission_id", "=", submissionId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (!row) return null;
+      return {
+        workspaceId: row.workspace_id as WorkspaceId,
+        actorUserId: row.actor_user_id as UserId,
+        submissionId: row.submission_id,
+        taskId: row.task_id as TaskPublicId,
+        audience: row.audience,
+        bodyFormat: row.body_format,
+        requestFingerprint: row.request_fingerprint,
+        status: row.status,
+        commentId: row.comment_id as TaskCommentId | null,
+        committedAt: row.committed_at,
+        rejectedCode: row.rejected_code,
+        rejectedMessage: row.rejected_message,
+        createdAt: row.created_at,
+      };
+    },
+
+    async createSubmissionIfAbsent(
+      input: TimelineCommentSubmissionRecord,
+    ): Promise<boolean> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("timeline_comment_submissions")
+            .values({
+              workspace_id: input.workspaceId,
+              actor_user_id: input.actorUserId,
+              submission_id: input.submissionId,
+              task_id: input.taskId,
+              audience: input.audience,
+              body_format: input.bodyFormat,
+              request_fingerprint: input.requestFingerprint,
+              status: input.status,
+              comment_id: input.commentId,
+              committed_at: input.committedAt,
+              rejected_code: input.rejectedCode,
+              rejected_message: input.rejectedMessage,
+              created_at: input.createdAt,
+            })
+            .onConflict((oc) =>
+              oc
+                .columns(["workspace_id", "actor_user_id", "submission_id"])
+                .doNothing(),
+            )
+            .returning(["submission_id"])
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row !== undefined;
+    },
+  };
+
   return {
     automation,
     driver,
@@ -8216,6 +8373,7 @@ export function createKyselyRepositories(
     tasks,
     taskDependencies,
     taskComments,
+    taskTimeline,
     taskApprovals,
     approvalPolicies,
     approvalOperations,

@@ -973,6 +973,13 @@ dialog.prood-search-dialog::backdrop {
   padding: 1rem;
 }
 
+.prood-task-pane-form-body,
+.prood-task-pane-timeline-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
 .prood-task-pane-head,
 .prood-task-pane-ids,
 .prood-task-pane-row,
@@ -2109,4 +2116,39 @@ dialog.prood-search-dialog::backdrop {
 .nb-code-block code {
   font-family: var(--prood-mono);
   font-variant-numeric: normal;
+}
+
+/* TaskPane integrated timeline (<timeline-kit>) token bridge & external action dialogs */
+.prood-task-timeline-host {
+  display: block;
+  min-width: 0;
+  --timeline-background: var(--prood-bg);
+  --timeline-surface: var(--prood-surface);
+  --timeline-text: var(--prood-fg);
+  --timeline-muted: var(--prood-muted);
+  --timeline-border: var(--prood-border);
+  --timeline-control-border: var(--prood-border-strong);
+  --timeline-accent: var(--prood-accent);
+  --timeline-on-accent: var(--prood-accent-fg);
+  --timeline-internal-background: var(--prood-surface-subtle);
+  --timeline-font-family: var(--prood-font-sans);
+  --timeline-radius: 6px;
+}
+
+.prood-task-timeline-action-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid var(--prood-border-strong);
+  border-radius: 8px;
+  background: var(--prood-surface-subtle);
+}
+
+.prood-task-timeline-action-title {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--prood-fg);
 }

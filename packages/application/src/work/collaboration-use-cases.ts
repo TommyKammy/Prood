@@ -1,4 +1,14 @@
 import {
+  LIMITS,
+  validateSubmissionStatus,
+  validateTimelineEntry,
+  validateTimelinePage,
+  type Scope as TimelineScope,
+  type SubmissionStatus as TimelineSubmissionStatus,
+  type TimelineEntry,
+  type TimelinePage,
+} from "@timelinekit/core";
+import {
   CONTRACT_VERSION,
   type CreateTaskCommentRequest,
   type DecideTaskApprovalRequest,
@@ -12,6 +22,7 @@ import {
   type PurgeTrashResponse,
   type RequestTaskApprovalRequest,
   type RestoreTrashResponse,
+  type SubmitTaskTimelineCommentRequest,
   type TaskActivityItemDto,
   type TaskActivityResponse,
   type TaskApprovalDto,
@@ -20,6 +31,8 @@ import {
   type TaskCommentDto,
   type TaskCommentListResponse,
   type TaskCommentResponse,
+  type TaskTimelineListResponse,
+  type TaskTimelineSubmissionResponse,
   type TrashItemDto,
   type TrashListResponse,
   type UpdateTaskCommentRequest,
@@ -89,6 +102,184 @@ const APPROVAL_REQUEST_OPERATION = "task.approval.request";
 
 const MAX_COMMENT_BODY_LENGTH = 20_000;
 const MAX_APPROVAL_NOTE_LENGTH = 4_000;
+const TIMELINE_CURSOR_TTL_MS = 30 * 60 * 1000;
+const BASE64URL_ALPHABET =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const CONTROL_CHAR_REGEX = /[\u0000-\u001F\u007F]/;
+const TIMELINE_EXCLUDED_COMMENT_EVENTS = new Set([
+  "task.comment.created",
+  "task.comment.updated",
+  "task.comment.deleted",
+]);
+const UTF8_ENCODER = new TextEncoder();
+
+function utf8ByteLength(value: string): number {
+  return UTF8_ENCODER.encode(value).byteLength;
+}
+
+function encodeBase64Url(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i]!;
+    const b = i + 1 < bytes.length ? bytes[i + 1]! : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2]! : 0;
+    const triplet = (a << 16) | (b << 8) | c;
+    out += BASE64URL_ALPHABET[(triplet >> 18) & 63]!;
+    out += BASE64URL_ALPHABET[(triplet >> 12) & 63]!;
+    if (i + 1 < bytes.length) {
+      out += BASE64URL_ALPHABET[(triplet >> 6) & 63]!;
+    }
+    if (i + 2 < bytes.length) {
+      out += BASE64URL_ALPHABET[triplet & 63]!;
+    }
+  }
+  return out;
+}
+
+function generateOpaqueToken(byteLength = 32): string {
+  const bytes = new Uint8Array(byteLength);
+  globalThis.crypto.getRandomValues(bytes);
+  return encodeBase64Url(bytes);
+}
+
+function fnv1a64Hex(input: string): string {
+  let hash = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  const bytes = UTF8_ENCODER.encode(input);
+  for (const byte of bytes) {
+    hash ^= BigInt(byte);
+    hash = (hash * prime) & mask;
+  }
+  return hash.toString(16).padStart(16, "0");
+}
+
+function isValidTimelineIdentifier(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length >= 1 &&
+    value.length <= LIMITS.identifierCharsMax &&
+    !CONTROL_CHAR_REGEX.test(value)
+  );
+}
+
+function toStrictUtcIso(raw: string): string {
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) {
+    return "1970-01-01T00:00:00.000Z";
+  }
+  return parsed.toISOString();
+}
+
+function safeTimelineSummary(raw: string, fallback: string): string {
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const source = cleaned.length > 0 ? cleaned : fallback;
+  if (utf8ByteLength(source) <= LIMITS.summaryBytesMax) {
+    return source;
+  }
+  let result = "";
+  let bytes = 0;
+  for (const ch of source) {
+    const chBytes = utf8ByteLength(ch);
+    if (bytes + chBytes > LIMITS.summaryBytesMax) {
+      break;
+    }
+    result += ch;
+    bytes += chBytes;
+  }
+  return result.length > 0 ? result : fallback;
+}
+
+function safeActorLabel(raw: string | null | undefined, fallback: string): string {
+  const cleaned = (raw ?? "")
+    .replace(/[\u0000-\u001F\u007F]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+function normalizeTimelineCommentText(raw: string): string {
+  return raw.replace(/\r\n?/g, "\n");
+}
+
+function buildVisibleCommentTimelineEntry(input: {
+  id: string;
+  scope: TimelineScope;
+  projectionVersion: number;
+  recordedAt: string;
+  authorUserId: UserId;
+  authorLabel: string;
+  body: string;
+}): TimelineEntry {
+  return {
+    schemaVersion: 1,
+    id: input.id,
+    scope: input.scope,
+    projectionVersion: input.projectionVersion,
+    family: "comment",
+    eventType: "comment.created",
+    recordedAt: input.recordedAt,
+    audience: "participants",
+    actor: {
+      kind: "user",
+      id: input.authorUserId,
+      label: safeActorLabel(input.authorLabel, input.authorUserId),
+    },
+    summary: safeTimelineSummary(input.body, "Comment"),
+    source: { name: "prood.comments" },
+    contentState: "visible",
+    content: {
+      kind: "comment",
+      body: {
+        format: "plain",
+        text: input.body,
+      },
+    },
+  };
+}
+
+/**
+ * Verifies that a comment body will produce a valid TimelineKit v1 entry
+ * within `LIMITS.entryBytesMax` (64 KiB) after JSON serialization/escaping
+ * (e.g., rejecting control-character payloads that fit in raw UTF-8 bytes
+ * but expand past 64 KiB when JSON-escaped).
+ */
+function fitsTimelineCommentEntryLimit(body: string): boolean {
+  const probeEntry = buildVisibleCommentTimelineEntry({
+    id: "cmt_00000000000000000000000000",
+    scope: {
+      tenantId: "wks_00000000000000000000000000",
+      subject: { type: "task", id: "tsk_00000000000000000000000000" },
+    },
+    projectionVersion: 999_999,
+    recordedAt: "2026-12-03T00:00:00.000Z",
+    authorUserId: "usr_00000000000000000000000000" as UserId,
+    authorLabel: "a".repeat(256),
+    body,
+  });
+  if (utf8ByteLength(JSON.stringify(probeEntry)) > LIMITS.entryBytesMax) {
+    return false;
+  }
+  return validateTimelineEntry(probeEntry).ok;
+}
+
+function computeTimelineAccessVersion(
+  projectId: ProjectId,
+  role: ProjectRole | null,
+  wsAdmin: boolean,
+  comments: readonly TaskCommentRecord[],
+): string {
+  const deletedParts = comments
+    .filter((comment) => comment.deletedAt !== null)
+    .map((comment) => `${comment.id}:${comment.version}`)
+    .sort();
+  const digest =
+    deletedParts.length === 0 ? "0" : fnv1a64Hex(deletedParts.join(","));
+  return `v1:${projectId}:${role ?? "none"}:${wsAdmin ? "a" : "m"}:d${deletedParts.length}:${digest}`;
+}
 
 function truncate(value: string, maxLength: number): string {
   if (value.length <= maxLength) {
@@ -916,7 +1107,11 @@ export function createCollaborationUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const body = input.body.trim();
-      if (body.length === 0 || body.length > MAX_COMMENT_BODY_LENGTH) {
+      if (
+        body.length === 0 ||
+        body.length > MAX_COMMENT_BODY_LENGTH ||
+        !fitsTimelineCommentEntryLimit(body)
+      ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       let idempotencyKey: string | null = null;
@@ -1103,7 +1298,11 @@ export function createCollaborationUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const body = input.body.trim();
-      if (body.length === 0 || body.length > MAX_COMMENT_BODY_LENGTH) {
+      if (
+        body.length === 0 ||
+        body.length > MAX_COMMENT_BODY_LENGTH ||
+        !fitsTimelineCommentEntryLimit(body)
+      ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       if (
@@ -1937,6 +2136,675 @@ export function createCollaborationUseCases(
               contractVersion: CONTRACT_VERSION,
               taskId: task.id,
               items,
+            },
+          };
+        },
+      );
+    },
+
+    async listTaskTimeline(
+      actor: AuditActorContext,
+      taskRef: string,
+      options?: {
+        workspaceId?: WorkspaceId;
+        cursor?: string;
+        limit?: number;
+        eventTypes?: readonly string[];
+      },
+    ): Promise<WorkUseCaseResult<TaskTimelineListResponse>> {
+      let pageSize: number = LIMITS.pageSizeDefault;
+      if (options?.limit !== undefined) {
+        if (
+          typeof options.limit !== "number" ||
+          !Number.isSafeInteger(options.limit) ||
+          options.limit < 1 ||
+          options.limit > LIMITS.pageSizeMax
+        ) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        pageSize = options.limit;
+      }
+
+      if (options?.cursor !== undefined) {
+        if (
+          typeof options.cursor !== "string" ||
+          options.cursor.length === 0 ||
+          utf8ByteLength(options.cursor) > LIMITS.cursorBytesMax ||
+          CONTROL_CHAR_REGEX.test(options.cursor)
+        ) {
+          return fail(400, "CONTRACT_INVALID", "error.validation");
+        }
+      }
+
+      let normalizedEventTypes: string[] = [];
+      if (options?.eventTypes !== undefined) {
+        const seen = new Set<string>();
+        for (const rawType of options.eventTypes) {
+          if (!isValidTimelineIdentifier(rawType)) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          seen.add(rawType);
+        }
+        if (seen.size > LIMITS.filterEventTypesMax) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        normalizedEventTypes = Array.from(seen).sort();
+      }
+      const eventTypeFilterSet =
+        normalizedEventTypes.length > 0 ? new Set(normalizedEventTypes) : null;
+      const canonicalFilterJson = JSON.stringify({
+        eventTypes: normalizedEventTypes,
+      });
+
+      return trackedUow.run(async (repos) => {
+        const loaded = await loadReadableTask<TaskTimelineListResponse>(
+          repos,
+          actor,
+          taskRef,
+          "task.timeline.read.denied",
+          "task.timeline.list",
+          options?.workspaceId ? { workspaceId: options.workspaceId } : undefined,
+        );
+        if (!loaded.ok) {
+          return loaded.result;
+        }
+        const { task, effectiveProject, role } = loaded.ctx;
+        if (!actor.userId) {
+          return fail(401, "UNAUTHORIZED", "error.unauthorized");
+        }
+
+        const nowDate = deps.clock.now();
+        const nowIso = toStrictUtcIso(nowDate.toISOString());
+        const wsAdmin = await isWorkspaceAdmin(
+          repos,
+          effectiveProject.workspaceId,
+          actor.userId,
+        );
+        const allComments = await repos.taskComments.listByTask(task.id, {
+          includeDeleted: true,
+        });
+        const accessVersion = computeTimelineAccessVersion(
+          effectiveProject.id,
+          role,
+          wsAdmin,
+          allComments,
+        );
+
+        let cursorRow: Awaited<
+          ReturnType<TransactionRepositories["taskTimeline"]["findCursorByToken"]>
+        > = null;
+        if (options?.cursor !== undefined) {
+          cursorRow = await repos.taskTimeline.findCursorByToken(options.cursor);
+          if (!cursorRow || cursorRow.expiresAt <= nowIso) {
+            return fail(410, "CURSOR_EXPIRED", "error.notFound");
+          }
+          if (
+            cursorRow.workspaceId !== effectiveProject.workspaceId ||
+            cursorRow.taskId !== task.id ||
+            cursorRow.viewerUserId !== actor.userId ||
+            cursorRow.filterJson !== canonicalFilterJson
+          ) {
+            return fail(400, "CONTRACT_INVALID", "error.validation");
+          }
+          if (cursorRow.accessVersion !== accessVersion) {
+            return fail(410, "CURSOR_EXPIRED", "error.notFound");
+          }
+        }
+
+        const allOutboxEvents = await repos.outbox.listByWorkspace(
+          effectiveProject.workspaceId,
+        );
+        const relevantEvents = allOutboxEvents.filter((event) => {
+          if (
+            event.eventType === "inbox.created" ||
+            event.eventType === "inbox.updated" ||
+            event.eventType.endsWith(".denied") ||
+            TIMELINE_EXCLUDED_COMMENT_EVENTS.has(event.eventType)
+          ) {
+            return false;
+          }
+          if (event.targetType === "task" && event.targetId === task.id) {
+            return true;
+          }
+          return event.payload.taskId === task.id;
+        });
+
+        const userIdsToResolve: UserId[] = [];
+        for (const comment of allComments) {
+          if (comment.deletedAt === null) {
+            userIdsToResolve.push(comment.authorUserId);
+          }
+        }
+        for (const event of relevantEvents) {
+          if (event.actorUserId) {
+            userIdsToResolve.push(event.actorUserId);
+          }
+        }
+        const names = await userDisplayNames(repos, userIdsToResolve);
+
+        const scope: TimelineScope = {
+          tenantId: effectiveProject.workspaceId,
+          subject: { type: "task", id: task.id },
+        };
+
+        type RankedTimelineEntry = {
+          sortKey: string;
+          entry: TimelineEntry;
+        };
+
+        const ranked: RankedTimelineEntry[] = [];
+
+        for (const comment of allComments) {
+          const recordedAt = toStrictUtcIso(comment.createdAt);
+          const sortKey = `${recordedAt}|${comment.id}`;
+          if (comment.deletedAt !== null) {
+            ranked.push({
+              sortKey,
+              entry: {
+                schemaVersion: 1,
+                id: comment.id,
+                scope,
+                projectionVersion: comment.version,
+                family: "comment",
+                eventType: "comment.created",
+                recordedAt,
+                audience: "participants",
+                actor: { kind: "system", label: "System" },
+                summary: "Deleted",
+                source: { name: "prood.comments" },
+                contentState: "deleted",
+              },
+            });
+          } else {
+            ranked.push({
+              sortKey,
+              entry: buildVisibleCommentTimelineEntry({
+                id: comment.id,
+                scope,
+                projectionVersion: comment.version,
+                recordedAt,
+                authorUserId: comment.authorUserId,
+                authorLabel:
+                  names.get(comment.authorUserId) ?? comment.authorUserId,
+                body: comment.body,
+              }),
+            });
+          }
+        }
+
+        for (const event of relevantEvents) {
+          const recordedAt = toStrictUtcIso(event.occurredAt);
+          const sortKey = `${recordedAt}|${event.eventId}`;
+          const eventType = isValidTimelineIdentifier(event.eventType)
+            ? event.eventType
+            : "task.activity";
+          ranked.push({
+            sortKey,
+            entry: {
+              schemaVersion: 1,
+              id: event.eventId,
+              scope,
+              projectionVersion: 1,
+              family: "activity",
+              eventType,
+              recordedAt,
+              audience: "participants",
+              actor: event.actorUserId
+                ? {
+                    kind: "user",
+                    id: event.actorUserId,
+                    label: safeActorLabel(
+                      names.get(event.actorUserId),
+                      event.actorUserId,
+                    ),
+                  }
+                : { kind: "system", label: "System" },
+              summary: safeTimelineSummary(
+                event.action || event.eventType,
+                "Activity",
+              ),
+              source: {
+                name: "prood.activity",
+                eventId: event.eventId,
+              },
+              contentState: "visible",
+              content: {
+                kind: "activity",
+              },
+            },
+          });
+        }
+
+        ranked.sort((a, b) =>
+          a.sortKey === b.sortKey ? 0 : a.sortKey < b.sortKey ? 1 : -1,
+        );
+
+        const filtered = eventTypeFilterSet
+          ? ranked.filter((item) => eventTypeFilterSet.has(item.entry.eventType))
+          : ranked;
+
+        const upperSortKey = cursorRow
+          ? cursorRow.upperSortKey
+          : (filtered[0]?.sortKey ?? "");
+        const windowed = cursorRow
+          ? filtered.filter(
+              (item) =>
+                item.sortKey <= cursorRow.upperSortKey &&
+                item.sortKey < cursorRow.lastSortKey,
+            )
+          : filtered;
+
+        const canWrite = canWriteProjectTasks(role);
+        const capabilities = {
+          commentAudiences: canWrite ? (["participants"] as const) : ([] as const),
+          maxCommentBytes: canWrite ? LIMITS.plainTextBytesMax : 0,
+        };
+        const viewId = cursorRow ? cursorRow.viewId : `view_${generateOpaqueToken(12)}`;
+
+        const emitted: RankedTimelineEntry[] = [];
+        const baseEnvelopeBytes = utf8ByteLength(
+          JSON.stringify({
+            scope,
+            viewId,
+            accessVersion,
+            entries: [],
+            nextCursor: "x".repeat(64),
+            capabilities,
+          }),
+        );
+        let currentPageBytes = baseEnvelopeBytes;
+        for (const candidate of windowed) {
+          if (emitted.length >= pageSize) {
+            break;
+          }
+          const entryBytes = utf8ByteLength(JSON.stringify(candidate.entry));
+          if (entryBytes > LIMITS.entryBytesMax) {
+            return fail(422, "CONTRACT_INVALID", "error.generic");
+          }
+          const addedBytes = entryBytes + (emitted.length > 0 ? 1 : 0);
+          if (
+            emitted.length > 0 &&
+            currentPageBytes + addedBytes > LIMITS.pageResponseBytesMax
+          ) {
+            break;
+          }
+          emitted.push(candidate);
+          currentPageBytes += addedBytes;
+        }
+
+        const hasMore = emitted.length < windowed.length;
+        let nextCursor: string | null = null;
+        if (hasMore && emitted.length > 0) {
+          const lastSortKey = emitted[emitted.length - 1]!.sortKey;
+          const token = generateOpaqueToken(32);
+          const expiresAt = toStrictUtcIso(
+            new Date(nowDate.getTime() + TIMELINE_CURSOR_TTL_MS).toISOString(),
+          );
+          await repos.taskTimeline.deleteExpiredCursors(nowIso);
+          await repos.taskTimeline.createCursor({
+            token,
+            workspaceId: effectiveProject.workspaceId,
+            taskId: task.id,
+            viewerUserId: actor.userId,
+            viewId,
+            accessVersion,
+            filterJson: canonicalFilterJson,
+            upperSortKey,
+            lastSortKey,
+            expiresAt,
+            createdAt: nowIso,
+          });
+          nextCursor = token;
+        }
+
+        const page: TimelinePage = {
+          scope,
+          viewId,
+          accessVersion,
+          entries: emitted.map((item) => item.entry),
+          nextCursor,
+          capabilities: {
+            commentAudiences: [...capabilities.commentAudiences],
+            maxCommentBytes: capabilities.maxCommentBytes,
+          },
+        };
+
+        const validated = validateTimelinePage(page, { expectedScope: scope });
+        if (!validated.ok) {
+          return fail(422, "CONTRACT_INVALID", "error.generic");
+        }
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            page,
+          },
+        };
+      });
+    },
+
+    async submitTaskTimelineComment(
+      actor: AuditActorContext,
+      taskRef: string,
+      input: SubmitTaskTimelineCommentRequest & Record<string, unknown>,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskTimelineSubmissionResponse & { idempotentReplay?: boolean }>> {
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const allowedTopKeys = new Set(["submissionId", "audience", "body"]);
+      for (const key of Object.keys(input)) {
+        if (!allowedTopKeys.has(key)) {
+          return fail(422, "CONTRACT_INVALID", "error.validation");
+        }
+      }
+      if (!isValidTimelineIdentifier(input.submissionId)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (input.audience !== "participants" && input.audience !== "internal") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (!isPlainObject(input.body)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const allowedBodyKeys = new Set(["format", "text"]);
+      for (const key of Object.keys(input.body)) {
+        if (!allowedBodyKeys.has(key)) {
+          return fail(422, "CONTRACT_INVALID", "error.validation");
+        }
+      }
+      if (input.body.format !== "plain" || typeof input.body.text !== "string") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      const submissionId = input.submissionId;
+      const audience = input.audience;
+      const normalizedText = normalizeTimelineCommentText(input.body.text);
+      if (
+        normalizedText.trim().length === 0 ||
+        utf8ByteLength(normalizedText) > LIMITS.plainTextBytesMax ||
+        !fitsTimelineCommentEntryLimit(normalizedText)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      for (
+        let attempt = 0;
+        attempt < MAX_IDEMPOTENCY_RACE_RETRIES + 2;
+        attempt += 1
+      ) {
+        try {
+          return await trackedUow.run(async (repos) => {
+            const loaded = await loadReadableTask<
+              TaskTimelineSubmissionResponse & { idempotentReplay?: boolean }
+            >(
+              repos,
+              actor,
+              taskRef,
+              "task.comment.create.denied",
+              "task.comment.create",
+              options,
+            );
+            if (!loaded.ok) {
+              return loaded.result;
+            }
+            const { task, effectiveProject, role } = loaded.ctx;
+            if (!canWriteProjectTasks(role)) {
+              await recordDenied(repos, actor, {
+                workspaceId: effectiveProject.workspaceId,
+                projectId: effectiveProject.id,
+                taskId: task.id,
+                eventType: "task.comment.create.denied",
+                action: "task.comment.create",
+              });
+              return fail(403, "FORBIDDEN", "error.forbidden");
+            }
+            if (!actor.userId) {
+              return fail(401, "UNAUTHORIZED", "error.unauthorized");
+            }
+            if (audience !== "participants") {
+              await recordDenied(repos, actor, {
+                workspaceId: effectiveProject.workspaceId,
+                projectId: effectiveProject.id,
+                taskId: task.id,
+                eventType: "task.comment.create.denied",
+                action: "task.comment.create",
+              });
+              return fail(403, "FORBIDDEN", "error.forbidden");
+            }
+
+            const scope: TimelineScope = {
+              tenantId: effectiveProject.workspaceId,
+              subject: { type: "task", id: task.id },
+            };
+            const fingerprint = canonicalizeIdempotencyPayload({
+              workspaceId: effectiveProject.workspaceId,
+              taskId: task.id,
+              audience,
+              bodyFormat: "plain",
+              text: normalizedText,
+            });
+
+            const existing = await repos.taskTimeline.findSubmission(
+              effectiveProject.workspaceId,
+              actor.userId,
+              submissionId,
+            );
+            if (existing) {
+              if (
+                existing.taskId !== task.id ||
+                existing.requestFingerprint !== fingerprint
+              ) {
+                return fail(
+                  409,
+                  "IDEMPOTENCY_CONFLICT",
+                  "error.idempotencyConflict",
+                );
+              }
+              const submission: TimelineSubmissionStatus =
+                existing.status === "committed" &&
+                existing.commentId !== null &&
+                existing.committedAt !== null
+                  ? {
+                      status: "committed",
+                      receipt: {
+                        submissionId: existing.submissionId,
+                        scope,
+                        entryId: existing.commentId,
+                        committedAt: toStrictUtcIso(existing.committedAt),
+                        projection: "ready",
+                      },
+                    }
+                  : {
+                      status: "rejected",
+                      code: existing.rejectedCode ?? "REJECTED",
+                      message:
+                        existing.rejectedMessage ?? "Comment submission rejected.",
+                    };
+              return {
+                ok: true,
+                data: {
+                  contractVersion: CONTRACT_VERSION,
+                  submission,
+                  idempotentReplay: true,
+                },
+              };
+            }
+
+            const mentionedUserIds = await resolveMentionedUsersInTx(
+              repos,
+              effectiveProject.workspaceId,
+              effectiveProject,
+              normalizedText,
+            );
+            const nowIso = toStrictUtcIso(deps.clock.now().toISOString());
+            const comment = await repos.taskComments.create({
+              id: deps.idGenerator.next("cmt"),
+              workspaceId: effectiveProject.workspaceId,
+              taskId: task.id,
+              authorUserId: actor.userId,
+              body: normalizedText,
+              mentionedUserIds,
+              createdAt: nowIso,
+            });
+
+            const inserted = await repos.taskTimeline.createSubmissionIfAbsent({
+              workspaceId: effectiveProject.workspaceId,
+              actorUserId: actor.userId,
+              submissionId,
+              taskId: task.id,
+              audience,
+              bodyFormat: "plain",
+              requestFingerprint: fingerprint,
+              status: "committed",
+              commentId: comment.id,
+              committedAt: nowIso,
+              rejectedCode: null,
+              rejectedMessage: null,
+              createdAt: nowIso,
+            });
+            if (!inserted) {
+              throw new IdempotencyRaceRollbackError();
+            }
+
+            await appendOutbox(repos, {
+              workspaceId: effectiveProject.workspaceId,
+              projectId: effectiveProject.id,
+              eventType: "task.comment.created",
+              action: "task.comment.create",
+              outcome: "succeeded",
+              actor,
+              targetType: "comment",
+              targetId: comment.id,
+              reasonCode: null,
+              payload: {
+                taskId: task.id,
+                commentId: comment.id,
+                taskVersion: task.version,
+                commentVersion: comment.version,
+                mentionedUserIds,
+                bodyPreview: preview(normalizedText),
+              },
+            });
+
+            await createInboxItemsInTx(
+              repos,
+              actor,
+              mentionedUserIds.map((recipientUserId) => ({
+                workspaceId: effectiveProject.workspaceId,
+                projectId: effectiveProject.id,
+                recipientUserId,
+                kind: "mention" as const,
+                taskId: task.id,
+                commentId: comment.id,
+                approvalId: null,
+                title: `Mentioned in ${task.title}`,
+                bodyPreview: preview(normalizedText),
+              })),
+            );
+
+            const submission: TimelineSubmissionStatus = {
+              status: "committed",
+              receipt: {
+                submissionId,
+                scope,
+                entryId: comment.id,
+                committedAt: nowIso,
+                projection: "ready",
+              },
+            };
+
+            const validated = validateSubmissionStatus(submission, {
+              expectedScope: scope,
+              expectedSubmissionId: submissionId,
+            });
+            if (!validated.ok) {
+              return fail(422, "CONTRACT_INVALID", "error.generic");
+            }
+
+            return {
+              ok: true,
+              data: {
+                contractVersion: CONTRACT_VERSION,
+                submission,
+                idempotentReplay: false,
+              },
+            };
+          });
+        } catch (error) {
+          if (error instanceof IdempotencyRaceRollbackError) {
+            continue;
+          }
+          throw error;
+        }
+      }
+      throw new Error("Idempotency race retry budget exceeded");
+    },
+
+    async getTaskTimelineSubmissionStatus(
+      actor: AuditActorContext,
+      taskRef: string,
+      submissionId: string,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<TaskTimelineSubmissionResponse>> {
+      if (!isValidTimelineIdentifier(submissionId)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      return runReadWithTaskAccess<TaskTimelineSubmissionResponse>(
+        actor,
+        taskRef,
+        "task.timeline.submission.read.denied",
+        "task.timeline.submission.get",
+        options,
+        async (repos, ctx) => {
+          if (!actor.userId) {
+            return fail(401, "UNAUTHORIZED", "error.unauthorized");
+          }
+          const { task, effectiveProject } = ctx;
+          const scope: TimelineScope = {
+            tenantId: effectiveProject.workspaceId,
+            subject: { type: "task", id: task.id },
+          };
+          const record = await repos.taskTimeline.findSubmission(
+            effectiveProject.workspaceId,
+            actor.userId,
+            submissionId,
+          );
+          if (!record || record.taskId !== task.id) {
+            return {
+              ok: true,
+              data: {
+                contractVersion: CONTRACT_VERSION,
+                submission: { status: "unknown" },
+              },
+            };
+          }
+          const submission: TimelineSubmissionStatus =
+            record.status === "committed" &&
+            record.commentId !== null &&
+            record.committedAt !== null
+              ? {
+                  status: "committed",
+                  receipt: {
+                    submissionId: record.submissionId,
+                    scope,
+                    entryId: record.commentId,
+                    committedAt: toStrictUtcIso(record.committedAt),
+                    projection: "ready",
+                  },
+                }
+              : {
+                  status: "rejected",
+                  code: record.rejectedCode ?? "REJECTED",
+                  message:
+                    record.rejectedMessage ?? "Comment submission rejected.",
+                };
+          return {
+            ok: true,
+            data: {
+              contractVersion: CONTRACT_VERSION,
+              submission,
             },
           };
         },

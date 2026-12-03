@@ -58,7 +58,7 @@ export type WorkUseCaseResult<T> =
   | { ok: true; data: T }
   | {
       ok: false;
-      status: 400 | 401 | 403 | 404 | 409;
+      status: 400 | 401 | 403 | 404 | 409 | 410 | 422;
       code: ApiErrorCode;
       messageKey: string;
       currentVersion?: number;
@@ -83,7 +83,7 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
 }
 
 export function fail<T>(
-  status: 400 | 401 | 403 | 404 | 409,
+  status: 400 | 401 | 403 | 404 | 409 | 410 | 422,
   code: ApiErrorCode,
   messageKey: string,
   extra?: { currentVersion?: number },

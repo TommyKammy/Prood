@@ -16,6 +16,7 @@
     { "path": "packages/integrations/storage" },
     { "path": "packages/features/dashboard" },
     { "path": "packages/features/knowledge" },
+    { "path": "packages/features/task-timeline" },
     { "path": "packages/features/timeline" },
     { "path": "packages/features/workbench" },
     { "path": "apps/worker" },

@@ -12,6 +12,11 @@ import type {
   UserId,
   WorkspaceId,
 } from "@prood/domain";
+import type {
+  Audience,
+  SubmissionStatus,
+  TimelinePage,
+} from "@timelinekit/core";
 import type { CONTRACT_VERSION } from "./index.js";
 import type { ProjectDto, TaskDto } from "./index.js";
 
@@ -115,6 +120,25 @@ export interface TaskActivityResponse {
   contractVersion: typeof CONTRACT_VERSION;
   taskId: TaskPublicId;
   items: TaskActivityItemDto[];
+}
+
+export interface TaskTimelineListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  page: TimelinePage;
+}
+
+export interface SubmitTaskTimelineCommentRequest {
+  submissionId: string;
+  audience: Audience;
+  body: {
+    format: "plain";
+    text: string;
+  };
+}
+
+export interface TaskTimelineSubmissionResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  submission: SubmissionStatus;
 }
 
 export interface InboxItemDto {

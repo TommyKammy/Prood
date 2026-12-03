@@ -1,0 +1,21 @@
+{
+  "name": "@prood/feature-task-timeline",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./browser": {
+      "types": "./dist/browser/index.d.ts",
+      "default": "./dist/browser/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@prood/contracts": "workspace:*",
+    "@prood/domain": "workspace:*",
+    "@timelinekit/core": "file:../../vendor/timelinekit-core-0.0.0.tgz",
+    "@timelinekit/element": "file:../../vendor/timelinekit-element-0.0.0.tgz"
+  }
+}

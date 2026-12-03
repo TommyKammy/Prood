@@ -13,6 +13,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@prood/domain": "workspace:*"
+    "@prood/domain": "workspace:*",
+    "@timelinekit/core": "file:../vendor/timelinekit-core-0.0.0.tgz"
   }
 }
