@@ -859,9 +859,10 @@ describe(`P1-01 Prood unified inbox (D1), manual-path guard, and backup/restore 
     );
     expect(persistedOp?.state).toBe("stale");
 
-    // 2. Concurrent executeOperation calls reusing the same commandId with different
-    // fingerprints resolve cleanly without throwing UNIQUE_VIOLATION, and publish
-    // a task.updated realtime event on commit.
+    // 2. Concurrent identical executeOperation calls reusing the same commandId
+    // resolve deterministically to one commit + one replay (never throw UNIQUE_VIOLATION),
+    // a subsequent conflicting fingerprint gets conflict, and a task.updated realtime event
+    // is emitted on commit.
     const raceOp = await makeApproved(task2.data.task.id, "2027-04-15");
     let notified = 0;
     const unsub = realtimeHub.subscribe(wsId, () => {
@@ -882,13 +883,24 @@ describe(`P1-01 Prood unified inbox (D1), manual-path guard, and backup/restore 
         actor: reqId,
         commandId: "race-exec-key",
         operationId: raceOp.id,
-        expectedRecordVersion: task2.data.task.version + 99,
+        expectedRecordVersion: task2.data.task.version,
       }),
     ]);
-    expect(raceOutcomes.map((o) => o.status).sort()).toEqual([
-      "committed",
-      "rejected",
-    ]);
+    expect(raceOutcomes.every((o) => o.status === "committed")).toBe(true);
+    expect(
+      raceOutcomes
+        .map((o) => (o.status === "committed" ? o.replayed : null))
+        .sort(),
+    ).toEqual([false, true]);
+    expect(
+      await workflowApprovals.executeOperation({
+        tenantId: wsId,
+        actor: reqId,
+        commandId: "race-exec-key",
+        operationId: raceOp.id,
+        expectedRecordVersion: task2.data.task.version + 99,
+      }),
+    ).toEqual({ status: "rejected", reason: "conflict" });
     expect(notified).toBeGreaterThanOrEqual(1);
 
     const taskUpdatedEvents = await db.kysely
@@ -899,5 +911,81 @@ describe(`P1-01 Prood unified inbox (D1), manual-path guard, and backup/restore 
       .where("target_id", "=", task2.data.task.id)
       .execute();
     expect(taskUpdatedEvents).toHaveLength(1);
+
+    // 3. Date-range validation: moving startOn past an earlier requestedDueOn while
+    // pending causes executeOperation to reject with conflict without mutating the task.
+    const task3 = await work.createTask(reqActor, proj.data.project.id, {
+      title: "Range Check Task",
+      startOn: "2027-03-01",
+      dueOn: "2027-03-31",
+    });
+    if (!task3.ok) throw new Error("expected task3");
+    const rangeOp = await makeApproved(task3.data.task.id, "2027-03-15");
+    const movedStart = await work.updateTask(
+      reqActor,
+      task3.data.task.id,
+      { startOn: "2027-03-20", expectedVersion: task3.data.task.version },
+      { workspaceId: wsId, requireExpectedVersion: true },
+    );
+    expect(movedStart.ok).toBe(true);
+    if (!movedStart.ok) throw new Error("expected movedStart");
+
+    const rangeOutcome = await workflowApprovals.executeOperation({
+      tenantId: wsId,
+      actor: reqId,
+      commandId: "range-check-cmd",
+      operationId: rangeOp.id,
+      expectedRecordVersion: movedStart.data.task.version,
+    });
+    expect(rangeOutcome).toEqual({ status: "rejected", reason: "conflict" });
+    const task3After = await db.uow.run((repos) =>
+      repos.tasks.findById(task3.data.task.id),
+    );
+    expect(task3After?.dueOn).toBe("2027-03-31");
+    expect(task3After?.startOn).toBe("2027-03-20");
+
+    // 4. Serialized race between ApprovalPort.create and cancelOperation(withdrawn):
+    // withdrawal must never leave an orphaned pending approval on a canceled operation.
+    const withdrawRaceOp = await workflowApprovals.openOperation({
+      workspaceId: wsId,
+      taskId: task3.data.task.id,
+      requesterUserId: reqId,
+      requestedDueOn: "2027-04-10",
+    });
+    const [createRes, cancelRes] = await Promise.all([
+      port.create(
+        {
+          tenantId: wsId,
+          operationId: withdrawRaceOp.id,
+          approvalStepId: "manager",
+          occurrence: 1,
+          policyId: "single",
+          policyRevision: 1,
+          runId: "r-race",
+          nodeId: "n-race",
+        },
+        `race-create:${withdrawRaceOp.id}`,
+        signal(),
+      ),
+      workflowApprovals.cancelOperation({
+        tenantId: wsId,
+        actor: reqId,
+        commandId: `race-withdraw:${withdrawRaceOp.id}`,
+        operationId: withdrawRaceOp.id,
+        reason: "withdrawn",
+      }),
+    ]);
+    expect(cancelRes).toEqual({ status: "canceled", replayed: false });
+    if (createRes.status === "created") {
+      expect(await port.query(createRes.requestId, signal())).toMatchObject({
+        status: "terminal",
+        decision: { result: "canceled" },
+      });
+    } else {
+      expect(createRes).toEqual({
+        status: "rejected",
+        reason: "operation_closed",
+      });
+    }
   });
 });

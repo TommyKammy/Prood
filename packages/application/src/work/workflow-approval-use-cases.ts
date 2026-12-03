@@ -6,6 +6,7 @@ import {
   canonicalCancelOperationFingerprint,
   canonicalExecuteCommandFingerprint,
   fromWorkflowApprovalResult,
+  isValidTaskDateRange,
   isValidWorkflowApprovalAnswer,
   isValidWorkflowApprovalId,
   isValidWorkflowApprovalMode,
@@ -660,7 +661,7 @@ export function createWorkflowApprovalUseCases(
                 }
 
                 const operation =
-                  await repos.approvalOperations.findByWorkspaceAndId(
+                  await repos.approvalOperations.findByWorkspaceAndIdForUpdate(
                     workspaceId,
                     request.operationId,
                   );
@@ -1512,6 +1513,10 @@ export function createWorkflowApprovalUseCases(
 
               if (task.version !== command.expectedRecordVersion) {
                 return saveAndRefuse("stale_version");
+              }
+
+              if (!isValidTaskDateRange(task.startOn, operation.requestedDueOn)) {
+                return saveAndRefuse("conflict");
               }
 
               const updatedTask = await repos.tasks.update(task.id, {
