@@ -1514,6 +1514,12 @@ export interface InboxItemRepository {
     recipientUserId: UserId;
     readAt: string;
   }): Promise<number>;
+  markReadByIds(input: {
+    workspaceId: WorkspaceId;
+    recipientUserId: UserId;
+    ids: readonly InboxItemId[];
+    readAt: string;
+  }): Promise<number>;
 }
 
 export interface TransactionRepositories {

@@ -127,6 +127,88 @@ export function createCollaborationUseCases(
     resolveTaskRefInTx,
   } = runtime;
 
+  function runRead<T>(
+    fn: (repos: TransactionRepositories) => Promise<T>,
+  ): Promise<T> {
+    return deps.uow.runReadOnly
+      ? deps.uow.runReadOnly(fn)
+      : deps.uow.run(fn);
+  }
+
+  async function runReadWithTaskAccess<T>(
+    actor: AuditActorContext,
+    taskRef: string,
+    eventType: string,
+    action: string,
+    options: { workspaceId?: WorkspaceId } | undefined,
+    handler: (
+      repos: TransactionRepositories,
+      ctx: ResolvedTaskContext,
+    ) => Promise<WorkUseCaseResult<T>>,
+  ): Promise<WorkUseCaseResult<T>> {
+    const readResult = await runRead<
+      | { kind: "result"; result: WorkUseCaseResult<T> }
+      | {
+          kind: "denied";
+          result: WorkUseCaseResult<T>;
+          denied: {
+            workspaceId: WorkspaceId;
+            projectId: ProjectId;
+            taskId: TaskPublicId;
+          };
+        }
+    >(async (repos) => {
+      const resolved = await resolveTaskRefInTx<T>(
+        repos,
+        actor,
+        taskRef,
+        options,
+      );
+      if (!resolved.found) {
+        if (resolved.deniedTarget) {
+          return {
+            kind: "denied",
+            result: resolved.failure,
+            denied: {
+              workspaceId: resolved.deniedTarget.effectiveProject.workspaceId,
+              projectId: resolved.deniedTarget.effectiveProject.id,
+              taskId: resolved.deniedTarget.task.id,
+            },
+          };
+        }
+        return { kind: "result", result: resolved.failure };
+      }
+      if (!canReadProject(resolved.ctx.role)) {
+        return {
+          kind: "denied",
+          result: fail(404, "NOT_FOUND", "error.notFound"),
+          denied: {
+            workspaceId: resolved.ctx.effectiveProject.workspaceId,
+            projectId: resolved.ctx.effectiveProject.id,
+            taskId: resolved.ctx.task.id,
+          },
+        };
+      }
+      return {
+        kind: "result",
+        result: await handler(repos, resolved.ctx),
+      };
+    });
+
+    if (readResult.kind === "denied") {
+      await trackedUow.run(async (repos) => {
+        await recordDenied(repos, actor, {
+          workspaceId: readResult.denied.workspaceId,
+          projectId: readResult.denied.projectId,
+          taskId: readResult.denied.taskId,
+          eventType,
+          action,
+        });
+      });
+    }
+    return readResult.result;
+  }
+
   async function userDisplayNames(
     repos: TransactionRepositories,
     ids: readonly UserId[],
@@ -805,27 +887,23 @@ export function createCollaborationUseCases(
       taskRef: string,
       options?: { workspaceId?: WorkspaceId },
     ): Promise<WorkUseCaseResult<TaskCommentListResponse>> {
-      return trackedUow.run(async (repos) => {
-        const loaded = await loadReadableTask<TaskCommentListResponse>(
-          repos,
-          actor,
-          taskRef,
-          "task.comment.read.denied",
-          "task.comment.list",
-          options,
-        );
-        if (!loaded.ok) {
-          return loaded.result;
-        }
-        const records = await repos.taskComments.listByTask(loaded.ctx.task.id);
-        return {
-          ok: true,
-          data: {
-            contractVersion: CONTRACT_VERSION,
-            comments: await toCommentDtos(repos, records),
-          },
-        };
-      });
+      return runReadWithTaskAccess(
+        actor,
+        taskRef,
+        "task.comment.read.denied",
+        "task.comment.list",
+        options,
+        async (repos, ctx) => {
+          const records = await repos.taskComments.listByTask(ctx.task.id);
+          return {
+            ok: true,
+            data: {
+              contractVersion: CONTRACT_VERSION,
+              comments: await toCommentDtos(repos, records),
+            },
+          };
+        },
+      );
     },
 
     async createTaskComment(
@@ -1275,27 +1353,23 @@ export function createCollaborationUseCases(
       taskRef: string,
       options?: { workspaceId?: WorkspaceId },
     ): Promise<WorkUseCaseResult<TaskApprovalListResponse>> {
-      return trackedUow.run(async (repos) => {
-        const loaded = await loadReadableTask<TaskApprovalListResponse>(
-          repos,
-          actor,
-          taskRef,
-          "task.approval.read.denied",
-          "task.approval.list",
-          options,
-        );
-        if (!loaded.ok) {
-          return loaded.result;
-        }
-        const records = await repos.taskApprovals.listByTask(loaded.ctx.task.id);
-        return {
-          ok: true,
-          data: {
-            contractVersion: CONTRACT_VERSION,
-            approvals: await toApprovalDtos(repos, records),
-          },
-        };
-      });
+      return runReadWithTaskAccess(
+        actor,
+        taskRef,
+        "task.approval.read.denied",
+        "task.approval.list",
+        options,
+        async (repos, ctx) => {
+          const records = await repos.taskApprovals.listByTask(ctx.task.id);
+          return {
+            ok: true,
+            data: {
+              contractVersion: CONTRACT_VERSION,
+              approvals: await toApprovalDtos(repos, records),
+            },
+          };
+        },
+      );
     },
 
     async requestTaskApproval(
@@ -1790,84 +1864,80 @@ export function createCollaborationUseCases(
       taskRef: string,
       options?: { workspaceId?: WorkspaceId },
     ): Promise<WorkUseCaseResult<TaskActivityResponse>> {
-      return trackedUow.run(async (repos) => {
-        const loaded = await loadReadableTask<TaskActivityResponse>(
-          repos,
-          actor,
-          taskRef,
-          "task.activity.read.denied",
-          "task.activity.list",
-          options,
-        );
-        if (!loaded.ok) {
-          return loaded.result;
-        }
-        const { task, effectiveProject } = loaded.ctx;
-        const allEvents = await repos.outbox.listByWorkspace(
-          effectiveProject.workspaceId,
-        );
-        const relevant = allEvents.filter((event) => {
-          if (
-            event.eventType === "inbox.created" ||
-            event.eventType === "inbox.updated" ||
-            event.eventType.endsWith(".denied")
-          ) {
-            return false;
-          }
-          if (
-            event.targetType === "task" &&
-            event.targetId === task.id
-          ) {
-            return true;
-          }
-          return event.payload.taskId === task.id;
-        });
-        relevant.sort((a, b) =>
-          a.occurredAt !== b.occurredAt
-            ? a.occurredAt < b.occurredAt
-              ? 1
-              : -1
-            : a.id < b.id
-              ? 1
-              : a.id > b.id
-                ? -1
-                : 0,
-        );
-        const page = relevant.slice(0, 200);
-        const actorIds = page
-          .map((event) => event.actorUserId)
-          .filter((id): id is UserId => id !== null);
-        const names = await userDisplayNames(repos, actorIds);
-        const items: TaskActivityItemDto[] = page.map((event) => ({
-          id: event.eventId,
-          eventId: event.eventId,
-          eventType: event.eventType,
-          action: event.action,
-          actorUserId: event.actorUserId,
-          actorDisplayName: event.actorUserId
-            ? (names.get(event.actorUserId) ?? null)
-            : null,
-          targetType: event.targetType,
-          targetId: event.targetId,
-          details: sanitizeActivityDetails(event.payload),
-          occurredAt: event.occurredAt,
-        }));
-        return {
-          ok: true,
-          data: {
-            contractVersion: CONTRACT_VERSION,
-            taskId: task.id,
-            items,
-          },
-        };
-      });
+      return runReadWithTaskAccess(
+        actor,
+        taskRef,
+        "task.activity.read.denied",
+        "task.activity.list",
+        options,
+        async (repos, ctx) => {
+          const { task, effectiveProject } = ctx;
+          const allEvents = await repos.outbox.listByWorkspace(
+            effectiveProject.workspaceId,
+          );
+          const relevant = allEvents.filter((event) => {
+            if (
+              event.eventType === "inbox.created" ||
+              event.eventType === "inbox.updated" ||
+              event.eventType.endsWith(".denied")
+            ) {
+              return false;
+            }
+            if (
+              event.targetType === "task" &&
+              event.targetId === task.id
+            ) {
+              return true;
+            }
+            return event.payload.taskId === task.id;
+          });
+          relevant.sort((a, b) =>
+            a.occurredAt !== b.occurredAt
+              ? a.occurredAt < b.occurredAt
+                ? 1
+                : -1
+              : a.id < b.id
+                ? 1
+                : a.id > b.id
+                  ? -1
+                  : 0,
+          );
+          const page = relevant.slice(0, 200);
+          const actorIds = page
+            .map((event) => event.actorUserId)
+            .filter((id): id is UserId => id !== null);
+          const names = await userDisplayNames(repos, actorIds);
+          const items: TaskActivityItemDto[] = page.map((event) => ({
+            id: event.eventId,
+            eventId: event.eventId,
+            eventType: event.eventType,
+            action: event.action,
+            actorUserId: event.actorUserId,
+            actorDisplayName: event.actorUserId
+              ? (names.get(event.actorUserId) ?? null)
+              : null,
+            targetType: event.targetType,
+            targetId: event.targetId,
+            details: sanitizeActivityDetails(event.payload),
+            occurredAt: event.occurredAt,
+          }));
+          return {
+            ok: true,
+            data: {
+              contractVersion: CONTRACT_VERSION,
+              taskId: task.id,
+              items,
+            },
+          };
+        },
+      );
     },
 
     async listInbox(
       actor: AuditActorContext,
       workspaceId: WorkspaceId,
     ): Promise<WorkUseCaseResult<InboxListResponse>> {
-      return trackedUow.run(async (repos) => {
+      return runRead(async (repos) => {
         const context = await resolveWorkspaceContextInTx(
           repos,
           actor,
@@ -1906,7 +1976,7 @@ export function createCollaborationUseCases(
       if (!isValidEntityId("ibx", inboxItemId)) {
         return fail(404, "NOT_FOUND", "error.notFound");
       }
-      return trackedUow.run(async (repos) => {
+      return runRead(async (repos) => {
         const context = await resolveWorkspaceContextInTx(
           repos,
           actor,
@@ -2049,36 +2119,52 @@ export function createCollaborationUseCases(
         if (!actor.userId) {
           return fail(401, "UNAUTHORIZED", "error.unauthorized");
         }
-        const updatedCount = await repos.inboxItems.markAllRead({
-          workspaceId,
-          recipientUserId: actor.userId,
-          readAt: deps.clock.now().toISOString(),
-        });
-        await appendOutbox(repos, {
-          workspaceId,
-          projectId: null,
-          eventType: "inbox.updated",
-          action: "inbox.read_all",
-          outcome: "succeeded",
+        // Only mark currently visible unread items as read so revoked private
+        // project notifications are never mutated or leaked via updatedCount.
+        const visible = await visibleInboxItems(repos, actor, workspaceId);
+        const visibleUnreadIds = visible
+          .filter(({ record }) => record.readAt === null)
+          .map(({ record }) => record.id);
+        const updatedCount =
+          visibleUnreadIds.length > 0
+            ? await repos.inboxItems.markReadByIds({
+                workspaceId,
+                recipientUserId: actor.userId,
+                ids: visibleUnreadIds,
+                readAt: deps.clock.now().toISOString(),
+              })
+            : 0;
+        if (updatedCount > 0) {
+          await appendOutbox(repos, {
+            workspaceId,
+            projectId: null,
+            eventType: "inbox.updated",
+            action: "inbox.read_all",
+            outcome: "succeeded",
+            actor,
+            targetType: "workspace",
+            targetId: workspaceId,
+            reasonCode: null,
+            payload: {
+              recipientUserId: actor.userId,
+              updatedCount,
+            },
+          });
+        }
+        const remainingVisible = await visibleInboxItems(
+          repos,
           actor,
-          targetType: "workspace",
-          targetId: workspaceId,
-          reasonCode: null,
-          payload: {
-            recipientUserId: actor.userId,
-            updatedCount,
-          },
-        });
+          workspaceId,
+        );
         return {
           ok: true,
           data: {
             contractVersion: CONTRACT_VERSION,
             workspaceId,
             updatedCount,
-            unreadCount: await repos.inboxItems.countUnread(
-              workspaceId,
-              actor.userId,
-            ),
+            unreadCount: remainingVisible.filter(
+              ({ record }) => record.readAt === null,
+            ).length,
           },
         };
       });
@@ -2096,7 +2182,7 @@ export function createCollaborationUseCases(
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
-      return trackedUow.run(async (repos) => {
+      return runRead(async (repos) => {
         const context = await resolveWorkspaceContextInTx(
           repos,
           actor,
@@ -2136,7 +2222,7 @@ export function createCollaborationUseCases(
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
-      return trackedUow.run(async (repos) => {
+      return runRead(async (repos) => {
         const context = await resolveWorkspaceContextInTx(
           repos,
           actor,
@@ -2261,7 +2347,7 @@ export function createCollaborationUseCases(
       actor: AuditActorContext,
       workspaceId: WorkspaceId,
     ): Promise<WorkUseCaseResult<TrashListResponse>> {
-      return trackedUow.run(async (repos) => {
+      return runRead(async (repos) => {
         const context = await resolveWorkspaceContextInTx(
           repos,
           actor,
@@ -2283,7 +2369,11 @@ export function createCollaborationUseCases(
           deletedTasks.map((task) => task.id),
         );
         const projectCache = new Map<ProjectId, ProjectRecord | null>();
-        const items: TrashItemDto[] = [];
+        const visibleTasks: Array<{
+          task: TaskRecord;
+          project: ProjectRecord;
+          role: ProjectRole;
+        }> = [];
 
         for (const task of deletedTasks) {
           const project = await resolveTrashTaskProjectInTx(repos, task);
@@ -2292,9 +2382,26 @@ export function createCollaborationUseCases(
           }
           projectCache.set(project.id, project);
           const role = await resolveActorProjectRole(repos, actor.userId, project);
-          if (!canReadProject(role)) {
+          if (!canReadProject(role) || role === null) {
             continue;
           }
+          visibleTasks.push({ task, project, role });
+        }
+
+        const activeNamespaces =
+          visibleTasks.length > 0
+            ? await repos.issueKeys.findNamespacesByProjectIds(
+                Array.from(new Set(visibleTasks.map(({ project }) => project.id))),
+              )
+            : [];
+        const devProjectIds = new Set<ProjectId>(
+          activeNamespaces
+            .map((ns) => ns.projectId)
+            .filter((id): id is ProjectId => id !== null),
+        );
+
+        const items: TrashItemDto[] = [];
+        for (const { task, project, role } of visibleTasks) {
           const issueKey = issueKeys.get(task.id) ?? null;
           items.push({
             itemType: "task",
@@ -2303,9 +2410,10 @@ export function createCollaborationUseCases(
             projectId: project.id,
             projectName: project.name,
             title: task.title,
-            issueKey: issueKey
-              ? formatIssueKey(issueKey.currentPrefix, issueKey.issueNumber)
-              : null,
+            issueKey:
+              issueKey && devProjectIds.has(project.id)
+                ? formatIssueKey(issueKey.currentPrefix, issueKey.issueNumber)
+                : null,
             deletedAt: task.deletedAt!,
             canRestore: canWriteProjectTasks(role),
             canPurge: canWriteProjectTasks(role),

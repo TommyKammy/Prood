@@ -6873,6 +6873,37 @@ export function createKyselyRepositories(
       );
       return Number(result.numUpdatedRows ?? 0);
     },
+
+    async markReadByIds(input: {
+      workspaceId: WorkspaceId;
+      recipientUserId: UserId;
+      ids: readonly InboxItemId[];
+      readAt: string;
+    }): Promise<number> {
+      const uniqueIds = Array.from(new Set(input.ids));
+      if (uniqueIds.length === 0) {
+        return 0;
+      }
+      let totalUpdated = 0;
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const result = await runQuery(
+          () =>
+            executor
+              .updateTable("inbox_items")
+              .set({ read_at: input.readAt })
+              .where("workspace_id", "=", input.workspaceId)
+              .where("recipient_user_id", "=", input.recipientUserId)
+              .where("id", "in", chunk)
+              .where("read_at", "is", null)
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+        totalUpdated += Number(result.numUpdatedRows ?? 0);
+      }
+      return totalUpdated;
+    },
   };
 
   const taskDependencies: TaskDependencyRepository = {

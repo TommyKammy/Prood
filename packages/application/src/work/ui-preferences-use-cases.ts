@@ -298,6 +298,14 @@ async function loadLockedWritableProject<T>(
 export function createUiPreferencesUseCases(runtime: WorkRuntime) {
   const { deps, trackedUow, appendOutbox } = runtime;
 
+  function runRead<T>(
+    fn: (repos: TransactionRepositories) => Promise<T>,
+  ): Promise<T> {
+    return deps.uow.runReadOnly
+      ? deps.uow.runReadOnly(fn)
+      : deps.uow.run(fn);
+  }
+
   async function loadReadableProject<T>(
     repos: TransactionRepositories,
     actor: AuditActorContext,
@@ -324,7 +332,7 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
       if (!actor.userId) {
         return fail(401, "UNAUTHORIZED", "error.unauthorized");
       }
-      return trackedUow.run(async (repos) => {
+      return runRead(async (repos) => {
         const record = await repos.userUiPreferences.findByUserId(actor.userId!);
         return {
           ok: true,
@@ -451,7 +459,7 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
       actor: AuditActorContext,
       projectId: ProjectId,
     ): Promise<WorkUseCaseResult<ProjectViewTabListResponse>> {
-      return trackedUow.run(async (repos) => {
+      return runRead(async (repos) => {
         const loaded = await loadReadableProject<ProjectViewTabListResponse>(
           repos,
           actor,

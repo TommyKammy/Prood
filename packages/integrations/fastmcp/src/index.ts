@@ -21,8 +21,17 @@ import {
   MCP_REQUIRED_WHOAMI_SCOPE,
   MCP_WRITE_SCOPE,
   type ApiErrorCode,
+  type CreateNoteRequest,
+  type DeleteNoteRequest,
+  type DeleteNoteResponse,
+  type ListAttachmentsResponse,
+  type ListNoteRevisionsResponse,
+  type ListNotesResponse,
   type McpToolErrorPayload,
+  type NoteResponse,
   type ProjectViewTabFilterDto,
+  type RestoreNoteRevisionRequest,
+  type UpdateNoteRequest,
 } from "@prood/contracts";
 import {
   isValidEntityId,
@@ -39,6 +48,64 @@ const DEFAULT_SESSION_IDLE_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_ACTIVE_SESSIONS = 1000;
 const DEFAULT_MAX_SESSIONS_PER_PRINCIPAL = 20;
 
+export type McpPortResult<T> =
+  | { ok: true; status?: number; data: T }
+  | {
+      ok: false;
+      status: number;
+      code: ApiErrorCode;
+      messageKey: string;
+      currentVersion?: number;
+    };
+
+export interface KnowledgeMcpPort {
+  listNotes(
+    actor: AuditActorContext,
+    workspaceId: string,
+    options?: { projectId?: string | null; limit?: number },
+  ): Promise<McpPortResult<ListNotesResponse>>;
+  getNote(
+    actor: AuditActorContext,
+    noteId: string,
+  ): Promise<McpPortResult<NoteResponse>>;
+  createNote(
+    actor: AuditActorContext,
+    workspaceId: string,
+    input: CreateNoteRequest,
+    idempotencyKey?: string | null,
+  ): Promise<McpPortResult<NoteResponse>>;
+  updateNote(
+    actor: AuditActorContext,
+    noteId: string,
+    input: UpdateNoteRequest,
+    idempotencyKey?: string | null,
+  ): Promise<McpPortResult<NoteResponse>>;
+  deleteNote(
+    actor: AuditActorContext,
+    noteId: string,
+    input?: DeleteNoteRequest,
+    idempotencyKey?: string | null,
+  ): Promise<McpPortResult<DeleteNoteResponse>>;
+  listRevisions(
+    actor: AuditActorContext,
+    noteId: string,
+    limit?: number,
+  ): Promise<McpPortResult<ListNoteRevisionsResponse>>;
+  restoreRevision(
+    actor: AuditActorContext,
+    noteId: string,
+    input: RestoreNoteRevisionRequest,
+    idempotencyKey?: string | null,
+  ): Promise<McpPortResult<NoteResponse>>;
+}
+
+export interface AttachmentMcpPort {
+  listOwnerAttachments(
+    actor: AuditActorContext,
+    input: { ownerType: string; ownerId: string },
+  ): Promise<McpPortResult<ListAttachmentsResponse>>;
+}
+
 export interface ProodMcpServerDeps {
   resource: string;
   tokenVerifier: McpTokenVerifier;
@@ -46,6 +113,8 @@ export interface ProodMcpServerDeps {
   idGenerator: IdGenerator;
   clock: Clock;
   realtimeHub?: RealtimeHub;
+  knowledgeUseCases?: KnowledgeMcpPort;
+  attachmentUseCases?: AttachmentMcpPort;
   onWhoamiExecuted?: () => void;
   onAuthFailure?: (info: {
     path: string;
@@ -108,6 +177,14 @@ const TOOL_REQUIRED_SCOPES = new Map<string, readonly string[]>([
   ["list_inbox", [MCP_READ_SCOPE]],
   ["mark_inbox_read", [MCP_WRITE_SCOPE]],
   ["list_task_activity", [MCP_READ_SCOPE]],
+  ["list_notes", [MCP_READ_SCOPE]],
+  ["get_note", [MCP_READ_SCOPE]],
+  ["create_note", [MCP_WRITE_SCOPE]],
+  ["update_note", [MCP_WRITE_SCOPE]],
+  ["delete_note", [MCP_WRITE_SCOPE]],
+  ["list_note_revisions", [MCP_READ_SCOPE]],
+  ["restore_note_revision", [MCP_WRITE_SCOPE]],
+  ["list_attachments", [MCP_READ_SCOPE]],
 ]);
 
 const PROJECT_VIEW_KIND_SCHEMA = z.enum([
@@ -251,7 +328,9 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
     }
   }
 
-  function unwrapWorkResult<T>(result: WorkUseCaseResult<T>): string {
+  function unwrapWorkResult<T>(
+    result: WorkUseCaseResult<T> | McpPortResult<T>,
+  ): string {
     if (!result.ok) {
       throwMcpToolError(result.status, result.code, result.messageKey, {
         currentVersion: result.currentVersion,
@@ -1477,6 +1556,246 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
       return unwrapWorkResult(result);
     },
   });
+
+  if (deps.knowledgeUseCases) {
+    const knowledge = deps.knowledgeUseCases;
+
+    server.addTool({
+      name: "list_notes",
+      description:
+        "List active knowledge notes visible to the caller in a workspace, optionally scoped to a project or workspace root (projectId: null).",
+      parameters: z.object({
+        workspaceId: z.string().min(1),
+        projectId: z.string().min(1).nullable().optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+      }),
+      scopes: [MCP_READ_SCOPE],
+      annotations: {
+        readOnlyHint: true,
+        title: "List notes",
+      },
+      execute: async (args, context) => {
+        const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+        const result = await knowledge.listNotes(actor, args.workspaceId, {
+          ...(args.projectId !== undefined ? { projectId: args.projectId } : {}),
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+        });
+        return unwrapWorkResult(result);
+      },
+    });
+
+    server.addTool({
+      name: "get_note",
+      description:
+        "Get a knowledge note with its viewer-sanitized Nobita document JSON and current version.",
+      parameters: z.object({
+        noteId: z.string().min(1),
+      }),
+      scopes: [MCP_READ_SCOPE],
+      annotations: {
+        readOnlyHint: true,
+        title: "Get note",
+      },
+      execute: async (args, context) => {
+        const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+        const result = await knowledge.getNote(actor, args.noteId);
+        return unwrapWorkResult(result);
+      },
+    });
+
+    server.addTool({
+      name: "create_note",
+      description:
+        "Create a new knowledge note in a workspace or readable/writable project. Supports optional idempotencyKey.",
+      parameters: z.object({
+        workspaceId: z.string().min(1),
+        projectId: z.string().min(1).nullable().optional(),
+        title: z.string().max(500).optional(),
+        icon: z.string().max(32).nullable().optional(),
+        docJson: z.string().optional(),
+        idempotencyKey: z.string().min(1).max(255).optional(),
+      }),
+      scopes: [MCP_WRITE_SCOPE],
+      annotations: {
+        readOnlyHint: false,
+        title: "Create note",
+      },
+      execute: async (args, context) => {
+        const actor = await resolveMcpToolActor(
+          context.session,
+          MCP_WRITE_SCOPE,
+        );
+        const result = await knowledge.createNote(
+          actor,
+          args.workspaceId,
+          {
+            ...(args.projectId !== undefined
+              ? { projectId: args.projectId as ProjectId | null }
+              : {}),
+            ...(args.title !== undefined ? { title: args.title } : {}),
+            ...(args.icon !== undefined ? { icon: args.icon } : {}),
+            ...(args.docJson !== undefined ? { docJson: args.docJson } : {}),
+          },
+          args.idempotencyKey ?? null,
+        );
+        return unwrapWorkResult(result);
+      },
+    });
+
+    server.addTool({
+      name: "update_note",
+      description:
+        "Update a knowledge note using optimistic concurrency (expectedVersion). External image URLs are rejected per ADR-0004.",
+      parameters: z.object({
+        noteId: z.string().min(1),
+        expectedVersion: z.number().int().min(1),
+        title: z.string().max(500).optional(),
+        icon: z.string().max(32).nullable().optional(),
+        docJson: z.string().optional(),
+        idempotencyKey: z.string().min(1).max(255).optional(),
+      }),
+      scopes: [MCP_WRITE_SCOPE],
+      annotations: {
+        readOnlyHint: false,
+        title: "Update note",
+      },
+      execute: async (args, context) => {
+        const actor = await resolveMcpToolActor(
+          context.session,
+          MCP_WRITE_SCOPE,
+        );
+        const result = await knowledge.updateNote(
+          actor,
+          args.noteId,
+          {
+            expectedVersion: args.expectedVersion,
+            ...(args.title !== undefined ? { title: args.title } : {}),
+            ...(args.icon !== undefined ? { icon: args.icon } : {}),
+            ...(args.docJson !== undefined ? { docJson: args.docJson } : {}),
+          },
+          args.idempotencyKey ?? null,
+        );
+        return unwrapWorkResult(result);
+      },
+    });
+
+    server.addTool({
+      name: "delete_note",
+      description:
+        "Soft-delete a knowledge note into Trash. Supports optional expectedVersion and idempotencyKey.",
+      parameters: z.object({
+        noteId: z.string().min(1),
+        expectedVersion: z.number().int().min(1).optional(),
+        idempotencyKey: z.string().min(1).max(255).optional(),
+      }),
+      scopes: [MCP_WRITE_SCOPE],
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        title: "Delete note",
+      },
+      execute: async (args, context) => {
+        const actor = await resolveMcpToolActor(
+          context.session,
+          MCP_WRITE_SCOPE,
+        );
+        const result = await knowledge.deleteNote(
+          actor,
+          args.noteId,
+          {
+            ...(args.expectedVersion !== undefined
+              ? { expectedVersion: args.expectedVersion }
+              : {}),
+          },
+          args.idempotencyKey ?? null,
+        );
+        return unwrapWorkResult(result);
+      },
+    });
+
+    server.addTool({
+      name: "list_note_revisions",
+      description: "List saved revision history entries for a readable note.",
+      parameters: z.object({
+        noteId: z.string().min(1),
+        limit: z.number().int().min(1).max(200).optional(),
+      }),
+      scopes: [MCP_READ_SCOPE],
+      annotations: {
+        readOnlyHint: true,
+        title: "List note revisions",
+      },
+      execute: async (args, context) => {
+        const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+        const result = await knowledge.listRevisions(
+          actor,
+          args.noteId,
+          args.limit,
+        );
+        return unwrapWorkResult(result);
+      },
+    });
+
+    server.addTool({
+      name: "restore_note_revision",
+      description:
+        "Restore a note to a prior revision while enforcing expectedVersion optimistic concurrency.",
+      parameters: z.object({
+        noteId: z.string().min(1),
+        revisionId: z.string().min(1),
+        expectedVersion: z.number().int().min(1),
+        idempotencyKey: z.string().min(1).max(255).optional(),
+      }),
+      scopes: [MCP_WRITE_SCOPE],
+      annotations: {
+        readOnlyHint: false,
+        title: "Restore note revision",
+      },
+      execute: async (args, context) => {
+        const actor = await resolveMcpToolActor(
+          context.session,
+          MCP_WRITE_SCOPE,
+        );
+        const result = await knowledge.restoreRevision(
+          actor,
+          args.noteId,
+          {
+            revisionId: args.revisionId as RestoreNoteRevisionRequest["revisionId"],
+            expectedVersion: args.expectedVersion,
+          },
+          args.idempotencyKey ?? null,
+        );
+        return unwrapWorkResult(result);
+      },
+    });
+  }
+
+  if (deps.attachmentUseCases) {
+    const attachments = deps.attachmentUseCases;
+
+    server.addTool({
+      name: "list_attachments",
+      description:
+        "List ready attachment metadata for a readable task or note (never returns presigned storage URLs).",
+      parameters: z.object({
+        ownerType: z.enum(["task", "note"]),
+        ownerId: z.string().min(1),
+      }),
+      scopes: [MCP_READ_SCOPE],
+      annotations: {
+        readOnlyHint: true,
+        title: "List attachments",
+      },
+      execute: async (args, context) => {
+        const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+        const result = await attachments.listOwnerAttachments(actor, {
+          ownerType: args.ownerType,
+          ownerId: args.ownerId,
+        });
+        return unwrapWorkResult(result);
+      },
+    });
+  }
 
   const activeSessions = new Map<string, ActiveSessionEntry>();
 

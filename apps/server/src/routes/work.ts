@@ -391,7 +391,10 @@ export function registerWorkRoutes(
         limitParam !== undefined && limitParam !== ""
           ? Number(limitParam)
           : undefined;
-      if (parsedLimit !== undefined && !Number.isFinite(parsedLimit)) {
+      if (
+        parsedLimit !== undefined &&
+        (!Number.isInteger(parsedLimit) || parsedLimit < 1)
+      ) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
       const typesParam = c.req.query("types");
@@ -402,16 +405,20 @@ export function registerWorkRoutes(
               .map((entry) => entry.trim())
               .filter((entry) => entry !== "")
           : undefined;
-      const projectId = c.req.query("projectId");
+      const projectIdRaw = c.req.query("projectId");
+      const projectFilter =
+        projectIdRaw === undefined || projectIdRaw === ""
+          ? undefined
+          : projectIdRaw === "null" || projectIdRaw === "workspace"
+            ? null
+            : projectIdRaw;
       const result = await workUseCases!.searchWorkspace(
         actorResult.actor,
         workspaceId,
         {
           query: c.req.query("q") ?? "",
           ...(types !== undefined ? { types } : {}),
-          ...(projectId !== undefined && projectId !== ""
-            ? { projectId }
-            : {}),
+          ...(projectFilter !== undefined ? { projectId: projectFilter } : {}),
           ...(parsedLimit !== undefined ? { limit: parsedLimit } : {}),
         },
       );
@@ -438,7 +445,10 @@ export function registerWorkRoutes(
         limitParam !== undefined && limitParam !== ""
           ? Number(limitParam)
           : undefined;
-      if (parsedLimit !== undefined && !Number.isFinite(parsedLimit)) {
+      if (
+        parsedLimit !== undefined &&
+        (!Number.isInteger(parsedLimit) || parsedLimit < 1)
+      ) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
       const result = await workUseCases!.searchTasks(

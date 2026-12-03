@@ -469,6 +469,7 @@ describe("@prood/server Web-Standard app", () => {
             countUnread: async () => 0,
             markRead: async () => null,
             markAllRead: async () => 0,
+            markReadByIds: async () => 0,
           },
           taskDependencies: {
             create: async () => {
