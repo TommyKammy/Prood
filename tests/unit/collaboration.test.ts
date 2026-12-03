@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  aggregateApprovalAnswers,
   canDecideTaskApproval,
+  canonicalApprovalCreateFingerprint,
   extractMentionIdentifiers,
+  fromWorkflowApprovalResult,
   isTerminalTaskApprovalStatus,
   isValidApprovalDecision,
   isValidTaskApprovalStatus,
+  normalizeApprovalAssignees,
+  toWorkflowApprovalResult,
   type TaskApprovalStatus,
+  type UserId,
 } from "@prood/domain";
 
 describe("extractMentionIdentifiers", () => {
@@ -112,6 +118,7 @@ describe("task approval state transitions", () => {
     "approved",
     "rejected",
     "cancelled",
+    "expired",
   ];
 
   it("only allows decisions while an approval is pending", () => {
@@ -119,6 +126,7 @@ describe("task approval state transitions", () => {
     expect(canDecideTaskApproval("approved")).toBe(false);
     expect(canDecideTaskApproval("rejected")).toBe(false);
     expect(canDecideTaskApproval("cancelled")).toBe(false);
+    expect(canDecideTaskApproval("expired")).toBe(false);
   });
 
   it("marks every non-pending status as terminal", () => {
@@ -179,5 +187,87 @@ describe("task approval state transitions", () => {
       ).toBe(false);
     }
     expect(canDecideTaskApproval("cancelled")).toBe(false);
+    expect(canDecideTaskApproval("expired")).toBe(false);
+  });
+});
+
+describe("workflow approval domain helpers (P1-01)", () => {
+  it("maps Prood TaskApprovalStatus and Draflow WorkflowApprovalResult losslessly", () => {
+    expect(toWorkflowApprovalResult("pending")).toBeNull();
+    expect(toWorkflowApprovalResult("approved")).toBe("approved");
+    expect(toWorkflowApprovalResult("rejected")).toBe("rejected");
+    expect(toWorkflowApprovalResult("cancelled")).toBe("canceled");
+    expect(toWorkflowApprovalResult("expired")).toBe("expired");
+
+    expect(fromWorkflowApprovalResult("approved")).toBe("approved");
+    expect(fromWorkflowApprovalResult("rejected")).toBe("rejected");
+    expect(fromWorkflowApprovalResult("canceled")).toBe("cancelled");
+    expect(fromWorkflowApprovalResult("expired")).toBe("expired");
+  });
+
+  it("deduplicates assignees while preserving first-seen order", () => {
+    const a = "usr_01aaaaaaaaaaaaaaaaaaaaaaaa" as UserId;
+    const b = "usr_01bbbbbbbbbbbbbbbbbbbbbbbb" as UserId;
+    expect(normalizeApprovalAssignees([a, b, a])).toEqual([a, b]);
+  });
+
+  it("aggregates answers according to Proposal v0.3 §7.4 for single, all, and any", () => {
+    expect(aggregateApprovalAnswers("single", 1, [])).toBeUndefined();
+    expect(
+      aggregateApprovalAnswers("single", 1, [{ answer: "approve" }]),
+    ).toBe("approved");
+    expect(
+      aggregateApprovalAnswers("single", 1, [{ answer: "reject" }]),
+    ).toBe("rejected");
+
+    expect(
+      aggregateApprovalAnswers("all", 2, [{ answer: "approve" }]),
+    ).toBeUndefined();
+    expect(
+      aggregateApprovalAnswers("all", 2, [
+        { answer: "approve" },
+        { answer: "approve" },
+      ]),
+    ).toBe("approved");
+    expect(
+      aggregateApprovalAnswers("all", 2, [
+        { answer: "approve" },
+        { answer: "reject" },
+      ]),
+    ).toBe("rejected");
+
+    expect(
+      aggregateApprovalAnswers("any", 2, [{ answer: "reject" }]),
+    ).toBeUndefined();
+    expect(
+      aggregateApprovalAnswers("any", 2, [
+        { answer: "reject" },
+        { answer: "approve" },
+      ]),
+    ).toBe("approved");
+    expect(
+      aggregateApprovalAnswers("any", 2, [
+        { answer: "reject" },
+        { answer: "reject" },
+      ]),
+    ).toBe("rejected");
+  });
+
+  it("produces deterministic create fingerprints independent of tracing metadata", () => {
+    const fp1 = canonicalApprovalCreateFingerprint({
+      operationId: "opr_1",
+      approvalStepId: "manager",
+      occurrence: 1,
+      policyId: "single",
+      policyRevision: 3,
+    });
+    const fp2 = canonicalApprovalCreateFingerprint({
+      operationId: "opr_1",
+      approvalStepId: "manager",
+      occurrence: 1,
+      policyId: "single",
+      policyRevision: 4,
+    });
+    expect(fp1).not.toBe(fp2);
   });
 });

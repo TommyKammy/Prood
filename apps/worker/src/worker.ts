@@ -2,6 +2,7 @@ import {
   createAttachmentGcUseCase,
   createRetentionPurgeUseCase,
   createSystemIdGenerator,
+  createWorkflowApprovalUseCases,
   type AttachmentGcResult,
   type AttachmentStoragePort,
   type AutomationDeliveryStats,
@@ -14,6 +15,7 @@ import {
   type RetentionWindows,
   type TransactionRepositories,
   type UnitOfWork,
+  type WorkflowApprovalUseCases,
 } from "@prood/application";
 import { RetracedDispatchError } from "@prood/integration-retraced";
 import { DraflowDispatchError } from "./draflow-client.js";
@@ -23,6 +25,7 @@ export type WorkerPhase =
   | "automation"
   | "retention"
   | "attachment_gc"
+  | "approval_expiry"
   | "poll";
 
 export interface WorkerCounters {
@@ -35,6 +38,8 @@ export interface WorkerCounters {
   automationFailed: number;
   automationConfirmLost: number;
   retentionRuns: number;
+  approvalExpiryRuns: number;
+  approvalExpiredCount: number;
 }
 
 export interface WorkerRetentionState {
@@ -87,6 +92,12 @@ export interface ProodWorkerOptions {
     deletedRetentionMs?: number;
     limit?: number;
   };
+  /**
+   * Optional pre-configured workflow approval use cases instance for atomic
+   * due-date expiry sweeps on the shared worker scheduler.
+   */
+  workflowApprovals?: WorkflowApprovalUseCases;
+  approvalExpiryEnabled?: boolean;
   clock?: Clock;
   idGenerator?: IdGenerator;
   onError?: (error: unknown, phase: WorkerPhase) => void;
@@ -100,6 +111,7 @@ export interface ProodWorker {
   runAutomationOnce(): Promise<boolean>;
   runRetentionOnce(): Promise<RetentionPurgeResult>;
   runAttachmentGcOnce(): Promise<AttachmentGcResult | null>;
+  runApprovalExpiryOnce(): Promise<number>;
   getMetrics(): Promise<ProodWorkerMetrics>;
 }
 
@@ -282,6 +294,15 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       })
     : null;
 
+  const approvalExpiryEnabled = options.approvalExpiryEnabled ?? true;
+  const workflowApprovals =
+    options.workflowApprovals ??
+    createWorkflowApprovalUseCases({
+      uow: options.uow,
+      idGenerator,
+      clock,
+    });
+
   const counters: WorkerCounters = {
     outboxClaimed: 0,
     outboxDelivered: 0,
@@ -292,6 +313,8 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     automationFailed: 0,
     automationConfirmLost: 0,
     retentionRuns: 0,
+    approvalExpiryRuns: 0,
+    approvalExpiredCount: 0,
   };
 
   let retentionState: WorkerRetentionState = {
@@ -517,6 +540,21 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     }
   }
 
+  async function runApprovalExpiryOnce(): Promise<number> {
+    if (!approvalExpiryEnabled) {
+      return 0;
+    }
+    try {
+      const expired = await workflowApprovals.runExpirySweep();
+      counters.approvalExpiryRuns += 1;
+      counters.approvalExpiredCount += expired;
+      return expired;
+    } catch (error) {
+      reportError(error, "approval_expiry");
+      throw error;
+    }
+  }
+
   async function runRetentionOnce(): Promise<RetentionPurgeResult> {
     const nowIso = clock.now().toISOString();
     try {
@@ -568,6 +606,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       }
       const tick = (async () => {
         try {
+          await runApprovalExpiryOnce();
           await runOutboxBatchOnce();
           await runAutomationOnce();
         } catch (error) {
@@ -636,6 +675,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     runAutomationOnce,
     runRetentionOnce,
     runAttachmentGcOnce,
+    runApprovalExpiryOnce,
     getMetrics,
   };
 }

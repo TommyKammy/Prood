@@ -2,6 +2,10 @@ import { sql, type Kysely, type Transaction } from "kysely";
 import type {
   AppendOutboxEventInput,
   AppendRealtimeEventInput,
+  ApprovalOperationRecord,
+  ApprovalOperationRepository,
+  ApprovalPolicyRecord,
+  ApprovalPolicyRepository,
   AttachmentRecord,
   AttachmentRepository,
   AuthIdentityRecord,
@@ -11,6 +15,7 @@ import type {
   BootstrapTokenRepository,
   CancelTaskApprovalResult,
   ClaimOutboxInput,
+  CreateApprovalOperationInput,
   CreateBootstrapTokenInput,
   CreateIdempotencyRecordInput,
   CreateInboxItemInput,
@@ -22,6 +27,7 @@ import type {
   CreateProjectInput,
   CreateProjectStatusInput,
   CreateProjectViewTabInput,
+  CreateTaskApprovalAnswerInput,
   CreateTaskApprovalInput,
   CreateTaskCommentInput,
   CreateTaskDependencyInput,
@@ -29,6 +35,7 @@ import type {
   CreateTaskIssueKeyInput,
   CreateUploadingAttachmentInput,
   CreateUserInput,
+  CreateWorkflowApprovalInput,
   CreateWorkspaceInput,
   CreateWorkspaceInvitationInput,
   DashboardLayoutRecord,
@@ -72,7 +79,9 @@ import type {
   RenewOutboxLeaseInput,
   SoftDeleteAttachmentResult,
   SoftDeleteNoteResult,
+  TaskApprovalAnswerRecord,
   TaskApprovalListQuery,
+  TaskApprovalReceiptRecord,
   TaskApprovalRecord,
   TaskApprovalRepository,
   TaskCommentRecord,
@@ -92,6 +101,7 @@ import type {
   UpdateProjectViewTabResult,
   UpdateTaskInput,
   UpdateTaskCommentResult,
+  UpsertApprovalPolicyInput,
   UpsertDashboardLayoutInput,
   UpsertProjectMembershipInput,
   UpsertUserUiPreferencesInput,
@@ -100,6 +110,7 @@ import type {
   UserRepository,
   UserUiPreferencesRecord,
   UserUiPreferencesRepository,
+  WorkflowApprovalRepository,
   WorkspaceInvitationRecord,
   WorkspaceInvitationRepository,
   WorkspaceMembershipRecord,
@@ -126,6 +137,8 @@ import {
   TASK_COMPLETION_FILTERS,
   TASK_DUE_BUCKETS,
   type ActorType,
+  type ApprovalOperationId,
+  type ApprovalOperationState,
   type AttachmentId,
   type AttachmentOwnerType,
   type AttachmentUploadStatus,
@@ -152,7 +165,9 @@ import {
   type SignupMode,
   type StatusCategory,
   type StatusId,
+  type TaskApprovalAnswerId,
   type TaskApprovalId,
+  type TaskApprovalReceiptId,
   type TaskApprovalStatus,
   type TaskCommentId,
   type TaskCompletionFilter,
@@ -160,10 +175,16 @@ import {
   type TaskDueBucket,
   type TaskPublicId,
   type UserId,
+  type WorkflowApprovalAnswerValue,
+  type WorkflowApprovalMode,
+  type WorkflowApprovalResult,
+  type WorkflowApprovalSource,
   type WorkspaceId,
   type WorkspaceRole,
 } from "@prood/domain";
 import type {
+  ApprovalOperationTable,
+  ApprovalPolicyTable,
   AuthIdentityTable,
   BootstrapTokenTable,
   DashboardLayoutTable,
@@ -182,6 +203,8 @@ import type {
   ProjectTable,
   ProjectViewTabTable,
   RealtimeEventTable,
+  TaskApprovalAnswerTable,
+  TaskApprovalReceiptTable,
   TaskApprovalTable,
   TaskCommentTable,
   TaskDependencyTable,
@@ -411,6 +434,7 @@ function toProjectViewTabRecord(
 function toTaskRecord(row: import("kysely").Selectable<TaskTable>): TaskRecord {
   const ext = row as {
     version?: number;
+    subject_content_version?: number;
     start_on?: string | null;
     sort_order?: string;
     deleted_at?: string | null;
@@ -418,6 +442,7 @@ function toTaskRecord(row: import("kysely").Selectable<TaskTable>): TaskRecord {
   };
   return {
     version: Number(ext.version ?? 1),
+    subjectContentVersion: Number(ext.subject_content_version ?? 1),
     id: row.id as TaskPublicId,
     workspaceId: row.workspace_id as WorkspaceId,
     projectId: row.project_id as ProjectId | null,
@@ -484,6 +509,22 @@ function toTaskCommentRecord(
 function toTaskApprovalRecord(
   row: import("kysely").Selectable<TaskApprovalTable>,
 ): TaskApprovalRecord {
+  const ext = row as {
+    source?: string;
+    operation_id?: string | null;
+    approval_step_id?: string | null;
+    occurrence?: number | null;
+    policy_id?: string | null;
+    policy_revision?: number | null;
+    approval_mode?: string;
+    purpose?: string | null;
+    subject_content_version?: number | null;
+    due_at_ms?: number | string | null;
+    decided_at_ms?: number | string | null;
+    create_idempotency_key?: string | null;
+    create_fingerprint?: string | null;
+    cancel_idempotency_key?: string | null;
+  };
   return {
     id: row.id as TaskApprovalId,
     workspaceId: row.workspace_id as WorkspaceId,
@@ -496,8 +537,156 @@ function toTaskApprovalRecord(
     decidedBy: (row.decided_by as UserId | null) ?? null,
     decidedAt: row.decided_at ?? null,
     version: Number(row.version),
+    source: (ext.source as WorkflowApprovalSource | undefined) ?? "manual",
+    operationId: ext.operation_id ?? null,
+    approvalStepId: ext.approval_step_id ?? null,
+    occurrence:
+      ext.occurrence !== undefined && ext.occurrence !== null
+        ? Number(ext.occurrence)
+        : null,
+    policyId: ext.policy_id ?? null,
+    policyRevision:
+      ext.policy_revision !== undefined && ext.policy_revision !== null
+        ? Number(ext.policy_revision)
+        : null,
+    approvalMode:
+      (ext.approval_mode as WorkflowApprovalMode | undefined) ?? "single",
+    purpose: ext.purpose ?? null,
+    subjectContentVersion:
+      ext.subject_content_version !== undefined &&
+      ext.subject_content_version !== null
+        ? Number(ext.subject_content_version)
+        : null,
+    dueAtMs:
+      ext.due_at_ms !== undefined && ext.due_at_ms !== null
+        ? Number(ext.due_at_ms)
+        : null,
+    decidedAtMs:
+      ext.decided_at_ms !== undefined && ext.decided_at_ms !== null
+        ? Number(ext.decided_at_ms)
+        : null,
+    createIdempotencyKey: ext.create_idempotency_key ?? null,
+    createFingerprint: ext.create_fingerprint ?? null,
+    cancelIdempotencyKey: ext.cancel_idempotency_key ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function parseUserIdArrayJson(raw: string): UserId[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter((entry): entry is UserId => typeof entry === "string");
+  } catch {
+    return [];
+  }
+}
+
+function parseReceiptDecisionsJson(
+  raw: string,
+): Array<{ actor: UserId; answer: WorkflowApprovalAnswerValue }> {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    const out: Array<{ actor: UserId; answer: WorkflowApprovalAnswerValue }> = [];
+    for (const entry of parsed) {
+      if (
+        entry &&
+        typeof entry === "object" &&
+        typeof (entry as { actor?: unknown }).actor === "string" &&
+        ((entry as { answer?: unknown }).answer === "approve" ||
+          (entry as { answer?: unknown }).answer === "reject")
+      ) {
+        out.push({
+          actor: (entry as { actor: UserId }).actor,
+          answer: (entry as { answer: WorkflowApprovalAnswerValue }).answer,
+        });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function toApprovalPolicyRecord(
+  row: import("kysely").Selectable<ApprovalPolicyTable>,
+): ApprovalPolicyRecord {
+  return {
+    workspaceId: row.workspace_id as WorkspaceId,
+    policyId: row.policy_id,
+    revision: Number(row.revision),
+    mode: row.mode as WorkflowApprovalMode,
+    approvalMs: Number(row.approval_ms),
+    approvers: parseUserIdArrayJson(row.approvers_json),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function toApprovalOperationRecord(
+  row: import("kysely").Selectable<ApprovalOperationTable>,
+): ApprovalOperationRecord {
+  return {
+    id: row.id as ApprovalOperationId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    taskId: row.task_id as TaskPublicId,
+    purpose: row.purpose,
+    requesterUserId: row.requester_user_id as UserId,
+    previousDueOn: row.previous_due_on ?? null,
+    requestedDueOn: row.requested_due_on,
+    reason: row.reason,
+    subjectContentVersion: Number(row.subject_content_version),
+    state: row.state as ApprovalOperationState,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function toTaskApprovalAnswerRecord(
+  row: import("kysely").Selectable<TaskApprovalAnswerTable>,
+): TaskApprovalAnswerRecord {
+  return {
+    id: row.id as TaskApprovalAnswerId,
+    approvalId: row.approval_id as TaskApprovalId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    actorUserId: row.actor_user_id as UserId,
+    answer: row.answer as WorkflowApprovalAnswerValue,
+    requestKey: row.request_key,
+    seq: Number(row.seq),
+    decidedResult:
+      (row.decided_result as WorkflowApprovalResult | null) ?? null,
+    createdAt: row.created_at,
+  };
+}
+
+function toTaskApprovalReceiptRecord(
+  row: import("kysely").Selectable<TaskApprovalReceiptTable>,
+): TaskApprovalReceiptRecord {
+  return {
+    id: row.id as TaskApprovalReceiptId,
+    approvalId: row.approval_id as TaskApprovalId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    resourceType: row.resource_type,
+    resourceId: row.resource_id,
+    purpose: row.purpose,
+    operationId: row.operation_id,
+    approvalStepId: row.approval_step_id,
+    occurrence: Number(row.occurrence),
+    subjectContentVersion: Number(row.subject_content_version),
+    definitionId: row.definition_id,
+    definitionRevision: Number(row.definition_revision),
+    result: row.result as WorkflowApprovalResult,
+    decidedAtMs: Number(row.decided_at_ms),
+    mode: row.mode as WorkflowApprovalMode,
+    assignees: parseUserIdArrayJson(row.assignees_json),
+    decisions: parseReceiptDecisionsJson(row.decisions_json),
+    createdAt: row.created_at,
   };
 }
 
@@ -7075,6 +7264,531 @@ export function createKyselyRepositories(
     },
   };
 
+  const approvalPolicies: ApprovalPolicyRepository = {
+    async upsert(input: UpsertApprovalPolicyInput): Promise<ApprovalPolicyRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("approval_policies")
+            .values({
+              workspace_id: input.workspaceId,
+              policy_id: input.policyId,
+              revision: input.revision,
+              mode: input.mode,
+              approval_ms: input.approvalMs,
+              approvers_json: JSON.stringify(input.approvers),
+              created_at: input.nowIso,
+              updated_at: input.nowIso,
+            })
+            .onConflict((oc) =>
+              oc.columns(["workspace_id", "policy_id"]).doUpdateSet({
+                revision: input.revision,
+                mode: input.mode,
+                approval_ms: input.approvalMs,
+                approvers_json: JSON.stringify(input.approvers),
+                updated_at: input.nowIso,
+              }),
+            )
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toApprovalPolicyRecord(row);
+    },
+
+    async findByWorkspaceAndId(
+      workspaceId: WorkspaceId,
+      policyId: string,
+    ): Promise<ApprovalPolicyRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("approval_policies")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("policy_id", "=", policyId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toApprovalPolicyRecord(row) : null;
+    },
+
+    async updateApprovers(input: {
+      workspaceId: WorkspaceId;
+      policyId: string;
+      approvers: readonly UserId[];
+      updatedAt: string;
+    }): Promise<ApprovalPolicyRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("approval_policies")
+            .set({
+              approvers_json: JSON.stringify(input.approvers),
+              updated_at: input.updatedAt,
+            })
+            .where("workspace_id", "=", input.workspaceId)
+            .where("policy_id", "=", input.policyId)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toApprovalPolicyRecord(row) : null;
+    },
+  };
+
+  const approvalOperations: ApprovalOperationRepository = {
+    async create(
+      input: CreateApprovalOperationInput,
+    ): Promise<ApprovalOperationRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("approval_operations")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              task_id: input.taskId,
+              purpose: input.purpose,
+              requester_user_id: input.requesterUserId,
+              previous_due_on: input.previousDueOn,
+              requested_due_on: input.requestedDueOn,
+              reason: input.reason,
+              subject_content_version: input.subjectContentVersion,
+              state: "open",
+              created_at: input.createdAt,
+              updated_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toApprovalOperationRecord(row);
+    },
+
+    async findByWorkspaceAndId(
+      workspaceId: WorkspaceId,
+      operationId: string,
+    ): Promise<ApprovalOperationRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("approval_operations")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("id", "=", operationId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toApprovalOperationRecord(row) : null;
+    },
+
+    async findByWorkspaceAndIdForUpdate(
+      workspaceId: WorkspaceId,
+      operationId: string,
+    ): Promise<ApprovalOperationRecord | null> {
+      const row = await runQuery(
+        () => {
+          const base = executor
+            .selectFrom("approval_operations")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("id", "=", operationId);
+          return (driver === "postgres" ? base.forUpdate() : base).executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? toApprovalOperationRecord(row) : null;
+    },
+
+    async listByTask(
+      workspaceId: WorkspaceId,
+      taskId: TaskPublicId,
+    ): Promise<ApprovalOperationRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("approval_operations")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("task_id", "=", taskId)
+            .orderBy("created_at", "asc")
+            .orderBy("id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toApprovalOperationRecord);
+    },
+  };
+
+  const workflowApprovals: WorkflowApprovalRepository = {
+    async create(
+      input: CreateWorkflowApprovalInput,
+    ): Promise<TaskApprovalRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("task_approvals")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              task_id: input.taskId,
+              requested_by: input.requestedBy,
+              approver_user_id: input.assignees[0] ?? null,
+              status: "pending",
+              request_note: input.requestNote,
+              decision_note: "",
+              decided_by: null,
+              decided_at: null,
+              version: 1,
+              source: "workflow",
+              operation_id: input.operationId,
+              approval_step_id: input.approvalStepId,
+              occurrence: input.occurrence,
+              policy_id: input.policyId,
+              policy_revision: input.policyRevision,
+              approval_mode: input.approvalMode,
+              purpose: input.purpose,
+              subject_content_version: input.subjectContentVersion,
+              due_at_ms: input.dueAtMs,
+              decided_at_ms: null,
+              create_idempotency_key: input.createIdempotencyKey,
+              create_fingerprint: input.createFingerprint,
+              cancel_idempotency_key: null,
+              created_at: input.createdAt,
+              updated_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      if (input.assignees.length > 0) {
+        await runQuery(
+          () =>
+            executor
+              .insertInto("task_approval_assignees")
+              .values(
+                input.assignees.map((userId, position) => ({
+                  approval_id: input.id,
+                  workspace_id: input.workspaceId,
+                  user_id: userId,
+                  position,
+                })),
+              )
+              .execute(),
+          mapError,
+          assertActive,
+        );
+      }
+      return toTaskApprovalRecord(row);
+    },
+
+    async findByWorkspaceAndId(
+      workspaceId: WorkspaceId,
+      approvalId: string,
+    ): Promise<TaskApprovalRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approvals")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("id", "=", approvalId)
+            .where("source", "=", "workflow")
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskApprovalRecord(row) : null;
+    },
+
+    async lockByWorkspaceAndId(
+      workspaceId: WorkspaceId,
+      approvalId: string,
+    ): Promise<TaskApprovalRecord | null> {
+      const row = await runQuery(
+        () => {
+          const base = executor
+            .selectFrom("task_approvals")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("id", "=", approvalId)
+            .where("source", "=", "workflow");
+          return (driver === "postgres" ? base.forUpdate() : base).executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskApprovalRecord(row) : null;
+    },
+
+    async findByCreateKey(
+      workspaceId: WorkspaceId,
+      createIdempotencyKey: string,
+    ): Promise<TaskApprovalRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approvals")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("create_idempotency_key", "=", createIdempotencyKey)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskApprovalRecord(row) : null;
+    },
+
+    async findByOperationStep(
+      workspaceId: WorkspaceId,
+      operationId: string,
+      approvalStepId: string,
+      occurrence: number,
+    ): Promise<TaskApprovalRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approvals")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("operation_id", "=", operationId)
+            .where("approval_step_id", "=", approvalStepId)
+            .where("occurrence", "=", occurrence)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskApprovalRecord(row) : null;
+    },
+
+    async listAssignees(approvalId: TaskApprovalId): Promise<UserId[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approval_assignees")
+            .select("user_id")
+            .where("approval_id", "=", approvalId)
+            .orderBy("position", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map((row) => row.user_id as UserId);
+    },
+
+    async findAnswerByKey(
+      workspaceId: WorkspaceId,
+      requestKey: string,
+    ): Promise<TaskApprovalAnswerRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approval_answers")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("request_key", "=", requestKey)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskApprovalAnswerRecord(row) : null;
+    },
+
+    async findAnswerByApprovalAndActor(
+      approvalId: TaskApprovalId,
+      actorUserId: UserId,
+    ): Promise<TaskApprovalAnswerRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approval_answers")
+            .selectAll()
+            .where("approval_id", "=", approvalId)
+            .where("actor_user_id", "=", actorUserId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskApprovalAnswerRecord(row) : null;
+    },
+
+    async listAnswers(
+      approvalId: TaskApprovalId,
+    ): Promise<TaskApprovalAnswerRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approval_answers")
+            .selectAll()
+            .where("approval_id", "=", approvalId)
+            .orderBy("seq", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskApprovalAnswerRecord);
+    },
+
+    async createAnswer(
+      input: CreateTaskApprovalAnswerInput,
+    ): Promise<TaskApprovalAnswerRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("task_approval_answers")
+            .values({
+              id: input.id,
+              approval_id: input.approvalId,
+              workspace_id: input.workspaceId,
+              actor_user_id: input.actorUserId,
+              answer: input.answer,
+              request_key: input.requestKey,
+              seq: input.seq,
+              decided_result: input.decidedResult,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toTaskApprovalAnswerRecord(row);
+    },
+
+    async listPendingDueForUpdate(nowMs: number): Promise<TaskApprovalRecord[]> {
+      const rows = await runQuery(
+        () => {
+          const base = executor
+            .selectFrom("task_approvals")
+            .selectAll()
+            .where("source", "=", "workflow")
+            .where("status", "=", "pending")
+            .where("due_at_ms", "is not", null)
+            .where("due_at_ms", "<=", nowMs)
+            .orderBy("due_at_ms", "asc")
+            .orderBy("id", "asc");
+          return (driver === "postgres" ? base.forUpdate() : base).execute();
+        },
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskApprovalRecord);
+    },
+
+    async markTerminal(input: {
+      id: TaskApprovalId;
+      status: Exclude<TaskApprovalStatus, "pending">;
+      decidedBy: UserId | null;
+      decidedAt: string;
+      decidedAtMs: number;
+      cancelIdempotencyKey?: string | null;
+    }): Promise<TaskApprovalRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("task_approvals")
+            .set({
+              status: input.status,
+              decided_by: input.decidedBy,
+              decided_at: input.decidedAt,
+              decided_at_ms: input.decidedAtMs,
+              ...(input.cancelIdempotencyKey !== undefined
+                ? { cancel_idempotency_key: input.cancelIdempotencyKey }
+                : {}),
+              version: sql`version + 1`,
+              updated_at: input.decidedAt,
+            })
+            .where("id", "=", input.id)
+            .where("status", "=", "pending")
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskApprovalRecord(row) : null;
+    },
+
+    async createReceipt(
+      input: TaskApprovalReceiptRecord,
+    ): Promise<TaskApprovalReceiptRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("task_approval_receipts")
+            .values({
+              id: input.id,
+              approval_id: input.approvalId,
+              workspace_id: input.workspaceId,
+              resource_type: input.resourceType,
+              resource_id: input.resourceId,
+              purpose: input.purpose,
+              operation_id: input.operationId,
+              approval_step_id: input.approvalStepId,
+              occurrence: input.occurrence,
+              subject_content_version: input.subjectContentVersion,
+              definition_id: input.definitionId,
+              definition_revision: input.definitionRevision,
+              result: input.result,
+              decided_at_ms: input.decidedAtMs,
+              mode: input.mode,
+              assignees_json: JSON.stringify(input.assignees),
+              decisions_json: JSON.stringify(input.decisions),
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toTaskApprovalReceiptRecord(row);
+    },
+
+    async findReceiptByWorkspaceAndApproval(
+      workspaceId: WorkspaceId,
+      approvalId: string,
+    ): Promise<TaskApprovalReceiptRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approval_receipts")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("approval_id", "=", approvalId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskApprovalReceiptRecord(row) : null;
+    },
+
+    async listDecisionOutboxEvents(
+      workspaceId: WorkspaceId,
+    ): Promise<OutboxEventRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("outbox_events")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("event_type", "=", "approval.decision.committed")
+            .orderBy("id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toOutboxEventRecord);
+    },
+  };
+
   return {
     automation,
     driver,
@@ -7090,6 +7804,9 @@ export function createKyselyRepositories(
     taskDependencies,
     taskComments,
     taskApprovals,
+    approvalPolicies,
+    approvalOperations,
+    workflowApprovals,
     inboxItems,
     dashboard,
     issueKeys,

@@ -460,6 +460,44 @@ describe("@prood/server Web-Standard app", () => {
             decideWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
             cancelWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
           },
+          approvalPolicies: {
+            upsert: async () => {
+              throw new Error("not implemented");
+            },
+            findByWorkspaceAndId: async () => null,
+            updateApprovers: async () => null,
+          },
+          approvalOperations: {
+            create: async () => {
+              throw new Error("not implemented");
+            },
+            findByWorkspaceAndId: async () => null,
+            findByWorkspaceAndIdForUpdate: async () => null,
+            listByTask: async () => [],
+          },
+          workflowApprovals: {
+            create: async () => {
+              throw new Error("not implemented");
+            },
+            findByWorkspaceAndId: async () => null,
+            lockByWorkspaceAndId: async () => null,
+            findByCreateKey: async () => null,
+            findByOperationStep: async () => null,
+            listAssignees: async () => [],
+            findAnswerByKey: async () => null,
+            findAnswerByApprovalAndActor: async () => null,
+            listAnswers: async () => [],
+            createAnswer: async () => {
+              throw new Error("not implemented");
+            },
+            listPendingDueForUpdate: async () => [],
+            markTerminal: async () => null,
+            createReceipt: async () => {
+              throw new Error("not implemented");
+            },
+            findReceiptByWorkspaceAndApproval: async () => null,
+            listDecisionOutboxEvents: async () => [],
+          },
           inboxItems: {
             create: async () => {
               throw new Error("not implemented");

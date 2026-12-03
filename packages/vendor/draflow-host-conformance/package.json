@@ -1,0 +1,20 @@
+{
+  "name": "@draflow/host-conformance",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Vendored Draflow host conformance kit (H1a/H1b) and approval port contract types (test-only).",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./approval": {
+      "types": "./dist/human-task-approval.d.ts",
+      "default": "./dist/human-task-approval.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b"
+  }
+}

@@ -10,7 +10,8 @@ export type TaskApprovalStatus =
   | "pending"
   | "approved"
   | "rejected"
-  | "cancelled";
+  | "cancelled"
+  | "expired";
 
 export type ApprovalDecision = "approved" | "rejected";
 
@@ -28,6 +29,7 @@ const APPROVAL_STATUS_SET = /*#__PURE__*/ new Set<string>([
   "approved",
   "rejected",
   "cancelled",
+  "expired",
 ]);
 
 const APPROVAL_DECISION_SET = /*#__PURE__*/ new Set<string>([

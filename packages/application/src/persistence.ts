@@ -5,6 +5,8 @@ import type {
 } from "@prood/contracts";
 import type {
   ActorType,
+  ApprovalOperationId,
+  ApprovalOperationState,
   AttachmentId,
   AttachmentOwnerType,
   AttachmentUploadStatus,
@@ -33,7 +35,9 @@ import type {
   StatusCategory,
   StatusId,
   SupportedUiLocale,
+  TaskApprovalAnswerId,
   TaskApprovalId,
+  TaskApprovalReceiptId,
   TaskApprovalStatus,
   TaskCommentId,
   TaskDependencyId,
@@ -41,6 +45,10 @@ import type {
   TaskPublicId,
   UiTheme,
   UserId,
+  WorkflowApprovalAnswerValue,
+  WorkflowApprovalMode,
+  WorkflowApprovalResult,
+  WorkflowApprovalSource,
   WorkspaceId,
   WorkspaceRole,
 } from "@prood/domain";
@@ -188,6 +196,7 @@ export type DeleteProjectViewTabResult =
 
 export interface TaskRecord {
   version: number;
+  subjectContentVersion?: number;
   id: TaskPublicId;
   workspaceId: WorkspaceId;
   projectId: ProjectId | null;
@@ -266,8 +275,137 @@ export interface TaskApprovalRecord {
   decidedBy: UserId | null;
   decidedAt: string | null;
   version: number;
+  source?: WorkflowApprovalSource;
+  operationId?: string | null;
+  approvalStepId?: string | null;
+  occurrence?: number | null;
+  policyId?: string | null;
+  policyRevision?: number | null;
+  approvalMode?: WorkflowApprovalMode;
+  purpose?: string | null;
+  subjectContentVersion?: number | null;
+  dueAtMs?: number | null;
+  decidedAtMs?: number | null;
+  createIdempotencyKey?: string | null;
+  createFingerprint?: string | null;
+  cancelIdempotencyKey?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ApprovalPolicyRecord {
+  workspaceId: WorkspaceId;
+  policyId: string;
+  revision: number;
+  mode: WorkflowApprovalMode;
+  approvalMs: number;
+  approvers: UserId[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertApprovalPolicyInput {
+  workspaceId: WorkspaceId;
+  policyId: string;
+  revision: number;
+  mode: WorkflowApprovalMode;
+  approvalMs: number;
+  approvers: readonly UserId[];
+  nowIso: string;
+}
+
+export interface ApprovalOperationRecord {
+  id: ApprovalOperationId;
+  workspaceId: WorkspaceId;
+  taskId: TaskPublicId;
+  purpose: string;
+  requesterUserId: UserId;
+  previousDueOn: string | null;
+  requestedDueOn: string;
+  reason: string;
+  subjectContentVersion: number;
+  state: ApprovalOperationState;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateApprovalOperationInput {
+  id: ApprovalOperationId;
+  workspaceId: WorkspaceId;
+  taskId: TaskPublicId;
+  purpose: string;
+  requesterUserId: UserId;
+  previousDueOn: string | null;
+  requestedDueOn: string;
+  reason: string;
+  subjectContentVersion: number;
+  createdAt: string;
+}
+
+export interface CreateWorkflowApprovalInput {
+  id: TaskApprovalId;
+  workspaceId: WorkspaceId;
+  taskId: TaskPublicId;
+  requestedBy: UserId;
+  requestNote: string;
+  operationId: string;
+  approvalStepId: string;
+  occurrence: number;
+  policyId: string;
+  policyRevision: number;
+  approvalMode: WorkflowApprovalMode;
+  purpose: string;
+  subjectContentVersion: number;
+  dueAtMs: number;
+  createIdempotencyKey: string;
+  createFingerprint: string;
+  assignees: readonly UserId[];
+  createdAt: string;
+}
+
+export interface TaskApprovalAnswerRecord {
+  id: TaskApprovalAnswerId;
+  approvalId: TaskApprovalId;
+  workspaceId: WorkspaceId;
+  actorUserId: UserId;
+  answer: WorkflowApprovalAnswerValue;
+  requestKey: string;
+  seq: number;
+  decidedResult: WorkflowApprovalResult | null;
+  createdAt: string;
+}
+
+export interface CreateTaskApprovalAnswerInput {
+  id: TaskApprovalAnswerId;
+  approvalId: TaskApprovalId;
+  workspaceId: WorkspaceId;
+  actorUserId: UserId;
+  answer: WorkflowApprovalAnswerValue;
+  requestKey: string;
+  seq: number;
+  decidedResult: WorkflowApprovalResult | null;
+  createdAt: string;
+}
+
+export interface TaskApprovalReceiptRecord {
+  id: TaskApprovalReceiptId;
+  approvalId: TaskApprovalId;
+  workspaceId: WorkspaceId;
+  resourceType: string;
+  resourceId: string;
+  purpose: string;
+  operationId: string;
+  approvalStepId: string;
+  occurrence: number;
+  subjectContentVersion: number;
+  definitionId: string;
+  definitionRevision: number;
+  result: WorkflowApprovalResult;
+  decidedAtMs: number;
+  mode: WorkflowApprovalMode;
+  assignees: UserId[];
+  decisions: Array<{ actor: UserId; answer: WorkflowApprovalAnswerValue }>;
+  createdAt: string;
 }
 
 export interface CreateTaskApprovalInput {
@@ -1522,6 +1660,90 @@ export interface InboxItemRepository {
   }): Promise<number>;
 }
 
+export interface ApprovalPolicyRepository {
+  upsert(input: UpsertApprovalPolicyInput): Promise<ApprovalPolicyRecord>;
+  findByWorkspaceAndId(
+    workspaceId: WorkspaceId,
+    policyId: string,
+  ): Promise<ApprovalPolicyRecord | null>;
+  updateApprovers(input: {
+    workspaceId: WorkspaceId;
+    policyId: string;
+    approvers: readonly UserId[];
+    updatedAt: string;
+  }): Promise<ApprovalPolicyRecord | null>;
+}
+
+export interface ApprovalOperationRepository {
+  create(input: CreateApprovalOperationInput): Promise<ApprovalOperationRecord>;
+  findByWorkspaceAndId(
+    workspaceId: WorkspaceId,
+    operationId: string,
+  ): Promise<ApprovalOperationRecord | null>;
+  findByWorkspaceAndIdForUpdate(
+    workspaceId: WorkspaceId,
+    operationId: string,
+  ): Promise<ApprovalOperationRecord | null>;
+  listByTask(
+    workspaceId: WorkspaceId,
+    taskId: TaskPublicId,
+  ): Promise<ApprovalOperationRecord[]>;
+}
+
+export interface WorkflowApprovalRepository {
+  create(input: CreateWorkflowApprovalInput): Promise<TaskApprovalRecord>;
+  findByWorkspaceAndId(
+    workspaceId: WorkspaceId,
+    approvalId: string,
+  ): Promise<TaskApprovalRecord | null>;
+  lockByWorkspaceAndId(
+    workspaceId: WorkspaceId,
+    approvalId: string,
+  ): Promise<TaskApprovalRecord | null>;
+  findByCreateKey(
+    workspaceId: WorkspaceId,
+    createIdempotencyKey: string,
+  ): Promise<TaskApprovalRecord | null>;
+  findByOperationStep(
+    workspaceId: WorkspaceId,
+    operationId: string,
+    approvalStepId: string,
+    occurrence: number,
+  ): Promise<TaskApprovalRecord | null>;
+  listAssignees(approvalId: TaskApprovalId): Promise<UserId[]>;
+  findAnswerByKey(
+    workspaceId: WorkspaceId,
+    requestKey: string,
+  ): Promise<TaskApprovalAnswerRecord | null>;
+  findAnswerByApprovalAndActor(
+    approvalId: TaskApprovalId,
+    actorUserId: UserId,
+  ): Promise<TaskApprovalAnswerRecord | null>;
+  listAnswers(approvalId: TaskApprovalId): Promise<TaskApprovalAnswerRecord[]>;
+  createAnswer(
+    input: CreateTaskApprovalAnswerInput,
+  ): Promise<TaskApprovalAnswerRecord>;
+  listPendingDueForUpdate(nowMs: number): Promise<TaskApprovalRecord[]>;
+  markTerminal(input: {
+    id: TaskApprovalId;
+    status: Exclude<TaskApprovalStatus, "pending">;
+    decidedBy: UserId | null;
+    decidedAt: string;
+    decidedAtMs: number;
+    cancelIdempotencyKey?: string | null;
+  }): Promise<TaskApprovalRecord | null>;
+  createReceipt(
+    input: TaskApprovalReceiptRecord,
+  ): Promise<TaskApprovalReceiptRecord>;
+  findReceiptByWorkspaceAndApproval(
+    workspaceId: WorkspaceId,
+    approvalId: string,
+  ): Promise<TaskApprovalReceiptRecord | null>;
+  listDecisionOutboxEvents(
+    workspaceId: WorkspaceId,
+  ): Promise<OutboxEventRecord[]>;
+}
+
 export interface TransactionRepositories {
   readonly automation: import("./automation.js").AutomationRepository;
   readonly driver?: DbDriverKind;
@@ -1537,6 +1759,9 @@ export interface TransactionRepositories {
   readonly taskDependencies: TaskDependencyRepository;
   readonly taskComments: TaskCommentRepository;
   readonly taskApprovals: TaskApprovalRepository;
+  readonly approvalPolicies: ApprovalPolicyRepository;
+  readonly approvalOperations: ApprovalOperationRepository;
+  readonly workflowApprovals: WorkflowApprovalRepository;
   readonly inboxItems: InboxItemRepository;
   readonly dashboard: DashboardRepository;
   readonly issueKeys: IssueKeyRepository;

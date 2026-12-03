@@ -27,6 +27,7 @@
     "worker": "node apps/worker/dist/index.js"
   },
   "devDependencies": {
+    "@draflow/host-conformance": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@nobita/core": "workspace:*",
     "@nobita/element": "workspace:*",
