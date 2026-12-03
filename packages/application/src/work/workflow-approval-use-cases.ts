@@ -15,6 +15,7 @@ import {
   type ApprovalOperationId,
   type ProjectId,
   type TaskApprovalId,
+  type TaskApprovalStatus,
   type TaskPublicId,
   type UserId,
   type WorkflowApprovalAnswerValue,
@@ -68,9 +69,9 @@ export interface WorkflowApprovalUseCasesDeps {
   clock: Clock;
   realtimeHub?: RealtimeHub;
   /**
-   * When false (H1a level), policies resolving to 2 or more assignees are
-   * refused at creation time. When true (H1b), ALL/ANY multi-approver policies
-   * are accepted and aggregated under Proposal v0.3 §7.4.
+   * When true (default, H1b level), ALL/ANY multi-approver policies are
+   * accepted and aggregated under Proposal v0.3 §7.4. Set to false to enforce
+   * H1a single-approver-only refusal for policies resolving to 2+ assignees.
    */
   allowMultiApproval?: boolean;
   allowedStepIds?: readonly string[];
@@ -110,6 +111,23 @@ export interface OpenApprovalOperationInput {
   requestedDueOn: string;
   purpose?: string;
   reason?: string;
+}
+
+export interface WorkflowApprovalProgress {
+  requestId: TaskApprovalId;
+  operationId: string;
+  taskId: TaskPublicId;
+  status: TaskApprovalStatus;
+  mode: WorkflowApprovalMode;
+  dueAtMs: number | null;
+  assignees: UserId[];
+  answers: Array<{
+    actorUserId: UserId;
+    answer: WorkflowApprovalAnswerValue;
+    seq: number;
+    createdAt: string;
+  }>;
+  receipt: WorkflowApprovalReceipt | undefined;
 }
 
 function isUniqueViolationError(error: unknown): boolean {
@@ -200,7 +218,7 @@ function parseDecisionEventFromPayload(
 export function createWorkflowApprovalUseCases(
   deps: WorkflowApprovalUseCasesDeps,
 ) {
-  const allowMultiApproval = deps.allowMultiApproval === true;
+  const allowMultiApproval = deps.allowMultiApproval ?? true;
   const allowedSteps = new Set<string>(
     deps.allowedStepIds ?? DEFAULT_APPROVAL_STEP_IDS,
   );
@@ -510,6 +528,9 @@ export function createWorkflowApprovalUseCases(
       policyId: string;
       approvers: readonly UserId[];
     }): Promise<ApprovalPolicyRecord | null> {
+      if (!isValidWorkflowApprovalId(input.policyId)) {
+        throw new RangeError("Invalid policyId");
+      }
       const updatedAt = deps.clock.now().toISOString();
       return deps.uow.run((repos) =>
         repos.approvalPolicies.updateApprovers({
@@ -1037,6 +1058,7 @@ export function createWorkflowApprovalUseCases(
               }
 
               const nowMs = deps.clock.now().getTime();
+              let expiredNow = false;
               if (
                 approval.status === "pending" &&
                 approval.dueAtMs !== null &&
@@ -1054,13 +1076,7 @@ export function createWorkflowApprovalUseCases(
                     action: "approval.expire",
                   },
                 );
-                return {
-                  result: {
-                    status: "closed" as const,
-                    result: "expired" as const,
-                  },
-                  mutated: true,
-                };
+                expiredNow = true;
               }
 
               const priorByActor =
@@ -1071,7 +1087,17 @@ export function createWorkflowApprovalUseCases(
               if (priorByActor) {
                 return {
                   result: { status: "conflict" as const },
-                  mutated: false,
+                  mutated: expiredNow,
+                };
+              }
+
+              if (expiredNow) {
+                return {
+                  result: {
+                    status: "closed" as const,
+                    result: "expired" as const,
+                  },
+                  mutated: true,
                 };
               }
 
@@ -1260,6 +1286,47 @@ export function createWorkflowApprovalUseCases(
           );
         }
         return { result: due.length, mutated: true };
+      });
+    },
+
+    async getApprovalProgress(
+      workspaceId: WorkspaceId,
+      requestId: string,
+    ): Promise<WorkflowApprovalProgress | null> {
+      return runRead(async (repos) => {
+        const approval =
+          await repos.workflowApprovals.findByWorkspaceAndId(
+            workspaceId,
+            requestId,
+          );
+        if (!approval || !approval.operationId) {
+          return null;
+        }
+        const assignees = await repos.workflowApprovals.listAssignees(
+          approval.id,
+        );
+        const answers = await repos.workflowApprovals.listAnswers(approval.id);
+        const receiptRecord =
+          await repos.workflowApprovals.findReceiptByWorkspaceAndApproval(
+            workspaceId,
+            approval.id,
+          );
+        return {
+          requestId: approval.id,
+          operationId: approval.operationId,
+          taskId: approval.taskId,
+          status: approval.status,
+          mode: approval.approvalMode ?? "single",
+          dueAtMs: approval.dueAtMs ?? null,
+          assignees,
+          answers: answers.map((entry) => ({
+            actorUserId: entry.actorUserId,
+            answer: entry.answer,
+            seq: entry.seq,
+            createdAt: entry.createdAt,
+          })),
+          receipt: receiptRecord ? toReceiptView(receiptRecord) : undefined,
+        };
       });
     },
 

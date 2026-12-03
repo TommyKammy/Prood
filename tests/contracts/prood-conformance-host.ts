@@ -105,12 +105,13 @@ export async function openProodConformanceHost(
     },
   };
 
+  const allowMultiApproval = options.allowMultiApproval ?? true;
   const work = createWorkUseCases({ uow: db.uow, idGenerator, clock });
   const workflowApprovals = createWorkflowApprovalUseCases({
     uow: db.uow,
     idGenerator,
     clock,
-    allowMultiApproval: options.allowMultiApproval === true,
+    allowMultiApproval,
     allowedStepIds: [APPROVAL_STEP_ID],
     faultHooks,
   });
@@ -392,6 +393,27 @@ export async function openProodConformanceHost(
         armedFault = boundary;
       },
     },
+
+    ...(allowMultiApproval
+      ? {
+          multiApproval: {
+            async setApprovers(
+              tenantId: string,
+              policyId: string,
+              users: readonly string[],
+            ): Promise<void> {
+              const updated = await workflowApprovals.setPolicyApprovers({
+                workspaceId: tenantId as WorkspaceId,
+                policyId,
+                approvers: users as readonly UserId[],
+              });
+              if (!updated) {
+                throw new Error(`Unknown approval policy: ${policyId}`);
+              }
+            },
+          },
+        }
+      : {}),
 
     async close(): Promise<void> {
       await worker.stop();

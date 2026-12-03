@@ -6748,16 +6748,42 @@ export function createKyselyRepositories(
             qb = qb.where("status", "=", query.status);
           }
           if (query.approverUserId !== undefined) {
+            const approverUserId = query.approverUserId;
             if (query.includeUnassignedApprover) {
-              const approverUserId = query.approverUserId;
               qb = qb.where((eb) =>
                 eb.or([
                   eb("approver_user_id", "=", approverUserId),
                   eb("approver_user_id", "is", null),
+                  eb.exists(
+                    eb
+                      .selectFrom("task_approval_assignees")
+                      .select("task_approval_assignees.user_id")
+                      .whereRef(
+                        "task_approval_assignees.approval_id",
+                        "=",
+                        "task_approvals.id",
+                      )
+                      .where("task_approval_assignees.user_id", "=", approverUserId),
+                  ),
                 ]),
               );
             } else {
-              qb = qb.where("approver_user_id", "=", query.approverUserId);
+              qb = qb.where((eb) =>
+                eb.or([
+                  eb("approver_user_id", "=", approverUserId),
+                  eb.exists(
+                    eb
+                      .selectFrom("task_approval_assignees")
+                      .select("task_approval_assignees.user_id")
+                      .whereRef(
+                        "task_approval_assignees.approval_id",
+                        "=",
+                        "task_approvals.id",
+                      )
+                      .where("task_approval_assignees.user_id", "=", approverUserId),
+                  ),
+                ]),
+              );
             }
           }
           if (query.requestedByUserId !== undefined) {

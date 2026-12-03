@@ -47,19 +47,16 @@ afterEach(async () => {
   }
 });
 
-describe(`Draflow P1 host conformance (H1a: P1-01 + P1-02) (${targetDb})`, () => {
+describe(`Draflow P1 host conformance (H1b: P1-01 + P1-02 + P1-03) (${targetDb})`, () => {
   for (const check of conformanceCases) {
-    it(`${check.id} — ${check.title}`, async (ctx) => {
+    it(`${check.id} — ${check.title}`, async () => {
       const host = await openProodConformanceHost({
         driver: targetDb,
-        allowMultiApproval: false,
+        allowMultiApproval: true,
       });
       try {
         const reason = unsupported(host, check);
-        if (reason) {
-          ctx.skip(reason);
-          return;
-        }
+        expect(reason).toBeUndefined();
         await check.run(host);
       } finally {
         await host.close?.();
@@ -987,5 +984,354 @@ describe(`P1-01 Prood unified inbox (D1), manual-path guard, and backup/restore 
         reason: "operation_closed",
       });
     }
+  });
+
+  it("supports H1b ALL/ANY multi-approver unified inbox & dashboard visibility, progress tracking, overdue conflict, H1a opt-out, and partial-answer backup/restore", async () => {
+    const { db, dir, sqlitePath, pgSchema } = await createIsolatedDb();
+    let nowMs = Date.UTC(2027, 3, 1, 9, 0, 0, 0);
+    const clock = { now: () => new Date(nowMs) };
+    const ids = createSystemIdGenerator();
+    const work = createWorkUseCases({ uow: db.uow, idGenerator: ids, clock });
+    const workflowApprovals = createWorkflowApprovalUseCases({
+      uow: db.uow,
+      idGenerator: ids,
+      clock,
+    });
+    const h1aOnlyApprovals = createWorkflowApprovalUseCases({
+      uow: db.uow,
+      idGenerator: ids,
+      clock,
+      allowMultiApproval: false,
+    });
+
+    const wsId: WorkspaceId = ids.next("wks");
+    const reqId: UserId = ids.next("usr");
+    const app1Id: UserId = ids.next("usr");
+    const app2Id: UserId = ids.next("usr");
+    const nowIso = clock.now().toISOString();
+
+    await db.uow.run(async (repos) => {
+      await repos.workspaces.create({
+        id: wsId,
+        slug: "p1-h1b-ws",
+        name: "P1 H1b Workspace",
+        createdAt: nowIso,
+      });
+      for (const [id, email, name, role] of [
+        [reqId, "h1b-req@example.com", "H1b Req", "admin"],
+        [app1Id, "h1b-app1@example.com", "H1b App 1", "member"],
+        [app2Id, "h1b-app2@example.com", "H1b App 2", "member"],
+      ] as const) {
+        await repos.users.create({
+          id,
+          email,
+          displayName: name,
+          createdAt: nowIso,
+          isInstanceAdmin: false,
+        });
+        await repos.memberships.create({
+          id: ids.next("mbr"),
+          workspaceId: wsId,
+          userId: id,
+          role,
+          createdAt: nowIso,
+        });
+      }
+    });
+
+    const reqActor: AuditActorContext = {
+      userId: reqId,
+      actorType: "user",
+      channel: "web",
+    };
+    const app1Actor: AuditActorContext = {
+      userId: app1Id,
+      actorType: "user",
+      channel: "web",
+    };
+    const app2Actor: AuditActorContext = {
+      userId: app2Id,
+      actorType: "user",
+      channel: "web",
+    };
+
+    const proj = await work.createProject(reqActor, wsId, {
+      name: "H1b Proj",
+      kind: "general",
+      visibility: "workspace",
+    });
+    if (!proj.ok) throw new Error("expected project");
+    const task1 = await work.createTask(reqActor, proj.data.project.id, {
+      title: "H1b ALL Task",
+      dueOn: "2027-04-15",
+    });
+    const task2 = await work.createTask(reqActor, proj.data.project.id, {
+      title: "H1b Overdue Conflict Task",
+      dueOn: "2027-04-15",
+    });
+    if (!task1.ok || !task2.ok) throw new Error("expected tasks");
+
+    await workflowApprovals.upsertPolicy({
+      workspaceId: wsId,
+      policyId: "all-two",
+      revision: 1,
+      mode: "all",
+      approvalMs: 60_000,
+      approvers: [app1Id, app2Id],
+    });
+    await workflowApprovals.upsertPolicy({
+      workspaceId: wsId,
+      policyId: "single-two",
+      revision: 1,
+      mode: "single",
+      approvalMs: 60_000,
+      approvers: [app1Id, app2Id],
+    });
+
+    const op1 = await workflowApprovals.openOperation({
+      workspaceId: wsId,
+      taskId: task1.data.task.id,
+      requesterUserId: reqId,
+      requestedDueOn: "2027-05-01",
+      reason: "Needs dual approval",
+    });
+
+    // H1a opt-out still refuses 2-approver ALL policy, and mode="single" refuses 2 distinct approvers even in H1b.
+    const h1aRefused = await h1aOnlyApprovals.createApprovalPort(wsId).create(
+      {
+        tenantId: wsId,
+        operationId: op1.id,
+        approvalStepId: "manager",
+        occurrence: 1,
+        policyId: "all-two",
+        policyRevision: 1,
+        runId: "r-h1a",
+        nodeId: "n1",
+      },
+      `h1a-refuse:${op1.id}`,
+      signal(),
+    );
+    expect(h1aRefused).toEqual({
+      status: "rejected",
+      reason: "multiple_approvers",
+    });
+
+    const port = workflowApprovals.createApprovalPort(wsId);
+    const singleTwoRefused = await port.create(
+      {
+        tenantId: wsId,
+        operationId: op1.id,
+        approvalStepId: "manager",
+        occurrence: 1,
+        policyId: "single-two",
+        policyRevision: 1,
+        runId: "r-s2",
+        nodeId: "n1",
+      },
+      `single-two:${op1.id}`,
+      signal(),
+    );
+    expect(singleTwoRefused).toEqual({
+      status: "rejected",
+      reason: "multiple_approvers",
+    });
+
+    // Create ALL approval with 2 assignees.
+    const created1 = await port.create(
+      {
+        tenantId: wsId,
+        operationId: op1.id,
+        approvalStepId: "manager",
+        occurrence: 1,
+        policyId: "all-two",
+        policyRevision: 1,
+        runId: "r-all",
+        nodeId: "n1",
+      },
+      `all:${op1.id}`,
+      signal(),
+    );
+    expect(created1.status).toBe("created");
+    if (created1.status !== "created") throw new Error("expected created1");
+
+    // Both assignees receive unified inbox notifications AND see the pending approval on My Home.
+    const [inbox1, inbox2, home1, home2] = await Promise.all([
+      work.listInbox(app1Actor, wsId),
+      work.listInbox(app2Actor, wsId),
+      work.getHomeSummary(app1Actor, wsId),
+      work.getHomeSummary(app2Actor, wsId),
+    ]);
+    expect(
+      inbox1.ok &&
+        inbox1.data.items.some((item) => item.approvalId === created1.requestId),
+    ).toBe(true);
+    expect(
+      inbox2.ok &&
+        inbox2.data.items.some((item) => item.approvalId === created1.requestId),
+    ).toBe(true);
+    expect(
+      home1.ok &&
+        home1.data.pendingApprovalsForMe.some(
+          (approval) => approval.id === created1.requestId,
+        ),
+    ).toBe(true);
+    expect(
+      home2.ok &&
+        home2.data.pendingApprovalsForMe.some(
+          (approval) => approval.id === created1.requestId,
+        ),
+    ).toBe(true);
+
+    // First approver records partial answer -> getApprovalProgress shows 1/2 pending.
+    expect(
+      await workflowApprovals.answerApproval({
+        workspaceId: wsId,
+        actorUserId: app1Id,
+        requestId: created1.requestId,
+        answer: "approve",
+        requestKey: `ans1:${created1.requestId}`,
+      }),
+    ).toEqual({ status: "recorded", replayed: false });
+
+    const midProgress = await workflowApprovals.getApprovalProgress(
+      wsId,
+      created1.requestId,
+    );
+    expect(midProgress).toMatchObject({
+      requestId: created1.requestId,
+      operationId: op1.id,
+      status: "pending",
+      mode: "all",
+      assignees: [app1Id, app2Id],
+      receipt: undefined,
+    });
+    expect(midProgress?.answers).toHaveLength(1);
+    expect(midProgress?.answers[0]).toMatchObject({
+      actorUserId: app1Id,
+      answer: "approve",
+      seq: 1,
+    });
+
+    // Encrypted backup/restore while partially answered preserves assignees + partial answer,
+    // and the second approver can complete the approval on the restored DB.
+    const key = {
+      kind: "raw-key" as const,
+      keyBytes: new Uint8Array(randomBytes(32)),
+    };
+    let restoredDb: KyselyBackedDatabaseClient;
+    if (targetDb === "sqlite") {
+      const backupPath = join(dir, "h1b-backup.enc");
+      const restoredPath = join(dir, "h1b-restored.sqlite");
+      await backupSqliteDatabase({
+        sourcePath: sqlitePath!,
+        outputPath: backupPath,
+        encryptionKey: key,
+      });
+      await restoreSqliteDatabase({
+        inputPath: backupPath,
+        targetPath: restoredPath,
+        decryptionKey: key,
+      });
+      restoredDb = createSqliteDatabase({ filePath: restoredPath });
+      cleanups.push(() => restoredDb.close());
+    } else {
+      const url = process.env.DATABASE_URL!;
+      const snapshotPath = join(dir, "h1b-pg-snapshot.enc");
+      const dstSchema = `prood_h1br_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      await exportPostgresSchemaSnapshot({
+        connectionString: url,
+        schema: pgSchema!,
+        outputPath: snapshotPath,
+        encryptionKey: key,
+      });
+      await createPostgresSchema(url, dstSchema);
+      restoredDb = createPostgresDatabase({
+        connectionString: url,
+        schema: dstSchema,
+      });
+      cleanups.push(async () => {
+        await restoredDb.close();
+        await dropPostgresSchema(url, dstSchema);
+      });
+      await restoredDb.migrate();
+      await importPostgresSchemaSnapshot({
+        connectionString: url,
+        schema: dstSchema,
+        inputPath: snapshotPath,
+        decryptionKey: key,
+      });
+    }
+
+    const restoredWorkflow = createWorkflowApprovalUseCases({
+      uow: restoredDb.uow,
+      idGenerator: ids,
+      clock,
+    });
+    expect(
+      await restoredWorkflow.answerApproval({
+        workspaceId: wsId,
+        actorUserId: app2Id,
+        requestId: created1.requestId,
+        answer: "approve",
+        requestKey: `ans2:${created1.requestId}`,
+      }),
+    ).toEqual({ status: "accepted", result: "approved", replayed: false });
+    const finalProgress = await restoredWorkflow.getApprovalProgress(
+      wsId,
+      created1.requestId,
+    );
+    expect(finalProgress?.status).toBe("approved");
+    expect(finalProgress?.receipt?.decisions).toEqual([
+      { actor: app1Id, answer: "approve" },
+      { actor: app2Id, answer: "approve" },
+    ]);
+
+    // Overdue conflict edge case: if app1 already answered and the approval becomes overdue,
+    // app1 submitting a different key still expires the overdue approval AND returns conflict.
+    const op2 = await workflowApprovals.openOperation({
+      workspaceId: wsId,
+      taskId: task2.data.task.id,
+      requesterUserId: reqId,
+      requestedDueOn: "2027-05-10",
+    });
+    const created2 = await port.create(
+      {
+        tenantId: wsId,
+        operationId: op2.id,
+        approvalStepId: "manager",
+        occurrence: 1,
+        policyId: "all-two",
+        policyRevision: 1,
+        runId: "r-exp",
+        nodeId: "n1",
+      },
+      `all-exp:${op2.id}`,
+      signal(),
+    );
+    if (created2.status !== "created") throw new Error("expected created2");
+    expect(
+      await workflowApprovals.answerApproval({
+        workspaceId: wsId,
+        actorUserId: app1Id,
+        requestId: created2.requestId,
+        answer: "approve",
+        requestKey: `exp-ans1:${created2.requestId}`,
+      }),
+    ).toEqual({ status: "recorded", replayed: false });
+
+    nowMs += 60_000;
+    expect(
+      await workflowApprovals.answerApproval({
+        workspaceId: wsId,
+        actorUserId: app1Id,
+        requestId: created2.requestId,
+        answer: "reject",
+        requestKey: `exp-ans1-again:${created2.requestId}`,
+      }),
+    ).toEqual({ status: "conflict" });
+    expect(await port.query(created2.requestId, signal())).toMatchObject({
+      status: "terminal",
+      decision: { result: "expired" },
+    });
   });
 });
