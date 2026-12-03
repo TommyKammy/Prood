@@ -15,6 +15,7 @@ import {
   gzipSync,
 } from "node:zlib";
 import {
+  createAttachmentUseCases,
   createRealtimeHub,
   createRealtimeUseCases,
   createSystemIdGenerator,
@@ -22,6 +23,7 @@ import {
   type Clock,
   type PostgresTxidGuardMode,
 } from "@prood/application";
+import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
 import {
@@ -1428,28 +1430,13 @@ export async function startNodeServer(): Promise<void> {
     auth,
   });
 
-  const mcpHandler = createProodMcpServer({
-    resource: config.mcpResource,
-    tokenVerifier: auth,
-    uow: db.uow,
-    idGenerator,
-    clock,
-    realtimeHub: writeRealtimeHub,
-    trustedOrigins: [origin],
-    onAuthFailure: (info) =>
-      workUseCases.recordEntryAuthFailure({
-        channel: "mcp",
-        path: info.path,
-        reasonCode: info.reasonCode,
-        detail: info.detail,
-      }),
-  });
+  let mcpHandler: ReturnType<typeof createProodMcpServer> | undefined;
 
   // Any failure between opening DB/realtime resources and `serve()` must release
   // them; otherwise a bad optional integration variable leaks a DB pool,
   // LISTEN connection, and MCP transport until the process exits.
   const closePreServeResources = async (): Promise<void> => {
-    if (mcpHandler.close) {
+    if (mcpHandler?.close) {
       await mcpHandler.close().catch(() => undefined);
     }
     if (postgresRealtimeListener) {
@@ -1496,6 +1483,51 @@ export async function startNodeServer(): Promise<void> {
     throw error;
   }
 
+  const parsedNoteMaxBytes =
+    process.env.PROOD_NOTE_MAX_BYTES &&
+    Number.isSafeInteger(Number(process.env.PROOD_NOTE_MAX_BYTES)) &&
+    Number(process.env.PROOD_NOTE_MAX_BYTES) > 0
+      ? Number(process.env.PROOD_NOTE_MAX_BYTES)
+      : undefined;
+
+  const knowledgeUseCases = createKnowledgeUseCases({
+    uow: db.uow,
+    idGenerator,
+    clock,
+    realtimeHub: writeRealtimeHub,
+    ...(parsedNoteMaxBytes !== undefined
+      ? { maxNoteBytes: parsedNoteMaxBytes }
+      : {}),
+  });
+  const attachmentUseCases = createAttachmentUseCases({
+    uow: db.uow,
+    idGenerator,
+    clock,
+    storage: attachmentStorage,
+    ...(attachmentLimits.maxBytes !== undefined
+      ? { maxBytes: attachmentLimits.maxBytes }
+      : {}),
+  });
+
+  mcpHandler = createProodMcpServer({
+    resource: config.mcpResource,
+    tokenVerifier: auth,
+    uow: db.uow,
+    idGenerator,
+    clock,
+    realtimeHub: writeRealtimeHub,
+    knowledgeUseCases,
+    attachmentUseCases,
+    trustedOrigins: [origin],
+    onAuthFailure: (info) =>
+      workUseCases.recordEntryAuthFailure({
+        channel: "mcp",
+        path: info.path,
+        reasonCode: info.reasonCode,
+        detail: info.detail,
+      }),
+  });
+
   const apiApp = createApp({
     operatorConsole:operatorConsole?.href,
     clock,
@@ -1517,10 +1549,8 @@ export async function startNodeServer(): Promise<void> {
     ...(attachmentLimits.maxBytes !== undefined
       ? { attachmentMaxBytes: attachmentLimits.maxBytes }
       : {}),
-    ...(process.env.PROOD_NOTE_MAX_BYTES &&
-    Number.isSafeInteger(Number(process.env.PROOD_NOTE_MAX_BYTES)) &&
-    Number(process.env.PROOD_NOTE_MAX_BYTES) > 0
-      ? { noteMaxBytes: Number(process.env.PROOD_NOTE_MAX_BYTES) }
+    ...(parsedNoteMaxBytes !== undefined
+      ? { noteMaxBytes: parsedNoteMaxBytes }
       : {}),
   });
 

@@ -70,6 +70,30 @@ jobs:
           path: test-results/
           retention-days: 3
 
+  e2e-cross-browser:
+    name: e2e cross-browser Nobita IME (WebKit & Firefox)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps webkit firefox
+      - run: PROOD_TEST_DB=sqlite pnpm exec playwright test --browser=webkit tests/e2e/stage3-18-knowledge.spec.ts
+      - run: PROOD_TEST_DB=sqlite pnpm exec playwright test --browser=firefox tests/e2e/stage3-18-knowledge.spec.ts
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-e2e-cross-browser
+          path: test-results/
+          retention-days: 3
+
   e2e-postgres:
     name: e2e postgres ${{ matrix.pg_version }} (real browser)
     runs-on: ubuntu-latest

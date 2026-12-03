@@ -6,12 +6,14 @@ import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
+  createAttachmentUseCases,
   createRealtimeHub,
   createSystemIdGenerator,
   createWorkUseCases,
   type AuditLogReaderPort,
   type OutboxEventRecord,
 } from "@prood/application";
+import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
 import type {
   CreateWorkspaceInvitationResponse,
   CreateWorkspaceResponse,
@@ -299,6 +301,22 @@ export async function startE2EServer(
     realtimeHub,
     auth,
   });
+  const attachmentDir = mkdtempSync(join(tmpdir(), "prood-e2e-att-"));
+  const attachmentStorage = createLocalFsAttachmentStorage({
+    rootDir: attachmentDir,
+  });
+  const knowledgeUseCases = createKnowledgeUseCases({
+    uow: db.uow,
+    idGenerator,
+    clock,
+    realtimeHub,
+  });
+  const attachmentUseCases = createAttachmentUseCases({
+    uow: db.uow,
+    idGenerator,
+    clock,
+    storage: attachmentStorage,
+  });
   const mcpHandler = createProodMcpServer({
     resource: mcpResource,
     tokenVerifier: auth,
@@ -306,6 +324,8 @@ export async function startE2EServer(
     idGenerator,
     clock,
     realtimeHub,
+    knowledgeUseCases,
+    attachmentUseCases,
     trustedOrigins: [baseURL],
     onAuthFailure: (info) =>
       workUseCases.recordEntryAuthFailure({
@@ -314,10 +334,6 @@ export async function startE2EServer(
         reasonCode: info.reasonCode,
         detail: info.detail,
       }),
-  });
-  const attachmentDir = mkdtempSync(join(tmpdir(), "prood-e2e-att-"));
-  const attachmentStorage = createLocalFsAttachmentStorage({
-    rootDir: attachmentDir,
   });
   const app = createApp({
     clock,
