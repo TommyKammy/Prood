@@ -558,6 +558,16 @@ export interface TaskApprovalReceiptTable {
   created_at: string;
 }
 
+export interface ApprovalCommandResultTable {
+  workspace_id: string;
+  command_type: string;
+  command_id: string;
+  operation_id: string;
+  fingerprint: string;
+  outcome_json: string;
+  created_at: string;
+}
+
 export interface InboxItemTable {
   id: string;
   workspace_id: string;
@@ -635,6 +645,7 @@ export interface ProodDatabase {
   task_approval_assignees: TaskApprovalAssigneeTable;
   task_approval_answers: TaskApprovalAnswerTable;
   task_approval_receipts: TaskApprovalReceiptTable;
+  approval_command_results: ApprovalCommandResultTable;
   inbox_items: InboxItemTable;
   dashboard_layouts: DashboardLayoutTable;
   issue_key_namespaces: IssueKeyNamespaceTable;

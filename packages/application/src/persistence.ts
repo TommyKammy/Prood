@@ -49,6 +49,7 @@ import type {
   WorkflowApprovalMode,
   WorkflowApprovalResult,
   WorkflowApprovalSource,
+  WorkflowCommandType,
   WorkspaceId,
   WorkspaceRole,
 } from "@prood/domain";
@@ -327,6 +328,26 @@ export interface ApprovalOperationRecord {
   state: ApprovalOperationState;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ApprovalCommandResultRecord {
+  workspaceId: WorkspaceId;
+  commandType: WorkflowCommandType;
+  commandId: string;
+  operationId: string;
+  fingerprint: string;
+  outcomeJson: string;
+  createdAt: string;
+}
+
+export interface CreateApprovalCommandResultInput {
+  workspaceId: WorkspaceId;
+  commandType: WorkflowCommandType;
+  commandId: string;
+  operationId: string;
+  fingerprint: string;
+  outcomeJson: string;
+  createdAt: string;
 }
 
 export interface CreateApprovalOperationInput {
@@ -655,6 +676,7 @@ export interface UpdateTaskInput {
   assigneeId?: UserId | null;
   startOn?: string | null;
   dueOn?: string | null;
+  bumpSubjectContentVersion?: boolean;
   completedAt?: string | null;
   sortOrder?: string;
   updatedAt: string;
@@ -1684,10 +1706,27 @@ export interface ApprovalOperationRepository {
     workspaceId: WorkspaceId,
     operationId: string,
   ): Promise<ApprovalOperationRecord | null>;
+  updateState(input: {
+    workspaceId: WorkspaceId;
+    operationId: string;
+    state: ApprovalOperationState;
+    updatedAt: string;
+  }): Promise<ApprovalOperationRecord | null>;
   listByTask(
     workspaceId: WorkspaceId,
     taskId: TaskPublicId,
   ): Promise<ApprovalOperationRecord[]>;
+  findCommandResult(
+    workspaceId: WorkspaceId,
+    commandType: WorkflowCommandType,
+    commandId: string,
+  ): Promise<ApprovalCommandResultRecord | null>;
+  saveCommandResult(
+    input: CreateApprovalCommandResultInput,
+  ): Promise<ApprovalCommandResultRecord>;
+  listBusinessOutboxEvents(
+    workspaceId: WorkspaceId,
+  ): Promise<OutboxEventRecord[]>;
 }
 
 export interface WorkflowApprovalRepository {

@@ -340,21 +340,51 @@ export async function openProodConformanceHost(
       };
     },
 
-    // Business update commands are implemented in P1-02 (PR 2).
-    async execute() {
-      throw new Error("P1-02 business update commands are not implemented in P1-01");
+    async execute(command) {
+      return workflowApprovals.executeOperation(command);
     },
-    async cancelOperation() {
-      throw new Error("P1-02 business update commands are not implemented in P1-01");
+    async cancelOperation(command) {
+      return workflowApprovals.cancelOperation(command);
     },
-    async edit() {
-      throw new Error("P1-02 business update commands are not implemented in P1-01");
+    async edit(input) {
+      const taskId = tenantTaskMap.get(input.tenantId);
+      if (!taskId) {
+        return { status: "rejected", reason: "forbidden" };
+      }
+      const actor: AuditActorContext = {
+        userId: input.actor as UserId,
+        actorType: "user",
+        channel: "web",
+      };
+      const patch =
+        input.field === "subject"
+          ? { dueOn: input.value, expectedVersion: input.expectedRecordVersion }
+          : {
+              description: input.value,
+              expectedVersion: input.expectedRecordVersion,
+            };
+      const updated = await work.updateTask(actor, taskId, patch, {
+        workspaceId: input.tenantId as WorkspaceId,
+        requireExpectedVersion: true,
+      });
+      if (!updated.ok) {
+        if (updated.code === "VERSION_CONFLICT") {
+          return { status: "rejected", reason: "stale_version" };
+        }
+        return { status: "rejected", reason: "forbidden" };
+      }
+      return { status: "saved", recordVersion: updated.data.task.version };
     },
-    async commandResult() {
-      throw new Error("P1-02 business update commands are not implemented in P1-01");
+    async commandResult(input) {
+      return workflowApprovals.getCommandResult({
+        workspaceId: input.tenantId as WorkspaceId,
+        actorUserId: input.actor as UserId,
+        commandType: input.commandType,
+        commandId: input.commandId,
+      });
     },
-    async businessEvents() {
-      return [];
+    async businessEvents(tenantId: string) {
+      return workflowApprovals.listBusinessEvents(tenantId as WorkspaceId);
     },
 
     faults: {
