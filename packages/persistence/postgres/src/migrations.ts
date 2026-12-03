@@ -916,4 +916,21 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS task_approval_receipts_workspace_op_idx ON task_approval_receipts (workspace_id, operation_id, approval_step_id, occurrence)`,
     ],
   },
+  {
+    version: 22,
+    name: "0022_operation_command_results",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS approval_command_results (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        command_type TEXT NOT NULL CHECK (command_type IN ('execute', 'cancel')),
+        command_id TEXT NOT NULL,
+        operation_id TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        outcome_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, command_type, command_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS approval_command_results_operation_idx ON approval_command_results (workspace_id, operation_id)`,
+    ],
+  },
 ];

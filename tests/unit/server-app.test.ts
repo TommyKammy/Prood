@@ -473,7 +473,13 @@ describe("@prood/server Web-Standard app", () => {
             },
             findByWorkspaceAndId: async () => null,
             findByWorkspaceAndIdForUpdate: async () => null,
+            updateState: async () => null,
             listByTask: async () => [],
+            findCommandResult: async () => null,
+            saveCommandResult: async () => {
+              throw new Error("not implemented");
+            },
+            listBusinessOutboxEvents: async () => [],
           },
           workflowApprovals: {
             create: async () => {

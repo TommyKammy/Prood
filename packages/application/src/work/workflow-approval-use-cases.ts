@@ -1,8 +1,12 @@
 import {
   aggregateApprovalAnswers,
   canReadProject,
+  canWriteProjectTasks,
   canonicalApprovalCreateFingerprint,
+  canonicalCancelOperationFingerprint,
+  canonicalExecuteCommandFingerprint,
   fromWorkflowApprovalResult,
+  isValidTaskDateRange,
   isValidWorkflowApprovalAnswer,
   isValidWorkflowApprovalId,
   isValidWorkflowApprovalMode,
@@ -21,6 +25,13 @@ import {
   type WorkflowApprovalPort,
   type WorkflowApprovalReceipt,
   type WorkflowApprovalResult,
+  type WorkflowBusinessEvent,
+  type WorkflowCancelOperationCommand,
+  type WorkflowCancelOperationOutcome,
+  type WorkflowCommandType,
+  type WorkflowExecuteCommand,
+  type WorkflowExecuteOutcome,
+  type WorkflowRejectReason,
   type WorkspaceId,
 } from "@prood/domain";
 import type { Clock } from "../index.js";
@@ -42,6 +53,8 @@ import {
 export const DEFAULT_APPROVAL_STEP_IDS = ["manager"] as const;
 export const APPROVAL_DECISION_EVENT_TYPE = "approval.decision.committed";
 export const DUE_CHANGE_REQUESTED_EVENT_TYPE = "dueChange.requested";
+export const DUE_DATE_CHANGED_EVENT_TYPE = "task.dueDateChanged";
+export const OPERATION_CANCELED_EVENT_TYPE = "operation.canceled";
 
 export interface WorkflowApprovalFaultHooks {
   beforeCommit?(): void;
@@ -236,8 +249,9 @@ export function createWorkflowApprovalUseCases(
         | "task.approval.requested"
         | "task.approval.decided"
         | "task.approval.cancelled"
+        | "task.updated"
         | "inbox.created";
-      targetType: "approval" | "inbox_item";
+      targetType: "approval" | "inbox_item" | "task";
       targetId: string;
       payload: Record<string, unknown>;
       occurredAt: string;
@@ -647,7 +661,7 @@ export function createWorkflowApprovalUseCases(
                 }
 
                 const operation =
-                  await repos.approvalOperations.findByWorkspaceAndId(
+                  await repos.approvalOperations.findByWorkspaceAndIdForUpdate(
                     workspaceId,
                     request.operationId,
                   );
@@ -1253,7 +1267,6 @@ export function createWorkflowApprovalUseCases(
       workspaceId: WorkspaceId,
       requestId: string,
     ): Promise<WorkflowApprovalReceipt | undefined> {
-      deps.faultHooks?.receiptLookup?.();
       return runRead(async (repos) => {
         const record =
           await repos.workflowApprovals.findReceiptByWorkspaceAndApproval(
@@ -1278,6 +1291,682 @@ export function createWorkflowApprovalUseCases(
               organization: workspaceId,
               eventId: event.eventId,
               decision,
+            });
+          }
+        }
+        return result;
+      });
+    },
+
+    async executeOperation(
+      command: WorkflowExecuteCommand,
+    ): Promise<WorkflowExecuteOutcome> {
+      if (
+        !isValidWorkflowApprovalId(command.commandId) ||
+        !isValidWorkflowApprovalId(command.operationId)
+      ) {
+        return { status: "rejected", reason: "not_found" };
+      }
+
+      const workspaceId = command.tenantId as WorkspaceId;
+      const actorUserId = command.actor as UserId;
+      const fingerprint = canonicalExecuteCommandFingerprint({
+        operationId: command.operationId,
+        expectedRecordVersion: command.expectedRecordVersion,
+        receiptRef: command.receiptRef ?? null,
+      });
+      const primaryStepId =
+        deps.allowedStepIds?.[0] ?? DEFAULT_APPROVAL_STEP_IDS[0];
+
+      const replayOutcome = (rawJson: string): WorkflowExecuteOutcome => {
+        const parsed = JSON.parse(rawJson) as WorkflowExecuteOutcome;
+        return "replayed" in parsed
+          ? { ...parsed, replayed: true }
+          : { ...parsed };
+      };
+
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          return await runMutatingTx<WorkflowExecuteOutcome>(
+            async (repos, notifyWorkspace) => {
+              const membership =
+                await repos.memberships.findByWorkspaceAndUser(
+                  workspaceId,
+                  actorUserId,
+                );
+              if (!membership) {
+                return {
+                  result: { status: "rejected" as const, reason: "forbidden" },
+                  mutated: false,
+                };
+              }
+
+              const stored = await repos.approvalOperations.findCommandResult(
+                workspaceId,
+                "execute",
+                command.commandId,
+              );
+              if (stored) {
+                if (stored.fingerprint !== fingerprint) {
+                  return {
+                    result: { status: "rejected" as const, reason: "conflict" },
+                    mutated: false,
+                  };
+                }
+                const storedOp =
+                  await repos.approvalOperations.findByWorkspaceAndId(
+                    workspaceId,
+                    stored.operationId,
+                  );
+                if (storedOp) {
+                  const canAccess = await isUserActiveForTask(
+                    repos,
+                    workspaceId,
+                    actorUserId,
+                    storedOp.taskId,
+                  );
+                  if (!canAccess) {
+                    return {
+                      result: {
+                        status: "rejected" as const,
+                        reason: "forbidden",
+                      },
+                      mutated: false,
+                    };
+                  }
+                }
+                return {
+                  result: replayOutcome(stored.outcomeJson),
+                  mutated: false,
+                };
+              }
+
+              const nowMs = deps.clock.now().getTime();
+              const nowIso = new Date(nowMs).toISOString();
+
+              const saveAndRefuse = async (
+                reason: WorkflowRejectReason,
+              ): Promise<{
+                result: WorkflowExecuteOutcome;
+                mutated: boolean;
+              }> => {
+                const outcome: WorkflowExecuteOutcome = {
+                  status: "rejected",
+                  reason,
+                };
+                await repos.approvalOperations.saveCommandResult({
+                  workspaceId,
+                  commandType: "execute",
+                  commandId: command.commandId,
+                  operationId: command.operationId,
+                  fingerprint,
+                  outcomeJson: JSON.stringify(outcome),
+                  createdAt: nowIso,
+                });
+                return { result: outcome, mutated: true };
+              };
+
+              const operation =
+                await repos.approvalOperations.findByWorkspaceAndIdForUpdate(
+                  workspaceId,
+                  command.operationId,
+                );
+              if (!operation) {
+                return saveAndRefuse("not_found");
+              }
+
+              const task = await repos.tasks.findById(operation.taskId, true);
+              if (
+                !task ||
+                task.workspaceId !== workspaceId ||
+                task.deletedAt !== null
+              ) {
+                return saveAndRefuse("not_found");
+              }
+
+              const resolved = await resolveTaskEffectiveProject(repos, task);
+              if (!resolved || resolved.project.workspaceId !== workspaceId) {
+                return {
+                  result: { status: "rejected" as const, reason: "forbidden" },
+                  mutated: false,
+                };
+              }
+              const role = await resolveActorProjectRole(
+                repos,
+                actorUserId,
+                resolved.project,
+              );
+              if (!canWriteProjectTasks(role)) {
+                return {
+                  result: { status: "rejected" as const, reason: "forbidden" },
+                  mutated: false,
+                };
+              }
+
+              if (operation.state === "committed") {
+                return saveAndRefuse("already_committed");
+              }
+              if (operation.state === "canceled") {
+                return saveAndRefuse("operation_canceled");
+              }
+              if (operation.state === "stale") {
+                return saveAndRefuse("stale_subject");
+              }
+
+              try {
+                deps.faultHooks?.receiptLookup?.();
+              } catch {
+                return {
+                  result: { status: "retryable" as const },
+                  mutated: false,
+                };
+              }
+
+              const approval =
+                await repos.workflowApprovals.findByOperationStep(
+                  workspaceId,
+                  operation.id,
+                  primaryStepId,
+                  1,
+                );
+              const receipt = approval
+                ? await repos.workflowApprovals.findReceiptByWorkspaceAndApproval(
+                    workspaceId,
+                    approval.id,
+                  )
+                : null;
+
+              if (
+                command.receiptRef !== undefined &&
+                command.receiptRef !== receipt?.id
+              ) {
+                return saveAndRefuse("receipt_mismatch");
+              }
+              if (!approval) {
+                return saveAndRefuse("missing_receipt");
+              }
+              if (approval.status !== "approved" || !receipt) {
+                return saveAndRefuse("not_approved");
+              }
+              if (
+                receipt.operationId !== operation.id ||
+                receipt.purpose !== operation.purpose ||
+                receipt.resourceId !== operation.taskId ||
+                receipt.subjectContentVersion !== operation.subjectContentVersion
+              ) {
+                return saveAndRefuse("receipt_mismatch");
+              }
+
+              const currentSubjectVersion = task.subjectContentVersion ?? 1;
+              if (
+                currentSubjectVersion !== operation.subjectContentVersion ||
+                task.dueOn !== operation.previousDueOn
+              ) {
+                await repos.approvalOperations.updateState({
+                  workspaceId,
+                  operationId: operation.id,
+                  state: "stale",
+                  updatedAt: nowIso,
+                });
+                return saveAndRefuse("stale_subject");
+              }
+
+              if (task.version !== command.expectedRecordVersion) {
+                return saveAndRefuse("stale_version");
+              }
+
+              if (!isValidTaskDateRange(task.startOn, operation.requestedDueOn)) {
+                return saveAndRefuse("conflict");
+              }
+
+              const updatedTask = await repos.tasks.update(task.id, {
+                dueOn: operation.requestedDueOn,
+                bumpSubjectContentVersion: true,
+                updatedAt: nowIso,
+              });
+              if (!updatedTask) {
+                return saveAndRefuse("not_found");
+              }
+
+              await repos.approvalOperations.updateState({
+                workspaceId,
+                operationId: operation.id,
+                state: "committed",
+                updatedAt: nowIso,
+              });
+
+              await repos.outbox.append({
+                id: deps.idGenerator.next("out"),
+                eventId: deps.idGenerator.next("evt"),
+                schemaVersion: 1,
+                workspaceId,
+                projectId: resolved.project.id,
+                eventType: DUE_DATE_CHANGED_EVENT_TYPE,
+                action: "operation.execute",
+                outcome: "succeeded",
+                actorUserId,
+                actorType: "user",
+                channel: "web",
+                targetType: "task",
+                targetId: task.id,
+                reasonCode: null,
+                payload: {
+                  eventSchemaVersion: 1,
+                  resourceType: "task",
+                  resourceId: task.id,
+                  recordVersion: updatedTask.version,
+                  operationId: operation.id,
+                  causationId: command.commandId,
+                  correlationId: operation.id,
+                  occurredAtMs: nowMs,
+                  previousDueOn: operation.previousDueOn,
+                  dueOn: operation.requestedDueOn,
+                },
+                occurredAt: nowIso,
+              });
+
+              await appendRealtimeInTx(repos, notifyWorkspace, {
+                workspaceId,
+                projectId: resolved.project.id,
+                eventType: "task.updated",
+                targetType: "task",
+                targetId: task.id,
+                payload: {
+                  taskId: task.id,
+                  taskVersion: updatedTask.version,
+                },
+                occurredAt: nowIso,
+              });
+
+              const outcome: WorkflowExecuteOutcome = {
+                status: "committed",
+                recordVersion: updatedTask.version,
+                replayed: false,
+              };
+              await repos.approvalOperations.saveCommandResult({
+                workspaceId,
+                commandType: "execute",
+                commandId: command.commandId,
+                operationId: operation.id,
+                fingerprint,
+                outcomeJson: JSON.stringify(outcome),
+                createdAt: nowIso,
+              });
+
+              return { result: outcome, mutated: true };
+            },
+          );
+        } catch (error) {
+          if (isUniqueViolationError(error) && attempt < 2) {
+            continue;
+          }
+          throw error;
+        }
+      }
+
+      throw new Error("Execute command idempotency retry budget exceeded");
+    },
+
+    async cancelOperation(
+      command: WorkflowCancelOperationCommand,
+    ): Promise<WorkflowCancelOperationOutcome> {
+      if (
+        !isValidWorkflowApprovalId(command.commandId) ||
+        !isValidWorkflowApprovalId(command.operationId)
+      ) {
+        return { status: "rejected", reason: "not_found" };
+      }
+
+      const workspaceId = command.tenantId as WorkspaceId;
+      const actorUserId = command.actor as UserId;
+      const fingerprint = canonicalCancelOperationFingerprint({
+        operationId: command.operationId,
+        reason: command.reason,
+      });
+      const primaryStepId =
+        deps.allowedStepIds?.[0] ?? DEFAULT_APPROVAL_STEP_IDS[0];
+
+      const replayOutcome = (
+        rawJson: string,
+      ): WorkflowCancelOperationOutcome => {
+        const parsed = JSON.parse(rawJson) as WorkflowCancelOperationOutcome;
+        return "replayed" in parsed
+          ? { ...parsed, replayed: true }
+          : { ...parsed };
+      };
+
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          return await runMutatingTx<WorkflowCancelOperationOutcome>(
+            async (repos, notifyWorkspace) => {
+              const membership =
+                await repos.memberships.findByWorkspaceAndUser(
+                  workspaceId,
+                  actorUserId,
+                );
+              if (!membership) {
+                return {
+                  result: { status: "rejected" as const, reason: "forbidden" },
+                  mutated: false,
+                };
+              }
+
+              const stored = await repos.approvalOperations.findCommandResult(
+                workspaceId,
+                "cancel",
+                command.commandId,
+              );
+              if (stored) {
+                if (stored.fingerprint !== fingerprint) {
+                  return {
+                    result: { status: "rejected" as const, reason: "conflict" },
+                    mutated: false,
+                  };
+                }
+                const storedOp =
+                  await repos.approvalOperations.findByWorkspaceAndId(
+                    workspaceId,
+                    stored.operationId,
+                  );
+                if (storedOp) {
+                  const canAccess = await isUserActiveForTask(
+                    repos,
+                    workspaceId,
+                    actorUserId,
+                    storedOp.taskId,
+                  );
+                  if (!canAccess) {
+                    return {
+                      result: {
+                        status: "rejected" as const,
+                        reason: "forbidden",
+                      },
+                      mutated: false,
+                    };
+                  }
+                }
+                return {
+                  result: replayOutcome(stored.outcomeJson),
+                  mutated: false,
+                };
+              }
+
+              const operation =
+                await repos.approvalOperations.findByWorkspaceAndIdForUpdate(
+                  workspaceId,
+                  command.operationId,
+                );
+              if (!operation) {
+                return {
+                  result: { status: "rejected" as const, reason: "not_found" },
+                  mutated: false,
+                };
+              }
+
+              const activeForTask = await isUserActiveForTask(
+                repos,
+                workspaceId,
+                actorUserId,
+                operation.taskId,
+              );
+              if (!activeForTask) {
+                return {
+                  result: { status: "rejected" as const, reason: "forbidden" },
+                  mutated: false,
+                };
+              }
+
+              if (
+                command.reason === "withdrawn" &&
+                actorUserId !== operation.requesterUserId
+              ) {
+                return {
+                  result: { status: "rejected" as const, reason: "forbidden" },
+                  mutated: false,
+                };
+              }
+
+              const nowMs = deps.clock.now().getTime();
+              const nowIso = new Date(nowMs).toISOString();
+
+              const saveAndReturn = async (
+                outcome: WorkflowCancelOperationOutcome,
+              ): Promise<{
+                result: WorkflowCancelOperationOutcome;
+                mutated: boolean;
+              }> => {
+                await repos.approvalOperations.saveCommandResult({
+                  workspaceId,
+                  commandType: "cancel",
+                  commandId: command.commandId,
+                  operationId: operation.id,
+                  fingerprint,
+                  outcomeJson: JSON.stringify(outcome),
+                  createdAt: nowIso,
+                });
+                return { result: outcome, mutated: true };
+              };
+
+              if (operation.state === "committed") {
+                return saveAndReturn({ status: "alreadyCommitted" });
+              }
+              if (operation.state === "canceled") {
+                return saveAndReturn({ status: "canceled", replayed: true });
+              }
+
+              const foundApproval =
+                await repos.workflowApprovals.findByOperationStep(
+                  workspaceId,
+                  operation.id,
+                  primaryStepId,
+                  1,
+                );
+              const approval = foundApproval
+                ? await repos.workflowApprovals.lockByWorkspaceAndId(
+                    workspaceId,
+                    foundApproval.id,
+                  )
+                : null;
+
+              const overdue =
+                approval !== null &&
+                approval.status === "pending" &&
+                approval.dueAtMs !== null &&
+                approval.dueAtMs !== undefined &&
+                nowMs >= approval.dueAtMs;
+
+              if (command.reason !== "withdrawn") {
+                const effectiveResult = overdue
+                  ? "expired"
+                  : approval
+                    ? toWorkflowApprovalResult(approval.status)
+                    : null;
+                if (effectiveResult !== command.reason) {
+                  if (overdue && approval) {
+                    await commitTerminalInTx(
+                      repos,
+                      notifyWorkspace,
+                      approval,
+                      "expired",
+                      null,
+                      nowMs,
+                      { action: "approval.expire" },
+                    );
+                  }
+                  return saveAndReturn({
+                    status: "rejected",
+                    reason: "receipt_mismatch",
+                  });
+                }
+              }
+
+              if (overdue && approval) {
+                await commitTerminalInTx(
+                  repos,
+                  notifyWorkspace,
+                  approval,
+                  "expired",
+                  null,
+                  nowMs,
+                  { action: "approval.expire" },
+                );
+              } else if (approval && approval.status === "pending") {
+                await commitTerminalInTx(
+                  repos,
+                  notifyWorkspace,
+                  approval,
+                  "canceled",
+                  actorUserId,
+                  nowMs,
+                  { action: "approval.cancel" },
+                );
+              }
+
+              await repos.approvalOperations.updateState({
+                workspaceId,
+                operationId: operation.id,
+                state: "canceled",
+                updatedAt: nowIso,
+              });
+
+              const task = await repos.tasks.findById(operation.taskId);
+              const { projectId } = await resolveTaskProjectId(
+                repos,
+                workspaceId,
+                operation.taskId,
+              );
+
+              await repos.outbox.append({
+                id: deps.idGenerator.next("out"),
+                eventId: deps.idGenerator.next("evt"),
+                schemaVersion: 1,
+                workspaceId,
+                projectId,
+                eventType: OPERATION_CANCELED_EVENT_TYPE,
+                action: "operation.cancel",
+                outcome: "succeeded",
+                actorUserId,
+                actorType: "user",
+                channel: "web",
+                targetType: "operation",
+                targetId: operation.id,
+                reasonCode: command.reason,
+                payload: {
+                  eventSchemaVersion: 1,
+                  resourceType: "task",
+                  resourceId: operation.taskId,
+                  recordVersion: task?.version ?? 1,
+                  operationId: operation.id,
+                  causationId: command.commandId,
+                  correlationId: operation.id,
+                  occurredAtMs: nowMs,
+                  reason: command.reason,
+                },
+                occurredAt: nowIso,
+              });
+
+              return saveAndReturn({ status: "canceled", replayed: false });
+            },
+          );
+        } catch (error) {
+          if (isUniqueViolationError(error) && attempt < 2) {
+            continue;
+          }
+          throw error;
+        }
+      }
+
+      throw new Error("Cancel operation idempotency retry budget exceeded");
+    },
+
+    async getCommandResult(input: {
+      workspaceId: WorkspaceId;
+      actorUserId: UserId;
+      commandType: WorkflowCommandType;
+      commandId: string;
+    }): Promise<
+      | WorkflowExecuteOutcome
+      | WorkflowCancelOperationOutcome
+      | { status: "rejected"; reason: "forbidden" | "not_found" }
+    > {
+      return runRead(async (repos) => {
+        const membership = await repos.memberships.findByWorkspaceAndUser(
+          input.workspaceId,
+          input.actorUserId,
+        );
+        if (!membership) {
+          return { status: "rejected" as const, reason: "forbidden" as const };
+        }
+        const stored = await repos.approvalOperations.findCommandResult(
+          input.workspaceId,
+          input.commandType,
+          input.commandId,
+        );
+        if (!stored) {
+          return { status: "rejected" as const, reason: "not_found" as const };
+        }
+        const storedOp = await repos.approvalOperations.findByWorkspaceAndId(
+          input.workspaceId,
+          stored.operationId,
+        );
+        if (storedOp) {
+          const canAccess = await isUserActiveForTask(
+            repos,
+            input.workspaceId,
+            input.actorUserId,
+            storedOp.taskId,
+          );
+          if (!canAccess) {
+            return {
+              status: "rejected" as const,
+              reason: "forbidden" as const,
+            };
+          }
+        }
+        const parsed = JSON.parse(stored.outcomeJson) as
+          | WorkflowExecuteOutcome
+          | WorkflowCancelOperationOutcome;
+        return "replayed" in parsed
+          ? { ...parsed, replayed: true }
+          : { ...parsed };
+      });
+    },
+
+    async listBusinessEvents(
+      workspaceId: WorkspaceId,
+    ): Promise<WorkflowBusinessEvent[]> {
+      return runRead(async (repos) => {
+        const events =
+          await repos.approvalOperations.listBusinessOutboxEvents(workspaceId);
+        const result: WorkflowBusinessEvent[] = [];
+        for (const event of events) {
+          const p = event.payload;
+          if (
+            typeof p.resourceType === "string" &&
+            typeof p.resourceId === "string" &&
+            typeof p.recordVersion === "number" &&
+            typeof p.operationId === "string" &&
+            typeof p.causationId === "string" &&
+            typeof p.correlationId === "string"
+          ) {
+            result.push({
+              tenantId: workspaceId,
+              eventId: event.eventId,
+              eventType: event.eventType,
+              eventSchemaVersion:
+                typeof p.eventSchemaVersion === "number"
+                  ? p.eventSchemaVersion
+                  : event.schemaVersion,
+              resourceType: p.resourceType,
+              resourceId: p.resourceId,
+              recordVersion: p.recordVersion,
+              operationId: p.operationId,
+              causationId: p.causationId,
+              correlationId: p.correlationId,
+              occurredAt:
+                typeof p.occurredAtMs === "number"
+                  ? p.occurredAtMs
+                  : Date.parse(event.occurredAt),
             });
           }
         }

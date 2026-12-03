@@ -111,6 +111,67 @@ export interface WorkflowApprovalDecisionEvent {
   decision: WorkflowApprovalDecision;
 }
 
+export type WorkflowCommandType = "execute" | "cancel";
+
+export type WorkflowRejectReason =
+  | "forbidden"
+  | "not_found"
+  | "conflict"
+  | "already_committed"
+  | "operation_canceled"
+  | "missing_receipt"
+  | "not_approved"
+  | "receipt_mismatch"
+  | "stale_subject"
+  | "stale_version";
+
+export interface WorkflowExecuteCommand {
+  tenantId: string;
+  actor: string;
+  commandId: string;
+  operationId: string;
+  expectedRecordVersion: number;
+  receiptRef?: string;
+}
+
+export type WorkflowExecuteOutcome =
+  | { status: "committed"; recordVersion: number; replayed: boolean }
+  | { status: "rejected"; reason: WorkflowRejectReason }
+  | { status: "retryable" };
+
+export type WorkflowCancelOperationReason =
+  | "withdrawn"
+  | "rejected"
+  | "expired"
+  | "canceled";
+
+export interface WorkflowCancelOperationCommand {
+  tenantId: string;
+  actor: string;
+  commandId: string;
+  operationId: string;
+  reason: WorkflowCancelOperationReason;
+}
+
+export type WorkflowCancelOperationOutcome =
+  | { status: "canceled"; replayed: boolean }
+  | { status: "alreadyCommitted" }
+  | { status: "rejected"; reason: WorkflowRejectReason };
+
+export interface WorkflowBusinessEvent {
+  tenantId: string;
+  eventId: string;
+  eventType: string;
+  eventSchemaVersion: number;
+  resourceType: string;
+  resourceId: string;
+  recordVersion: number;
+  operationId: string;
+  causationId: string;
+  correlationId: string;
+  occurredAt: number;
+}
+
 const MODE_SET = /*#__PURE__*/ new Set<string>(["single", "all", "any"]);
 const ANSWER_SET = /*#__PURE__*/ new Set<string>(["approve", "reject"]);
 
@@ -230,4 +291,23 @@ export function canonicalApprovalCreateFingerprint(input: {
     input.policyId,
     input.policyRevision,
   ]);
+}
+
+export function canonicalExecuteCommandFingerprint(input: {
+  operationId: string;
+  expectedRecordVersion: number;
+  receiptRef?: string | null;
+}): string {
+  return JSON.stringify([
+    input.operationId,
+    input.expectedRecordVersion,
+    input.receiptRef ?? null,
+  ]);
+}
+
+export function canonicalCancelOperationFingerprint(input: {
+  operationId: string;
+  reason: WorkflowCancelOperationReason;
+}): string {
+  return JSON.stringify([input.operationId, input.reason]);
 }

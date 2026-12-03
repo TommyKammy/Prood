@@ -47,13 +47,9 @@ afterEach(async () => {
   }
 });
 
-describe(`Draflow P1-01 host conformance (${targetDb})`, () => {
+describe(`Draflow P1 host conformance (H1a: P1-01 + P1-02) (${targetDb})`, () => {
   for (const check of conformanceCases) {
     it(`${check.id} — ${check.title}`, async (ctx) => {
-      if (check.contract === "business-update") {
-        ctx.skip("P1-02 business update contract is scoped to PR 2");
-        return;
-      }
       const host = await openProodConformanceHost({
         driver: targetDb,
         allowMultiApproval: false,
@@ -616,6 +612,23 @@ describe(`P1-01 Prood unified inbox (D1), manual-path guard, and backup/restore 
     expect(originalReceipt).toBeDefined();
     expect(originalEvents).toHaveLength(1);
 
+    const applied = await workflowApprovals.executeOperation({
+      tenantId: wsId,
+      actor: reqId,
+      commandId: "bak-apply-1",
+      operationId: op.id,
+      expectedRecordVersion: task.data.task.version,
+      receiptRef: originalReceipt!.receiptId,
+    });
+    expect(applied).toEqual({
+      status: "committed",
+      recordVersion: task.data.task.version + 1,
+      replayed: false,
+    });
+    const originalBusinessEvents =
+      await workflowApprovals.listBusinessEvents(wsId);
+    expect(originalBusinessEvents).toHaveLength(1);
+
     const key = {
       kind: "raw-key" as const,
       keyBytes: new Uint8Array(randomBytes(32)),
@@ -684,5 +697,295 @@ describe(`P1-01 Prood unified inbox (D1), manual-path guard, and backup/restore 
       status: "terminal",
       decision: originalEvents[0]!.decision,
     });
+    expect(
+      await restoredWorkflow.getCommandResult({
+        workspaceId: wsId,
+        actorUserId: reqId,
+        commandType: "execute",
+        commandId: "bak-apply-1",
+      }),
+    ).toEqual({
+      status: "committed",
+      recordVersion: task.data.task.version + 1,
+      replayed: true,
+    });
+    expect(await restoredWorkflow.listBusinessEvents(wsId)).toEqual(
+      originalBusinessEvents,
+    );
+  });
+
+  it("marks stale operations as Stale on dueOn change, emits task.updated realtime events on execute, and handles concurrent commandId races", async () => {
+    const { db } = await createIsolatedDb();
+    const clock = { now: () => new Date(Date.UTC(2027, 2, 1, 9, 0, 0, 0)) };
+    const ids = createSystemIdGenerator();
+    const realtimeHub = createRealtimeHub();
+    const work = createWorkUseCases({ uow: db.uow, idGenerator: ids, clock, realtimeHub });
+    const workflowApprovals = createWorkflowApprovalUseCases({
+      uow: db.uow,
+      idGenerator: ids,
+      clock,
+      realtimeHub,
+    });
+
+    const wsId: WorkspaceId = ids.next("wks");
+    const reqId: UserId = ids.next("usr");
+    const appId: UserId = ids.next("usr");
+    const nowIso = clock.now().toISOString();
+
+    await db.uow.run(async (repos) => {
+      await repos.workspaces.create({
+        id: wsId,
+        slug: "p1-02-ws",
+        name: "P1-02 Workspace",
+        createdAt: nowIso,
+      });
+      await repos.users.create({
+        id: reqId,
+        email: "p102-req@example.com",
+        displayName: "P102 Req",
+        createdAt: nowIso,
+        isInstanceAdmin: false,
+      });
+      await repos.users.create({
+        id: appId,
+        email: "p102-app@example.com",
+        displayName: "P102 App",
+        createdAt: nowIso,
+        isInstanceAdmin: false,
+      });
+      await repos.memberships.create({
+        id: ids.next("mbr"),
+        workspaceId: wsId,
+        userId: reqId,
+        role: "admin",
+        createdAt: nowIso,
+      });
+      await repos.memberships.create({
+        id: ids.next("mbr"),
+        workspaceId: wsId,
+        userId: appId,
+        role: "member",
+        createdAt: nowIso,
+      });
+    });
+
+    const reqActor: AuditActorContext = {
+      userId: reqId,
+      actorType: "user",
+      channel: "web",
+    };
+    const proj = await work.createProject(reqActor, wsId, {
+      name: "P1-02 Proj",
+      kind: "general",
+      visibility: "workspace",
+    });
+    if (!proj.ok) throw new Error("expected project");
+    const task1 = await work.createTask(reqActor, proj.data.project.id, {
+      title: "Stale Subject Task",
+      dueOn: "2027-03-10",
+    });
+    const task2 = await work.createTask(reqActor, proj.data.project.id, {
+      title: "Concurrent Execute Task",
+      dueOn: "2027-03-10",
+    });
+    if (!task1.ok || !task2.ok) throw new Error("expected tasks");
+
+    await workflowApprovals.upsertPolicy({
+      workspaceId: wsId,
+      policyId: "single",
+      revision: 1,
+      mode: "single",
+      approvalMs: 86_400_000,
+      approvers: [appId],
+    });
+
+    const port = workflowApprovals.createApprovalPort(wsId);
+    const makeApproved = async (taskId: typeof task1.data.task.id, dueOn: string) => {
+      const op = await workflowApprovals.openOperation({
+        workspaceId: wsId,
+        taskId,
+        requesterUserId: reqId,
+        requestedDueOn: dueOn,
+      });
+      const created = await port.create(
+        {
+          tenantId: wsId,
+          operationId: op.id,
+          approvalStepId: "manager",
+          occurrence: 1,
+          policyId: "single",
+          policyRevision: 1,
+          runId: "r",
+          nodeId: "n",
+        },
+        `p102:${op.id}`,
+        signal(),
+      );
+      if (created.status !== "created") throw new Error("expected created");
+      const ans = await workflowApprovals.answerApproval({
+        workspaceId: wsId,
+        actorUserId: appId,
+        requestId: created.requestId,
+        answer: "approve",
+        requestKey: `ans:${created.requestId}`,
+      });
+      expect(ans.status).toBe("accepted");
+      return op;
+    };
+
+    // 1. Direct dueOn edit via work.updateTask bumps subjectContentVersion and
+    // causes executeOperation to reject with stale_subject AND mark operation Stale.
+    const staleOp = await makeApproved(task1.data.task.id, "2027-04-01");
+    const manualEdit = await work.updateTask(
+      reqActor,
+      task1.data.task.id,
+      { dueOn: "2027-03-20", expectedVersion: task1.data.task.version },
+      { workspaceId: wsId, requireExpectedVersion: true },
+    );
+    expect(manualEdit.ok).toBe(true);
+    if (!manualEdit.ok) throw new Error("expected manualEdit");
+
+    const staleOutcome = await workflowApprovals.executeOperation({
+      tenantId: wsId,
+      actor: reqId,
+      commandId: "stale-cmd-1",
+      operationId: staleOp.id,
+      expectedRecordVersion: manualEdit.data.task.version,
+    });
+    expect(staleOutcome).toEqual({ status: "rejected", reason: "stale_subject" });
+
+    const persistedOp = await db.uow.run((repos) =>
+      repos.approvalOperations.findByWorkspaceAndId(wsId, staleOp.id),
+    );
+    expect(persistedOp?.state).toBe("stale");
+
+    // 2. Concurrent identical executeOperation calls reusing the same commandId
+    // resolve deterministically to one commit + one replay (never throw UNIQUE_VIOLATION),
+    // a subsequent conflicting fingerprint gets conflict, and a task.updated realtime event
+    // is emitted on commit.
+    const raceOp = await makeApproved(task2.data.task.id, "2027-04-15");
+    let notified = 0;
+    const unsub = realtimeHub.subscribe(wsId, () => {
+      notified += 1;
+    });
+    cleanups.push(async () => unsub());
+
+    const raceOutcomes = await Promise.all([
+      workflowApprovals.executeOperation({
+        tenantId: wsId,
+        actor: reqId,
+        commandId: "race-exec-key",
+        operationId: raceOp.id,
+        expectedRecordVersion: task2.data.task.version,
+      }),
+      workflowApprovals.executeOperation({
+        tenantId: wsId,
+        actor: reqId,
+        commandId: "race-exec-key",
+        operationId: raceOp.id,
+        expectedRecordVersion: task2.data.task.version,
+      }),
+    ]);
+    expect(raceOutcomes.every((o) => o.status === "committed")).toBe(true);
+    expect(
+      raceOutcomes
+        .map((o) => (o.status === "committed" ? o.replayed : null))
+        .sort(),
+    ).toEqual([false, true]);
+    expect(
+      await workflowApprovals.executeOperation({
+        tenantId: wsId,
+        actor: reqId,
+        commandId: "race-exec-key",
+        operationId: raceOp.id,
+        expectedRecordVersion: task2.data.task.version + 99,
+      }),
+    ).toEqual({ status: "rejected", reason: "conflict" });
+    expect(notified).toBeGreaterThanOrEqual(1);
+
+    const taskUpdatedEvents = await db.kysely
+      .selectFrom("realtime_events")
+      .select(["event_type", "target_id"])
+      .where("workspace_id", "=", wsId)
+      .where("event_type", "=", "task.updated")
+      .where("target_id", "=", task2.data.task.id)
+      .execute();
+    expect(taskUpdatedEvents).toHaveLength(1);
+
+    // 3. Date-range validation: moving startOn past an earlier requestedDueOn while
+    // pending causes executeOperation to reject with conflict without mutating the task.
+    const task3 = await work.createTask(reqActor, proj.data.project.id, {
+      title: "Range Check Task",
+      startOn: "2027-03-01",
+      dueOn: "2027-03-31",
+    });
+    if (!task3.ok) throw new Error("expected task3");
+    const rangeOp = await makeApproved(task3.data.task.id, "2027-03-15");
+    const movedStart = await work.updateTask(
+      reqActor,
+      task3.data.task.id,
+      { startOn: "2027-03-20", expectedVersion: task3.data.task.version },
+      { workspaceId: wsId, requireExpectedVersion: true },
+    );
+    expect(movedStart.ok).toBe(true);
+    if (!movedStart.ok) throw new Error("expected movedStart");
+
+    const rangeOutcome = await workflowApprovals.executeOperation({
+      tenantId: wsId,
+      actor: reqId,
+      commandId: "range-check-cmd",
+      operationId: rangeOp.id,
+      expectedRecordVersion: movedStart.data.task.version,
+    });
+    expect(rangeOutcome).toEqual({ status: "rejected", reason: "conflict" });
+    const task3After = await db.uow.run((repos) =>
+      repos.tasks.findById(task3.data.task.id),
+    );
+    expect(task3After?.dueOn).toBe("2027-03-31");
+    expect(task3After?.startOn).toBe("2027-03-20");
+
+    // 4. Serialized race between ApprovalPort.create and cancelOperation(withdrawn):
+    // withdrawal must never leave an orphaned pending approval on a canceled operation.
+    const withdrawRaceOp = await workflowApprovals.openOperation({
+      workspaceId: wsId,
+      taskId: task3.data.task.id,
+      requesterUserId: reqId,
+      requestedDueOn: "2027-04-10",
+    });
+    const [createRes, cancelRes] = await Promise.all([
+      port.create(
+        {
+          tenantId: wsId,
+          operationId: withdrawRaceOp.id,
+          approvalStepId: "manager",
+          occurrence: 1,
+          policyId: "single",
+          policyRevision: 1,
+          runId: "r-race",
+          nodeId: "n-race",
+        },
+        `race-create:${withdrawRaceOp.id}`,
+        signal(),
+      ),
+      workflowApprovals.cancelOperation({
+        tenantId: wsId,
+        actor: reqId,
+        commandId: `race-withdraw:${withdrawRaceOp.id}`,
+        operationId: withdrawRaceOp.id,
+        reason: "withdrawn",
+      }),
+    ]);
+    expect(cancelRes).toEqual({ status: "canceled", replayed: false });
+    if (createRes.status === "created") {
+      expect(await port.query(createRes.requestId, signal())).toMatchObject({
+        status: "terminal",
+        decision: { result: "canceled" },
+      });
+    } else {
+      expect(createRes).toEqual({
+        status: "rejected",
+        reason: "operation_closed",
+      });
+    }
   });
 });

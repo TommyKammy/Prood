@@ -2,6 +2,7 @@ import { sql, type Kysely, type Transaction } from "kysely";
 import type {
   AppendOutboxEventInput,
   AppendRealtimeEventInput,
+  ApprovalCommandResultRecord,
   ApprovalOperationRecord,
   ApprovalOperationRepository,
   ApprovalPolicyRecord,
@@ -15,6 +16,7 @@ import type {
   BootstrapTokenRepository,
   CancelTaskApprovalResult,
   ClaimOutboxInput,
+  CreateApprovalCommandResultInput,
   CreateApprovalOperationInput,
   CreateBootstrapTokenInput,
   CreateIdempotencyRecordInput,
@@ -179,10 +181,12 @@ import {
   type WorkflowApprovalMode,
   type WorkflowApprovalResult,
   type WorkflowApprovalSource,
+  type WorkflowCommandType,
   type WorkspaceId,
   type WorkspaceRole,
 } from "@prood/domain";
 import type {
+  ApprovalCommandResultTable,
   ApprovalOperationTable,
   ApprovalPolicyTable,
   AuthIdentityTable,
@@ -645,6 +649,20 @@ function toApprovalOperationRecord(
     state: row.state as ApprovalOperationState,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function toApprovalCommandResultRecord(
+  row: import("kysely").Selectable<ApprovalCommandResultTable>,
+): ApprovalCommandResultRecord {
+  return {
+    workspaceId: row.workspace_id as WorkspaceId,
+    commandType: row.command_type as WorkflowCommandType,
+    commandId: row.command_id,
+    operationId: row.operation_id,
+    fingerprint: row.fingerprint,
+    outcomeJson: row.outcome_json,
+    createdAt: row.created_at,
   };
 }
 
@@ -2549,6 +2567,15 @@ export function createKyselyRepositories(
       }
       if (input.dueOn !== undefined) {
         patch.due_on = input.dueOn;
+        if (input.bumpSubjectContentVersion === true) {
+          patch.subject_content_version = sql<number>`subject_content_version + 1`;
+        } else if (input.dueOn === null) {
+          patch.subject_content_version = sql<number>`CASE WHEN due_on IS NOT NULL THEN subject_content_version + 1 ELSE subject_content_version END`;
+        } else {
+          patch.subject_content_version = sql<number>`CASE WHEN due_on IS NULL OR due_on <> ${input.dueOn} THEN subject_content_version + 1 ELSE subject_content_version END`;
+        }
+      } else if (input.bumpSubjectContentVersion === true) {
+        patch.subject_content_version = sql<number>`subject_content_version + 1`;
       }
       if (input.completedAt !== undefined) {
         patch.completed_at = input.completedAt;
@@ -7407,6 +7434,30 @@ export function createKyselyRepositories(
       return row ? toApprovalOperationRecord(row) : null;
     },
 
+    async updateState(input: {
+      workspaceId: WorkspaceId;
+      operationId: string;
+      state: ApprovalOperationState;
+      updatedAt: string;
+    }): Promise<ApprovalOperationRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("approval_operations")
+            .set({
+              state: input.state,
+              updated_at: input.updatedAt,
+            })
+            .where("workspace_id", "=", input.workspaceId)
+            .where("id", "=", input.operationId)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toApprovalOperationRecord(row) : null;
+    },
+
     async listByTask(
       workspaceId: WorkspaceId,
       taskId: TaskPublicId,
@@ -7425,6 +7476,71 @@ export function createKyselyRepositories(
         assertActive,
       );
       return rows.map(toApprovalOperationRecord);
+    },
+
+    async findCommandResult(
+      workspaceId: WorkspaceId,
+      commandType: WorkflowCommandType,
+      commandId: string,
+    ): Promise<ApprovalCommandResultRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("approval_command_results")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("command_type", "=", commandType)
+            .where("command_id", "=", commandId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toApprovalCommandResultRecord(row) : null;
+    },
+
+    async saveCommandResult(
+      input: CreateApprovalCommandResultInput,
+    ): Promise<ApprovalCommandResultRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("approval_command_results")
+            .values({
+              workspace_id: input.workspaceId,
+              command_type: input.commandType,
+              command_id: input.commandId,
+              operation_id: input.operationId,
+              fingerprint: input.fingerprint,
+              outcome_json: input.outcomeJson,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toApprovalCommandResultRecord(row);
+    },
+
+    async listBusinessOutboxEvents(
+      workspaceId: WorkspaceId,
+    ): Promise<OutboxEventRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("outbox_events")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("event_type", "in", [
+              "task.dueDateChanged",
+              "operation.canceled",
+            ])
+            .orderBy("id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toOutboxEventRecord);
     },
   };
 
