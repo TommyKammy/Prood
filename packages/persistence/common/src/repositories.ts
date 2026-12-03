@@ -112,6 +112,7 @@ import type {
   UserRepository,
   UserUiPreferencesRecord,
   UserUiPreferencesRepository,
+  WorkflowApprovalProgressSnapshot,
   WorkflowApprovalRepository,
   WorkspaceInvitationRecord,
   WorkspaceInvitationRepository,
@@ -7650,6 +7651,276 @@ export function createKyselyRepositories(
         assertActive,
       );
       return row ? toTaskApprovalRecord(row) : null;
+    },
+
+    async findProgressSnapshot(
+      workspaceId: WorkspaceId,
+      approvalId: string,
+    ): Promise<WorkflowApprovalProgressSnapshot | null> {
+      interface ProgressSnapshotRow {
+        row_kind: "approval" | "assignee" | "answer";
+        sort_order: number | string;
+        a_id: string | null;
+        a_workspace_id: string | null;
+        a_task_id: string | null;
+        a_requested_by: string | null;
+        a_approver_user_id: string | null;
+        a_status: string | null;
+        a_request_note: string | null;
+        a_decision_note: string | null;
+        a_decided_by: string | null;
+        a_decided_at: string | null;
+        a_version: number | string | null;
+        a_source: string | null;
+        a_operation_id: string | null;
+        a_approval_step_id: string | null;
+        a_occurrence: number | string | null;
+        a_policy_id: string | null;
+        a_policy_revision: number | string | null;
+        a_approval_mode: string | null;
+        a_purpose: string | null;
+        a_subject_content_version: number | string | null;
+        a_due_at_ms: number | string | null;
+        a_decided_at_ms: number | string | null;
+        a_create_idempotency_key: string | null;
+        a_create_fingerprint: string | null;
+        a_cancel_idempotency_key: string | null;
+        a_created_at: string | null;
+        a_updated_at: string | null;
+        assignee_user_id: string | null;
+        ans_id: string | null;
+        ans_approval_id: string | null;
+        ans_workspace_id: string | null;
+        ans_actor_user_id: string | null;
+        ans_answer: string | null;
+        ans_request_key: string | null;
+        ans_seq: number | string | null;
+        ans_decided_result: string | null;
+        ans_created_at: string | null;
+        r_id: string | null;
+        r_approval_id: string | null;
+        r_workspace_id: string | null;
+        r_resource_type: string | null;
+        r_resource_id: string | null;
+        r_purpose: string | null;
+        r_operation_id: string | null;
+        r_approval_step_id: string | null;
+        r_occurrence: number | string | null;
+        r_subject_content_version: number | string | null;
+        r_definition_id: string | null;
+        r_definition_revision: number | string | null;
+        r_result: string | null;
+        r_decided_at_ms: number | string | null;
+        r_mode: string | null;
+        r_assignees_json: string | null;
+        r_decisions_json: string | null;
+        r_created_at: string | null;
+      }
+
+      const result = await runQuery(
+        () =>
+          sql<ProgressSnapshotRow>`
+            WITH target_approval AS (
+              SELECT *
+              FROM task_approvals
+              WHERE workspace_id = ${workspaceId}
+                AND id = ${approvalId}
+                AND source = 'workflow'
+            )
+            SELECT
+              'approval' AS row_kind,
+              0 AS sort_order,
+              a.id AS a_id,
+              a.workspace_id AS a_workspace_id,
+              a.task_id AS a_task_id,
+              a.requested_by AS a_requested_by,
+              a.approver_user_id AS a_approver_user_id,
+              a.status AS a_status,
+              a.request_note AS a_request_note,
+              a.decision_note AS a_decision_note,
+              a.decided_by AS a_decided_by,
+              a.decided_at AS a_decided_at,
+              a.version AS a_version,
+              a.source AS a_source,
+              a.operation_id AS a_operation_id,
+              a.approval_step_id AS a_approval_step_id,
+              a.occurrence AS a_occurrence,
+              a.policy_id AS a_policy_id,
+              a.policy_revision AS a_policy_revision,
+              a.approval_mode AS a_approval_mode,
+              a.purpose AS a_purpose,
+              a.subject_content_version AS a_subject_content_version,
+              a.due_at_ms AS a_due_at_ms,
+              a.decided_at_ms AS a_decided_at_ms,
+              a.create_idempotency_key AS a_create_idempotency_key,
+              a.create_fingerprint AS a_create_fingerprint,
+              a.cancel_idempotency_key AS a_cancel_idempotency_key,
+              a.created_at AS a_created_at,
+              a.updated_at AS a_updated_at,
+              NULL AS assignee_user_id,
+              NULL AS ans_id,
+              NULL AS ans_approval_id,
+              NULL AS ans_workspace_id,
+              NULL AS ans_actor_user_id,
+              NULL AS ans_answer,
+              NULL AS ans_request_key,
+              CAST(NULL AS INTEGER) AS ans_seq,
+              NULL AS ans_decided_result,
+              NULL AS ans_created_at,
+              r.id AS r_id,
+              r.approval_id AS r_approval_id,
+              r.workspace_id AS r_workspace_id,
+              r.resource_type AS r_resource_type,
+              r.resource_id AS r_resource_id,
+              r.purpose AS r_purpose,
+              r.operation_id AS r_operation_id,
+              r.approval_step_id AS r_approval_step_id,
+              r.occurrence AS r_occurrence,
+              r.subject_content_version AS r_subject_content_version,
+              r.definition_id AS r_definition_id,
+              r.definition_revision AS r_definition_revision,
+              r.result AS r_result,
+              r.decided_at_ms AS r_decided_at_ms,
+              r.mode AS r_mode,
+              r.assignees_json AS r_assignees_json,
+              r.decisions_json AS r_decisions_json,
+              r.created_at AS r_created_at
+            FROM target_approval a
+            LEFT JOIN task_approval_receipts r
+              ON r.approval_id = a.id
+             AND r.workspace_id = a.workspace_id
+            UNION ALL
+            SELECT
+              'assignee' AS row_kind,
+              asg.position AS sort_order,
+              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+              NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+              asg.user_id AS assignee_user_id,
+              NULL, NULL, NULL, NULL, NULL, NULL, CAST(NULL AS INTEGER), NULL, NULL,
+              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+            FROM task_approval_assignees asg
+            INNER JOIN target_approval a
+              ON a.id = asg.approval_id
+            UNION ALL
+            SELECT
+              'answer' AS row_kind,
+              ans.seq AS sort_order,
+              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+              NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+              NULL,
+              ans.id AS ans_id,
+              ans.approval_id AS ans_approval_id,
+              ans.workspace_id AS ans_workspace_id,
+              ans.actor_user_id AS ans_actor_user_id,
+              ans.answer AS ans_answer,
+              ans.request_key AS ans_request_key,
+              ans.seq AS ans_seq,
+              ans.decided_result AS ans_decided_result,
+              ans.created_at AS ans_created_at,
+              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+            FROM task_approval_answers ans
+            INNER JOIN target_approval a
+              ON a.id = ans.approval_id
+            ORDER BY row_kind ASC, sort_order ASC
+          `.execute(executor),
+        mapError,
+        assertActive,
+      );
+
+      let approval: TaskApprovalRecord | null = null;
+      let receipt: TaskApprovalReceiptRecord | null = null;
+      const assignees: UserId[] = [];
+      const answers: TaskApprovalAnswerRecord[] = [];
+
+      for (const row of result.rows) {
+        if (row.row_kind === "approval" && row.a_id !== null) {
+          approval = toTaskApprovalRecord({
+            id: row.a_id,
+            workspace_id: row.a_workspace_id!,
+            task_id: row.a_task_id!,
+            requested_by: row.a_requested_by!,
+            approver_user_id: row.a_approver_user_id,
+            status: row.a_status!,
+            request_note: row.a_request_note!,
+            decision_note: row.a_decision_note!,
+            decided_by: row.a_decided_by,
+            decided_at: row.a_decided_at,
+            version: Number(row.a_version),
+            source: row.a_source!,
+            operation_id: row.a_operation_id,
+            approval_step_id: row.a_approval_step_id,
+            occurrence:
+              row.a_occurrence !== null ? Number(row.a_occurrence) : null,
+            policy_id: row.a_policy_id,
+            policy_revision:
+              row.a_policy_revision !== null
+                ? Number(row.a_policy_revision)
+                : null,
+            approval_mode: row.a_approval_mode!,
+            purpose: row.a_purpose,
+            subject_content_version:
+              row.a_subject_content_version !== null
+                ? Number(row.a_subject_content_version)
+                : null,
+            due_at_ms:
+              row.a_due_at_ms !== null ? Number(row.a_due_at_ms) : null,
+            decided_at_ms:
+              row.a_decided_at_ms !== null ? Number(row.a_decided_at_ms) : null,
+            create_idempotency_key: row.a_create_idempotency_key,
+            create_fingerprint: row.a_create_fingerprint,
+            cancel_idempotency_key: row.a_cancel_idempotency_key,
+            created_at: row.a_created_at!,
+            updated_at: row.a_updated_at!,
+          });
+          if (row.r_id !== null) {
+            receipt = toTaskApprovalReceiptRecord({
+              id: row.r_id,
+              approval_id: row.r_approval_id!,
+              workspace_id: row.r_workspace_id!,
+              resource_type: row.r_resource_type!,
+              resource_id: row.r_resource_id!,
+              purpose: row.r_purpose!,
+              operation_id: row.r_operation_id!,
+              approval_step_id: row.r_approval_step_id!,
+              occurrence: Number(row.r_occurrence),
+              subject_content_version: Number(row.r_subject_content_version),
+              definition_id: row.r_definition_id!,
+              definition_revision: Number(row.r_definition_revision),
+              result: row.r_result!,
+              decided_at_ms: Number(row.r_decided_at_ms),
+              mode: row.r_mode!,
+              assignees_json: row.r_assignees_json!,
+              decisions_json: row.r_decisions_json!,
+              created_at: row.r_created_at!,
+            });
+          }
+        } else if (row.row_kind === "assignee" && row.assignee_user_id !== null) {
+          assignees.push(row.assignee_user_id as UserId);
+        } else if (row.row_kind === "answer" && row.ans_id !== null) {
+          answers.push(
+            toTaskApprovalAnswerRecord({
+              id: row.ans_id,
+              approval_id: row.ans_approval_id!,
+              workspace_id: row.ans_workspace_id!,
+              actor_user_id: row.ans_actor_user_id!,
+              answer: row.ans_answer!,
+              request_key: row.ans_request_key!,
+              seq: Number(row.ans_seq),
+              decided_result: row.ans_decided_result,
+              created_at: row.ans_created_at!,
+            }),
+          );
+        }
+      }
+
+      if (!approval) {
+        return null;
+      }
+      return { approval, assignees, answers, receipt };
     },
 
     async lockByWorkspaceAndId(

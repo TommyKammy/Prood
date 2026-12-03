@@ -1294,38 +1294,30 @@ export function createWorkflowApprovalUseCases(
       requestId: string,
     ): Promise<WorkflowApprovalProgress | null> {
       return runRead(async (repos) => {
-        const approval =
-          await repos.workflowApprovals.findByWorkspaceAndId(
-            workspaceId,
-            requestId,
-          );
-        if (!approval || !approval.operationId) {
+        const snapshot = await repos.workflowApprovals.findProgressSnapshot(
+          workspaceId,
+          requestId,
+        );
+        if (!snapshot || !snapshot.approval.operationId) {
           return null;
         }
-        const assignees = await repos.workflowApprovals.listAssignees(
-          approval.id,
-        );
-        const answers = await repos.workflowApprovals.listAnswers(approval.id);
-        const receiptRecord =
-          await repos.workflowApprovals.findReceiptByWorkspaceAndApproval(
-            workspaceId,
-            approval.id,
-          );
         return {
-          requestId: approval.id,
-          operationId: approval.operationId,
-          taskId: approval.taskId,
-          status: approval.status,
-          mode: approval.approvalMode ?? "single",
-          dueAtMs: approval.dueAtMs ?? null,
-          assignees,
-          answers: answers.map((entry) => ({
+          requestId: snapshot.approval.id,
+          operationId: snapshot.approval.operationId,
+          taskId: snapshot.approval.taskId,
+          status: snapshot.approval.status,
+          mode: snapshot.approval.approvalMode ?? "single",
+          dueAtMs: snapshot.approval.dueAtMs ?? null,
+          assignees: snapshot.assignees,
+          answers: snapshot.answers.map((entry) => ({
             actorUserId: entry.actorUserId,
             answer: entry.answer,
             seq: entry.seq,
             createdAt: entry.createdAt,
           })),
-          receipt: receiptRecord ? toReceiptView(receiptRecord) : undefined,
+          receipt: snapshot.receipt
+            ? toReceiptView(snapshot.receipt)
+            : undefined,
         };
       });
     },

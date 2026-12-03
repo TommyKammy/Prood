@@ -1333,5 +1333,71 @@ describe(`P1-01 Prood unified inbox (D1), manual-path guard, and backup/restore 
       status: "terminal",
       decision: { result: "expired" },
     });
+
+    // Consistent snapshot check: concurrent getApprovalProgress reads racing final approval
+    // must never observe status="pending" with a receipt or answers missing receipt decisions.
+    const op3 = await workflowApprovals.openOperation({
+      workspaceId: wsId,
+      taskId: task2.data.task.id,
+      requesterUserId: reqId,
+      requestedDueOn: "2027-05-20",
+    });
+    const created3 = await port.create(
+      {
+        tenantId: wsId,
+        operationId: op3.id,
+        approvalStepId: "manager",
+        occurrence: 1,
+        policyId: "all-two",
+        policyRevision: 1,
+        runId: "r-snap",
+        nodeId: "n1",
+      },
+      `all-snap:${op3.id}`,
+      signal(),
+    );
+    if (created3.status !== "created") throw new Error("expected created3");
+    expect(
+      await workflowApprovals.answerApproval({
+        workspaceId: wsId,
+        actorUserId: app1Id,
+        requestId: created3.requestId,
+        answer: "approve",
+        requestKey: `snap-ans1:${created3.requestId}`,
+      }),
+    ).toEqual({ status: "recorded", replayed: false });
+
+    const [finalAnswer, ...snapshots] = await Promise.all([
+      workflowApprovals.answerApproval({
+        workspaceId: wsId,
+        actorUserId: app2Id,
+        requestId: created3.requestId,
+        answer: "approve",
+        requestKey: `snap-ans2:${created3.requestId}`,
+      }),
+      ...Array.from({ length: 8 }, () =>
+        workflowApprovals.getApprovalProgress(wsId, created3.requestId),
+      ),
+    ]);
+    expect(finalAnswer).toEqual({
+      status: "accepted",
+      result: "approved",
+      replayed: false,
+    });
+    for (const snap of snapshots) {
+      expect(snap).not.toBeNull();
+      if (!snap) continue;
+      expect(snap.assignees).toEqual([app1Id, app2Id]);
+      if (snap.status === "pending") {
+        expect(snap.receipt).toBeUndefined();
+        expect(snap.answers).toHaveLength(1);
+      } else {
+        expect(snap.status).toBe("approved");
+        expect(snap.receipt?.result).toBe("approved");
+        expect(
+          snap.answers.map((a) => ({ actor: a.actorUserId, answer: a.answer })),
+        ).toEqual(snap.receipt?.decisions);
+      }
+    }
   });
 });

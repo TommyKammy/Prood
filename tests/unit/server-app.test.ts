@@ -486,6 +486,7 @@ describe("@prood/server Web-Standard app", () => {
               throw new Error("not implemented");
             },
             findByWorkspaceAndId: async () => null,
+            findProgressSnapshot: async () => null,
             lockByWorkspaceAndId: async () => null,
             findByCreateKey: async () => null,
             findByOperationStep: async () => null,
