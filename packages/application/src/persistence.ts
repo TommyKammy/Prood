@@ -1729,12 +1729,23 @@ export interface ApprovalOperationRepository {
   ): Promise<OutboxEventRecord[]>;
 }
 
+export interface WorkflowApprovalProgressSnapshot {
+  approval: TaskApprovalRecord;
+  assignees: UserId[];
+  answers: TaskApprovalAnswerRecord[];
+  receipt: TaskApprovalReceiptRecord | null;
+}
+
 export interface WorkflowApprovalRepository {
   create(input: CreateWorkflowApprovalInput): Promise<TaskApprovalRecord>;
   findByWorkspaceAndId(
     workspaceId: WorkspaceId,
     approvalId: string,
   ): Promise<TaskApprovalRecord | null>;
+  findProgressSnapshot(
+    workspaceId: WorkspaceId,
+    approvalId: string,
+  ): Promise<WorkflowApprovalProgressSnapshot | null>;
   lockByWorkspaceAndId(
     workspaceId: WorkspaceId,
     approvalId: string,
