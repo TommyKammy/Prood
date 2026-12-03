@@ -696,3 +696,59 @@ test("Nobita Knowledge editor: Constructable Stylesheets CSP=0, IME composition 
   expect(cspViolations).toEqual([]);
   expect(externalRequests).toEqual([]);
 });
+
+test("Nobita Knowledge editor: typing '/' opens slash command menu instead of Search and single-key shortcuts do not hijack note editing", async ({
+  page,
+}) => {
+  server = await startE2EServer();
+  const adminJar = await bootstrapAdmin(server);
+
+  const wsRes = await api<CreateWorkspaceResponse>(
+    server.baseURL,
+    "/api/v1/workspaces",
+    { method: "POST", jar: adminJar, json: { name: "Slash Command WS" } },
+  );
+  expect(wsRes.status).toBe(201);
+  const workspaceId = wsRes.data.workspace.id;
+
+  const prjRes = await api<ProjectResponse>(
+    server.baseURL,
+    `/api/v1/workspaces/${workspaceId}/projects`,
+    {
+      method: "POST",
+      jar: adminJar,
+      json: { name: "Notes Shortcuts", visibility: "workspace", kind: "general" },
+    },
+  );
+  expect(prjRes.status).toBe(201);
+  const projectId = prjRes.data.project.id;
+
+  await signInPage(page, server.baseURL, ADMIN_EMAIL, ADMIN_PASSWORD);
+  await page.click(`[data-project-id="${projectId}"]`);
+  await page.click('[data-nav-view="notes"]');
+  await expect(page.locator('[data-knowledge-create="true"]')).toBeVisible();
+
+  // Create a brand-new note via the Notes tab UI
+  await page.click('[data-knowledge-create="true"]');
+  await expect(page.locator("nobita-editor[data-knowledge-editor]")).toBeVisible();
+
+  // Focus the Shadow DOM editable paragraph inside <nobita-editor>
+  const editableBlock = page.locator("nobita-editor .nb-text").first();
+  await expect(editableBlock).toBeVisible();
+  await editableBlock.click();
+
+  // Type "/" — must open Nobita's slash command menu and MUST NOT open Prood's global Search dialog
+  await page.keyboard.type("/");
+  await expect(page.locator("nobita-editor .nb-menu[role='menu']")).toBeVisible();
+  await expect(page.locator("[data-search-dialog]")).toHaveCount(0);
+
+  // Dismiss slash menu and type single-key global shortcuts (b/l/d/j/k) — must stay on Notes and insert text
+  await page.keyboard.press("Escape");
+  await expect(page.locator("nobita-editor .nb-menu[role='menu']")).toHaveCount(0);
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("bldjk");
+
+  await expect(page.locator("nobita-editor[data-knowledge-editor]")).toBeVisible();
+  await expect(page.locator("[data-search-dialog]")).toHaveCount(0);
+  await expect(editableBlock).toContainText("bldjk");
+});

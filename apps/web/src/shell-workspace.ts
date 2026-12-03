@@ -44,7 +44,11 @@ import type { AuditViewerController } from "./audit-viewer.js";
 import type { renderDashboardView } from "./dashboard-view.js";
 import { alertBanner, el } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
-import { isEditableTarget, isImeComposing } from "./ime.js";
+import {
+  isDialogEvent,
+  isEditableEvent,
+  isImeComposing,
+} from "./ime.js";
 import {
   applySidebarCollapsed,
   applySidebarWidth,
@@ -1423,7 +1427,7 @@ export class ShellWorkspaceRuntime {
       isPlainShortcut &&
       key === "Escape" &&
       !keydown.defaultPrevented &&
-      !(keydown.target as Element | null)?.closest?.("dialog, [role='dialog']") &&
+      !isDialogEvent(keydown) &&
       this.taskPane &&
       !this.taskPane.element.hidden
     ) {
@@ -1431,7 +1435,7 @@ export class ShellWorkspaceRuntime {
       this.closeTaskPane();
       return;
     }
-    if (isEditableTarget(keydown.target)) return;
+    if (isEditableEvent(keydown)) return;
     if (!isPlainShortcut) return;
     const lower = key.toLowerCase();
     if (key === "/") {

@@ -24,6 +24,8 @@ import {
   createI18n,
   groupBoardColumns,
   initialTaskPaneState,
+  isDialogEvent,
+  isEditableEvent,
   isEditableTarget,
   isImeComposing,
   renderBoardView,
@@ -254,9 +256,64 @@ describe("IME-guarded keyboard helpers", () => {
     expect(
       isEditableTarget({ tagName: "DIV", isContentEditable: true } as unknown as EventTarget),
     ).toBe(true);
+    expect(
+      isEditableTarget({
+        tagName: "DIV",
+        getAttribute: (name: string) => (name === "contenteditable" ? "plaintext-only" : null),
+      } as unknown as EventTarget),
+    ).toBe(true);
+    expect(
+      isEditableTarget({
+        tagName: "DIV",
+        getAttribute: (name: string) => (name === "contenteditable" ? "false" : null),
+      } as unknown as EventTarget),
+    ).toBe(false);
+    expect(
+      isEditableTarget({ tagName: "NOBITA-EDITOR" } as unknown as EventTarget),
+    ).toBe(true);
     expect(isEditableTarget({ tagName: "DIV" } as unknown as EventTarget)).toBe(
       false,
     );
+
+    // Shadow DOM retargeted event: target is a non-editable host, but composedPath includes
+    // the inner Shadow DOM contenteditable node.
+    const shadowInner = { tagName: "DIV", isContentEditable: true } as unknown as EventTarget;
+    const retargetedHost = { tagName: "CUSTOM-HOST" } as unknown as EventTarget;
+    expect(
+      isEditableEvent({
+        target: retargetedHost,
+        composedPath: () => [shadowInner, retargetedHost],
+      }),
+    ).toBe(true);
+    expect(
+      isEditableEvent({
+        target: { tagName: "NOBITA-EDITOR" } as unknown as EventTarget,
+      }),
+    ).toBe(true);
+    expect(
+      isEditableEvent({
+        target: { tagName: "BUTTON" } as unknown as EventTarget,
+        composedPath: () => [{ tagName: "BUTTON" } as unknown as EventTarget],
+      }),
+    ).toBe(false);
+
+    // Shadow DOM dialog/menu detection for Escape handling
+    const shadowMenu = {
+      tagName: "DIV",
+      getAttribute: (name: string) => (name === "role" ? "menu" : null),
+    } as unknown as EventTarget;
+    expect(
+      isDialogEvent({
+        target: retargetedHost,
+        composedPath: () => [shadowMenu, retargetedHost],
+      }),
+    ).toBe(true);
+    expect(
+      isDialogEvent({
+        target: { tagName: "BUTTON" } as unknown as EventTarget,
+        composedPath: () => [{ tagName: "BUTTON" } as unknown as EventTarget],
+      }),
+    ).toBe(false);
   });
 });
 
