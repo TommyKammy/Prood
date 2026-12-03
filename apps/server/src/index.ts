@@ -1620,6 +1620,7 @@ export async function startNodeServer(): Promise<void> {
         uow: db.uow,
         clock,
         idGenerator,
+        realtimeHub: writeRealtimeHub,
         ...embeddedWorkerRetryOptions,
         ...(embeddedOutboxDispatcher
           ? { outboxDispatcher: embeddedOutboxDispatcher }

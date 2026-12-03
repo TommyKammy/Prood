@@ -9,6 +9,7 @@ import {
   normalizeApprovalAssignees,
   toWorkflowApprovalResult,
   type ApprovalOperationId,
+  type ProjectId,
   type TaskApprovalId,
   type TaskPublicId,
   type UserId,
@@ -200,19 +201,63 @@ export function createWorkflowApprovalUseCases(
   async function runMutatingTx<T>(
     fn: (
       repos: TransactionRepositories,
+      notifyWorkspace: (workspaceId: WorkspaceId) => void,
     ) => Promise<{ result: T; mutated: boolean }>,
   ): Promise<T> {
+    const workspacesToNotify = new Set<WorkspaceId>();
     const outcome = await deps.uow.run(async (repos) => {
-      const inner = await fn(repos);
+      workspacesToNotify.clear();
+      const inner = await fn(repos, (wsId) => {
+        workspacesToNotify.add(wsId);
+      });
       if (inner.mutated) {
         deps.faultHooks?.beforeCommit?.();
       }
       return inner;
     });
     if (outcome.mutated) {
+      if (deps.realtimeHub) {
+        for (const wsId of workspacesToNotify) {
+          deps.realtimeHub.notify(wsId);
+        }
+      }
       deps.faultHooks?.afterCommit?.();
     }
     return outcome.result;
+  }
+
+  async function appendRealtimeInTx(
+    repos: TransactionRepositories,
+    notifyWorkspace: (workspaceId: WorkspaceId) => void,
+    input: {
+      workspaceId: WorkspaceId;
+      projectId: ProjectId | null;
+      eventType:
+        | "task.approval.requested"
+        | "task.approval.decided"
+        | "task.approval.cancelled"
+        | "inbox.created";
+      targetType: "approval" | "inbox_item";
+      targetId: string;
+      payload: Record<string, unknown>;
+      occurredAt: string;
+    },
+  ): Promise<void> {
+    if (!repos.realtimeEvents) {
+      return;
+    }
+    await repos.realtimeEvents.append({
+      workspaceId: input.workspaceId,
+      projectId: input.projectId,
+      eventId: deps.idGenerator.next("evt"),
+      eventType: input.eventType,
+      targetType: input.targetType,
+      targetId: input.targetId,
+      payload: input.payload,
+      occurredAt: input.occurredAt,
+      createdAt: input.occurredAt,
+    });
+    notifyWorkspace(input.workspaceId);
   }
 
   async function isUserActiveForTask(
@@ -261,6 +306,7 @@ export function createWorkflowApprovalUseCases(
 
   async function commitTerminalInTx(
     repos: TransactionRepositories,
+    notifyWorkspace: (workspaceId: WorkspaceId) => void,
     approval: TaskApprovalRecord,
     result: WorkflowApprovalResult,
     decidedBy: UserId | null,
@@ -356,8 +402,9 @@ export function createWorkflowApprovalUseCases(
     });
 
     // D1 unified inbox: notify the requester when a workflow approval finishes.
+    const inboxItemId = deps.idGenerator.next("ibx");
     await repos.inboxItems.create({
-      id: deps.idGenerator.next("ibx"),
+      id: inboxItemId,
       workspaceId: approval.workspaceId,
       recipientUserId: approval.requestedBy,
       kind: "approval_decided",
@@ -369,6 +416,41 @@ export function createWorkflowApprovalUseCases(
       title: `Approval ${result}: ${taskTitle}`,
       bodyPreview: approval.requestNote || taskTitle,
       createdAt: decidedAtIso,
+    });
+
+    // Publish supported realtime events in the same transaction so open task
+    // boards, panes, and unified inboxes refresh without reload.
+    await appendRealtimeInTx(repos, notifyWorkspace, {
+      workspaceId: approval.workspaceId,
+      projectId,
+      eventType:
+        result === "canceled"
+          ? "task.approval.cancelled"
+          : "task.approval.decided",
+      targetType: "approval",
+      targetId: approval.id,
+      payload: {
+        taskId: approval.taskId,
+        approvalId: approval.id,
+        status: updated.status,
+        result,
+        approvalVersion: updated.version,
+      },
+      occurredAt: decidedAtIso,
+    });
+    await appendRealtimeInTx(repos, notifyWorkspace, {
+      workspaceId: approval.workspaceId,
+      projectId,
+      eventType: "inbox.created",
+      targetType: "inbox_item",
+      targetId: inboxItemId,
+      payload: {
+        recipientUserId: approval.requestedBy,
+        kind: "approval_decided",
+        taskId: approval.taskId,
+        approvalId: approval.id,
+      },
+      occurredAt: decidedAtIso,
     });
 
     return { receipt, decision };
@@ -523,7 +605,7 @@ export function createWorkflowApprovalUseCases(
             try {
               return await runMutatingTx<
                 Awaited<ReturnType<WorkflowApprovalPort["create"]>>
-              >(async (repos) => {
+              >(async (repos, notifyWorkspace) => {
                 const byKey = await repos.workflowApprovals.findByCreateKey(
                   workspaceId,
                   key,
@@ -695,10 +777,25 @@ export function createWorkflowApprovalUseCases(
                   createdAt: nowIso,
                 });
 
-                // D1 unified inbox: notify every fixed assignee in the same inbox table.
+                // D1 unified inbox + realtime events in the same transaction.
+                await appendRealtimeInTx(repos, notifyWorkspace, {
+                  workspaceId,
+                  projectId,
+                  eventType: "task.approval.requested",
+                  targetType: "approval",
+                  targetId: approvalId,
+                  payload: {
+                    taskId: operation.taskId,
+                    approvalId,
+                    status: "pending",
+                    approvalVersion: 1,
+                  },
+                  occurredAt: nowIso,
+                });
                 for (const assigneeId of assignees) {
+                  const inboxItemId = deps.idGenerator.next("ibx");
                   await repos.inboxItems.create({
-                    id: deps.idGenerator.next("ibx"),
+                    id: inboxItemId,
                     workspaceId,
                     recipientUserId: assigneeId,
                     kind: "approval_requested",
@@ -710,6 +807,20 @@ export function createWorkflowApprovalUseCases(
                     title: `Approval requested: ${taskTitle}`,
                     bodyPreview: operation.reason || taskTitle,
                     createdAt: nowIso,
+                  });
+                  await appendRealtimeInTx(repos, notifyWorkspace, {
+                    workspaceId,
+                    projectId,
+                    eventType: "inbox.created",
+                    targetType: "inbox_item",
+                    targetId: inboxItemId,
+                    payload: {
+                      recipientUserId: assigneeId,
+                      kind: "approval_requested",
+                      taskId: operation.taskId,
+                      approvalId,
+                    },
+                    occurredAt: nowIso,
                   });
                 }
 
@@ -771,7 +882,7 @@ export function createWorkflowApprovalUseCases(
           }
           return runMutatingTx<
             Awaited<ReturnType<WorkflowApprovalPort["cancel"]>>
-          >(async (repos) => {
+          >(async (repos, notifyWorkspace) => {
             const approval =
               await repos.workflowApprovals.lockByWorkspaceAndId(
                 workspaceId,
@@ -784,6 +895,7 @@ export function createWorkflowApprovalUseCases(
               const nowMs = deps.clock.now().getTime();
               await commitTerminalInTx(
                 repos,
+                notifyWorkspace,
                 approval,
                 "canceled",
                 null,
@@ -839,231 +951,271 @@ export function createWorkflowApprovalUseCases(
         return { status: "denied", reason: "invalid_request" };
       }
 
-      return runMutatingTx<WorkflowAnswerOutcome>(async (repos) => {
-        const approval = await repos.workflowApprovals.lockByWorkspaceAndId(
-          input.workspaceId,
-          input.requestId,
-        );
-        if (!approval) {
-          return {
-            result: { status: "denied" as const, reason: "not_found" },
-            mutated: false,
-          };
-        }
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          return await runMutatingTx<WorkflowAnswerOutcome>(
+            async (repos, notifyWorkspace) => {
+              const approval =
+                await repos.workflowApprovals.lockByWorkspaceAndId(
+                  input.workspaceId,
+                  input.requestId,
+                );
+              if (!approval) {
+                return {
+                  result: { status: "denied" as const, reason: "not_found" },
+                  mutated: false,
+                };
+              }
 
-        const active = await isUserActiveForTask(
-          repos,
-          input.workspaceId,
-          input.actorUserId,
-          approval.taskId,
-        );
-        if (!active) {
-          return {
-            result: { status: "denied" as const, reason: "forbidden" },
-            mutated: false,
-          };
-        }
+              const active = await isUserActiveForTask(
+                repos,
+                input.workspaceId,
+                input.actorUserId,
+                approval.taskId,
+              );
+              if (!active) {
+                return {
+                  result: { status: "denied" as const, reason: "forbidden" },
+                  mutated: false,
+                };
+              }
 
-        const existingByKey = await repos.workflowApprovals.findAnswerByKey(
-          input.workspaceId,
-          input.requestKey,
-        );
-        if (existingByKey) {
-          if (
-            existingByKey.approvalId !== approval.id ||
-            existingByKey.actorUserId !== input.actorUserId ||
-            existingByKey.answer !== input.answer
-          ) {
-            return {
-              result: { status: "conflict" as const },
-              mutated: false,
-            };
-          }
-          if (existingByKey.decidedResult) {
-            return {
-              result: {
-                status: "accepted" as const,
-                result: existingByKey.decidedResult,
-                replayed: true,
-              },
-              mutated: false,
-            };
-          }
-          return {
-            result: { status: "recorded" as const, replayed: true },
-            mutated: false,
-          };
-        }
+              const existingByKey =
+                await repos.workflowApprovals.findAnswerByKey(
+                  input.workspaceId,
+                  input.requestKey,
+                );
+              if (existingByKey) {
+                if (
+                  existingByKey.approvalId !== approval.id ||
+                  existingByKey.actorUserId !== input.actorUserId ||
+                  existingByKey.answer !== input.answer
+                ) {
+                  return {
+                    result: { status: "conflict" as const },
+                    mutated: false,
+                  };
+                }
+                if (existingByKey.decidedResult) {
+                  return {
+                    result: {
+                      status: "accepted" as const,
+                      result: existingByKey.decidedResult,
+                      replayed: true,
+                    },
+                    mutated: false,
+                  };
+                }
+                return {
+                  result: { status: "recorded" as const, replayed: true },
+                  mutated: false,
+                };
+              }
 
-        const assignees = await repos.workflowApprovals.listAssignees(
-          approval.id,
-        );
-        if (!assignees.includes(input.actorUserId)) {
-          return {
-            result: { status: "denied" as const, reason: "not_assigned" },
-            mutated: false,
-          };
-        }
+              const assignees = await repos.workflowApprovals.listAssignees(
+                approval.id,
+              );
+              if (!assignees.includes(input.actorUserId)) {
+                return {
+                  result: { status: "denied" as const, reason: "not_assigned" },
+                  mutated: false,
+                };
+              }
 
-        const nowMs = deps.clock.now().getTime();
-        if (
-          approval.status === "pending" &&
-          approval.dueAtMs !== null &&
-          approval.dueAtMs !== undefined &&
-          nowMs >= approval.dueAtMs
-        ) {
-          await commitTerminalInTx(repos, approval, "expired", null, nowMs, {
-            action: "approval.expire",
-          });
-          return {
-            result: { status: "closed" as const, result: "expired" as const },
-            mutated: true,
-          };
-        }
+              const nowMs = deps.clock.now().getTime();
+              if (
+                approval.status === "pending" &&
+                approval.dueAtMs !== null &&
+                approval.dueAtMs !== undefined &&
+                nowMs >= approval.dueAtMs
+              ) {
+                await commitTerminalInTx(
+                  repos,
+                  notifyWorkspace,
+                  approval,
+                  "expired",
+                  null,
+                  nowMs,
+                  {
+                    action: "approval.expire",
+                  },
+                );
+                return {
+                  result: {
+                    status: "closed" as const,
+                    result: "expired" as const,
+                  },
+                  mutated: true,
+                };
+              }
 
-        const priorByActor =
-          await repos.workflowApprovals.findAnswerByApprovalAndActor(
-            approval.id,
-            input.actorUserId,
-          );
-        if (priorByActor) {
-          return {
-            result: { status: "conflict" as const },
-            mutated: false,
-          };
-        }
+              const priorByActor =
+                await repos.workflowApprovals.findAnswerByApprovalAndActor(
+                  approval.id,
+                  input.actorUserId,
+                );
+              if (priorByActor) {
+                return {
+                  result: { status: "conflict" as const },
+                  mutated: false,
+                };
+              }
 
-        if (approval.status !== "pending") {
-          const terminalResult = toWorkflowApprovalResult(approval.status)!;
-          return {
-            result: { status: "closed" as const, result: terminalResult },
-            mutated: false,
-          };
-        }
+              if (approval.status !== "pending") {
+                const terminalResult = toWorkflowApprovalResult(
+                  approval.status,
+                )!;
+                return {
+                  result: { status: "closed" as const, result: terminalResult },
+                  mutated: false,
+                };
+              }
 
-        const existingAnswers = await repos.workflowApprovals.listAnswers(
-          approval.id,
-        );
-        const nextAnswers = [
-          ...existingAnswers.map((entry) => ({ answer: entry.answer })),
-          { answer: input.answer },
-        ];
-        const settled = aggregateApprovalAnswers(
-          approval.approvalMode ?? "single",
-          assignees.length,
-          nextAnswers,
-        );
+              const existingAnswers = await repos.workflowApprovals.listAnswers(
+                approval.id,
+              );
+              const nextAnswers = [
+                ...existingAnswers.map((entry) => ({ answer: entry.answer })),
+                { answer: input.answer },
+              ];
+              const settled = aggregateApprovalAnswers(
+                approval.approvalMode ?? "single",
+                assignees.length,
+                nextAnswers,
+              );
 
-        const nowIso = new Date(nowMs).toISOString();
-        await repos.workflowApprovals.createAnswer({
-          id: deps.idGenerator.next("aan"),
-          approvalId: approval.id,
-          workspaceId: approval.workspaceId,
-          actorUserId: input.actorUserId,
-          answer: input.answer,
-          requestKey: input.requestKey,
-          seq: existingAnswers.length + 1,
-          decidedResult: settled ?? null,
-          createdAt: nowIso,
-        });
+              const nowIso = new Date(nowMs).toISOString();
+              await repos.workflowApprovals.createAnswer({
+                id: deps.idGenerator.next("aan"),
+                approvalId: approval.id,
+                workspaceId: approval.workspaceId,
+                actorUserId: input.actorUserId,
+                answer: input.answer,
+                requestKey: input.requestKey,
+                seq: existingAnswers.length + 1,
+                decidedResult: settled ?? null,
+                createdAt: nowIso,
+              });
 
-        if (settled) {
-          await commitTerminalInTx(
-            repos,
-            approval,
-            settled,
-            input.actorUserId,
-            nowMs,
-            { action: "approval.decide" },
-          );
-          return {
-            result: {
-              status: "accepted" as const,
-              result: settled,
-              replayed: false,
+              if (settled) {
+                await commitTerminalInTx(
+                  repos,
+                  notifyWorkspace,
+                  approval,
+                  settled,
+                  input.actorUserId,
+                  nowMs,
+                  { action: "approval.decide" },
+                );
+                return {
+                  result: {
+                    status: "accepted" as const,
+                    result: settled,
+                    replayed: false,
+                  },
+                  mutated: true,
+                };
+              }
+
+              return {
+                result: { status: "recorded" as const, replayed: false },
+                mutated: true,
+              };
             },
-            mutated: true,
-          };
+          );
+        } catch (error) {
+          if (isUniqueViolationError(error) && attempt < 2) {
+            continue;
+          }
+          throw error;
         }
+      }
 
-        return {
-          result: { status: "recorded" as const, replayed: false },
-          mutated: true,
-        };
-      });
+      throw new Error("Approval answer idempotency retry budget exceeded");
     },
 
     async cancelApprovalByActor(
       input: WorkflowCancelTaskInput,
     ): Promise<WorkflowCancelTaskOutcome> {
-      return runMutatingTx<WorkflowCancelTaskOutcome>(async (repos) => {
-        const approval = await repos.workflowApprovals.lockByWorkspaceAndId(
-          input.workspaceId,
-          input.requestId,
-        );
-        if (!approval) {
-          return {
-            result: { status: "denied" as const, reason: "not_found" },
-            mutated: false,
-          };
-        }
+      return runMutatingTx<WorkflowCancelTaskOutcome>(
+        async (repos, notifyWorkspace) => {
+          const approval = await repos.workflowApprovals.lockByWorkspaceAndId(
+            input.workspaceId,
+            input.requestId,
+          );
+          if (!approval) {
+            return {
+              result: { status: "denied" as const, reason: "not_found" },
+              mutated: false,
+            };
+          }
 
-        const active = await isUserActiveForTask(
-          repos,
-          input.workspaceId,
-          input.actorUserId,
-          approval.taskId,
-        );
-        if (!active || input.actorUserId !== approval.requestedBy) {
-          return {
-            result: { status: "denied" as const, reason: "forbidden" },
-            mutated: false,
-          };
-        }
+          const active = await isUserActiveForTask(
+            repos,
+            input.workspaceId,
+            input.actorUserId,
+            approval.taskId,
+          );
+          if (!active || input.actorUserId !== approval.requestedBy) {
+            return {
+              result: { status: "denied" as const, reason: "forbidden" },
+              mutated: false,
+            };
+          }
 
-        const nowMs = deps.clock.now().getTime();
-        if (
-          approval.status === "pending" &&
-          approval.dueAtMs !== null &&
-          approval.dueAtMs !== undefined &&
-          nowMs >= approval.dueAtMs
-        ) {
-          await commitTerminalInTx(repos, approval, "expired", null, nowMs, {
-            action: "approval.expire",
-          });
+          const nowMs = deps.clock.now().getTime();
+          if (
+            approval.status === "pending" &&
+            approval.dueAtMs !== null &&
+            approval.dueAtMs !== undefined &&
+            nowMs >= approval.dueAtMs
+          ) {
+            await commitTerminalInTx(
+              repos,
+              notifyWorkspace,
+              approval,
+              "expired",
+              null,
+              nowMs,
+              {
+                action: "approval.expire",
+              },
+            );
+            return {
+              result: {
+                status: "alreadyTerminal" as const,
+                result: "expired" as const,
+              },
+              mutated: true,
+            };
+          }
+
+          if (approval.status !== "pending") {
+            const terminalResult = toWorkflowApprovalResult(approval.status)!;
+            return {
+              result: {
+                status: "alreadyTerminal" as const,
+                result: terminalResult,
+              },
+              mutated: false,
+            };
+          }
+
+          await commitTerminalInTx(
+            repos,
+            notifyWorkspace,
+            approval,
+            "canceled",
+            input.actorUserId,
+            nowMs,
+            { action: "approval.cancel" },
+          );
           return {
-            result: {
-              status: "alreadyTerminal" as const,
-              result: "expired" as const,
-            },
+            result: { status: "canceled" as const },
             mutated: true,
           };
-        }
-
-        if (approval.status !== "pending") {
-          const terminalResult = toWorkflowApprovalResult(approval.status)!;
-          return {
-            result: {
-              status: "alreadyTerminal" as const,
-              result: terminalResult,
-            },
-            mutated: false,
-          };
-        }
-
-        await commitTerminalInTx(
-          repos,
-          approval,
-          "canceled",
-          input.actorUserId,
-          nowMs,
-          { action: "approval.cancel" },
-        );
-        return {
-          result: { status: "canceled" as const },
-          mutated: true,
-        };
-      });
+        },
+      );
     },
 
     /**
@@ -1071,7 +1223,7 @@ export function createWorkflowApprovalUseCases(
      * (all-or-nothing per sweep). Invoked by Prood's shared worker scheduler.
      */
     async runExpirySweep(): Promise<number> {
-      return runMutatingTx<number>(async (repos) => {
+      return runMutatingTx<number>(async (repos, notifyWorkspace) => {
         if (!repos.workflowApprovals) {
           return { result: 0, mutated: false };
         }
@@ -1081,9 +1233,17 @@ export function createWorkflowApprovalUseCases(
           return { result: 0, mutated: false };
         }
         for (const approval of due) {
-          await commitTerminalInTx(repos, approval, "expired", null, nowMs, {
-            action: "approval.expire",
-          });
+          await commitTerminalInTx(
+            repos,
+            notifyWorkspace,
+            approval,
+            "expired",
+            null,
+            nowMs,
+            {
+              action: "approval.expire",
+            },
+          );
         }
         return { result: due.length, mutated: true };
       });

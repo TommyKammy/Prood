@@ -9,6 +9,7 @@ import {
   unsupported,
 } from "@draflow/host-conformance";
 import {
+  createRealtimeHub,
   createSystemIdGenerator,
   createWorkflowApprovalUseCases,
   createWorkUseCases,
@@ -278,6 +279,213 @@ describe(`P1-01 Prood unified inbox (D1), manual-path guard, and backup/restore 
           item.approvalId === created.requestId,
       ),
     ).toBe(true);
+  });
+
+  it("publishes realtime events + hub notifications on workflow approval mutations and resolves cross-approval concurrent requestKey collisions to conflict", async () => {
+    const { db } = await createIsolatedDb();
+    let nowMs = Date.UTC(2027, 0, 12, 9, 0, 0, 0);
+    const clock = { now: () => new Date(nowMs) };
+    const ids = createSystemIdGenerator();
+    const realtimeHub = createRealtimeHub();
+    const work = createWorkUseCases({ uow: db.uow, idGenerator: ids, clock, realtimeHub });
+    const workflowApprovals = createWorkflowApprovalUseCases({
+      uow: db.uow,
+      idGenerator: ids,
+      clock,
+      realtimeHub,
+    });
+
+    const wsId: WorkspaceId = ids.next("wks");
+    const reqId: UserId = ids.next("usr");
+    const appId: UserId = ids.next("usr");
+    const nowIso = clock.now().toISOString();
+
+    await db.uow.run(async (repos) => {
+      await repos.workspaces.create({
+        id: wsId,
+        slug: "p1-rt-ws",
+        name: "P1 Realtime WS",
+        createdAt: nowIso,
+      });
+      await repos.users.create({
+        id: reqId,
+        email: "rt-req@example.com",
+        displayName: "RT Req",
+        createdAt: nowIso,
+        isInstanceAdmin: false,
+      });
+      await repos.users.create({
+        id: appId,
+        email: "rt-app@example.com",
+        displayName: "RT App",
+        createdAt: nowIso,
+        isInstanceAdmin: false,
+      });
+      await repos.memberships.create({
+        id: ids.next("mbr"),
+        workspaceId: wsId,
+        userId: reqId,
+        role: "admin",
+        createdAt: nowIso,
+      });
+      await repos.memberships.create({
+        id: ids.next("mbr"),
+        workspaceId: wsId,
+        userId: appId,
+        role: "member",
+        createdAt: nowIso,
+      });
+    });
+
+    let hubNotifications = 0;
+    const unsubscribe = realtimeHub.subscribe(wsId, () => {
+      hubNotifications += 1;
+    });
+    cleanups.push(async () => unsubscribe());
+
+    const reqActor: AuditActorContext = {
+      userId: reqId,
+      actorType: "user",
+      channel: "web",
+    };
+    const proj = await work.createProject(reqActor, wsId, {
+      name: "RT Project",
+      kind: "general",
+      visibility: "workspace",
+    });
+    if (!proj.ok) throw new Error("expected project");
+    const task = await work.createTask(reqActor, proj.data.project.id, {
+      title: "RT Task",
+      dueOn: "2027-01-31",
+    });
+    if (!task.ok) throw new Error("expected task");
+
+    await workflowApprovals.upsertPolicy({
+      workspaceId: wsId,
+      policyId: "single",
+      revision: 1,
+      mode: "single",
+      approvalMs: 60_000,
+      approvers: [appId],
+    });
+
+    const op1 = await workflowApprovals.openOperation({
+      workspaceId: wsId,
+      taskId: task.data.task.id,
+      requesterUserId: reqId,
+      requestedDueOn: "2027-02-10",
+    });
+    const op2 = await workflowApprovals.openOperation({
+      workspaceId: wsId,
+      taskId: task.data.task.id,
+      requesterUserId: reqId,
+      requestedDueOn: "2027-02-20",
+    });
+    const op3 = await workflowApprovals.openOperation({
+      workspaceId: wsId,
+      taskId: task.data.task.id,
+      requesterUserId: reqId,
+      requestedDueOn: "2027-02-28",
+    });
+
+    const port = workflowApprovals.createApprovalPort(wsId);
+    const req1 = await port.create(
+      {
+        tenantId: wsId,
+        operationId: op1.id,
+        approvalStepId: "manager",
+        occurrence: 1,
+        policyId: "single",
+        policyRevision: 1,
+        runId: "r1",
+        nodeId: "n1",
+      },
+      `rt-k1:${op1.id}`,
+      signal(),
+    );
+    const req2 = await port.create(
+      {
+        tenantId: wsId,
+        operationId: op2.id,
+        approvalStepId: "manager",
+        occurrence: 1,
+        policyId: "single",
+        policyRevision: 1,
+        runId: "r2",
+        nodeId: "n1",
+      },
+      `rt-k2:${op2.id}`,
+      signal(),
+    );
+    const req3 = await port.create(
+      {
+        tenantId: wsId,
+        operationId: op3.id,
+        approvalStepId: "manager",
+        occurrence: 1,
+        policyId: "single",
+        policyRevision: 1,
+        runId: "r3",
+        nodeId: "n1",
+      },
+      `rt-k3:${op3.id}`,
+      signal(),
+    );
+    if (
+      req1.status !== "created" ||
+      req2.status !== "created" ||
+      req3.status !== "created"
+    ) {
+      throw new Error("expected created approvals");
+    }
+
+    // Concurrent answers to two DIFFERENT approvals reusing the SAME requestKey
+    // must deterministically produce one 'accepted' and one 'conflict' (never throw).
+    const raceOutcomes = await Promise.all([
+      workflowApprovals.answerApproval({
+        workspaceId: wsId,
+        actorUserId: appId,
+        requestId: req1.requestId,
+        answer: "approve",
+        requestKey: "shared-cross-approval-key",
+      }),
+      workflowApprovals.answerApproval({
+        workspaceId: wsId,
+        actorUserId: appId,
+        requestId: req2.requestId,
+        answer: "approve",
+        requestKey: "shared-cross-approval-key",
+      }),
+    ]);
+    expect(raceOutcomes.map((o) => o.status).sort()).toEqual([
+      "accepted",
+      "conflict",
+    ]);
+
+    // Advance clock to expire the remaining pending approvals (including req3).
+    nowMs += 60_000;
+    const expiredCount = await workflowApprovals.runExpirySweep();
+    expect(expiredCount).toBe(2);
+
+    // Realtime events must be persisted for requested, decided, and inbox.created,
+    // and the realtimeHub must have been notified on commit.
+    expect(hubNotifications).toBeGreaterThanOrEqual(5);
+    const rtRows = await db.kysely
+      .selectFrom("realtime_events")
+      .select(["event_type", "target_id"])
+      .where("workspace_id", "=", wsId)
+      .execute();
+    const rtTypes = rtRows.map((row) => row.event_type);
+    expect(rtTypes).toContain("task.approval.requested");
+    expect(rtTypes).toContain("task.approval.decided");
+    expect(rtTypes).toContain("inbox.created");
+    expect(
+      rtRows.filter(
+        (row) =>
+          row.event_type === "task.approval.decided" &&
+          row.target_id === req3.requestId,
+      ),
+    ).toHaveLength(1);
   });
 
   it("preserves workflow approval policies, operations, answers, receipts, and decision events across encrypted backup and restore", async () => {

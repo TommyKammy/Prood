@@ -11,6 +11,7 @@ import {
   type IdGenerator,
   type OutboxEventRecord,
   type OutboxQueueStats,
+  type RealtimeHub,
   type RetentionPurgeResult,
   type RetentionWindows,
   type TransactionRepositories,
@@ -98,6 +99,7 @@ export interface ProodWorkerOptions {
    */
   workflowApprovals?: WorkflowApprovalUseCases;
   approvalExpiryEnabled?: boolean;
+  realtimeHub?: RealtimeHub;
   clock?: Clock;
   idGenerator?: IdGenerator;
   onError?: (error: unknown, phase: WorkerPhase) => void;
@@ -301,6 +303,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       uow: options.uow,
       idGenerator,
       clock,
+      ...(options.realtimeHub ? { realtimeHub: options.realtimeHub } : {}),
     });
 
   const counters: WorkerCounters = {
