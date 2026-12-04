@@ -80,6 +80,10 @@ Prood の HTML 基準 CSP は Stage 3 以降も **`default-src 'self'; frame-anc
   - CSP 適合パッチおよびメディア参照検証フックは原則 `TommyKammy/Nobita` 上流にも PR 還元し、Prood 側の独自パッチ残存をゼロまたは最小に保つ。
   - 将来 `@nobita/core`・`@nobita/element` が npm レジストリに正式公開された場合は、インポート名（`@nobita/core`, `@nobita/element`）を変えずに `package.json` のバージョン指定へ差し替えられる。
 
+#### 2026-12-04 追補：ローカルパッチ 0 件の tarball Vendoring への移行（Nobita `0bf531e`）
+- Prood 側で維持していた 5 件のローカルパッチ（strict CSP Constructable Stylesheets & `style.cssText` 除去、メディア URL サニタイズフック `sanitizeMediaUrl` / `onBlockedMediaUrl`、Safari/WebKit `getComposedRanges`＋後方選択向き保持、タイトル欄 IME 確定 Enter ガード、`disconnectedCallback` 同期 reparenting 耐性）はすべて `TommyKammy/Nobita` 上流へ還流・マージ済み（Issues #40〜#44 / PRs #45〜#49、固定 SHA `0bf531ecb19c18d1414ec15b55e8b7d31df619aa`）。
+- これに伴い、TimelineKit（ADR-0005）と同じく、ソースコピー（`packages/vendor/nobita-core/`, `packages/vendor/nobita-element/`）を撤去し、固定 SHA から `pnpm pack` した `packages/vendor/nobita-core-0.1.0.tgz` / `packages/vendor/nobita-element-0.1.0.tgz`＋ルート `pnpm.overrides["@nobita/core"]`＋`packages/vendor/nobita-UPSTREAM.json`（SHA-256・`localPatches: []`）方式へ移行した。公開インポート（`@nobita/core`, `@nobita/element`, `@nobita/element/locales/ja`）と境界・オフライン `--frozen-lockfile` 再現性はそのまま維持される。
+
 #### パッケージ境界（`scripts/check-boundaries.mjs` 強制）
 - `@nobita/core`（純粋 TypeScript・DOM/Node 依存ゼロ）：`packages/features/knowledge/server`（文書パース・サイズ検証・メディア URL 検証・ページリンク権限サニタイズ・ページ参照表示名を除外した検索用プレーンテキスト抽出）および `packages/features/knowledge/browser` の双方から import 可。
 - `@nobita/element`（ブラウザ専用 Web Component）：`packages/features/knowledge/browser` からのみ import 可。**サーバー側（`apps/server`, `apps/worker`, `packages/features/*/server`）および共通シェル（`apps/web/src/shell-entry.ts` の eager グラフ）からの import を `pnpm check:boundaries` で禁止する**。

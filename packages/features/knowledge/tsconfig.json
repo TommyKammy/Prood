@@ -6,8 +6,6 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"]
   },
   "references": [
-    { "path": "../../vendor/nobita-core" },
-    { "path": "../../vendor/nobita-element" },
     { "path": "../../domain" },
     { "path": "../../contracts" },
     { "path": "../../application" }

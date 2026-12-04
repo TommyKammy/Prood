@@ -29,8 +29,8 @@
   "devDependencies": {
     "@draflow/host-conformance": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@nobita/core": "workspace:*",
-    "@nobita/element": "workspace:*",
+    "@nobita/core": "file:./packages/vendor/nobita-core-0.1.0.tgz",
+    "@nobita/element": "file:./packages/vendor/nobita-element-0.1.0.tgz",
     "@playwright/test": "^1.65.1",
     "@prood/application": "workspace:*",
     "@prood/contracts": "workspace:*",
@@ -57,6 +57,7 @@
   },
   "pnpm": {
     "overrides": {
+      "@nobita/core": "file:./packages/vendor/nobita-core-0.1.0.tgz",
       "@timelinekit/core": "file:./packages/vendor/timelinekit-core-0.0.0.tgz"
     },
     "onlyBuiltDependencies": [

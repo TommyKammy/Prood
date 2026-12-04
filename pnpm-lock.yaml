@@ -5,6 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
+  '@nobita/core': file:./packages/vendor/nobita-core-0.1.0.tgz
   '@timelinekit/core': file:./packages/vendor/timelinekit-core-0.0.0.tgz
 
 importers:
@@ -18,11 +19,11 @@ importers:
         specifier: ^1.32.2
         version: 1.32.2(zod@4.6.7)
       '@nobita/core':
-        specifier: workspace:*
-        version: link:packages/vendor/nobita-core
+        specifier: file:packages/vendor/nobita-core-0.1.0.tgz
+        version: file:packages/vendor/nobita-core-0.1.0.tgz
       '@nobita/element':
-        specifier: workspace:*
-        version: link:packages/vendor/nobita-element
+        specifier: file:./packages/vendor/nobita-element-0.1.0.tgz
+        version: file:packages/vendor/nobita-element-0.1.0.tgz
       '@playwright/test':
         specifier: ^1.65.1
         version: 1.65.1
@@ -240,11 +241,11 @@ importers:
   packages/features/knowledge:
     dependencies:
       '@nobita/core':
-        specifier: workspace:*
-        version: link:../../vendor/nobita-core
+        specifier: file:../../vendor/nobita-core-0.1.0.tgz
+        version: file:packages/vendor/nobita-core-0.1.0.tgz
       '@nobita/element':
-        specifier: workspace:*
-        version: link:../../vendor/nobita-element
+        specifier: file:../../vendor/nobita-element-0.1.0.tgz
+        version: file:packages/vendor/nobita-element-0.1.0.tgz
       '@prood/application':
         specifier: workspace:*
         version: link:../../application
@@ -411,14 +412,6 @@ importers:
         version: 9.6.0
 
   packages/vendor/draflow-host-conformance: {}
-
-  packages/vendor/nobita-core: {}
-
-  packages/vendor/nobita-element:
-    dependencies:
-      '@nobita/core':
-        specifier: workspace:*
-        version: link:../nobita-core
 
 packages:
 
@@ -871,6 +864,14 @@ packages:
   '@modelcontextprotocol/server@2.4.0':
     resolution: {integrity: sha512-rgR9yxSaAJ+bcsi/XroT/S2AfPiIWloXAnrdfYSCms9ivVju0ishu/wW0J21Ho6+ZOR1r7RyeRbjiRuF87ix5Q==}
     engines: {node: '>=20'}
+
+  '@nobita/core@file:packages/vendor/nobita-core-0.1.0.tgz':
+    resolution: {integrity: sha512-UM2vnz2lnpR4Nl/6UQ7UY1TOcCRrX4tnE1ZdCIVTnLScLXG7QyAZz+3JtoC9nMhy4DVhMBnjFno96qOP66nG0Q==, tarball: file:packages/vendor/nobita-core-0.1.0.tgz}
+    version: 0.1.0
+
+  '@nobita/element@file:packages/vendor/nobita-element-0.1.0.tgz':
+    resolution: {integrity: sha512-tC2pekrruvx/6cRRIW0rObOiZhiesapkCERfA8P2QMWoYAUAnaqhGtbVLvi8Ua+IGvch9SoApSLVqXD6SLAI3Q==, tarball: file:packages/vendor/nobita-element-0.1.0.tgz}
+    version: 0.1.0
 
   '@noble/ciphers@2.4.0':
     resolution: {integrity: sha512-AnjFn0Jv92laAkvMrghlFZq4qQCIN/4DxFV/eooqtC2YTjB7kBeLMS2T9KJX4Dn+ZVXLOwK0lSgqDtx9gvxtiw==}
@@ -2373,6 +2374,12 @@ snapshots:
     dependencies:
       '@modelcontextprotocol/core': 2.4.0
       zod: 4.6.7
+
+  '@nobita/core@file:packages/vendor/nobita-core-0.1.0.tgz': {}
+
+  '@nobita/element@file:packages/vendor/nobita-element-0.1.0.tgz':
+    dependencies:
+      '@nobita/core': file:packages/vendor/nobita-core-0.1.0.tgz
 
   '@noble/ciphers@2.4.0': {}
 

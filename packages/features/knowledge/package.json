@@ -18,8 +18,8 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@nobita/core": "workspace:*",
-    "@nobita/element": "workspace:*",
+    "@nobita/core": "file:../../vendor/nobita-core-0.1.0.tgz",
+    "@nobita/element": "file:../../vendor/nobita-element-0.1.0.tgz",
     "@prood/application": "workspace:*",
     "@prood/contracts": "workspace:*",
     "@prood/domain": "workspace:*"
