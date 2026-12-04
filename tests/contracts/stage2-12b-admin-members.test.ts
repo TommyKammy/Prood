@@ -2254,8 +2254,8 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       const dbV12 = ctx.openClient();
       const upgraded = await dbV12.migrate();
       expect(upgraded).toEqual({
-        appliedVersions: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
-        currentVersion: 23,
+        appliedVersions: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24],
+        currentVersion: 24,
       });
 
       const userRow = await dbV12.kysely

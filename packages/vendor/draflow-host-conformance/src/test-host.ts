@@ -10,11 +10,15 @@ import type {
   CommandOutcome,
   ConformanceHost,
   DecisionEvent,
+  Delivery,
   EditInput,
   ExecuteCommand,
   FaultBoundary,
   PolicyRef,
+  PortCommand,
+  PortOutcome,
   Receipt,
+  Reflection,
   RejectReason,
   ResourceState,
   Scene,
@@ -52,6 +56,8 @@ interface Operation {
   operationId: string;
   requester: string;
   value: string;
+  /** The subject when the request was made. */
+  previous: string;
   /** The subject version the request was made against. Fixed for the operation's life. */
   subjectContentVersion: number;
   state: 'open' | 'committed' | 'canceled';
@@ -87,10 +93,24 @@ interface Tenant {
   keys: Map<string, string>;
   /** By request key. `result` is the task's result when the answer decided it. */
   answers: Map<string, { requestId: string; actor: string; answer: string; result?: ApprovalResult }>;
-  commands: Map<string, { fingerprint: string; outcome: CommandOutcome | CancelOperationOutcome }>;
+  commands: Map<string, { fingerprint: string; outcome: CommandOutcome | CancelOperationOutcome | PortOutcome }>;
   decisionEvents: DecisionEvent[];
   businessEvents: BusinessEvent[];
+  /** The workflow delivery queue, in commit order. */
+  deliveries: QueuedDelivery[];
+  reflections: Map<string, Reflection[]>;
 }
+
+type QueuedDelivery = Omit<Delivery, 'attempt'> & {
+  attempt: number;
+  lease?: { token: string; until: number };
+  confirmed?: { token: string; receipt: string };
+};
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+/** Days between two `YYYY-MM-DD` dates. The test host keeps every resource in UTC. */
+const days = (from: string, to: string) => Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86_400_000);
+const isDate = (value: string) => DATE.test(value) && new Date(value + 'T00:00:00Z').toISOString().startsWith(value);
 
 /**
  * The minimal host the conformance kit runs against: synthetic tenants held in memory.
@@ -153,7 +173,15 @@ export function createTestHost(
       assignees: [...task.assignees],
       decisions: task.answers.map((entry) => ({ ...entry })),
     };
-    t.decisionEvents.push({ organization: t.id, eventId: next('decision'), decision: decision(task) });
+    const event: DecisionEvent = { organization: t.id, eventId: next('decision'), decision: decision(task) };
+    t.decisionEvents.push(event);
+    t.deliveries.push({
+      deliveryId: next('delivery'),
+      eventId: event.eventId,
+      attempt: 0,
+      eventType: 'approval.decision.committed',
+      payload: structuredClone(event),
+    });
   };
   const businessEvent = (t: Tenant, eventType: string, operationId: string, causationId: string) => {
     t.businessEvents.push({
@@ -243,34 +271,181 @@ export function createTestHost(
       if (!task) return { status: 'unknown' };
       return task.state === 'pending' ? { status: 'pending' } : { status: 'terminal', decision: decision(task) };
     },
+    // Draflow cancels a request when it cancels the run (ADR 0004 §4). The open operation
+    // closes in the same commit, also after a decision, which the cancel never changes.
     async cancel(requestId: string, key: string) {
       const t = tenant(tenantId);
       const task = t?.tasks.get(requestId);
       if (!t || !task) throw new Error('Unknown approval request');
+      const operation = t.operations.get(task.operationId);
+      const close = () => {
+        if (operation?.state !== 'open') return;
+        operation.state = 'canceled';
+        businessEvent(t, 'operation.canceled', operation.operationId, 'approval-cancel:' + key);
+      };
       if (task.state === 'pending') {
         return commit(() => {
           decide(t, task, 'canceled');
           task.cancelKey = key;
+          close();
           return { status: 'canceled' as const };
         });
       }
       if (task.state === 'canceled' && task.cancelKey === key) return { status: 'canceled' };
-      return { status: 'alreadyTerminal', decision: decision(task) };
+      const terminal = { status: 'alreadyTerminal' as const, decision: decision(task) };
+      // Applied first, or already closed: nothing changes.
+      if (operation?.state !== 'open') return terminal;
+      return commit(() => {
+        close();
+        return terminal;
+      });
     },
   });
 
-  const remember = <T extends CommandOutcome | CancelOperationOutcome>(
-    t: Tenant,
-    key: string,
-    fingerprint: string,
-    outcome: T,
-  ): T => {
+  type Stored = CommandOutcome | CancelOperationOutcome | PortOutcome;
+  const remember = <T extends Stored>(t: Tenant, key: string, fingerprint: string, outcome: T): T => {
     t.commands.set(key, { fingerprint, outcome });
     return outcome;
   };
-  const replay = (stored: CommandOutcome | CancelOperationOutcome) =>
-    'replayed' in stored ? { ...stored, replayed: true } : { ...stored };
+  const replay = (stored: Stored) => ('replayed' in stored ? { ...stored, replayed: true } : { ...stored });
 
+  /**
+   * The checks of applying an operation, shared by `execute` and the `apply` command. The
+   * record version is checked only when the caller names one (`execute`); `apply` does not.
+   * Returns how the call ends, or the change to commit.
+   */
+  const checkApply = (
+    t: Tenant,
+    operationId: string,
+    causation: string,
+    expected: number | undefined,
+    receiptRef: string | undefined,
+  ): { refuse: RejectReason } | { retryable: true } | { apply: () => number } => {
+    const operation = t.operations.get(operationId);
+    if (!operation) return { refuse: 'not_found' };
+    if (operation.state === 'committed') return { refuse: 'already_committed' };
+    if (operation.state === 'canceled') return { refuse: 'operation_canceled' };
+    if (fault === 'receiptLookup') {
+      fault = undefined;
+      return { retryable: true };
+    }
+    const task = taskFor(t, operation.operationId);
+    if (receiptRef !== undefined && receiptRef !== task?.receipt?.receiptId) return { refuse: 'receipt_mismatch' };
+    if (!task) return { refuse: 'missing_receipt' };
+    if (task.state !== 'approved') return { refuse: 'not_approved' };
+    const receipt = task.receipt!;
+    if (
+      receipt.operationId !== operation.operationId ||
+      receipt.purpose !== PURPOSE ||
+      receipt.resourceId !== t.resource.resourceId ||
+      receipt.subjectContentVersion !== operation.subjectContentVersion
+    )
+      return { refuse: 'receipt_mismatch' };
+    if (t.resource.subjectContentVersion !== operation.subjectContentVersion) return { refuse: 'stale_subject' };
+    if (expected !== undefined && t.resource.recordVersion !== expected) return { refuse: 'stale_version' };
+    return {
+      apply: () => {
+        t.resource.subject = operation.value;
+        t.resource.subjectContentVersion += 1;
+        t.resource.recordVersion += 1;
+        operation.state = 'committed';
+        businessEvent(t, 'task.dueDateChanged', operation.operationId, causation);
+        return t.resource.recordVersion;
+      },
+    };
+  };
+
+  /**
+   * Closes an operation for `reason`, shared by `cancelOperation` and the `close` command.
+   * Called inside a commit: every outcome is saved.
+   */
+  const closeOperation = (
+    t: Tenant,
+    operation: Operation,
+    reason: CancelOperationCommand['reason'],
+    causation: string,
+  ): CancelOperationOutcome => {
+    if (operation.state === 'committed') return { status: 'alreadyCommitted' };
+    if (operation.state === 'canceled') return { status: 'canceled', replayed: true };
+    const task = taskFor(t, operation.operationId);
+    // An overdue request expires in the same commit as whatever this command saves.
+    if (task?.state === 'pending' && now >= task.dueAt) decide(t, task, 'expired');
+    if (reason !== 'withdrawn' && task?.state !== reason) return { status: 'rejected', reason: 'receipt_mismatch' };
+    operation.state = 'canceled';
+    // Withdrawing ends the pending request too; its decision event tells Draflow.
+    if (task?.state === 'pending') decide(t, task, 'canceled');
+    businessEvent(t, 'operation.canceled', operation.operationId, causation);
+    return { status: 'canceled', replayed: false };
+  };
+
+  const PORT_COMMANDS = new Set(['apply', 'close', 'record']);
+  const CLOSE_REASONS = new Set(['rejected', 'expired', 'canceled']);
+  const plainInput = (input: unknown): input is Record<string, unknown> =>
+    typeof input === 'object' && input !== null && !Array.isArray(input);
+
+  /** Runs one command for Draflow, as the operation's requester (I1a plan D-I4). */
+  const runCommand = (t: Tenant, command: PortCommand): PortOutcome => {
+    const refused = (reason: string): PortOutcome => ({ status: 'refused', reason });
+    const operation = t.operations.get(command.operationId);
+    const input = command.input;
+    if (!operation) return refused('not_found');
+    if (command.type === 'apply') {
+      if (!plainInput(input) || Object.keys(input).length > 0) return refused('invalid_input');
+      if (!active(t, operation.requester)) return refused('forbidden');
+      const checked = checkApply(t, operation.operationId, command.commandId, undefined, undefined);
+      if ('retryable' in checked) return { status: 'retryable' };
+      if ('refuse' in checked) return refused(checked.refuse);
+      return { status: 'succeeded', data: { recordVersion: checked.apply() }, replayed: false };
+    }
+    if (command.type === 'close') {
+      const reason = plainInput(input) ? input['reason'] : undefined;
+      if (!plainInput(input) || Object.keys(input).length !== 1 || typeof reason !== 'string' || !CLOSE_REASONS.has(reason))
+        return refused('invalid_input');
+      const closed = closeOperation(t, operation, reason as CancelOperationCommand['reason'], command.commandId);
+      if (closed.status === 'canceled') return { status: 'succeeded', data: {}, replayed: false };
+      return refused(closed.status === 'alreadyCommitted' ? 'already_committed' : closed.reason);
+    }
+    const keys = plainInput(input) ? Object.keys(input) : [];
+    const { target, status, reference } = plainInput(input) ? input : {};
+    if (
+      !plainInput(input) ||
+      keys.some((key) => !['target', 'status', 'reference'].includes(key)) ||
+      typeof target !== 'string' ||
+      target === '' ||
+      (status !== 'reflected' && status !== 'failed') ||
+      (reference !== undefined && typeof reference !== 'string')
+    )
+      return refused('invalid_input');
+    if (operation.state !== 'committed') return refused('not_committed');
+    const saved: Reflection = { commandId: command.commandId, target, status, recordedAt: now };
+    if (reference !== undefined) saved.reference = reference;
+    t.reflections.set(operation.operationId, [...(t.reflections.get(operation.operationId) ?? []), saved]);
+    return { status: 'succeeded', data: {}, replayed: false };
+  };
+
+  const commandPort = (tenantId: string) => ({
+    async execute(command: PortCommand): Promise<PortOutcome> {
+      const t = tenant(tenantId);
+      if (!t) return { status: 'refused', reason: 'not_found' };
+      if (!PORT_COMMANDS.has(command.type)) return { status: 'refused', reason: 'unknown_command' };
+      const key = `${command.type}:${command.commandId}`;
+      const fingerprint = JSON.stringify([command.operationId, command.input]);
+      const stored = t.commands.get(key);
+      if (stored)
+        return stored.fingerprint === fingerprint
+          ? (replay(stored.outcome) as PortOutcome)
+          : { status: 'refused', reason: 'conflict' };
+      // A temporary failure saves nothing; every other outcome is final and stored with what it did.
+      return commit(() => {
+        const outcome = runCommand(t, command);
+        return outcome.status === 'retryable' ? outcome : remember(t, key, fingerprint, outcome);
+      });
+    },
+    async result(ref: { type: string; commandId: string }): Promise<PortOutcome | { status: 'unknown' }> {
+      const stored = PORT_COMMANDS.has(ref.type) ? tenant(tenantId)?.commands.get(`${ref.type}:${ref.commandId}`) : undefined;
+      return stored ? (replay(stored.outcome) as PortOutcome) : { status: 'unknown' };
+    },
+  });
   return {
     approvals: port,
     clock: {
@@ -313,6 +488,8 @@ export function createTestHost(
         commands: new Map(),
         decisionEvents: [],
         businessEvents: [],
+        deliveries: [],
+        reflections: new Map(),
       });
       tenants.set(id, { ...blank(id, [requester, approver, member, second]), policies });
       tenants.set(foreignId, blank(foreignId, [foreignId + '-user']));
@@ -408,14 +585,34 @@ export function createTestHost(
     async openOperation(input) {
       const t = tenant(input.tenantId);
       if (!t || !active(t, input.actor)) throw new Error('Forbidden');
+      if (!isDate(input.value)) throw new Error('The requested value is not a YYYY-MM-DD date');
       return commit(() => {
         const operationId = next('operation');
+        const previous = t.resource.subject;
         t.operations.set(operationId, {
           operationId,
           requester: input.actor,
           value: input.value,
+          previous,
           subjectContentVersion: t.resource.subjectContentVersion,
           state: 'open',
+        });
+        // The request and its delivery to Draflow are one commit (I1a plan D-I1).
+        t.deliveries.push({
+          deliveryId: next('delivery'),
+          eventId: next('requested'),
+          attempt: 0,
+          eventType: 'operation.requested',
+          payload: {
+            tenantId: t.id,
+            operationId,
+            resourceType: t.resource.resourceType,
+            resourceId: t.resource.resourceId,
+            previousSubject: previous,
+            requestedSubject: input.value,
+            subjectContentVersion: t.resource.subjectContentVersion,
+            delayDays: days(previous, input.value),
+          },
         });
         return { operationId };
       });
@@ -430,42 +627,13 @@ export function createTestHost(
         return stored.fingerprint === fingerprint
           ? (replay(stored.outcome) as CommandOutcome)
           : { status: 'rejected', reason: 'conflict' };
-      const refuse = (reason: RejectReason) =>
-        commit(() => remember(t, key, fingerprint, { status: 'rejected' as const, reason }));
-      const operation = t.operations.get(command.operationId);
-      if (!operation) return refuse('not_found');
-      if (operation.state === 'committed') return refuse('already_committed');
-      if (operation.state === 'canceled') return refuse('operation_canceled');
-      if (fault === 'receiptLookup') {
-        fault = undefined;
-        return { status: 'retryable' };
-      }
-      const task = taskFor(t, operation.operationId);
-      if (command.receiptRef !== undefined && command.receiptRef !== task?.receipt?.receiptId)
-        return refuse('receipt_mismatch');
-      if (!task) return refuse('missing_receipt');
-      if (task.state !== 'approved') return refuse('not_approved');
-      const receipt = task.receipt!;
-      if (
-        receipt.operationId !== operation.operationId ||
-        receipt.purpose !== PURPOSE ||
-        receipt.resourceId !== t.resource.resourceId ||
-        receipt.subjectContentVersion !== operation.subjectContentVersion
-      )
-        return refuse('receipt_mismatch');
-      if (t.resource.subjectContentVersion !== operation.subjectContentVersion) return refuse('stale_subject');
-      if (t.resource.recordVersion !== command.expectedRecordVersion) return refuse('stale_version');
+      const checked = checkApply(t, command.operationId, command.commandId, command.expectedRecordVersion, command.receiptRef);
+      if ('retryable' in checked) return { status: 'retryable' };
+      if ('refuse' in checked)
+        return commit(() => remember(t, key, fingerprint, { status: 'rejected' as const, reason: checked.refuse }));
       return commit(() => {
-        t.resource.subject = operation.value;
-        t.resource.subjectContentVersion += 1;
-        t.resource.recordVersion += 1;
-        operation.state = 'committed';
-        businessEvent(t, 'task.dueDateChanged', operation.operationId, command.commandId);
-        return remember(t, key, fingerprint, {
-          status: 'committed' as const,
-          recordVersion: t.resource.recordVersion,
-          replayed: false,
-        });
+        const recordVersion = checked.apply();
+        return remember(t, key, fingerprint, { status: 'committed' as const, recordVersion, replayed: false });
       });
     },
     async cancelOperation(command: CancelOperationCommand): Promise<CancelOperationOutcome> {
@@ -482,29 +650,7 @@ export function createTestHost(
       if (!operation) return { status: 'rejected', reason: 'not_found' };
       if (command.reason === 'withdrawn' && command.actor !== operation.requester)
         return { status: 'rejected', reason: 'forbidden' };
-      if (operation.state === 'committed')
-        return commit(() => remember(t, key, fingerprint, { status: 'alreadyCommitted' as const }));
-      if (operation.state === 'canceled')
-        return commit(() => remember(t, key, fingerprint, { status: 'canceled' as const, replayed: true }));
-      const task = taskFor(t, operation.operationId);
-      // An overdue request expires in the same commit as whatever this command saves.
-      const overdue = task?.state === 'pending' && now >= task.dueAt;
-      const expire = () => {
-        if (overdue) decide(t, task!, 'expired');
-      };
-      if (command.reason !== 'withdrawn' && (overdue ? 'expired' : task?.state) !== command.reason)
-        return commit(() => {
-          expire();
-          return remember(t, key, fingerprint, { status: 'rejected' as const, reason: 'receipt_mismatch' as const });
-        });
-      return commit(() => {
-        expire();
-        operation.state = 'canceled';
-        // Withdrawing ends the pending request too; its decision event tells Draflow.
-        if (task?.state === 'pending') decide(t, task, 'canceled');
-        businessEvent(t, 'operation.canceled', operation.operationId, command.commandId);
-        return remember(t, key, fingerprint, { status: 'canceled' as const, replayed: false });
-      });
+      return commit(() => remember(t, key, fingerprint, closeOperation(t, operation, command.reason, command.commandId)));
     },
     async edit(input: EditInput) {
       const t = tenant(input.tenantId);
@@ -528,10 +674,38 @@ export function createTestHost(
       const t = tenant(input.tenantId);
       if (!t || !active(t, input.actor)) return { status: 'rejected', reason: 'forbidden' };
       const stored = t.commands.get(`${input.commandType}:${input.commandId}`);
-      return stored ? replay(stored.outcome) : { status: 'rejected', reason: 'not_found' };
+      return stored ? (replay(stored.outcome) as CommandOutcome | CancelOperationOutcome) : { status: 'rejected', reason: 'not_found' };
     },
     async businessEvents(tenantId: string) {
       return structuredClone(tenant(tenantId)?.businessEvents ?? []);
+    },
+    workflowDelivery: {
+      async claim(input) {
+        if (!Number.isSafeInteger(input.leaseMs) || input.leaseMs <= 0) throw new Error('Invalid delivery lease');
+        const due = tenant(input.tenantId)?.deliveries.find(
+          (delivery) => !delivery.confirmed && (!delivery.lease || now >= delivery.lease.until),
+        );
+        if (!due) return undefined;
+        due.lease = { token: input.leaseToken, until: now + input.leaseMs };
+        due.attempt += 1;
+        const { lease: _lease, confirmed: _confirmed, ...delivery } = due;
+        return structuredClone(delivery) as Delivery;
+      },
+      async confirm(input) {
+        const delivery = tenant(input.tenantId)?.deliveries.find((entry) => entry.deliveryId === input.deliveryId);
+        if (!delivery) return false;
+        if (delivery.confirmed)
+          return delivery.confirmed.token === input.leaseToken && delivery.confirmed.receipt === input.receipt;
+        if (delivery.lease?.token !== input.leaseToken) return false;
+        delivery.confirmed = { token: input.leaseToken, receipt: input.receipt };
+        return true;
+      },
+    },
+    commands: {
+      port: commandPort,
+      async reflections(tenantId: string, operationId: string) {
+        return structuredClone(tenant(tenantId)?.reflections.get(operationId) ?? []);
+      },
     },
     faults: {
       arm(boundary: FaultBoundary) {

@@ -1,9 +1,9 @@
 {
   "repository": "https://github.com/TommyKammy/Draflow.git",
   "package": "@draflow/host-conformance",
-  "commit": "b93fd2ad6dab201fb6f75a6a711acf611bcfde4f",
-  "syncedAt": "2026-12-03",
-  "license": "UNLICENSED",
+  "commit": "559c9b200b105882b60196e137c32c14f65bed84",
+  "syncedAt": "2026-12-04",
+  "license": "MIT",
   "localPatches": [
     "Copied packages/human-task/src/approval.ts into src/human-task-approval.ts (zero runtime dependencies) and rewrote '@draflow/human-task' type-only imports in src/contract.ts, src/kit.ts, and src/test-host.ts to './human-task-approval.js'.",
     "Re-exported ApprovalPort and related types from src/index.ts via './human-task-approval.js'."

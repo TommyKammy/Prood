@@ -388,6 +388,38 @@ export async function openProodConformanceHost(
       return workflowApprovals.listBusinessEvents(tenantId as WorkspaceId);
     },
 
+    workflowDelivery: {
+      async claim(input) {
+        return workflowApprovals.claimWorkflowDelivery({
+          workspaceId: input.tenantId as WorkspaceId,
+          leaseToken: input.leaseToken,
+          leaseMs: input.leaseMs,
+        });
+      },
+      async confirm(input) {
+        return workflowApprovals.confirmWorkflowDelivery({
+          workspaceId: input.tenantId as WorkspaceId,
+          deliveryId: input.deliveryId,
+          leaseToken: input.leaseToken,
+          receipt: input.receipt,
+        });
+      },
+    },
+
+    commands: {
+      port(tenantId: string) {
+        return workflowApprovals.createHostCommandPort(
+          tenantId as WorkspaceId,
+        );
+      },
+      async reflections(tenantId: string, operationId: string) {
+        return workflowApprovals.listOperationReflections(
+          tenantId as WorkspaceId,
+          operationId,
+        );
+      },
+    },
+
     faults: {
       arm(boundary: FaultBoundary) {
         armedFault = boundary;

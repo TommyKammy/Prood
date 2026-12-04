@@ -9,10 +9,12 @@ import {
   unsupported,
 } from "@draflow/host-conformance";
 import {
+  createDraflowHostAdapter,
   createRealtimeHub,
   createSystemIdGenerator,
   createWorkflowApprovalUseCases,
   createWorkUseCases,
+  PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE,
 } from "@prood/application";
 import type { DbDriverKind } from "@prood/contracts";
 import type { AuditActorContext, UserId, WorkspaceId } from "@prood/domain";
@@ -1399,5 +1401,290 @@ describe(`P1-01 Prood unified inbox (D1), manual-path guard, and backup/restore 
         ).toEqual(snap.receipt?.decisions);
       }
     }
+  });
+});
+
+describe(`I1a Contract 8 — createDraflowHostAdapter workspace scoping, delivery queue, and resolveRule (${targetDb})`, () => {
+  it("pins approvals, commands, and delivery strictly to workspaceId, supports tenantId-free claim/confirm, and resolves published rules", async () => {
+    const { db } = await createIsolatedDb();
+    let nowMs = Date.UTC(2027, 0, 15, 9, 0, 0, 0);
+    const clock = { now: () => new Date(nowMs) };
+    const ids = createSystemIdGenerator();
+    const deps = { uow: db.uow, idGenerator: ids, clock };
+    const work = createWorkUseCases(deps);
+    const workflowApprovals = createWorkflowApprovalUseCases(deps);
+
+    const setupWorkspace = async (slug: string, emailPrefix: string) => {
+      const wsId: WorkspaceId = ids.next("wks");
+      const requesterId: UserId = ids.next("usr");
+      const approverId: UserId = ids.next("usr");
+      const nowIso = clock.now().toISOString();
+      await db.uow.run(async (repos) => {
+        await repos.workspaces.create({
+          id: wsId,
+          slug,
+          name: slug,
+          createdAt: nowIso,
+        });
+        await repos.workspaceSettings.upsert({
+          workspaceId: wsId,
+          devProjectsEnabled: false,
+          defaultLocale: "en",
+          timezone: "Asia/Tokyo",
+          updatedAt: nowIso,
+        });
+        for (const [userId, name, role] of [
+          [requesterId, "Requester", "admin"],
+          [approverId, "Approver", "member"],
+        ] as const) {
+          await repos.users.create({
+            id: userId,
+            email: `${emailPrefix}-${name.toLowerCase()}@example.com`,
+            displayName: name,
+            createdAt: nowIso,
+            isInstanceAdmin: false,
+          });
+          await repos.memberships.create({
+            id: ids.next("mbr"),
+            workspaceId: wsId,
+            userId,
+            role,
+            createdAt: nowIso,
+          });
+        }
+      });
+      const reqActor: AuditActorContext = {
+        userId: requesterId,
+        actorType: "user",
+        channel: "web",
+      };
+      const proj = await work.createProject(reqActor, wsId, {
+        name: `${slug}-project`,
+      });
+      expect(proj.ok).toBe(true);
+      if (!proj.ok) throw new Error("project create failed");
+      const createdTask = await work.createTask(reqActor, proj.data.project.id, {
+        title: `${slug}-task`,
+        dueOn: "2027-01-31",
+      });
+      expect(createdTask.ok).toBe(true);
+      if (!createdTask.ok) throw new Error("task create failed");
+      await workflowApprovals.upsertPolicy({
+        workspaceId: wsId,
+        policyId: "due-change.project-admin",
+        revision: 1,
+        mode: "single",
+        approvalMs: 3 * 86_400_000,
+        approvers: [approverId],
+      });
+      return {
+        wsId,
+        requesterId,
+        approverId,
+        taskId: createdTask.data.task.id,
+      };
+    };
+
+    const wsA = await setupWorkspace("i1a-adapter-a", "adp-a");
+    const wsB = await setupWorkspace("i1a-adapter-b", "adp-b");
+
+    const adapterA = createDraflowHostAdapter(deps, wsA.wsId);
+    const adapterB = createDraflowHostAdapter(deps, wsB.wsId);
+
+    // 1. resolveRule returns @draflow/rule-node RuleResolver shape for published rule and undefined otherwise.
+    const resolved = adapterA.resolveRule(
+      { id: "due-change.long-delay-route", revision: 1 },
+      signal(),
+    );
+    expect(resolved).toEqual(PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE);
+    expect(resolved?.definition.id).toBe("due-change.long-delay-route");
+    expect(resolved?.definition.revision).toBe(1);
+    expect(resolved?.dependencies).toEqual([]);
+    expect(
+      adapterA.resolveRule(
+        { id: "due-change.long-delay-route", revision: 2 },
+        signal(),
+      ),
+    ).toBeUndefined();
+    expect(
+      adapterA.resolveRule({ id: "unknown.rule", revision: 1 }, signal()),
+    ).toBeUndefined();
+
+    // 2. Operation opened in wsA is visible only on adapterA.delivery (without tenantId), never on adapterB.
+    const opA = await workflowApprovals.openOperation({
+      workspaceId: wsA.wsId,
+      taskId: wsA.taskId,
+      requesterUserId: wsA.requesterId,
+      requestedDueOn: "2027-02-20",
+    });
+
+    expect(
+      await adapterB.delivery.claim({ leaseToken: "b-lease-1", leaseMs: 30_000 }),
+    ).toBeUndefined();
+
+    const firstClaim = await adapterA.delivery.claim({
+      leaseToken: "a-lease-1",
+      leaseMs: 30_000,
+    });
+    expect(firstClaim).toBeDefined();
+    expect(firstClaim?.eventType).toBe("operation.requested");
+    expect(firstClaim?.attempt).toBe(1);
+    if (firstClaim?.eventType === "operation.requested") {
+      expect(firstClaim.payload.operationId).toBe(opA.id);
+      expect(firstClaim.payload.delayDays).toBe(20);
+    }
+
+    // Cross-workspace confirm must fail even with the exact deliveryId and leaseToken.
+    expect(
+      await adapterB.delivery.confirm({
+        deliveryId: firstClaim!.deliveryId,
+        leaseToken: "a-lease-1",
+        receipt: "wrong-ws",
+      }),
+    ).toBe(false);
+
+    // Lease expiry re-delivers with identical eventId and attempt=2; stale lease cannot confirm.
+    nowMs += 30_000;
+    const secondClaim = await adapterA.delivery.claim({
+      leaseToken: "a-lease-2",
+      leaseMs: 30_000,
+    });
+    expect(secondClaim?.deliveryId).toBe(firstClaim?.deliveryId);
+    expect(secondClaim?.eventId).toBe(firstClaim?.eventId);
+    expect(secondClaim?.attempt).toBe(2);
+    expect(
+      await adapterA.delivery.confirm({
+        deliveryId: firstClaim!.deliveryId,
+        leaseToken: "a-lease-1",
+        receipt: "run-stale",
+      }),
+    ).toBe(false);
+    expect(
+      await adapterA.delivery.confirm({
+        deliveryId: firstClaim!.deliveryId,
+        leaseToken: "a-lease-2",
+        receipt: "run-ok",
+      }),
+    ).toBe(true);
+    expect(
+      await adapterA.delivery.confirm({
+        deliveryId: firstClaim!.deliveryId,
+        leaseToken: "a-lease-2",
+        receipt: "run-ok",
+      }),
+    ).toBe(true);
+    expect(
+      await adapterA.delivery.claim({ leaseToken: "a-lease-3", leaseMs: 30_000 }),
+    ).toBeUndefined();
+
+    // 3. Approval & command ports are strictly pinned to workspaceId.
+    const createReq = {
+      tenantId: wsA.wsId,
+      operationId: opA.id,
+      approvalStepId: "manager",
+      occurrence: 1,
+      policyId: "due-change.project-admin",
+      policyRevision: 1,
+      runId: "run-adapter-1",
+      nodeId: "approve-admin",
+    };
+    const crossCreate = await adapterB.approvals.create(
+      createReq,
+      "cross-create-1",
+      signal(),
+    );
+    expect(crossCreate.status).toBe("rejected");
+
+    const created = await adapterA.approvals.create(
+      createReq,
+      "ok-create-1",
+      signal(),
+    );
+    expect(created.status).toBe("created");
+    if (created.status !== "created") throw new Error("expected created");
+
+    expect(await adapterB.approvals.query(created.requestId, signal())).toEqual(
+      { status: "unknown" },
+    );
+    expect(await adapterA.approvals.query(created.requestId, signal())).toEqual(
+      { status: "pending" },
+    );
+
+    const answered = await workflowApprovals.answerApproval({
+      workspaceId: wsA.wsId,
+      actorUserId: wsA.approverId,
+      requestId: created.requestId,
+      answer: "approve",
+      requestKey: "adp-approve-1",
+    });
+    expect(answered).toEqual({
+      status: "accepted",
+      result: "approved",
+      replayed: false,
+    });
+
+    // Decision delivery lands only on adapterA.delivery.
+    expect(
+      await adapterB.delivery.claim({ leaseToken: "b-dec", leaseMs: 30_000 }),
+    ).toBeUndefined();
+    const decDelivery = await adapterA.delivery.claim({
+      leaseToken: "a-dec",
+      leaseMs: 30_000,
+    });
+    expect(decDelivery?.eventType).toBe("approval.decision.committed");
+    expect(
+      await adapterA.delivery.confirm({
+        deliveryId: decDelivery!.deliveryId,
+        leaseToken: "a-dec",
+        receipt: "dec-ok",
+      }),
+    ).toBe(true);
+
+    // Cross-workspace command execution is refused; adapterA.commands applies and records cleanly.
+    expect(
+      await adapterB.commands.execute(
+        {
+          type: "apply",
+          commandId: "cmd-cross-apply",
+          operationId: opA.id,
+          input: {},
+        },
+        signal(),
+      ),
+    ).toEqual({ status: "refused", reason: "not_found" });
+
+    const applied = await adapterA.commands.execute(
+      {
+        type: "apply",
+        commandId: "cmd-apply-1",
+        operationId: opA.id,
+        input: {},
+      },
+      signal(),
+    );
+    expect(applied.status).toBe("succeeded");
+
+    const recorded = await adapterA.commands.execute(
+      {
+        type: "record",
+        commandId: "cmd-record-1",
+        operationId: opA.id,
+        input: { target: "calendar", status: "reflected", reference: "cal-42" },
+      },
+      signal(),
+    );
+    expect(recorded).toEqual({ status: "succeeded", data: {}, replayed: false });
+    expect(
+      await adapterB.commands.result(
+        { type: "apply", commandId: "cmd-apply-1" },
+        signal(),
+      ),
+    ).toEqual({ status: "unknown" });
+    expect(
+      await adapterA.commands.result(
+        { type: "apply", commandId: "cmd-apply-1" },
+        signal(),
+      ),
+    ).toMatchObject({ status: "succeeded", replayed: true });
   });
 });

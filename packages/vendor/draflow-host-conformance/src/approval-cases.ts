@@ -46,7 +46,7 @@ export const approvalCases: readonly ConformanceCase[] = [
       'create refuses no approver, a set with the requester, two approvers at the H1a level, an unknown policy, operation or step, and another tenant',
     async run(host) {
       const scene = await host.setup();
-      const { operationId } = await host.openOperation({ tenantId: scene.tenantId, actor: scene.requester, value: 'x' });
+      const { operationId } = await host.openOperation({ tenantId: scene.tenantId, actor: scene.requester, value: '2027-02-10' });
       const port = host.approvals(scene.tenantId);
       const refused = async (label: string, overrides: Parameters<typeof createRequest>[2]) => {
         const request = createRequest(scene, operationId, overrides);
@@ -74,7 +74,7 @@ export const approvalCases: readonly ConformanceCase[] = [
     title: 'a policy that resolves to the requester is refused by default',
     async run(host) {
       const scene = await host.setup();
-      const { operationId } = await host.openOperation({ tenantId: scene.tenantId, actor: scene.requester, value: 'x' });
+      const { operationId } = await host.openOperation({ tenantId: scene.tenantId, actor: scene.requester, value: '2027-02-10' });
       const request = createRequest(scene, operationId, { policy: scene.selfPolicy });
       const outcome = await host.approvals(scene.tenantId).create(request, keyFor(request), signal());
       assert.equal(outcome.status, 'rejected');
@@ -202,7 +202,7 @@ export const approvalCases: readonly ConformanceCase[] = [
       assert.deepEqual(late, { status: 'closed', result: 'expired' }, 'never approved once due');
       assert.equal((await host.receipt(scene.tenantId, requestId))?.result, 'expired');
 
-      const other = await host.openOperation({ tenantId: scene.tenantId, actor: scene.requester, value: 'y' });
+      const other = await host.openOperation({ tenantId: scene.tenantId, actor: scene.requester, value: '2027-02-11' });
       const request = createRequest(scene, other.operationId);
       const created = await host.approvals(scene.tenantId).create(request, keyFor(request), signal());
       assert.equal(created.status, 'created');
@@ -368,7 +368,7 @@ export const approvalCases: readonly ConformanceCase[] = [
     async run(host) {
       const scene = await host.setup();
       const port = host.approvals(scene.tenantId);
-      const { operationId } = await host.openOperation({ tenantId: scene.tenantId, actor: scene.requester, value: 'x' });
+      const { operationId } = await host.openOperation({ tenantId: scene.tenantId, actor: scene.requester, value: '2027-02-10' });
       const request = createRequest(scene, operationId);
       host.faults!.arm('beforeCommit');
       await assert.rejects(port.create(request, keyFor(request), signal()));

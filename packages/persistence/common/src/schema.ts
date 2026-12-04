@@ -568,6 +568,44 @@ export interface ApprovalCommandResultTable {
   created_at: string;
 }
 
+export interface WorkflowDeliveryTable {
+  seq: import("kysely").Generated<number | string>;
+  id: string;
+  workspace_id: string;
+  event_id: string;
+  event_type: "operation.requested" | "approval.decision.committed";
+  payload_json: string;
+  attempt: import("kysely").Generated<number>;
+  lease_token: string | null;
+  lease_expires_at_ms: number | string | null;
+  confirmed_lease_token: string | null;
+  confirmed_receipt: string | null;
+  confirmed_at: string | null;
+  created_at: string;
+}
+
+export interface WorkflowCommandResultTable {
+  workspace_id: string;
+  command_type: "apply" | "close" | "record";
+  command_id: string;
+  operation_id: string;
+  fingerprint: string;
+  outcome_json: string;
+  created_at: string;
+}
+
+export interface ApprovalOperationReflectionTable {
+  seq: import("kysely").Generated<number | string>;
+  workspace_id: string;
+  operation_id: string;
+  command_id: string;
+  target: string;
+  status: "reflected" | "failed";
+  reference: string | null;
+  recorded_at_ms: number | string;
+  created_at: string;
+}
+
 export interface InboxItemTable {
   id: string;
   workspace_id: string;
@@ -678,6 +716,9 @@ export interface ProodDatabase {
   task_approval_answers: TaskApprovalAnswerTable;
   task_approval_receipts: TaskApprovalReceiptTable;
   approval_command_results: ApprovalCommandResultTable;
+  workflow_deliveries: WorkflowDeliveryTable;
+  workflow_command_results: WorkflowCommandResultTable;
+  approval_operation_reflections: ApprovalOperationReflectionTable;
   inbox_items: InboxItemTable;
   dashboard_layouts: DashboardLayoutTable;
   issue_key_namespaces: IssueKeyNamespaceTable;
