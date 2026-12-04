@@ -248,6 +248,7 @@ export class TaskPaneController {
   private dueChangeSubmitting = false;
   private dueChangeWithdrawingId: string | null = null;
   private dueChangeError = "";
+  private dueChangePollTimer: ReturnType<typeof setTimeout> | null = null;
   private deleteArmed = false;
   private destroyed = false;
 
@@ -269,6 +270,7 @@ export class TaskPaneController {
 
   destroy(): void {
     this.destroyed = true;
+    this.clearDueChangePoll();
     this.pendingRealtimeEvents = [];
     this.pendingSyncAfterLoad = false;
     this.themeObserver?.disconnect();
@@ -2580,20 +2582,62 @@ export class TaskPaneController {
     }
   }
 
-  private async loadDueChangeRequests(): Promise<void> {
+  private clearDueChangePoll(): void {
+    if (this.dueChangePollTimer !== null) {
+      clearTimeout(this.dueChangePollTimer);
+      this.dueChangePollTimer = null;
+    }
+  }
+
+  private scheduleDueChangePollIfNeeded(): void {
+    this.clearDueChangePoll();
     if (this.destroyed || this.deleted) return;
+    const latest = this.dueChangeRequests[0];
+    if (!latest) return;
+    const needsPoll =
+      latest.status === "pending" ||
+      latest.status === "approved" ||
+      (latest.status === "applied" && latest.calendar.status !== "reflected");
+    if (!needsPoll) return;
+    this.dueChangePollTimer = setTimeout(() => {
+      this.dueChangePollTimer = null;
+      void this.loadDueChangeRequests(true);
+    }, 3_000);
+  }
+
+  private async loadDueChangeRequests(silent = false): Promise<void> {
+    if (this.destroyed || this.deleted) {
+      this.clearDueChangePoll();
+      return;
+    }
     const workspaceId = this.state?.task.workspaceId ?? this.project.workspaceId;
     const seq = ++this.dueChangeSeq;
     const res = await listDueChangeRequests(this.opts.taskId, workspaceId);
     if (this.destroyed || this.deleted || seq !== this.dueChangeSeq) return;
+    const wasLoaded = this.dueChangeLoaded;
+    const prevSnapshot = JSON.stringify(this.dueChangeRequests);
     this.dueChangeLoaded = true;
     if (res.ok) {
       this.dueChangeRequests = res.data.items;
       this.dueChangeError = "";
-    } else {
+    } else if (!silent) {
       this.dueChangeError = this.t("taskPane.dueChange.loadError");
     }
-    this.renderDueChangeRequests();
+    const nextSnapshot = JSON.stringify(this.dueChangeRequests);
+    if (!silent || !wasLoaded || nextSnapshot !== prevSnapshot) {
+      this.renderDueChangeRequests();
+    }
+    const latest = this.dueChangeRequests[0];
+    if (
+      res.ok &&
+      latest?.status === "applied" &&
+      this.state &&
+      !this.draftDirty &&
+      this.state.task.dueOn !== latest.requestedDueOn
+    ) {
+      void this.syncFromServer();
+    }
+    this.scheduleDueChangePollIfNeeded();
   }
 
   private renderDueChangeRequests(): void {
@@ -3311,6 +3355,7 @@ export class TaskPaneController {
   }
 
   private disableForm(): void {
+    this.clearDueChangePoll();
     for (const control of this.element.querySelectorAll<
       HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement
     >("input, textarea, select, button")) {

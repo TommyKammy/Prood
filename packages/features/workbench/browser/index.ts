@@ -829,11 +829,25 @@ class WorkbenchController implements WorkbenchViewController {
         ),
       };
     }
-    this.notice = this.opts.t(
-      answer === "approve"
-        ? "workbench.inbox.approvalApproved"
-        : "workbench.inbox.approvalRejected",
-    );
+    if (result.data.status === "closed") {
+      const closedKey =
+        result.data.result === "expired"
+          ? "workbench.inbox.approvalClosedExpired"
+          : result.data.result === "canceled"
+            ? "workbench.inbox.approvalClosedCanceled"
+            : result.data.result === "approved"
+              ? "workbench.inbox.approvalClosedApproved"
+              : result.data.result === "rejected"
+                ? "workbench.inbox.approvalClosedRejected"
+                : "workbench.inbox.approvalClosed";
+      this.notice = this.opts.t(closedKey);
+    } else {
+      this.notice = this.opts.t(
+        answer === "approve"
+          ? "workbench.inbox.approvalApproved"
+          : "workbench.inbox.approvalRejected",
+      );
+    }
     this.render();
     await this.load(true);
   }
