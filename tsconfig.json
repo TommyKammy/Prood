@@ -2,8 +2,6 @@
   "files": [],
   "references": [
     { "path": "packages/vendor/draflow-host-conformance" },
-    { "path": "packages/vendor/nobita-core" },
-    { "path": "packages/vendor/nobita-element" },
     { "path": "packages/domain" },
     { "path": "packages/contracts" },
     { "path": "packages/application" },

@@ -1,0 +1,29 @@
+{
+  "repository": "https://github.com/TommyKammy/Nobita.git",
+  "commit": "0bf531ecb19c18d1414ec15b55e8b7d31df619aa",
+  "issues": [40, 41, 42, 43, 44],
+  "prs": [45, 46, 47, 48, 49],
+  "syncedAt": "2026-12-04",
+  "license": "MIT",
+  "packedWith": {
+    "node": "v22.23.0",
+    "pnpm": "10.34.9"
+  },
+  "packages": [
+    {
+      "name": "@nobita/core",
+      "version": "0.1.0",
+      "tarball": "nobita-core-0.1.0.tgz",
+      "bytes": 221137,
+      "sha256": "3340f5e87426d5946d5ae55283232ca6011cd214b27c997631dd05fde5b73244"
+    },
+    {
+      "name": "@nobita/element",
+      "version": "0.1.0",
+      "tarball": "nobita-element-0.1.0.tgz",
+      "bytes": 1066678,
+      "sha256": "a400617d8f79cb991b1bf675888187fb057fa9cb4569e55d58e04a101b4eb95f"
+    }
+  ],
+  "localPatches": []
+}

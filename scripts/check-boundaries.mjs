@@ -383,6 +383,7 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     /^@prood\/integration-/,
     "@prood/server",
     "@prood/web",
+    "@nobita/element",
     "@timelinekit/element",
   ];
   assertNoForbiddenImports(
