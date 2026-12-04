@@ -249,6 +249,7 @@ export class TaskPaneController {
   private dueChangeWithdrawingId: string | null = null;
   private dueChangeError = "";
   private dueChangePollTimer: ReturnType<typeof setTimeout> | null = null;
+  private dueChangeSyncedAppliedOpId: string | null = null;
   private deleteArmed = false;
   private destroyed = false;
 
@@ -2615,6 +2616,7 @@ export class TaskPaneController {
     const res = await listDueChangeRequests(this.opts.taskId, workspaceId);
     if (this.destroyed || this.deleted || seq !== this.dueChangeSeq) return;
     const wasLoaded = this.dueChangeLoaded;
+    const prevLatest = this.dueChangeRequests[0] ?? null;
     const prevSnapshot = JSON.stringify(this.dueChangeRequests);
     this.dueChangeLoaded = true;
     if (res.ok) {
@@ -2628,14 +2630,22 @@ export class TaskPaneController {
       this.renderDueChangeRequests();
     }
     const latest = this.dueChangeRequests[0];
-    if (
-      res.ok &&
-      latest?.status === "applied" &&
-      this.state &&
-      !this.draftDirty &&
-      this.state.task.dueOn !== latest.requestedDueOn
-    ) {
-      void this.syncFromServer();
+    if (res.ok && latest?.status === "applied") {
+      if (!wasLoaded) {
+        // Initial pane open already fetched the authoritative task state, so
+        // do not re-fetch for an already-historical applied request.
+        this.dueChangeSyncedAppliedOpId = latest.operationId;
+      } else if (
+        this.dueChangeSyncedAppliedOpId !== latest.operationId &&
+        (prevLatest?.operationId !== latest.operationId ||
+          prevLatest.status !== "applied") &&
+        this.state &&
+        !this.draftDirty &&
+        this.state.task.dueOn !== latest.requestedDueOn
+      ) {
+        this.dueChangeSyncedAppliedOpId = latest.operationId;
+        void this.syncFromServer();
+      }
     }
     this.scheduleDueChangePollIfNeeded();
   }
