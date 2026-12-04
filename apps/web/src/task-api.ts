@@ -1,13 +1,16 @@
 import type {
   ApiErrorResponse,
   CopyTaskRequest,
+  CreateDueChangeRequestBody,
   CreateTaskCommentRequest,
   CreateTaskDependencyRequest,
   DecideTaskApprovalRequest,
   DeleteAttachmentResponse,
   DeleteTaskDependencyResponse,
   DeleteTaskResponse,
+  DueChangeRequestResponse,
   ListAttachmentsResponse,
+  ListDueChangeRequestsResponse,
   MoveTaskRequest,
   ProjectMemberDto,
   ProjectMemberListResponse,
@@ -24,6 +27,7 @@ import type {
   UpdateTaskCommentRequest,
   UpdateTaskRequest,
   UploadAttachmentResponse,
+  WithdrawDueChangeRequestBody,
 } from "@prood/contracts";
 import type {
   AttachmentId,
@@ -121,6 +125,36 @@ export const cancelTaskApproval = (
     `${taskPath(taskId)}/approvals/${encodeURIComponent(approvalId)}/cancel`,
     "POST",
     expectedVersion !== undefined ? { expectedVersion } : undefined,
+  );
+
+export const listDueChangeRequests = (
+  taskId: TaskPublicId,
+  workspaceId: WorkspaceId,
+) =>
+  apiRequest<ListDueChangeRequestsResponse>(
+    `${taskPath(taskId)}/due-change-requests?workspaceId=${encodeURIComponent(workspaceId)}`,
+  );
+
+export const createDueChangeRequest = (
+  taskId: TaskPublicId,
+  workspaceId: WorkspaceId,
+  body: CreateDueChangeRequestBody,
+) =>
+  apiRequest<DueChangeRequestResponse>(
+    `${taskPath(taskId)}/due-change-requests?workspaceId=${encodeURIComponent(workspaceId)}`,
+    "POST",
+    body,
+  );
+
+export const withdrawDueChangeRequest = (
+  operationId: string,
+  workspaceId: WorkspaceId,
+  body: WithdrawDueChangeRequestBody = {},
+) =>
+  apiRequest<DueChangeRequestResponse>(
+    `/api/v1/due-change-requests/${encodeURIComponent(operationId)}/withdraw?workspaceId=${encodeURIComponent(workspaceId)}`,
+    "POST",
+    body,
   );
 
 export const listTaskActivity = (taskId: TaskPublicId) =>

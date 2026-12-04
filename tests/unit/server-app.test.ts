@@ -513,6 +513,8 @@ describe("@prood/server Web-Standard app", () => {
             },
             findReceiptByWorkspaceAndApproval: async () => null,
             listDecisionOutboxEvents: async () => [],
+            listPendingAssignedForUser: async () => [],
+            listByOperation: async () => [],
           },
           workflowDeliveries: {
             enqueue: async () => {
@@ -526,6 +528,7 @@ describe("@prood/server Web-Standard app", () => {
             saveResult: async () => {
               throw new Error("not implemented");
             },
+            listResultsByOperation: async () => [],
             createReflection: async () => {
               throw new Error("not implemented");
             },

@@ -1,0 +1,441 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type { DbDriverKind } from "@prood/contracts";
+import { openProodU01App, type ProodU01App } from "./prood-u01-app.js";
+
+const targetDb = process.env.PROOD_TEST_DB as DbDriverKind | undefined;
+if (targetDb !== "sqlite" && targetDb !== "postgres") {
+  throw new Error(
+    `PROOD_TEST_DB must be "sqlite" or "postgres" (received: ${String(targetDb)})`,
+  );
+}
+
+const cleanups: Array<() => Promise<void>> = [];
+const signal = () => new AbortController().signal;
+
+async function createApprovalForOp(
+  app: ProodU01App,
+  operationId: string,
+): Promise<string> {
+  const approvalPort = app.host.approvals(app.scene.tenantId);
+  const created = await approvalPort.create(
+    {
+      tenantId: app.scene.tenantId,
+      operationId,
+      approvalStepId: app.scene.approvalStepId,
+      occurrence: 1,
+      policyId: app.scene.policy.id,
+      policyRevision: app.scene.policy.revision,
+      runId: `run-${operationId}`,
+      nodeId: "approve",
+    },
+    `create-${operationId}`,
+    signal(),
+  );
+  expect(created.status).toBe("created");
+  return created.status === "created" ? created.requestId : "";
+}
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop();
+    if (fn) await fn();
+  }
+});
+
+async function openApp(): Promise<ProodU01App> {
+  const app = await openProodU01App({ driver: targetDb });
+  cleanups.push(() => app.close());
+  return app;
+}
+
+async function authedFetch(
+  app: ProodU01App,
+  userId: string,
+  path: string,
+  init: {
+    method?: string;
+    body?: unknown;
+    headers?: Record<string, string>;
+  } = {},
+): Promise<Response> {
+  const { cookies, headers = {} } = await app.session(userId);
+  const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+  return fetch(`${app.baseUrl}${path}`, {
+    method: init.method ?? "GET",
+    headers: {
+      ...headers,
+      cookie: cookieHeader,
+      ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
+      ...(init.headers ?? {}),
+    },
+    ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+  });
+}
+
+describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () => {
+  it("enforces authentication, tenant isolation, and role checks across all 5 endpoints", async () => {
+    const app = await openApp();
+    const wsQuery = `?workspaceId=${encodeURIComponent(app.scene.tenantId)}`;
+    const taskPath = `/api/v1/tasks/${encodeURIComponent(app.taskRef)}/due-change-requests${wsQuery}`;
+
+    // Unauthenticated -> 401
+    const unauth = await fetch(`${app.baseUrl}${taskPath}`);
+    expect(unauth.status).toBe(401);
+
+    // Foreign tenant user cannot read or request on main workspace task -> 404
+    const foreignList = await authedFetch(app, app.scene.foreign.user, taskPath);
+    expect(foreignList.status).toBe(404);
+    const foreignCreate = await authedFetch(app, app.scene.foreign.user, taskPath, {
+      method: "POST",
+      body: { requestedDueOn: "2027-02-15" },
+    });
+    expect(foreignCreate.status).toBe(404);
+
+    // Missing workspaceId on workspace-scoped endpoints -> 400
+    const missingWs = await authedFetch(
+      app,
+      app.scene.approver,
+      "/api/v1/approval-requests",
+    );
+    expect(missingWs.status).toBe(400);
+
+    // Create a due-change request as requester
+    const createdRes = await authedFetch(app, app.scene.requester, taskPath, {
+      method: "POST",
+      body: { requestedDueOn: "2027-02-10" },
+    });
+    expect(createdRes.status).toBe(201);
+    const createdJson = (await createdRes.json()) as {
+      request: { operationId: string; status: string };
+    };
+    expect(createdJson.request.status).toBe("pending");
+    const operationId = createdJson.request.operationId;
+
+    // Open workflow approval request via ApprovalPort (simulating Draflow worker)
+    const requestId = await createApprovalForOp(app, operationId);
+
+    // Non-requester cannot withdraw -> 403
+    const memberWithdraw = await authedFetch(
+      app,
+      app.scene.member,
+      `/api/v1/due-change-requests/${encodeURIComponent(operationId)}/withdraw${wsQuery}`,
+      { method: "POST", body: {} },
+    );
+    expect(memberWithdraw.status).toBe(403);
+
+    // Foreign user cannot withdraw -> 404
+    const foreignWithdraw = await authedFetch(
+      app,
+      app.scene.foreign.user,
+      `/api/v1/due-change-requests/${encodeURIComponent(operationId)}/withdraw${wsQuery}`,
+      { method: "POST", body: {} },
+    );
+    expect(foreignWithdraw.status).toBe(404);
+
+    // Non-approver sees empty approval-requests list and cannot answer -> 403
+    const memberApprovals = await authedFetch(
+      app,
+      app.scene.member,
+      `/api/v1/approval-requests${wsQuery}`,
+    );
+    expect(memberApprovals.status).toBe(200);
+    expect(
+      ((await memberApprovals.json()) as { items: unknown[] }).items,
+    ).toHaveLength(0);
+
+    const memberAnswer = await authedFetch(
+      app,
+      app.scene.member,
+      `/api/v1/approval-requests/${encodeURIComponent(requestId)}/answer${wsQuery}`,
+      { method: "POST", body: { answer: "approve", requestKey: "rk-member" } },
+    );
+    expect(memberAnswer.status).toBe(403);
+
+    // Foreign user cannot list or answer -> 404 / 403
+    const foreignApprovals = await authedFetch(
+      app,
+      app.scene.foreign.user,
+      `/api/v1/approval-requests${wsQuery}`,
+    );
+    expect(foreignApprovals.status).toBe(404);
+  });
+
+  it("handles idempotency keys (header, body, replay, mismatch, conflict) on create and answer", async () => {
+    const app = await openApp();
+    const wsQuery = `?workspaceId=${encodeURIComponent(app.scene.tenantId)}`;
+    const taskPath = `/api/v1/tasks/${encodeURIComponent(app.taskRef)}/due-change-requests${wsQuery}`;
+
+    // Header + mismatched body key -> 400
+    const mismatch = await authedFetch(app, app.scene.requester, taskPath, {
+      method: "POST",
+      headers: { "idempotency-key": "k-header" },
+      body: { requestedDueOn: "2027-02-12", idempotencyKey: "k-body" },
+    });
+    expect(mismatch.status).toBe(400);
+
+    // First create -> 201
+    const first = await authedFetch(app, app.scene.requester, taskPath, {
+      method: "POST",
+      headers: { "idempotency-key": "k-create-1" },
+      body: { requestedDueOn: "2027-02-12" },
+    });
+    expect(first.status).toBe(201);
+    const firstJson = (await first.json()) as {
+      request: { operationId: string };
+    };
+
+    // Replay same key & payload -> 200 with same operationId
+    const replay = await authedFetch(app, app.scene.requester, taskPath, {
+      method: "POST",
+      headers: { "idempotency-key": "k-create-1" },
+      body: { requestedDueOn: "2027-02-12" },
+    });
+    expect(replay.status).toBe(200);
+    const replayJson = (await replay.json()) as {
+      request: { operationId: string };
+    };
+    expect(replayJson.request.operationId).toBe(firstJson.request.operationId);
+
+    // Same key with different payload -> 409
+    const conflict = await authedFetch(app, app.scene.requester, taskPath, {
+      method: "POST",
+      headers: { "idempotency-key": "k-create-1" },
+      body: { requestedDueOn: "2027-02-20" },
+    });
+    expect(conflict.status).toBe(409);
+
+    // Create approval and test Idempotency-Key header fallback + mismatch on answer
+    const requestId = await createApprovalForOp(
+      app,
+      firstJson.request.operationId,
+    );
+    const answerPath = `/api/v1/approval-requests/${encodeURIComponent(requestId)}/answer${wsQuery}`;
+
+    const answerMismatch = await authedFetch(app, app.scene.approver, answerPath, {
+      method: "POST",
+      headers: { "idempotency-key": "rk-a" },
+      body: { answer: "approve", requestKey: "rk-b" },
+    });
+    expect(answerMismatch.status).toBe(400);
+
+    // Header-only Idempotency-Key accepted as requestKey
+    const answered = await authedFetch(app, app.scene.approver, answerPath, {
+      method: "POST",
+      headers: { "idempotency-key": "rk-header-only" },
+      body: { answer: "approve" },
+    });
+    expect(answered.status).toBe(200);
+    expect((await answered.json()) as { status: string }).toMatchObject({
+      status: "accepted",
+    });
+
+    // Idempotent replay of answer
+    const answeredAgain = await authedFetch(app, app.scene.approver, answerPath, {
+      method: "POST",
+      headers: { "idempotency-key": "rk-header-only" },
+      body: { answer: "approve" },
+    });
+    expect(answeredAgain.status).toBe(200);
+    expect((await answeredAgain.json()) as { replayed?: boolean }).toMatchObject({
+      replayed: true,
+    });
+  });
+
+  it("reports all 7 statuses and calendar reflection states accurately", async () => {
+    const app = await openApp();
+    const wsQuery = `?workspaceId=${encodeURIComponent(app.scene.tenantId)}`;
+    const taskPath = `/api/v1/tasks/${encodeURIComponent(app.taskRef)}/due-change-requests${wsQuery}`;
+    const commands = app.host.commands!.port(app.scene.tenantId);
+
+    const getLatest = async (operationId: string) => {
+      const res = await authedFetch(app, app.scene.requester, taskPath);
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as {
+        items: Array<{
+          operationId: string;
+          status: string;
+          calendar: { status: string; reference?: string };
+        }>;
+      };
+      return json.items.find((item) => item.operationId === operationId)!;
+    };
+
+    // 1. pending -> approved -> applied (calendar pending) -> applied (calendar reflected)
+    const op1Res = await authedFetch(app, app.scene.requester, taskPath, {
+      method: "POST",
+      body: { requestedDueOn: "2027-02-14" },
+    });
+    expect(op1Res.status).toBe(201);
+    const op1Id = (
+      (await op1Res.json()) as { request: { operationId: string } }
+    ).request.operationId;
+    expect((await getLatest(op1Id)).status).toBe("pending");
+
+    const req1Id = await createApprovalForOp(app, op1Id);
+
+    const ans1 = await authedFetch(
+      app,
+      app.scene.approver,
+      `/api/v1/approval-requests/${encodeURIComponent(req1Id)}/answer${wsQuery}`,
+      { method: "POST", body: { answer: "approve", requestKey: "rk-1" } },
+    );
+    expect(ans1.status).toBe(200);
+    expect(await getLatest(op1Id)).toMatchObject({
+      status: "approved",
+      calendar: { status: "pending" },
+    });
+
+    const applied = await commands.execute(
+      {
+        type: "apply",
+        commandId: `apply-${op1Id}`,
+        operationId: op1Id,
+        input: {},
+      },
+      signal(),
+    );
+    expect(applied.status).toBe("succeeded");
+    expect(await getLatest(op1Id)).toMatchObject({
+      status: "applied",
+      calendar: { status: "pending" },
+    });
+
+    // Cannot withdraw an already-applied operation -> 409
+    const withdrawApplied = await authedFetch(
+      app,
+      app.scene.requester,
+      `/api/v1/due-change-requests/${encodeURIComponent(op1Id)}/withdraw${wsQuery}`,
+      { method: "POST", body: {} },
+    );
+    expect(withdrawApplied.status).toBe(409);
+
+    // Record calendar reflection -> calendar: { status: "reflected", reference }
+    const recorded = await commands.execute(
+      {
+        type: "record",
+        commandId: `record-${op1Id}`,
+        operationId: op1Id,
+        input: {
+          target: "calendar",
+          status: "reflected",
+          reference: "cal-evt-42",
+        },
+      },
+      signal(),
+    );
+    expect(recorded.status).toBe("succeeded");
+    expect(await getLatest(op1Id)).toMatchObject({
+      status: "applied",
+      calendar: { status: "reflected", reference: "cal-evt-42" },
+    });
+
+    // 2. rejected (even after close sets operation state to canceled)
+    const op2Res = await authedFetch(app, app.scene.requester, taskPath, {
+      method: "POST",
+      body: { requestedDueOn: "2027-02-20" },
+    });
+    const op2Id = (
+      (await op2Res.json()) as { request: { operationId: string } }
+    ).request.operationId;
+    const req2Id = await createApprovalForOp(app, op2Id);
+    await authedFetch(
+      app,
+      app.scene.approver,
+      `/api/v1/approval-requests/${encodeURIComponent(req2Id)}/answer${wsQuery}`,
+      { method: "POST", body: { answer: "reject", requestKey: "rk-2" } },
+    );
+    await commands.execute(
+      {
+        type: "close",
+        commandId: `close-${op2Id}`,
+        operationId: op2Id,
+        input: { reason: "rejected" },
+      },
+      signal(),
+    );
+    expect((await getLatest(op2Id)).status).toBe("rejected");
+
+    // 3. notApplied (approved, but task due date changed before apply)
+    const op3Res = await authedFetch(app, app.scene.requester, taskPath, {
+      method: "POST",
+      body: { requestedDueOn: "2027-02-28" },
+    });
+    const op3Id = (
+      (await op3Res.json()) as { request: { operationId: string } }
+    ).request.operationId;
+    const req3Id = await createApprovalForOp(app, op3Id);
+    await authedFetch(
+      app,
+      app.scene.approver,
+      `/api/v1/approval-requests/${encodeURIComponent(req3Id)}/answer${wsQuery}`,
+      { method: "POST", body: { answer: "approve", requestKey: "rk-3" } },
+    );
+    const currentRec = await app.host.record(app.scene.tenantId);
+    const edited = await app.host.edit({
+      tenantId: app.scene.tenantId,
+      actor: app.scene.requester,
+      field: "subject",
+      value: "2027-02-18",
+      expectedRecordVersion: currentRec.recordVersion,
+    });
+    expect(edited.status).toBe("saved");
+    const refused = await commands.execute(
+      {
+        type: "apply",
+        commandId: `apply-${op3Id}`,
+        operationId: op3Id,
+        input: {},
+      },
+      signal(),
+    );
+    expect(refused.status).toBe("refused");
+    expect((await getLatest(op3Id)).status).toBe("notApplied");
+
+    // 4. expired (clock advances past dueAtMs + runExpiry + close)
+    const op4Res = await authedFetch(app, app.scene.requester, taskPath, {
+      method: "POST",
+      body: { requestedDueOn: "2027-03-05" },
+    });
+    const op4Id = (
+      (await op4Res.json()) as { request: { operationId: string } }
+    ).request.operationId;
+    await createApprovalForOp(app, op4Id);
+    app.host.clock.advance(app.scene.approvalMs + 1_000);
+    await app.host.runExpiry();
+    await commands.execute(
+      {
+        type: "close",
+        commandId: `close-${op4Id}`,
+        operationId: op4Id,
+        input: { reason: "expired" },
+      },
+      signal(),
+    );
+    expect((await getLatest(op4Id)).status).toBe("expired");
+
+    // 5. canceled (withdrawn by requester)
+    const op5Res = await authedFetch(app, app.scene.requester, taskPath, {
+      method: "POST",
+      body: { requestedDueOn: "2027-03-10" },
+    });
+    const op5Id = (
+      (await op5Res.json()) as { request: { operationId: string } }
+    ).request.operationId;
+    const w5 = await authedFetch(
+      app,
+      app.scene.requester,
+      `/api/v1/due-change-requests/${encodeURIComponent(op5Id)}/withdraw${wsQuery}`,
+      { method: "POST", body: { idempotencyKey: "w-5" } },
+    );
+    expect(w5.status).toBe(200);
+    expect((await getLatest(op5Id)).status).toBe("canceled");
+
+    // Verify newest-first ordering
+    const allRes = await authedFetch(app, app.scene.requester, taskPath);
+    const allItems = (
+      (await allRes.json()) as { items: Array<{ operationId: string }> }
+    ).items;
+    expect(allItems[0]?.operationId).toBe(op5Id);
+    expect(allItems[allItems.length - 1]?.operationId).toBe(op1Id);
+  });
+});

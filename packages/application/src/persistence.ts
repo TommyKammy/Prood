@@ -1793,6 +1793,15 @@ export interface WorkflowApprovalRepository {
   listDecisionOutboxEvents(
     workspaceId: WorkspaceId,
   ): Promise<OutboxEventRecord[]>;
+  listPendingAssignedForUser(
+    workspaceId: WorkspaceId,
+    userId: UserId,
+    nowMs: number,
+  ): Promise<TaskApprovalRecord[]>;
+  listByOperation(
+    workspaceId: WorkspaceId,
+    operationId: string,
+  ): Promise<TaskApprovalRecord[]>;
 }
 
 export type WorkflowDeliveryEventType =
@@ -1874,6 +1883,10 @@ export interface WorkflowCommandRepository {
   saveResult(
     input: WorkflowCommandResultRecord,
   ): Promise<WorkflowCommandResultRecord>;
+  listResultsByOperation(
+    workspaceId: WorkspaceId,
+    operationId: string,
+  ): Promise<WorkflowCommandResultRecord[]>;
   createReflection(input: {
     workspaceId: WorkspaceId;
     operationId: string;

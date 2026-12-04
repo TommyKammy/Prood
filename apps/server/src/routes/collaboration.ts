@@ -1,11 +1,17 @@
 import type { Hono, MiddlewareHandler } from "hono";
-import type { createWorkUseCases } from "@prood/application";
 import type {
+  createWorkUseCases,
+  WorkflowApprovalUseCases,
+} from "@prood/application";
+import type {
+  AnswerApprovalRequestBody,
+  CreateDueChangeRequestBody,
   CreateTaskCommentRequest,
   DecideTaskApprovalRequest,
   RequestTaskApprovalRequest,
   SubmitTaskTimelineCommentRequest,
   UpdateTaskCommentRequest,
+  WithdrawDueChangeRequestBody,
 } from "@prood/contracts";
 import { isValidEntityId, type AuditActorContext, type TrashItemType, type WorkspaceId } from "@prood/domain";
 import {
@@ -21,6 +27,7 @@ import {
 
 export interface CollaborationRouteDeps {
   workUseCases: ReturnType<typeof createWorkUseCases> | null;
+  workflowApprovalUseCases: WorkflowApprovalUseCases | null;
   requireSessionWithCore: MiddlewareHandler<AppEnv>;
   resolveActorOrRespond: ReturnType<typeof createActorResolver>;
 }
@@ -29,7 +36,12 @@ export function registerCollaborationRoutes(
   app: Hono<AppEnv>,
   deps: CollaborationRouteDeps,
 ): void {
-  const { workUseCases, requireSessionWithCore, resolveActorOrRespond } = deps;
+  const {
+    workUseCases,
+    workflowApprovalUseCases,
+    requireSessionWithCore,
+    resolveActorOrRespond,
+  } = deps;
 
   async function resolveWorkspaceActor(
     c: AppContext,
@@ -598,6 +610,195 @@ export function registerCollaborationRoutes(
         resolved.workspaceId,
         itemType as TrashItemType,
         c.req.param("itemId"),
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  // Workflow due-date change requests & pending approvals (Draflow U-01) ----
+
+  app.get(
+    "/api/v1/tasks/:taskRef/due-change-requests",
+    requireSessionWithCore,
+    async (c) => {
+      if (!workflowApprovalUseCases) {
+        return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
+      }
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workflowApprovalUseCases.listTaskDueChangeRequests(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/tasks/:taskRef/due-change-requests",
+    requireSessionWithCore,
+    async (c) => {
+      if (!workflowApprovalUseCases) {
+        return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
+      }
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      const body = await parseJsonBody<
+        CreateDueChangeRequestBody & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const headerIdempotencyKey = c.req.header("idempotency-key");
+      if (headerIdempotencyKey !== undefined) {
+        if (
+          body.idempotencyKey !== undefined &&
+          (typeof body.idempotencyKey !== "string" ||
+            body.idempotencyKey.trim() !== headerIdempotencyKey.trim())
+        ) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        body.idempotencyKey = headerIdempotencyKey;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workflowApprovalUseCases.requestDueChange(
+        actorResult.actor,
+        c.req.param("taskRef"),
+        body,
+        {
+          ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
+        },
+      );
+      const status = result.ok && result.data.idempotentReplay ? 200 : 201;
+      return sendWorkResult(c, result, status);
+    },
+  );
+
+  app.post(
+    "/api/v1/due-change-requests/:operationId/withdraw",
+    requireSessionWithCore,
+    async (c) => {
+      if (!workflowApprovalUseCases) {
+        return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
+      }
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      if (!parsedWs.workspaceId) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const body = await parseOptionalJsonBody<
+        WithdrawDueChangeRequestBody & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const headerIdempotencyKey = c.req.header("idempotency-key");
+      if (headerIdempotencyKey !== undefined) {
+        if (
+          body.idempotencyKey !== undefined &&
+          (typeof body.idempotencyKey !== "string" ||
+            body.idempotencyKey.trim() !== headerIdempotencyKey.trim())
+        ) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        body.idempotencyKey = headerIdempotencyKey;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workflowApprovalUseCases.withdrawDueChangeRequest(
+        actorResult.actor,
+        parsedWs.workspaceId,
+        c.req.param("operationId"),
+        body,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.get(
+    "/api/v1/approval-requests",
+    requireSessionWithCore,
+    async (c) => {
+      if (!workflowApprovalUseCases) {
+        return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
+      }
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      if (!parsedWs.workspaceId) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workflowApprovalUseCases.listPendingApprovalRequests(
+        actorResult.actor,
+        parsedWs.workspaceId,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/approval-requests/:requestId/answer",
+    requireSessionWithCore,
+    async (c) => {
+      if (!workflowApprovalUseCases) {
+        return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
+      }
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      if (!parsedWs.workspaceId) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const body = await parseJsonBody<
+        AnswerApprovalRequestBody & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const headerIdempotencyKey = c.req.header("idempotency-key");
+      if (headerIdempotencyKey !== undefined) {
+        if (
+          body.requestKey !== undefined &&
+          (typeof body.requestKey !== "string" ||
+            body.requestKey.trim() !== headerIdempotencyKey.trim())
+        ) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        body.requestKey = headerIdempotencyKey;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workflowApprovalUseCases.answerPendingApprovalRequest(
+        actorResult.actor,
+        parsedWs.workspaceId,
+        c.req.param("requestId"),
+        body,
       );
       return sendWorkResult(c, result);
     },
