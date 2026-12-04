@@ -243,9 +243,9 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
       try {
         const atV22 = await migDb.migrate({ targetVersion: 22 });
         expect(atV22.currentVersion).toBe(22);
-        const atV23 = await migDb.migrate();
+        const atV23 = await migDb.migrate({ targetVersion: 23 });
         expect(atV23).toEqual({ appliedVersions: [23], currentVersion: 23 });
-        const reRun = await migDb.migrate();
+        const reRun = await migDb.migrate({ targetVersion: 23 });
         expect(reRun).toEqual({ appliedVersions: [], currentVersion: 23 });
       } finally {
         await migDb.close();

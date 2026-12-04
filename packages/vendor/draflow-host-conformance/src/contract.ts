@@ -80,8 +80,121 @@ export interface ConformanceHost {
      */
     setApprovers(tenantId: string, policyId: string, users: readonly string[]): Promise<void>;
   };
+  /**
+   * Present on a host that delivers business requests and approval decisions to Draflow
+   * through a queue of its own (I1a plan D-I1). Cases that need it are skipped without it.
+   */
+  readonly workflowDelivery?: WorkflowDelivery;
+  /**
+   * Present on a host that runs Draflow's business commands (ADR 0004 §2, I1a plan D-I3 to
+   * D-I5). Cases that need it are skipped without it.
+   */
+  readonly commands?: HostCommands;
   /** Releases what the host holds. Called once per case. */
   close?(): Promise<void>;
+}
+
+/**
+ * The host's queue of events for Draflow, as in Phase 8: an event is queued in the same
+ * commit as what it reports, claimed under a lease, and confirmed with Draflow's durable
+ * receipt. A claim whose lease runs out is delivered again under the same `eventId`.
+ */
+export interface WorkflowDelivery {
+  /**
+   * Leases the tenant's oldest delivery that is not confirmed and not under an unexpired
+   * lease, in commit order, to `leaseToken` for `leaseMs`. Undefined when none is due.
+   */
+  claim(input: { tenantId: string; leaseToken: string; leaseMs: number }): Promise<Delivery | undefined>;
+  /**
+   * Records Draflow's receipt (the run it started, or the decision it took). True when
+   * `leaseToken` holds the delivery's latest lease, also once that lease has run out if
+   * nobody claimed it since, and for a resend of the same confirmation. False otherwise:
+   * a stale lease cannot confirm what another claimant now holds.
+   */
+  confirm(input: { tenantId: string; deliveryId: string; leaseToken: string; receipt: string }): Promise<boolean>;
+}
+
+/** One claim of a queued event. */
+export type Delivery = {
+  deliveryId: string;
+  /** The event's own ID. The same on every delivery of the event. */
+  eventId: string;
+  /** 1 on the first claim, one more on each claim after a lease ran out. */
+  attempt: number;
+} & (
+  | { eventType: 'operation.requested'; payload: OperationRequested }
+  | { eventType: 'approval.decision.committed'; payload: DecisionEvent }
+);
+
+/**
+ * A business request as Draflow starts a workflow from it (in Prood, `dueChange.requested`).
+ * Values are the resource's subject: in the reference flow, due dates as `YYYY-MM-DD`.
+ */
+export interface OperationRequested {
+  tenantId: string;
+  operationId: string;
+  resourceType: string;
+  resourceId: string;
+  previousSubject: string;
+  requestedSubject: string;
+  /** The subject version the request was made against. */
+  subjectContentVersion: number;
+  /**
+   * Whole days from the previous to the requested date, as the host counts them in the
+   * resource's time zone (proposal 6.3). Negative when the date moves earlier.
+   */
+  delayDays: number;
+}
+
+/**
+ * Business commands Draflow runs, for one tenant: the shape of `HostCommandPort` in
+ * `@draflow/host-command`, repeated here so the kit depends on no other package for it.
+ * Draflow never names an actor: the host runs each command as the principal it fixed for
+ * the operation (the requester, I1a plan D-I4).
+ *
+ * - `apply` (input `{}`) applies an approved operation. It checks the approval record, the
+ *   subject version and the operation, but no record version: an edit of another field
+ *   does not stop it (I1a plan 6.4). `succeeded` carries `{ recordVersion }`.
+ * - `close` (input `{ reason }`, the request's terminal result: `rejected`, `expired` or
+ *   `canceled`) closes an open operation. An operation already closed also succeeds; one
+ *   already applied is refused with `already_committed`.
+ * - `record` (input `{ target, status, reference? }`) records what happened to an applied
+ *   operation outside the host, such as a calendar entry (I1a plan D-I5). It never changes
+ *   the resource. `status` is `reflected` or `failed`.
+ *
+ * Each outcome is stored under the command's type and ID. The same command again returns
+ * it with `replayed: true`; the same ID with another operation or input is refused with
+ * `conflict`.
+ */
+export interface HostCommands {
+  port(tenantId: string): CommandPort;
+  /** What `record` saved for an operation, in commit order. */
+  reflections(tenantId: string, operationId: string): Promise<Reflection[]>;
+}
+
+export interface CommandPort {
+  execute(command: PortCommand, signal: AbortSignal): Promise<PortOutcome>;
+  result(ref: { type: string; commandId: string }, signal: AbortSignal): Promise<PortOutcome | { status: 'unknown' }>;
+}
+
+export interface PortCommand {
+  type: string;
+  commandId: string;
+  operationId: string;
+  input: { [key: string]: unknown };
+}
+
+export type PortOutcome =
+  | { status: 'succeeded'; data: { [key: string]: unknown }; replayed: boolean }
+  | { status: 'refused'; reason: string }
+  | { status: 'retryable' };
+
+export interface Reflection {
+  commandId: string;
+  target: string;
+  status: 'reflected' | 'failed';
+  reference?: string;
+  recordedAt: number;
 }
 
 export type FaultBoundary = 'beforeCommit' | 'afterCommit' | 'receiptLookup';

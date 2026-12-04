@@ -17,7 +17,7 @@ const sorted = (values: readonly string[]) => [...values].sort();
  */
 async function multiRequest(host: ConformanceHost, pick: (scene: Scene) => PolicyRef, existing?: Scene) {
   const scene = existing ?? (await host.setup());
-  const { operationId } = await host.openOperation({ tenantId: scene.tenantId, actor: scene.requester, value: 'x' });
+  const { operationId } = await host.openOperation({ tenantId: scene.tenantId, actor: scene.requester, value: '2027-02-10' });
   const request = createRequest(scene, operationId, { policy: pick(scene) });
   const port = host.approvals(scene.tenantId);
   const created = await port.create(request, keyFor(request), signal());

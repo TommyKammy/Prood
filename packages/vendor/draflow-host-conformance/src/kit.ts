@@ -2,7 +2,7 @@ import type { ApprovalCreateRequest } from './human-task-approval.js';
 import type { ConformanceHost, PolicyRef, Scene } from './contract.js';
 
 /** The contracts the kit checks. */
-export const CONFORMANCE_CONTRACTS = ['approval-record', 'business-update'] as const;
+export const CONFORMANCE_CONTRACTS = ['approval-record', 'business-update', 'workflow-delivery', 'host-command'] as const;
 export type ConformanceContract = (typeof CONFORMANCE_CONTRACTS)[number];
 
 /** One check the kit runs against a host. It throws when the host breaks the contract. */
@@ -11,13 +11,14 @@ export interface ConformanceCase {
   id: string;
   contract: ConformanceContract;
   /**
-   * The acceptance conditions it covers: H-A IDs from proposal 7.9, X IDs from 14.2,
-   * and `8.3` for the Phase 8.3 receipt contract it keeps from regressing.
+   * The acceptance conditions it covers: H-A IDs from proposal 7.9, X and I IDs from 14.2,
+   * `8.3` for the Phase 8.3 receipt contract it keeps from regressing, and D-I IDs for
+   * the I1a plan decisions it checks.
    */
   covers: readonly string[];
   title: string;
   /** Host capabilities it needs. Without them the case is skipped, not failed. */
-  needs?: readonly ('faults' | 'multiApproval')[];
+  needs?: readonly ('faults' | 'multiApproval' | 'workflowDelivery' | 'commands')[];
   run(host: ConformanceHost): Promise<void>;
 }
 
@@ -37,6 +38,8 @@ export interface ConformanceResult {
 export function unsupported(host: ConformanceHost, check: ConformanceCase): string | undefined {
   if (check.needs?.includes('faults') && !host.faults) return 'the host has no fault injection';
   if (check.needs?.includes('multiApproval') && !host.multiApproval) return 'the host approves with one approver only';
+  if (check.needs?.includes('workflowDelivery') && !host.workflowDelivery) return 'the host has no workflow delivery queue';
+  if (check.needs?.includes('commands') && !host.commands) return 'the host runs no business commands for Draflow';
   return undefined;
 }
 

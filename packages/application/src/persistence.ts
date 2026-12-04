@@ -50,6 +50,7 @@ import type {
   WorkflowApprovalResult,
   WorkflowApprovalSource,
   WorkflowCommandType,
+  WorkflowDeliveryId,
   WorkspaceId,
   WorkspaceRole,
 } from "@prood/domain";
@@ -1794,6 +1795,101 @@ export interface WorkflowApprovalRepository {
   ): Promise<OutboxEventRecord[]>;
 }
 
+export type WorkflowDeliveryEventType =
+  | "operation.requested"
+  | "approval.decision.committed";
+
+export interface WorkflowDeliveryRecord {
+  readonly seq: number;
+  readonly id: WorkflowDeliveryId;
+  readonly workspaceId: WorkspaceId;
+  readonly eventId: string;
+  readonly eventType: WorkflowDeliveryEventType;
+  readonly payloadJson: string;
+  readonly attempt: number;
+  readonly leaseToken: string | null;
+  readonly leaseExpiresAtMs: number | null;
+  readonly confirmedLeaseToken: string | null;
+  readonly confirmedReceipt: string | null;
+  readonly confirmedAt: string | null;
+  readonly createdAt: string;
+}
+
+export interface EnqueueWorkflowDeliveryInput {
+  readonly id: WorkflowDeliveryId;
+  readonly workspaceId: WorkspaceId;
+  readonly eventId: string;
+  readonly eventType: WorkflowDeliveryEventType;
+  readonly payloadJson: string;
+  readonly createdAt: string;
+}
+
+export interface WorkflowDeliveryRepository {
+  enqueue(input: EnqueueWorkflowDeliveryInput): Promise<WorkflowDeliveryRecord>;
+  claimNext(input: {
+    workspaceId: WorkspaceId;
+    leaseToken: string;
+    nowMs: number;
+    leaseExpiresAtMs: number;
+  }): Promise<WorkflowDeliveryRecord | null>;
+  confirm(input: {
+    workspaceId: WorkspaceId;
+    deliveryId: string;
+    leaseToken: string;
+    receipt: string;
+    confirmedAt: string;
+  }): Promise<boolean>;
+}
+
+export type HostPortCommandType = "apply" | "close" | "record";
+
+export interface WorkflowCommandResultRecord {
+  readonly workspaceId: WorkspaceId;
+  readonly commandType: HostPortCommandType;
+  readonly commandId: string;
+  readonly operationId: string;
+  readonly fingerprint: string;
+  readonly outcomeJson: string;
+  readonly createdAt: string;
+}
+
+export interface ApprovalOperationReflectionRecord {
+  readonly seq: number;
+  readonly workspaceId: WorkspaceId;
+  readonly operationId: string;
+  readonly commandId: string;
+  readonly target: string;
+  readonly status: "reflected" | "failed";
+  readonly reference: string | null;
+  readonly recordedAtMs: number;
+  readonly createdAt: string;
+}
+
+export interface WorkflowCommandRepository {
+  findResult(
+    workspaceId: WorkspaceId,
+    commandType: HostPortCommandType,
+    commandId: string,
+  ): Promise<WorkflowCommandResultRecord | null>;
+  saveResult(
+    input: WorkflowCommandResultRecord,
+  ): Promise<WorkflowCommandResultRecord>;
+  createReflection(input: {
+    workspaceId: WorkspaceId;
+    operationId: string;
+    commandId: string;
+    target: string;
+    status: "reflected" | "failed";
+    reference: string | null;
+    recordedAtMs: number;
+    createdAt: string;
+  }): Promise<ApprovalOperationReflectionRecord>;
+  listReflections(
+    workspaceId: WorkspaceId,
+    operationId: string,
+  ): Promise<ApprovalOperationReflectionRecord[]>;
+}
+
 export interface TimelineCursorRecord {
   readonly token: string;
   readonly workspaceId: WorkspaceId;
@@ -1857,6 +1953,8 @@ export interface TransactionRepositories {
   readonly approvalPolicies: ApprovalPolicyRepository;
   readonly approvalOperations: ApprovalOperationRepository;
   readonly workflowApprovals: WorkflowApprovalRepository;
+  readonly workflowDeliveries: WorkflowDeliveryRepository;
+  readonly workflowCommands: WorkflowCommandRepository;
   readonly inboxItems: InboxItemRepository;
   readonly dashboard: DashboardRepository;
   readonly issueKeys: IssueKeyRepository;

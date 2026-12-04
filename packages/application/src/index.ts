@@ -16,6 +16,7 @@ export * from "./retention.js";
 export * from "./work.js";
 export { createCollaborationUseCases } from "./work/collaboration-use-cases.js";
 export * from "./work/workflow-approval-use-cases.js";
+export * from "./draflow-adapter.js";
 export {
   resolveActorProjectRole,
   resolveTaskEffectiveProject,

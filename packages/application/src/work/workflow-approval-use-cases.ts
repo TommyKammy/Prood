@@ -44,6 +44,7 @@ import type {
   TaskApprovalRecord,
   TransactionRepositories,
   UnitOfWork,
+  HostPortCommandType,
 } from "../persistence.js";
 import type { RealtimeHub } from "../realtime.js";
 import {
@@ -53,9 +54,67 @@ import {
 
 export const DEFAULT_APPROVAL_STEP_IDS = ["manager"] as const;
 export const APPROVAL_DECISION_EVENT_TYPE = "approval.decision.committed";
+export const OPERATION_REQUESTED_DELIVERY_EVENT_TYPE = "operation.requested";
 export const DUE_CHANGE_REQUESTED_EVENT_TYPE = "dueChange.requested";
 export const DUE_DATE_CHANGED_EVENT_TYPE = "task.dueDateChanged";
 export const OPERATION_CANCELED_EVENT_TYPE = "operation.canceled";
+
+export interface WorkflowOperationRequestedPayload {
+  tenantId: string;
+  operationId: string;
+  resourceType: string;
+  resourceId: string;
+  previousSubject: string;
+  requestedSubject: string;
+  subjectContentVersion: number;
+  delayDays: number;
+}
+
+export type WorkflowDeliveryItem = {
+  deliveryId: string;
+  eventId: string;
+  attempt: number;
+} & (
+  | {
+      eventType: "operation.requested";
+      payload: WorkflowOperationRequestedPayload;
+    }
+  | {
+      eventType: "approval.decision.committed";
+      payload: WorkflowApprovalDecisionEvent;
+    }
+);
+
+export interface DraflowHostCommand {
+  type: string;
+  commandId: string;
+  operationId: string;
+  input: Record<string, unknown>;
+}
+
+export type DraflowHostCommandOutcome =
+  | { status: "succeeded"; data: Record<string, unknown>; replayed: boolean }
+  | { status: "refused"; reason: string }
+  | { status: "retryable" };
+
+export interface DraflowHostCommandPort {
+  execute(
+    command: DraflowHostCommand,
+    signal: AbortSignal,
+  ): Promise<DraflowHostCommandOutcome>;
+  result(
+    ref: { type: string; commandId: string },
+    signal: AbortSignal,
+  ): Promise<DraflowHostCommandOutcome | { status: "unknown" }>;
+}
+
+export interface WorkflowOperationReflection {
+  commandId: string;
+  target: string;
+  status: "reflected" | "failed";
+  reference?: string;
+  recordedAt: number;
+}
 
 export interface WorkflowApprovalFaultHooks {
   beforeCommit?(): void;
@@ -137,6 +196,102 @@ function isUniqueViolationError(error: unknown): boolean {
   const code = (error as { code?: unknown }).code;
   return code === "UNIQUE_VIOLATION";
 }
+
+function parseIsoCalendarDateUtcMs(value: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const ms = Date.UTC(year, month - 1, day);
+  const check = new Date(ms);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return ms;
+}
+
+function formatDateInTimeZone(date: Date, timeZone: string): string {
+  try {
+    const formatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    const parts = formatter.formatToParts(date);
+    const y = parts.find((p) => p.type === "year")?.value;
+    const m = parts.find((p) => p.type === "month")?.value;
+    const d = parts.find((p) => p.type === "day")?.value;
+    if (y && m && d) {
+      return `${y}-${m}-${d}`;
+    }
+  } catch {
+    // Fallback to UTC below.
+  }
+  return date.toISOString().slice(0, 10);
+}
+
+function computeDelayDays(
+  previousDueOn: string | null,
+  requestedDueOn: string,
+  now: Date,
+  timeZone: string,
+): number {
+  const requestedMs = parseIsoCalendarDateUtcMs(requestedDueOn);
+  if (requestedMs === null) {
+    throw new RangeError("The requested due date is not a valid YYYY-MM-DD date");
+  }
+  const baseDate = previousDueOn ?? formatDateInTimeZone(now, timeZone);
+  const baseMs = parseIsoCalendarDateUtcMs(baseDate);
+  if (baseMs === null) {
+    throw new RangeError("The previous due date is not a valid YYYY-MM-DD date");
+  }
+  return Math.round((requestedMs - baseMs) / 86_400_000);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (Object.getPrototypeOf(value) === Object.prototype ||
+      Object.getPrototypeOf(value) === null)
+  );
+}
+
+function canonicalizeJson(value: unknown): unknown {
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeJson);
+  }
+  const obj = value as Record<string, unknown>;
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(obj).sort()) {
+    const entry = obj[key];
+    if (entry !== undefined) {
+      sorted[key] = canonicalizeJson(entry);
+    }
+  }
+  return sorted;
+}
+
+const HOST_PORT_COMMANDS = new Set<HostPortCommandType>([
+  "apply",
+  "close",
+  "record",
+]);
+const HOST_CLOSE_REASONS = new Set<"rejected" | "expired" | "canceled">([
+  "rejected",
+  "expired",
+  "canceled",
+]);
 
 function toReceiptView(
   record: TaskApprovalReceiptRecord,
@@ -433,6 +588,20 @@ export function createWorkflowApprovalUseCases(
       occurredAt: decidedAtIso,
     });
 
+    const decisionEvent: WorkflowApprovalDecisionEvent = {
+      organization: approval.workspaceId,
+      eventId,
+      decision,
+    };
+    await repos.workflowDeliveries.enqueue({
+      id: deps.idGenerator.next("wfd"),
+      workspaceId: approval.workspaceId,
+      eventId,
+      eventType: APPROVAL_DECISION_EVENT_TYPE,
+      payloadJson: JSON.stringify(decisionEvent),
+      createdAt: decidedAtIso,
+    });
+
     // D1 unified inbox: notify the requester when a workflow approval finishes.
     const inboxItemId = deps.idGenerator.next("ibx");
     await repos.inboxItems.create({
@@ -545,10 +714,14 @@ export function createWorkflowApprovalUseCases(
     async openOperation(
       input: OpenApprovalOperationInput,
     ): Promise<ApprovalOperationRecord> {
-      const nowIso = deps.clock.now().toISOString();
+      if (parseIsoCalendarDateUtcMs(input.requestedDueOn) === null) {
+        throw new RangeError("The requested due date is not a valid YYYY-MM-DD date");
+      }
+      const nowDate = deps.clock.now();
+      const nowIso = nowDate.toISOString();
       const purpose = input.purpose?.trim() || "change-due-date";
       const reason = input.reason?.trim() || "";
-      return deps.uow.run(async (repos) => {
+      return runMutatingTx<ApprovalOperationRecord>(async (repos) => {
         const active = await isUserActiveForTask(
           repos,
           input.workspaceId,
@@ -559,13 +732,27 @@ export function createWorkflowApprovalUseCases(
           throw new Error("Requester is not authorized for task");
         }
         const task = await repos.tasks.findById(input.taskId);
-        if (!task || task.workspaceId !== input.workspaceId || task.deletedAt !== null) {
+        if (
+          !task ||
+          task.workspaceId !== input.workspaceId ||
+          task.deletedAt !== null
+        ) {
           throw new Error("Task not found");
         }
         const { projectId } = await resolveTaskProjectId(
           repos,
           input.workspaceId,
           input.taskId,
+        );
+        const wsSettings = await repos.workspaceSettings.findByWorkspaceId(
+          input.workspaceId,
+        );
+        const timeZone = wsSettings?.timezone ?? "UTC";
+        const delayDays = computeDelayDays(
+          task.dueOn,
+          input.requestedDueOn,
+          nowDate,
+          timeZone,
         );
         const operationId: ApprovalOperationId = deps.idGenerator.next("opr");
         const operation = await repos.approvalOperations.create({
@@ -580,9 +767,10 @@ export function createWorkflowApprovalUseCases(
           subjectContentVersion: task.subjectContentVersion ?? 1,
           createdAt: nowIso,
         });
+        const eventId = deps.idGenerator.next("evt");
         await repos.outbox.append({
           id: deps.idGenerator.next("out"),
-          eventId: deps.idGenerator.next("evt"),
+          eventId,
           schemaVersion: 1,
           workspaceId: input.workspaceId,
           projectId,
@@ -601,10 +789,29 @@ export function createWorkflowApprovalUseCases(
             previousDueOn: task.dueOn,
             requestedDueOn: input.requestedDueOn,
             subjectContentVersion: operation.subjectContentVersion,
+            delayDays,
           },
           occurredAt: nowIso,
         });
-        return operation;
+        const deliveryPayload: WorkflowOperationRequestedPayload = {
+          tenantId: input.workspaceId,
+          operationId: operation.id,
+          resourceType: "task",
+          resourceId: task.id,
+          previousSubject: task.dueOn ?? "",
+          requestedSubject: input.requestedDueOn,
+          subjectContentVersion: operation.subjectContentVersion,
+          delayDays,
+        };
+        await repos.workflowDeliveries.enqueue({
+          id: deps.idGenerator.next("wfd"),
+          workspaceId: input.workspaceId,
+          eventId,
+          eventType: OPERATION_REQUESTED_DELIVERY_EVENT_TYPE,
+          payloadJson: JSON.stringify(deliveryPayload),
+          createdAt: nowIso,
+        });
+        return { result: operation, mutated: true };
       });
     },
 
@@ -926,8 +1133,66 @@ export function createWorkflowApprovalUseCases(
             if (!approval) {
               throw new Error("Unknown approval request");
             }
+            const nowMs = deps.clock.now().getTime();
+            const nowIso = new Date(nowMs).toISOString();
+            const closeLinkedOpenOperation = async (
+              closeReason: "rejected" | "expired" | "canceled",
+            ): Promise<boolean> => {
+              if (!approval.operationId) {
+                return false;
+              }
+              const operation =
+                await repos.approvalOperations.findByWorkspaceAndIdForUpdate(
+                  workspaceId,
+                  approval.operationId,
+                );
+              if (!operation || operation.state !== "open") {
+                return false;
+              }
+              await repos.approvalOperations.updateState({
+                workspaceId,
+                operationId: operation.id,
+                state: "canceled",
+                updatedAt: nowIso,
+              });
+              const task = await repos.tasks.findById(operation.taskId);
+              const { projectId } = await resolveTaskProjectId(
+                repos,
+                workspaceId,
+                operation.taskId,
+              );
+              await repos.outbox.append({
+                id: deps.idGenerator.next("out"),
+                eventId: deps.idGenerator.next("evt"),
+                schemaVersion: 1,
+                workspaceId,
+                projectId,
+                eventType: OPERATION_CANCELED_EVENT_TYPE,
+                action: "operation.port.cancel",
+                outcome: "succeeded",
+                actorUserId: null,
+                actorType: "system",
+                channel: "system",
+                targetType: "operation",
+                targetId: operation.id,
+                reasonCode: closeReason,
+                payload: {
+                  eventSchemaVersion: 1,
+                  resourceType: "task",
+                  resourceId: operation.taskId,
+                  recordVersion: task?.version ?? 1,
+                  operationId: operation.id,
+                  causationId: `approval-cancel:${key}`,
+                  correlationId: operation.id,
+                  occurredAtMs: nowMs,
+                  reason: closeReason,
+                },
+                occurredAt: nowIso,
+              });
+              return true;
+            };
+
             if (approval.status === "pending") {
-              const nowMs = deps.clock.now().getTime();
               await commitTerminalInTx(
                 repos,
                 notifyWorkspace,
@@ -940,6 +1205,7 @@ export function createWorkflowApprovalUseCases(
                   action: "approval.port.cancel",
                 },
               );
+              await closeLinkedOpenOperation("canceled");
               return {
                 result: { status: "canceled" as const },
                 mutated: true,
@@ -949,9 +1215,10 @@ export function createWorkflowApprovalUseCases(
               approval.status === "cancelled" &&
               approval.cancelIdempotencyKey === key
             ) {
+              const closed = await closeLinkedOpenOperation("canceled");
               return {
                 result: { status: "canceled" as const },
-                mutated: false,
+                mutated: closed,
               };
             }
             const receipt =
@@ -964,12 +1231,17 @@ export function createWorkflowApprovalUseCases(
                 `Terminal approval ${approval.id} is missing its committed receipt`,
               );
             }
+            const closeReason: "rejected" | "expired" | "canceled" =
+              receipt.result === "rejected" || receipt.result === "expired"
+                ? receipt.result
+                : "canceled";
+            const closed = await closeLinkedOpenOperation(closeReason);
             return {
               result: {
                 status: "alreadyTerminal" as const,
                 decision: toDecisionFromReceipt(receipt),
               },
-              mutated: false,
+              mutated: closed,
             };
           });
         },
@@ -2030,6 +2302,648 @@ export function createWorkflowApprovalUseCases(
           }
         }
         return result;
+      });
+    },
+
+    async claimWorkflowDelivery(input: {
+      workspaceId: WorkspaceId;
+      leaseToken: string;
+      leaseMs: number;
+    }): Promise<WorkflowDeliveryItem | undefined> {
+      if (!Number.isSafeInteger(input.leaseMs) || input.leaseMs <= 0) {
+        throw new RangeError("Invalid delivery lease");
+      }
+      if (!input.leaseToken || input.leaseToken.trim() === "") {
+        throw new RangeError("Invalid lease token");
+      }
+      const nowMs = deps.clock.now().getTime();
+      const claimed = await deps.uow.run((repos) =>
+        repos.workflowDeliveries.claimNext({
+          workspaceId: input.workspaceId,
+          leaseToken: input.leaseToken,
+          nowMs,
+          leaseExpiresAtMs: nowMs + input.leaseMs,
+        }),
+      );
+      if (!claimed) {
+        return undefined;
+      }
+      if (claimed.eventType === OPERATION_REQUESTED_DELIVERY_EVENT_TYPE) {
+        return {
+          deliveryId: claimed.id,
+          eventId: claimed.eventId,
+          attempt: claimed.attempt,
+          eventType: OPERATION_REQUESTED_DELIVERY_EVENT_TYPE,
+          payload: JSON.parse(
+            claimed.payloadJson,
+          ) as WorkflowOperationRequestedPayload,
+        };
+      }
+      return {
+        deliveryId: claimed.id,
+        eventId: claimed.eventId,
+        attempt: claimed.attempt,
+        eventType: APPROVAL_DECISION_EVENT_TYPE,
+        payload: JSON.parse(
+          claimed.payloadJson,
+        ) as WorkflowApprovalDecisionEvent,
+      };
+    },
+
+    async confirmWorkflowDelivery(input: {
+      workspaceId: WorkspaceId;
+      deliveryId: string;
+      leaseToken: string;
+      receipt: string;
+    }): Promise<boolean> {
+      const confirmedAt = deps.clock.now().toISOString();
+      return deps.uow.run((repos) =>
+        repos.workflowDeliveries.confirm({
+          workspaceId: input.workspaceId,
+          deliveryId: input.deliveryId,
+          leaseToken: input.leaseToken,
+          receipt: input.receipt,
+          confirmedAt,
+        }),
+      );
+    },
+
+    createHostCommandPort(workspaceId: WorkspaceId): DraflowHostCommandPort {
+      const primaryStepId =
+        deps.allowedStepIds?.[0] ?? DEFAULT_APPROVAL_STEP_IDS[0];
+
+      const replayPortOutcome = (rawJson: string): DraflowHostCommandOutcome => {
+        const parsed = JSON.parse(rawJson) as DraflowHostCommandOutcome;
+        return parsed.status === "succeeded"
+          ? { ...parsed, replayed: true }
+          : { ...parsed };
+      };
+
+      return {
+        async execute(
+          command: DraflowHostCommand,
+          signal: AbortSignal,
+        ): Promise<DraflowHostCommandOutcome> {
+          if (signal.aborted) {
+            throw new Error("Aborted");
+          }
+          if (!HOST_PORT_COMMANDS.has(command.type as HostPortCommandType)) {
+            return { status: "refused", reason: "unknown_command" };
+          }
+          const commandType = command.type as HostPortCommandType;
+          if (!isValidWorkflowApprovalId(command.commandId)) {
+            return { status: "refused", reason: "invalid_input" };
+          }
+          const fingerprint = JSON.stringify([
+            command.operationId,
+            canonicalizeJson(command.input),
+          ]);
+
+          for (let attempt = 0; attempt < 3; attempt += 1) {
+            try {
+              return await runMutatingTx<DraflowHostCommandOutcome>(
+                async (repos, notifyWorkspace) => {
+                  const workspace =
+                    await repos.workspaces.findById(workspaceId);
+                  if (!workspace) {
+                    return {
+                      result: { status: "refused" as const, reason: "not_found" },
+                      mutated: false,
+                    };
+                  }
+
+                  const stored = await repos.workflowCommands.findResult(
+                    workspaceId,
+                    commandType,
+                    command.commandId,
+                  );
+                  if (stored) {
+                    if (stored.fingerprint !== fingerprint) {
+                      return {
+                        result: {
+                          status: "refused" as const,
+                          reason: "conflict",
+                        },
+                        mutated: false,
+                      };
+                    }
+                    return {
+                      result: replayPortOutcome(stored.outcomeJson),
+                      mutated: false,
+                    };
+                  }
+
+                  const nowMs = deps.clock.now().getTime();
+                  const nowIso = new Date(nowMs).toISOString();
+
+                  const saveOutcome = async (
+                    outcome: DraflowHostCommandOutcome,
+                  ): Promise<{
+                    result: DraflowHostCommandOutcome;
+                    mutated: boolean;
+                  }> => {
+                    await repos.workflowCommands.saveResult({
+                      workspaceId,
+                      commandType,
+                      commandId: command.commandId,
+                      operationId: command.operationId,
+                      fingerprint,
+                      outcomeJson: JSON.stringify(outcome),
+                      createdAt: nowIso,
+                    });
+                    return { result: outcome, mutated: true };
+                  };
+
+                  const operation =
+                    await repos.approvalOperations.findByWorkspaceAndIdForUpdate(
+                      workspaceId,
+                      command.operationId,
+                    );
+                  if (!operation) {
+                    return saveOutcome({
+                      status: "refused",
+                      reason: "not_found",
+                    });
+                  }
+
+                  if (commandType === "apply") {
+                    if (
+                      !isPlainRecord(command.input) ||
+                      Object.keys(command.input).length > 0
+                    ) {
+                      return saveOutcome({
+                        status: "refused",
+                        reason: "invalid_input",
+                      });
+                    }
+                    const actorUserId = operation.requesterUserId;
+                    const membership =
+                      await repos.memberships.findByWorkspaceAndUser(
+                        workspaceId,
+                        actorUserId,
+                      );
+                    if (!membership) {
+                      return saveOutcome({
+                        status: "refused",
+                        reason: "forbidden",
+                      });
+                    }
+                    const task = await repos.tasks.findById(
+                      operation.taskId,
+                      true,
+                    );
+                    if (
+                      !task ||
+                      task.workspaceId !== workspaceId ||
+                      task.deletedAt !== null
+                    ) {
+                      return saveOutcome({
+                        status: "refused",
+                        reason: "not_found",
+                      });
+                    }
+                    const resolved = await resolveTaskEffectiveProject(
+                      repos,
+                      task,
+                    );
+                    if (
+                      !resolved ||
+                      resolved.project.workspaceId !== workspaceId
+                    ) {
+                      return saveOutcome({
+                        status: "refused",
+                        reason: "not_found",
+                      });
+                    }
+                    const role = await resolveActorProjectRole(
+                      repos,
+                      actorUserId,
+                      resolved.project,
+                    );
+                    if (!canWriteProjectTasks(role)) {
+                      return saveOutcome({
+                        status: "refused",
+                        reason: "forbidden",
+                      });
+                    }
+
+                    if (operation.state === "committed") {
+                      return saveOutcome({
+                        status: "refused",
+                        reason: "already_committed",
+                      });
+                    }
+                    if (operation.state === "canceled") {
+                      return saveOutcome({
+                        status: "refused",
+                        reason: "operation_canceled",
+                      });
+                    }
+                    if (operation.state === "stale") {
+                      return saveOutcome({
+                        status: "refused",
+                        reason: "stale_subject",
+                      });
+                    }
+
+                    try {
+                      deps.faultHooks?.receiptLookup?.();
+                    } catch {
+                      return {
+                        result: { status: "retryable" as const },
+                        mutated: false,
+                      };
+                    }
+
+                    const approval =
+                      await repos.workflowApprovals.findByOperationStep(
+                        workspaceId,
+                        operation.id,
+                        primaryStepId,
+                        1,
+                      );
+                    const receipt = approval
+                      ? await repos.workflowApprovals.findReceiptByWorkspaceAndApproval(
+                          workspaceId,
+                          approval.id,
+                        )
+                      : null;
+
+                    if (!approval) {
+                      return saveOutcome({
+                        status: "refused",
+                        reason: "missing_receipt",
+                      });
+                    }
+                    if (approval.status !== "approved" || !receipt) {
+                      return saveOutcome({
+                        status: "refused",
+                        reason: "not_approved",
+                      });
+                    }
+                    if (
+                      receipt.operationId !== operation.id ||
+                      receipt.purpose !== operation.purpose ||
+                      receipt.resourceId !== operation.taskId ||
+                      receipt.subjectContentVersion !==
+                        operation.subjectContentVersion
+                    ) {
+                      return saveOutcome({
+                        status: "refused",
+                        reason: "receipt_mismatch",
+                      });
+                    }
+
+                    const currentSubjectVersion =
+                      task.subjectContentVersion ?? 1;
+                    if (
+                      currentSubjectVersion !==
+                        operation.subjectContentVersion ||
+                      task.dueOn !== operation.previousDueOn
+                    ) {
+                      await repos.approvalOperations.updateState({
+                        workspaceId,
+                        operationId: operation.id,
+                        state: "stale",
+                        updatedAt: nowIso,
+                      });
+                      return saveOutcome({
+                        status: "refused",
+                        reason: "stale_subject",
+                      });
+                    }
+
+                    if (
+                      !isValidTaskDateRange(
+                        task.startOn,
+                        operation.requestedDueOn,
+                      )
+                    ) {
+                      return saveOutcome({
+                        status: "refused",
+                        reason: "conflict",
+                      });
+                    }
+
+                    const updatedTask = await repos.tasks.update(task.id, {
+                      dueOn: operation.requestedDueOn,
+                      bumpSubjectContentVersion: true,
+                      updatedAt: nowIso,
+                    });
+                    if (!updatedTask) {
+                      return saveOutcome({
+                        status: "refused",
+                        reason: "not_found",
+                      });
+                    }
+
+                    await repos.approvalOperations.updateState({
+                      workspaceId,
+                      operationId: operation.id,
+                      state: "committed",
+                      updatedAt: nowIso,
+                    });
+
+                    await repos.outbox.append({
+                      id: deps.idGenerator.next("out"),
+                      eventId: deps.idGenerator.next("evt"),
+                      schemaVersion: 1,
+                      workspaceId,
+                      projectId: resolved.project.id,
+                      eventType: DUE_DATE_CHANGED_EVENT_TYPE,
+                      action: "operation.execute",
+                      outcome: "succeeded",
+                      actorUserId,
+                      actorType: "user",
+                      channel: "system",
+                      targetType: "task",
+                      targetId: task.id,
+                      reasonCode: null,
+                      payload: {
+                        eventSchemaVersion: 1,
+                        resourceType: "task",
+                        resourceId: task.id,
+                        recordVersion: updatedTask.version,
+                        operationId: operation.id,
+                        causationId: command.commandId,
+                        correlationId: operation.id,
+                        occurredAtMs: nowMs,
+                        previousDueOn: operation.previousDueOn,
+                        dueOn: operation.requestedDueOn,
+                      },
+                      occurredAt: nowIso,
+                    });
+
+                    await appendRealtimeInTx(repos, notifyWorkspace, {
+                      workspaceId,
+                      projectId: resolved.project.id,
+                      eventType: "task.updated",
+                      targetType: "task",
+                      targetId: task.id,
+                      payload: {
+                        taskId: task.id,
+                        taskVersion: updatedTask.version,
+                      },
+                      occurredAt: nowIso,
+                    });
+
+                    return saveOutcome({
+                      status: "succeeded",
+                      data: { recordVersion: updatedTask.version },
+                      replayed: false,
+                    });
+                  }
+
+                  if (commandType === "close") {
+                    const inputKeys = isPlainRecord(command.input)
+                      ? Object.keys(command.input)
+                      : [];
+                    const rawReason = isPlainRecord(command.input)
+                      ? command.input.reason
+                      : undefined;
+                    if (
+                      !isPlainRecord(command.input) ||
+                      inputKeys.length !== 1 ||
+                      typeof rawReason !== "string" ||
+                      !HOST_CLOSE_REASONS.has(
+                        rawReason as "rejected" | "expired" | "canceled",
+                      )
+                    ) {
+                      return saveOutcome({
+                        status: "refused",
+                        reason: "invalid_input",
+                      });
+                    }
+                    const reason = rawReason as
+                      | "rejected"
+                      | "expired"
+                      | "canceled";
+
+                    if (operation.state === "committed") {
+                      return saveOutcome({
+                        status: "refused",
+                        reason: "already_committed",
+                      });
+                    }
+                    if (operation.state === "canceled") {
+                      return saveOutcome({
+                        status: "succeeded",
+                        data: {},
+                        replayed: false,
+                      });
+                    }
+
+                    const foundApproval =
+                      await repos.workflowApprovals.findByOperationStep(
+                        workspaceId,
+                        operation.id,
+                        primaryStepId,
+                        1,
+                      );
+                    const approval = foundApproval
+                      ? await repos.workflowApprovals.lockByWorkspaceAndId(
+                          workspaceId,
+                          foundApproval.id,
+                        )
+                      : null;
+
+                    const overdue =
+                      approval !== null &&
+                      approval.status === "pending" &&
+                      approval.dueAtMs !== null &&
+                      approval.dueAtMs !== undefined &&
+                      nowMs >= approval.dueAtMs;
+
+                    const effectiveResult = overdue
+                      ? "expired"
+                      : approval
+                        ? toWorkflowApprovalResult(approval.status)
+                        : null;
+                    if (effectiveResult !== reason) {
+                      if (overdue && approval) {
+                        await commitTerminalInTx(
+                          repos,
+                          notifyWorkspace,
+                          approval,
+                          "expired",
+                          null,
+                          nowMs,
+                          { action: "approval.expire" },
+                        );
+                      }
+                      return saveOutcome({
+                        status: "refused",
+                        reason: "receipt_mismatch",
+                      });
+                    }
+
+                    if (overdue && approval) {
+                      await commitTerminalInTx(
+                        repos,
+                        notifyWorkspace,
+                        approval,
+                        "expired",
+                        null,
+                        nowMs,
+                        { action: "approval.expire" },
+                      );
+                    }
+
+                    await repos.approvalOperations.updateState({
+                      workspaceId,
+                      operationId: operation.id,
+                      state: "canceled",
+                      updatedAt: nowIso,
+                    });
+
+                    const task = await repos.tasks.findById(operation.taskId);
+                    const { projectId } = await resolveTaskProjectId(
+                      repos,
+                      workspaceId,
+                      operation.taskId,
+                    );
+
+                    await repos.outbox.append({
+                      id: deps.idGenerator.next("out"),
+                      eventId: deps.idGenerator.next("evt"),
+                      schemaVersion: 1,
+                      workspaceId,
+                      projectId,
+                      eventType: OPERATION_CANCELED_EVENT_TYPE,
+                      action: "operation.close",
+                      outcome: "succeeded",
+                      actorUserId: operation.requesterUserId,
+                      actorType: "user",
+                      channel: "system",
+                      targetType: "operation",
+                      targetId: operation.id,
+                      reasonCode: reason,
+                      payload: {
+                        eventSchemaVersion: 1,
+                        resourceType: "task",
+                        resourceId: operation.taskId,
+                        recordVersion: task?.version ?? 1,
+                        operationId: operation.id,
+                        causationId: command.commandId,
+                        correlationId: operation.id,
+                        occurredAtMs: nowMs,
+                        reason,
+                      },
+                      occurredAt: nowIso,
+                    });
+
+                    return saveOutcome({
+                      status: "succeeded",
+                      data: {},
+                      replayed: false,
+                    });
+                  }
+
+                  // commandType === "record"
+                  const recordKeys = isPlainRecord(command.input)
+                    ? Object.keys(command.input)
+                    : [];
+                  const target = isPlainRecord(command.input)
+                    ? command.input.target
+                    : undefined;
+                  const status = isPlainRecord(command.input)
+                    ? command.input.status
+                    : undefined;
+                  const reference = isPlainRecord(command.input)
+                    ? command.input.reference
+                    : undefined;
+                  if (
+                    !isPlainRecord(command.input) ||
+                    recordKeys.some(
+                      (k) =>
+                        k !== "target" && k !== "status" && k !== "reference",
+                    ) ||
+                    typeof target !== "string" ||
+                    target === "" ||
+                    (status !== "reflected" && status !== "failed") ||
+                    (reference !== undefined && typeof reference !== "string")
+                  ) {
+                    return saveOutcome({
+                      status: "refused",
+                      reason: "invalid_input",
+                    });
+                  }
+                  if (operation.state !== "committed") {
+                    return saveOutcome({
+                      status: "refused",
+                      reason: "not_committed",
+                    });
+                  }
+
+                  await repos.workflowCommands.createReflection({
+                    workspaceId,
+                    operationId: operation.id,
+                    commandId: command.commandId,
+                    target,
+                    status,
+                    reference: reference ?? null,
+                    recordedAtMs: nowMs,
+                    createdAt: nowIso,
+                  });
+
+                  return saveOutcome({
+                    status: "succeeded",
+                    data: {},
+                    replayed: false,
+                  });
+                },
+              );
+            } catch (error) {
+              if (isUniqueViolationError(error) && attempt < 2) {
+                continue;
+              }
+              throw error;
+            }
+          }
+
+          throw new Error("Host command idempotency retry budget exceeded");
+        },
+
+        async result(
+          ref: { type: string; commandId: string },
+          signal: AbortSignal,
+        ): Promise<DraflowHostCommandOutcome | { status: "unknown" }> {
+          if (signal.aborted) {
+            throw new Error("Aborted");
+          }
+          if (!HOST_PORT_COMMANDS.has(ref.type as HostPortCommandType)) {
+            return { status: "unknown" };
+          }
+          return runRead(async (repos) => {
+            const stored = await repos.workflowCommands.findResult(
+              workspaceId,
+              ref.type as HostPortCommandType,
+              ref.commandId,
+            );
+            return stored
+              ? replayPortOutcome(stored.outcomeJson)
+              : { status: "unknown" as const };
+          });
+        },
+      };
+    },
+
+    async listOperationReflections(
+      workspaceId: WorkspaceId,
+      operationId: string,
+    ): Promise<WorkflowOperationReflection[]> {
+      return runRead(async (repos) => {
+        const rows = await repos.workflowCommands.listReflections(
+          workspaceId,
+          operationId,
+        );
+        return rows.map((row) => ({
+          commandId: row.commandId,
+          target: row.target,
+          status: row.status,
+          ...(row.reference !== null ? { reference: row.reference } : {}),
+          recordedAt: row.recordedAtMs,
+        }));
       });
     },
   };

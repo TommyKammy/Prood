@@ -4,6 +4,7 @@ import type {
   AppendRealtimeEventInput,
   ApprovalCommandResultRecord,
   ApprovalOperationRecord,
+  ApprovalOperationReflectionRecord,
   ApprovalOperationRepository,
   ApprovalPolicyRecord,
   ApprovalPolicyRepository,
@@ -45,6 +46,8 @@ import type {
   DashboardTaskAggregateRecord,
   DecideTaskApprovalResult,
   DeleteProjectViewTabResult,
+  EnqueueWorkflowDeliveryInput,
+  HostPortCommandType,
   IdempotencyRecord,
   IdempotencyRepository,
   InboxItemRecord,
@@ -117,6 +120,10 @@ import type {
   UserUiPreferencesRepository,
   WorkflowApprovalProgressSnapshot,
   WorkflowApprovalRepository,
+  WorkflowCommandRepository,
+  WorkflowCommandResultRecord,
+  WorkflowDeliveryRecord,
+  WorkflowDeliveryRepository,
   WorkspaceInvitationRecord,
   WorkspaceInvitationRepository,
   WorkspaceMembershipRecord,
@@ -186,6 +193,7 @@ import {
   type WorkflowApprovalResult,
   type WorkflowApprovalSource,
   type WorkflowCommandType,
+  type WorkflowDeliveryId,
   type WorkspaceId,
   type WorkspaceRole,
 } from "@prood/domain";
@@ -8359,6 +8367,297 @@ export function createKyselyRepositories(
     },
   };
 
+  const toWorkflowDeliveryRecord = (row: {
+    seq: number | string;
+    id: string;
+    workspace_id: string;
+    event_id: string;
+    event_type: "operation.requested" | "approval.decision.committed";
+    payload_json: string;
+    attempt: number;
+    lease_token: string | null;
+    lease_expires_at_ms: number | string | null;
+    confirmed_lease_token: string | null;
+    confirmed_receipt: string | null;
+    confirmed_at: string | null;
+    created_at: string;
+  }): WorkflowDeliveryRecord => ({
+    seq: Number(row.seq),
+    id: row.id as WorkflowDeliveryId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    eventId: row.event_id,
+    eventType: row.event_type,
+    payloadJson: row.payload_json,
+    attempt: Number(row.attempt),
+    leaseToken: row.lease_token,
+    leaseExpiresAtMs:
+      row.lease_expires_at_ms === null ? null : Number(row.lease_expires_at_ms),
+    confirmedLeaseToken: row.confirmed_lease_token,
+    confirmedReceipt: row.confirmed_receipt,
+    confirmedAt: row.confirmed_at,
+    createdAt: row.created_at,
+  });
+
+  const workflowDeliveries: WorkflowDeliveryRepository = {
+    async enqueue(
+      input: EnqueueWorkflowDeliveryInput,
+    ): Promise<WorkflowDeliveryRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("workflow_deliveries")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              event_id: input.eventId,
+              event_type: input.eventType,
+              payload_json: input.payloadJson,
+              attempt: 0,
+              lease_token: null,
+              lease_expires_at_ms: null,
+              confirmed_lease_token: null,
+              confirmed_receipt: null,
+              confirmed_at: null,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toWorkflowDeliveryRecord(row);
+    },
+
+    async claimNext(input: {
+      workspaceId: WorkspaceId;
+      leaseToken: string;
+      nowMs: number;
+      leaseExpiresAtMs: number;
+    }): Promise<WorkflowDeliveryRecord | null> {
+      const candidate = await runQuery(
+        () => {
+          const base = executor
+            .selectFrom("workflow_deliveries")
+            .selectAll()
+            .where("workspace_id", "=", input.workspaceId)
+            .where("confirmed_at", "is", null)
+            .where((eb) =>
+              eb.or([
+                eb("lease_expires_at_ms", "is", null),
+                eb("lease_expires_at_ms", "<=", input.nowMs),
+              ]),
+            )
+            .orderBy("seq", "asc")
+            .limit(1);
+          return (
+            driver === "postgres" ? base.forUpdate().skipLocked() : base
+          ).executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      if (!candidate) return null;
+      const updated = await runQuery(
+        () =>
+          executor
+            .updateTable("workflow_deliveries")
+            .set({
+              attempt: Number(candidate.attempt) + 1,
+              lease_token: input.leaseToken,
+              lease_expires_at_ms: input.leaseExpiresAtMs,
+            })
+            .where("id", "=", candidate.id)
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toWorkflowDeliveryRecord(updated);
+    },
+
+    async confirm(input: {
+      workspaceId: WorkspaceId;
+      deliveryId: string;
+      leaseToken: string;
+      receipt: string;
+      confirmedAt: string;
+    }): Promise<boolean> {
+      const existing = await runQuery(
+        () => {
+          const base = executor
+            .selectFrom("workflow_deliveries")
+            .selectAll()
+            .where("workspace_id", "=", input.workspaceId)
+            .where("id", "=", input.deliveryId);
+          return (
+            driver === "postgres" ? base.forUpdate() : base
+          ).executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      if (!existing) return false;
+      if (existing.confirmed_at !== null) {
+        return (
+          existing.confirmed_lease_token === input.leaseToken &&
+          existing.confirmed_receipt === input.receipt
+        );
+      }
+      if (existing.lease_token !== input.leaseToken) {
+        return false;
+      }
+      await runQuery(
+        () =>
+          executor
+            .updateTable("workflow_deliveries")
+            .set({
+              confirmed_lease_token: input.leaseToken,
+              confirmed_receipt: input.receipt,
+              confirmed_at: input.confirmedAt,
+            })
+            .where("id", "=", existing.id)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return true;
+    },
+  };
+
+  const workflowCommands: WorkflowCommandRepository = {
+    async findResult(
+      workspaceId: WorkspaceId,
+      commandType: HostPortCommandType,
+      commandId: string,
+    ): Promise<WorkflowCommandResultRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("workflow_command_results")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("command_type", "=", commandType)
+            .where("command_id", "=", commandId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (!row) return null;
+      return {
+        workspaceId: row.workspace_id as WorkspaceId,
+        commandType: row.command_type,
+        commandId: row.command_id,
+        operationId: row.operation_id,
+        fingerprint: row.fingerprint,
+        outcomeJson: row.outcome_json,
+        createdAt: row.created_at,
+      };
+    },
+
+    async saveResult(
+      input: WorkflowCommandResultRecord,
+    ): Promise<WorkflowCommandResultRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("workflow_command_results")
+            .values({
+              workspace_id: input.workspaceId,
+              command_type: input.commandType,
+              command_id: input.commandId,
+              operation_id: input.operationId,
+              fingerprint: input.fingerprint,
+              outcome_json: input.outcomeJson,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return {
+        workspaceId: row.workspace_id as WorkspaceId,
+        commandType: row.command_type,
+        commandId: row.command_id,
+        operationId: row.operation_id,
+        fingerprint: row.fingerprint,
+        outcomeJson: row.outcome_json,
+        createdAt: row.created_at,
+      };
+    },
+
+    async createReflection(input: {
+      workspaceId: WorkspaceId;
+      operationId: string;
+      commandId: string;
+      target: string;
+      status: "reflected" | "failed";
+      reference: string | null;
+      recordedAtMs: number;
+      createdAt: string;
+    }): Promise<ApprovalOperationReflectionRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("approval_operation_reflections")
+            .values({
+              workspace_id: input.workspaceId,
+              operation_id: input.operationId,
+              command_id: input.commandId,
+              target: input.target,
+              status: input.status,
+              reference: input.reference,
+              recorded_at_ms: input.recordedAtMs,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return {
+        seq: Number(row.seq),
+        workspaceId: row.workspace_id as WorkspaceId,
+        operationId: row.operation_id,
+        commandId: row.command_id,
+        target: row.target,
+        status: row.status,
+        reference: row.reference,
+        recordedAtMs: Number(row.recorded_at_ms),
+        createdAt: row.created_at,
+      };
+    },
+
+    async listReflections(
+      workspaceId: WorkspaceId,
+      operationId: string,
+    ): Promise<ApprovalOperationReflectionRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("approval_operation_reflections")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("operation_id", "=", operationId)
+            .orderBy("seq", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map((row) => ({
+        seq: Number(row.seq),
+        workspaceId: row.workspace_id as WorkspaceId,
+        operationId: row.operation_id,
+        commandId: row.command_id,
+        target: row.target,
+        status: row.status,
+        reference: row.reference,
+        recordedAtMs: Number(row.recorded_at_ms),
+        createdAt: row.created_at,
+      }));
+    },
+  };
+
   return {
     automation,
     driver,
@@ -8378,6 +8677,8 @@ export function createKyselyRepositories(
     approvalPolicies,
     approvalOperations,
     workflowApprovals,
+    workflowDeliveries,
+    workflowCommands,
     inboxItems,
     dashboard,
     issueKeys,

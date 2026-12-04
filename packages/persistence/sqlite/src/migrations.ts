@@ -1054,4 +1054,51 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS timeline_comment_submissions_task_idx ON timeline_comment_submissions (workspace_id, task_id, created_at)`,
     ],
   },
+  {
+    version: 24,
+    name: "0024_workflow_deliveries_and_commands",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS workflow_deliveries (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        event_id TEXT NOT NULL,
+        event_type TEXT NOT NULL CHECK (event_type IN ('operation.requested', 'approval.decision.committed')),
+        payload_json TEXT NOT NULL,
+        attempt INTEGER NOT NULL DEFAULT 0 CHECK (attempt >= 0),
+        lease_token TEXT,
+        lease_expires_at_ms INTEGER,
+        confirmed_lease_token TEXT,
+        confirmed_receipt TEXT,
+        confirmed_at TEXT,
+        created_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS workflow_deliveries_workspace_due_idx ON workflow_deliveries (workspace_id, seq) WHERE confirmed_at IS NULL`,
+      `CREATE INDEX IF NOT EXISTS workflow_deliveries_workspace_id_idx ON workflow_deliveries (workspace_id, id)`,
+      `CREATE TABLE IF NOT EXISTS workflow_command_results (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        command_type TEXT NOT NULL CHECK (command_type IN ('apply', 'close', 'record')),
+        command_id TEXT NOT NULL,
+        operation_id TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        outcome_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, command_type, command_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS workflow_command_results_operation_idx ON workflow_command_results (workspace_id, operation_id)`,
+      `CREATE TABLE IF NOT EXISTS approval_operation_reflections (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        operation_id TEXT NOT NULL REFERENCES approval_operations(id) ON DELETE CASCADE,
+        command_id TEXT NOT NULL,
+        target TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('reflected', 'failed')),
+        reference TEXT,
+        recorded_at_ms INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (workspace_id, command_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS approval_operation_reflections_op_idx ON approval_operation_reflections (workspace_id, operation_id, seq)`,
+    ],
+  },
 ];

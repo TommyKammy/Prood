@@ -929,7 +929,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
       const srcDb = createSqliteDatabase({ filePath: srcPath });
       await srcDb.migrate({ targetVersion: 16 });
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [17, 18, 19, 20, 21, 22, 23], currentVersion: 23 });
+      expect(upgraded).toEqual({ appliedVersions: [17, 18, 19, 20, 21, 22, 23, 24], currentVersion: 24 });
 
       await srcDb.uow.run(async (repos) => {
         await repos.workspaces.create({ id: wsId, slug: "mig-19", name: "Mig 19", createdAt: nowIso });
@@ -1024,7 +1024,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
       const srcDb = createPostgresDatabase({ connectionString: databaseUrl, schema: srcSchema });
       await srcDb.migrate({ targetVersion: 16 });
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [17, 18, 19, 20, 21, 22, 23], currentVersion: 23 });
+      expect(upgraded).toEqual({ appliedVersions: [17, 18, 19, 20, 21, 22, 23, 24], currentVersion: 24 });
 
       await srcDb.uow.run(async (repos) => {
         await repos.workspaces.create({ id: wsId, slug: "mig-19-pg", name: "Mig 19 PG", createdAt: nowIso });
