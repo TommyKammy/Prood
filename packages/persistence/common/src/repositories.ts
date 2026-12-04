@@ -8211,6 +8211,83 @@ export function createKyselyRepositories(
       );
       return rows.map(toOutboxEventRecord);
     },
+
+    async listPendingAssignedForUser(
+      workspaceId: WorkspaceId,
+      userId: UserId,
+      nowMs: number,
+    ): Promise<TaskApprovalRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approvals")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("source", "=", "workflow")
+            .where("status", "=", "pending")
+            .where((eb) =>
+              eb.or([
+                eb("due_at_ms", "is", null),
+                eb("due_at_ms", ">", nowMs),
+              ]),
+            )
+            .where((eb) =>
+              eb.exists(
+                eb
+                  .selectFrom("task_approval_assignees")
+                  .select("approval_id")
+                  .whereRef(
+                    "task_approval_assignees.approval_id",
+                    "=",
+                    "task_approvals.id",
+                  )
+                  .where("task_approval_assignees.user_id", "=", userId),
+              ),
+            )
+            .where((eb) =>
+              eb.not(
+                eb.exists(
+                  eb
+                    .selectFrom("task_approval_answers")
+                    .select("approval_id")
+                    .whereRef(
+                      "task_approval_answers.approval_id",
+                      "=",
+                      "task_approvals.id",
+                    )
+                    .where("task_approval_answers.actor_user_id", "=", userId),
+                ),
+              ),
+            )
+            .orderBy("created_at", "desc")
+            .orderBy("id", "desc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskApprovalRecord);
+    },
+
+    async listByOperation(
+      workspaceId: WorkspaceId,
+      operationId: string,
+    ): Promise<TaskApprovalRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approvals")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("source", "=", "workflow")
+            .where("operation_id", "=", operationId)
+            .orderBy("created_at", "asc")
+            .orderBy("id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskApprovalRecord);
+    },
   };
 
   const taskTimeline: TaskTimelineRepository = {
@@ -8584,6 +8661,33 @@ export function createKyselyRepositories(
         outcomeJson: row.outcome_json,
         createdAt: row.created_at,
       };
+    },
+
+    async listResultsByOperation(
+      workspaceId: WorkspaceId,
+      operationId: string,
+    ): Promise<WorkflowCommandResultRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("workflow_command_results")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("operation_id", "=", operationId)
+            .orderBy("created_at", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map((row) => ({
+        workspaceId: row.workspace_id as WorkspaceId,
+        commandType: row.command_type,
+        commandId: row.command_id,
+        operationId: row.operation_id,
+        fingerprint: row.fingerprint,
+        outcomeJson: row.outcome_json,
+        createdAt: row.created_at,
+      }));
     },
 
     async createReflection(input: {

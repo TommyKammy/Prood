@@ -1,5 +1,6 @@
 import type {
   ApprovalDecision,
+  ApprovalOperationId,
   EventId,
   InboxItemId,
   InboxItemKind,
@@ -10,6 +11,7 @@ import type {
   TaskPublicId,
   TrashItemType,
   UserId,
+  WorkflowApprovalResult,
   WorkspaceId,
 } from "@prood/domain";
 import type {
@@ -240,4 +242,80 @@ export interface PurgeTrashResponse {
   itemType: TrashItemType;
   id: TaskPublicId | NoteId;
   purged: true;
+}
+
+export type DueChangeRequestStatus =
+  | "pending"
+  | "approved"
+  | "applied"
+  | "notApplied"
+  | "rejected"
+  | "expired"
+  | "canceled";
+
+export type DueChangeCalendarState =
+  | { status: "pending" }
+  | { status: "reflected"; reference?: string };
+
+export interface DueChangeRequestDto {
+  operationId: ApprovalOperationId;
+  taskRef: TaskPublicId;
+  requestedDueOn: string;
+  previousDueOn: string | null;
+  status: DueChangeRequestStatus;
+  calendar: DueChangeCalendarState;
+  approvalRequestId: TaskApprovalId | null;
+  requesterUserId: UserId;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateDueChangeRequestBody {
+  requestedDueOn: string;
+  reason?: string;
+  idempotencyKey?: string;
+}
+
+export interface DueChangeRequestResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  request: DueChangeRequestDto;
+  idempotentReplay?: boolean;
+}
+
+export interface ListDueChangeRequestsResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  items: DueChangeRequestDto[];
+}
+
+export interface WithdrawDueChangeRequestBody {
+  idempotencyKey?: string;
+}
+
+export interface PendingApprovalRequestDto {
+  requestId: TaskApprovalId;
+  operationId: ApprovalOperationId;
+  taskRef: TaskPublicId;
+  taskTitle: string;
+  requestedDueOn: string;
+  currentDueOn: string | null;
+  delayDays: number;
+  requester: string;
+  dueAt: string | null;
+}
+
+export interface ListApprovalRequestsResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  items: PendingApprovalRequestDto[];
+}
+
+export interface AnswerApprovalRequestBody {
+  answer: "approve" | "reject";
+  requestKey?: string;
+}
+
+export interface AnswerApprovalRequestResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  status: "accepted" | "recorded" | "closed";
+  result?: WorkflowApprovalResult;
+  replayed?: boolean;
 }

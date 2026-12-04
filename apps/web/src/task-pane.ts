@@ -1,5 +1,6 @@
 import type {
   AttachmentDto,
+  DueChangeRequestDto,
   ProjectDto,
   RealtimeChangeEventDto,
   TaskApprovalDto,
@@ -25,6 +26,7 @@ import { isImeComposing } from "./ime.js";
 import {
   cancelTaskApproval,
   copyTask,
+  createDueChangeRequest,
   createTaskDependency,
   decideTaskApproval,
   deleteAttachment,
@@ -32,6 +34,7 @@ import {
   deleteTaskComment,
   deleteTaskDependency,
   getTask,
+  listDueChangeRequests,
   listTaskApprovals,
   listTaskAttachments,
   listTaskDependencies,
@@ -41,6 +44,7 @@ import {
   updateTask,
   updateTaskComment,
   uploadAttachment,
+  withdrawDueChangeRequest,
 } from "./task-api.js";
 import { getTheme } from "./theme.js";
 
@@ -236,6 +240,16 @@ export class TaskPaneController {
   private approvalDecisionNotes = new Map<TaskApprovalId, string>();
   private approvalRequesting = false;
   private approvalBusyId: TaskApprovalId | null = null;
+  private dueChangeRequests: DueChangeRequestDto[] = [];
+  private dueChangeLoaded = false;
+  private dueChangeSeq = 0;
+  private dueChangeFormOpen = false;
+  private dueChangeDateDraft = "";
+  private dueChangeSubmitting = false;
+  private dueChangeWithdrawingId: string | null = null;
+  private dueChangeError = "";
+  private dueChangePollTimer: ReturnType<typeof setTimeout> | null = null;
+  private dueChangeSyncedAppliedOpId: string | null = null;
   private deleteArmed = false;
   private destroyed = false;
 
@@ -257,6 +271,7 @@ export class TaskPaneController {
 
   destroy(): void {
     this.destroyed = true;
+    this.clearDueChangePoll();
     this.pendingRealtimeEvents = [];
     this.pendingSyncAfterLoad = false;
     this.themeObserver?.disconnect();
@@ -327,6 +342,7 @@ export class TaskPaneController {
     if (!this.destroyed && !this.deleted) {
       void this.loadDependencies();
       void this.loadApprovals();
+      void this.loadDueChangeRequests();
       this.refreshTimeline();
     }
   }
@@ -504,6 +520,10 @@ export class TaskPaneController {
     if (collaborationTaskId === this.opts.taskId) {
       if (event.eventType.startsWith("task.approval.")) {
         void this.loadApprovals();
+        void this.loadDueChangeRequests();
+      }
+      if (event.eventType === "task.updated") {
+        void this.loadDueChangeRequests();
       }
       if (
         event.eventType === "task.updated" ||
@@ -665,6 +685,7 @@ export class TaskPaneController {
     void this.loadAttachments();
     void this.loadDependencies();
     void this.loadApprovals();
+    void this.loadDueChangeRequests();
     void this.mountTimeline();
     const queued = this.pendingRealtimeEvents;
     this.pendingRealtimeEvents = [];
@@ -1265,6 +1286,14 @@ export class TaskPaneController {
       attachmentUpload,
       el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.approvals") }),
       el("div", { attrs: { "data-task-pane-approvals": true } }),
+      el("section", {
+        cls: "prood-due-change-region",
+        attrs: {
+          role: "region",
+          "aria-label": this.t("taskPane.dueChange.region"),
+          "data-task-pane-due-change": true,
+        },
+      }),
     ];
     formBody.replaceChildren(
       ...formNodes.filter((node): node is Node => node !== null),
@@ -1275,6 +1304,7 @@ export class TaskPaneController {
     this.renderAttachments();
     this.renderAttachmentUploadSlot();
     this.renderApprovals();
+    this.renderDueChangeRequests();
     this.renderCommentActionsHost();
     this.attachTimelineSlot();
     void this.populateAssignees();
@@ -2532,6 +2562,313 @@ export class TaskPaneController {
     this.refreshTimeline();
   }
 
+  private dueChangeStatusText(request: DueChangeRequestDto): string {
+    switch (request.status) {
+      case "canceled":
+        return this.t("taskPane.dueChange.status.canceled");
+      case "rejected":
+        return this.t("taskPane.dueChange.status.rejected");
+      case "expired":
+        return this.t("taskPane.dueChange.status.expired");
+      case "notApplied":
+        return this.t("taskPane.dueChange.status.notApplied");
+      case "applied":
+        return request.calendar.status === "reflected"
+          ? this.t("taskPane.dueChange.status.appliedReflected")
+          : this.t("taskPane.dueChange.status.appliedUnreflected");
+      case "approved":
+        return this.t("taskPane.dueChange.status.approved");
+      case "pending":
+        return this.t("taskPane.dueChange.status.pending");
+    }
+  }
+
+  private clearDueChangePoll(): void {
+    if (this.dueChangePollTimer !== null) {
+      clearTimeout(this.dueChangePollTimer);
+      this.dueChangePollTimer = null;
+    }
+  }
+
+  private scheduleDueChangePollIfNeeded(): void {
+    this.clearDueChangePoll();
+    if (this.destroyed || this.deleted) return;
+    const latest = this.dueChangeRequests[0];
+    if (!latest) return;
+    const needsPoll =
+      latest.status === "pending" ||
+      latest.status === "approved" ||
+      (latest.status === "applied" && latest.calendar.status !== "reflected");
+    if (!needsPoll) return;
+    this.dueChangePollTimer = setTimeout(() => {
+      this.dueChangePollTimer = null;
+      void this.loadDueChangeRequests(true);
+    }, 3_000);
+  }
+
+  private async loadDueChangeRequests(silent = false): Promise<void> {
+    if (this.destroyed || this.deleted) {
+      this.clearDueChangePoll();
+      return;
+    }
+    const workspaceId = this.state?.task.workspaceId ?? this.project.workspaceId;
+    const seq = ++this.dueChangeSeq;
+    const res = await listDueChangeRequests(this.opts.taskId, workspaceId);
+    if (this.destroyed || this.deleted || seq !== this.dueChangeSeq) return;
+    const wasLoaded = this.dueChangeLoaded;
+    const prevLatest = this.dueChangeRequests[0] ?? null;
+    const prevSnapshot = JSON.stringify(this.dueChangeRequests);
+    this.dueChangeLoaded = true;
+    if (res.ok) {
+      this.dueChangeRequests = res.data.items;
+      this.dueChangeError = "";
+    } else if (!silent) {
+      this.dueChangeError = this.t("taskPane.dueChange.loadError");
+    }
+    const nextSnapshot = JSON.stringify(this.dueChangeRequests);
+    if (!silent || !wasLoaded || nextSnapshot !== prevSnapshot) {
+      this.renderDueChangeRequests();
+    }
+    const latest = this.dueChangeRequests[0];
+    if (res.ok && latest?.status === "applied") {
+      if (!wasLoaded) {
+        // Initial pane open already fetched the authoritative task state, so
+        // do not re-fetch for an already-historical applied request.
+        this.dueChangeSyncedAppliedOpId = latest.operationId;
+      } else if (
+        this.dueChangeSyncedAppliedOpId !== latest.operationId &&
+        (prevLatest?.operationId !== latest.operationId ||
+          prevLatest.status !== "applied") &&
+        this.state &&
+        !this.draftDirty &&
+        this.state.task.dueOn !== latest.requestedDueOn
+      ) {
+        this.dueChangeSyncedAppliedOpId = latest.operationId;
+        void this.syncFromServer();
+      }
+    }
+    this.scheduleDueChangePollIfNeeded();
+  }
+
+  private renderDueChangeRequests(): void {
+    if (typeof document === "undefined") return;
+    const host = this.element.querySelector("[data-task-pane-due-change]");
+    if (!host) return;
+    const nodes: Array<Node | null> = [
+      el("h2", {
+        cls: "prood-view-subtitle",
+        text: this.t("taskPane.dueChange.region"),
+      }),
+    ];
+    if (this.dueChangeError) {
+      nodes.push(
+        el("p", {
+          cls: "prood-error",
+          attrs: { role: "alert", "data-task-pane-due-change-error": true },
+          text: this.dueChangeError,
+        }),
+      );
+    }
+    const latest = this.dueChangeRequests[0] ?? null;
+    if (!this.dueChangeLoaded) {
+      nodes.push(el("p", { cls: "prood-count", text: this.t("auth.loading") }));
+    } else if (!latest) {
+      nodes.push(
+        el("p", {
+          cls: "prood-count",
+          text: this.t("taskPane.dueChange.empty"),
+        }),
+      );
+    } else {
+      nodes.push(
+        el("p", {
+          cls: "prood-due-change-status",
+          attrs: { "data-due-change-status": latest.status },
+          text: this.dueChangeStatusText(latest),
+        }),
+        el("p", {
+          cls: "prood-count",
+          text: this.t("taskPane.dueChange.dates", {
+            previous: latest.previousDueOn ?? "—",
+            requested: latest.requestedDueOn,
+          }),
+        }),
+      );
+      const canWithdraw =
+        !this.deleted &&
+        this.opts.currentUserId != null &&
+        this.opts.currentUserId === latest.requesterUserId &&
+        (latest.status === "pending" || latest.status === "approved");
+      if (canWithdraw) {
+        nodes.push(
+          el("div", { cls: "prood-task-pane-row" },
+            el("button", {
+              type: "button",
+              cls: "prood-btn-secondary prood-btn-compact",
+              disabled: this.dueChangeWithdrawingId !== null,
+              attrs: { "data-due-change-withdraw": latest.operationId },
+              text: this.t("taskPane.dueChange.withdraw"),
+              on: {
+                click: () => void this.submitDueChangeWithdraw(latest),
+              },
+            }),
+          ),
+        );
+      }
+    }
+
+    if (this.canWrite && !this.deleted) {
+      if (!this.dueChangeFormOpen) {
+        nodes.push(
+          el(
+            "div",
+            { cls: "prood-task-pane-row" },
+            el("button", {
+              type: "button",
+              cls: "prood-btn-secondary prood-btn-compact",
+              attrs: { "data-due-change-open": true },
+              text: this.t("taskPane.dueChange.requestButton"),
+              on: {
+                click: () => {
+                  this.dueChangeFormOpen = true;
+                  this.dueChangeError = "";
+                  if (!this.dueChangeDateDraft) {
+                    this.dueChangeDateDraft = this.state?.task.dueOn ?? "";
+                  }
+                  this.renderDueChangeRequests();
+                },
+              },
+            }),
+          ),
+        );
+      } else {
+        const inputId = "prood-task-pane-due-change-date";
+        const dateInput = el("input", {
+          id: inputId,
+          type: "date",
+          cls: "prood-input",
+          val: this.dueChangeDateDraft,
+          disabled: this.dueChangeSubmitting,
+          attrs: { "data-due-change-date": true, required: true },
+          on: {
+            input: (event) => {
+              this.dueChangeDateDraft = (
+                event.currentTarget as HTMLInputElement
+              ).value;
+            },
+          },
+        });
+        const form = el(
+          "form",
+          {
+            cls: "prood-due-change-form",
+            attrs: { "data-due-change-form": true },
+            on: {
+              submit: (event) => {
+                event.preventDefault();
+                void this.submitDueChangeRequest(dateInput.value);
+              },
+            },
+          },
+          fieldGroup(inputId, this.t("taskPane.dueChange.newDueDate"), dateInput),
+          el(
+            "div",
+            { cls: "prood-task-pane-row" },
+            el("button", {
+              type: "submit",
+              cls: "prood-btn-primary prood-btn-compact",
+              disabled: this.dueChangeSubmitting,
+              attrs: { "data-due-change-submit": true },
+              text: this.t("taskPane.dueChange.submit"),
+            }),
+            el("button", {
+              type: "button",
+              cls: "prood-btn-secondary prood-btn-compact",
+              disabled: this.dueChangeSubmitting,
+              attrs: { "data-due-change-cancel": true },
+              text: this.t("taskPane.dueChange.cancel"),
+              on: {
+                click: () => {
+                  this.dueChangeFormOpen = false;
+                  this.dueChangeError = "";
+                  this.renderDueChangeRequests();
+                },
+              },
+            }),
+          ),
+        );
+        nodes.push(form);
+      }
+    }
+
+    host.replaceChildren(...nodes.filter((node): node is Node => node !== null));
+  }
+
+  private async submitDueChangeRequest(requestedDueOn: string): Promise<void> {
+    if (!this.canWrite || this.deleted || this.dueChangeSubmitting) return;
+    const trimmed = requestedDueOn.trim();
+    if (!trimmed) {
+      this.dueChangeError = this.t("taskPane.dueChange.submitError");
+      this.renderDueChangeRequests();
+      return;
+    }
+    const workspaceId = this.state?.task.workspaceId ?? this.project.workspaceId;
+    this.dueChangeSubmitting = true;
+    this.dueChangeError = "";
+    this.renderDueChangeRequests();
+    const key = idempotencyKey();
+    const res = await createDueChangeRequest(this.opts.taskId, workspaceId, {
+      requestedDueOn: trimmed,
+      ...(key ? { idempotencyKey: key } : {}),
+    });
+    if (this.destroyed) return;
+    this.dueChangeSubmitting = false;
+    if (!res.ok) {
+      this.dueChangeError = this.t("taskPane.dueChange.submitError");
+      this.renderDueChangeRequests();
+      return;
+    }
+    this.dueChangeFormOpen = false;
+    this.dueChangeDateDraft = "";
+    this.dueChangeRequests = [
+      res.data.request,
+      ...this.dueChangeRequests.filter(
+        (item) => item.operationId !== res.data.request.operationId,
+      ),
+    ];
+    this.dueChangeLoaded = true;
+    this.renderDueChangeRequests();
+    void this.loadDueChangeRequests();
+  }
+
+  private async submitDueChangeWithdraw(
+    request: DueChangeRequestDto,
+  ): Promise<void> {
+    if (this.deleted || this.dueChangeWithdrawingId !== null) return;
+    const workspaceId = this.state?.task.workspaceId ?? this.project.workspaceId;
+    this.dueChangeWithdrawingId = request.operationId;
+    this.dueChangeError = "";
+    this.renderDueChangeRequests();
+    const key = idempotencyKey();
+    const res = await withdrawDueChangeRequest(request.operationId, workspaceId, {
+      ...(key ? { idempotencyKey: key } : {}),
+    });
+    if (this.destroyed) return;
+    this.dueChangeWithdrawingId = null;
+    if (!res.ok) {
+      this.dueChangeError = this.t("taskPane.dueChange.withdrawError");
+      this.renderDueChangeRequests();
+      return;
+    }
+    this.dueChangeRequests = this.dueChangeRequests.map((item) =>
+      item.operationId === res.data.request.operationId
+        ? res.data.request
+        : item,
+    );
+    this.renderDueChangeRequests();
+    void this.loadDueChangeRequests();
+  }
+
   private renderSubtasks(): void {
     if (typeof document === "undefined") return;
     const host = this.element.querySelector("[data-task-pane-subtasks]");
@@ -3028,6 +3365,7 @@ export class TaskPaneController {
   }
 
   private disableForm(): void {
+    this.clearDueChangePoll();
     for (const control of this.element.querySelectorAll<
       HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement
     >("input, textarea, select, button")) {

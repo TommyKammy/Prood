@@ -371,6 +371,95 @@ describe("collaboration workbench feature", () => {
     controller.destroy();
   });
 
+  it("reports closed outcome instead of recorded notice when answering an expired approval request", async () => {
+    installDom();
+    const i18n = createI18n();
+    let answered = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        const method = init?.method ?? "GET";
+        if (method === "GET" && url.pathname.endsWith("/inbox")) {
+          return json({
+            contractVersion: CONTRACT_VERSION,
+            workspaceId: wksId,
+            unreadCount: 0,
+            items: [],
+          });
+        }
+        if (method === "GET" && url.pathname === "/api/v1/approval-requests") {
+          return json({
+            contractVersion: CONTRACT_VERSION,
+            items: answered
+              ? []
+              : [
+                  {
+                    requestId: "apr_00000000000000000000000001",
+                    operationId: "opr_00000000000000000000000001",
+                    taskRef: taskId,
+                    taskTitle: "Release checklist",
+                    requestedDueOn: "2027-02-21",
+                    currentDueOn: "2027-01-31",
+                    delayDays: 21,
+                    requester: "Alice",
+                    dueAt: "2027-01-07T09:00:00.000Z",
+                  },
+                ],
+          });
+        }
+        if (
+          method === "POST" &&
+          url.pathname ===
+            "/api/v1/approval-requests/apr_00000000000000000000000001/answer"
+        ) {
+          answered = true;
+          return json({
+            contractVersion: CONTRACT_VERSION,
+            status: "closed",
+            result: "expired",
+          });
+        }
+        return json({}, 404);
+      }),
+    );
+
+    const controller = createWorkbenchView({
+      mode: "inbox",
+      workspaceId: wksId,
+      locale: "en",
+      t: (key, params) => i18n.t(key as never, params),
+      onOpenTask: vi.fn(),
+    });
+    const doc = document as unknown as Document;
+    doc.body.appendChild(controller.element);
+
+    await waitFor(
+      () =>
+        controller.element.querySelector(
+          '[data-approval-approve="apr_00000000000000000000000001"]',
+        ) !== null,
+      "pending approval request",
+    );
+
+    (
+      controller.element.querySelector(
+        '[data-approval-approve="apr_00000000000000000000000001"]',
+      ) as HTMLButtonElement
+    ).click();
+
+    await waitFor(
+      () => controller.element.querySelector("[data-workbench-notice]") !== null,
+      "closed notice",
+    );
+    const notice =
+      controller.element.querySelector("[data-workbench-notice]")
+        ?.textContent ?? "";
+    expect(notice).toBe("This approval request has already expired.");
+    expect(notice).not.toContain("Approval recorded");
+    controller.destroy();
+  });
+
   it("restores and purges trash items only when the server grants permission", async () => {
     installDom();
     const i18n = createI18n();

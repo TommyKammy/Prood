@@ -1,4 +1,18 @@
 import {
+  CONTRACT_VERSION,
+  type AnswerApprovalRequestBody,
+  type AnswerApprovalRequestResponse,
+  type CreateDueChangeRequestBody,
+  type DueChangeCalendarState,
+  type DueChangeRequestDto,
+  type DueChangeRequestResponse,
+  type DueChangeRequestStatus,
+  type ListApprovalRequestsResponse,
+  type ListDueChangeRequestsResponse,
+  type PendingApprovalRequestDto,
+  type WithdrawDueChangeRequestBody,
+} from "@prood/contracts";
+import {
   aggregateApprovalAnswers,
   canReadProject,
   canWriteProjectTasks,
@@ -6,13 +20,17 @@ import {
   canonicalCancelOperationFingerprint,
   canonicalExecuteCommandFingerprint,
   fromWorkflowApprovalResult,
+  isValidEntityId,
   isValidTaskDateRange,
   isValidWorkflowApprovalAnswer,
   isValidWorkflowApprovalId,
   isValidWorkflowApprovalMode,
   normalizeApprovalAssignees,
+  normalizeIdempotencyKey,
+  parseIssueKey,
   toWorkflowApprovalResult,
   type ApprovalOperationId,
+  type AuditActorContext,
   type ProjectId,
   type TaskApprovalId,
   type TaskApprovalStatus,
@@ -51,6 +69,7 @@ import {
   resolveActorProjectRole,
   resolveTaskEffectiveProject,
 } from "../work-helpers.js";
+import { fail, type WorkUseCaseResult } from "./shared.js";
 
 export const DEFAULT_APPROVAL_STEP_IDS = ["manager"] as const;
 export const APPROVAL_DECISION_EVENT_TYPE = "approval.decision.committed";
@@ -2085,13 +2104,19 @@ export function createWorkflowApprovalUseCases(
                 return saveAndReturn({ status: "canceled", replayed: true });
               }
 
+              const approvals = await repos.workflowApprovals.listByOperation(
+                workspaceId,
+                operation.id,
+              );
               const foundApproval =
-                await repos.workflowApprovals.findByOperationStep(
-                  workspaceId,
-                  operation.id,
-                  primaryStepId,
-                  1,
-                );
+                approvals.length > 0
+                  ? approvals[approvals.length - 1]!
+                  : await repos.workflowApprovals.findByOperationStep(
+                      workspaceId,
+                      operation.id,
+                      primaryStepId,
+                      1,
+                    );
               const approval = foundApproval
                 ? await repos.workflowApprovals.lockByWorkspaceAndId(
                     workspaceId,
@@ -2945,6 +2970,823 @@ export function createWorkflowApprovalUseCases(
           recordedAt: row.recordedAtMs,
         }));
       });
+    },
+
+    // U-01 HTTP-facing due-change request & approval endpoints ----------------
+
+    async requestDueChange(
+      actor: AuditActorContext,
+      taskRef: string,
+      input: CreateDueChangeRequestBody,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<DueChangeRequestResponse>> {
+      if (!isPlainRecord(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        typeof input.requestedDueOn !== "string" ||
+        parseIsoCalendarDateUtcMs(input.requestedDueOn) === null
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (input.reason !== undefined && typeof input.reason !== "string") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const reason = typeof input.reason === "string" ? input.reason.trim() : "";
+      if (reason.length > 2000) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      let idempotencyKey: string | null = null;
+      if (input.idempotencyKey !== undefined) {
+        if (typeof input.idempotencyKey !== "string") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+        if (!idempotencyKey) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+
+      const actorUserId = actor.userId;
+      if (!actorUserId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+
+      const buildDto = async (
+        repos: TransactionRepositories,
+        operation: ApprovalOperationRecord,
+        nowMs: number,
+      ): Promise<DueChangeRequestDto> => {
+        const approvals = await repos.workflowApprovals.listByOperation(
+          operation.workspaceId,
+          operation.id,
+        );
+        const approval =
+          approvals.length > 0 ? approvals[approvals.length - 1]! : null;
+        const reflections = await repos.workflowCommands.listReflections(
+          operation.workspaceId,
+          operation.id,
+        );
+        const cmdResults = await repos.workflowCommands.listResultsByOperation(
+          operation.workspaceId,
+          operation.id,
+        );
+
+        const calendarReflected = [...reflections]
+          .reverse()
+          .find((r) => r.target === "calendar" && r.status === "reflected");
+        const calendar: DueChangeCalendarState = calendarReflected
+          ? {
+              status: "reflected",
+              ...(calendarReflected.reference !== null
+                ? { reference: calendarReflected.reference }
+                : {}),
+            }
+          : { status: "pending" };
+
+        const applyRefused = cmdResults.some((r) => {
+          if (r.commandType !== "apply") return false;
+          try {
+            const parsed = JSON.parse(r.outcomeJson) as { status?: string };
+            return parsed.status === "refused";
+          } catch {
+            return false;
+          }
+        });
+
+        const hasRejected = approvals.some((a) => a.status === "rejected");
+        const hasExpired = approvals.some(
+          (a) =>
+            a.status === "expired" ||
+            (a.status === "pending" &&
+              a.dueAtMs !== null &&
+              a.dueAtMs !== undefined &&
+              nowMs >= a.dueAtMs),
+        );
+        const hasCancelled = approvals.some((a) => a.status === "cancelled");
+        const latestApproved = approval?.status === "approved";
+
+        let status: DueChangeRequestStatus;
+        if (hasRejected) {
+          status = "rejected";
+        } else if (hasExpired) {
+          status = "expired";
+        } else if (operation.state === "canceled" || hasCancelled) {
+          status = "canceled";
+        } else if (
+          operation.state === "stale" ||
+          (latestApproved && operation.state !== "committed" && applyRefused)
+        ) {
+          status = "notApplied";
+        } else if (operation.state === "committed") {
+          status = "applied";
+        } else if (latestApproved) {
+          status = "approved";
+        } else {
+          status = "pending";
+        }
+
+        const updatedAt =
+          approval && approval.updatedAt > operation.updatedAt
+            ? approval.updatedAt
+            : operation.updatedAt;
+
+        return {
+          operationId: operation.id,
+          taskRef: operation.taskId,
+          requestedDueOn: operation.requestedDueOn,
+          previousDueOn: operation.previousDueOn,
+          status,
+          calendar,
+          approvalRequestId: approval ? approval.id : null,
+          requesterUserId: operation.requesterUserId,
+          createdAt: operation.createdAt,
+          updatedAt,
+        };
+      };
+
+      const resolveTaskForActor = async (
+        repos: TransactionRepositories,
+      ): Promise<
+        | {
+            ok: true;
+            workspaceId: WorkspaceId;
+            projectId: ProjectId;
+            task: NonNullable<Awaited<ReturnType<typeof repos.tasks.findById>>>;
+            canWrite: boolean;
+          }
+        | { ok: false; result: WorkUseCaseResult<never> }
+      > => {
+        const trimmedRef = taskRef.trim();
+        let taskId: TaskPublicId | null = null;
+        if (isValidEntityId("tsk", trimmedRef)) {
+          taskId = trimmedRef as TaskPublicId;
+        } else if (options?.workspaceId) {
+          const parsedKey = parseIssueKey(trimmedRef);
+          if (parsedKey) {
+            const byKey = await repos.issueKeys.findTaskIdByWorkspaceKey(
+              options.workspaceId,
+              parsedKey.prefix,
+              parsedKey.number,
+            );
+            taskId = byKey ?? null;
+          }
+        }
+        if (!taskId) {
+          return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+        }
+        const task = await repos.tasks.findById(taskId);
+        if (!task || task.deletedAt !== null) {
+          return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+        }
+        if (options?.workspaceId && task.workspaceId !== options.workspaceId) {
+          return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+        }
+        const membership = await repos.memberships.findByWorkspaceAndUser(
+          task.workspaceId,
+          actorUserId,
+        );
+        if (!membership) {
+          return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+        }
+        const resolved = await resolveTaskEffectiveProject(repos, task);
+        if (!resolved || resolved.project.workspaceId !== task.workspaceId) {
+          return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+        }
+        const role = await resolveActorProjectRole(
+          repos,
+          actorUserId,
+          resolved.project,
+        );
+        if (!canReadProject(role)) {
+          return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+        }
+        return {
+          ok: true,
+          workspaceId: task.workspaceId,
+          projectId: resolved.project.id,
+          task,
+          canWrite: canWriteProjectTasks(role),
+        };
+      };
+
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          return await runMutatingTx<
+            WorkUseCaseResult<DueChangeRequestResponse>
+          >(async (repos) => {
+            const loaded = await resolveTaskForActor(repos);
+            if (!loaded.ok) {
+              return { result: loaded.result, mutated: false };
+            }
+            if (!loaded.canWrite) {
+              return {
+                result: fail(403, "FORBIDDEN", "error.forbidden"),
+                mutated: false,
+              };
+            }
+            const { workspaceId, projectId, task } = loaded;
+            const nowDate = deps.clock.now();
+            const nowMs = nowDate.getTime();
+            const nowIso = nowDate.toISOString();
+
+            const idempotencyOp = `due-change.request:${workspaceId}`;
+            const fingerprint = JSON.stringify({
+              taskId: task.id,
+              requestedDueOn: input.requestedDueOn,
+              reason,
+            });
+
+            if (idempotencyKey) {
+              const existing = await repos.idempotency.findByKey(
+                actorUserId,
+                idempotencyOp,
+                idempotencyKey,
+              );
+              if (existing) {
+                if (existing.requestFingerprint !== fingerprint) {
+                  return {
+                    result: fail(
+                      409,
+                      "IDEMPOTENCY_CONFLICT",
+                      "error.conflict",
+                    ),
+                    mutated: false,
+                  };
+                }
+                const saved = JSON.parse(existing.responseJson) as {
+                  operationId: ApprovalOperationId;
+                };
+                const existingOp =
+                  await repos.approvalOperations.findByWorkspaceAndId(
+                    workspaceId,
+                    saved.operationId,
+                  );
+                if (!existingOp) {
+                  return {
+                    result: fail(404, "NOT_FOUND", "error.notFound"),
+                    mutated: false,
+                  };
+                }
+                const dto = await buildDto(repos, existingOp, nowMs);
+                return {
+                  result: {
+                    ok: true,
+                    data: {
+                      contractVersion: CONTRACT_VERSION,
+                      request: dto,
+                      idempotentReplay: true,
+                    },
+                  },
+                  mutated: false,
+                };
+              }
+            }
+
+            if (!isValidTaskDateRange(task.startOn, input.requestedDueOn)) {
+              return {
+                result: fail(400, "VALIDATION_ERROR", "error.validation"),
+                mutated: false,
+              };
+            }
+
+            const wsSettings =
+              await repos.workspaceSettings.findByWorkspaceId(workspaceId);
+            const timeZone = wsSettings?.timezone ?? "UTC";
+            const delayDays = computeDelayDays(
+              task.dueOn,
+              input.requestedDueOn,
+              nowDate,
+              timeZone,
+            );
+            const operationId: ApprovalOperationId =
+              deps.idGenerator.next("opr");
+            const operation = await repos.approvalOperations.create({
+              id: operationId,
+              workspaceId,
+              taskId: task.id,
+              purpose: "change-due-date",
+              requesterUserId: actorUserId,
+              previousDueOn: task.dueOn,
+              requestedDueOn: input.requestedDueOn,
+              reason,
+              subjectContentVersion: task.subjectContentVersion ?? 1,
+              createdAt: nowIso,
+            });
+            const eventId = deps.idGenerator.next("evt");
+            await repos.outbox.append({
+              id: deps.idGenerator.next("out"),
+              eventId,
+              schemaVersion: 1,
+              workspaceId,
+              projectId,
+              eventType: DUE_CHANGE_REQUESTED_EVENT_TYPE,
+              action: "operation.open",
+              outcome: "succeeded",
+              actorUserId,
+              actorType: actor.actorType,
+              channel: actor.channel,
+              targetType: "operation",
+              targetId: operation.id,
+              reasonCode: null,
+              payload: {
+                operationId: operation.id,
+                taskId: task.id,
+                previousDueOn: task.dueOn,
+                requestedDueOn: input.requestedDueOn,
+                subjectContentVersion: operation.subjectContentVersion,
+                delayDays,
+              },
+              occurredAt: nowIso,
+            });
+            const deliveryPayload: WorkflowOperationRequestedPayload = {
+              tenantId: workspaceId,
+              operationId: operation.id,
+              resourceType: "task",
+              resourceId: task.id,
+              previousSubject: task.dueOn ?? "",
+              requestedSubject: input.requestedDueOn,
+              subjectContentVersion: operation.subjectContentVersion,
+              delayDays,
+            };
+            await repos.workflowDeliveries.enqueue({
+              id: deps.idGenerator.next("wfd"),
+              workspaceId,
+              eventId,
+              eventType: OPERATION_REQUESTED_DELIVERY_EVENT_TYPE,
+              payloadJson: JSON.stringify(deliveryPayload),
+              createdAt: nowIso,
+            });
+
+            if (idempotencyKey) {
+              const inserted = await repos.idempotency.createIfAbsent({
+                actorUserId,
+                operation: idempotencyOp,
+                idempotencyKey,
+                requestFingerprint: fingerprint,
+                workspaceId,
+                projectId,
+                targetType: "operation",
+                targetId: operation.id,
+                responseJson: JSON.stringify({ operationId: operation.id }),
+                createdAt: nowIso,
+              });
+              if (!inserted) {
+                throw Object.assign(new Error("Idempotency race"), {
+                  code: "UNIQUE_VIOLATION",
+                });
+              }
+            }
+
+            const dto = await buildDto(repos, operation, nowMs);
+            return {
+              result: {
+                ok: true,
+                data: {
+                  contractVersion: CONTRACT_VERSION,
+                  request: dto,
+                  idempotentReplay: false,
+                },
+              },
+              mutated: true,
+            };
+          });
+        } catch (error) {
+          if (isUniqueViolationError(error) && attempt < 2) {
+            continue;
+          }
+          throw error;
+        }
+      }
+
+      return fail(409, "CONFLICT", "error.conflict");
+    },
+
+    async listTaskDueChangeRequests(
+      actor: AuditActorContext,
+      taskRef: string,
+      options?: { workspaceId?: WorkspaceId },
+    ): Promise<WorkUseCaseResult<ListDueChangeRequestsResponse>> {
+      const actorUserId = actor.userId;
+      if (!actorUserId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      return runRead(async (repos) => {
+        const trimmedRef = taskRef.trim();
+        let taskId: TaskPublicId | null = null;
+        if (isValidEntityId("tsk", trimmedRef)) {
+          taskId = trimmedRef as TaskPublicId;
+        } else if (options?.workspaceId) {
+          const parsedKey = parseIssueKey(trimmedRef);
+          if (parsedKey) {
+            const byKey = await repos.issueKeys.findTaskIdByWorkspaceKey(
+              options.workspaceId,
+              parsedKey.prefix,
+              parsedKey.number,
+            );
+            taskId = byKey ?? null;
+          }
+        }
+        if (!taskId) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const task = await repos.tasks.findById(taskId);
+        if (!task || task.deletedAt !== null) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (options?.workspaceId && task.workspaceId !== options.workspaceId) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const membership = await repos.memberships.findByWorkspaceAndUser(
+          task.workspaceId,
+          actorUserId,
+        );
+        if (!membership) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const resolved = await resolveTaskEffectiveProject(repos, task);
+        if (!resolved || resolved.project.workspaceId !== task.workspaceId) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const role = await resolveActorProjectRole(
+          repos,
+          actorUserId,
+          resolved.project,
+        );
+        if (!canReadProject(role)) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        const nowMs = deps.clock.now().getTime();
+        const ops = await repos.approvalOperations.listByTask(
+          task.workspaceId,
+          task.id,
+        );
+        // Newest first per U-01 §3.
+        const newestFirst = [...ops].reverse();
+        const items: DueChangeRequestDto[] = [];
+        for (const operation of newestFirst) {
+          const approvals = await repos.workflowApprovals.listByOperation(
+            operation.workspaceId,
+            operation.id,
+          );
+          const approval =
+            approvals.length > 0 ? approvals[approvals.length - 1]! : null;
+          const reflections = await repos.workflowCommands.listReflections(
+            operation.workspaceId,
+            operation.id,
+          );
+          const cmdResults =
+            await repos.workflowCommands.listResultsByOperation(
+              operation.workspaceId,
+              operation.id,
+            );
+          const calendarReflected = [...reflections]
+            .reverse()
+            .find((r) => r.target === "calendar" && r.status === "reflected");
+          const calendar: DueChangeCalendarState = calendarReflected
+            ? {
+                status: "reflected",
+                ...(calendarReflected.reference !== null
+                  ? { reference: calendarReflected.reference }
+                  : {}),
+              }
+            : { status: "pending" };
+          const applyRefused = cmdResults.some((r) => {
+            if (r.commandType !== "apply") return false;
+            try {
+              const parsed = JSON.parse(r.outcomeJson) as { status?: string };
+              return parsed.status === "refused";
+            } catch {
+              return false;
+            }
+          });
+          const hasRejected = approvals.some((a) => a.status === "rejected");
+          const hasExpired = approvals.some(
+            (a) =>
+              a.status === "expired" ||
+              (a.status === "pending" &&
+                a.dueAtMs !== null &&
+                a.dueAtMs !== undefined &&
+                nowMs >= a.dueAtMs),
+          );
+          const hasCancelled = approvals.some((a) => a.status === "cancelled");
+          const latestApproved = approval?.status === "approved";
+
+          let status: DueChangeRequestStatus;
+          if (hasRejected) {
+            status = "rejected";
+          } else if (hasExpired) {
+            status = "expired";
+          } else if (operation.state === "canceled" || hasCancelled) {
+            status = "canceled";
+          } else if (
+            operation.state === "stale" ||
+            (latestApproved &&
+              operation.state !== "committed" &&
+              applyRefused)
+          ) {
+            status = "notApplied";
+          } else if (operation.state === "committed") {
+            status = "applied";
+          } else if (latestApproved) {
+            status = "approved";
+          } else {
+            status = "pending";
+          }
+
+          const updatedAt =
+            approval && approval.updatedAt > operation.updatedAt
+              ? approval.updatedAt
+              : operation.updatedAt;
+
+          items.push({
+            operationId: operation.id,
+            taskRef: operation.taskId,
+            requestedDueOn: operation.requestedDueOn,
+            previousDueOn: operation.previousDueOn,
+            status,
+            calendar,
+            approvalRequestId: approval ? approval.id : null,
+            requesterUserId: operation.requesterUserId,
+            createdAt: operation.createdAt,
+            updatedAt,
+          });
+        }
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            items,
+          },
+        };
+      });
+    },
+
+    async withdrawDueChangeRequest(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      operationId: string,
+      input: WithdrawDueChangeRequestBody,
+    ): Promise<WorkUseCaseResult<DueChangeRequestResponse>> {
+      const actorUserId = actor.userId;
+      if (!actorUserId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      if (!isPlainRecord(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      let commandId: string;
+      if (input.idempotencyKey !== undefined) {
+        if (typeof input.idempotencyKey !== "string") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        const normalized = normalizeIdempotencyKey(input.idempotencyKey);
+        if (!normalized) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        commandId = normalized;
+      } else {
+        commandId = `withdraw:${operationId}`;
+      }
+
+      const precheck = await runRead(async (repos) => {
+        const membership = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          actorUserId,
+        );
+        if (!membership) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const op = await repos.approvalOperations.findByWorkspaceAndId(
+          workspaceId,
+          operationId,
+        );
+        if (!op) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (op.requesterUserId !== actorUserId) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const approvals = await repos.workflowApprovals.listByOperation(
+          workspaceId,
+          operationId,
+        );
+        const nowMs = deps.clock.now().getTime();
+        if (
+          op.state === "stale" ||
+          approvals.some(
+            (a) =>
+              a.status === "rejected" ||
+              a.status === "expired" ||
+              (a.status === "pending" &&
+                a.dueAtMs !== null &&
+                a.dueAtMs !== undefined &&
+                nowMs >= a.dueAtMs),
+          )
+        ) {
+          return fail(409, "CONFLICT", "error.conflict");
+        }
+        return { ok: true as const, data: op };
+      });
+      if (!precheck.ok) {
+        return precheck;
+      }
+
+      const outcome = await this.cancelOperation({
+        tenantId: workspaceId,
+        actor: actorUserId,
+        commandId,
+        operationId,
+        reason: "withdrawn",
+      });
+      if (outcome.status === "alreadyCommitted") {
+        return fail(409, "CONFLICT", "error.conflict");
+      }
+      if (outcome.status === "rejected") {
+        if (outcome.reason === "not_found") {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (outcome.reason === "forbidden") {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        return fail(409, "CONFLICT", "error.conflict");
+      }
+
+      const listed = await this.listTaskDueChangeRequests(
+        actor,
+        precheck.data.taskId,
+        { workspaceId },
+      );
+      if (!listed.ok) {
+        return listed;
+      }
+      const found = listed.data.items.find(
+        (item) => item.operationId === operationId,
+      );
+      if (!found) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      return {
+        ok: true,
+        data: {
+          contractVersion: CONTRACT_VERSION,
+          request: found,
+        },
+      };
+    },
+
+    async listPendingApprovalRequests(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+    ): Promise<WorkUseCaseResult<ListApprovalRequestsResponse>> {
+      const actorUserId = actor.userId;
+      if (!actorUserId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      return runRead(async (repos) => {
+        const membership = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          actorUserId,
+        );
+        if (!membership) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const nowDate = deps.clock.now();
+        const nowMs = nowDate.getTime();
+        const wsSettings =
+          await repos.workspaceSettings.findByWorkspaceId(workspaceId);
+        const timeZone = wsSettings?.timezone ?? "UTC";
+
+        const pending = await repos.workflowApprovals.listPendingAssignedForUser(
+          workspaceId,
+          actorUserId,
+          nowMs,
+        );
+        const items: PendingApprovalRequestDto[] = [];
+        for (const approval of pending) {
+          if (!approval.operationId) continue;
+          const operation =
+            await repos.approvalOperations.findByWorkspaceAndId(
+              workspaceId,
+              approval.operationId,
+            );
+          if (!operation || operation.state !== "open") continue;
+          const task = await repos.tasks.findById(operation.taskId);
+          if (
+            !task ||
+            task.workspaceId !== workspaceId ||
+            task.deletedAt !== null
+          ) {
+            continue;
+          }
+          const resolved = await resolveTaskEffectiveProject(repos, task);
+          if (!resolved || resolved.project.workspaceId !== workspaceId) {
+            continue;
+          }
+          const role = await resolveActorProjectRole(
+            repos,
+            actorUserId,
+            resolved.project,
+          );
+          if (!canReadProject(role)) continue;
+
+          const requesterUser = await repos.users.findById(
+            operation.requesterUserId,
+          );
+          const delayDays = computeDelayDays(
+            operation.previousDueOn,
+            operation.requestedDueOn,
+            nowDate,
+            timeZone,
+          );
+          items.push({
+            requestId: approval.id,
+            operationId: operation.id,
+            taskRef: task.id,
+            taskTitle: task.title,
+            requestedDueOn: operation.requestedDueOn,
+            currentDueOn: task.dueOn,
+            delayDays,
+            requester:
+              requesterUser?.displayName ||
+              requesterUser?.email ||
+              operation.requesterUserId,
+            dueAt:
+              approval.dueAtMs !== null && approval.dueAtMs !== undefined
+                ? new Date(approval.dueAtMs).toISOString()
+                : null,
+          });
+        }
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            items,
+          },
+        };
+      });
+    },
+
+    async answerPendingApprovalRequest(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      requestId: string,
+      input: AnswerApprovalRequestBody,
+    ): Promise<WorkUseCaseResult<AnswerApprovalRequestResponse>> {
+      const actorUserId = actor.userId;
+      if (!actorUserId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      if (!isPlainRecord(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (input.answer !== "approve" && input.answer !== "reject") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      let requestKey: string;
+      if (input.requestKey !== undefined) {
+        if (typeof input.requestKey !== "string") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        const normalized = normalizeIdempotencyKey(input.requestKey);
+        if (!normalized) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        requestKey = normalized;
+      } else {
+        requestKey = deps.idGenerator.next("evt");
+      }
+
+      const outcome = await this.answerApproval({
+        workspaceId,
+        actorUserId,
+        requestId,
+        answer: input.answer,
+        requestKey,
+      });
+
+      if (outcome.status === "denied") {
+        if (outcome.reason === "invalid_request") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (outcome.reason === "not_found") {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        return fail(403, "FORBIDDEN", "error.forbidden");
+      }
+      if (outcome.status === "conflict") {
+        return fail(409, "CONFLICT", "error.conflict");
+      }
+      return {
+        ok: true,
+        data: {
+          contractVersion: CONTRACT_VERSION,
+          status: outcome.status,
+          ...("result" in outcome ? { result: outcome.result } : {}),
+          ...("replayed" in outcome ? { replayed: outcome.replayed } : {}),
+        },
+      };
     },
   };
 }

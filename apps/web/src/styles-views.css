@@ -1901,6 +1901,47 @@ dialog.prood-search-dialog::backdrop {
   color: var(--prood-danger);
 }
 
+.prood-due-change-region {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.7rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 6px;
+  background: var(--prood-surface-subtle);
+}
+
+.prood-due-change-status {
+  margin: 0;
+  font-weight: 600;
+}
+
+.prood-due-change-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.prood-approval-request-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.prood-approval-request-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.7rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 6px;
+  background: var(--prood-surface-subtle);
+  border-inline-start: 3px solid var(--prood-warning);
+}
+
 .prood-comment-form,
 .prood-comment-edit,
 .prood-approval-request,

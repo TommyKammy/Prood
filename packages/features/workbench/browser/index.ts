@@ -1,11 +1,14 @@
 import type {
+  AnswerApprovalRequestResponse,
   HomeSummaryResponse,
   InboxItemDto,
   InboxItemResponse,
   InboxListResponse,
+  ListApprovalRequestsResponse,
   MarkAllInboxReadResponse,
   MarkInboxReadResponse,
   MyTasksResponse,
+  PendingApprovalRequestDto,
   ProjectDto,
   PurgeTrashResponse,
   RestoreTrashResponse,
@@ -146,7 +149,11 @@ async function request<T>(
 type ModeData =
   | { mode: "home"; home: HomeSummaryResponse }
   | { mode: "my-tasks"; myTasks: MyTasksResponse }
-  | { mode: "inbox"; inbox: InboxListResponse }
+  | {
+      mode: "inbox";
+      inbox: InboxListResponse;
+      approvalRequests: PendingApprovalRequestDto[];
+    }
   | { mode: "trash"; trash: TrashListResponse };
 
 const MODE_TITLE_KEYS: Record<WorkbenchMode, string> = {
@@ -263,8 +270,22 @@ class WorkbenchController implements WorkbenchViewController {
       return res.ok ? { ok: true, data: { mode, myTasks: res.data } } : res;
     }
     if (mode === "inbox") {
-      const res = await request<InboxListResponse>(`${base}/inbox`);
-      return res.ok ? { ok: true, data: { mode, inbox: res.data } } : res;
+      const wsQuery = `?workspaceId=${encodeURIComponent(this.opts.workspaceId)}`;
+      const [inboxRes, approvalRes] = await Promise.all([
+        request<InboxListResponse>(`${base}/inbox`),
+        request<ListApprovalRequestsResponse>(`/api/v1/approval-requests${wsQuery}`),
+      ]);
+      if (!inboxRes.ok) {
+        return inboxRes;
+      }
+      return {
+        ok: true,
+        data: {
+          mode,
+          inbox: inboxRes.data,
+          approvalRequests: approvalRes.ok ? approvalRes.data.items : [],
+        },
+      };
     }
     const res = await request<TrashListResponse>(`${base}/trash`);
     return res.ok ? { ok: true, data: { mode, trash: res.data } } : res;
@@ -378,7 +399,9 @@ class WorkbenchController implements WorkbenchViewController {
   private renderData(data: ModeData): Array<Node | null> {
     if (data.mode === "home") return this.renderHome(data.home);
     if (data.mode === "my-tasks") return this.renderMyTasks(data.myTasks);
-    if (data.mode === "inbox") return this.renderInbox(data.inbox);
+    if (data.mode === "inbox") {
+      return this.renderInbox(data.inbox, data.approvalRequests);
+    }
     return this.renderTrash(data.trash);
   }
 
@@ -633,7 +656,10 @@ class WorkbenchController implements WorkbenchViewController {
     ];
   }
 
-  private renderInbox(data: InboxListResponse): Array<Node | null> {
+  private renderInbox(
+    data: InboxListResponse,
+    approvalRequests: PendingApprovalRequestDto[],
+  ): Array<Node | null> {
     const items =
       this.inboxFilter === "unread"
         ? data.items.filter((item) => item.readAt === null)
@@ -686,6 +712,24 @@ class WorkbenchController implements WorkbenchViewController {
         }),
         readAll,
       ),
+      approvalRequests.length > 0
+        ? el(
+            "section",
+            {
+              cls: "prood-workbench-section",
+              attrs: { "data-inbox-approval-requests": true },
+            },
+            el("h2", {
+              cls: "prood-view-subtitle",
+              text: this.opts.t("workbench.inbox.approvalsTitle"),
+            }),
+            el(
+              "ul",
+              { cls: "prood-approval-request-list" },
+              ...approvalRequests.map((item) => this.approvalRequestRow(item)),
+            ),
+          )
+        : null,
       this.section(
         this.opts.t("workbench.inbox.title"),
         items.map((item) => this.inboxRow(item)),
@@ -696,6 +740,116 @@ class WorkbenchController implements WorkbenchViewController {
         ),
       ),
     ];
+  }
+
+  private approvalRequestRow(item: PendingApprovalRequestDto): HTMLElement {
+    return el(
+      "li",
+      {
+        cls: "prood-approval-request-item",
+        attrs: {
+          "data-approval-request-id": item.requestId,
+          "data-approval-operation-id": item.operationId,
+        },
+      },
+      el(
+        "div",
+        { cls: "prood-inbox-item-head" },
+        el("h3", { cls: "prood-inbox-item-title", text: item.taskTitle }),
+      ),
+      el("p", {
+        cls: "prood-count",
+        text: this.opts.t("workbench.inbox.approvalDueDates", {
+          current: item.currentDueOn ?? "—",
+          requested: item.requestedDueOn,
+        }),
+      }),
+      el("p", {
+        cls: "prood-count",
+        text: this.opts.t("workbench.inbox.approvalRequester", {
+          name: item.requester,
+        }),
+      }),
+      el(
+        "div",
+        { cls: "prood-workbench-row" },
+        el("button", {
+          cls: "prood-btn-primary prood-btn-compact",
+          text: this.opts.t("workbench.inbox.approvalApprove"),
+          attrs: { "data-approval-approve": item.requestId },
+          disabled: this.busy,
+          on: {
+            click: () => void this.answerApprovalRequest(item, "approve"),
+          },
+        }),
+        el("button", {
+          cls: "prood-btn-secondary prood-btn-compact",
+          text: this.opts.t("workbench.inbox.approvalReject"),
+          attrs: { "data-approval-reject": item.requestId },
+          disabled: this.busy,
+          on: {
+            click: () => void this.answerApprovalRequest(item, "reject"),
+          },
+        }),
+      ),
+    );
+  }
+
+  private async answerApprovalRequest(
+    item: PendingApprovalRequestDto,
+    answer: "approve" | "reject",
+  ): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.error = "";
+    this.notice = "";
+    this.render();
+    const requestKey =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? `req_${crypto.randomUUID()}`
+        : `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const wsQuery = `?workspaceId=${encodeURIComponent(this.opts.workspaceId)}`;
+    const result = await request<AnswerApprovalRequestResponse>(
+      `/api/v1/approval-requests/${encodeURIComponent(item.requestId)}/answer${wsQuery}`,
+      "POST",
+      { answer, requestKey },
+    );
+    if (this.destroyed) return;
+    this.busy = false;
+    if (!result.ok) {
+      this.error = this.alertMessage(result);
+      this.render();
+      return;
+    }
+    if (this.data?.mode === "inbox") {
+      this.data = {
+        ...this.data,
+        approvalRequests: this.data.approvalRequests.filter(
+          (entry) => entry.requestId !== item.requestId,
+        ),
+      };
+    }
+    if (result.data.status === "closed") {
+      const closedKey =
+        result.data.result === "expired"
+          ? "workbench.inbox.approvalClosedExpired"
+          : result.data.result === "canceled"
+            ? "workbench.inbox.approvalClosedCanceled"
+            : result.data.result === "approved"
+              ? "workbench.inbox.approvalClosedApproved"
+              : result.data.result === "rejected"
+                ? "workbench.inbox.approvalClosedRejected"
+                : "workbench.inbox.approvalClosed";
+      this.notice = this.opts.t(closedKey);
+    } else {
+      this.notice = this.opts.t(
+        answer === "approve"
+          ? "workbench.inbox.approvalApproved"
+          : "workbench.inbox.approvalRejected",
+      );
+    }
+    this.render();
+    await this.load(true);
   }
 
   private inboxRow(item: InboxItemDto): HTMLElement {

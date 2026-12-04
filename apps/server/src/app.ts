@@ -6,6 +6,7 @@ import {
   createIdentityUseCases,
   createRealtimeUseCases,
   createWorkUseCases,
+  createWorkflowApprovalUseCases,
   isEmailVerificationRequiredError,
   isUserDisabledError,
   type AttachmentStoragePort,
@@ -18,6 +19,7 @@ import {
   type McpTokenVerifier,
   type RealtimeHub,
   type UnitOfWork,
+  type WorkflowApprovalUseCases,
 } from "@prood/application";
 import { createDashboardUseCases } from "@prood/feature-dashboard/server";
 import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
@@ -80,6 +82,11 @@ export interface AppDeps {
   attachmentStorage?: AttachmentStoragePort;
   attachmentMaxBytes?: number;
   noteMaxBytes?: number;
+  /**
+   * Optional pre-constructed workflow approval use cases so contract tests and
+   * embedded workers can share the same instance (and fault hooks) as the HTTP app.
+   */
+  workflowApprovals?: WorkflowApprovalUseCases;
 }
 
 /**
@@ -192,6 +199,16 @@ export function createApp(deps: AppDeps): Hono {
               : {}),
           })
         : null;
+    const workflowApprovalUseCases =
+      deps.workflowApprovals ??
+      (hasCoreDeps
+        ? createWorkflowApprovalUseCases({
+            uow: deps.uow!,
+            idGenerator: deps.idGenerator!,
+            clock: deps.clock,
+            realtimeHub: deps.realtimeHub,
+          })
+        : null);
 
     async function recordAuthFailure(
       path: string,
@@ -486,6 +503,7 @@ export function createApp(deps: AppDeps): Hono {
 
     registerCollaborationRoutes(api, {
       workUseCases,
+      workflowApprovalUseCases,
       requireSessionWithCore,
       resolveActorOrRespond,
     });

@@ -2578,4 +2578,106 @@ describe("Board, List and TaskPane review regression guards", () => {
       pane.destroy();
     }
   });
+
+  it("does not loop syncFromServer when an already-applied due-change request differs from a manually edited due date", async () => {
+    const win = installDom();
+    const project = makeProject(prjAId, "Due Change Project", [
+      { id: stsATodo, projectId: prjAId, name: "To Do", category: "todo", position: 0 },
+    ]);
+    const editedTask = task("tsk_00000000000000000000000098", "a", {
+      projectId: prjAId,
+      effectiveProjectId: prjAId,
+      statusId: stsATodo,
+      title: "Edited After Apply",
+      dueOn: "2027-03-01",
+      version: 4,
+    });
+    let taskGets = 0;
+    let dueChangeGets = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        if (url.pathname === `/api/v1/tasks/${editedTask.id}`) {
+          taskGets += 1;
+          return jsonRes({ contractVersion: CONTRACT_VERSION, task: editedTask });
+        }
+        if (url.pathname === `/api/v1/tasks/${editedTask.id}/due-change-requests`) {
+          dueChangeGets += 1;
+          return jsonRes({
+            contractVersion: CONTRACT_VERSION,
+            items: [
+              {
+                operationId: "opr_00000000000000000000000001",
+                taskRef: editedTask.id,
+                requestedDueOn: "2027-02-21",
+                previousDueOn: "2027-01-31",
+                status: "applied",
+                calendar: { status: "reflected", reference: "cal-1" },
+                approvalRequestId: "apr_00000000000000000000000001",
+                requesterUserId: "usr_00000000000000000000000001",
+                createdAt: "2027-01-04T09:00:00.000Z",
+                updatedAt: "2027-01-04T10:00:00.000Z",
+              },
+            ],
+          });
+        }
+        if (url.pathname === `/api/v1/tasks/${editedTask.id}/approvals`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, approvals: [] });
+        }
+        if (url.pathname === `/api/v1/tasks/${editedTask.id}/dependencies`) {
+          return jsonRes({
+            contractVersion: CONTRACT_VERSION,
+            blockers: [],
+            blocking: [],
+          });
+        }
+        if (url.pathname === `/api/v1/tasks/${editedTask.id}/attachments`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, attachments: [] });
+        }
+        if (url.pathname === `/api/v1/projects/${prjAId}/tasks`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, tasks: [editedTask] });
+        }
+        if (url.pathname === `/api/v1/projects/${prjAId}/members`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, members: [] });
+        }
+        if (url.pathname === `/api/v1/tasks/${editedTask.id}/timeline`) {
+          return jsonRes({
+            contractVersion: CONTRACT_VERSION,
+            items: [],
+            nextCursor: null,
+          });
+        }
+        return jsonRes({}, 404);
+      }),
+    );
+
+    const pane = new TaskPaneController({
+      taskId: editedTask.id,
+      project,
+      projects: [project],
+      i18n: createI18n(),
+      canWrite: true,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.replaceChildren(pane.element);
+    try {
+      await vi.waitFor(() => {
+        expect(
+          pane.element.querySelector("[data-due-change-status]")?.textContent,
+        ).toBe("Due date updated and reflected to the calendar");
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(taskGets).toBe(1);
+      expect(dueChangeGets).toBe(1);
+    } finally {
+      pane.destroy();
+    }
+  });
 });
