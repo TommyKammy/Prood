@@ -1,6 +1,6 @@
 # Prood Deployment, Encrypted Backup, Restore & Disaster Recovery Runbook
 
-This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, and post-disaster event-ID reconciliation (updated through Stage 4 `23a`, schema v26).
+This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and Stage 4 monitoring/recovery procedures (updated through Stage 4 `PR 27`, schema v30).
 
 ---
 
@@ -41,6 +41,8 @@ Backup archives contain **all** Prood persistence tables, including `users`, `au
    - Maintain an offline break-glass copy of:
      - `PROOD_BACKUP_KEY_FILE` (or backup passphrase)
      - `PROOD_AUTH_SECRET`
+     - `PROOD_AI_ENCRYPTION_KEY` (required in `NODE_ENV=production` to decrypt `workspace_ai_settings.api_key_encrypted`)
+     - `PROOD_SMTP_HOST`, `PROOD_SMTP_USER`, `PROOD_SMTP_PASS` (when SMTP notifications are enabled)
      - `PROOD_DRAFLOW_SERVICE_TOKEN` and `PROOD_RETRACED_API_TOKEN`
 3. **File Permissions & Transport**:
    - Backup CLI writes archives atomically with `0600` permissions and removes temporary staging files even on error.
@@ -50,7 +52,7 @@ Backup archives contain **all** Prood persistence tables, including `users`, `au
 
 ## 3. Online Backup Procedures
 
-Always record **App Version**, **Schema Version** (`MAX(version)` from `prood_schema_migrations`, currently `v26`), and **UTC Timestamp** alongside each backup bundle.
+Always record **App Version**, **Schema Version** (`MAX(version)` from `prood_schema_migrations`, currently `v30`), and **UTC Timestamp** alongside each backup bundle.
 
 ### 3.1 SQLite Online Backup (with Pre-Rotated Backup `epoch`)
 
@@ -219,3 +221,45 @@ Attachment binary payloads live outside the database in either:
 3. **Post-Restore Consistency Check**:
    - After restoring both the DB (including `prood restore finalize`) and the attachment storage directory/bucket, verify that every active row (`SELECT id, storage_key, sha256 FROM attachments WHERE upload_status = 'ready' AND deleted_at IS NULL`) resolves in storage and matches its recorded `sha256`.
    - Any extra objects written after the DB backup point without a matching DB row are safely reclaimed by the worker's periodic unregistered-object sweep after `PROOD_ATTACHMENT_UPLOAD_GRACE_SECONDS` (default 3600 s).
+
+---
+
+## 8. Stage 4 Monitoring Metrics, Alert Thresholds & Fault Recovery Runbook (PR 27)
+
+All Stage 4 external integrations (Draflow automation, cron/due-date schedules, SMTP email notifications, OpenAI-compatible AI gateway, and Retraced audit delivery) execute **strictly outside core Prood DB transactions** and expose a unified operational snapshot via `worker.getMetrics()` (`ProodWorkerMetrics`).
+
+### 8.1 Unified Worker & Subsystem Metrics (`ProodWorkerMetrics`)
+
+| Subsystem | Metric Field | Healthy Baseline | Warning / Page Threshold | Operational Meaning |
+|---|---|---|---|---|
+| **Retraced Outbox** | `outbox.pending`, `outbox.expiredLeases`, `outbox.failed` | `failed = 0`, `expiredLeases = 0` | `pending > 500` for >5m or `failed > 0` | Retraced sink unreachable or retry budget (`PROOD_WORKER_MAX_OUTBOX_ATTEMPTS=25`) exhausted |
+| **Draflow Automation** | `automation.pending`, `automation.expiredLeases`, `counters.automationFailed` | `pending` drains within seconds | `pending > 100` for >5m or `expiredLeases > 0` | Draflow unreachable, token mismatch, or worker crashed mid-dispatch |
+| **Scheduled Jobs** | `schedules.due`, `schedules.leased`, `counters.scheduleJobsFailed` | `due = 0` after tick | `due > 0` for >2m or `counters.scheduleJobsFailed` rising | Schedule worker stalled or failing (`schedules.due` counts enabled overdue jobs whose lease is unset or expired) |
+| **SMTP Notifications** | `email.pending`, `email.digestPending`, `email.failed`, `email.bounced`, `email.suppressed` | `failed = 0`, `pending` drains cleanly | `pending > 200` for >5m or `failed > 0` | SMTP relay outage, credential error (`535`), or hard bounce spike |
+| **AI Gateway** | `ai.inFlight`, `ai.expiredInFlight`, `ai.failed`, `ai.timeout`, `ai.budgetExceeded`, `ai.totalTokens`, `ai.estimatedCostMicros` | `expiredInFlight = 0` | `expiredInFlight > 0` or sudden spike in `timeout` / `failed` / `budgetExceeded` | Upstream LiteLLM/local LLM latency, outage, crashed in-flight request, or exhausted workspace monthly cap |
+
+### 8.2 Fault Isolation Guarantees (Zero Core Business Downtime)
+
+During any combination of Draflow, SMTP, AI Gateway, or Retraced outages:
+- Core task CRUD, status transitions, comments, approvals, Nobita note CRUD, full-text search, MCP reads/writes, and SSE realtime **continue operating at 100% availability** because all external calls happen outside DB transactions.
+- Failed or throttled AI calls return deterministic `503 SERVICE_UNAVAILABLE` / `429 BUDGET_EXCEEDED` / `429 RATE_LIMITED` responses and never mutate source tasks, source notes, or `automation_rules`.
+
+### 8.3 Subsystem Fault Recovery Playbooks
+
+1. **Draflow Outage / Callback Replay / Publication Drift**:
+   - Pending `automation_deliveries` retry automatically once Draflow recovers; `(event_id, rule_id)` and `automation_receipts` enforce exactly-once side-effect application on callback replay.
+   - If publication returns `409 CONFLICT` (revision/review mismatch) or `422 HTTP_GRANT_DRIFT` (credential grant changed), re-run Phase 9 `preview` and re-confirm Phase 10 `publish` after checking `PROOD_DRAFLOW_OPERATOR_URL`.
+2. **Scheduled Job Worker Crash / Misfire**:
+   - Leases expire automatically (`lease_expires_at`); surviving workers reclaim due jobs without duplicates because `scheduled_job_runs` enforces `UNIQUE(job_id, slot_key)`.
+   - Jobs configured with `misfire_policy = 'fire_once'` fire at most once for the latest missed slot; `skip` advances cleanly to the next future slot.
+3. **SMTP Outage / Hard Bounce Recovery**:
+   - Transient SMTP failures (`4xx` / network timeouts) back off exponentially and drain automatically on relay recovery; `535` authentication errors never mark recipients as bounced.
+   - Recipients auto-stopped by a `5xx` hard bounce (`delivery_stopped = true`) can be inspected and re-enabled by a workspace admin once the mailbox is fixed.
+   - Before every send, the worker re-checks workspace/project read authorization and task existence, suppressing revoked items (`notification.email.suppressed`) with zero data leakage.
+4. **AI Gateway Outage / Budget Exhaustion / Crashed `in_progress` Slot**:
+   - If the server crashes mid-LLM call, the workspace's `in_progress` reservation automatically expires after `timeout_ms + 30s` (`lease_expires_at`), preventing permanent workspace lockouts.
+   - Operators can inspect stale leases via `ai.expiredInFlight` (`SELECT id, workspace_id, created_at, lease_expires_at FROM ai_execution_logs WHERE outcome = 'in_progress' AND lease_expires_at <= '<now_iso>'`) and mark abandoned rows `failed` if needed for clean accounting.
+   - Monthly caps (`monthly_budget_micros` / `monthly_token_limit`) reset automatically at day 1 `00:00:00` in the workspace's IANA timezone, or can be adjusted immediately by a workspace admin via `PATCH /api/v1/workspaces/:workspaceId/ai/settings`.
+   - Always preserve `PROOD_AI_ENCRYPTION_KEY` across restarts/restores; rotating or losing it requires admins to re-enter workspace AI API keys (`PATCH .../ai/settings`).
+5. **Retraced Audit Outage**:
+   - `outbox_events` buffers all `schedule.*`, `task.*`, `automation.*`, `approval.*`, `notification.email.*`, `note.*`, and `ai.*` events durably in the primary DB and replays them idempotently (`external_id = event_id`) once Retraced returns.

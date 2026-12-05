@@ -21,6 +21,8 @@
     "test:retraced:postgres": "PROOD_TEST_DB=postgres vitest run --project retraced-integration",
     "test:mailpit:sqlite": "PROOD_TEST_DB=sqlite vitest run --project mailpit-integration",
     "test:mailpit:postgres": "PROOD_TEST_DB=postgres vitest run --project mailpit-integration",
+    "test:stage4-exit:sqlite": "PROOD_TEST_DB=sqlite vitest run --project stage4-exit-integration",
+    "test:stage4-exit:postgres": "PROOD_TEST_DB=postgres vitest run --project stage4-exit-integration",
     "test:e2e:sqlite": "PROOD_TEST_DB=sqlite playwright test",
     "test:e2e:postgres": "PROOD_TEST_DB=postgres playwright test",
     "admin": "node apps/server/dist/index.js admin",

@@ -2556,6 +2556,18 @@ export interface AiUsageTotals {
   readonly executionCount: number;
 }
 
+export interface AiExecutionStats {
+  readonly inFlight: number;
+  readonly expiredInFlight: number;
+  readonly succeeded: number;
+  readonly failed: number;
+  readonly denied: number;
+  readonly budgetExceeded: number;
+  readonly timeout: number;
+  readonly totalTokens: number;
+  readonly estimatedCostMicros: number;
+}
+
 export interface AiRepository {
   findSettings(
     workspaceId: WorkspaceId,
@@ -2594,6 +2606,7 @@ export interface AiRepository {
     workspaceId: WorkspaceId,
     sinceIso: string,
   ): Promise<AiUsageTotals>;
+  getExecutionStats?(nowIso: string): Promise<AiExecutionStats>;
 }
 
 export interface TransactionRepositories {
