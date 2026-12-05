@@ -1,6 +1,6 @@
 # Prood Deployment, Encrypted Backup, Restore & Disaster Recovery Runbook
 
-This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, and post-disaster event-ID reconciliation for **Stage 2 (Initial Release, schema v12)**.
+This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, and post-disaster event-ID reconciliation (updated through Stage 4 `23a`, schema v26).
 
 ---
 
@@ -50,7 +50,7 @@ Backup archives contain **all** Prood persistence tables, including `users`, `au
 
 ## 3. Online Backup Procedures
 
-Always record **App Version**, **Schema Version** (`MAX(version)` from `prood_schema_migrations`, currently `v12`), and **UTC Timestamp** alongside each backup bundle.
+Always record **App Version**, **Schema Version** (`MAX(version)` from `prood_schema_migrations`, currently `v26`), and **UTC Timestamp** alongside each backup bundle.
 
 ### 3.1 SQLite Online Backup (with Pre-Rotated Backup `epoch`)
 
@@ -82,7 +82,8 @@ What `pnpm backup postgres` guarantees:
 
 ### 3.3 Co-Backing Up External Ledgers (Draflow & Retraced)
 
-- **Draflow Ledger DB**: When Draflow automation is enabled (`PROOD_DRAFLOW_URL`), back up Draflow's persistent ledger database at the same checkpoint window (and encrypt it under the same key custody policy) so `automation_deliveries` / `automation_receipts` (`run`, `event`, `rule`) align cleanly on restore.
+- **Draflow Ledger DB**: When Draflow automation is enabled (`PROOD_DRAFLOW_URL` or `PROOD_DRAFLOW_OPERATOR_URL`), back up Draflow's persistent ledger database (SQLite ledger file or shared PostgreSQL ledger DB) at the same checkpoint window and encrypt it under the same key custody policy so Prood's `automation_rules` (`draflow_workflow_id`, `draflow_revision`), `automation_deliveries` (`event_id`, `rule_id`, `run_id`), `automation_receipts`, and `workflow_deliveries` align cleanly on restore.
+  - On restore into a new host/environment, restore the Draflow ledger DB alongside the Prood DB, run Draflow's restore marker (`mark-restored` / ledger restore finalization) before starting Draflow workers, and verify operator visibility via `PROOD_DRAFLOW_OPERATOR_URL` (`/operator/`).
 - **Retraced Audit Store**: Back up Retraced's internal PostgreSQL/Elasticsearch storage according to the Retraced deployment specification. Prood treats Retraced as an idempotent external sink keyed by `external_id = outbox_events.event_id`.
 
 ---
@@ -156,7 +157,7 @@ pnpm restore finalize
 
 ## 5. Disaster Event-ID Reconciliation (Prood ↔ Retraced ↔ Draflow)
 
-Because Prood commits business mutations, `outbox_events` (`event_id`), and `automation_deliveries` (`event`, `rule`) in the same ACID database transaction, disaster recovery reconciliation is deterministic by `event_id`:
+Because Prood commits business mutations, `outbox_events` (`event_id`), and `automation_deliveries` (`event_id`, `rule_id`) in the same ACID database transaction, disaster recovery reconciliation is deterministic by `event_id`:
 
 ### 5.1 Reconciling Prood `outbox_events` with Retraced
 
@@ -178,16 +179,17 @@ Because Prood commits business mutations, `outbox_events` (`event_id`), and `aut
 
 ### 5.2 Reconciling Prood `automation_*` with Draflow Ledger DB
 
-1. Check Prood's `automation_deliveries` and `automation_receipts` against Draflow's restored ledger by `(event, rule, run)`:
+1. Check Prood's `automation_deliveries` and `automation_receipts` against Draflow's restored ledger by `(event_id, rule_id, run_id)` (schema v26+):
    ```sql
-   SELECT d.workspace, d.project, d.event, d.rule, d.run, d.reason, r.result, r.decision
+   SELECT d.workspace_id, d.project_id, d.event_id, d.rule_id, d.run_id, d.reason, r.result_json, r.decision
    FROM automation_deliveries d
    LEFT JOIN automation_receipts r
-     ON r.event = d.event AND r.rule = d.rule
+     ON r.event_id = d.event_id AND r.rule_id = d.rule_id
    ORDER BY d.created_at DESC;
    ```
-2. **Unacknowledged Deliveries (`d.run IS NULL AND d.reason IS NULL`)**: Once `prood-worker` resumes, leased deliveries retry against Draflow using the same `(event, rule)` idempotency identity.
-3. **Completed Receipts (`r.run IS NOT NULL`)**: `automation_receipts` retains `(workspace, run)` and `(event, rule)` uniqueness across its independent retention window (30 days), preventing duplicate rule executions even if an automation callback is replayed after recovery.
+2. **Unacknowledged Deliveries (`d.run_id IS NULL AND d.reason IS NULL`)**: Once `prood-worker` resumes, leased deliveries retry against Draflow using the same `(event_id, rule_id)` idempotency identity.
+3. **Completed Receipts (`r.run_id IS NOT NULL`)**: `automation_receipts` retains `(workspace_id, run_id)` and `(event_id, rule_id)` uniqueness across its independent retention window (30 days), preventing duplicate rule executions even if an automation callback is replayed after recovery.
+4. **Published Rules & Draflow Revisions**: Compare `automation_rules` (`workspace_id`, `project_id`, `rule_id`, `revision`, `draflow_workflow_id`, `draflow_revision`, `draflow_review_digest`) against Draflow's active publications via `PROOD_DRAFLOW_OPERATOR_URL` before resuming edits; any drift is safely surfaced as `409 CONFLICT` (revision/review mismatch) or `422 HTTP_GRANT_DRIFT` (credential grant mismatch) on the next publication attempt.
 
 ---
 

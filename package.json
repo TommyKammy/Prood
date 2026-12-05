@@ -39,6 +39,7 @@
     "@prood/feature-task-timeline": "workspace:*",
     "@prood/feature-workbench": "workspace:*",
     "@prood/integration-better-auth": "workspace:*",
+    "@prood/integration-draflow": "workspace:*",
     "@prood/integration-fastmcp": "workspace:*",
     "@prood/integration-retraced": "workspace:*",
     "@prood/integration-storage": "workspace:*",

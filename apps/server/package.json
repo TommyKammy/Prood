@@ -24,6 +24,7 @@
     "@prood/feature-dashboard": "workspace:*",
     "@prood/feature-knowledge": "workspace:*",
     "@prood/integration-better-auth": "workspace:*",
+    "@prood/integration-draflow": "workspace:*",
     "@prood/integration-fastmcp": "workspace:*",
     "@prood/integration-retraced": "workspace:*",
     "@prood/integration-storage": "workspace:*",

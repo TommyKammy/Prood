@@ -3766,44 +3766,6 @@ export function createKyselyRepositories(
     return chunks;
   }
 
-  // v13 adds the retention timestamp columns. Legacy pre-v13 databases are
-  // still writable during rolling upgrades and old-schema contract tests, so
-  // detect the column once per transaction and omit it only when absent.
-  let automationCreatedAtColumn: boolean | undefined;  async function hasAutomationCreatedAtColumn(): Promise<boolean> {
-    if (automationCreatedAtColumn !== undefined) {
-      return automationCreatedAtColumn;
-    }
-    if (driver === "postgres") {
-      const res = await runQuery(
-        () =>
-          sql<{ present: number }>`
-            SELECT 1 AS present
-            FROM information_schema.columns
-            WHERE table_schema = current_schema()
-              AND table_name = 'automation_deliveries'
-              AND column_name = 'created_at'
-            LIMIT 1
-          `.execute(executor),
-        mapError,
-        assertActive,
-      );
-      automationCreatedAtColumn = res.rows.length > 0;
-    } else {
-      const res = await runQuery(
-        () =>
-          sql<{ name: string }>`
-            PRAGMA table_info(automation_deliveries)
-          `.execute(executor),
-        mapError,
-        assertActive,
-      );
-      automationCreatedAtColumn = res.rows.some(
-        (row) => row.name === "created_at",
-      );
-    }
-    return automationCreatedAtColumn;
-  }
-
   const automation: TransactionRepositories["automation"] = {
     async rules(project) {
       const rows = await runQuery(
@@ -3811,38 +3773,74 @@ export function createKyselyRepositories(
           executor
             .selectFrom("automation_rules")
             .selectAll()
-            .where("project", "=", project)
-            .orderBy("rule")
+            .where("project_id", "=", project)
+            .orderBy("rule_id")
             .execute(),
         mapError,
         assertActive,
       );
       return rows.map((r) => ({
+        workspaceId: r.workspace_id as WorkspaceId,
         project,
-        rule: r.rule,
+        rule: r.rule_id,
         revision: r.revision,
-        delegation: r.delegation,
-        actor: r.actor as UserId,
+        delegation: r.delegation_revision,
+        actor: r.actor_user_id as UserId,
         enabled: !!r.enabled,
-        definition: JSON.parse(r.definition),
+        definition: JSON.parse(r.definition_json),
+        draflowWorkflowId: r.draflow_workflow_id,
+        draflowRevision: r.draflow_revision,
+        draflowReviewDigest: r.draflow_review_digest,
+        httpGrantCheckedAt: r.http_grant_checked_at,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
       }));
     },
     async save(rule, expected) {
-      const values = {
+      const nowIso = rule.updatedAt ?? new Date().toISOString();
+      const baseValues = {
         revision: rule.revision,
-        delegation: rule.delegation,
-        actor: rule.actor,
+        delegation_revision: rule.delegation,
+        actor_user_id: rule.actor,
         enabled: Number(rule.enabled),
-        definition: JSON.stringify(rule.definition),
+        definition_json: JSON.stringify(rule.definition),
+        draflow_workflow_id: rule.draflowWorkflowId ?? null,
+        draflow_revision: rule.draflowRevision ?? null,
+        draflow_review_digest: rule.draflowReviewDigest ?? null,
+        http_grant_checked_at: rule.httpGrantCheckedAt ?? null,
+        updated_at: nowIso,
       };
       if (!expected) {
+        let workspaceId = rule.workspaceId;
+        if (!workspaceId) {
+          const projectRow = await runQuery(
+            () =>
+              executor
+                .selectFrom("projects")
+                .select("workspace_id")
+                .where("id", "=", rule.project)
+                .executeTakeFirst(),
+            mapError,
+            assertActive,
+          );
+          if (!projectRow) {
+            return false;
+          }
+          workspaceId = projectRow.workspace_id as WorkspaceId;
+        }
         const row = await runQuery(
           () =>
             executor
               .insertInto("automation_rules")
-              .values({ ...values, project: rule.project, rule: rule.rule })
-              .onConflict((c) => c.columns(["project", "rule"]).doNothing())
-              .returning("rule")
+              .values({
+                ...baseValues,
+                workspace_id: workspaceId,
+                project_id: rule.project,
+                rule_id: rule.rule,
+                created_at: rule.createdAt ?? nowIso,
+              })
+              .onConflict((c) => c.columns(["project_id", "rule_id"]).doNothing())
+              .returning("rule_id")
               .executeTakeFirst(),
           mapError,
           assertActive,
@@ -3853,11 +3851,11 @@ export function createKyselyRepositories(
         () =>
           executor
             .updateTable("automation_rules")
-            .set(values)
-            .where("project", "=", rule.project)
-            .where("rule", "=", rule.rule)
+            .set(baseValues)
+            .where("project_id", "=", rule.project)
+            .where("rule_id", "=", rule.rule)
             .where("revision", "=", expected)
-            .returning("rule")
+            .returning("rule_id")
             .executeTakeFirst(),
         mapError,
         assertActive,
@@ -3865,29 +3863,24 @@ export function createKyselyRepositories(
       return !!row;
     },
     async enqueue(d, reason, createdAt = new Date().toISOString()) {
-      const supportsCreatedAt = await hasAutomationCreatedAtColumn();
       const values = {
-        workspace: d.organization,
-        project: d.project,
-        rule: d.rule,
-        event: d.event,
-        envelope: JSON.stringify(d),
+        workspace_id: d.organization,
+        project_id: d.project,
+        rule_id: d.rule,
+        event_id: d.event,
+        envelope_json: JSON.stringify(d),
         reason,
-        run: null,
-        token: null,
-        expires: null,
+        run_id: null,
+        lease_token: null,
+        lease_expires_at: null,
+        created_at: createdAt,
       };
       await runQuery(
         () =>
-          supportsCreatedAt
-            ? executor
-                .insertInto("automation_deliveries")
-                .values({ ...values, created_at: createdAt })
-                .execute()
-            : executor
-                .insertInto("automation_deliveries")
-                .values(values as never)
-                .execute(),
+          executor
+            .insertInto("automation_deliveries")
+            .values(values)
+            .execute(),
         mapError,
         assertActive,
       );
@@ -3898,12 +3891,14 @@ export function createKyselyRepositories(
           executor
             .selectFrom("automation_deliveries")
             .selectAll()
-            .where("workspace", "=", workspace)
-            .where("run", "is", null)
+            .where("workspace_id", "=", workspace)
+            .where("run_id", "is", null)
             .where("reason", "is", null)
-            .where((eb) => eb.or([eb("expires", "is", null), eb("expires", "<=", now)]))
-            .orderBy("event")
-            .orderBy("rule")
+            .where((eb) =>
+              eb.or([eb("lease_expires_at", "is", null), eb("lease_expires_at", "<=", now)]),
+            )
+            .orderBy("event_id")
+            .orderBy("rule_id")
             .limit(1)
             .$if(driver === "postgres", (q) => q.forUpdate().skipLocked())
             .executeTakeFirst(),
@@ -3915,27 +3910,27 @@ export function createKyselyRepositories(
         () =>
           executor
             .updateTable("automation_deliveries")
-            .set({ token, expires })
-            .where("event", "=", row.event)
-            .where("rule", "=", row.rule)
+            .set({ lease_token: token, lease_expires_at: expires })
+            .where("event_id", "=", row.event_id)
+            .where("rule_id", "=", row.rule_id)
             .execute(),
         mapError,
         assertActive,
       );
-      return JSON.parse(row.envelope);
+      return JSON.parse(row.envelope_json);
     },
     async confirm(d, token, run, now) {
       const row = await runQuery(
         () =>
           executor
             .updateTable("automation_deliveries")
-            .set({ run, token: null, expires: null })
-            .where("workspace", "=", d.organization)
-            .where("event", "=", d.event)
-            .where("rule", "=", d.rule)
-            .where("token", "=", token)
-            .where("expires", ">", now)
-            .returning("run")
+            .set({ run_id: run, lease_token: null, lease_expires_at: null })
+            .where("workspace_id", "=", d.organization)
+            .where("event_id", "=", d.event)
+            .where("rule_id", "=", d.rule)
+            .where("lease_token", "=", token)
+            .where("lease_expires_at", ">", now)
+            .returning("run_id")
             .executeTakeFirst(),
         mapError,
         assertActive,
@@ -3946,32 +3941,32 @@ export function createKyselyRepositories(
       let query = executor
         .selectFrom("automation_deliveries as d")
         .leftJoin("automation_receipts as a", (j) =>
-          j.onRef("a.event", "=", "d.event").onRef("a.rule", "=", "d.rule"),
+          j.onRef("a.event_id", "=", "d.event_id").onRef("a.rule_id", "=", "d.rule_id"),
         )
-        .select(["d.envelope", "d.reason", "d.run"])
-        .where("d.project", "=", project)
-        .where("a.run", "is", null);
-      if (rule) query = query.where("d.rule", "=", rule);
+        .select(["d.envelope_json", "d.reason", "d.run_id"])
+        .where("d.project_id", "=", project)
+        .where("a.run_id", "is", null);
+      if (rule) query = query.where("d.rule_id", "=", rule);
       if (task)
         query = query.where(
           driver === "postgres"
-            ? sql<string>`d.envelope::jsonb #>> '{proposal,task}'`
-            : sql<string>`json_extract(d.envelope,'$.proposal.task')`,
+            ? sql<string>`d.envelope_json::jsonb #>> '{proposal,task}'`
+            : sql<string>`json_extract(d.envelope_json,'$.proposal.task')`,
           "=",
           task,
         );
       return (
         await query
-          .leftJoin("outbox_events as e", "e.event_id", "d.event")
+          .leftJoin("outbox_events as e", "e.event_id", "d.event_id")
           .select("e.occurred_at as at")
-          .orderBy("d.event", "desc")
+          .orderBy("d.event_id", "desc")
           .limit(100)
           .execute()
       ).map((r) => {
-        const delivery = JSON.parse(r.envelope) as Record<string, unknown>;
+        const delivery = JSON.parse(r.envelope_json) as Record<string, unknown>;
         return {
           delivery: delivery as never,
-          run: r.run,
+          run: r.run_id,
           reason: r.reason,
           at:
             r.at ??
@@ -4007,6 +4002,7 @@ export function createKyselyRepositories(
           "automation.prepared",
           "automation.review",
           "automation.rule.publish",
+          "automation.rule.publish.denied",
           "automation.rule.stop",
         ]);
       if (sampleType) {
@@ -4051,11 +4047,11 @@ export function createKyselyRepositories(
         (
           await executor
             .selectFrom("automation_receipts")
-            .select("run")
-            .where("event", "=", event)
-            .where("rule", "=", rule)
+            .select("run_id")
+            .where("event_id", "=", event)
+            .where("rule_id", "=", rule)
             .executeTakeFirst()
-        )?.run ?? null
+        )?.run_id ?? null
       );
     },
     async confirmed(workspace, event, rule) {
@@ -4063,51 +4059,46 @@ export function createKyselyRepositories(
         (
           await executor
             .selectFrom("automation_deliveries")
-            .select("run")
-            .where("workspace", "=", workspace)
-            .where("event", "=", event)
-            .where("rule", "=", rule)
+            .select("run_id")
+            .where("workspace_id", "=", workspace)
+            .where("event_id", "=", event)
+            .where("rule_id", "=", rule)
             .executeTakeFirst()
-        )?.run ?? null
+        )?.run_id ?? null
       );
     },
     async receipt(workspace, run) {
       const row = await executor
         .selectFrom("automation_receipts")
-        .select(["result", "decision"])
-        .where("workspace", "=", workspace)
-        .where("run", "=", run)
+        .select(["result_json", "decision"])
+        .where("workspace_id", "=", workspace)
+        .where("run_id", "=", run)
         .executeTakeFirst();
-      return row ? { ...JSON.parse(row.result), decision: row.decision } : null;
+      return row ? { ...JSON.parse(row.result_json), decision: row.decision } : null;
     },
     async record(effect, createdAt = new Date().toISOString()) {
-      const supportsCreatedAt = await hasAutomationCreatedAtColumn();
       const values = {
-        workspace: effect.workspace,
-        run: effect.run,
-        event: effect.event,
-        rule: effect.rule,
-        result: JSON.stringify(effect),
+        workspace_id: effect.workspace,
+        run_id: effect.run,
+        event_id: effect.event,
+        rule_id: effect.rule,
+        result_json: JSON.stringify(effect),
         decision: null,
+        created_at: createdAt,
       };
-      await (supportsCreatedAt
-        ? executor
-            .insertInto("automation_receipts")
-            .values({ ...values, created_at: createdAt })
-            .executeTakeFirstOrThrow()
-        : executor
-            .insertInto("automation_receipts")
-            .values(values as never)
-            .executeTakeFirstOrThrow());
+      await executor
+        .insertInto("automation_receipts")
+        .values(values)
+        .executeTakeFirstOrThrow();
     },
     async decide(workspace, run, decision) {
       const row = await executor
         .updateTable("automation_receipts")
         .set({ decision })
-        .where("workspace", "=", workspace)
-        .where("run", "=", run)
+        .where("workspace_id", "=", workspace)
+        .where("run_id", "=", run)
         .where("decision", "is", null)
-        .returning("run")
+        .returning("run_id")
         .executeTakeFirst();
       return !!row;
     },
@@ -4116,9 +4107,11 @@ export function createKyselyRepositories(
         () =>
           executor
             .insertInto("automation_checks")
-            .values({ event: d.event, rule: d.rule, run, status })
-            .onConflict((c) => c.columns(["event", "rule", "run", "status"]).doNothing())
-            .returning("event")
+            .values({ event_id: d.event, rule_id: d.rule, run_id: run, status })
+            .onConflict((c) =>
+              c.columns(["event_id", "rule_id", "run_id", "status"]).doNothing(),
+            )
+            .returning("event_id")
             .executeTakeFirst(),
         mapError,
         assertActive,
@@ -4129,30 +4122,30 @@ export function createKyselyRepositories(
         () =>
           executor
             .selectFrom("automation_deliveries")
-            .select("envelope")
-            .where("workspace", "=", workspace)
-            .where("event", "=", event)
-            .where("rule", "=", rule)
+            .select("envelope_json")
+            .where("workspace_id", "=", workspace)
+            .where("event_id", "=", event)
+            .where("rule_id", "=", rule)
             .where("reason", "is", null)
             .executeTakeFirst(),
         mapError,
         assertActive,
       );
-      return row ? JSON.parse(row.envelope) : null;
+      return row ? JSON.parse(row.envelope_json) : null;
     },
     async lookup(workspace, run) {
       const row = await runQuery(
         () =>
           executor
             .selectFrom("automation_deliveries")
-            .select("envelope")
-            .where("workspace", "=", workspace)
-            .where("run", "=", run)
+            .select("envelope_json")
+            .where("workspace_id", "=", workspace)
+            .where("run_id", "=", run)
             .executeTakeFirst(),
         mapError,
         assertActive,
       );
-      return row ? JSON.parse(row.envelope) : null;
+      return row ? JSON.parse(row.envelope_json) : null;
     },
     async claimAny(token, now, expires) {
       const row = await runQuery(
@@ -4160,16 +4153,16 @@ export function createKyselyRepositories(
           let query = executor
             .selectFrom("automation_deliveries")
             .selectAll()
-            .where("run", "is", null)
+            .where("run_id", "is", null)
             .where("reason", "is", null)
             .where((eb) =>
-              eb.or([eb("expires", "is", null), eb("expires", "<=", now)]),
+              eb.or([eb("lease_expires_at", "is", null), eb("lease_expires_at", "<=", now)]),
             )
-            // Prefer untouched deliveries (expires IS NULL) and earlier retry
+            // Prefer untouched deliveries (lease_expires_at IS NULL) and earlier retry
             // deadlines so a deferred failing delivery cannot starve newer work.
-            .orderBy(sql`COALESCE(expires, '')`, "asc")
-            .orderBy("event")
-            .orderBy("rule")
+            .orderBy(sql`COALESCE(lease_expires_at, '')`, "asc")
+            .orderBy("event_id")
+            .orderBy("rule_id")
             .limit(1);
           if (driver === "postgres") {
             query = query.forUpdate().skipLocked();
@@ -4184,30 +4177,30 @@ export function createKyselyRepositories(
         () =>
           executor
             .updateTable("automation_deliveries")
-            .set({ token, expires })
-            .where("event", "=", row.event)
-            .where("rule", "=", row.rule)
+            .set({ lease_token: token, lease_expires_at: expires })
+            .where("event_id", "=", row.event_id)
+            .where("rule_id", "=", row.rule_id)
             .where((eb) =>
-              eb.or([eb("token", "is", null), eb("expires", "<=", now)]),
+              eb.or([eb("lease_token", "is", null), eb("lease_expires_at", "<=", now)]),
             )
             .execute(),
         mapError,
         assertActive,
       );
-      return JSON.parse(row.envelope);
+      return JSON.parse(row.envelope_json);
     },
     async releaseLease(d, token, nextAttemptAt = null) {
       const row = await runQuery(
         () =>
           executor
             .updateTable("automation_deliveries")
-            .set({ token: null, expires: nextAttemptAt })
-            .where("workspace", "=", d.organization)
-            .where("event", "=", d.event)
-            .where("rule", "=", d.rule)
-            .where("run", "is", null)
-            .where("token", "=", token)
-            .returning("event")
+            .set({ lease_token: null, lease_expires_at: nextAttemptAt })
+            .where("workspace_id", "=", d.organization)
+            .where("event_id", "=", d.event)
+            .where("rule_id", "=", d.rule)
+            .where("run_id", "is", null)
+            .where("lease_token", "=", token)
+            .returning("event_id")
             .executeTakeFirst(),
         mapError,
         assertActive,
@@ -4219,13 +4212,13 @@ export function createKyselyRepositories(
         () =>
           executor
             .updateTable("automation_deliveries")
-            .set({ token: null, expires: null, reason })
-            .where("workspace", "=", d.organization)
-            .where("event", "=", d.event)
-            .where("rule", "=", d.rule)
-            .where("run", "is", null)
-            .where("token", "=", token)
-            .returning("event")
+            .set({ lease_token: null, lease_expires_at: null, reason })
+            .where("workspace_id", "=", d.organization)
+            .where("event_id", "=", d.event)
+            .where("rule_id", "=", d.rule)
+            .where("run_id", "is", null)
+            .where("lease_token", "=", token)
+            .returning("event_id")
             .executeTakeFirst(),
         mapError,
         assertActive,
@@ -4243,11 +4236,11 @@ export function createKyselyRepositories(
             failed: number | string;
           }>`
             SELECT
-              COALESCE(SUM(CASE WHEN run IS NULL AND reason IS NULL AND token IS NULL THEN 1 ELSE 0 END), 0) AS pending,
-              COALESCE(SUM(CASE WHEN run IS NULL AND reason IS NULL AND token IS NOT NULL THEN 1 ELSE 0 END), 0) AS leased,
-              COALESCE(SUM(CASE WHEN run IS NULL AND reason IS NULL AND token IS NOT NULL AND expires IS NOT NULL AND expires <= ${nowIso} THEN 1 ELSE 0 END), 0) AS expired_leases,
-              COALESCE(SUM(CASE WHEN run IS NOT NULL THEN 1 ELSE 0 END), 0) AS confirmed,
-              COALESCE(SUM(CASE WHEN run IS NULL AND reason IS NOT NULL AND reason LIKE 'dispatch_failed:%' THEN 1 ELSE 0 END), 0) AS failed
+              COALESCE(SUM(CASE WHEN run_id IS NULL AND reason IS NULL AND lease_token IS NULL THEN 1 ELSE 0 END), 0) AS pending,
+              COALESCE(SUM(CASE WHEN run_id IS NULL AND reason IS NULL AND lease_token IS NOT NULL THEN 1 ELSE 0 END), 0) AS leased,
+              COALESCE(SUM(CASE WHEN run_id IS NULL AND reason IS NULL AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL AND lease_expires_at <= ${nowIso} THEN 1 ELSE 0 END), 0) AS expired_leases,
+              COALESCE(SUM(CASE WHEN run_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS confirmed,
+              COALESCE(SUM(CASE WHEN run_id IS NULL AND reason IS NOT NULL AND reason LIKE 'dispatch_failed:%' THEN 1 ELSE 0 END), 0) AS failed
             FROM automation_deliveries
           `.execute(executor),
         mapError,
@@ -4276,18 +4269,18 @@ export function createKyselyRepositories(
         driver === "postgres" ? sql`FOR UPDATE OF d SKIP LOCKED` : sql``;
       const candidateRes = await runQuery(
         () =>
-          sql<{ event: string; rule: string }>`
-            SELECT d.event, d.rule
+          sql<{ event_id: string; rule_id: string }>`
+            SELECT d.event_id, d.rule_id
             FROM automation_deliveries d
-            WHERE d.run IS NULL
+            WHERE d.run_id IS NULL
               AND d.created_at < ${beforeIso}
-              AND (d.token IS NULL OR d.expires IS NULL OR d.expires <= ${effectiveNow})
+              AND (d.lease_token IS NULL OR d.lease_expires_at IS NULL OR d.lease_expires_at <= ${effectiveNow})
               AND NOT EXISTS (
                 SELECT 1
                 FROM automation_receipts r
-                WHERE r.event = d.event AND r.rule = d.rule
+                WHERE r.event_id = d.event_id AND r.rule_id = d.rule_id
               )
-            ORDER BY d.created_at ASC, d.event ASC, d.rule ASC
+            ORDER BY d.created_at ASC, d.event_id ASC, d.rule_id ASC
             ${limitClause}
             ${lockClause}
           `.execute(executor),
@@ -4300,33 +4293,33 @@ export function createKyselyRepositories(
       let deletedCount = 0;
       for (const chunk of chunkPairs(candidateRes.rows)) {
         const pairs = sql.join(
-          chunk.map((row) => sql`(${row.event}, ${row.rule})`),
+          chunk.map((row) => sql`(${row.event_id}, ${row.rule_id})`),
           sql`, `,
         );
         await runQuery(
           () =>
             sql`
               DELETE FROM automation_checks
-              WHERE (event, rule) IN (${pairs})
+              WHERE (event_id, rule_id) IN (${pairs})
             `.execute(executor),
           mapError,
           assertActive,
         );
         const deleted = await runQuery(
           () =>
-            sql<{ event: string }>`
+            sql<{ event_id: string }>`
               DELETE FROM automation_deliveries
-              WHERE (event, rule) IN (${pairs})
-                AND run IS NULL
+              WHERE (event_id, rule_id) IN (${pairs})
+                AND run_id IS NULL
                 AND created_at < ${beforeIso}
-                AND (token IS NULL OR expires IS NULL OR expires <= ${effectiveNow})
+                AND (lease_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= ${effectiveNow})
                 AND NOT EXISTS (
                   SELECT 1
                   FROM automation_receipts r
-                  WHERE r.event = automation_deliveries.event
-                    AND r.rule = automation_deliveries.rule
+                  WHERE r.event_id = automation_deliveries.event_id
+                    AND r.rule_id = automation_deliveries.rule_id
                 )
-              RETURNING event
+              RETURNING event_id
             `.execute(executor),
           mapError,
           assertActive,
@@ -4349,11 +4342,11 @@ export function createKyselyRepositories(
       const limitClause = bounded === undefined ? sql`` : sql`LIMIT ${bounded}`;
       const candidateRes = await runQuery(
         () =>
-          sql<{ event: string; rule: string; run: string }>`
-            SELECT event, rule, run
+          sql<{ event_id: string; rule_id: string; run_id: string }>`
+            SELECT event_id, rule_id, run_id
             FROM automation_receipts
             WHERE created_at < ${beforeIso}
-            ORDER BY created_at ASC, event ASC, rule ASC
+            ORDER BY created_at ASC, event_id ASC, rule_id ASC
             ${limitClause}
           `.execute(executor),
         mapError,
@@ -4368,43 +4361,43 @@ export function createKyselyRepositories(
       // Safe order per chunk: receipts -> checks -> completed deliveries.
       for (const chunk of chunkPairs(candidateRes.rows)) {
         const pairs = sql.join(
-          chunk.map((row) => sql`(${row.event}, ${row.rule})`),
+          chunk.map((row) => sql`(${row.event_id}, ${row.rule_id})`),
           sql`, `,
         );
         const receiptsDeleted = await runQuery(
           () =>
-            sql<{ event: string }>`
+            sql<{ event_id: string }>`
               DELETE FROM automation_receipts
-              WHERE (event, rule) IN (${pairs})
+              WHERE (event_id, rule_id) IN (${pairs})
                 AND created_at < ${beforeIso}
-              RETURNING event
+              RETURNING event_id
             `.execute(executor),
           mapError,
           assertActive,
         );
         const checksDeleted = await runQuery(
           () =>
-            sql<{ event: string }>`
+            sql<{ event_id: string }>`
               DELETE FROM automation_checks
-              WHERE (event, rule) IN (${pairs})
-              RETURNING event
+              WHERE (event_id, rule_id) IN (${pairs})
+              RETURNING event_id
             `.execute(executor),
           mapError,
           assertActive,
         );
         const deliveriesDeleted = await runQuery(
           () =>
-            sql<{ event: string }>`
+            sql<{ event_id: string }>`
               DELETE FROM automation_deliveries
-              WHERE (event, rule) IN (${pairs})
-                AND run IS NOT NULL
+              WHERE (event_id, rule_id) IN (${pairs})
+                AND run_id IS NOT NULL
                 AND NOT EXISTS (
                   SELECT 1
                   FROM automation_receipts r
-                  WHERE r.event = automation_deliveries.event
-                    AND r.rule = automation_deliveries.rule
+                  WHERE r.event_id = automation_deliveries.event_id
+                    AND r.rule_id = automation_deliveries.rule_id
                 )
-              RETURNING event
+              RETURNING event_id
             `.execute(executor),
           mapError,
           assertActive,

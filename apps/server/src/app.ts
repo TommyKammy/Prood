@@ -14,6 +14,7 @@ import {
   type AuthPort,
   type Clock,
   type DatabaseHealthPort,
+  type DraflowPublicationPort,
   type IdGenerator,
   type McpHttpHandler,
   type McpTokenVerifier,
@@ -75,6 +76,7 @@ export interface AppDeps {
    * integration (Cloudflare Workers portability boundary).
    */
   auditLog?: AuditLogReaderPort;
+  draflowPublication?: DraflowPublicationPort;
   /**
    * Pure Web-Standard attachment storage port injected from the Node entrypoint
    * so `app.ts` never imports Node filesystem or S3 adapters directly.
@@ -151,6 +153,9 @@ export function createApp(deps: AppDeps): Hono {
           realtimeHub: deps.realtimeHub,
           auth,
           ...(deps.auditLog ? { auditLog: deps.auditLog } : {}),
+          ...(deps.draflowPublication
+            ? { draflowPublication: deps.draflowPublication }
+            : {}),
         })
       : null;
     const realtimeUseCases = hasCoreDeps

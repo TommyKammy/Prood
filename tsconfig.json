@@ -8,6 +8,7 @@
     { "path": "packages/persistence/sqlite" },
     { "path": "packages/persistence/postgres" },
     { "path": "packages/integrations/better-auth" },
+    { "path": "packages/integrations/draflow" },
     { "path": "packages/integrations/fastmcp" },
     { "path": "packages/integrations/retraced" },
     { "path": "packages/integrations/storage" },

@@ -7,6 +7,8 @@
 3. 対象、変更前後、スキップ理由、実行主体を確認して「委任して公開」を選びます。公開後に発生したイベントが対象です。一時停止すると以前の委任も失効します。
 4. タスクの履歴には人手・MCP・自動更新が、ルールの履歴には適用・スキップ・拒否や保留理由が表示されます。履歴のタスク名からそのタスクの履歴を開けます。操作を「維持」するか、公開時に許可した場合に「元に戻す」かを一度だけ選べます。別の人が編集したタスクは元に戻せません。
 
-Draflowとの接続には両方の対応版が必要です。既存の8.2ルールは準備専用です。Studioで公開した定義は明示的に `apply: true` を指定します。Proodがタスク変更、派生イベント、操作の受領記録を一緒に保存します。復旧時の再配送でも同一の操作は一度だけ適用します。送信結果が確定しない場合はDraflowの運用コンソールで照合してください。管理者向けの導線はProodサーバーの `PROOD_DRAFLOW_OPERATOR_URL` で接続できます。
+Draflowとの接続には両方の対応版が必要です（[ADR-0006](./adr-0006-stage4-draflow-phase9-10-and-schema.md) 参照）。既存の8.2ルールは準備専用です。Studioで公開した定義は明示的に `apply: true` を指定します。Proodがタスク変更、派生イベント、操作の受領記録を一緒に保存します。復旧時の再配送でも同一の操作は一度だけ適用します。送信結果が確定しない場合はDraflowの運用コンソールで照合してください。管理者向けの導線はProodサーバーの `PROOD_DRAFLOW_OPERATOR_URL` で接続できます。
 
-SQLiteとPostgreSQLは同じ移行9を使用します。ビルド後の `pnpm test:db:sqlite` と、テスト用 `DATABASE_URL` を指定した `pnpm test:db:postgres` で受領・再試行・補償・権限を検証できます。
+Phase 9–10 統合（`23a`）では、`PROOD_DRAFLOW_OPERATOR_URL` と `PROOD_DRAFLOW_SERVICE_TOKEN` が設定されている場合、ルール公開前に Draflow Operator API による影響差分確認（`preview` / `review` ダイジェスト）と HTTP 資格情報許可検査（`check_grants` / `releaseWithHttpGrants`）を実行します。古い改定・レビュー基準との競合は `409 CONFLICT`、HTTP 資格情報許可のドリフトは `422 HTTP_GRANT_DRIFT` として区別し、いずれも本番ルールを切り替えずに Prood Outbox / Retraced へ拒否監査を記録します。
+
+SQLiteとPostgreSQLはスキーマ v26（`automation_*` 列名統一済み）を使用します。ビルド後の `pnpm test:db:sqlite` と、テスト用 `DATABASE_URL` を指定した `pnpm test:db:postgres` で受領・再試行・補償・権限・Phase 9–10 公開検証を検証できます。

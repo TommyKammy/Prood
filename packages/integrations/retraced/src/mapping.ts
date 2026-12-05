@@ -252,6 +252,11 @@ const AUTOMATION_FIELD_MAPPINGS = [
   ["automation.cause", "cause"],
   ["automation.parentRun", "parentRun"],
   ["automation.taskId", "taskId"],
+  ["automation.workflowId", "workflowId"],
+  ["automation.draflowRevision", "draflowRevision"],
+  ["automation.reviewDigest", "reviewDigest"],
+  ["automation.grantStatus", "grantStatus"],
+  ["automation.driftKind", "driftKind"],
 ] as const;
 
 function buildAuditFields(

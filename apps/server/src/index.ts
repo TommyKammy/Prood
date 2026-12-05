@@ -26,6 +26,10 @@ import {
 } from "@prood/application";
 import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
+import {
+  createDraflowOperatorClientFromEnv,
+  resolveDraflowOperatorConsoleUrlFromEnv,
+} from "@prood/integration-draflow";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
 import {
   createRetracedAuditLogPort,
@@ -1446,18 +1450,13 @@ export async function startNodeServer(): Promise<void> {
     await db.close().catch(() => undefined);
   };
 
-  let operatorConsole: URL | undefined;
+  let operatorConsoleUrl: string | undefined;
+  let draflowPublication:
+    | ReturnType<typeof createDraflowOperatorClientFromEnv>
+    | undefined;
   try {
-    const operatorBase = process.env.PROOD_DRAFLOW_OPERATOR_URL;
-    operatorConsole = operatorBase ? new URL("/operator/", operatorBase) : undefined;
-    if (
-      operatorConsole &&
-      (!["https:", "http:"].includes(operatorConsole.protocol) ||
-        operatorConsole.username ||
-        operatorConsole.password)
-    ) {
-      throw new Error("Invalid Draflow operator URL");
-    }
+    operatorConsoleUrl = resolveDraflowOperatorConsoleUrlFromEnv(process.env);
+    draflowPublication = createDraflowOperatorClientFromEnv(process.env);
   } catch (error) {
     await closePreServeResources();
     throw error;
@@ -1537,7 +1536,8 @@ export async function startNodeServer(): Promise<void> {
   });
 
   const apiApp = createApp({
-    operatorConsole:operatorConsole?.href,
+    operatorConsole: operatorConsoleUrl,
+    ...(draflowPublication ? { draflowPublication } : {}),
     clock,
     dbHealth: db,
     auth,

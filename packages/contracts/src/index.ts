@@ -44,6 +44,7 @@ export type ApiErrorCode =
   | "UNSUPPORTED_MEDIA_TYPE"
   | "PAYLOAD_TOO_LARGE"
   | "INVALID_NOTE_MEDIA_REFERENCE"
+  | "HTTP_GRANT_DRIFT"
   | "INTERNAL_ERROR"
   | "SERVICE_UNAVAILABLE"
   | "AUDIT_UNAVAILABLE";
@@ -349,6 +350,7 @@ export interface ApiErrorResponse {
     code: ApiErrorCode;
     messageKey: string;
     currentVersion?: number;
+    details?: Record<string, unknown>;
   };
 }
 

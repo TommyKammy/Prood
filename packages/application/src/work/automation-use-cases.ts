@@ -8,6 +8,17 @@ import {
   type TaskField,
 } from "../automation.js";
 import {
+  compileRuleToDraflowWorkflow,
+  inspectDraflowWorkflowConstraints,
+  type DraflowWorkflowDocument,
+} from "../automation-compiler.js";
+import {
+  isDraflowPublicationError,
+  type DraflowHttpGrantIssue,
+  type DraflowHttpGrantReport,
+  type DraflowPublicationChange,
+} from "../draflow-publication.js";
+import {
   canManageProject,
   canReadProject,
   canWriteProjectTasks,
@@ -185,97 +196,556 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
         labels: Record<string, string>;
         enabled: boolean;
         definition: RuleDefinition;
+        draflowWorkflowId?: string | null;
+        draflowRevision?: number | null;
+        draflowReviewDigest?: string | null;
+        httpGrantCheckedAt?: string | null;
+        workflow?: DraflowWorkflowDocument;
+        draflow?: {
+          connected: boolean;
+          workflowId: string;
+          activeRevision?: number | null;
+          review?: string;
+          changes?: readonly DraflowPublicationChange[];
+          httpGrants?: DraflowHttpGrantReport;
+        };
       }>
     > {
-      return trackedUow.run(async (repos) => {
+      const op = command.op;
+      if (
+        !/^[A-Za-z0-9_-]{1,80}$/.test(rule) ||
+        typeof op !== "string" ||
+        !["preview", "check_grants", "publish", "stop"].includes(op) ||
+        Object.keys(command).some(
+          (k) =>
+            ![
+              "op",
+              "revision",
+              "definition",
+              "delegate",
+              "review",
+              "requireHttpGrants",
+              "compareActive",
+            ].includes(k),
+        ) ||
+        (command.review !== undefined &&
+          (typeof command.review !== "string" ||
+            !/^[a-f0-9]{64}$/.test(command.review))) ||
+        (command.requireHttpGrants !== undefined &&
+          typeof command.requireHttpGrants !== "boolean") ||
+        (command.compareActive !== undefined &&
+          typeof command.compareActive !== "boolean")
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      const stop = op === "stop";
+      const checkGrants = op === "check_grants";
+      const preview = op === "preview";
+
+      const recordPublishDenial = async (
+        workspaceId: WorkspaceId,
+        reasonCode: string,
+        payload: Record<string, unknown>,
+      ) => {
+        await trackedUow.run(async (repos) => {
+          await appendOutbox(repos, {
+            workspaceId,
+            projectId,
+            eventType: "automation.rule.publish.denied",
+            action: "automation." + op,
+            outcome: "denied",
+            actor,
+            targetType: "rule",
+            targetId: rule,
+            reasonCode,
+            payload: { rule, ...payload },
+          });
+        });
+      };
+
+      // Tx 1: Authorize, validate inputs & revision, and compile Draflow workflow
+      // graph without holding a DB transaction across external Draflow HTTP I/O.
+      const prepared = await trackedUow.run(async (repos) => {
         const project = await repos.projects.findById(projectId);
         if (
           !project ||
           !actor.userId ||
-          !canManageProject(await resolveActorProjectRole(repos, actor.userId, project))
-        )
-          return fail(404, "NOT_FOUND", "error.notFound");
-        if (!(await repos.projects.lockForTaskWrite(projectId)))
-          return fail(404, "NOT_FOUND", "error.notFound");
-        const op = command.op;
-        if (
-          !/^[A-Za-z0-9_-]{1,80}$/.test(rule) ||
-          typeof op !== "string" ||
-          !["preview", "publish", "stop"].includes(op) ||
-          Object.keys(command).some(
-            (k) => !["op", "revision", "definition", "delegate"].includes(k),
+          !canManageProject(
+            await resolveActorProjectRole(repos, actor.userId, project),
           )
-        )
-          return fail(400, "VALIDATION_ERROR", "error.validation");
-        const prior = (await repos.automation.rules(projectId)).find((r) => r.rule === rule);
+        ) {
+          return fail<never>(404, "NOT_FOUND", "error.notFound");
+        }
+        if (!(await repos.projects.lockForTaskWrite(projectId))) {
+          return fail<never>(404, "NOT_FOUND", "error.notFound");
+        }
+        const prior = (await repos.automation.rules(projectId)).find(
+          (r) => r.rule === rule,
+        );
         const expected = prior?.revision ?? 0;
-        if (command.revision !== expected) return fail(409, "CONFLICT", "error.conflict");
-        const stop = op === "stop";
-        if (stop && !prior) return fail(404, "NOT_FOUND", "error.notFound");
+        if (
+          (!checkGrants || command.revision !== undefined) &&
+          command.revision !== expected
+        ) {
+          if (op === "publish" || op === "stop") {
+            await appendOutbox(repos, {
+              workspaceId: project.workspaceId,
+              projectId,
+              eventType: "automation.rule.publish.denied",
+              action: "automation." + op,
+              outcome: "denied",
+              actor,
+              targetType: "rule",
+              targetId: rule,
+              reasonCode: "revision_conflict",
+              payload: {
+                rule,
+                revision: expected,
+                requestedRevision: command.revision,
+                driftKind: "revision_conflict",
+              },
+            });
+          }
+          return fail<never>(409, "CONFLICT", "error.conflict", {
+            currentVersion: expected,
+            details: {
+              driftKind: "revision_conflict",
+              currentRevision: expected,
+            },
+          });
+        }
+        if (stop && !prior) {
+          return fail<never>(404, "NOT_FOUND", "error.notFound");
+        }
         const definition = stop ? prior!.definition : parseRule(command.definition);
         if (
           !definition ||
           (!stop &&
             (command.delegate !== actor.userId ||
               !(await validCandidates(repos, project, definition))))
-        )
-          return fail(400, "VALIDATION_ERROR", "error.validation");
+        ) {
+          return fail<never>(400, "VALIDATION_ERROR", "error.validation");
+        }
+        let workflow: DraflowWorkflowDocument;
+        try {
+          workflow = compileRuleToDraflowWorkflow({
+            workspaceId: project.workspaceId,
+            projectId,
+            ruleId: rule,
+            definition,
+          });
+        } catch {
+          return fail<never>(400, "VALIDATION_ERROR", "error.validation");
+        }
+        const constraints = inspectDraflowWorkflowConstraints(workflow);
+        if (!constraints.valid) {
+          return fail<never>(400, "VALIDATION_ERROR", "error.validation");
+        }
+
         const delegate = stop ? prior!.actor : actor.userId;
         const visibleDelegate =
-          !stop || canReadProject(await resolveActorProjectRole(repos, delegate, project));
+          !stop ||
+          canReadProject(
+            await resolveActorProjectRole(repos, delegate, project),
+          );
         const delegateName = visibleDelegate
           ? ((await repos.users.findById(delegate))?.displayName ?? delegate)
           : delegate;
         const labels: Record<string, string> = {};
-        if (!stop)
-          for (const id of [definition.from, definition.to, definition.action.value]) {
+        if (!stop) {
+          for (const id of [
+            definition.from,
+            definition.to,
+            definition.action.value,
+          ]) {
             if (typeof id !== "string") continue;
-            if (isValidEntityId("usr", id))
+            if (isValidEntityId("usr", id)) {
               labels[id] = (await repos.users.findById(id))?.displayName ?? id;
-            if (isValidEntityId("sts", id))
+            }
+            if (isValidEntityId("sts", id)) {
               labels[id] = (await repos.statuses.findById(id))?.name ?? id;
+            }
           }
-        const data = {
-          project: projectId,
-          projectName: project.name,
-          labels,
-          rule,
-          revision: expected + 1,
-          delegate,
-          delegateName,
-          definition,
-          enabled: !stop,
+        }
+        return {
+          ok: true as const,
+          data: {
+            workspaceId: project.workspaceId,
+            projectName: project.name,
+            prior,
+            expected,
+            definition,
+            workflow,
+            delegate,
+            delegateName,
+            labels,
+          },
         };
-        if (op !== "preview") {
-          if (
-            !(await repos.automation.save(
-              {
-                ...data,
-                actor: delegate,
-                delegation:
-                  !prior || !prior.enabled || stop || prior.actor !== delegate
-                    ? data.revision
-                    : prior.delegation,
+      });
+
+      if (!prepared.ok) {
+        return prepared;
+      }
+
+      const {
+        workspaceId,
+        projectName,
+        prior,
+        expected,
+        definition,
+        workflow,
+        delegate,
+        delegateName,
+        labels,
+      } = prepared.data;
+      const baseData = {
+        project: projectId,
+        projectName,
+        labels,
+        rule,
+        revision: expected + 1,
+        delegate,
+        delegateName,
+        definition,
+        enabled: !stop,
+      };
+      const draflowPort = deps.draflowPublication;
+      const hasHttpRequest = Boolean(definition.httpRequest);
+
+      // Read-only Phase 9–10 preview / HTTP grant inspection (outside DB tx)
+      if (preview || checkGrants) {
+        if (!draflowPort) {
+          const unconfiguredIssues: DraflowHttpGrantIssue[] = hasHttpRequest
+            ? [
+                {
+                  workflowId: workflow.id,
+                  nodeId: "http_effect",
+                  method: definition.httpRequest!.method,
+                  destination: definition.httpRequest!.url,
+                  credentialRefs: definition.httpRequest!.credentialRef
+                    ? [definition.httpRequest!.credentialRef]
+                    : [],
+                  grantStatus: "unavailable",
+                },
+              ]
+            : [];
+          if (checkGrants && hasHttpRequest) {
+            return fail(422, "HTTP_GRANT_DRIFT", "error.httpGrantDrift", {
+              details: {
+                workflowId: workflow.id,
+                driftKind: "draflow_unconfigured",
+                issues: unconfiguredIssues,
               },
-              expected,
-            ))
+            });
+          }
+          return {
+            ok: true,
+            data: {
+              ...baseData,
+              workflow,
+              draflow: {
+                connected: false,
+                workflowId: workflow.id,
+                httpGrants: {
+                  workflowId: workflow.id,
+                  blocked: unconfiguredIssues.length > 0,
+                  issues: unconfiguredIssues,
+                },
+              },
+            },
+          };
+        }
+
+        try {
+          const compareActive =
+            command.compareActive !== undefined ? command.compareActive : true;
+          if (checkGrants) {
+            const httpGrants = await draflowPort.checkHttpGrants({
+              workspaceId,
+              workflow,
+              compareActive,
+            });
+            return {
+              ok: true,
+              data: {
+                ...baseData,
+                workflow,
+                draflow: {
+                  connected: true,
+                  workflowId: workflow.id,
+                  activeRevision: httpGrants.activeRevision ?? null,
+                  httpGrants,
+                },
+              },
+            };
+          }
+          const [comparison, httpGrants] = await Promise.all([
+            draflowPort.previewPublication({
+              workspaceId,
+              workflow,
+              compareActive,
+            }),
+            draflowPort.checkHttpGrants({
+              workspaceId,
+              workflow,
+              compareActive,
+            }),
+          ]);
+          return {
+            ok: true,
+            data: {
+              ...baseData,
+              workflow,
+              draflow: {
+                connected: true,
+                workflowId: comparison.workflowId,
+                activeRevision: comparison.activeRevision,
+                review: comparison.review,
+                changes: comparison.changes,
+                httpGrants,
+              },
+            },
+          };
+        } catch (error) {
+          if (isDraflowPublicationError(error)) {
+            if (error.kind === "unauthorized" || error.kind === "forbidden") {
+              return fail(403, "FORBIDDEN", "error.forbidden");
+            }
+            if (error.kind === "invalid_workflow") {
+              return fail(400, "VALIDATION_ERROR", "error.validation");
+            }
+            return fail(503, "SERVICE_UNAVAILABLE", "error.serviceUnavailable");
+          }
+          throw error;
+        }
+      }
+
+      // Phase 9–10 checked release against Draflow before switching production rule
+      let draflowWorkflowId: string | null =
+        stop ? (prior?.draflowWorkflowId ?? workflow.id) : workflow.id;
+      let draflowRevision: number | null = prior?.draflowRevision ?? null;
+      let draflowReviewDigest: string | null = prior?.draflowReviewDigest ?? null;
+      let httpGrantCheckedAt: string | null = prior?.httpGrantCheckedAt ?? null;
+      let grantStatusAudit = "not_checked";
+
+      if (!stop) {
+        if (!draflowPort) {
+          if (hasHttpRequest || command.requireHttpGrants === true) {
+            const issues: DraflowHttpGrantIssue[] = hasHttpRequest
+              ? [
+                  {
+                    workflowId: workflow.id,
+                    nodeId: "http_effect",
+                    method: definition.httpRequest!.method,
+                    destination: definition.httpRequest!.url,
+                    credentialRefs: definition.httpRequest!.credentialRef
+                      ? [definition.httpRequest!.credentialRef]
+                      : [],
+                    grantStatus: "unavailable",
+                  },
+                ]
+              : [];
+            await recordPublishDenial(workspaceId, "http_grant_drift", {
+              revision: expected,
+              workflowId: workflow.id,
+              driftKind: "draflow_unconfigured",
+              grantStatus: "unavailable",
+              issues,
+            });
+            return fail(422, "HTTP_GRANT_DRIFT", "error.httpGrantDrift", {
+              details: {
+                workflowId: workflow.id,
+                driftKind: "draflow_unconfigured",
+                issues,
+              },
+            });
+          }
+        } else {
+          if (typeof command.review !== "string") {
+            await recordPublishDenial(workspaceId, "review_required", {
+              revision: expected,
+              workflowId: workflow.id,
+              driftKind: "review_required",
+            });
+            return fail(400, "VALIDATION_ERROR", "error.validation", {
+              details: {
+                workflowId: workflow.id,
+                driftKind: "review_required",
+              },
+            });
+          }
+          const requireHttpGrants = command.requireHttpGrants !== false;
+          const idempotencyKey = `prood_${deps.idGenerator.next("out")}`;
+          try {
+            const release = await draflowPort.releaseWorkflow({
+              workspaceId,
+              workflow,
+              review: command.review,
+              idempotencyKey,
+              requireHttpGrants,
+            });
+            draflowWorkflowId = release.workflowId;
+            draflowRevision = release.draflowRevision;
+            draflowReviewDigest = release.review;
+            if (requireHttpGrants) {
+              httpGrantCheckedAt = deps.clock.now().toISOString();
+              grantStatusAudit = "matched";
+            } else {
+              grantStatusAudit = "skipped";
+            }
+          } catch (error) {
+            if (isDraflowPublicationError(error)) {
+              if (error.kind === "http_grant_drift") {
+                await recordPublishDenial(workspaceId, "http_grant_drift", {
+                  revision: expected,
+                  workflowId: workflow.id,
+                  reviewDigest: command.review,
+                  driftKind: "http_grant_drift",
+                  grantStatus: error.issues[0]?.grantStatus ?? "blocked",
+                  issues: error.issues,
+                });
+                return fail(422, "HTTP_GRANT_DRIFT", "error.httpGrantDrift", {
+                  details: {
+                    workflowId: workflow.id,
+                    driftKind: "http_grant_drift",
+                    issues: error.issues,
+                  },
+                });
+              }
+              if (error.kind === "revision_conflict") {
+                await recordPublishDenial(workspaceId, "revision_conflict", {
+                  revision: expected,
+                  workflowId: workflow.id,
+                  reviewDigest: command.review,
+                  driftKind: "revision_conflict",
+                });
+                return fail(409, "CONFLICT", "error.conflict", {
+                  currentVersion: expected,
+                  details: {
+                    workflowId: workflow.id,
+                    driftKind: "revision_conflict",
+                  },
+                });
+              }
+              if (error.kind === "unauthorized" || error.kind === "forbidden") {
+                await recordPublishDenial(workspaceId, "draflow_forbidden", {
+                  revision: expected,
+                  workflowId: workflow.id,
+                  reviewDigest: command.review,
+                });
+                return fail(403, "FORBIDDEN", "error.forbidden");
+              }
+              if (error.kind === "invalid_workflow") {
+                await recordPublishDenial(workspaceId, "invalid_workflow", {
+                  revision: expected,
+                  workflowId: workflow.id,
+                });
+                return fail(400, "VALIDATION_ERROR", "error.validation");
+              }
+              await recordPublishDenial(workspaceId, "draflow_unavailable", {
+                revision: expected,
+                workflowId: workflow.id,
+              });
+              return fail(503, "SERVICE_UNAVAILABLE", "error.serviceUnavailable");
+            }
+            throw error;
+          }
+        }
+      }
+
+      // Tx 2: Re-verify project management permission and commit production rule atomically.
+      const committed = await trackedUow.run(async (repos) => {
+        const project = await repos.projects.findById(projectId);
+        if (
+          !project ||
+          !actor.userId ||
+          !canManageProject(
+            await resolveActorProjectRole(repos, actor.userId, project),
           )
-            return fail(409, "CONFLICT", "error.conflict");
+        ) {
+          return fail<never>(404, "NOT_FOUND", "error.notFound");
+        }
+        if (!(await repos.projects.lockForTaskWrite(projectId))) {
+          return fail<never>(404, "NOT_FOUND", "error.notFound");
+        }
+        const nowIso = deps.clock.now().toISOString();
+        const saved = await repos.automation.save(
+          {
+            ...baseData,
+            workspaceId: project.workspaceId,
+            actor: delegate,
+            delegation:
+              !prior || !prior.enabled || stop || prior.actor !== delegate
+                ? baseData.revision
+                : prior.delegation,
+            draflowWorkflowId,
+            draflowRevision,
+            draflowReviewDigest,
+            httpGrantCheckedAt,
+            createdAt: prior?.createdAt ?? nowIso,
+            updatedAt: nowIso,
+          },
+          expected,
+        );
+        if (!saved) {
           await appendOutbox(repos, {
             workspaceId: project.workspaceId,
             projectId,
-            eventType: "automation.rule." + op,
+            eventType: "automation.rule.publish.denied",
             action: "automation." + op,
-            outcome: "succeeded",
+            outcome: "denied",
             actor,
             targetType: "rule",
             targetId: rule,
-            reasonCode: null,
-            payload: { delegate, revision: data.revision, enabled: data.enabled },
+            reasonCode: "revision_conflict",
+            payload: {
+              rule,
+              revision: expected,
+              workflowId: draflowWorkflowId,
+              draflowRevision,
+              reviewDigest: draflowReviewDigest,
+              driftKind: "revision_conflict",
+            },
+          });
+          return fail<never>(409, "CONFLICT", "error.conflict", {
+            details: { driftKind: "revision_conflict" },
           });
         }
-        return { ok: true, data };
+        await appendOutbox(repos, {
+          workspaceId: project.workspaceId,
+          projectId,
+          eventType: "automation.rule." + op,
+          action: "automation." + op,
+          outcome: "succeeded",
+          actor,
+          targetType: "rule",
+          targetId: rule,
+          reasonCode: null,
+          payload: {
+            rule,
+            delegate,
+            revision: baseData.revision,
+            enabled: baseData.enabled,
+            ...(draflowWorkflowId ? { workflowId: draflowWorkflowId } : {}),
+            ...(draflowRevision !== null ? { draflowRevision } : {}),
+            ...(draflowReviewDigest ? { reviewDigest: draflowReviewDigest } : {}),
+            ...(stop ? {} : { grantStatus: grantStatusAudit }),
+          },
+        });
+        return {
+          ok: true as const,
+          data: {
+            ...baseData,
+            draflowWorkflowId,
+            draflowRevision,
+            draflowReviewDigest,
+            httpGrantCheckedAt,
+          },
+        };
       });
+
+      return committed;
     },
 
     async manualAutomation(
@@ -506,12 +976,31 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
           rule: r.rule,
           revision: r.revision,
           enabled: r.enabled,
+          ...(r.draflowWorkflowId !== undefined
+            ? { draflowWorkflowId: r.draflowWorkflowId }
+            : {}),
+          ...(r.draflowRevision !== undefined
+            ? { draflowRevision: r.draflowRevision }
+            : {}),
+          ...(r.httpGrantCheckedAt !== undefined
+            ? { httpGrantCheckedAt: r.httpGrantCheckedAt }
+            : {}),
         }));
+        const canManage = canManageProject(role);
+        const operatorConsoleUrl =
+          canManage && deps.draflowPublication?.buildOperatorConsoleUrl
+            ? deps.draflowPublication.buildOperatorConsoleUrl({
+                workspaceId: project.workspaceId,
+              })
+            : undefined;
         return {
           ok: true as const,
           data: {
             project: project.name,
-            manage: canManageProject(role),
+            workspaceId: project.workspaceId,
+            manage: canManage,
+            draflowConnected: Boolean(deps.draflowPublication),
+            ...(operatorConsoleUrl ? { operatorConsole: operatorConsoleUrl } : {}),
             members,
             rules,
             statuses: (await repos.statuses.listByProject(projectId)).map((s) => ({

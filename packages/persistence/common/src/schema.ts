@@ -690,33 +690,45 @@ export interface TimelineCommentSubmissionTable {
 
 export interface ProodDatabase {
   automation_receipts: {
-    workspace: string;
-    run: string;
-    event: string;
-    rule: string;
-    result: string;
+    workspace_id: string;
+    run_id: string;
+    event_id: string;
+    rule_id: string;
+    result_json: string;
     decision: "undo" | "keep" | null;
     created_at: string;
   };
-  automation_checks: { event: string; rule: string; run: string; status: string };
+  automation_checks: {
+    event_id: string;
+    rule_id: string;
+    run_id: string;
+    status: string;
+  };
   automation_rules: {
-    project: string;
-    rule: string;
+    workspace_id: string;
+    project_id: string;
+    rule_id: string;
     revision: number;
-    delegation: number;
-    actor: string;
+    delegation_revision: number;
+    actor_user_id: string;
     enabled: number;
-    definition: string;
+    definition_json: string;
+    draflow_workflow_id: string | null;
+    draflow_revision: number | null;
+    draflow_review_digest: string | null;
+    http_grant_checked_at: string | null;
+    created_at: string;
+    updated_at: string;
   };
   automation_deliveries: {
-    workspace: string;
-    project: string;
-    event: string;
-    rule: string;
-    envelope: string;
-    token: string | null;
-    expires: string | null;
-    run: string | null;
+    workspace_id: string;
+    project_id: string;
+    event_id: string;
+    rule_id: string;
+    envelope_json: string;
+    lease_token: string | null;
+    lease_expires_at: string | null;
+    run_id: string | null;
     reason: string | null;
     created_at: string;
   };

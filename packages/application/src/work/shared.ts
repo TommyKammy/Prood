@@ -33,6 +33,7 @@ import type { IdGenerator } from "../id.js";
 import type { Clock } from "../index.js";
 import type { AuditLogReaderPort } from "../audit.js";
 import type { AuthPort } from "../auth.js";
+import type { DraflowPublicationPort } from "../draflow-publication.js";
 import type {
   IssueKeyNamespaceRecord,
   IssueKeyPrefixRecord,
@@ -58,10 +59,11 @@ export type WorkUseCaseResult<T> =
   | { ok: true; data: T }
   | {
       ok: false;
-      status: 400 | 401 | 403 | 404 | 409 | 410 | 422;
+      status: 400 | 401 | 403 | 404 | 409 | 410 | 422 | 503;
       code: ApiErrorCode;
       messageKey: string;
       currentVersion?: number;
+      details?: Record<string, unknown>;
     };
 
 export interface WorkUseCaseDeps {
@@ -71,6 +73,7 @@ export interface WorkUseCaseDeps {
   realtimeHub?: RealtimeHub;
   auth?: AuthPort;
   auditLog?: Pick<AuditLogReaderPort, "revokeViewerSessions">;
+  draflowPublication?: DraflowPublicationPort;
 }
 
 export const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -83,10 +86,10 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
 }
 
 export function fail<T>(
-  status: 400 | 401 | 403 | 404 | 409 | 410 | 422,
+  status: 400 | 401 | 403 | 404 | 409 | 410 | 422 | 503,
   code: ApiErrorCode,
   messageKey: string,
-  extra?: { currentVersion?: number },
+  extra?: { currentVersion?: number; details?: Record<string, unknown> },
 ): Extract<WorkUseCaseResult<T>, { ok: false }> {
   return {
     ok: false,
@@ -96,6 +99,7 @@ export function fail<T>(
     ...(extra?.currentVersion !== undefined
       ? { currentVersion: extra.currentVersion }
       : {}),
+    ...(extra?.details !== undefined ? { details: extra.details } : {}),
   };
 }
 

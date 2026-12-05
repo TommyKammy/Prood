@@ -566,6 +566,18 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "integration-storage-pkg",
   );
 
+  // 11c. packages/integrations/draflow must not reach into browser layers or raw DB drivers.
+  assertNoForbiddenImports(
+    resolve(resolvedRoot, "packages/integrations/draflow"),
+    RETRACED_EXTRA_FORBIDDEN,
+    "integration-draflow",
+  );
+  assertPackageJsonDepsClean(
+    "packages/integrations/draflow/package.json",
+    [...INTEGRATION_DB_FORBIDDEN, ...RETRACED_EXTRA_FORBIDDEN],
+    "integration-draflow-pkg",
+  );
+
   if (skipWebDist) {
     return { ok: errors.length === 0, errors };
   }

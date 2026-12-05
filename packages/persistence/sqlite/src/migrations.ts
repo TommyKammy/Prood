@@ -1147,4 +1147,162 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS approval_snapshots_approval_idx ON approval_snapshots (approval_id)`,
     ],
   },
+  {
+    version: 26,
+    name: "0026_unify_automation_schema_and_draflow_metadata",
+    disableForeignKeys: true,
+    statements: [
+      // Child-only table rebuilds (ADR-0006 §5): parent tables (workspaces, projects, users, tasks) are untouched.
+      `CREATE TABLE automation_rules_v26 (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        rule_id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        delegation_revision INTEGER NOT NULL,
+        actor_user_id TEXT NOT NULL REFERENCES users(id),
+        enabled INTEGER NOT NULL,
+        definition_json TEXT NOT NULL,
+        draflow_workflow_id TEXT,
+        draflow_revision INTEGER,
+        draflow_review_digest TEXT,
+        http_grant_checked_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (project_id, rule_id)
+      )`,
+      `INSERT INTO automation_rules_v26 (
+        workspace_id,
+        project_id,
+        rule_id,
+        revision,
+        delegation_revision,
+        actor_user_id,
+        enabled,
+        definition_json,
+        draflow_workflow_id,
+        draflow_revision,
+        draflow_review_digest,
+        http_grant_checked_at,
+        created_at,
+        updated_at
+      )
+      SELECT
+        p.workspace_id,
+        r.project,
+        r.rule,
+        r.revision,
+        r.delegation,
+        r.actor,
+        r.enabled,
+        r.definition,
+        NULL,
+        NULL,
+        NULL,
+        NULL,
+        p.created_at,
+        p.updated_at
+      FROM automation_rules r
+      INNER JOIN projects p ON p.id = r.project`,
+      `CREATE TABLE automation_deliveries_v26 (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        event_id TEXT NOT NULL,
+        rule_id TEXT NOT NULL,
+        envelope_json TEXT NOT NULL,
+        lease_token TEXT,
+        lease_expires_at TEXT,
+        run_id TEXT,
+        reason TEXT,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        PRIMARY KEY (event_id, rule_id),
+        UNIQUE (workspace_id, run_id)
+      )`,
+      `INSERT INTO automation_deliveries_v26 (
+        workspace_id,
+        project_id,
+        event_id,
+        rule_id,
+        envelope_json,
+        lease_token,
+        lease_expires_at,
+        run_id,
+        reason,
+        created_at
+      )
+      SELECT
+        workspace,
+        project,
+        event,
+        rule,
+        envelope,
+        token,
+        expires,
+        run,
+        reason,
+        created_at
+      FROM automation_deliveries`,
+      `CREATE TABLE automation_checks_v26 (
+        event_id TEXT NOT NULL,
+        rule_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        PRIMARY KEY (event_id, rule_id, run_id, status),
+        FOREIGN KEY (event_id, rule_id) REFERENCES automation_deliveries(event_id, rule_id)
+      )`,
+      `INSERT INTO automation_checks_v26 (
+        event_id,
+        rule_id,
+        run_id,
+        status
+      )
+      SELECT
+        event,
+        rule,
+        run,
+        status
+      FROM automation_checks`,
+      `CREATE TABLE automation_receipts_v26 (
+        workspace_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        event_id TEXT NOT NULL,
+        rule_id TEXT NOT NULL,
+        result_json TEXT NOT NULL,
+        decision TEXT,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        PRIMARY KEY (workspace_id, run_id),
+        UNIQUE (event_id, rule_id),
+        FOREIGN KEY (event_id, rule_id) REFERENCES automation_deliveries(event_id, rule_id)
+      )`,
+      `INSERT INTO automation_receipts_v26 (
+        workspace_id,
+        run_id,
+        event_id,
+        rule_id,
+        result_json,
+        decision,
+        created_at
+      )
+      SELECT
+        workspace,
+        run,
+        event,
+        rule,
+        result,
+        decision,
+        created_at
+      FROM automation_receipts`,
+      `DROP TABLE automation_receipts`,
+      `DROP TABLE automation_checks`,
+      `DROP TABLE automation_deliveries`,
+      `DROP TABLE automation_rules`,
+      `ALTER TABLE automation_rules_v26 RENAME TO automation_rules`,
+      `ALTER TABLE automation_deliveries_v26 RENAME TO automation_deliveries`,
+      `ALTER TABLE automation_checks_v26 RENAME TO automation_checks`,
+      `ALTER TABLE automation_receipts_v26 RENAME TO automation_receipts`,
+      `CREATE INDEX IF NOT EXISTS automation_rules_workspace_idx ON automation_rules (workspace_id, project_id, rule_id)`,
+      `CREATE INDEX IF NOT EXISTS automation_pending ON automation_deliveries (workspace_id, lease_expires_at, event_id, rule_id) WHERE run_id IS NULL AND reason IS NULL`,
+      `CREATE INDEX IF NOT EXISTS automation_deliveries_created_at_idx ON automation_deliveries (created_at)`,
+      `CREATE INDEX IF NOT EXISTS automation_receipts_created_at_idx ON automation_receipts (created_at)`,
+    ],
+  },
 ];

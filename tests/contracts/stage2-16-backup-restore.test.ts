@@ -495,11 +495,11 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
     await primaryDb.kysely
       .insertInto("automation_receipts")
       .values({
-        workspace: workspaceId,
-        run: draflowRunId,
-        event: firstDelivery.event,
-        rule: firstDelivery.rule,
-        result: JSON.stringify({ applied: true }),
+        workspace_id: workspaceId,
+        run_id: draflowRunId,
+        event_id: firstDelivery.event_id,
+        rule_id: firstDelivery.rule_id,
+        result_json: JSON.stringify({ applied: true }),
         decision: "keep",
         created_at: new Date().toISOString(),
       })
@@ -848,8 +848,8 @@ describe(`Stage 2 PR 16 — Encrypted Backup, Full-Table Restore, Finalize & SSE
       .selectAll()
       .execute();
     expect(restoredReceipts).toHaveLength(1);
-    expect(restoredReceipts[0]!.run).toBe(draflowRunId);
-    expect(restoredReceipts[0]!.event).toBe(firstDelivery.event);
-    expect(restoredReceipts[0]!.rule).toBe(firstDelivery.rule);
+    expect(restoredReceipts[0]!.run_id).toBe(draflowRunId);
+    expect(restoredReceipts[0]!.event_id).toBe(firstDelivery.event_id);
+    expect(restoredReceipts[0]!.rule_id).toBe(firstDelivery.rule_id);
   });
 });
