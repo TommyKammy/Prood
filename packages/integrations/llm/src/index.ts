@@ -115,60 +115,74 @@ export function createOpenAiCompatibleLlmClient(
       };
 
       let response: Response;
-      try {
-        response = await fetchImpl(endpoint, {
-          method: "POST",
-          headers,
-          body: JSON.stringify(payload),
-          signal: controller.signal,
-        });
-      } catch (error) {
-        if (controller.signal.aborted) {
-          throw new LlmGatewayError("timeout", "AI gateway request timed out", {
-            cause: error,
-          });
-        }
-        throw new LlmGatewayError(
-          "provider_unavailable",
-          "AI gateway network request failed",
-          { cause: error },
-        );
-      } finally {
-        clearTimeout(timeoutHandle);
-      }
-
-      if (!response.ok) {
-        const status = response.status;
-        if (status === 401 || status === 403) {
-          throw new LlmGatewayError(
-            "auth_failed",
-            `AI gateway authentication failed (HTTP ${status})`,
-            { httpStatus: status },
-          );
-        }
-        if (status === 429) {
-          throw new LlmGatewayError(
-            "rate_limited",
-            "AI gateway rate limit or provider budget exceeded (HTTP 429)",
-            { httpStatus: status },
-          );
-        }
-        throw new LlmGatewayError(
-          "provider_unavailable",
-          `AI gateway returned HTTP ${status}`,
-          { httpStatus: status },
-        );
-      }
-
       let body: unknown;
       try {
-        body = await response.json();
-      } catch (error) {
-        throw new LlmGatewayError(
-          "bad_response",
-          "AI gateway returned invalid JSON",
-          { cause: error },
-        );
+        try {
+          response = await fetchImpl(endpoint, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(payload),
+            signal: controller.signal,
+          });
+        } catch (error) {
+          if (controller.signal.aborted) {
+            throw new LlmGatewayError(
+              "timeout",
+              "AI gateway request timed out",
+              {
+                cause: error,
+              },
+            );
+          }
+          throw new LlmGatewayError(
+            "provider_unavailable",
+            "AI gateway network request failed",
+            { cause: error },
+          );
+        }
+
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => undefined);
+          const status = response.status;
+          if (status === 401 || status === 403) {
+            throw new LlmGatewayError(
+              "auth_failed",
+              `AI gateway authentication failed (HTTP ${status})`,
+              { httpStatus: status },
+            );
+          }
+          if (status === 429) {
+            throw new LlmGatewayError(
+              "rate_limited",
+              "AI gateway rate limit or provider budget exceeded (HTTP 429)",
+              { httpStatus: status },
+            );
+          }
+          throw new LlmGatewayError(
+            "provider_unavailable",
+            `AI gateway returned HTTP ${status}`,
+            { httpStatus: status },
+          );
+        }
+
+        try {
+          body = await response.json();
+        } catch (error) {
+          if (controller.signal.aborted) {
+            throw new LlmGatewayError(
+              "timeout",
+              "AI gateway response body timed out",
+              { cause: error },
+            );
+          }
+          throw new LlmGatewayError(
+            "bad_response",
+            "AI gateway returned invalid JSON",
+            { cause: error },
+          );
+        }
+      } finally {
+        clearTimeout(timeoutHandle);
       }
 
       if (!body || typeof body !== "object") {

@@ -10588,7 +10588,13 @@ export function createKyselyRepositories(
             ])
             .where("workspace_id", "=", workspaceId)
             .where("created_at", ">=", sinceIso)
-            .where("outcome", "=", "succeeded")
+            .where((eb) =>
+              eb.or([
+                eb("outcome", "=", "succeeded"),
+                eb("total_tokens", ">", 0),
+                eb("estimated_cost_micros", ">", 0),
+              ]),
+            )
             .executeTakeFirst(),
         mapError,
         assertActive,

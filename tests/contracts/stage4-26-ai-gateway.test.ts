@@ -1212,5 +1212,56 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     const mappedDenied = mapOutboxEventToRetraced(deniedEvt!);
     expect(mappedDenied.is_failure).toBe(true);
     expect(mappedDenied.fields.prood_reason_code).toBe("BUDGET_EXCEEDED");
+
+    // 5) Charged failed executions (e.g. invalid automation rule draft 422) MUST also count toward monthly usage caps!
+    await h.reqAs(
+      "admin",
+      "PATCH",
+      `/api/v1/workspaces/${h.workspaceId}/ai/settings`,
+      {
+        models: {
+          task_summary: "local-model",
+          search_assist: "local-model",
+          automation_rule_draft: "local-model",
+        },
+        monthlyBudgetMicros: 5_000, // already spent 2,500; 2,500 remaining
+        monthlyTokenLimit: 500, // already spent 150; 350 remaining
+      },
+    );
+    mockLlm.mode = "invalid_rule";
+    mockLlm.nextCostUsd = "0.0030"; // 3,000 micros -> pushes total to 5,500 >= 5,000 cap
+    mockLlm.nextPromptTokens = 100;
+    mockLlm.nextCompletionTokens = 50;
+    const failedDraftRes = await h.reqAs(
+      "admin",
+      "POST",
+      `/api/v1/workspaces/${h.workspaceId}/ai/automation-rule-draft`,
+      { projectId: h.publicProjectId, prompt: "Invalid rule" },
+    );
+    expect(failedDraftRes.status).toBe(422);
+
+    // Admin usage totals MUST include the charged failed draft
+    const settingsAfterFailed = await h.reqAs(
+      "admin",
+      "GET",
+      `/api/v1/workspaces/${h.workspaceId}/ai/settings`,
+    );
+    expect(settingsAfterFailed.status).toBe(200);
+    const settingsAfterJson =
+      (await settingsAfterFailed.json()) as WorkspaceAiSettingsResponse;
+    expect(settingsAfterJson.usage?.estimatedCostMicros).toBe(5_500);
+    expect(settingsAfterJson.usage?.totalTokens).toBe(300);
+
+    // Next call MUST be blocked with 429 BUDGET_EXCEEDED without calling LLM
+    mockLlm.mode = "ok";
+    const capturedAfterFailed = mockLlm.captured.length;
+    const blockedAfterFailed = await h.reqAs(
+      "member",
+      "POST",
+      `/api/v1/workspaces/${h.workspaceId}/ai/search-assist`,
+      { query: "Core" },
+    );
+    expect(blockedAfterFailed.status).toBe(429);
+    expect(mockLlm.captured.length).toBe(capturedAfterFailed);
   });
 });

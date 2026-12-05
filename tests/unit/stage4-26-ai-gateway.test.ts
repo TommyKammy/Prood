@@ -36,6 +36,7 @@ const servers: Server[] = [];
 afterEach(async () => {
   while (servers.length > 0) {
     const srv = servers.pop()!;
+    srv.closeAllConnections();
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }
 });
@@ -163,13 +164,25 @@ describe("Stage 4 PR 26: AI domain helpers, cipher, HTTP client & Retraced mappi
       resolveChatCompletionsUrl("http://127.0.0.1:4000/v1/chat/completions"),
     ).toBe("http://127.0.0.1:4000/v1/chat/completions");
 
-    let mode: "ok" | "401" | "429" | "503" | "slow" = "ok";
+    let mode: "ok" | "401" | "429" | "503" | "slow" | "slow_body" = "ok";
     const baseUrl = await startMockServer((req, res) => {
       if (mode === "slow") {
         setTimeout(() => {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify({ choices: [{ message: { content: "late" } }] }));
         }, 500);
+        return;
+      }
+      if (mode === "slow_body") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.flushHeaders();
+        res.write('{"choices":[{"message":{"content":"');
+        const bodyTimer = setTimeout(() => {
+          if (!res.destroyed) {
+            res.end('late"}}]}');
+          }
+        }, 500);
+        req.on("close", () => clearTimeout(bodyTimer));
         return;
       }
       if (mode === "401") {
@@ -267,6 +280,22 @@ describe("Stage 4 PR 26: AI domain helpers, cipher, HTTP client & Retraced mappi
         timeoutMs: 100,
       });
       throw new Error("Expected timeout");
+    } catch (error) {
+      expect(error).toBeInstanceOf(LlmGatewayError);
+      expect((error as LlmGatewayError).code).toBe("timeout");
+    }
+
+    mode = "slow_body";
+    try {
+      await client.completeChat({
+        providerKind: "openai_compatible",
+        baseUrl,
+        apiKey: null,
+        model: "local-llama",
+        messages: [{ role: "user", content: "hi" }],
+        timeoutMs: 100,
+      });
+      throw new Error("Expected body timeout");
     } catch (error) {
       expect(error).toBeInstanceOf(LlmGatewayError);
       expect((error as LlmGatewayError).code).toBe("timeout");
