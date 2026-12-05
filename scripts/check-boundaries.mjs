@@ -335,7 +335,9 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "better-auth",
     "@better-auth/oauth-provider",
     "fastmcp",
+    "nodemailer",
     "@prood/integration-better-auth",
+    "@prood/integration-email",
     "@prood/integration-fastmcp",
     /^@prood\/integration-/,
     /^@prood\/persistence-/,
@@ -378,7 +380,9 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "better-auth",
     "@better-auth/oauth-provider",
     "fastmcp",
+    "nodemailer",
     "@prood/integration-better-auth",
+    "@prood/integration-email",
     "@prood/integration-fastmcp",
     /^@prood\/integration-/,
     "@prood/server",
@@ -413,7 +417,9 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "better-auth",
     "@better-auth/oauth-provider",
     "fastmcp",
+    "nodemailer",
     "@prood/integration-better-auth",
+    "@prood/integration-email",
     "@prood/integration-fastmcp",
     /^@prood\/persistence-/,
     /^@prood\/integration-/,
@@ -438,6 +444,7 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "better-auth",
     "@better-auth/oauth-provider",
     "fastmcp",
+    "nodemailer",
     "jose",
     "hono",
     "@hono/node-server",
@@ -482,6 +489,7 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "better-auth",
     "@better-auth/oauth-provider",
     "fastmcp",
+    "nodemailer",
     "jose",
     "hono",
     "@hono/node-server",
@@ -576,6 +584,18 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "packages/integrations/draflow/package.json",
     [...INTEGRATION_DB_FORBIDDEN, ...RETRACED_EXTRA_FORBIDDEN],
     "integration-draflow-pkg",
+  );
+
+  // 11d. packages/integrations/email must not reach into browser layers or raw DB drivers.
+  assertNoForbiddenImports(
+    resolve(resolvedRoot, "packages/integrations/email"),
+    RETRACED_EXTRA_FORBIDDEN,
+    "integration-email",
+  );
+  assertPackageJsonDepsClean(
+    "packages/integrations/email/package.json",
+    [...INTEGRATION_DB_FORBIDDEN, ...RETRACED_EXTRA_FORBIDDEN],
+    "integration-email-pkg",
   );
 
   if (skipWebDist) {
@@ -677,7 +697,7 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
 
   if (metafile) {
     const forbiddenInputPatterns = [
-      /(?:^|\/)node_modules\/(?:pg|better-sqlite3|kysely|better-auth|@better-auth\/oauth-provider|fastmcp|@hono\/node-server|jose)(?:\/|$)/,
+      /(?:^|\/)node_modules\/(?:pg|better-sqlite3|kysely|better-auth|@better-auth\/oauth-provider|fastmcp|nodemailer|@hono\/node-server|jose)(?:\/|$)/,
       /(?:^|\/)packages\/(?:persistence|integrations)\//,
       /(?:^|\/)apps\/server\//,
     ];
@@ -762,6 +782,10 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "PROOD_S3_SECRET_ACCESS_KEY",
     "PROOD_S3_ACCESS_KEY_ID",
     "PROOD_S3_ENDPOINT",
+    "PROOD_SMTP_PASS",
+    "PROOD_SMTP_HOST",
+    "nodemailer",
+    "@prood/integration-email",
     "@prood/integration-storage",
   ];
   const allWebDistJsPaths = new Set([

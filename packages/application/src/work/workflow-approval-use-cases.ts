@@ -87,6 +87,7 @@ import {
   resolveActorProjectRole,
   resolveTaskEffectiveProject,
 } from "../work-helpers.js";
+import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
 import { fail, type WorkUseCaseResult } from "./shared.js";
 
 export const DEFAULT_APPROVAL_STEP_IDS = ["manager", "reviewer"] as const;
@@ -839,6 +840,16 @@ export function createWorkflowApprovalUseCases(
       bodyPreview: approval.requestNote || (isChangeSet ? "Agent change set" : taskTitle),
       createdAt: decidedAtIso,
     });
+    await enqueueEmailNotificationInTx(repos, deps, {
+      workspaceId: approval.workspaceId,
+      projectId,
+      recipientUserId: approval.requestedBy,
+      kind: "approval_decided",
+      sourceEventId: eventId,
+      taskId: inboxTaskId,
+      approvalId: approval.id,
+      approvalDecision: result,
+    });
 
     // Publish supported realtime events in the same transaction so open task
     // boards, panes, and unified inboxes refresh without reload.
@@ -1311,6 +1322,15 @@ export function createWorkflowApprovalUseCases(
                     title: inboxTitle,
                     bodyPreview: inboxPreview,
                     createdAt: nowIso,
+                  });
+                  await enqueueEmailNotificationInTx(repos, deps, {
+                    workspaceId,
+                    projectId,
+                    recipientUserId: assigneeId,
+                    kind: "approval_requested",
+                    sourceEventId: `wf_approval:${approvalId}`,
+                    taskId: inboxTaskId,
+                    approvalId,
                   });
                   await appendRealtimeInTx(repos, notifyWorkspace, {
                     workspaceId,

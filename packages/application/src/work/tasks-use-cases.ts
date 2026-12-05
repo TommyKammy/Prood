@@ -54,6 +54,7 @@ import {
   toTaskDto,
 } from "../work-helpers.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
+import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
 import {
   fail,
   IdempotencyRaceRollbackError,
@@ -737,6 +738,18 @@ export function createTaskUseCases(
             creationKind: resolvedParentTaskId ? "subtask" : "create",
             rebalanced: didRebalance,
           });
+
+          if (assigneeId && assigneeId !== actor.userId) {
+            await enqueueEmailNotificationInTx(repos, deps, {
+              workspaceId: effectiveProject.workspaceId,
+              projectId: effectiveProject.id,
+              recipientUserId: assigneeId,
+              kind: "task_assigned",
+              sourceEventId: `task.created:${task.id}`,
+              taskId: task.id,
+              taskVersion: task.version,
+            });
+          }
 
           const assigneeNames = await resolveAssigneeDisplayNames(repos, [task]);
           const taskDto = toTaskDto(
@@ -1441,7 +1454,7 @@ export function createTaskUseCases(
           );
         }
 
-        await appendOutbox(repos, {
+        const updateOutboxEvent = await appendOutbox(repos, {
           workspaceId: targetProject.workspaceId,
           projectId: targetProject.id,
           eventType: isMovingProject ? "task.moved" : "task.updated",
@@ -1483,6 +1496,22 @@ export function createTaskUseCases(
             },
           },
         });
+
+        if (
+          updated.assigneeId &&
+          updated.assigneeId !== existing.assigneeId &&
+          updated.assigneeId !== actor.userId
+        ) {
+          await enqueueEmailNotificationInTx(repos, deps, {
+            workspaceId: targetProject.workspaceId,
+            projectId: targetProject.id,
+            recipientUserId: updated.assigneeId,
+            kind: "task_assigned",
+            sourceEventId: updateOutboxEvent.eventId,
+            taskId: updated.id,
+            taskVersion: updated.version,
+          });
+        }
 
         const [issueKey, activeNamespace, assigneeNames, approvalStatuses] =
           await Promise.all([

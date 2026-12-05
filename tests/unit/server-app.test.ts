@@ -590,6 +590,38 @@ describe("@prood/server Web-Standard app", () => {
             listByTaskIds: async () => [],
             delete: async () => false,
           },
+          notifications: {
+            findPreferences: async () => null,
+            upsertPreferences: async () => {
+              throw new Error("not implemented");
+            },
+            recordBounce: async () => {
+              throw new Error("not implemented");
+            },
+            resetBounce: async () => {
+              throw new Error("not implemented");
+            },
+            enqueueIfAbsent: async () => null,
+            claimNextImmediateBatch: async () => [],
+            claimNextDueDigestGroup: async () => [],
+            renewLease: async () => [],
+            suppressByTaskIds: async () => [],
+            reschedulePendingForUser: async () => 0,
+            deferLeasedToDigest: async () => 0,
+            markSent: async () => 0,
+            markSuppressed: async () => 0,
+            markRetryOrFailed: async () => 0,
+            listByRecipient: async () => [],
+            getQueueStats: async () => ({
+              pending: 0,
+              digestPending: 0,
+              leased: 0,
+              sent: 0,
+              suppressed: 0,
+              failed: 0,
+              bounced: 0,
+            }),
+          },
         }),
     };
 

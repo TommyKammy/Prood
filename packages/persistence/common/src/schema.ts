@@ -736,6 +736,59 @@ export interface PublishedRuleRevisionTable {
   published_at: string;
 }
 
+export interface UserNotificationPreferencesTable {
+  workspace_id: string;
+  user_id: string;
+  delivery_mode: "immediate" | "digest" | "off";
+  digest_hour: number;
+  content_policy: "minimal" | "standard";
+  kinds_json: string;
+  bounced_at: string | null;
+  bounce_reason: string | null;
+  bounce_count: number;
+  delivery_stopped: number;
+  updated_at: string;
+}
+
+export interface EmailNotificationTable {
+  id: string;
+  workspace_id: string;
+  project_id: string | null;
+  recipient_user_id: string;
+  kind:
+    | "task_assigned"
+    | "mention"
+    | "comment"
+    | "due_reminder"
+    | "approval_requested"
+    | "approval_decided";
+  source_event_id: string;
+  dedupe_key: string;
+  task_id: string | null;
+  comment_id: string | null;
+  approval_id: string | null;
+  payload_json: string;
+  delivery_status:
+    | "pending"
+    | "leased"
+    | "digest_pending"
+    | "sent"
+    | "suppressed"
+    | "failed"
+    | "bounced";
+  suppression_reason: string | null;
+  attempts: number;
+  lease_owner: string | null;
+  lease_token: string | null;
+  lease_expires_at: string | null;
+  next_attempt_at: string;
+  sent_at: string | null;
+  message_id: string | null;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface ProodDatabase {
   automation_receipts: {
     workspace_id: string;
@@ -837,4 +890,6 @@ export interface ProodDatabase {
   scheduled_jobs: ScheduledJobTable;
   scheduled_job_runs: ScheduledJobRunTable;
   published_rule_revisions: PublishedRuleRevisionTable;
+  user_notification_preferences: UserNotificationPreferencesTable;
+  email_notifications: EmailNotificationTable;
 }

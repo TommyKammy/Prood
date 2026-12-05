@@ -47,6 +47,7 @@ import {
   resolveTaskEffectiveProject,
 } from "../work-helpers.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
+import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
 import {
   fail,
   RebalanceRequiredRetryError,
@@ -339,7 +340,7 @@ export function createAutomationUseCases(
           bodyPreview: requestNote.slice(0, 200),
           createdAt: nowIso,
         });
-        await appendOutbox(repos, {
+        const approvalEv = await appendOutbox(repos, {
           workspaceId: d.organization,
           projectId: d.project,
           eventType: "task.approval.requested",
@@ -359,6 +360,15 @@ export function createAutomationUseCases(
             run,
             origin: d.proposal.origin,
           },
+        });
+        await enqueueEmailNotificationInTx(repos, deps, {
+          workspaceId: d.organization,
+          projectId: d.project,
+          recipientUserId: action.approverUserId,
+          kind: "approval_requested",
+          sourceEventId: approvalEv.eventId,
+          taskId: task.id,
+          approvalId,
         });
         summary.approvalIds.push(approvalId);
       } else if (action.type === "create_note") {

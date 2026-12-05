@@ -53,6 +53,9 @@ import type {
   DashboardTaskAggregateRecord,
   DecideTaskApprovalResult,
   DeleteProjectViewTabResult,
+  EmailNotificationRecord,
+  EmailNotificationStats,
+  EnqueueEmailNotificationInput,
   EnqueueWorkflowDeliveryInput,
   HostPortCommandType,
   IdempotencyRecord,
@@ -70,6 +73,7 @@ import type {
   NoteRecord,
   NoteRepository,
   NoteRevisionRecord,
+  NotificationRepository,
   OutboxEventRecord,
   OutboxQueueStats,
   OutboxRepository,
@@ -127,9 +131,11 @@ import type {
   UpdateTaskCommentResult,
   UpsertApprovalPolicyInput,
   UpsertDashboardLayoutInput,
+  UpsertNotificationPreferencesInput,
   UpsertProjectMembershipInput,
   UpsertUserUiPreferencesInput,
   UpsertWorkspaceSettingsInput,
+  UserNotificationPreferencesRecord,
   UserRecord,
   UserRepository,
   UserUiPreferencesRecord,
@@ -156,12 +162,17 @@ import type {
 } from "@prood/contracts";
 import {
   compareSortOrder,
+  DEFAULT_EMAIL_CONTENT_POLICY,
+  DEFAULT_EMAIL_DELIVERY_MODE,
+  DEFAULT_EMAIL_DIGEST_HOUR,
+  DEFAULT_EMAIL_NOTIFICATION_KINDS,
   DEFAULT_LOCALE,
   DEFAULT_WORKSPACE_TIMEZONE,
   isProjectViewKind,
   isSupportedUiLocale,
   isUiTheme,
   normalizeEmail,
+  normalizeEmailNotificationKinds,
   normalizeSearchText,
   TASK_COMPLETION_FILTERS,
   TASK_DUE_BUCKETS,
@@ -173,6 +184,12 @@ import {
   type AttachmentOwnerType,
   type AttachmentUploadStatus,
   type BootstrapTokenId,
+  type EmailContentPolicy,
+  type EmailDeliveryMode,
+  type EmailDeliveryStatus,
+  type EmailNotificationId,
+  type EmailNotificationKind,
+  type EmailSuppressionReason,
   type EventChannel,
   type EventId,
   type EventOutcome,
@@ -9607,10 +9624,650 @@ export function createKyselyRepositories(
     },
   };
 
+  const mapNotificationPreferencesRow = (
+    row: ProodDatabase["user_notification_preferences"],
+  ): UserNotificationPreferencesRecord => {
+    let parsedKinds: unknown = null;
+    try {
+      parsedKinds = JSON.parse(row.kinds_json);
+    } catch {
+      parsedKinds = null;
+    }
+    return {
+      workspaceId: row.workspace_id as WorkspaceId,
+      userId: row.user_id as UserId,
+      deliveryMode: row.delivery_mode as EmailDeliveryMode,
+      digestHour: Number(row.digest_hour),
+      contentPolicy: row.content_policy as EmailContentPolicy,
+      enabledKinds: normalizeEmailNotificationKinds(parsedKinds),
+      bouncedAt: row.bounced_at,
+      bounceReason: row.bounce_reason,
+      bounceCount: Number(row.bounce_count),
+      deliveryStopped: Number(row.delivery_stopped) === 1,
+      updatedAt: row.updated_at,
+    };
+  };
+
+  const mapEmailNotificationRow = (
+    row: ProodDatabase["email_notifications"],
+  ): EmailNotificationRecord => ({
+    id: row.id as EmailNotificationId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    projectId: (row.project_id as ProjectId | null) ?? null,
+    recipientUserId: row.recipient_user_id as UserId,
+    kind: row.kind as EmailNotificationKind,
+    sourceEventId: row.source_event_id,
+    dedupeKey: row.dedupe_key,
+    taskId: (row.task_id as TaskPublicId | null) ?? null,
+    commentId: row.comment_id,
+    approvalId: row.approval_id,
+    payloadJson: row.payload_json,
+    deliveryStatus: row.delivery_status as EmailDeliveryStatus,
+    suppressionReason:
+      (row.suppression_reason as EmailSuppressionReason | null) ?? null,
+    attempts: Number(row.attempts),
+    leaseOwner: row.lease_owner,
+    leaseToken: row.lease_token,
+    leaseExpiresAt: row.lease_expires_at,
+    nextAttemptAt: row.next_attempt_at,
+    sentAt: row.sent_at,
+    messageId: row.message_id,
+    lastError: row.last_error,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  });
+
+  const notifications: NotificationRepository = {
+    async findPreferences(
+      workspaceId: WorkspaceId,
+      userId: UserId,
+    ): Promise<UserNotificationPreferencesRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("user_notification_preferences")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("user_id", "=", userId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? mapNotificationPreferencesRow(row) : null;
+    },
+
+    async upsertPreferences(
+      input: UpsertNotificationPreferencesInput,
+    ): Promise<UserNotificationPreferencesRecord> {
+      const kindsJson = JSON.stringify(input.enabledKinds);
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("user_notification_preferences")
+            .values({
+              workspace_id: input.workspaceId,
+              user_id: input.userId,
+              delivery_mode: input.deliveryMode,
+              digest_hour: input.digestHour,
+              content_policy: input.contentPolicy,
+              kinds_json: kindsJson,
+              bounced_at: input.bouncedAt ?? null,
+              bounce_reason: input.bounceReason ?? null,
+              bounce_count: input.bounceCount ?? 0,
+              delivery_stopped: input.deliveryStopped ? 1 : 0,
+              updated_at: input.updatedAt,
+            })
+            .onConflict((oc) =>
+              oc.columns(["workspace_id", "user_id"]).doUpdateSet({
+                delivery_mode: input.deliveryMode,
+                digest_hour: input.digestHour,
+                content_policy: input.contentPolicy,
+                kinds_json: kindsJson,
+                ...(input.bouncedAt !== undefined
+                  ? { bounced_at: input.bouncedAt }
+                  : {}),
+                ...(input.bounceReason !== undefined
+                  ? { bounce_reason: input.bounceReason }
+                  : {}),
+                ...(input.bounceCount !== undefined
+                  ? { bounce_count: input.bounceCount }
+                  : {}),
+                delivery_stopped: input.deliveryStopped ? 1 : 0,
+                updated_at: input.updatedAt,
+              }),
+            )
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return mapNotificationPreferencesRow(row);
+    },
+
+    async recordBounce(input): Promise<UserNotificationPreferencesRecord> {
+      const existing = await notifications.findPreferences(
+        input.workspaceId,
+        input.userId,
+      );
+      const nextCount = (existing?.bounceCount ?? 0) + 1;
+      const shouldStop =
+        input.permanent ||
+        nextCount >= input.maxSoftBounces ||
+        (existing?.deliveryStopped ?? false);
+      return notifications.upsertPreferences({
+        workspaceId: input.workspaceId,
+        userId: input.userId,
+        deliveryMode: existing?.deliveryMode ?? DEFAULT_EMAIL_DELIVERY_MODE,
+        digestHour: existing?.digestHour ?? DEFAULT_EMAIL_DIGEST_HOUR,
+        contentPolicy: existing?.contentPolicy ?? DEFAULT_EMAIL_CONTENT_POLICY,
+        enabledKinds: existing?.enabledKinds ?? {
+          ...DEFAULT_EMAIL_NOTIFICATION_KINDS,
+        },
+        bouncedAt: input.bouncedAt,
+        bounceReason: input.reason.slice(0, 500),
+        bounceCount: nextCount,
+        deliveryStopped: shouldStop,
+        updatedAt: input.bouncedAt,
+      });
+    },
+
+    async resetBounce(input): Promise<UserNotificationPreferencesRecord> {
+      const existing = await notifications.findPreferences(
+        input.workspaceId,
+        input.userId,
+      );
+      return notifications.upsertPreferences({
+        workspaceId: input.workspaceId,
+        userId: input.userId,
+        deliveryMode: existing?.deliveryMode ?? DEFAULT_EMAIL_DELIVERY_MODE,
+        digestHour: existing?.digestHour ?? DEFAULT_EMAIL_DIGEST_HOUR,
+        contentPolicy: existing?.contentPolicy ?? DEFAULT_EMAIL_CONTENT_POLICY,
+        enabledKinds: existing?.enabledKinds ?? {
+          ...DEFAULT_EMAIL_NOTIFICATION_KINDS,
+        },
+        bouncedAt: null,
+        bounceReason: null,
+        bounceCount: 0,
+        deliveryStopped: false,
+        updatedAt: input.updatedAt,
+      });
+    },
+
+    async enqueueIfAbsent(
+      input: EnqueueEmailNotificationInput,
+    ): Promise<EmailNotificationRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("email_notifications")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              project_id: input.projectId,
+              recipient_user_id: input.recipientUserId,
+              kind: input.kind,
+              source_event_id: input.sourceEventId,
+              dedupe_key: input.dedupeKey,
+              task_id: input.taskId,
+              comment_id: input.commentId,
+              approval_id: input.approvalId,
+              payload_json: input.payloadJson,
+              delivery_status: input.deliveryStatus,
+              suppression_reason: null,
+              attempts: 0,
+              lease_owner: null,
+              lease_token: null,
+              lease_expires_at: null,
+              next_attempt_at: input.nextAttemptAt,
+              sent_at: null,
+              message_id: null,
+              last_error: null,
+              created_at: input.createdAt,
+              updated_at: input.createdAt,
+            })
+            .onConflict((oc) =>
+              oc.columns(["workspace_id", "dedupe_key"]).doNothing(),
+            )
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? mapEmailNotificationRow(row) : null;
+    },
+
+    async claimNextImmediateBatch(input): Promise<EmailNotificationRecord[]> {
+      const limit = Math.max(1, Math.min(100, Math.trunc(input.limit)));
+      const candidates = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("email_notifications")
+            .select(["id"])
+            .where((eb) =>
+              eb.or([
+                eb.and([
+                  eb("delivery_status", "=", "pending"),
+                  eb("next_attempt_at", "<=", input.nowIso),
+                ]),
+                eb.and([
+                  eb("delivery_status", "=", "leased"),
+                  eb("lease_expires_at", "is not", null),
+                  eb("lease_expires_at", "<=", input.nowIso),
+                ]),
+              ]),
+            )
+            .orderBy("next_attempt_at", "asc")
+            .orderBy("created_at", "asc")
+            .orderBy("id", "asc")
+            .limit(limit);
+          if (driver === "postgres") {
+            query = query.forUpdate().skipLocked();
+          }
+          return query.execute();
+        },
+        mapError,
+        assertActive,
+      );
+      if (candidates.length === 0) {
+        return [];
+      }
+      const ids = candidates.map((c) => c.id);
+      const updated = await runQuery(
+        () =>
+          executor
+            .updateTable("email_notifications")
+            .set({
+              delivery_status: "leased",
+              lease_owner: input.workerId,
+              lease_token: input.leaseToken,
+              lease_expires_at: input.leaseExpiresAt,
+              attempts: sql<number>`attempts + 1`,
+              updated_at: input.nowIso,
+            })
+            .where("id", "in", ids)
+            .where((eb) =>
+              eb.or([
+                eb("delivery_status", "=", "pending"),
+                eb.and([
+                  eb("delivery_status", "=", "leased"),
+                  eb("lease_expires_at", "<=", input.nowIso),
+                ]),
+              ]),
+            )
+            .returningAll()
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return updated
+        .map(mapEmailNotificationRow)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+    },
+
+    async claimNextDueDigestGroup(input): Promise<EmailNotificationRecord[]> {
+      const limit = Math.max(1, Math.min(100, Math.trunc(input.limit)));
+      const seed = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("email_notifications")
+            .select(["workspace_id", "recipient_user_id"])
+            .where("delivery_status", "=", "digest_pending")
+            .where("next_attempt_at", "<=", input.nowIso)
+            .where((eb) =>
+              eb.or([
+                eb("lease_expires_at", "is", null),
+                eb("lease_expires_at", "<=", input.nowIso),
+              ]),
+            )
+            .orderBy("next_attempt_at", "asc")
+            .orderBy("created_at", "asc")
+            .orderBy("id", "asc")
+            .limit(1);
+          if (driver === "postgres") {
+            query = query.forUpdate().skipLocked();
+          }
+          return query.executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      if (!seed) {
+        return [];
+      }
+      const groupRows = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("email_notifications")
+            .select(["id"])
+            .where("workspace_id", "=", seed.workspace_id)
+            .where("recipient_user_id", "=", seed.recipient_user_id)
+            .where("delivery_status", "=", "digest_pending")
+            .where("next_attempt_at", "<=", input.nowIso)
+            .where((eb) =>
+              eb.or([
+                eb("lease_expires_at", "is", null),
+                eb("lease_expires_at", "<=", input.nowIso),
+              ]),
+            )
+            .orderBy("created_at", "asc")
+            .orderBy("id", "asc")
+            .limit(limit);
+          if (driver === "postgres") {
+            query = query.forUpdate().skipLocked();
+          }
+          return query.execute();
+        },
+        mapError,
+        assertActive,
+      );
+      if (groupRows.length === 0) {
+        return [];
+      }
+      const ids = groupRows.map((r) => r.id);
+      const updated = await runQuery(
+        () =>
+          executor
+            .updateTable("email_notifications")
+            .set({
+              lease_owner: input.workerId,
+              lease_token: input.leaseToken,
+              lease_expires_at: input.leaseExpiresAt,
+              attempts: sql<number>`attempts + 1`,
+              updated_at: input.nowIso,
+            })
+            .where("id", "in", ids)
+            .where("delivery_status", "=", "digest_pending")
+            .where((eb) =>
+              eb.or([
+                eb("lease_expires_at", "is", null),
+                eb("lease_expires_at", "<=", input.nowIso),
+              ]),
+            )
+            .returningAll()
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return updated
+        .map(mapEmailNotificationRow)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+    },
+
+    async renewLease(input): Promise<EmailNotificationId[]> {
+      if (input.ids.length === 0) {
+        return [];
+      }
+      const rows = await runQuery(
+        () =>
+          executor
+            .updateTable("email_notifications")
+            .set({
+              lease_expires_at: input.leaseExpiresAt,
+              updated_at: input.updatedAt,
+            })
+            .where("id", "in", [...input.ids])
+            .where("lease_token", "=", input.leaseToken)
+            .where("delivery_status", "in", ["leased", "digest_pending"])
+            .returning("id")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map((r) => r.id as EmailNotificationId);
+    },
+
+    async suppressByTaskIds(input): Promise<EmailNotificationRecord[]> {
+      if (input.taskIds.length === 0) {
+        return [];
+      }
+      const rows = await runQuery(
+        () =>
+          executor
+            .updateTable("email_notifications")
+            .set({
+              delivery_status: "suppressed",
+              suppression_reason: input.reason,
+              lease_owner: null,
+              lease_token: null,
+              lease_expires_at: null,
+              updated_at: input.updatedAt,
+            })
+            .where("workspace_id", "=", input.workspaceId)
+            .where("task_id", "in", [...input.taskIds])
+            .where("delivery_status", "in", [
+              "pending",
+              "digest_pending",
+              "leased",
+            ])
+            .returningAll()
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(mapEmailNotificationRow);
+    },
+
+    async reschedulePendingForUser(input): Promise<number> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .updateTable("email_notifications")
+            .set({
+              delivery_status: input.toStatus,
+              next_attempt_at: input.nextAttemptAt,
+              updated_at: input.updatedAt,
+            })
+            .where("workspace_id", "=", input.workspaceId)
+            .where("recipient_user_id", "=", input.userId)
+            .where("delivery_status", "=", input.fromStatus)
+            .where("lease_token", "is", null)
+            .returning("id")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.length;
+    },
+
+    async deferLeasedToDigest(input): Promise<number> {
+      if (input.ids.length === 0) {
+        return 0;
+      }
+      const rows = await runQuery(
+        () =>
+          executor
+            .updateTable("email_notifications")
+            .set({
+              delivery_status: "digest_pending",
+              next_attempt_at: input.nextAttemptAt,
+              lease_owner: null,
+              lease_token: null,
+              lease_expires_at: null,
+              attempts: sql<number>`CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END`,
+              updated_at: input.updatedAt,
+            })
+            .where("id", "in", [...input.ids])
+            .where("lease_token", "=", input.leaseToken)
+            .returning("id")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.length;
+    },
+
+    async markSent(input): Promise<number> {
+      if (input.ids.length === 0) {
+        return 0;
+      }
+      const rows = await runQuery(
+        () =>
+          executor
+            .updateTable("email_notifications")
+            .set({
+              delivery_status: "sent",
+              sent_at: input.sentAt,
+              message_id: input.messageId,
+              lease_owner: null,
+              lease_token: null,
+              lease_expires_at: null,
+              last_error: null,
+              updated_at: input.updatedAt,
+            })
+            .where("id", "in", [...input.ids])
+            .where("lease_token", "=", input.leaseToken)
+            .returning("id")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.length;
+    },
+
+    async markSuppressed(input): Promise<number> {
+      if (input.ids.length === 0) {
+        return 0;
+      }
+      const rows = await runQuery(
+        () =>
+          executor
+            .updateTable("email_notifications")
+            .set({
+              delivery_status: "suppressed",
+              suppression_reason: input.reason,
+              lease_owner: null,
+              lease_token: null,
+              lease_expires_at: null,
+              updated_at: input.updatedAt,
+            })
+            .where("id", "in", [...input.ids])
+            .where("lease_token", "=", input.leaseToken)
+            .returning("id")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.length;
+    },
+
+    async markRetryOrFailed(input): Promise<number> {
+      if (input.ids.length === 0) {
+        return 0;
+      }
+      const nextStatus: EmailDeliveryStatus = input.bounced
+        ? "bounced"
+        : input.terminal
+          ? "failed"
+          : input.digestMode
+            ? "digest_pending"
+            : "pending";
+      const rows = await runQuery(
+        () =>
+          executor
+            .updateTable("email_notifications")
+            .set({
+              delivery_status: nextStatus,
+              next_attempt_at: input.nextAttemptAt,
+              last_error: input.lastError.slice(0, 500),
+              lease_owner: null,
+              lease_token: null,
+              lease_expires_at: null,
+              updated_at: input.updatedAt,
+            })
+            .where("id", "in", [...input.ids])
+            .where("lease_token", "=", input.leaseToken)
+            .returning("id")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.length;
+    },
+
+    async listByRecipient(
+      workspaceId: WorkspaceId,
+      userId: UserId,
+      limit = 50,
+    ): Promise<EmailNotificationRecord[]> {
+      const capped = Math.max(1, Math.min(200, Math.trunc(limit)));
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("email_notifications")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("recipient_user_id", "=", userId)
+            .orderBy("created_at", "desc")
+            .orderBy("id", "desc")
+            .limit(capped)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(mapEmailNotificationRow);
+    },
+
+    async getQueueStats(nowIso: string): Promise<EmailNotificationStats> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("email_notifications")
+            .select(["delivery_status", "lease_expires_at"])
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      const stats: EmailNotificationStats = {
+        pending: 0,
+        digestPending: 0,
+        leased: 0,
+        sent: 0,
+        suppressed: 0,
+        failed: 0,
+        bounced: 0,
+      };
+      for (const row of rows) {
+        switch (row.delivery_status) {
+          case "pending":
+            stats.pending += 1;
+            break;
+          case "digest_pending":
+            if (row.lease_expires_at !== null && row.lease_expires_at > nowIso) {
+              stats.leased += 1;
+            } else {
+              stats.digestPending += 1;
+            }
+            break;
+          case "leased":
+            if (row.lease_expires_at !== null && row.lease_expires_at > nowIso) {
+              stats.leased += 1;
+            } else {
+              stats.pending += 1;
+            }
+            break;
+          case "sent":
+            stats.sent += 1;
+            break;
+          case "suppressed":
+            stats.suppressed += 1;
+            break;
+          case "failed":
+            stats.failed += 1;
+            break;
+          case "bounced":
+            stats.bounced += 1;
+            break;
+        }
+      }
+      return stats;
+    },
+  };
+
   return {
     automation,
     schedules,
     publishedRules,
+    notifications,
     driver,
     workspaces,
     workspaceSettings,
