@@ -8,6 +8,7 @@ export {
   collectReferencedPageIds,
   computeNewMediaRefs,
   createEmptyNoteDocJson,
+  createPlainTextNoteDocJson,
   extractNoteSearchText,
   extractPersistedMediaRefs,
   parseAndNormalizeNoteDoc,

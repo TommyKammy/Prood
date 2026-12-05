@@ -5,6 +5,8 @@ import {
   type HealthResponse,
 } from "@prood/contracts";
 
+export * from "./ai-ports.js";
+export * from "./work/ai-use-cases.js";
 export * from "./attachments.js";
 export * from "./auth.js";
 export * from "./id.js";

@@ -1,4 +1,5 @@
 import {
+  createBlock,
   createDoc,
   docToJSON,
   parseDoc,
@@ -68,6 +69,31 @@ export function createEmptyNoteDocJson(title: string, icon?: string | null): str
   const doc = createDoc({
     title,
     ...(icon ? { icon } : {}),
+  });
+  return docToJSON(doc);
+}
+
+/**
+ * Builds a canonical `@nobita/core` JSON document from plain text paragraphs.
+ * Used by AI generation flows so new Nobita notes are strictly valid without
+ * embedding raw markdown/HTML or unverified media references.
+ */
+export function createPlainTextNoteDocJson(
+  title: string,
+  body: string,
+  icon?: string | null,
+): string {
+  const normalizedLines = body
+    .replace(/\r\n?/g, "\n")
+    .split("\n");
+  const blocks =
+    normalizedLines.length > 0
+      ? normalizedLines.map((line) => createBlock("paragraph", { text: line }))
+      : [createBlock("paragraph", { text: "" })];
+  const doc = createDoc({
+    title,
+    ...(icon ? { icon } : {}),
+    blocks,
   });
   return docToJSON(doc);
 }

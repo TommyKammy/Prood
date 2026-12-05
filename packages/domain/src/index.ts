@@ -1,6 +1,7 @@
 import { isValidEntityId, type TaskPublicId } from "./id.js";
 
 export * from "./access.js";
+export * from "./ai.js";
 export * from "./attachment.js";
 export * from "./collaboration.js";
 export * from "./cron.js";

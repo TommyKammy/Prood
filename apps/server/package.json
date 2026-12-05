@@ -27,6 +27,7 @@
     "@prood/integration-draflow": "workspace:*",
     "@prood/integration-email": "workspace:*",
     "@prood/integration-fastmcp": "workspace:*",
+    "@prood/integration-llm": "workspace:*",
     "@prood/integration-retraced": "workspace:*",
     "@prood/integration-storage": "workspace:*",
     "@prood/persistence-common": "workspace:*",

@@ -622,6 +622,28 @@ describe("@prood/server Web-Standard app", () => {
               bounced: 0,
             }),
           },
+          ai: {
+            findSettings: async () => null,
+            findSettingsForUpdate: async () => null,
+            upsertSettings: async () => {
+              throw new Error("not implemented");
+            },
+            createProposal: async () => {
+              throw new Error("not implemented");
+            },
+            listProposals: async () => [],
+            createExecutionLog: async () => {
+              throw new Error("not implemented");
+            },
+            finalizeExecutionLog: async () => null,
+            countActiveInFlight: async () => 0,
+            listExecutionLogs: async () => [],
+            getUsageTotalsSince: async () => ({
+              totalTokens: 0,
+              estimatedCostMicros: 0,
+              executionCount: 0,
+            }),
+          },
         }),
     };
 

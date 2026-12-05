@@ -789,6 +789,58 @@ export interface EmailNotificationTable {
   updated_at: string;
 }
 
+export interface WorkspaceAiSettingsTable {
+  workspace_id: string;
+  enabled: number;
+  provider_kind: "litellm" | "openai_compatible";
+  base_url: string | null;
+  api_key_encrypted: string | null;
+  api_key_last4: string | null;
+  models_json: string;
+  monthly_budget_micros: number | string | null;
+  monthly_token_limit: number | string | null;
+  timeout_ms: number;
+  updated_by: string | null;
+  updated_at: string;
+}
+
+export interface AiProposalTable {
+  id: string;
+  workspace_id: string;
+  project_id: string | null;
+  actor_user_id: string;
+  purpose: "task_summary" | "note_draft" | "search_assist" | "automation_rule_draft";
+  source_type: "task" | "note" | "project" | "workspace";
+  source_id: string;
+  title: string;
+  content_json: string;
+  status: "pending" | "saved_as_note" | "dismissed";
+  saved_note_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AiExecutionLogTable {
+  id: string;
+  workspace_id: string;
+  project_id: string | null;
+  actor_user_id: string;
+  purpose: "task_summary" | "note_draft" | "search_assist" | "automation_rule_draft";
+  model: string;
+  target_type: "task" | "note" | "project" | "workspace";
+  target_id: string;
+  outcome: "in_progress" | "succeeded" | "denied" | "failed" | "budget_exceeded" | "timeout";
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  estimated_cost_micros: number | string;
+  result_note_id: string | null;
+  result_proposal_id: string | null;
+  error_code: string | null;
+  lease_expires_at: string | null;
+  created_at: string;
+}
+
 export interface ProodDatabase {
   automation_receipts: {
     workspace_id: string;
@@ -892,4 +944,7 @@ export interface ProodDatabase {
   published_rule_revisions: PublishedRuleRevisionTable;
   user_notification_preferences: UserNotificationPreferencesTable;
   email_notifications: EmailNotificationTable;
+  workspace_ai_settings: WorkspaceAiSettingsTable;
+  ai_proposals: AiProposalTable;
+  ai_execution_logs: AiExecutionLogTable;
 }

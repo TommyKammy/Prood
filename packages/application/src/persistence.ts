@@ -5,6 +5,13 @@ import type {
 } from "@prood/contracts";
 import type {
   ActorType,
+  AiExecutionId,
+  AiExecutionOutcome,
+  AiModelsConfig,
+  AiProposalId,
+  AiProposalStatus,
+  AiProviderKind,
+  AiPurpose,
   ApprovalOperationId,
   ApprovalOperationState,
   ApprovalSnapshotId,
@@ -2425,11 +2432,176 @@ export interface NotificationRepository {
   getQueueStats(nowIso: string): Promise<EmailNotificationStats>;
 }
 
+export interface WorkspaceAiSettingsRecord {
+  readonly workspaceId: WorkspaceId;
+  readonly enabled: boolean;
+  readonly providerKind: AiProviderKind;
+  readonly baseUrl: string | null;
+  readonly apiKeyEncrypted: string | null;
+  readonly apiKeyLast4: string | null;
+  readonly models: AiModelsConfig;
+  readonly monthlyBudgetMicros: number | null;
+  readonly monthlyTokenLimit: number | null;
+  readonly timeoutMs: number;
+  readonly updatedBy: UserId | null;
+  readonly updatedAt: string;
+}
+
+export interface UpsertWorkspaceAiSettingsInput {
+  readonly workspaceId: WorkspaceId;
+  readonly enabled: boolean;
+  readonly providerKind: AiProviderKind;
+  readonly baseUrl: string | null;
+  readonly apiKeyEncrypted: string | null;
+  readonly apiKeyLast4: string | null;
+  readonly models: AiModelsConfig;
+  readonly monthlyBudgetMicros: number | null;
+  readonly monthlyTokenLimit: number | null;
+  readonly timeoutMs: number;
+  readonly updatedBy: UserId;
+  readonly updatedAt: string;
+}
+
+export type AiTargetType = "task" | "note" | "project" | "workspace";
+
+export interface AiProposalRecord {
+  readonly id: AiProposalId;
+  readonly workspaceId: WorkspaceId;
+  readonly projectId: ProjectId | null;
+  readonly actorUserId: UserId;
+  readonly purpose: AiPurpose;
+  readonly sourceType: AiTargetType;
+  readonly sourceId: string;
+  readonly title: string;
+  readonly contentJson: string;
+  readonly status: AiProposalStatus;
+  readonly savedNoteId: NoteId | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface CreateAiProposalInput {
+  readonly id: AiProposalId;
+  readonly workspaceId: WorkspaceId;
+  readonly projectId: ProjectId | null;
+  readonly actorUserId: UserId;
+  readonly purpose: AiPurpose;
+  readonly sourceType: AiTargetType;
+  readonly sourceId: string;
+  readonly title: string;
+  readonly contentJson: string;
+  readonly status: AiProposalStatus;
+  readonly savedNoteId: NoteId | null;
+  readonly createdAt: string;
+}
+
+export interface AiExecutionLogRecord {
+  readonly id: AiExecutionId;
+  readonly workspaceId: WorkspaceId;
+  readonly projectId: ProjectId | null;
+  readonly actorUserId: UserId;
+  readonly purpose: AiPurpose;
+  readonly model: string;
+  readonly targetType: AiTargetType;
+  readonly targetId: string;
+  readonly outcome: AiExecutionOutcome;
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+  readonly totalTokens: number;
+  readonly estimatedCostMicros: number;
+  readonly resultNoteId: NoteId | null;
+  readonly resultProposalId: AiProposalId | null;
+  readonly errorCode: string | null;
+  readonly leaseExpiresAt: string | null;
+  readonly createdAt: string;
+}
+
+export interface CreateAiExecutionLogInput {
+  readonly id: AiExecutionId;
+  readonly workspaceId: WorkspaceId;
+  readonly projectId: ProjectId | null;
+  readonly actorUserId: UserId;
+  readonly purpose: AiPurpose;
+  readonly model: string;
+  readonly targetType: AiTargetType;
+  readonly targetId: string;
+  readonly outcome: AiExecutionOutcome;
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+  readonly totalTokens: number;
+  readonly estimatedCostMicros: number;
+  readonly resultNoteId: NoteId | null;
+  readonly resultProposalId: AiProposalId | null;
+  readonly errorCode: string | null;
+  readonly leaseExpiresAt?: string | null;
+  readonly createdAt: string;
+}
+
+export interface FinalizeAiExecutionLogInput {
+  readonly id: AiExecutionId;
+  readonly model: string;
+  readonly outcome: Exclude<AiExecutionOutcome, "in_progress">;
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+  readonly totalTokens: number;
+  readonly estimatedCostMicros: number;
+  readonly resultNoteId: NoteId | null;
+  readonly resultProposalId: AiProposalId | null;
+  readonly errorCode: string | null;
+}
+
+export interface AiUsageTotals {
+  readonly totalTokens: number;
+  readonly estimatedCostMicros: number;
+  readonly executionCount: number;
+}
+
+export interface AiRepository {
+  findSettings(
+    workspaceId: WorkspaceId,
+  ): Promise<WorkspaceAiSettingsRecord | null>;
+  findSettingsForUpdate(
+    workspaceId: WorkspaceId,
+  ): Promise<WorkspaceAiSettingsRecord | null>;
+  upsertSettings(
+    input: UpsertWorkspaceAiSettingsInput,
+  ): Promise<WorkspaceAiSettingsRecord>;
+  createProposal(input: CreateAiProposalInput): Promise<AiProposalRecord>;
+  listProposals(input: {
+    workspaceId: WorkspaceId;
+    actorUserId?: UserId;
+    allowedProjectIds?: readonly ProjectId[];
+    before?: { readonly createdAt: string; readonly id: AiProposalId };
+    limit?: number;
+  }): Promise<AiProposalRecord[]>;
+  createExecutionLog(
+    input: CreateAiExecutionLogInput,
+  ): Promise<AiExecutionLogRecord>;
+  finalizeExecutionLog(
+    input: FinalizeAiExecutionLogInput,
+  ): Promise<AiExecutionLogRecord | null>;
+  countActiveInFlight(
+    workspaceId: WorkspaceId,
+    nowIso: string,
+  ): Promise<number>;
+  listExecutionLogs(input: {
+    workspaceId: WorkspaceId;
+    actorUserId?: UserId;
+    allowedProjectIds?: readonly ProjectId[];
+    limit?: number;
+  }): Promise<AiExecutionLogRecord[]>;
+  getUsageTotalsSince(
+    workspaceId: WorkspaceId,
+    sinceIso: string,
+  ): Promise<AiUsageTotals>;
+}
+
 export interface TransactionRepositories {
   readonly automation: import("./automation.js").AutomationRepository;
   readonly schedules: ScheduledJobRepository;
   readonly publishedRules: PublishedRuleRepository;
   readonly notifications: NotificationRepository;
+  readonly ai: AiRepository;
   readonly driver?: DbDriverKind;
   readonly workspaces: WorkspaceRepository;
   readonly workspaceSettings: WorkspaceSettingsRepository;

@@ -235,7 +235,7 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
     expect(atV26.currentVersion).toBe(26);
 
     const upgraded = await dbV26.migrate();
-    expect(upgraded).toEqual({ appliedVersions: [27, 28, 29], currentVersion: 29 });
+    expect(upgraded).toEqual({ appliedVersions: [27, 28, 29, 30], currentVersion: 30 });
 
     const fx = await seedFixture(dbV26);
     const nowIso = "2026-12-05T00:00:00.000Z";

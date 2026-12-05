@@ -242,10 +242,10 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
     expect(atV28.currentVersion).toBe(28);
 
     const upgraded = await db.migrate();
-    expect(upgraded).toEqual({ appliedVersions: [29], currentVersion: 29 });
+    expect(upgraded).toEqual({ appliedVersions: [29, 30], currentVersion: 30 });
 
     const again = await db.migrate();
-    expect(again).toEqual({ appliedVersions: [], currentVersion: 29 });
+    expect(again).toEqual({ appliedVersions: [], currentVersion: 30 });
   });
 
   it("delivers task_assigned, mention, due_reminder, and approval_requested once with zero duplicates on replay or concurrent workers", async () => {

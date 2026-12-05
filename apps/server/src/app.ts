@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import {
+  createAiUseCases,
   createAttachmentUseCases,
   createAuditUseCases,
   createHealthCheckUseCase,
@@ -10,6 +11,8 @@ import {
   createWorkflowApprovalUseCases,
   isEmailVerificationRequiredError,
   isUserDisabledError,
+  type AiNoteCreatorPort,
+  type AiSecretCipherPort,
   type AttachmentStoragePort,
   type AuditLogReaderPort,
   type AuthPort,
@@ -18,6 +21,7 @@ import {
   type DatabaseHealthPort,
   type DraflowPublicationPort,
   type IdGenerator,
+  type LlmGatewayPort,
   type McpHttpHandler,
   type McpTokenVerifier,
   type RealtimeHub,
@@ -25,7 +29,10 @@ import {
   type WorkflowApprovalUseCases,
 } from "@prood/application";
 import { createDashboardUseCases } from "@prood/feature-dashboard/server";
-import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
+import {
+  createKnowledgeUseCases,
+  createPlainTextNoteDocJson,
+} from "@prood/feature-knowledge/server";
 import { isValidEntityId, type LocaleCode } from "@prood/domain";
 import {
   createActorResolver,
@@ -36,6 +43,7 @@ import {
   type AppEnv,
 } from "./middleware.js";
 import { registerAdminRoutes } from "./routes/admin.js";
+import { registerAiRoutes } from "./routes/ai.js";
 import { registerAttachmentRoutes } from "./routes/attachments.js";
 import { registerAuditRoutes } from "./routes/audit.js";
 import { registerAutomationRoutes } from "./routes/automation.js";
@@ -95,6 +103,12 @@ export interface AppDeps {
    * embedded workers can share the same instance (and fault hooks) as the HTTP app.
    */
   workflowApprovals?: WorkflowApprovalUseCases;
+  /**
+   * Pure Web-Standard LLM gateway & secret cipher ports injected from the Node
+   * entrypoint so `app.ts` never imports `@prood/integration-llm` directly.
+   */
+  llmGateway?: LlmGatewayPort;
+  aiSecretCipher?: AiSecretCipherPort;
 }
 
 /**
@@ -228,6 +242,53 @@ export function createApp(deps: AppDeps): Hono {
           uow: deps.uow!,
           idGenerator: deps.idGenerator!,
           clock: deps.clock,
+        })
+      : null;
+    const aiNoteCreator: AiNoteCreatorPort | undefined = knowledgeUseCases
+      ? {
+          async createPlainTextNote(input) {
+            const docJson = createPlainTextNoteDocJson(
+              input.title,
+              input.paragraphs.join("\n"),
+            );
+            const created = await knowledgeUseCases.createNote(
+              input.actor,
+              input.workspaceId,
+              {
+                title: input.title,
+                projectId: input.projectId,
+                docJson,
+              },
+            );
+            if (!created.ok) {
+              return {
+                ok: false as const,
+                status: created.status === 422 ? 400 : created.status,
+                code: created.code,
+                messageKey: created.messageKey,
+              };
+            }
+            return {
+              ok: true as const,
+              note: {
+                id: created.data.note.id,
+                title: created.data.note.title,
+                projectId: created.data.note.projectId,
+              },
+            };
+          },
+        }
+      : undefined;
+    const aiUseCases = hasCoreDeps
+      ? createAiUseCases({
+          uow: deps.uow!,
+          idGenerator: deps.idGenerator!,
+          clock: deps.clock,
+          ...(deps.llmGateway ? { llmGateway: deps.llmGateway } : {}),
+          ...(deps.aiSecretCipher
+            ? { aiSecretCipher: deps.aiSecretCipher }
+            : {}),
+          ...(aiNoteCreator ? { aiNoteCreator } : {}),
         })
       : null;
 
@@ -524,6 +585,12 @@ export function createApp(deps: AppDeps): Hono {
 
     registerNotificationRoutes(api, {
       workUseCases,
+      requireSessionWithCore,
+      resolveActorOrRespond,
+    });
+
+    registerAiRoutes(api, {
+      aiUseCases,
       requireSessionWithCore,
       resolveActorOrRespond,
     });
