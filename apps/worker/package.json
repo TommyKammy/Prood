@@ -17,6 +17,7 @@
     "@prood/application": "workspace:*",
     "@prood/contracts": "workspace:*",
     "@prood/domain": "workspace:*",
+    "@prood/integration-email": "workspace:*",
     "@prood/integration-retraced": "workspace:*",
     "@prood/integration-storage": "workspace:*",
     "@prood/persistence-common": "workspace:*",

@@ -6,6 +6,7 @@ import {
   createIssueKeyHelpers,
   createIssueKeyUseCases,
 } from "./work/issue-keys-use-cases.js";
+import { createNotificationUseCases } from "./work/notification-use-cases.js";
 import { createProjectUseCases } from "./work/projects-use-cases.js";
 import { createScheduleUseCases } from "./work/schedule-use-cases.js";
 import { createSearchUseCases } from "./work/search-use-cases.js";
@@ -26,6 +27,14 @@ export type {
   RunDueScheduledJobInput,
   RunDueScheduledJobResult,
 } from "./work/schedule-use-cases.js";
+export {
+  enqueueEmailNotificationInTx,
+  type EmailSendResult,
+  type EmailTransportPort,
+  type OutboundEmailMessage,
+  type ProcessEmailNotificationsInput,
+  type ProcessEmailNotificationsResult,
+} from "./work/notification-use-cases.js";
 
 /**
  * Work-item CRUD, effective permission resolution (including inherited subtask visibility),
@@ -38,6 +47,7 @@ export function createWorkUseCases(deps: WorkUseCaseDeps) {
   return {
     ...createAutomationUseCases(runtime, issueKeyHelpers),
     ...createScheduleUseCases(runtime, issueKeyHelpers),
+    ...createNotificationUseCases(runtime),
     ...createAdminUseCases(runtime),
     ...createProjectUseCases(runtime),
     ...createSearchUseCases(runtime),

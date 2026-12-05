@@ -45,6 +45,7 @@ import {
   resolveTaskEffectiveProject,
 } from "../work-helpers.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
+import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
 import {
   fail,
   isPlainObject,
@@ -1220,6 +1221,19 @@ export function createScheduleUseCases(
                         slotKey,
                       },
                     });
+                    if (task.assigneeId) {
+                      await enqueueEmailNotificationInTx(repos, deps, {
+                        workspaceId: job.workspaceId,
+                        projectId: project.id,
+                        recipientUserId: task.assigneeId,
+                        kind: "due_reminder",
+                        sourceEventId: ev.eventId,
+                        taskId: task.id,
+                        slotKey,
+                        triggerKind,
+                        dueOn: task.dueOn,
+                      });
+                    }
                     await repos.schedules.updateRunResult({
                       id: runRow.id,
                       status: "succeeded",

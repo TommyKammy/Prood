@@ -37,6 +37,15 @@ export default defineConfig({
           testTimeout: 60000,
         },
       },
+      {
+        test: {
+          name: "mailpit-integration",
+          include: ["tests/integration/email/**/*.test.ts"],
+          environment: "node",
+          fileParallelism: false,
+          testTimeout: 60000,
+        },
+      },
     ],
   },
 });

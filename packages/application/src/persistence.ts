@@ -12,6 +12,13 @@ import type {
   AttachmentOwnerType,
   AttachmentUploadStatus,
   BootstrapTokenId,
+  EmailContentPolicy,
+  EmailDeliveryMode,
+  EmailDeliveryStatus,
+  EmailNotificationId,
+  EmailNotificationKind,
+  EmailNotificationKindsConfig,
+  EmailSuppressionReason,
   EventChannel,
   EventId,
   EventOutcome,
@@ -2242,10 +2249,161 @@ export interface PublishedRuleRepository {
   ): Promise<PublishedRuleRevisionRecord[]>;
 }
 
+export interface UserNotificationPreferencesRecord {
+  workspaceId: WorkspaceId;
+  userId: UserId;
+  deliveryMode: EmailDeliveryMode;
+  digestHour: number;
+  contentPolicy: EmailContentPolicy;
+  enabledKinds: EmailNotificationKindsConfig;
+  bouncedAt: string | null;
+  bounceReason: string | null;
+  bounceCount: number;
+  deliveryStopped: boolean;
+  updatedAt: string;
+}
+
+export interface UpsertNotificationPreferencesInput {
+  workspaceId: WorkspaceId;
+  userId: UserId;
+  deliveryMode: EmailDeliveryMode;
+  digestHour: number;
+  contentPolicy: EmailContentPolicy;
+  enabledKinds: EmailNotificationKindsConfig;
+  bouncedAt?: string | null;
+  bounceReason?: string | null;
+  bounceCount?: number;
+  deliveryStopped: boolean;
+  updatedAt: string;
+}
+
+export interface EmailNotificationRecord {
+  id: EmailNotificationId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId | null;
+  recipientUserId: UserId;
+  kind: EmailNotificationKind;
+  sourceEventId: string;
+  dedupeKey: string;
+  taskId: TaskPublicId | null;
+  commentId: string | null;
+  approvalId: string | null;
+  payloadJson: string;
+  deliveryStatus: EmailDeliveryStatus;
+  suppressionReason: EmailSuppressionReason | null;
+  attempts: number;
+  leaseOwner: string | null;
+  leaseToken: string | null;
+  leaseExpiresAt: string | null;
+  nextAttemptAt: string;
+  sentAt: string | null;
+  messageId: string | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EnqueueEmailNotificationInput {
+  id: EmailNotificationId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId | null;
+  recipientUserId: UserId;
+  kind: EmailNotificationKind;
+  sourceEventId: string;
+  dedupeKey: string;
+  taskId: TaskPublicId | null;
+  commentId: string | null;
+  approvalId: string | null;
+  payloadJson: string;
+  deliveryStatus: "pending" | "digest_pending";
+  nextAttemptAt: string;
+  createdAt: string;
+}
+
+export interface EmailNotificationStats {
+  pending: number;
+  digestPending: number;
+  leased: number;
+  sent: number;
+  suppressed: number;
+  failed: number;
+  bounced: number;
+}
+
+export interface NotificationRepository {
+  findPreferences(
+    workspaceId: WorkspaceId,
+    userId: UserId,
+  ): Promise<UserNotificationPreferencesRecord | null>;
+  upsertPreferences(
+    input: UpsertNotificationPreferencesInput,
+  ): Promise<UserNotificationPreferencesRecord>;
+  recordBounce(input: {
+    workspaceId: WorkspaceId;
+    userId: UserId;
+    reason: string;
+    bouncedAt: string;
+    permanent: boolean;
+    maxSoftBounces: number;
+  }): Promise<UserNotificationPreferencesRecord>;
+  resetBounce(input: {
+    workspaceId: WorkspaceId;
+    userId: UserId;
+    updatedAt: string;
+  }): Promise<UserNotificationPreferencesRecord>;
+  enqueueIfAbsent(
+    input: EnqueueEmailNotificationInput,
+  ): Promise<EmailNotificationRecord | null>;
+  claimNextImmediateBatch(input: {
+    workerId: string;
+    leaseToken: string;
+    nowIso: string;
+    leaseExpiresAt: string;
+    limit: number;
+  }): Promise<EmailNotificationRecord[]>;
+  claimNextDueDigestGroup(input: {
+    workerId: string;
+    leaseToken: string;
+    nowIso: string;
+    leaseExpiresAt: string;
+    limit: number;
+  }): Promise<EmailNotificationRecord[]>;
+  markSent(input: {
+    ids: readonly EmailNotificationId[];
+    leaseToken: string;
+    sentAt: string;
+    messageId: string | null;
+    updatedAt: string;
+  }): Promise<number>;
+  markSuppressed(input: {
+    ids: readonly EmailNotificationId[];
+    leaseToken: string;
+    reason: EmailSuppressionReason;
+    updatedAt: string;
+  }): Promise<number>;
+  markRetryOrFailed(input: {
+    ids: readonly EmailNotificationId[];
+    leaseToken: string;
+    nextAttemptAt: string;
+    lastError: string;
+    terminal: boolean;
+    bounced?: boolean;
+    digestMode?: boolean;
+    updatedAt: string;
+  }): Promise<number>;
+  listByRecipient(
+    workspaceId: WorkspaceId,
+    userId: UserId,
+    limit?: number,
+  ): Promise<EmailNotificationRecord[]>;
+  getQueueStats(nowIso: string): Promise<EmailNotificationStats>;
+}
+
 export interface TransactionRepositories {
   readonly automation: import("./automation.js").AutomationRepository;
   readonly schedules: ScheduledJobRepository;
   readonly publishedRules: PublishedRuleRepository;
+  readonly notifications: NotificationRepository;
   readonly driver?: DbDriverKind;
   readonly workspaces: WorkspaceRepository;
   readonly workspaceSettings: WorkspaceSettingsRepository;

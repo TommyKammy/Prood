@@ -30,6 +30,7 @@ import {
   createDraflowOperatorClientFromEnv,
   resolveDraflowOperatorConsoleUrlFromEnv,
 } from "@prood/integration-draflow";
+import { createSmtpEmailTransportFromEnv } from "@prood/integration-email";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
 import {
   createRetracedAuditLogPort,
@@ -1437,11 +1438,17 @@ export async function startNodeServer(): Promise<void> {
   });
 
   let mcpHandler: ReturnType<typeof createProodMcpServer> | undefined;
+  let embeddedEmailConfig:
+    | ReturnType<typeof createSmtpEmailTransportFromEnv>
+    | undefined;
 
   // Any failure between opening DB/realtime resources and `serve()` must release
   // them; otherwise a bad optional integration variable leaks a DB pool,
   // LISTEN connection, and MCP transport until the process exits.
   const closePreServeResources = async (): Promise<void> => {
+    if (embeddedEmailConfig?.transport.close) {
+      await embeddedEmailConfig.transport.close().catch(() => undefined);
+    }
     if (mcpHandler?.close) {
       await mcpHandler.close().catch(() => undefined);
     }
@@ -1619,6 +1626,7 @@ export async function startNodeServer(): Promise<void> {
   if (embeddedWorkerEnabled) {
     try {
       embeddedWorkerRetryOptions = resolveWorkerOutboxRetryOptions(process.env);
+      embeddedEmailConfig = createSmtpEmailTransportFromEnv(process.env);
     } catch (error) {
       await closePreServeResources();
       throw error;
@@ -1637,6 +1645,13 @@ export async function startNodeServer(): Promise<void> {
           : {}),
         ...(embeddedAutomationDispatcher
           ? { automationDispatcher: embeddedAutomationDispatcher }
+          : {}),
+        ...(embeddedEmailConfig
+          ? {
+              emailTransport: embeddedEmailConfig.transport,
+              emailAppBaseUrl:
+                embeddedEmailConfig.appBaseUrl ?? config.baseURL,
+            }
           : {}),
         attachmentStorage,
         attachmentGc: {
@@ -1677,7 +1692,14 @@ export async function startNodeServer(): Promise<void> {
         closeRealtimeListener: postgresRealtimeListener
           ? () => postgresRealtimeListener!.close()
           : undefined,
-        closeWorker: () => embeddedWorker.stop(),
+        closeWorker: async () => {
+          await embeddedWorker.stop();
+          if (embeddedEmailConfig?.transport.close) {
+            await embeddedEmailConfig.transport
+              .close()
+              .catch(() => undefined);
+          }
+        },
         closeDb: () => db.close(),
       });
       throw error;
@@ -1698,7 +1720,16 @@ export async function startNodeServer(): Promise<void> {
         ? () => postgresRealtimeListener!.close()
         : undefined,
       ...(embeddedWorker
-        ? { closeWorker: () => embeddedWorker.stop() }
+        ? {
+            closeWorker: async () => {
+              await embeddedWorker.stop();
+              if (embeddedEmailConfig?.transport.close) {
+                await embeddedEmailConfig.transport
+                  .close()
+                  .catch(() => undefined);
+              }
+            },
+          }
         : {}),
       closeDb: () => db.close(),
     });

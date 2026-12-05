@@ -9,9 +9,12 @@ import {
   type AutomationDeliveryStats,
   type Clock,
   type Delivery,
+  type EmailNotificationStats,
+  type EmailTransportPort,
   type IdGenerator,
   type OutboxEventRecord,
   type OutboxQueueStats,
+  type ProcessEmailNotificationsResult,
   type RealtimeHub,
   type RetentionPurgeResult,
   type RetentionWindows,
@@ -27,6 +30,7 @@ export type WorkerPhase =
   | "outbox"
   | "automation"
   | "schedule"
+  | "email"
   | "retention"
   | "attachment_gc"
   | "approval_expiry"
@@ -44,6 +48,11 @@ export interface WorkerCounters {
   scheduleTicks: number;
   scheduleJobsProcessed: number;
   scheduleJobsFailed: number;
+  emailClaimed: number;
+  emailSent: number;
+  emailSuppressed: number;
+  emailFailed: number;
+  emailBounced: number;
   retentionRuns: number;
   approvalExpiryRuns: number;
   approvalExpiredCount: number;
@@ -62,6 +71,7 @@ export interface ProodWorkerMetrics {
   outbox: OutboxQueueStats | null;
   automation: AutomationDeliveryStats | null;
   schedules: ScheduledJobStats | null;
+  email: EmailNotificationStats | null;
   counters: WorkerCounters;
   retention: WorkerRetentionState;
   lastError: { phase: WorkerPhase; message: string } | null;
@@ -108,6 +118,16 @@ export interface ProodWorkerOptions {
   approvalExpiryEnabled?: boolean;
   schedulesEnabled?: boolean;
   scheduleBatchSize?: number;
+  /**
+   * Optional SMTP / email transport (`@prood/integration-email`). When omitted
+   * the worker never claims `email_notifications` rows, so unconfigured
+   * deployments cannot consume or fail queued notifications.
+   */
+  emailTransport?: EmailTransportPort;
+  emailAppBaseUrl?: string | null;
+  emailEnabled?: boolean;
+  emailBatchSize?: number;
+  maxEmailAttempts?: number;
   realtimeHub?: RealtimeHub;
   clock?: Clock;
   idGenerator?: IdGenerator;
@@ -124,6 +144,7 @@ export interface ProodWorker {
   runAttachmentGcOnce(): Promise<AttachmentGcResult | null>;
   runApprovalExpiryOnce(): Promise<number>;
   runSchedulesOnce(): Promise<number>;
+  runEmailNotificationsOnce(): Promise<ProcessEmailNotificationsResult>;
   getMetrics(): Promise<ProodWorkerMetrics>;
 }
 
@@ -312,6 +333,16 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     100,
     positiveInt(options.scheduleBatchSize, 10, "scheduleBatchSize"),
   );
+  const emailEnabled = options.emailEnabled ?? true;
+  const emailBatchSize = Math.min(
+    100,
+    positiveInt(options.emailBatchSize, 20, "emailBatchSize"),
+  );
+  const maxEmailAttempts = positiveInt(
+    options.maxEmailAttempts,
+    10,
+    "maxEmailAttempts",
+  );
   const scheduleWorkUseCases = createWorkUseCases({
     uow: options.uow,
     idGenerator,
@@ -339,6 +370,11 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     scheduleTicks: 0,
     scheduleJobsProcessed: 0,
     scheduleJobsFailed: 0,
+    emailClaimed: 0,
+    emailSent: 0,
+    emailSuppressed: 0,
+    emailFailed: 0,
+    emailBounced: 0,
     retentionRuns: 0,
     approvalExpiryRuns: 0,
     approvalExpiredCount: 0,
@@ -610,6 +646,41 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     return processed;
   }
 
+  async function runEmailNotificationsOnce(): Promise<ProcessEmailNotificationsResult> {
+    const empty: ProcessEmailNotificationsResult = {
+      claimed: 0,
+      sent: 0,
+      suppressed: 0,
+      failed: 0,
+      bounced: 0,
+    };
+    const transport = options.emailTransport;
+    if (!emailEnabled || !transport) {
+      return empty;
+    }
+    try {
+      const result = await scheduleWorkUseCases.processEmailNotificationsOnce({
+        workerId,
+        transport,
+        appBaseUrl: options.emailAppBaseUrl ?? null,
+        batchSize: emailBatchSize,
+        leaseMs,
+        maxAttempts: maxEmailAttempts,
+        retryBaseDelayMs,
+        maxRetryDelayMs,
+      });
+      counters.emailClaimed += result.claimed;
+      counters.emailSent += result.sent;
+      counters.emailSuppressed += result.suppressed;
+      counters.emailFailed += result.failed;
+      counters.emailBounced += result.bounced;
+      return result;
+    } catch (error) {
+      reportError(error, "email");
+      return empty;
+    }
+  }
+
   async function runRetentionOnce(): Promise<RetentionPurgeResult> {
     const nowIso = clock.now().toISOString();
     try {
@@ -643,7 +714,10 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       const schedules = repos.schedules?.getStats
         ? await repos.schedules.getStats(nowIso)
         : null;
-      return { outbox, automation, schedules };
+      const email = repos.notifications?.getQueueStats
+        ? await repos.notifications.getQueueStats(nowIso)
+        : null;
+      return { outbox, automation, schedules, email };
     });
     return {
       workerId,
@@ -651,6 +725,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       outbox: queues.outbox,
       automation: queues.automation,
       schedules: queues.schedules,
+      email: queues.email,
       counters: { ...counters },
       retention: { ...retentionState },
       lastError,
@@ -667,6 +742,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
         try {
           await runApprovalExpiryOnce();
           await runSchedulesOnce();
+          await runEmailNotificationsOnce();
           await runOutboxBatchOnce();
           await runAutomationOnce();
         } catch (error) {
@@ -737,6 +813,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     runAttachmentGcOnce,
     runApprovalExpiryOnce,
     runSchedulesOnce,
+    runEmailNotificationsOnce,
     getMetrics,
   };
 }

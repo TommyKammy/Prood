@@ -87,6 +87,7 @@ import {
   MAX_PARENT_HOPS,
 } from "../work-helpers.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
+import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
 import {
   fail,
   IdempotencyRaceRollbackError,
@@ -724,7 +725,7 @@ export function createCollaborationUseCases(
         bodyPreview: item.bodyPreview,
         createdAt: nowIso,
       });
-      await appendOutbox(repos, {
+      const outboxEv = await appendOutbox(repos, {
         workspaceId: item.workspaceId,
         projectId: item.projectId,
         eventType: "inbox.created",
@@ -742,6 +743,16 @@ export function createCollaborationUseCases(
           commentId: record.commentId,
           approvalId: record.approvalId,
         },
+      });
+      await enqueueEmailNotificationInTx(repos, deps, {
+        workspaceId: item.workspaceId,
+        projectId: item.projectId,
+        recipientUserId: item.recipientUserId,
+        kind: item.kind,
+        sourceEventId: outboxEv.eventId,
+        taskId: item.taskId,
+        commentId: item.commentId,
+        approvalId: item.approvalId,
       });
     }
   }
