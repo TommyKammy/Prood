@@ -16,20 +16,35 @@ export type LlmGatewayErrorCode =
   | "provider_unavailable"
   | "bad_response";
 
+export interface LlmGatewayErrorUsage {
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+  readonly totalTokens: number;
+  readonly estimatedCostMicros: number;
+}
+
 export class LlmGatewayError extends Error {
   readonly code: LlmGatewayErrorCode;
   readonly httpStatus?: number;
+  readonly usage?: LlmGatewayErrorUsage;
 
   constructor(
     code: LlmGatewayErrorCode,
     message: string,
-    options?: { httpStatus?: number; cause?: unknown },
+    options?: {
+      httpStatus?: number;
+      cause?: unknown;
+      usage?: LlmGatewayErrorUsage;
+    },
   ) {
     super(message, options?.cause ? { cause: options.cause } : undefined);
     this.name = "LlmGatewayError";
     this.code = code;
     if (options?.httpStatus !== undefined) {
       this.httpStatus = options.httpStatus;
+    }
+    if (options?.usage !== undefined) {
+      this.usage = options.usage;
     }
   }
 }
@@ -205,6 +220,16 @@ export function createOpenAiCompatibleLlmClient(
         };
       };
 
+      const promptTokens = toNonNegativeInt(rec.usage?.prompt_tokens);
+      const completionTokens = toNonNegativeInt(rec.usage?.completion_tokens);
+      const totalTokens = Math.max(
+        toNonNegativeInt(rec.usage?.total_tokens),
+        promptTokens + completionTokens,
+      );
+      const estimatedCostMicros = parseCostMicrosHeader(
+        response.headers.get("x-litellm-response-cost"),
+      );
+
       const firstChoice = Array.isArray(rec.choices) ? rec.choices[0] : undefined;
       const rawContent =
         typeof firstChoice?.message?.content === "string"
@@ -217,18 +242,16 @@ export function createOpenAiCompatibleLlmClient(
         throw new LlmGatewayError(
           "bad_response",
           "AI gateway returned empty completion content",
+          {
+            usage: {
+              promptTokens,
+              completionTokens,
+              totalTokens,
+              estimatedCostMicros,
+            },
+          },
         );
       }
-
-      const promptTokens = toNonNegativeInt(rec.usage?.prompt_tokens);
-      const completionTokens = toNonNegativeInt(rec.usage?.completion_tokens);
-      const totalTokens = Math.max(
-        toNonNegativeInt(rec.usage?.total_tokens),
-        promptTokens + completionTokens,
-      );
-      const estimatedCostMicros = parseCostMicrosHeader(
-        response.headers.get("x-litellm-response-cost"),
-      );
 
       return {
         content: rawContent.trim().slice(0, MAX_AI_RESPONSE_CHARS),

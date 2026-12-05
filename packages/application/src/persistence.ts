@@ -2571,6 +2571,7 @@ export interface AiRepository {
     workspaceId: WorkspaceId;
     actorUserId?: UserId;
     allowedProjectIds?: readonly ProjectId[];
+    before?: { readonly createdAt: string; readonly id: AiProposalId };
     limit?: number;
   }): Promise<AiProposalRecord[]>;
   createExecutionLog(

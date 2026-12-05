@@ -10512,6 +10512,7 @@ export function createKyselyRepositories(
       workspaceId: WorkspaceId;
       actorUserId?: UserId;
       allowedProjectIds?: readonly ProjectId[];
+      before?: { readonly createdAt: string; readonly id: AiProposalId };
       limit?: number;
     }): Promise<AiProposalRecord[]> {
       const capped = Math.max(1, Math.min(200, Math.trunc(input.limit ?? 50)));
@@ -10523,6 +10524,15 @@ export function createKyselyRepositories(
             .where("workspace_id", "=", input.workspaceId);
           if (input.actorUserId !== undefined) {
             query = query.where("actor_user_id", "=", input.actorUserId);
+          }
+          if (input.before !== undefined) {
+            const { createdAt, id } = input.before;
+            query = query.where((eb) =>
+              eb.or([
+                eb("created_at", "<", createdAt),
+                eb.and([eb("created_at", "=", createdAt), eb("id", "<", id)]),
+              ]),
+            );
           }
           if (input.allowedProjectIds !== undefined) {
             const uniqueAllowed = Array.from(new Set(input.allowedProjectIds));

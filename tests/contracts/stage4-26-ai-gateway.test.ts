@@ -1520,4 +1520,161 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       execsJson.executions.every((e) => e.projectId !== h.privateProjectId),
     ).toBe(true);
   });
+
+  it("preserves empty-completion usage + audit failure outcome, ranks tasks & notes together, and hides workspace search proposals after private project revocation", async () => {
+    const h = await setupHarness();
+    const mockLlm = await startMockLlmServer();
+
+    await h.reqAs(
+      "admin",
+      "PATCH",
+      `/api/v1/workspaces/${h.workspaceId}/ai/settings`,
+      {
+        enabled: true,
+        providerKind: "litellm",
+        baseUrl: mockLlm.baseUrl,
+        models: {
+          search_assist: "gpt-4o-mini",
+        },
+        monthlyBudgetMicros: 10_000,
+        monthlyTokenLimit: 10_000,
+        timeoutMs: 5_000,
+      },
+    );
+
+    const nowIso = "2026-12-06T01:00:00.000Z";
+    const exactNoteId = h.ids.next("not") as NoteId;
+    const privateNoteId = h.ids.next("not") as NoteId;
+    await h.db.uow.run(async (repos) => {
+      // Grant member temporary read access to privateProjectId
+      await repos.projects.upsertMembership({
+        id: h.ids.next("mbr"),
+        projectId: h.privateProjectId,
+        userId: h.memberId,
+        role: "member",
+        createdAt: nowIso,
+      });
+      // Seed 12 tasks that match ONLY in description (lower relevance)
+      for (let i = 0; i < 12; i += 1) {
+        await repos.tasks.create({
+          id: h.ids.next("tsk"),
+          workspaceId: h.workspaceId,
+          projectId: h.publicProjectId,
+          parentTaskId: null,
+          statusId: h.todoStatusId,
+          title: `Routine Task #${i}`,
+          description: "Background mention of launchplan in body",
+          assigneeId: null,
+          createdBy: h.adminId,
+          dueOn: null,
+          position: i,
+          sortOrder: `a${String(i).padStart(2, "0")}`,
+          createdAt: nowIso,
+        });
+      }
+      // Seed 1 note whose title EXACTLY matches "launchplan" (highest relevance!)
+      await repos.notes.create({
+        id: exactNoteId,
+        workspaceId: h.workspaceId,
+        projectId: h.publicProjectId,
+        title: "launchplan",
+        icon: null,
+        docJson: JSON.stringify({
+          version: 1,
+          id: "doc_exact",
+          title: "launchplan",
+          blocks: [],
+        }),
+        searchText: "launchplan exact note details",
+        createdBy: h.adminId,
+        createdAt: nowIso,
+      });
+      // Seed 1 private-project note matching "secretboard"
+      await repos.notes.create({
+        id: privateNoteId,
+        workspaceId: h.workspaceId,
+        projectId: h.privateProjectId,
+        title: "secretboard",
+        icon: null,
+        docJson: JSON.stringify({
+          version: 1,
+          id: "doc_priv_board",
+          title: "secretboard",
+          blocks: [],
+        }),
+        searchText: "secretboard confidential agenda",
+        createdBy: h.adminId,
+        createdAt: nowIso,
+      });
+    });
+
+    // 1) Merged task + note ranking puts exact-title note ahead of 12 body-matching tasks!
+    mockLlm.customResponse = () => "Found the launchplan note.";
+    const rankedRes = await h.reqAs(
+      "member",
+      "POST",
+      `/api/v1/workspaces/${h.workspaceId}/ai/search-assist`,
+      { query: "launchplan" },
+    );
+    expect(rankedRes.status).toBe(201);
+    const rankedPrompt = JSON.stringify(mockLlm.captured[0]);
+    expect(rankedPrompt).toContain(exactNoteId);
+
+    // 2) Workspace-wide search (projectId=null) citing private project item MUST be hidden once private project membership is revoked!
+    mockLlm.customResponse = () => "Confidential board summary.";
+    const privSearchRes = await h.reqAs(
+      "member",
+      "POST",
+      `/api/v1/workspaces/${h.workspaceId}/ai/search-assist`,
+      { query: "secretboard" },
+    );
+    expect(privSearchRes.status).toBe(201);
+    const privProposalId = ((await privSearchRes.json()) as AiGenerationResponse)
+      .proposal.id;
+
+    // Revoke member's access to privateProjectId
+    await h.db.uow.run(async (repos) => {
+      await repos.projects.deleteMembership(h.privateProjectId, h.memberId);
+    });
+
+    const propsAfterRevoke = await h.reqAs(
+      "member",
+      "GET",
+      `/api/v1/workspaces/${h.workspaceId}/ai/proposals`,
+    );
+    expect(propsAfterRevoke.status).toBe(200);
+    const propsJson = (await propsAfterRevoke.json()) as AiProposalListResponse;
+    expect(propsJson.proposals.map((p) => p.id)).not.toContain(privProposalId);
+
+    // 3) Empty completion with nonzero cost/tokens preserves charged usage AND emits Retraced is_failure=true!
+    mockLlm.customResponse = () => "   ";
+    mockLlm.nextCostUsd = "0.0020";
+    mockLlm.nextPromptTokens = 70;
+    mockLlm.nextCompletionTokens = 30;
+    const emptyRes = await h.reqAs(
+      "member",
+      "POST",
+      `/api/v1/workspaces/${h.workspaceId}/ai/search-assist`,
+      { query: "launchplan" },
+    );
+    expect(emptyRes.status).toBe(503);
+
+    const settingsAfterEmpty = await h.reqAs(
+      "admin",
+      "GET",
+      `/api/v1/workspaces/${h.workspaceId}/ai/settings`,
+    );
+    const settingsJson =
+      (await settingsAfterEmpty.json()) as WorkspaceAiSettingsResponse;
+    // 2 succeeded calls (1500 each = 3000) + 1 empty-content failed call (2000) = 5000 micros
+    expect(settingsJson.usage?.estimatedCostMicros).toBe(5_000);
+    expect(settingsJson.usage?.totalTokens).toBe(400);
+
+    const outbox = await h.db.uow.run((repos) =>
+      repos.outbox.listByWorkspace(h.workspaceId),
+    );
+    const failedEvt = outbox.find((e) => e.eventType === "ai.execution.failed");
+    expect(failedEvt).toBeDefined();
+    expect(mapOutboxEventToRetraced(failedEvt!).is_failure).toBe(true);
+  });
 });

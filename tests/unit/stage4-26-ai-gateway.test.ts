@@ -164,8 +164,22 @@ describe("Stage 4 PR 26: AI domain helpers, cipher, HTTP client & Retraced mappi
       resolveChatCompletionsUrl("http://127.0.0.1:4000/v1/chat/completions"),
     ).toBe("http://127.0.0.1:4000/v1/chat/completions");
 
-    let mode: "ok" | "401" | "429" | "503" | "slow" | "slow_body" = "ok";
+    let mode: "ok" | "401" | "429" | "503" | "slow" | "slow_body" | "empty" = "ok";
     const baseUrl = await startMockServer((req, res) => {
+      if (mode === "empty") {
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "x-litellm-response-cost": "0.0042",
+        });
+        res.end(
+          JSON.stringify({
+            model: "gpt-4o-mini",
+            choices: [{ message: { content: "   " } }],
+            usage: { prompt_tokens: 90, completion_tokens: 10, total_tokens: 100 },
+          }),
+        );
+        return;
+      }
       if (mode === "slow") {
         setTimeout(() => {
           res.writeHead(200, { "content-type": "application/json" });
@@ -299,6 +313,28 @@ describe("Stage 4 PR 26: AI domain helpers, cipher, HTTP client & Retraced mappi
     } catch (error) {
       expect(error).toBeInstanceOf(LlmGatewayError);
       expect((error as LlmGatewayError).code).toBe("timeout");
+    }
+
+    mode = "empty";
+    try {
+      await client.completeChat({
+        providerKind: "litellm",
+        baseUrl,
+        apiKey: "test-key-1234",
+        model: "gpt-4o-mini",
+        messages: [{ role: "user", content: "hi" }],
+        timeoutMs: 2_000,
+      });
+      throw new Error("Expected bad_response for empty completion");
+    } catch (error) {
+      expect(error).toBeInstanceOf(LlmGatewayError);
+      expect((error as LlmGatewayError).code).toBe("bad_response");
+      expect((error as LlmGatewayError).usage).toEqual({
+        promptTokens: 90,
+        completionTokens: 10,
+        totalTokens: 100,
+        estimatedCostMicros: 4_200,
+      });
     }
   });
 

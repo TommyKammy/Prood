@@ -34,6 +34,7 @@ import {
   MAX_AI_RESPONSE_CHARS,
   MAX_AI_USER_INSTRUCTION_CHARS,
   normalizeAiGatewayBaseUrl,
+  normalizeSearchText,
   OUTBOX_SCHEMA_VERSION,
   sanitizeAiText,
   type AiExecutionId,
@@ -110,6 +111,84 @@ function extractLlmErrorCode(error: unknown): string {
     return (error as { code: string }).code;
   }
   return "provider_unavailable";
+}
+
+function extractLlmErrorUsage(error: unknown): {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  estimatedCostMicros: number;
+} {
+  if (
+    error &&
+    typeof error === "object" &&
+    "usage" in error &&
+    isPlainObject((error as { usage?: unknown }).usage)
+  ) {
+    const usage = (error as { usage: Record<string, unknown> }).usage;
+    const toNonNeg = (v: unknown) =>
+      typeof v === "number" && Number.isFinite(v) && v >= 0
+        ? Math.trunc(v)
+        : 0;
+    const promptTokens = toNonNeg(usage.promptTokens);
+    const completionTokens = toNonNeg(usage.completionTokens);
+    const totalTokens = Math.max(
+      toNonNeg(usage.totalTokens),
+      promptTokens + completionTokens,
+    );
+    const estimatedCostMicros = toNonNeg(usage.estimatedCostMicros);
+    return {
+      promptTokens,
+      completionTokens,
+      totalTokens,
+      estimatedCostMicros,
+    };
+  }
+  return {
+    promptTokens: 0,
+    completionTokens: 0,
+    totalTokens: 0,
+    estimatedCostMicros: 0,
+  };
+}
+
+function computeSearchCandidateRank(
+  title: string,
+  body: string,
+  queryNorm: string,
+): number {
+  const titleNorm = normalizeSearchText(title);
+  if (titleNorm === queryNorm) return 0;
+  if (titleNorm.startsWith(queryNorm)) return 1;
+  if (titleNorm.includes(queryNorm)) return 2;
+  const bodyNorm = normalizeSearchText(body);
+  if (bodyNorm.includes(queryNorm)) return 3;
+  return 4;
+}
+
+function extractProposalReferencedProjectIds(
+  content: Record<string, unknown>,
+): ProjectId[] {
+  const referenced = new Set<ProjectId>();
+  if (Array.isArray(content.sourceProjectIds)) {
+    for (const raw of content.sourceProjectIds) {
+      if (typeof raw === "string" && isValidEntityId("prj", raw)) {
+        referenced.add(raw as ProjectId);
+      }
+    }
+  }
+  if (Array.isArray(content.citations)) {
+    for (const item of content.citations) {
+      if (
+        isPlainObject(item) &&
+        typeof item.projectId === "string" &&
+        isValidEntityId("prj", item.projectId)
+      ) {
+        referenced.add(item.projectId as ProjectId);
+      }
+    }
+  }
+  return Array.from(referenced);
 }
 
 function listConfiguredPurposes(models: AiModelsConfig): AiPurpose[] {
@@ -424,7 +503,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         projectId: input.projectId,
         eventType: isDenied ? "ai.execution.denied" : "ai.execution.failed",
         action: `ai.${input.purpose}`,
-        outcome: isDenied ? "denied" : "succeeded",
+        outcome: "denied",
         actor: input.actor,
         targetType: input.targetType,
         targetId: input.targetId,
@@ -728,6 +807,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
       return { ok: true, llmResult };
     } catch (error) {
       const code = extractLlmErrorCode(error);
+      const usage = extractLlmErrorUsage(error);
       const outcome: Exclude<AiExecutionOutcome, "succeeded" | "in_progress"> =
         code === "timeout" ? "timeout" : "failed";
       const errorCode =
@@ -749,6 +829,10 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         targetId: input.targetId,
         outcome,
         errorCode,
+        promptTokens: usage.promptTokens,
+        completionTokens: usage.completionTokens,
+        totalTokens: usage.totalTokens,
+        estimatedCostMicros: usage.estimatedCostMicros,
       });
       if (code === "rate_limited") {
         return {
@@ -1652,6 +1736,11 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           };
         }
 
+        const sourceProjectIdSet = new Set<ProjectId>();
+        if (projectId !== null) {
+          sourceProjectIdSet.add(projectId);
+        }
+
         const taskSnippets: string[] = [];
         for (const sourceTaskId of sourceTaskIds) {
           const task = await repos.tasks.findById(sourceTaskId);
@@ -1679,6 +1768,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
               result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
             };
           }
+          sourceProjectIdSet.add(effective.project.id);
           taskSnippets.push(
             `[Task ${task.id}] ${sanitizeAiText(task.title, 200)}\n${sanitizeAiText(task.description, 1500)}`,
           );
@@ -1712,6 +1802,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
                 result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
               };
             }
+            sourceProjectIdSet.add(noteProject.id);
           }
           noteSnippets.push(
             `[Note ${note.id}] ${sanitizeAiText(note.title, 200)}\n${sanitizeAiText(note.searchText, 2000)}`,
@@ -1746,6 +1837,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           prepared: gate.prepared,
           targetType,
           targetId,
+          sourceProjectIds: Array.from(sourceProjectIdSet),
           taskSnippets,
           noteSnippets,
         };
@@ -1879,6 +1971,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           body: draftBody,
           sourceTaskIds,
           sourceNoteIds,
+          sourceProjectIds: prep.sourceProjectIds,
         },
         llmResult: llmCall.llmResult,
         createdNote,
@@ -1972,12 +2065,15 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             ? [projectId]
             : readableProjects.map((project) => project.id);
 
+        const queryNorm = normalizeSearchText(query);
         const citations: Array<{
           entityType: "task" | "note";
           id: string;
           projectId: ProjectId | null;
           title: string;
           excerpt: string;
+          matchRank: number;
+          updatedAt: string;
         }> = [];
 
         if (scopedProjectIds.length > 0) {
@@ -2006,6 +2102,12 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
               projectId: effective.project.id,
               title: sanitizeAiText(task.title, 200),
               excerpt: sanitizeAiText(task.description || task.title, 600),
+              matchRank: computeSearchCandidateRank(
+                task.title,
+                task.description,
+                queryNorm,
+              ),
+              updatedAt: task.updatedAt,
             });
           }
         }
@@ -2034,8 +2136,27 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             projectId: note.projectId,
             title: sanitizeAiText(note.title, 200),
             excerpt: sanitizeAiText(note.searchText || note.title, 600),
+            matchRank: computeSearchCandidateRank(
+              note.title,
+              note.searchText,
+              queryNorm,
+            ),
+            updatedAt: note.updatedAt,
           });
         }
+
+        citations.sort((a, b) => {
+          if (a.matchRank !== b.matchRank) {
+            return a.matchRank - b.matchRank;
+          }
+          if (a.updatedAt !== b.updatedAt) {
+            return a.updatedAt > b.updatedAt ? -1 : 1;
+          }
+          if (a.id !== b.id) {
+            return a.id > b.id ? -1 : 1;
+          }
+          return 0;
+        });
 
         return {
           ok: true as const,
@@ -2108,6 +2229,13 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         contentObject: {
           query,
           answer,
+          sourceProjectIds: Array.from(
+            new Set(
+              prep.citations
+                .map((c) => c.projectId)
+                .filter((pid): pid is ProjectId => pid !== null),
+            ),
+          ),
           citations: prep.citations.map(({ entityType, id, projectId: pid, title }) => ({
             entityType,
             id,
@@ -2417,18 +2545,59 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           actorUserId,
           workspaceId,
         );
-        const visible = await repos.ai.listProposals({
-          workspaceId,
-          actorUserId,
-          allowedProjectIds: Array.from(readableProjects),
-          limit: options.limit,
-        });
+        const allowedProjectIds = Array.from(readableProjects);
+        const requestedLimit = Math.max(
+          1,
+          Math.min(200, Math.trunc(options.limit ?? 50)),
+        );
+        const proposals: AiProposalDto[] = [];
+        let cursor: { createdAt: string; id: AiProposalId } | undefined;
+        const maxScanPages = 10;
+
+        for (
+          let page = 0;
+          page < maxScanPages && proposals.length < requestedLimit;
+          page += 1
+        ) {
+          const batchLimit = Math.min(200, Math.max(requestedLimit, 50));
+          const rows = await repos.ai.listProposals({
+            workspaceId,
+            actorUserId,
+            allowedProjectIds,
+            ...(cursor ? { before: cursor } : {}),
+            limit: batchLimit,
+          });
+          if (rows.length === 0) {
+            break;
+          }
+          for (const row of rows) {
+            const dto = toProposalDto(row);
+            const referencedProjects = extractProposalReferencedProjectIds(
+              dto.content,
+            );
+            const allSourcesReadable = referencedProjects.every((pid) =>
+              readableProjects.has(pid),
+            );
+            if (!allSourcesReadable) {
+              continue;
+            }
+            proposals.push(dto);
+            if (proposals.length >= requestedLimit) {
+              break;
+            }
+          }
+          if (rows.length < batchLimit) {
+            break;
+          }
+          const last = rows[rows.length - 1]!;
+          cursor = { createdAt: last.createdAt, id: last.id };
+        }
 
         return {
           ok: true as const,
           data: {
             contractVersion: CONTRACT_VERSION,
-            proposals: visible.map(toProposalDto),
+            proposals,
           },
         };
       });
