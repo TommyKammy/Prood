@@ -994,4 +994,451 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
     expect(after1?.dueOn).toBe("2027-05-10");
     expect(after2?.assigneeId).toBe(reqId);
   });
+
+  it("refuses apply with not_found when purging a non-first target task cascades its change row", async () => {
+    const { client: db } = await createIsolatedDb();
+    const clock = { now: () => new Date("2027-06-01T09:00:00.000Z") };
+    const ids = createSystemIdGenerator();
+    const work = createWorkUseCases({ uow: db.uow, idGenerator: ids, clock });
+    const approvals = createWorkflowApprovalUseCases({
+      uow: db.uow,
+      idGenerator: ids,
+      clock,
+    });
+
+    const wsId = ids.next("wks");
+    const reqId = ids.next("usr");
+    const appId = ids.next("usr");
+    const nowIso = clock.now().toISOString();
+    await db.uow.run(async (repos) => {
+      await repos.workspaces.create({
+        id: wsId,
+        slug: "i1b-purge-ws",
+        name: "Purge WS",
+        createdAt: nowIso,
+      });
+      for (const [uid, role] of [
+        [reqId, "admin"],
+        [appId, "member"],
+      ] as const) {
+        await repos.users.create({
+          id: uid,
+          email: `${uid}@example.test`,
+          displayName: uid,
+          createdAt: nowIso,
+        });
+        await repos.memberships.create({
+          id: ids.next("mbr"),
+          workspaceId: wsId,
+          userId: uid,
+          role,
+          createdAt: nowIso,
+        });
+      }
+    });
+
+    const reqActor = {
+      userId: reqId,
+      actorType: "user" as const,
+      channel: "web" as const,
+    };
+    const proj = await work.createProject(reqActor, wsId, { name: "Purge Proj" });
+    if (!proj.ok) throw new Error("proj failed");
+    const t1 = await work.createTask(reqActor, proj.data.project.id, {
+      title: "Keep Task",
+      dueOn: "2027-06-10",
+    });
+    const t2 = await work.createTask(reqActor, proj.data.project.id, {
+      title: "Purge Target Task",
+      dueOn: "2027-06-11",
+    });
+    if (!t1.ok || !t2.ok) throw new Error("task failed");
+
+    await approvals.upsertPolicy({
+      workspaceId: wsId,
+      policyId: "agent-change.project-lead",
+      revision: 1,
+      mode: "single",
+      approvalMs: 86_400_000,
+      approvers: [appId],
+    });
+
+    const op = await approvals.openChangeSetOperation({
+      workspaceId: wsId,
+      requesterUserId: reqId,
+      agentId: "agent-purge-1",
+      changes: [
+        { taskRef: t1.data.task.id, dueOn: "2027-06-20" },
+        { taskRef: t2.data.task.id, dueOn: "2027-06-21" },
+      ],
+    });
+
+    const port = approvals.createApprovalPort(wsId);
+    const created = await port.create(
+      {
+        tenantId: wsId,
+        operationId: op.id,
+        approvalStepId: "reviewer",
+        occurrence: 1,
+        policyId: "agent-change.project-lead",
+        policyRevision: 1,
+        runId: "r-purge",
+        nodeId: "review",
+      },
+      `apr:${op.id}`,
+      signal(),
+    );
+    if (created.status !== "created") throw new Error("expected created");
+
+    await approvals.answerApproval({
+      workspaceId: wsId,
+      actorUserId: appId,
+      requestId: created.requestId,
+      answer: "approve",
+      requestKey: `ans:${created.requestId}`,
+    });
+
+    // Soft-delete and permanently purge the non-first target task before apply
+    const delRes = await work.deleteTask(reqActor, t2.data.task.id);
+    expect(delRes.ok).toBe(true);
+    const purgeRes = await work.purgeTrashItem(
+      reqActor,
+      wsId,
+      "task",
+      t2.data.task.id,
+    );
+    expect(purgeRes.ok).toBe(true);
+
+    const cmdPort = approvals.createHostCommandPort(wsId);
+    const outcome = await cmdPort.execute(
+      { type: "apply", commandId: "apply-purged", operationId: op.id, input: {} },
+      signal(),
+    );
+    expect(outcome).toEqual({ status: "refused", reason: "not_found" });
+
+    // Task One must remain untouched and operation must not be committed
+    const [after1, afterOp] = await db.uow.run(async (repos) => [
+      await repos.tasks.findById(t1.data.task.id),
+      await repos.approvalOperations.findByWorkspaceAndId(wsId, op.id),
+    ]);
+    expect(after1?.dueOn).toBe("2027-06-10");
+    expect(afterOp?.state).toBe("open");
+  });
+
+  it("routes approved status and assignee change-set updates through project automation", async () => {
+    const { client: db } = await createIsolatedDb();
+    const clock = { now: () => new Date("2027-07-01T09:00:00.000Z") };
+    const ids = createSystemIdGenerator();
+    const work = createWorkUseCases({ uow: db.uow, idGenerator: ids, clock });
+    const approvals = createWorkflowApprovalUseCases({
+      uow: db.uow,
+      idGenerator: ids,
+      clock,
+    });
+
+    const wsId = ids.next("wks");
+    const reqId = ids.next("usr");
+    const appId = ids.next("usr");
+    const nowIso = clock.now().toISOString();
+    await db.uow.run(async (repos) => {
+      await repos.workspaces.create({
+        id: wsId,
+        slug: "i1b-auto-ws",
+        name: "Auto WS",
+        createdAt: nowIso,
+      });
+      for (const [uid, role] of [
+        [reqId, "admin"],
+        [appId, "member"],
+      ] as const) {
+        await repos.users.create({
+          id: uid,
+          email: `${uid}@example.test`,
+          displayName: uid,
+          createdAt: nowIso,
+        });
+        await repos.memberships.create({
+          id: ids.next("mbr"),
+          workspaceId: wsId,
+          userId: uid,
+          role,
+          createdAt: nowIso,
+        });
+      }
+    });
+
+    const reqActor = {
+      userId: reqId,
+      actorType: "user" as const,
+      channel: "web" as const,
+    };
+    const proj = await work.createProject(reqActor, wsId, { name: "Auto Proj" });
+    if (!proj.ok) throw new Error("proj failed");
+    const statuses = await db.uow.run((repos) =>
+      repos.statuses.listByProject(proj.data.project.id),
+    );
+    const doneStatus = statuses.find((s) => s.category === "done")!;
+    const t1 = await work.createTask(reqActor, proj.data.project.id, {
+      title: "Automated Task",
+    });
+    if (!t1.ok) throw new Error("task failed");
+
+    await db.uow.run(async (repos) => {
+      await repos.automation.save(
+        {
+          project: proj.data.project.id,
+          rule: "auto-on-done",
+          revision: 1,
+          delegation: 1,
+          actor: reqId,
+          enabled: true,
+          definition: {
+            when: "status.changed",
+            to: doneStatus.id,
+            action: { field: "assigneeId", value: reqId },
+          },
+        },
+        0,
+      );
+      await repos.automation.save(
+        {
+          project: proj.data.project.id,
+          rule: "auto-on-assign",
+          revision: 1,
+          delegation: 1,
+          actor: reqId,
+          enabled: true,
+          definition: {
+            when: "assignee.changed",
+            to: appId,
+            action: { field: "statusId", value: doneStatus.id },
+          },
+        },
+        0,
+      );
+    });
+
+    await approvals.upsertPolicy({
+      workspaceId: wsId,
+      policyId: "agent-change.project-lead",
+      revision: 1,
+      mode: "single",
+      approvalMs: 86_400_000,
+      approvers: [appId],
+    });
+
+    const op = await approvals.openChangeSetOperation({
+      workspaceId: wsId,
+      requesterUserId: reqId,
+      agentId: "agent-auto-1",
+      changes: [
+        {
+          taskRef: t1.data.task.id,
+          statusId: doneStatus.id,
+          assigneeId: appId,
+        },
+      ],
+    });
+
+    const port = approvals.createApprovalPort(wsId);
+    const created = await port.create(
+      {
+        tenantId: wsId,
+        operationId: op.id,
+        approvalStepId: "reviewer",
+        occurrence: 1,
+        policyId: "agent-change.project-lead",
+        policyRevision: 1,
+        runId: "r-auto",
+        nodeId: "review",
+      },
+      `apr:${op.id}`,
+      signal(),
+    );
+    if (created.status !== "created") throw new Error("expected created");
+
+    await approvals.answerApproval({
+      workspaceId: wsId,
+      actorUserId: appId,
+      requestId: created.requestId,
+      answer: "approve",
+      requestKey: `ans:${created.requestId}`,
+    });
+
+    const cmdPort = approvals.createHostCommandPort(wsId);
+    const outcome = await cmdPort.execute(
+      { type: "apply", commandId: "apply-auto", operationId: op.id, input: {} },
+      signal(),
+    );
+    expect(outcome).toMatchObject({ status: "succeeded", data: { appliedCount: 1 } });
+
+    const routedStatus = await db.uow.run((repos) =>
+      repos.automation.routed(proj.data.project.id, t1.data.task.id, "auto-on-done"),
+    );
+    const routedAssignee = await db.uow.run((repos) =>
+      repos.automation.routed(proj.data.project.id, t1.data.task.id, "auto-on-assign"),
+    );
+    expect(routedStatus).toHaveLength(1);
+    expect(routedStatus[0]?.delivery.proposal.fields).toEqual({
+      statusId: doneStatus.id,
+      assigneeId: appId,
+    });
+    expect(routedAssignee).toHaveLength(1);
+  });
+
+  it("resolves idempotent change-set replays before validating mutable target values and normalizes legacy v24 queued deliveries", async () => {
+    const { client: db } = await createIsolatedDb();
+    const clock = { now: () => new Date("2027-08-01T09:00:00.000Z") };
+    const ids = createSystemIdGenerator();
+    const work = createWorkUseCases({ uow: db.uow, idGenerator: ids, clock });
+    const approvals = createWorkflowApprovalUseCases({
+      uow: db.uow,
+      idGenerator: ids,
+      clock,
+    });
+
+    const wsId = ids.next("wks");
+    const reqId = ids.next("usr");
+    const nowIso = clock.now().toISOString();
+    await db.uow.run(async (repos) => {
+      await repos.workspaces.create({
+        id: wsId,
+        slug: "i1b-replay-norm-ws",
+        name: "Replay Norm WS",
+        createdAt: nowIso,
+      });
+      await repos.users.create({
+        id: reqId,
+        email: `${reqId}@example.test`,
+        displayName: reqId,
+        createdAt: nowIso,
+      });
+      await repos.memberships.create({
+        id: ids.next("mbr"),
+        workspaceId: wsId,
+        userId: reqId,
+        role: "admin",
+        createdAt: nowIso,
+      });
+    });
+
+    const reqActor = {
+      userId: reqId,
+      actorType: "user" as const,
+      channel: "web" as const,
+    };
+    const agentActor = {
+      userId: reqId,
+      actorType: "agent" as const,
+      channel: "mcp" as const,
+      clientId: "agent-replay-1",
+    };
+    const proj = await work.createProject(reqActor, wsId, { name: "Replay Proj" });
+    if (!proj.ok) throw new Error("proj failed");
+    const taskRes = await work.createTask(reqActor, proj.data.project.id, {
+      title: "Rescheduled Task",
+      startOn: "2027-08-10",
+      dueOn: "2027-08-20",
+    });
+    if (!taskRes.ok) throw new Error("task failed");
+
+    const first = await approvals.requestAgentTaskChangeSet(agentActor, {
+      workspaceId: wsId,
+      agentId: "agent-replay-1",
+      reason: "Move due date before task moves later",
+      idempotencyKey: "cs-idem-after-reschedule",
+      changes: [{ taskRef: taskRes.data.task.id, dueOn: "2027-08-25" }],
+    });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.data.idempotentReplay).toBe(false);
+
+    // Move task's startOn/dueOn past 2027-08-25 so a fresh request for 2027-08-25 would fail date-range validation
+    const moved = await work.updateTask(reqActor, taskRes.data.task.id, {
+      startOn: "2027-08-26",
+      dueOn: "2027-08-30",
+    });
+    expect(moved.ok).toBe(true);
+
+    // Clear delivery queue so we can also verify legacy payload normalization below cleanly
+    await db.uow.run(async (repos) => {
+      const d = await repos.workflowDeliveries.claimNext({
+        workspaceId: wsId,
+        leaseToken: "drain",
+        nowMs: clock.now().getTime(),
+        leaseExpiresAtMs: clock.now().getTime() + 10_000,
+      });
+      if (d) {
+        await repos.workflowDeliveries.confirm({
+          workspaceId: wsId,
+          deliveryId: d.id,
+          leaseToken: "drain",
+          receipt: "drained",
+          confirmedAt: nowIso,
+        });
+      }
+    });
+
+    // Retry exact same idempotencyKey + payload -> must replay original operation instead of 400
+    const retry = await approvals.requestAgentTaskChangeSet(agentActor, {
+      workspaceId: wsId,
+      agentId: "agent-replay-1",
+      reason: "Move due date before task moves later",
+      idempotencyKey: "cs-idem-after-reschedule",
+      changes: [{ taskRef: taskRes.data.task.id, dueOn: "2027-08-25" }],
+    });
+    expect(retry.ok).toBe(true);
+    if (!retry.ok) return;
+    expect(retry.data.idempotentReplay).toBe(true);
+    expect(retry.data.request.operationId).toBe(first.data.request.operationId);
+
+    // Legacy v24 unconfirmed due-change delivery enqueued prior to v25 upgrade
+    const legacyOpId = ids.next("opr");
+    await db.uow.run(async (repos) => {
+      await repos.workflowDeliveries.enqueue({
+        id: ids.next("wfd"),
+        workspaceId: wsId,
+        eventId: ids.next("evt"),
+        eventType: "operation.requested",
+        payloadJson: JSON.stringify({
+          tenantId: wsId,
+          operationId: legacyOpId,
+          resourceType: "task",
+          resourceId: taskRes.data.task.id,
+          previousSubject: "2027-08-20",
+          requestedSubject: "2027-08-29",
+          subjectContentVersion: 1,
+          delayDays: 9,
+        }),
+        createdAt: nowIso,
+      });
+    });
+
+    const claimed = await approvals.claimWorkflowDelivery({
+      workspaceId: wsId,
+      leaseToken: "worker-upgrade-1",
+      leaseMs: 30_000,
+    });
+    expect(claimed).toEqual({
+      deliveryId: expect.any(String),
+      eventId: expect.any(String),
+      attempt: 1,
+      eventType: "operation.requested",
+      payload: {
+        tenantId: wsId,
+        operationId: legacyOpId,
+        operationType: "task.dueChange",
+        resourceType: "task",
+        resourceId: taskRes.data.task.id,
+        subject: {
+          previousDueOn: "2027-08-20",
+          requestedDueOn: "2027-08-29",
+        },
+        subjectContentVersion: 1,
+        facts: {
+          delayDays: 9,
+        },
+      },
+    });
+  });
 });

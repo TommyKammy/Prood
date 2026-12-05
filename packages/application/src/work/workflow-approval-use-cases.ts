@@ -68,6 +68,7 @@ import {
   type WorkflowRejectReason,
   type WorkspaceId,
 } from "@prood/domain";
+import { routeTaskEvent } from "../automation.js";
 import type { Clock } from "../index.js";
 import type { IdGenerator } from "../id.js";
 import type {
@@ -375,6 +376,42 @@ function parseSnapshotRecord(
   } catch {
     return null;
   }
+}
+
+function normalizeWorkflowOperationRequestedPayload(
+  raw: Record<string, unknown>,
+): WorkflowOperationRequestedPayload {
+  if (
+    typeof raw.operationType === "string" &&
+    raw.subject !== null &&
+    typeof raw.subject === "object" &&
+    !Array.isArray(raw.subject) &&
+    raw.facts !== null &&
+    typeof raw.facts === "object" &&
+    !Array.isArray(raw.facts)
+  ) {
+    return raw as unknown as WorkflowOperationRequestedPayload;
+  }
+  return {
+    tenantId: typeof raw.tenantId === "string" ? raw.tenantId : "",
+    operationId: typeof raw.operationId === "string" ? raw.operationId : "",
+    operationType: WORKFLOW_OPERATION_TYPES.dueChange,
+    resourceType: typeof raw.resourceType === "string" ? raw.resourceType : "task",
+    resourceId: typeof raw.resourceId === "string" ? raw.resourceId : "",
+    subject: {
+      previousDueOn:
+        typeof raw.previousSubject === "string" ? raw.previousSubject : "",
+      requestedDueOn:
+        typeof raw.requestedSubject === "string" ? raw.requestedSubject : "",
+    },
+    subjectContentVersion:
+      typeof raw.subjectContentVersion === "number"
+        ? raw.subjectContentVersion
+        : 1,
+    facts: {
+      delayDays: typeof raw.delayDays === "number" ? raw.delayDays : 0,
+    },
+  };
 }
 
 const HOST_PORT_COMMANDS = new Set<HostPortCommandType>([
@@ -2582,9 +2619,9 @@ export function createWorkflowApprovalUseCases(
           eventId: claimed.eventId,
           attempt: claimed.attempt,
           eventType: OPERATION_REQUESTED_DELIVERY_EVENT_TYPE,
-          payload: JSON.parse(
-            claimed.payloadJson,
-          ) as WorkflowOperationRequestedPayload,
+          payload: normalizeWorkflowOperationRequestedPayload(
+            JSON.parse(claimed.payloadJson) as Record<string, unknown>,
+          ),
         };
       }
       return {
@@ -2743,11 +2780,38 @@ export function createWorkflowApprovalUseCases(
                           workspaceId,
                           operation.id,
                         );
-                      if (changeRows.length === 0) {
+                      const snapshotRecord = operation.immutableSnapshotRef
+                        ? await repos.workflowApprovals.findSnapshotByWorkspaceAndId(
+                            workspaceId,
+                            operation.immutableSnapshotRef,
+                          )
+                        : null;
+                      const snapshot = snapshotRecord
+                        ? parseSnapshotRecord(snapshotRecord)
+                        : null;
+                      const expectedTaskIds = snapshot
+                        ? snapshot.payload.changes.map((c) => c.taskId)
+                        : null;
+                      if (
+                        changeRows.length === 0 ||
+                        !expectedTaskIds ||
+                        expectedTaskIds.length !== changeRows.length
+                      ) {
                         return saveOutcome({
                           status: "refused",
                           reason: "not_found",
                         });
+                      }
+                      const presentTaskIds = new Set(
+                        changeRows.map((c) => c.taskId),
+                      );
+                      for (const expectedTaskId of expectedTaskIds) {
+                        if (!presentTaskIds.has(expectedTaskId)) {
+                          return saveOutcome({
+                            status: "refused",
+                            reason: "not_found",
+                          });
+                        }
                       }
                       const taskIdsSorted = changeRows
                         .map((c) => c.taskId)
@@ -2938,6 +3002,7 @@ export function createWorkflowApprovalUseCases(
 
                       const recordVersions: Record<string, number> = {};
                       for (const change of changeRows) {
+                        const beforeTask = taskMap.get(change.taskId)!;
                         const effProjectId = projectMap.get(change.taskId)!;
                         const updatedTask = await repos.tasks.update(
                           change.taskId,
@@ -2962,6 +3027,55 @@ export function createWorkflowApprovalUseCases(
                           });
                         }
                         recordVersions[updatedTask.id] = updatedTask.version;
+                        if (change.hasStatusChange || change.hasAssigneeChange) {
+                          const taskUpdatedEvent = await repos.outbox.append({
+                            id: deps.idGenerator.next("out"),
+                            eventId: deps.idGenerator.next("evt"),
+                            schemaVersion: 1,
+                            workspaceId,
+                            projectId: effProjectId,
+                            eventType: "task.updated",
+                            action: "task.update",
+                            outcome: "succeeded",
+                            actorUserId,
+                            actorType: "user",
+                            channel: "system",
+                            targetType: "task",
+                            targetId: updatedTask.id,
+                            reasonCode: null,
+                            payload: {
+                              schemaVersion: 1,
+                              workspaceId,
+                              projectId: effProjectId,
+                              actorUserId,
+                              taskId: updatedTask.id,
+                              taskVersion: updatedTask.version,
+                              before: {
+                                statusId: beforeTask.statusId,
+                                assigneeId: beforeTask.assigneeId,
+                              },
+                              after: {
+                                statusId: updatedTask.statusId,
+                                assigneeId: updatedTask.assigneeId,
+                              },
+                              changes: {
+                                ...(change.hasStatusChange
+                                  ? { statusId: updatedTask.statusId }
+                                  : {}),
+                                ...(change.hasAssigneeChange
+                                  ? { assigneeId: updatedTask.assigneeId }
+                                  : {}),
+                                ...(change.hasDueOnChange
+                                  ? { dueOn: updatedTask.dueOn }
+                                  : {}),
+                              },
+                              operationId: operation.id,
+                              agentId: operation.agentId ?? null,
+                            },
+                            occurredAt: nowIso,
+                          });
+                          await routeTaskEvent(repos, taskUpdatedEvent);
+                        }
                         await repos.outbox.append({
                           id: deps.idGenerator.next("out"),
                           eventId: deps.idGenerator.next("evt"),
@@ -4467,38 +4581,6 @@ export function createWorkflowApprovalUseCases(
               const requestedAssigneeId = (item.assigneeId ?? null) as UserId | null;
               const requestedDueOn = item.dueOn ?? null;
 
-              if (hasStatusChange && requestedStatusId !== null) {
-                const st = await repos.statuses.findById(requestedStatusId);
-                if (!st || st.projectId !== resolved.project.id) {
-                  return {
-                    result: fail(400, "VALIDATION_ERROR", "error.validation"),
-                    mutated: false,
-                  };
-                }
-                statusCache.set(requestedStatusId, st.name);
-              }
-              if (hasAssigneeChange && requestedAssigneeId !== null) {
-                const m = await repos.memberships.findByWorkspaceAndUser(
-                  workspaceId,
-                  requestedAssigneeId,
-                );
-                if (!m) {
-                  return {
-                    result: fail(400, "VALIDATION_ERROR", "error.validation"),
-                    mutated: false,
-                  };
-                }
-              }
-              if (
-                hasDueOnChange &&
-                !isValidTaskDateRange(task.startOn, requestedDueOn)
-              ) {
-                return {
-                  result: fail(400, "VALIDATION_ERROR", "error.validation"),
-                  mutated: false,
-                };
-              }
-
               resolvedItems.push({
                 task,
                 projectId: resolved.project.id,
@@ -4575,6 +4657,46 @@ export function createWorkflowApprovalUseCases(
                       idempotentReplay: true,
                     },
                   },
+                  mutated: false,
+                };
+              }
+            }
+
+            for (const entry of resolvedItems) {
+              if (
+                entry.hasStatusChange &&
+                entry.requestedStatusId !== null
+              ) {
+                const st = await repos.statuses.findById(entry.requestedStatusId);
+                if (!st || st.projectId !== entry.projectId) {
+                  return {
+                    result: fail(400, "VALIDATION_ERROR", "error.validation"),
+                    mutated: false,
+                  };
+                }
+                statusCache.set(entry.requestedStatusId, st.name);
+              }
+              if (
+                entry.hasAssigneeChange &&
+                entry.requestedAssigneeId !== null
+              ) {
+                const m = await repos.memberships.findByWorkspaceAndUser(
+                  workspaceId,
+                  entry.requestedAssigneeId,
+                );
+                if (!m) {
+                  return {
+                    result: fail(400, "VALIDATION_ERROR", "error.validation"),
+                    mutated: false,
+                  };
+                }
+              }
+              if (
+                entry.hasDueOnChange &&
+                !isValidTaskDateRange(entry.task.startOn, entry.requestedDueOn)
+              ) {
+                return {
+                  result: fail(400, "VALIDATION_ERROR", "error.validation"),
                   mutated: false,
                 };
               }
