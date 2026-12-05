@@ -6,6 +6,7 @@ import {
   type Delivery,
   type OutboxEventRecord,
   type OutboxRepository,
+  type PublishedRuleRepository,
   type RealtimeEventsRepository,
   type ScheduledJobRepository,
   type TransactionRepositories,
@@ -199,12 +200,21 @@ function createFakeRepos(overrides: FakeRepoOverrides = {}): TransactionReposito
     ...overrides.schedules,
   };
 
+  const publishedRules: PublishedRuleRepository = {
+    lockForPublish: async () => {},
+    insertIfAbsent: async () => null,
+    findByWorkspaceAndKey: async () => null,
+    findLatestByWorkspaceAndRuleId: async () => null,
+    listByWorkspaceAndRuleId: async () => [],
+  };
+
   return {
     driver: "sqlite",
     outbox,
     automation,
     realtimeEvents,
     schedules,
+    publishedRules,
   } as unknown as TransactionRepositories;
 }
 

@@ -34,6 +34,7 @@ import type {
   CreateProjectInput,
   CreateProjectStatusInput,
   CreateProjectViewTabInput,
+  CreatePublishedRuleRevisionInput,
   CreateScheduledJobRecordInput,
   CreateScheduledJobRunInput,
   CreateTaskApprovalAnswerInput,
@@ -83,6 +84,9 @@ import type {
   ProjectStatusRepository,
   ProjectViewTabRecord,
   ProjectViewTabRepository,
+  PublishedRuleRepository,
+  PublishedRuleRevisionRecord,
+  PublishedRuleSchemaKind,
   RealtimeEventRecord,
   RealtimeEventsRepository,
   RealtimeHeadState,
@@ -187,6 +191,7 @@ import {
   type ProjectRole,
   type ProjectViewTabId,
   type ProjectVisibility,
+  type PublishedRuleRevisionId,
   type ResolvedTaskFilter,
   type ScheduledJobId,
   type ScheduledJobKind,
@@ -9480,9 +9485,132 @@ export function createKyselyRepositories(
     },
   };
 
+  const mapPublishedRuleRevisionRow = (
+    row: ProodDatabase["published_rule_revisions"],
+  ): PublishedRuleRevisionRecord => ({
+    id: row.id as PublishedRuleRevisionId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    ruleId: row.rule_id,
+    revision: Number(row.revision),
+    schemaKind: row.schema_kind as PublishedRuleSchemaKind,
+    definitionJson: row.definition_json,
+    contentDigest: row.content_digest,
+    testsJson: row.tests_json,
+    publishedBy: row.published_by as UserId,
+    publishedAt: row.published_at,
+  });
+
+  const publishedRules: PublishedRuleRepository = {
+    async lockForPublish(
+      workspaceId: WorkspaceId,
+      ruleId: string,
+    ): Promise<void> {
+      if (driver === "postgres") {
+        await runQuery(
+          () =>
+            sql`SELECT pg_advisory_xact_lock(hashtext(${workspaceId}), hashtext(${ruleId}))`.execute(
+              executor,
+            ),
+          mapError,
+          assertActive,
+        );
+      }
+    },
+
+    async insertIfAbsent(
+      input: CreatePublishedRuleRevisionInput,
+    ): Promise<PublishedRuleRevisionRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("published_rule_revisions")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              rule_id: input.ruleId,
+              revision: input.revision,
+              schema_kind: input.schemaKind,
+              definition_json: input.definitionJson,
+              content_digest: input.contentDigest,
+              tests_json: input.testsJson,
+              published_by: input.publishedBy,
+              published_at: input.publishedAt,
+            })
+            .onConflict((oc) =>
+              oc.columns(["workspace_id", "rule_id", "revision"]).doNothing(),
+            )
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? mapPublishedRuleRevisionRow(row) : null;
+    },
+
+    async findByWorkspaceAndKey(
+      workspaceId: WorkspaceId,
+      ruleId: string,
+      revision: number,
+    ): Promise<PublishedRuleRevisionRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("published_rule_revisions")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("rule_id", "=", ruleId)
+            .where("revision", "=", revision)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? mapPublishedRuleRevisionRow(row) : null;
+    },
+
+    async findLatestByWorkspaceAndRuleId(
+      workspaceId: WorkspaceId,
+      ruleId: string,
+    ): Promise<PublishedRuleRevisionRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("published_rule_revisions")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("rule_id", "=", ruleId)
+            .orderBy("revision", "desc")
+            .limit(1)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? mapPublishedRuleRevisionRow(row) : null;
+    },
+
+    async listByWorkspaceAndRuleId(
+      workspaceId: WorkspaceId,
+      ruleId: string,
+    ): Promise<PublishedRuleRevisionRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("published_rule_revisions")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("rule_id", "=", ruleId)
+            .orderBy("revision", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(mapPublishedRuleRevisionRow);
+    },
+  };
+
   return {
     automation,
     schedules,
+    publishedRules,
     driver,
     workspaces,
     workspaceSettings,

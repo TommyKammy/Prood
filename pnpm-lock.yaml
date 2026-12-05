@@ -5,7 +5,8 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@draflow/host-conformance': file:./packages/vendor/draflow-host-conformance-0.3.0.tgz
+  '@draflow/host-conformance': file:./packages/vendor/draflow-host-conformance-0.4.0.tgz
+  '@draflow/rules': file:./packages/vendor/draflow-rules-0.1.0.tgz
   '@nobita/core': file:./packages/vendor/nobita-core-0.1.0.tgz
   '@timelinekit/core': file:./packages/vendor/timelinekit-core-0.0.0.tgz
 
@@ -14,8 +15,11 @@ importers:
   .:
     devDependencies:
       '@draflow/host-conformance':
-        specifier: file:packages/vendor/draflow-host-conformance-0.3.0.tgz
-        version: file:packages/vendor/draflow-host-conformance-0.3.0.tgz
+        specifier: file:packages/vendor/draflow-host-conformance-0.4.0.tgz
+        version: file:packages/vendor/draflow-host-conformance-0.4.0.tgz
+      '@draflow/rules':
+        specifier: file:packages/vendor/draflow-rules-0.1.0.tgz
+        version: file:packages/vendor/draflow-rules-0.1.0.tgz
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(zod@4.6.7)
@@ -212,6 +216,9 @@ importers:
 
   packages/application:
     dependencies:
+      '@draflow/rules':
+        specifier: file:../vendor/draflow-rules-0.1.0.tgz
+        version: file:packages/vendor/draflow-rules-0.1.0.tgz
       '@prood/contracts':
         specifier: workspace:*
         version: link:../contracts
@@ -551,9 +558,13 @@ packages:
   '@borewit/text-codec@0.2.3':
     resolution: {integrity: sha512-49CycTz1aAZmvFcwkeFyhud1HUmRIB5Tabf7ALV+VA4Iu85MTfz2cUwzPagMFAdVBvrWdkCxG67I30tUwwpKsw==}
 
-  '@draflow/host-conformance@file:packages/vendor/draflow-host-conformance-0.3.0.tgz':
-    resolution: {integrity: sha512-jEn8+nJTcn8Vu8XUkze+HXuLso/TrzI1ZO+C2S4C73TlILggIjZXR+e+dX2o5KZbrNN6z8wyxT90Nn2BmhN5+g==, tarball: file:packages/vendor/draflow-host-conformance-0.3.0.tgz}
-    version: 0.3.0
+  '@draflow/host-conformance@file:packages/vendor/draflow-host-conformance-0.4.0.tgz':
+    resolution: {integrity: sha512-QQ5Y1BJVxnOh7fh3p7f/z4PZwzUGydJWQJYZ1Op0plKT5VJ+/V1Vzno3RVsOTKoFMLtRaq+clsYlpqH+yzLoaw==, tarball: file:packages/vendor/draflow-host-conformance-0.4.0.tgz}
+    version: 0.4.0
+
+  '@draflow/rules@file:packages/vendor/draflow-rules-0.1.0.tgz':
+    resolution: {integrity: sha512-K/5vq6RrgFktfzN80Z7iCfCDRfPFdq80/n/5rOdhwV1SRkSqDL9z6mf+BW/tRoYxBBzUeuADgYTI7LEeJwkb8g==, tarball: file:packages/vendor/draflow-rules-0.1.0.tgz}
+    version: 0.1.0
 
   '@esbuild/aix-ppc64@0.25.12':
     resolution: {integrity: sha512-Hhmwd6CInZ3dwpuGTF8fJG6yoWmsToE+vYgD4nytZVxcu1ulHpUQRAB1UJ8+N1Am3Mz4+xOByoQoSZf4D+CpkA==}
@@ -2205,7 +2216,9 @@ snapshots:
 
   '@borewit/text-codec@0.2.3': {}
 
-  '@draflow/host-conformance@file:packages/vendor/draflow-host-conformance-0.3.0.tgz': {}
+  '@draflow/host-conformance@file:packages/vendor/draflow-host-conformance-0.4.0.tgz': {}
+
+  '@draflow/rules@file:packages/vendor/draflow-rules-0.1.0.tgz': {}
 
   '@esbuild/aix-ppc64@0.25.12':
     optional: true

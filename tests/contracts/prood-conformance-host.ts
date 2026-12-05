@@ -11,6 +11,8 @@ import type {
   Scene,
 } from "@draflow/host-conformance";
 import {
+  createDraflowHostAdapter,
+  createRulePublicationUseCases,
   createSystemIdGenerator,
   createWorkflowApprovalUseCases,
   createWorkUseCases,
@@ -114,6 +116,11 @@ export async function openProodConformanceHost(
 
   const allowMultiApproval = options.allowMultiApproval ?? true;
   const work = createWorkUseCases({ uow: db.uow, idGenerator, clock });
+  const rulePublication = createRulePublicationUseCases({
+    uow: db.uow,
+    idGenerator,
+    clock,
+  });
   const workflowApprovals = createWorkflowApprovalUseCases({
     uow: db.uow,
     idGenerator,
@@ -173,6 +180,7 @@ export async function openProodConformanceHost(
     roleNames: readonly string[],
   ): Promise<{ workspaceId: WorkspaceId; users: Record<string, UserId>; taskId: TaskPublicId }> {
     const workspaceId = idGenerator.next("wks");
+    const seedAdminId = idGenerator.next("usr");
     const nowIso = clock.now().toISOString();
     const users: Record<string, UserId> = {};
 
@@ -181,6 +189,21 @@ export async function openProodConformanceHost(
         id: workspaceId,
         slug: `p1-${tag}-${++sceneSeq}`,
         name: `P1 Conformance ${tag}`,
+        createdAt: nowIso,
+      });
+
+      await repos.users.create({
+        id: seedAdminId,
+        email: `seed-admin.${workspaceId}@example.com`,
+        displayName: `Seed Admin (${tag})`,
+        createdAt: nowIso,
+        isInstanceAdmin: false,
+      });
+      await repos.memberships.create({
+        id: idGenerator.next("mbr"),
+        workspaceId,
+        userId: seedAdminId,
+        role: "admin",
         createdAt: nowIso,
       });
 
@@ -199,15 +222,14 @@ export async function openProodConformanceHost(
           id: idGenerator.next("mbr"),
           workspaceId,
           userId,
-          role: i === 0 ? "admin" : "member",
+          role: "member",
           createdAt: nowIso,
         });
       }
     });
 
-    const firstUserId = users[roleNames[0]!]!;
     const actor: AuditActorContext = {
-      userId: firstUserId,
+      userId: seedAdminId,
       actorType: "user",
       channel: "web",
     };
@@ -666,6 +688,71 @@ export async function openProodConformanceHost(
     faults: {
       arm(boundary: FaultBoundary) {
         armedFault = boundary;
+      },
+    },
+
+    rulePublication: {
+      async prepare(scene: Scene) {
+        const publisher = idGenerator.next("usr");
+        const nowIso = clock.now().toISOString();
+        await db.uow.run(async (repos) => {
+          await repos.users.create({
+            id: publisher,
+            email: `publisher.${publisher}@example.com`,
+            displayName: "Rule Publisher",
+            createdAt: nowIso,
+            isInstanceAdmin: false,
+          });
+          await repos.memberships.create({
+            id: idGenerator.next("mbr"),
+            workspaceId: scene.tenantId as WorkspaceId,
+            userId: publisher,
+            role: "admin",
+            createdAt: nowIso,
+          });
+        });
+        return { publisher };
+      },
+
+      async publish(input) {
+        return rulePublication.publishRuleDefinition({
+          workspaceId: input.tenantId as WorkspaceId,
+          actorUserId: input.actor,
+          definition: input.definition,
+          ...(input.tests !== undefined ? { tests: input.tests } : {}),
+        });
+      },
+
+      async resolve(input) {
+        const adapter = createDraflowHostAdapter(
+          { uow: db.uow, idGenerator, clock },
+          input.tenantId as WorkspaceId,
+        );
+        const resolved = await adapter.resolveRule({
+          id: input.id,
+          revision: input.revision,
+        });
+        if (!resolved) {
+          return undefined;
+        }
+        return {
+          definition: resolved.definition as unknown as {
+            [key: string]: unknown;
+          },
+          contentDigest: resolved.contentDigest,
+          dependencies: resolved.dependencies.map((dep) => ({
+            id: dep.id,
+            revision: dep.revision,
+            contentDigest: "",
+          })),
+        };
+      },
+
+      async revisions(input) {
+        return rulePublication.listRevisions({
+          workspaceId: input.tenantId as WorkspaceId,
+          id: input.id,
+        });
       },
     },
 

@@ -11,12 +11,14 @@ import {
 import {
   createDraflowHostAdapter,
   createRealtimeHub,
+  createRulePublicationUseCases,
   createSystemIdGenerator,
   createWorkflowApprovalUseCases,
   createWorkUseCases,
   PROOD_AGENT_CHANGE_ROUTE_RULE,
   PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE,
 } from "@prood/application";
+import { computeContentDigest } from "@draflow/rules/manage";
 import type { DbDriverKind } from "@prood/contracts";
 import type { AuditActorContext, UserId, WorkspaceId } from "@prood/domain";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
@@ -1493,7 +1495,7 @@ describe(`I1a Contract 8 — createDraflowHostAdapter workspace scoping, deliver
     const adapterB = createDraflowHostAdapter(deps, wsB.wsId);
 
     // 1. resolveRule returns @draflow/rule-node RuleResolver shape for published rule and undefined otherwise.
-    const resolved = adapterA.resolveRule(
+    const resolved = await adapterA.resolveRule(
       { id: "due-change.long-delay-route", revision: 1 },
       signal(),
     );
@@ -1501,7 +1503,7 @@ describe(`I1a Contract 8 — createDraflowHostAdapter workspace scoping, deliver
     expect(resolved?.definition.id).toBe("due-change.long-delay-route");
     expect(resolved?.definition.revision).toBe(1);
     expect(resolved?.dependencies).toEqual([]);
-    const resolvedChangeSet = adapterA.resolveRule(
+    const resolvedChangeSet = await adapterA.resolveRule(
       { id: "agent-change.route", revision: 1 },
       signal(),
     );
@@ -1510,13 +1512,13 @@ describe(`I1a Contract 8 — createDraflowHostAdapter workspace scoping, deliver
     expect(resolvedChangeSet?.definition.revision).toBe(1);
     expect(resolvedChangeSet?.dependencies).toEqual([]);
     expect(
-      adapterA.resolveRule(
+      await adapterA.resolveRule(
         { id: "due-change.long-delay-route", revision: 2 },
         signal(),
       ),
     ).toBeUndefined();
     expect(
-      adapterA.resolveRule({ id: "unknown.rule", revision: 1 }, signal()),
+      await adapterA.resolveRule({ id: "unknown.rule", revision: 1 }, signal()),
     ).toBeUndefined();
 
     // 2. Operation opened in wsA is visible only on adapterA.delivery (without tenantId), never on adapterB.
@@ -1700,5 +1702,226 @@ describe(`I1a Contract 8 — createDraflowHostAdapter workspace scoping, deliver
         signal(),
       ),
     ).toMatchObject({ status: "succeeded", replayed: true });
+  });
+});
+
+describe(`R2-P1 rule publication: D-R2-4 legacy rules, audit outbox, disabled admin, and backup/restore (${targetDb})`, () => {
+  it("preserves D-R2-4 digests for legacy rev 1, publishes rev 2 with canonical digest, audits to outbox, refuses disabled admins, and survives backup/restore", async () => {
+    const { db, dir, sqlitePath, pgSchema } = await createIsolatedDb();
+    const nowMs = Date.UTC(2027, 4, 10, 9, 0, 0, 0);
+    const clock = { now: () => new Date(nowMs) };
+    const ids = createSystemIdGenerator();
+    const deps = { uow: db.uow, idGenerator: ids, clock };
+    const rules = createRulePublicationUseCases(deps);
+
+    const wsA: WorkspaceId = ids.next("wks");
+    const wsB: WorkspaceId = ids.next("wks");
+    const adminA: UserId = ids.next("usr");
+    const disabledAdminA: UserId = ids.next("usr");
+    const nowIso = clock.now().toISOString();
+
+    await db.uow.run(async (repos) => {
+      await repos.workspaces.create({
+        id: wsA,
+        slug: "r2-p1-ws-a",
+        name: "R2-P1 WS A",
+        createdAt: nowIso,
+      });
+      await repos.workspaces.create({
+        id: wsB,
+        slug: "r2-p1-ws-b",
+        name: "R2-P1 WS B",
+        createdAt: nowIso,
+      });
+      await repos.users.create({
+        id: adminA,
+        email: "r2-admin@example.com",
+        displayName: "R2 Admin",
+        createdAt: nowIso,
+        isInstanceAdmin: false,
+      });
+      await repos.users.create({
+        id: disabledAdminA,
+        email: "r2-disabled-admin@example.com",
+        displayName: "R2 Disabled Admin",
+        createdAt: nowIso,
+        isInstanceAdmin: false,
+      });
+      await repos.memberships.create({
+        id: ids.next("mbr"),
+        workspaceId: wsA,
+        userId: adminA,
+        role: "admin",
+        createdAt: nowIso,
+      });
+      await repos.memberships.create({
+        id: ids.next("mbr"),
+        workspaceId: wsA,
+        userId: disabledAdminA,
+        role: "admin",
+        createdAt: nowIso,
+      });
+    });
+    await db.kysely
+      .updateTable("users")
+      .set({ disabled_at: nowIso })
+      .where("id", "=", disabledAdminA)
+      .execute();
+
+    const adapterA = createDraflowHostAdapter(deps, wsA);
+    const adapterB = createDraflowHostAdapter(deps, wsB);
+
+    // 1. Legacy D-R2-4 rules resolve verbatim with their original pre-canonical digests
+    expect(
+      await adapterA.resolveRule({ id: "due-change.long-delay-route", revision: 1 }, signal()),
+    ).toEqual(PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE);
+    expect(
+      await adapterA.resolveRule({ id: "agent-change.route", revision: 1 }, signal()),
+    ).toEqual(PROOD_AGENT_CHANGE_ROUTE_RULE);
+
+    // 2. Re-publishing legacy rev 1 with identical content -> already_published; modified -> revision_conflict
+    expect(
+      await rules.publishRuleDefinition({
+        workspaceId: wsA,
+        actorUserId: adminA,
+        definition: PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE.definition,
+      }),
+    ).toEqual({ status: "refused", reasons: ["already_published"] });
+
+    expect(
+      await rules.publishRuleDefinition({
+        workspaceId: wsA,
+        actorUserId: adminA,
+        definition: {
+          ...PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE.definition,
+          when: { all: [{ field: "delayDays", op: "gte", value: 7 }] },
+        },
+      }),
+    ).toEqual({ status: "refused", reasons: ["revision_conflict"] });
+
+    // 3. Disabled workspace admin is refused with ['forbidden']
+    const rev2Def = {
+      ...PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE.definition,
+      revision: 2,
+      when: { all: [{ field: "delayDays", op: "gte", value: 10 }] },
+    };
+    expect(
+      await rules.publishRuleDefinition({
+        workspaceId: wsA,
+        actorUserId: disabledAdminA,
+        definition: rev2Def,
+      }),
+    ).toEqual({ status: "refused", reasons: ["forbidden"] });
+
+    // 4. Publishing rev 2 of legacy rule succeeds with canonical digest while rev 1 retains D-R2-4 digest
+    const expectedDigest = await computeContentDigest(rev2Def);
+    expect(expectedDigest.ok).toBe(true);
+    if (!expectedDigest.ok) throw new Error("expected digest");
+
+    const pubRev2 = await rules.publishRuleDefinition({
+      workspaceId: wsA,
+      actorUserId: adminA,
+      definition: rev2Def,
+    });
+    expect(pubRev2).toEqual({
+      status: "published",
+      id: "due-change.long-delay-route",
+      revision: 2,
+      contentDigest: expectedDigest.contentDigest,
+    });
+
+    // Workspace A sees rev 1 (D-R2-4 digest) and rev 2 (canonical digest); Workspace B sees rev 1 only
+    expect(
+      await adapterA.resolveRule({ id: "due-change.long-delay-route", revision: 1 }, signal()),
+    ).toEqual(PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE);
+    expect(
+      await adapterA.resolveRule({ id: "due-change.long-delay-route", revision: 2 }, signal()),
+    ).toEqual({
+      definition: rev2Def,
+      contentDigest: expectedDigest.contentDigest,
+      dependencies: [],
+    });
+    expect(
+      await adapterB.resolveRule({ id: "due-change.long-delay-route", revision: 2 }, signal()),
+    ).toBeUndefined();
+
+    // 5. Outbox audit event recorded in same commit
+    const auditEvents = await db.kysely
+      .selectFrom("outbox_events")
+      .select(["event_type", "action", "actor_user_id", "target_id", "payload_json"])
+      .where("workspace_id", "=", wsA)
+      .where("event_type", "=", "rule.definition.published")
+      .execute();
+    expect(auditEvents).toHaveLength(1);
+    expect(auditEvents[0]).toMatchObject({
+      event_type: "rule.definition.published",
+      action: "rule.publish",
+      actor_user_id: adminA,
+      target_id: "due-change.long-delay-route@2",
+    });
+
+    // 6. Encrypted backup & restore preserves published revisions verbatim
+    const key = {
+      kind: "raw-key" as const,
+      keyBytes: new Uint8Array(randomBytes(32)),
+    };
+    let restoredDb: KyselyBackedDatabaseClient;
+    if (targetDb === "sqlite") {
+      const backupPath = join(dir, "r2-backup.enc");
+      const restoredPath = join(dir, "r2-restored.sqlite");
+      await backupSqliteDatabase({
+        sourcePath: sqlitePath!,
+        outputPath: backupPath,
+        encryptionKey: key,
+      });
+      await restoreSqliteDatabase({
+        inputPath: backupPath,
+        targetPath: restoredPath,
+        decryptionKey: key,
+      });
+      restoredDb = createSqliteDatabase({ filePath: restoredPath });
+      cleanups.push(() => restoredDb.close());
+    } else {
+      const url = process.env.DATABASE_URL!;
+      const snapshotPath = join(dir, "r2-pg-snapshot.enc");
+      const dstSchema = `prood_r2r_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      await exportPostgresSchemaSnapshot({
+        connectionString: url,
+        schema: pgSchema!,
+        outputPath: snapshotPath,
+        encryptionKey: key,
+      });
+      await createPostgresSchema(url, dstSchema);
+      restoredDb = createPostgresDatabase({
+        connectionString: url,
+        schema: dstSchema,
+      });
+      cleanups.push(async () => {
+        await restoredDb.close();
+        await dropPostgresSchema(url, dstSchema);
+      });
+      await restoredDb.migrate();
+      await importPostgresSchemaSnapshot({
+        connectionString: url,
+        schema: dstSchema,
+        inputPath: snapshotPath,
+        decryptionKey: key,
+      });
+    }
+
+    const restoredAdapter = createDraflowHostAdapter(
+      { uow: restoredDb.uow, idGenerator: ids, clock },
+      wsA,
+    );
+    expect(
+      await restoredAdapter.resolveRule(
+        { id: "due-change.long-delay-route", revision: 2 },
+        signal(),
+      ),
+    ).toEqual({
+      definition: rev2Def,
+      contentDigest: expectedDigest.contentDigest,
+      dependencies: [],
+    });
   });
 });

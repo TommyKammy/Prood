@@ -145,6 +145,13 @@ describe("@prood/server Web-Standard app", () => {
             listRunsByJob: async () => [],
             getStats: async () => ({ total: 0, enabled: 0, due: 0, leased: 0 }),
           },
+          publishedRules: {
+            lockForPublish: async () => {},
+            insertIfAbsent: async () => null,
+            findByWorkspaceAndKey: async () => null,
+            findLatestByWorkspaceAndRuleId: async () => null,
+            listByWorkspaceAndRuleId: async () => [],
+          },
           workspaces: {
             create: async () => {
               throw new Error("not implemented");

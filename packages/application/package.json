@@ -15,6 +15,7 @@
   "dependencies": {
     "@prood/domain": "workspace:*",
     "@prood/contracts": "workspace:*",
+    "@draflow/rules": "file:../vendor/draflow-rules-0.1.0.tgz",
     "@timelinekit/core": "file:../vendor/timelinekit-core-0.0.0.tgz"
   }
 }
