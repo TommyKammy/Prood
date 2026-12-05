@@ -624,6 +624,7 @@ describe("@prood/server Web-Standard app", () => {
           },
           ai: {
             findSettings: async () => null,
+            findSettingsForUpdate: async () => null,
             upsertSettings: async () => {
               throw new Error("not implemented");
             },
@@ -634,6 +635,8 @@ describe("@prood/server Web-Standard app", () => {
             createExecutionLog: async () => {
               throw new Error("not implemented");
             },
+            finalizeExecutionLog: async () => null,
+            countActiveInFlight: async () => 0,
             listExecutionLogs: async () => [],
             getUsageTotalsSince: async () => ({
               totalTokens: 0,

@@ -2512,6 +2512,7 @@ export interface AiExecutionLogRecord {
   readonly resultNoteId: NoteId | null;
   readonly resultProposalId: AiProposalId | null;
   readonly errorCode: string | null;
+  readonly leaseExpiresAt: string | null;
   readonly createdAt: string;
 }
 
@@ -2532,7 +2533,21 @@ export interface CreateAiExecutionLogInput {
   readonly resultNoteId: NoteId | null;
   readonly resultProposalId: AiProposalId | null;
   readonly errorCode: string | null;
+  readonly leaseExpiresAt?: string | null;
   readonly createdAt: string;
+}
+
+export interface FinalizeAiExecutionLogInput {
+  readonly id: AiExecutionId;
+  readonly model: string;
+  readonly outcome: Exclude<AiExecutionOutcome, "in_progress">;
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+  readonly totalTokens: number;
+  readonly estimatedCostMicros: number;
+  readonly resultNoteId: NoteId | null;
+  readonly resultProposalId: AiProposalId | null;
+  readonly errorCode: string | null;
 }
 
 export interface AiUsageTotals {
@@ -2545,6 +2560,9 @@ export interface AiRepository {
   findSettings(
     workspaceId: WorkspaceId,
   ): Promise<WorkspaceAiSettingsRecord | null>;
+  findSettingsForUpdate(
+    workspaceId: WorkspaceId,
+  ): Promise<WorkspaceAiSettingsRecord | null>;
   upsertSettings(
     input: UpsertWorkspaceAiSettingsInput,
   ): Promise<WorkspaceAiSettingsRecord>;
@@ -2552,14 +2570,23 @@ export interface AiRepository {
   listProposals(input: {
     workspaceId: WorkspaceId;
     actorUserId?: UserId;
+    allowedProjectIds?: readonly ProjectId[];
     limit?: number;
   }): Promise<AiProposalRecord[]>;
   createExecutionLog(
     input: CreateAiExecutionLogInput,
   ): Promise<AiExecutionLogRecord>;
+  finalizeExecutionLog(
+    input: FinalizeAiExecutionLogInput,
+  ): Promise<AiExecutionLogRecord | null>;
+  countActiveInFlight(
+    workspaceId: WorkspaceId,
+    nowIso: string,
+  ): Promise<number>;
   listExecutionLogs(input: {
     workspaceId: WorkspaceId;
     actorUserId?: UserId;
+    allowedProjectIds?: readonly ProjectId[];
     limit?: number;
   }): Promise<AiExecutionLogRecord[]>;
   getUsageTotalsSince(

@@ -338,6 +338,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
   }
 
   async function recordFailedExecution(input: {
+    executionId?: AiExecutionId;
     workspaceId: WorkspaceId;
     projectId: ProjectId | null;
     actor: AuditActorContext;
@@ -345,7 +346,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
     model: string;
     targetType: AiTargetType;
     targetId: string;
-    outcome: Exclude<AiExecutionOutcome, "succeeded">;
+    outcome: Exclude<AiExecutionOutcome, "succeeded" | "in_progress">;
     errorCode: string;
     promptTokens?: number;
     completionTokens?: number;
@@ -355,30 +356,69 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
     if (!input.actor.userId) return;
     const actorUserId = input.actor.userId;
     const nowIso = deps.clock.now().toISOString();
-    const executionId = deps.idGenerator.next("air") as AiExecutionId;
+    const executionId =
+      input.executionId ?? (deps.idGenerator.next("air") as AiExecutionId);
     const isDenied =
       input.outcome === "denied" || input.outcome === "budget_exceeded";
 
     await deps.uow.run(async (repos) => {
-      await repos.ai.createExecutionLog({
-        id: executionId,
-        workspaceId: input.workspaceId,
-        projectId: input.projectId,
-        actorUserId,
-        purpose: input.purpose,
-        model: input.model,
-        targetType: input.targetType,
-        targetId: input.targetId,
-        outcome: input.outcome,
-        promptTokens: input.promptTokens ?? 0,
-        completionTokens: input.completionTokens ?? 0,
-        totalTokens: input.totalTokens ?? 0,
-        estimatedCostMicros: input.estimatedCostMicros ?? 0,
-        resultNoteId: null,
-        resultProposalId: null,
-        errorCode: input.errorCode,
-        createdAt: nowIso,
-      });
+      if (input.executionId) {
+        const finalized = await repos.ai.finalizeExecutionLog({
+          id: input.executionId,
+          model: input.model,
+          outcome: input.outcome,
+          promptTokens: input.promptTokens ?? 0,
+          completionTokens: input.completionTokens ?? 0,
+          totalTokens: input.totalTokens ?? 0,
+          estimatedCostMicros: input.estimatedCostMicros ?? 0,
+          resultNoteId: null,
+          resultProposalId: null,
+          errorCode: input.errorCode,
+        });
+        if (!finalized) {
+          await repos.ai.createExecutionLog({
+            id: executionId,
+            workspaceId: input.workspaceId,
+            projectId: input.projectId,
+            actorUserId,
+            purpose: input.purpose,
+            model: input.model,
+            targetType: input.targetType,
+            targetId: input.targetId,
+            outcome: input.outcome,
+            promptTokens: input.promptTokens ?? 0,
+            completionTokens: input.completionTokens ?? 0,
+            totalTokens: input.totalTokens ?? 0,
+            estimatedCostMicros: input.estimatedCostMicros ?? 0,
+            resultNoteId: null,
+            resultProposalId: null,
+            errorCode: input.errorCode,
+            leaseExpiresAt: null,
+            createdAt: nowIso,
+          });
+        }
+      } else {
+        await repos.ai.createExecutionLog({
+          id: executionId,
+          workspaceId: input.workspaceId,
+          projectId: input.projectId,
+          actorUserId,
+          purpose: input.purpose,
+          model: input.model,
+          targetType: input.targetType,
+          targetId: input.targetId,
+          outcome: input.outcome,
+          promptTokens: input.promptTokens ?? 0,
+          completionTokens: input.completionTokens ?? 0,
+          totalTokens: input.totalTokens ?? 0,
+          estimatedCostMicros: input.estimatedCostMicros ?? 0,
+          resultNoteId: null,
+          resultProposalId: null,
+          errorCode: input.errorCode,
+          leaseExpiresAt: null,
+          createdAt: nowIso,
+        });
+      }
       await appendAiOutbox(repos, {
         workspaceId: input.workspaceId,
         projectId: input.projectId,
@@ -404,14 +444,20 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
   }
 
   interface PreparedGatewayExecution {
+    readonly executionId: AiExecutionId;
     readonly settings: WorkspaceAiSettingsRecord;
     readonly model: string;
     readonly baseUrl: string;
   }
 
+  const MAX_IN_FLIGHT_UNCAPPED = 4;
+  const IN_FLIGHT_LEASE_BUFFER_MS = 30_000;
+
   /**
-   * Validates workspace AI configuration and monthly budget/token caps inside
-   * Tx 1, AFTER resource authorization has already succeeded.
+   * Validates workspace AI configuration, locks the workspace AI settings row
+   * to serialize concurrent budget checks, enforces monthly budget/token caps
+   * and workspace-scoped in-flight limits, and reserves an `in_progress`
+   * execution slot before releasing Tx 1.
    */
   async function checkGatewayAndBudgetInTx(
     repos: TransactionRepositories,
@@ -434,7 +480,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
       };
     }
 
-    const settings = await repos.ai.findSettings(input.workspaceId);
+    const settings = await repos.ai.findSettingsForUpdate(input.workspaceId);
     if (!settings || !settings.enabled || !settings.baseUrl) {
       return {
         ok: false,
@@ -458,6 +504,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
     }
 
     const now = deps.clock.now();
+    const nowIso = now.toISOString();
     const wsSettings = await repos.workspaceSettings.findByWorkspaceId(
       input.workspaceId,
     );
@@ -470,16 +517,15 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
       monthStartIso,
     );
 
+    const hasBudgetCap = settings.monthlyBudgetMicros !== null;
+    const hasTokenCap = settings.monthlyTokenLimit !== null;
     const budgetExceeded =
-      settings.monthlyBudgetMicros !== null &&
-      usage.estimatedCostMicros >= settings.monthlyBudgetMicros;
+      hasBudgetCap && usage.estimatedCostMicros >= settings.monthlyBudgetMicros!;
     const tokenExceeded =
-      settings.monthlyTokenLimit !== null &&
-      usage.totalTokens >= settings.monthlyTokenLimit;
+      hasTokenCap && usage.totalTokens >= settings.monthlyTokenLimit!;
 
     if (budgetExceeded || tokenExceeded) {
       const executionId = deps.idGenerator.next("air") as AiExecutionId;
-      const nowIso = now.toISOString();
       await repos.ai.createExecutionLog({
         id: executionId,
         workspaceId: input.workspaceId,
@@ -497,6 +543,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         resultNoteId: null,
         resultProposalId: null,
         errorCode: "BUDGET_EXCEEDED",
+        leaseExpiresAt: null,
         createdAt: nowIso,
       });
       await appendAiOutbox(repos, {
@@ -526,9 +573,92 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
       };
     }
 
+    // Reserve an in-flight execution slot before releasing Tx 1 so overlapping
+    // requests cannot bypass monthly budget/token caps in a concurrent burst.
+    const maxInFlight =
+      hasBudgetCap || hasTokenCap ? 1 : MAX_IN_FLIGHT_UNCAPPED;
+    const activeInFlight = await repos.ai.countActiveInFlight(
+      input.workspaceId,
+      nowIso,
+    );
+    if (activeInFlight >= maxInFlight) {
+      const deniedId = deps.idGenerator.next("air") as AiExecutionId;
+      await repos.ai.createExecutionLog({
+        id: deniedId,
+        workspaceId: input.workspaceId,
+        projectId: input.projectId,
+        actorUserId: input.actor.userId!,
+        purpose: input.purpose,
+        model,
+        targetType: input.targetType,
+        targetId: input.targetId,
+        outcome: "denied",
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        estimatedCostMicros: 0,
+        resultNoteId: null,
+        resultProposalId: null,
+        errorCode: "AI_CONCURRENCY_LIMIT",
+        leaseExpiresAt: null,
+        createdAt: nowIso,
+      });
+      await appendAiOutbox(repos, {
+        workspaceId: input.workspaceId,
+        projectId: input.projectId,
+        eventType: "ai.execution.denied",
+        action: `ai.${input.purpose}`,
+        outcome: "denied",
+        actor: input.actor,
+        targetType: input.targetType,
+        targetId: input.targetId,
+        reasonCode: "AI_CONCURRENCY_LIMIT",
+        payload: {
+          executionId: deniedId,
+          purpose: input.purpose,
+          model,
+          targetType: input.targetType,
+          targetId: input.targetId,
+          totalTokens: 0,
+          estimatedCostMicros: 0,
+          outcome: "denied",
+        },
+      });
+      return {
+        ok: false,
+        result: fail(429, "RATE_LIMITED", "error.ai.rateLimited"),
+      };
+    }
+
+    const reservedExecutionId = deps.idGenerator.next("air") as AiExecutionId;
+    const leaseExpiresAt = new Date(
+      now.getTime() + settings.timeoutMs + IN_FLIGHT_LEASE_BUFFER_MS,
+    ).toISOString();
+    await repos.ai.createExecutionLog({
+      id: reservedExecutionId,
+      workspaceId: input.workspaceId,
+      projectId: input.projectId,
+      actorUserId: input.actor.userId!,
+      purpose: input.purpose,
+      model,
+      targetType: input.targetType,
+      targetId: input.targetId,
+      outcome: "in_progress",
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      estimatedCostMicros: 0,
+      resultNoteId: null,
+      resultProposalId: null,
+      errorCode: null,
+      leaseExpiresAt,
+      createdAt: nowIso,
+    });
+
     return {
       ok: true,
       prepared: {
+        executionId: reservedExecutionId,
         settings,
         model,
         baseUrl: settings.baseUrl,
@@ -564,6 +694,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         );
       } catch {
         await recordFailedExecution({
+          executionId: input.prepared.executionId,
           workspaceId: input.workspaceId,
           projectId: input.projectId,
           actor: input.actor,
@@ -597,7 +728,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
       return { ok: true, llmResult };
     } catch (error) {
       const code = extractLlmErrorCode(error);
-      const outcome: Exclude<AiExecutionOutcome, "succeeded"> =
+      const outcome: Exclude<AiExecutionOutcome, "succeeded" | "in_progress"> =
         code === "timeout" ? "timeout" : "failed";
       const errorCode =
         code === "timeout"
@@ -608,6 +739,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
               ? "AI_AUTH_FAILED"
               : "AI_PROVIDER_ERROR";
       await recordFailedExecution({
+        executionId: input.prepared.executionId,
         workspaceId: input.workspaceId,
         projectId: input.projectId,
         actor: input.actor,
@@ -636,6 +768,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
   }
 
   async function persistProposalAndExecution(input: {
+    executionId: AiExecutionId;
     workspaceId: WorkspaceId;
     projectId: ProjectId | null;
     actor: AuditActorContext;
@@ -649,7 +782,6 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
   }): Promise<AiGenerationResponse> {
     const nowIso = deps.clock.now().toISOString();
     const proposalId = deps.idGenerator.next("aip") as AiProposalId;
-    const executionId = deps.idGenerator.next("air") as AiExecutionId;
     const savedNoteId = input.createdNote?.id ?? null;
 
     const { proposal, execution } = await deps.uow.run(async (repos) => {
@@ -668,15 +800,9 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         createdAt: nowIso,
       });
 
-      const createdExecution = await repos.ai.createExecutionLog({
-        id: executionId,
-        workspaceId: input.workspaceId,
-        projectId: input.projectId,
-        actorUserId: input.actor.userId!,
-        purpose: input.purpose,
+      const finalized = await repos.ai.finalizeExecutionLog({
+        id: input.executionId,
         model: input.llmResult.model,
-        targetType: input.targetType,
-        targetId: input.targetId,
         outcome: "succeeded",
         promptTokens: input.llmResult.promptTokens,
         completionTokens: input.llmResult.completionTokens,
@@ -685,8 +811,29 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         resultNoteId: savedNoteId,
         resultProposalId: createdProposal.id,
         errorCode: null,
-        createdAt: nowIso,
       });
+      const createdExecution =
+        finalized ??
+        (await repos.ai.createExecutionLog({
+          id: input.executionId,
+          workspaceId: input.workspaceId,
+          projectId: input.projectId,
+          actorUserId: input.actor.userId!,
+          purpose: input.purpose,
+          model: input.llmResult.model,
+          targetType: input.targetType,
+          targetId: input.targetId,
+          outcome: "succeeded",
+          promptTokens: input.llmResult.promptTokens,
+          completionTokens: input.llmResult.completionTokens,
+          totalTokens: input.llmResult.totalTokens,
+          estimatedCostMicros: input.llmResult.estimatedCostMicros,
+          resultNoteId: savedNoteId,
+          resultProposalId: createdProposal.id,
+          errorCode: null,
+          leaseExpiresAt: null,
+          createdAt: nowIso,
+        }));
 
       await appendAiOutbox(repos, {
         workspaceId: input.workspaceId,
@@ -1288,14 +1435,53 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
 
       let createdNote: AiCreatedNoteSummary | null = null;
       if (saveAsNewNote && deps.aiNoteCreator) {
-        const noteResult = await deps.aiNoteCreator.createPlainTextNote({
-          actor,
-          workspaceId,
-          projectId: prep.projectId,
-          title: noteTitle,
-          paragraphs: splitParagraphs(summaryText),
-        });
+        let noteResult: Awaited<
+          ReturnType<AiNoteCreatorPort["createPlainTextNote"]>
+        >;
+        try {
+          noteResult = await deps.aiNoteCreator.createPlainTextNote({
+            actor,
+            workspaceId,
+            projectId: prep.projectId,
+            title: noteTitle,
+            paragraphs: splitParagraphs(summaryText),
+          });
+        } catch (error) {
+          await recordFailedExecution({
+            executionId: prep.prepared.executionId,
+            workspaceId,
+            projectId: prep.projectId,
+            actor,
+            purpose: "task_summary",
+            model: llmCall.llmResult.model,
+            targetType: "task",
+            targetId: taskId,
+            outcome: "failed",
+            errorCode: "AI_NOTE_SAVE_FAILED",
+            promptTokens: llmCall.llmResult.promptTokens,
+            completionTokens: llmCall.llmResult.completionTokens,
+            totalTokens: llmCall.llmResult.totalTokens,
+            estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
+          }).catch(() => undefined);
+          throw error;
+        }
         if (!noteResult.ok) {
+          await recordFailedExecution({
+            executionId: prep.prepared.executionId,
+            workspaceId,
+            projectId: prep.projectId,
+            actor,
+            purpose: "task_summary",
+            model: llmCall.llmResult.model,
+            targetType: "task",
+            targetId: taskId,
+            outcome: "failed",
+            errorCode: "AI_NOTE_SAVE_FAILED",
+            promptTokens: llmCall.llmResult.promptTokens,
+            completionTokens: llmCall.llmResult.completionTokens,
+            totalTokens: llmCall.llmResult.totalTokens,
+            estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
+          });
           return fail(
             noteResult.status === 413 ? 422 : noteResult.status,
             noteResult.status === 403
@@ -1310,6 +1496,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
       }
 
       const response = await persistProposalAndExecution({
+        executionId: prep.prepared.executionId,
         workspaceId,
         projectId: prep.projectId,
         actor,
@@ -1618,14 +1805,53 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
 
       let createdNote: AiCreatedNoteSummary | null = null;
       if (saveAsNewNote && deps.aiNoteCreator) {
-        const noteResult = await deps.aiNoteCreator.createPlainTextNote({
-          actor,
-          workspaceId,
-          projectId,
-          title: noteTitle,
-          paragraphs: splitParagraphs(draftBody),
-        });
+        let noteResult: Awaited<
+          ReturnType<AiNoteCreatorPort["createPlainTextNote"]>
+        >;
+        try {
+          noteResult = await deps.aiNoteCreator.createPlainTextNote({
+            actor,
+            workspaceId,
+            projectId,
+            title: noteTitle,
+            paragraphs: splitParagraphs(draftBody),
+          });
+        } catch (error) {
+          await recordFailedExecution({
+            executionId: prep.prepared.executionId,
+            workspaceId,
+            projectId,
+            actor,
+            purpose: "note_draft",
+            model: llmCall.llmResult.model,
+            targetType: prep.targetType,
+            targetId: prep.targetId,
+            outcome: "failed",
+            errorCode: "AI_NOTE_SAVE_FAILED",
+            promptTokens: llmCall.llmResult.promptTokens,
+            completionTokens: llmCall.llmResult.completionTokens,
+            totalTokens: llmCall.llmResult.totalTokens,
+            estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
+          }).catch(() => undefined);
+          throw error;
+        }
         if (!noteResult.ok) {
+          await recordFailedExecution({
+            executionId: prep.prepared.executionId,
+            workspaceId,
+            projectId,
+            actor,
+            purpose: "note_draft",
+            model: llmCall.llmResult.model,
+            targetType: prep.targetType,
+            targetId: prep.targetId,
+            outcome: "failed",
+            errorCode: "AI_NOTE_SAVE_FAILED",
+            promptTokens: llmCall.llmResult.promptTokens,
+            completionTokens: llmCall.llmResult.completionTokens,
+            totalTokens: llmCall.llmResult.totalTokens,
+            estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
+          });
           return fail(
             noteResult.status === 413 ? 422 : noteResult.status,
             noteResult.status === 403
@@ -1640,6 +1866,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
       }
 
       const response = await persistProposalAndExecution({
+        executionId: prep.prepared.executionId,
         workspaceId,
         projectId,
         actor,
@@ -1870,6 +2097,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
       );
 
       const response = await persistProposalAndExecution({
+        executionId: prep.prepared.executionId,
         workspaceId,
         projectId,
         actor,
@@ -2087,6 +2315,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
 
       if (!validatedRule || !referencesValid) {
         await recordFailedExecution({
+          executionId: prep.prepared.executionId,
           workspaceId,
           projectId,
           actor,
@@ -2119,6 +2348,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         workflowPreview = compiled;
       } catch {
         await recordFailedExecution({
+          executionId: prep.prepared.executionId,
           workspaceId,
           projectId,
           actor,
@@ -2138,6 +2368,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
 
       // Strictly uncommitted proposal: NEVER writes to `automation_rules`!
       const response = await persistProposalAndExecution({
+        executionId: prep.prepared.executionId,
         workspaceId,
         projectId,
         actor,
@@ -2186,14 +2417,12 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           actorUserId,
           workspaceId,
         );
-        const rows = await repos.ai.listProposals({
+        const visible = await repos.ai.listProposals({
           workspaceId,
           actorUserId,
+          allowedProjectIds: Array.from(readableProjects),
           limit: options.limit,
         });
-        const visible = rows.filter(
-          (row) => row.projectId === null || readableProjects.has(row.projectId),
-        );
 
         return {
           ok: true as const,
@@ -2229,24 +2458,16 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         }
 
         const isAdmin = membership.role === "admin";
-        const rows = await repos.ai.listExecutionLogs({
+        const allowedProjectIds = isAdmin
+          ? undefined
+          : Array.from(
+              await listReadableProjectIdsInTx(repos, actorUserId, workspaceId),
+            );
+        const visible = await repos.ai.listExecutionLogs({
           workspaceId,
-          ...(isAdmin ? {} : { actorUserId }),
+          ...(isAdmin ? {} : { actorUserId, allowedProjectIds }),
           limit: options.limit,
         });
-
-        let visible = rows;
-        if (!isAdmin) {
-          const readableProjects = await listReadableProjectIdsInTx(
-            repos,
-            actorUserId,
-            workspaceId,
-          );
-          visible = rows.filter(
-            (row) =>
-              row.projectId === null || readableProjects.has(row.projectId),
-          );
-        }
 
         return {
           ok: true as const,

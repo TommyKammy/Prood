@@ -1269,7 +1269,7 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
         model TEXT NOT NULL,
         target_type TEXT NOT NULL CHECK (target_type IN ('task', 'note', 'project', 'workspace')),
         target_id TEXT NOT NULL,
-        outcome TEXT NOT NULL CHECK (outcome IN ('succeeded', 'denied', 'failed', 'budget_exceeded', 'timeout')),
+        outcome TEXT NOT NULL CHECK (outcome IN ('in_progress', 'succeeded', 'denied', 'failed', 'budget_exceeded', 'timeout')),
         prompt_tokens INTEGER NOT NULL DEFAULT 0 CHECK (prompt_tokens >= 0),
         completion_tokens INTEGER NOT NULL DEFAULT 0 CHECK (completion_tokens >= 0),
         total_tokens INTEGER NOT NULL DEFAULT 0 CHECK (total_tokens >= 0),
@@ -1277,6 +1277,7 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
         result_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
         result_proposal_id TEXT REFERENCES ai_proposals(id) ON DELETE SET NULL,
         error_code TEXT,
+        lease_expires_at TEXT,
         created_at TEXT NOT NULL
       )`,
       `CREATE INDEX IF NOT EXISTS ai_execution_logs_workspace_created_idx ON ai_execution_logs (workspace_id, created_at DESC)`,

@@ -64,6 +64,7 @@ import type {
   EmailNotificationStats,
   EnqueueEmailNotificationInput,
   EnqueueWorkflowDeliveryInput,
+  FinalizeAiExecutionLogInput,
   HostPortCommandType,
   IdempotencyRecord,
   IdempotencyRepository,
@@ -10371,6 +10372,7 @@ export function createKyselyRepositories(
       resultNoteId: (row.result_note_id as NoteId | null) ?? null,
       resultProposalId: (row.result_proposal_id as AiProposalId | null) ?? null,
       errorCode: row.error_code,
+      leaseExpiresAt: row.lease_expires_at,
       createdAt: row.created_at,
     };
   }
@@ -10386,6 +10388,25 @@ export function createKyselyRepositories(
             .selectAll()
             .where("workspace_id", "=", workspaceId)
             .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? mapWorkspaceAiSettingsRow(row) : null;
+    },
+
+    async findSettingsForUpdate(
+      workspaceId: WorkspaceId,
+    ): Promise<WorkspaceAiSettingsRecord | null> {
+      const row = await runQuery(
+        () => {
+          const base = executor
+            .selectFrom("workspace_ai_settings")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId);
+          return (
+            driver === "postgres" ? base.forUpdate() : base
+          ).executeTakeFirst();
+        },
         mapError,
         assertActive,
       );
@@ -10490,6 +10511,7 @@ export function createKyselyRepositories(
     async listProposals(input: {
       workspaceId: WorkspaceId;
       actorUserId?: UserId;
+      allowedProjectIds?: readonly ProjectId[];
       limit?: number;
     }): Promise<AiProposalRecord[]> {
       const capped = Math.max(1, Math.min(200, Math.trunc(input.limit ?? 50)));
@@ -10501,6 +10523,27 @@ export function createKyselyRepositories(
             .where("workspace_id", "=", input.workspaceId);
           if (input.actorUserId !== undefined) {
             query = query.where("actor_user_id", "=", input.actorUserId);
+          }
+          if (input.allowedProjectIds !== undefined) {
+            const uniqueAllowed = Array.from(new Set(input.allowedProjectIds));
+            if (uniqueAllowed.length === 0) {
+              query = query.where("project_id", "is", null);
+            } else {
+              const chunks: ProjectId[][] = [];
+              for (
+                let i = 0;
+                i < uniqueAllowed.length;
+                i += IN_CLAUSE_BATCH_SIZE
+              ) {
+                chunks.push(uniqueAllowed.slice(i, i + IN_CLAUSE_BATCH_SIZE));
+              }
+              query = query.where((eb) =>
+                eb.or([
+                  eb("project_id", "is", null),
+                  ...chunks.map((chunk) => eb("project_id", "in", chunk)),
+                ]),
+              );
+            }
           }
           return query
             .orderBy("created_at", "desc")
@@ -10534,6 +10577,7 @@ export function createKyselyRepositories(
         result_note_id: input.resultNoteId,
         result_proposal_id: input.resultProposalId,
         error_code: input.errorCode,
+        lease_expires_at: input.leaseExpiresAt ?? null,
         created_at: input.createdAt,
       };
       await runQuery(
@@ -10544,9 +10588,62 @@ export function createKyselyRepositories(
       return mapAiExecutionLogRow(row);
     },
 
+    async finalizeExecutionLog(
+      input: FinalizeAiExecutionLogInput,
+    ): Promise<AiExecutionLogRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("ai_execution_logs")
+            .set({
+              model: input.model,
+              outcome: input.outcome,
+              prompt_tokens: input.promptTokens,
+              completion_tokens: input.completionTokens,
+              total_tokens: input.totalTokens,
+              estimated_cost_micros: input.estimatedCostMicros,
+              result_note_id: input.resultNoteId,
+              result_proposal_id: input.resultProposalId,
+              error_code: input.errorCode,
+              lease_expires_at: null,
+            })
+            .where("id", "=", input.id)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? mapAiExecutionLogRow(row) : null;
+    },
+
+    async countActiveInFlight(
+      workspaceId: WorkspaceId,
+      nowIso: string,
+    ): Promise<number> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("ai_execution_logs")
+            .select([sql<number>`COUNT(*)`.as("cnt")])
+            .where("workspace_id", "=", workspaceId)
+            .where("outcome", "=", "in_progress")
+            .where((eb) =>
+              eb.or([
+                eb("lease_expires_at", "is", null),
+                eb("lease_expires_at", ">", nowIso),
+              ]),
+            )
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(row?.cnt ?? 0);
+    },
+
     async listExecutionLogs(input: {
       workspaceId: WorkspaceId;
       actorUserId?: UserId;
+      allowedProjectIds?: readonly ProjectId[];
       limit?: number;
     }): Promise<AiExecutionLogRecord[]> {
       const capped = Math.max(1, Math.min(200, Math.trunc(input.limit ?? 50)));
@@ -10558,6 +10655,27 @@ export function createKyselyRepositories(
             .where("workspace_id", "=", input.workspaceId);
           if (input.actorUserId !== undefined) {
             query = query.where("actor_user_id", "=", input.actorUserId);
+          }
+          if (input.allowedProjectIds !== undefined) {
+            const uniqueAllowed = Array.from(new Set(input.allowedProjectIds));
+            if (uniqueAllowed.length === 0) {
+              query = query.where("project_id", "is", null);
+            } else {
+              const chunks: ProjectId[][] = [];
+              for (
+                let i = 0;
+                i < uniqueAllowed.length;
+                i += IN_CLAUSE_BATCH_SIZE
+              ) {
+                chunks.push(uniqueAllowed.slice(i, i + IN_CLAUSE_BATCH_SIZE));
+              }
+              query = query.where((eb) =>
+                eb.or([
+                  eb("project_id", "is", null),
+                  ...chunks.map((chunk) => eb("project_id", "in", chunk)),
+                ]),
+              );
+            }
           }
           return query
             .orderBy("created_at", "desc")

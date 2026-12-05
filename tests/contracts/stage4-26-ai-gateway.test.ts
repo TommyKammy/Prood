@@ -1264,4 +1264,260 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     expect(blockedAfterFailed.status).toBe(429);
     expect(mockLlm.captured.length).toBe(capturedAfterFailed);
   });
+
+  it("reserves in-flight budget slots against concurrent bursts, records usage when note save fails, and filters visibility before LIMIT", async () => {
+    const h = await setupHarness();
+
+    // Custom controllable mock server to hold an in-flight request open on demand
+    let releaseHold: (() => void) | null = null;
+    let holdFirstRequest = true;
+    let onGatewayRequest: (() => Promise<void>) | null = null;
+    let llmCallCount = 0;
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        llmCallCount += 1;
+        const respond = async () => {
+          if (onGatewayRequest) {
+            const hook = onGatewayRequest;
+            onGatewayRequest = null;
+            await hook();
+          }
+          res.writeHead(200, {
+            "content-type": "application/json",
+            "x-litellm-response-cost": "0.0020",
+          });
+          res.end(
+            JSON.stringify({
+              model: "gpt-4o-mini",
+              choices: [{ message: { content: "Concurrently controlled summary" } }],
+              usage: { prompt_tokens: 80, completion_tokens: 40, total_tokens: 120 },
+            }),
+          );
+        };
+        if (holdFirstRequest) {
+          holdFirstRequest = false;
+          releaseHold = () => {
+            void respond();
+          };
+          return;
+        }
+        void respond();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP address");
+    const mockBaseUrl = `http://127.0.0.1:${addr.port}`;
+    cleanups.push(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    await h.reqAs(
+      "admin",
+      "PATCH",
+      `/api/v1/workspaces/${h.workspaceId}/ai/settings`,
+      {
+        enabled: true,
+        providerKind: "litellm",
+        baseUrl: mockBaseUrl,
+        models: {
+          task_summary: "gpt-4o-mini",
+          search_assist: "gpt-4o-mini",
+        },
+        monthlyBudgetMicros: 3_000, // room for 1 completion ($0.002)
+        monthlyTokenLimit: 1_000,
+        timeoutMs: 10_000,
+      },
+    );
+
+    // 1) Concurrent burst while first capped request is in-flight -> second gets 429 RATE_LIMITED without calling LLM
+    const p1 = h.reqAs(
+      "member",
+      "POST",
+      `/api/v1/workspaces/${h.workspaceId}/ai/search-assist`,
+      { query: "burst" },
+    );
+    // Wait until first request reaches mock gateway
+    for (let i = 0; i < 50 && !releaseHold; i += 1) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(releaseHold).not.toBeNull();
+
+    const p2 = await h.reqAs(
+      "member",
+      "POST",
+      `/api/v1/workspaces/${h.workspaceId}/ai/search-assist`,
+      { query: "burst-2" },
+    );
+    expect(p2.status).toBe(429);
+    const p2Body = (await p2.json()) as { error: { code: string } };
+    expect(p2Body.error.code).toBe("RATE_LIMITED");
+    expect(llmCallCount).toBe(1);
+
+    // Release first request -> completes cleanly & releases in-flight slot
+    const releaseFn = releaseHold as (() => void) | null;
+    expect(releaseFn).not.toBeNull();
+    releaseFn!();
+    const r1 = await p1;
+    expect(r1.status).toBe(201);
+
+    // 2) Note save fails after LLM completion (member demoted to viewer mid-flight) -> usage MUST still be recorded!
+    const taskRes = await h.reqAs(
+      "member",
+      "POST",
+      `/api/v1/projects/${h.publicProjectId}/tasks`,
+      { title: "Mid-flight revoke task", statusId: h.todoStatusId },
+    );
+    expect(taskRes.status).toBe(201);
+    const task = ((await taskRes.json()) as TaskResponse).task;
+
+    onGatewayRequest = async () => {
+      // Revoke member's write role on public project while LLM request is in-flight
+      await h.db.uow.run(async (repos) => {
+        await repos.memberships.updateRole(
+          h.workspaceId,
+          h.memberId,
+          "viewer",
+          "2026-12-06T01:05:00.000Z",
+        );
+      });
+    };
+
+    const failSaveRes = await h.reqAs(
+      "member",
+      "POST",
+      `/api/v1/workspaces/${h.workspaceId}/ai/task-summary`,
+      { taskId: task.id, saveAsNewNote: true },
+    );
+    expect(failSaveRes.status).toBe(403);
+
+    // Monthly usage MUST now include both completions ($0.002 + $0.002 = $0.004 > $0.003 cap)!
+    const settingsRes = await h.reqAs(
+      "admin",
+      "GET",
+      `/api/v1/workspaces/${h.workspaceId}/ai/settings`,
+    );
+    const settingsJson = (await settingsRes.json()) as WorkspaceAiSettingsResponse;
+    expect(settingsJson.usage?.estimatedCostMicros).toBe(4_000);
+    expect(settingsJson.usage?.totalTokens).toBe(240);
+
+    // Subsequent call MUST be blocked with 429 BUDGET_EXCEEDED
+    const afterBudget = await h.reqAs(
+      "admin",
+      "POST",
+      `/api/v1/workspaces/${h.workspaceId}/ai/search-assist`,
+      { query: "after-failed-save" },
+    );
+    expect(afterBudget.status).toBe(429);
+    expect(((await afterBudget.json()) as { error: { code: string } }).error.code).toBe(
+      "BUDGET_EXCEEDED",
+    );
+
+    // 3) Pre-LIMIT visibility filter: older readable proposal/execution MUST remain reachable even when newer rows belong to a revoked private project!
+    const oldProposalId = h.ids.next("aip");
+    const oldExecId = h.ids.next("air");
+    await h.db.uow.run(async (repos) => {
+      // Older authorized row in publicProjectId
+      await repos.ai.createProposal({
+        id: oldProposalId,
+        workspaceId: h.workspaceId,
+        projectId: h.publicProjectId,
+        actorUserId: h.viewerId,
+        purpose: "search_assist",
+        sourceType: "project",
+        sourceId: h.publicProjectId,
+        title: "Old Readable Proposal",
+        contentJson: JSON.stringify({ answer: "still reachable" }),
+        status: "pending",
+        savedNoteId: null,
+        createdAt: "2026-12-06T01:00:00.000Z",
+      });
+      await repos.ai.createExecutionLog({
+        id: oldExecId,
+        workspaceId: h.workspaceId,
+        projectId: h.publicProjectId,
+        actorUserId: h.viewerId,
+        purpose: "search_assist",
+        model: "gpt-4o-mini",
+        targetType: "project",
+        targetId: h.publicProjectId,
+        outcome: "succeeded",
+        promptTokens: 10,
+        completionTokens: 10,
+        totalTokens: 20,
+        estimatedCostMicros: 100,
+        resultNoteId: null,
+        resultProposalId: oldProposalId,
+        errorCode: null,
+        createdAt: "2026-12-06T01:00:00.000Z",
+      });
+
+      // 3 NEWER rows in privateProjectId (viewer does NOT have access!)
+      for (let i = 1; i <= 3; i += 1) {
+        const privPropId = h.ids.next("aip");
+        const ts = `2026-12-06T02:00:0${i}.000Z`;
+        await repos.ai.createProposal({
+          id: privPropId,
+          workspaceId: h.workspaceId,
+          projectId: h.privateProjectId,
+          actorUserId: h.viewerId,
+          purpose: "search_assist",
+          sourceType: "project",
+          sourceId: h.privateProjectId,
+          title: `Revoked Private Proposal ${i}`,
+          contentJson: JSON.stringify({ answer: "hidden" }),
+          status: "pending",
+          savedNoteId: null,
+          createdAt: ts,
+        });
+        await repos.ai.createExecutionLog({
+          id: h.ids.next("air"),
+          workspaceId: h.workspaceId,
+          projectId: h.privateProjectId,
+          actorUserId: h.viewerId,
+          purpose: "search_assist",
+          model: "gpt-4o-mini",
+          targetType: "project",
+          targetId: h.privateProjectId,
+          outcome: "succeeded",
+          promptTokens: 10,
+          completionTokens: 10,
+          totalTokens: 20,
+          estimatedCostMicros: 100,
+          resultNoteId: null,
+          resultProposalId: privPropId,
+          errorCode: null,
+          createdAt: ts,
+        });
+      }
+    });
+
+    // With limit=2 (smaller than the 3 revoked rows!), pre-LIMIT visibility MUST still return the older authorized row!
+    const propsRes = await h.reqAs(
+      "viewer",
+      "GET",
+      `/api/v1/workspaces/${h.workspaceId}/ai/proposals?limit=2`,
+    );
+    expect(propsRes.status).toBe(200);
+    const propsJson = (await propsRes.json()) as AiProposalListResponse;
+    expect(propsJson.proposals.map((p) => p.id)).toContain(oldProposalId);
+    expect(
+      propsJson.proposals.every((p) => p.projectId !== h.privateProjectId),
+    ).toBe(true);
+
+    const execsRes = await h.reqAs(
+      "viewer",
+      "GET",
+      `/api/v1/workspaces/${h.workspaceId}/ai/executions?limit=2`,
+    );
+    expect(execsRes.status).toBe(200);
+    const execsJson = (await execsRes.json()) as AiExecutionLogListResponse;
+    expect(execsJson.executions.map((e) => e.id)).toContain(oldExecId);
+    expect(
+      execsJson.executions.every((e) => e.projectId !== h.privateProjectId),
+    ).toBe(true);
+  });
 });

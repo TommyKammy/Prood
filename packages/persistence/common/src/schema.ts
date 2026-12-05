@@ -829,7 +829,7 @@ export interface AiExecutionLogTable {
   model: string;
   target_type: "task" | "note" | "project" | "workspace";
   target_id: string;
-  outcome: "succeeded" | "denied" | "failed" | "budget_exceeded" | "timeout";
+  outcome: "in_progress" | "succeeded" | "denied" | "failed" | "budget_exceeded" | "timeout";
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
@@ -837,6 +837,7 @@ export interface AiExecutionLogTable {
   result_note_id: string | null;
   result_proposal_id: string | null;
   error_code: string | null;
+  lease_expires_at: string | null;
   created_at: string;
 }
 

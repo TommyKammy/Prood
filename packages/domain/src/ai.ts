@@ -20,6 +20,7 @@ export const AI_PROVIDER_KINDS = ["litellm", "openai_compatible"] as const;
 export type AiProviderKind = (typeof AI_PROVIDER_KINDS)[number];
 
 export const AI_EXECUTION_OUTCOMES = [
+  "in_progress",
   "succeeded",
   "denied",
   "failed",
