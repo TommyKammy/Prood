@@ -90,6 +90,7 @@ export function createDraflowOperatorClient(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let response: Response;
+    let rawText: string;
     try {
       response = await fetchImpl(endpoint, {
         method: "POST",
@@ -101,6 +102,7 @@ export function createDraflowOperatorClient(
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
+      rawText = await response.text();
     } catch (error) {
       throw new DraflowPublicationError(
         `Draflow operator API request failed: ${
@@ -111,7 +113,6 @@ export function createDraflowOperatorClient(
     } finally {
       clearTimeout(timer);
     }
-    const rawText = await response.text().catch(() => "");
     return {
       status: response.status,
       data: parseJsonSafe(rawText),

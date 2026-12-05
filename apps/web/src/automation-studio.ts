@@ -44,7 +44,9 @@ let generation = 0,
   historyGeneration = 0,
   options: Options | undefined,
   me: { id: string; displayName: string };
-let pending: { definition: object; revision: number; delegate: string } | undefined;
+let pending:
+  | { definition: object; revision: number; delegate: string; review?: string }
+  | undefined;
 const feedback = node("feedback");
 function clear() {
   generation++;
@@ -179,8 +181,16 @@ node<HTMLFormElement>("editor").onsubmit = (e) => {
     clear();
     const gen = generation,
       body = { revision: currentRevision(), delegate: me.id, definition: definition() };
-    await call({ ...body, op: "preview" });
+    const previewResult = await call<{ draflow?: { review?: string } }>({
+      ...body,
+      op: "preview",
+    });
     if (gen !== generation) return;
+    const review =
+      typeof previewResult?.draflow?.review === "string" &&
+      previewResult.draflow.review.length > 0
+        ? previewResult.draflow.review
+        : undefined;
     const result = await call<{
       task: string;
       field?: string;
@@ -209,7 +219,7 @@ node<HTMLFormElement>("editor").onsubmit = (e) => {
     ]
       .filter(Boolean)
       .join(" · ");
-    pending = body;
+    pending = { ...body, ...(review ? { review } : {}) };
     node("preview").hidden = false;
     button("publish").focus();
   });

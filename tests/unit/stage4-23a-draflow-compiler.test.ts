@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import { describe, expect, it } from "vitest";
 import {
   buildProodDraflowWorkflowId,
@@ -329,6 +330,61 @@ describe("Stage 4 PR 23a — @prood/integration-draflow operator client & env va
       expect(err409.kind).toBe("revision_conflict");
       expect(err409.status).toBe(409);
     }
+  });
+
+  it("keeps the request timeout active while streaming the response body", async () => {
+    const workflow = compileRuleToDraflowWorkflow({
+      workspaceId: WORKSPACE_ID,
+      projectId: PROJECT_ID,
+      ruleId: "slow_body",
+      definition: {
+        when: "manual",
+        apply: true,
+        action: { field: "assigneeId", value: null },
+      },
+    });
+
+    let bodyTimer: ReturnType<typeof setTimeout> | undefined;
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.flushHeaders();
+      res.write('{"workflowId":"');
+      bodyTimer = setTimeout(() => {
+        res.end('prood:slow"}');
+      }, 600);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") {
+      throw new Error("Failed to bind stalled-body test server");
+    }
+
+    const client = createDraflowOperatorClient({
+      baseUrl: `http://127.0.0.1:${addr.port}`,
+      serviceToken: VALID_TOKEN,
+      timeoutMs: 75,
+    });
+
+    const startedAt = Date.now();
+    let caught: unknown;
+    try {
+      await client.previewPublication({
+        workspaceId: WORKSPACE_ID,
+        workflow,
+      });
+    } catch (error) {
+      caught = error;
+    } finally {
+      if (bodyTimer) clearTimeout(bodyTimer);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    const elapsedMs = Date.now() - startedAt;
+    expect(isDraflowPublicationError(caught)).toBe(true);
+    if (isDraflowPublicationError(caught)) {
+      expect(caught.kind).toBe("unavailable");
+    }
+    expect(elapsedMs).toBeLessThan(450);
   });
 });
 
