@@ -474,6 +474,7 @@ describe(`Draflow R2-P2 Headless Rule Publication API (${targetDb})`, () => {
           email: "r2p2-disabled-admin@example.com",
           emailVerified: true,
           name: "R2P2 Disabled Admin",
+          expiresAt: new Date(h.clock.now().getTime() + 3_600_000).toISOString(),
         }),
       },
     });
