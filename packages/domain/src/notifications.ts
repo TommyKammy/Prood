@@ -418,17 +418,28 @@ export function renderDigestEmail(input: {
   lines.push("", "Sign in to Prood to view full details.");
 
   const text = lines.join("\n");
-  const html = `<!doctype html><html><body><p>${escapeHtml(lines[0]!)}</p><ul>${input.items
+  const htmlListItems = input.items
     .map((item) => {
       const label = KIND_LABELS[item.kind];
-      const ref = item.issueKey ?? item.taskId ?? "workspace";
+      const ref = item.issueKey
+        ? sanitizeEmailHeader(item.issueKey, 32)
+        : item.taskId
+          ? sanitizeEmailHeader(item.taskId, 40)
+          : "workspace";
       const titlePart =
         input.contentPolicy === "standard" && item.taskTitle
           ? ` — ${redactEmailText(item.taskTitle, 100)}`
           : "";
-      return `<li>${escapeHtml(`[${label}] ${ref}${titlePart}`)}</li>`;
+      const duePart = item.dueOn
+        ? ` (due ${sanitizeEmailHeader(item.dueOn, 16)})`
+        : "";
+      return `<li>${escapeHtml(`[${label}] ${ref}${titlePart}${duePart}`)}</li>`;
     })
-    .join("")}</ul></body></html>`;
+    .join("");
+  const htmlLink = link
+    ? `<p><a href="${escapeHtml(link)}">Open inbox</a></p>`
+    : "";
+  const html = `<!doctype html><html><body><p>${escapeHtml(lines[0]!)}</p><ul>${htmlListItems}</ul>${htmlLink}<p>Sign in to Prood to view full details.</p></body></html>`;
 
   return {
     subject,

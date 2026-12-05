@@ -231,6 +231,9 @@ describe("Stage 4 PR 25: Domain email notification helpers", () => {
     expect(minimal.text).toContain(
       "https://prood.example.com/?workspace=wks_01J00000000000000000000001&view=inbox",
     );
+    expect(minimal.html).toContain(
+      'href="https://prood.example.com/?workspace=wks_01J00000000000000000000001&amp;view=inbox"',
+    );
 
     const standard = renderDigestEmail({
       contentPolicy: "standard",
