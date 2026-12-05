@@ -26,8 +26,6 @@ import {
   canManageProject,
   canReadProject,
   canWriteProjectTasks,
-  compareSortOrder,
-  generateSortOrderBetween,
   isValidEntityId,
   normalizeSearchText,
   type AuditActorContext,
@@ -48,8 +46,10 @@ import {
   resolveActorProjectRole,
   resolveTaskEffectiveProject,
 } from "../work-helpers.js";
+import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
 import {
   fail,
+  RebalanceRequiredRetryError,
   type WorkRuntime,
   type WorkUseCaseResult,
 } from "./shared.js";
@@ -76,8 +76,17 @@ function buildAutomationNoteDocJson(
   });
 }
 
-export function createAutomationUseCases(runtime: WorkRuntime) {
-  const { deps, trackedUow, appendOutbox, collectProjectTasksInTx } = runtime;
+export function createAutomationUseCases(
+  runtime: WorkRuntime,
+  issueKeys: IssueKeyHelpers,
+) {
+  const {
+    deps,
+    trackedUow,
+    appendOutbox,
+    collectProjectTasksInTx,
+    rebalanceSiblingsInOwnTx,
+  } = runtime;
 
   async function allowedValue(
     repos: TransactionRepositories,
@@ -133,7 +142,10 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
       } else if (action.type === "request_approval") {
         if (
           action.approverUserId === delegateUserId ||
-          !(await allowedValue(repos, project, "assigneeId", action.approverUserId))
+          !isValidEntityId("usr", action.approverUserId) ||
+          !canWriteProjectTasks(
+            await resolveActorProjectRole(repos, action.approverUserId, project),
+          )
         ) {
           return false;
         }
@@ -214,6 +226,7 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
   async function applyCompoundActionsInTx(
     repos: TransactionRepositories,
     d: Delivery,
+    project: ProjectRecord,
     task: TaskRecord,
     run: string,
     extraActions: readonly CompoundAutomationAction[],
@@ -266,61 +279,27 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
         });
         summary.commentIds.push(commentId);
       } else if (action.type === "create_subtask") {
-        const siblings = await repos.tasks.listSubtasksByParentIds([task.id]);
-        let lastSortOrder: string | null = null;
-        for (const sibling of siblings) {
-          if (
-            lastSortOrder === null ||
-            compareSortOrder(sibling.sortOrder, lastSortOrder) > 0
-          ) {
-            lastSortOrder = sibling.sortOrder;
-          }
-        }
-        const sortOrder = generateSortOrderBetween(lastSortOrder, null) ?? "a0";
-        const subtaskId = deps.idGenerator.next("tsk");
-        const subtask = await repos.tasks.create({
-          id: subtaskId,
-          workspaceId: d.organization,
-          projectId: null,
-          parentTaskId: task.id,
-          statusId: action.statusId ?? null,
-          title: action.title,
-          description: "",
-          assigneeId: action.assigneeId ?? null,
-          createdBy: d.proposal.delegate,
-          startOn: null,
-          dueOn: null,
-          position: siblings.length,
-          sortOrder,
-          createdAt: nowIso,
-        });
-        await appendOutbox(
+        const { task: subtask } = await issueKeys.insertTaskAndIssueKeyInTx(
           repos,
           {
-            workspaceId: d.organization,
-            projectId: d.project,
-            eventType: "task.created",
-            action: "task.create",
-            outcome: "succeeded",
             actor: autoActor,
-            targetType: "task",
-            targetId: subtask.id,
-            reasonCode: null,
-            payload: {
-              taskId: subtask.id,
-              parentTaskId: task.id,
-              projectId: d.project,
-              taskVersion: subtask.version,
-              statusId: subtask.statusId,
-              assigneeId: subtask.assigneeId,
+            effectiveProject: project,
+            storedProjectId: null,
+            parentTaskId: task.id,
+            statusId: action.statusId ?? null,
+            title: action.title,
+            description: "",
+            assigneeId: action.assigneeId ?? null,
+            dueOn: null,
+            creationKind: "subtask",
+            automationCause: d,
+            extraPayload: {
               rule: d.rule,
               revision: d.revision,
               run,
               origin: d.proposal.origin,
             },
           },
-          undefined,
-          d,
         );
         summary.subtaskIds.push(subtask.id);
       } else if (action.type === "request_approval") {
@@ -1169,72 +1148,186 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
       probe = false,
       canStart: () => boolean = () => true,
     ) {
-      let httpDispatchPlan: {
+      type HttpDispatchPlan = {
         taskId: TaskPublicId;
         delegateUserId: UserId;
         origin: UserId | null;
         request: RuleHttpRequestAction;
         effects: AutomationCompoundEffectSummary;
-      } | null = null;
+      };
+      type ExecuteTxOutcome = {
+        response:
+          | { status: "conflict" | "denied" | "canceled" | "review" }
+          | {
+              status: "prepared" | "skipped" | "denied" | "applied";
+              effects?: AutomationCompoundEffectSummary;
+            };
+        httpDispatchPlan: HttpDispatchPlan | null;
+      };
 
-      const txResult = await trackedUow.run(async (repos) => {
-        await repos.automation.lockOperation(workspace, run);
-        const d = await repos.automation.intent(workspace, event, rule);
-        if (!d || d.project !== projectId || d.revision !== revision)
-          return { status: "conflict" } as const;
-        const { task, resolved, authorized, field, value, status } = await evaluate(repos, d);
-        const def = d.proposal.definition;
-        const hasExtraActions = Boolean(def.extraActions && def.extraActions.length > 0);
-        const hasHttpRequest = Boolean(def.httpRequest);
-        const input = JSON.stringify([
-          workspace,
-          projectId,
-          event,
-          rule,
-          revision,
-          d.proposal.task,
-          d.proposal.version,
-          d.proposal.delegate,
-          d.proposal.delegation,
-          field,
-          value,
-          def.apply === true,
-          def.reversible === true,
-          def.ifUnassigned === true,
-          ...(hasExtraActions || hasHttpRequest
-            ? [def.extraActions ?? [], def.httpRequest ?? null]
-            : []),
-        ]);
-        const prior = await repos.automation.receipt(workspace, run);
-        if (prior) {
-          if (prior.input !== input) return { status: "conflict" } as const;
-          if (
-            !resolved ||
-            resolved.project.id !== projectId ||
-            !canReadProject(
-              await resolveActorProjectRole(repos, d.proposal.delegate, resolved.project),
-            )
-          )
-            return { status: "denied" } as const;
-          return {
-            status: prior.status,
-            ...(prior.effects ? { effects: prior.effects } : {}),
-          };
-        }
-        if (!def.apply) return { status } as { status: "prepared" | "skipped" | "denied" };
-        const known =
-          (await repos.automation.confirmed(workspace, event, rule)) ??
-          (await repos.automation.operationRun(event, rule));
-        if (known && known !== run) return { status: "conflict" } as const;
-        if (!canStart()) return { status: "canceled" } as const;
-        if (probe) {
-          if (await repos.automation.firstCheck(d, run, "review"))
+      let committedOutcome!: ExecuteTxOutcome;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          committedOutcome = await trackedUow.run<ExecuteTxOutcome>(async (repos) => {
+            await repos.automation.lockOperation(workspace, run);
+            const d = await repos.automation.intent(workspace, event, rule);
+            if (!d || d.project !== projectId || d.revision !== revision)
+              return { response: { status: "conflict" } as const, httpDispatchPlan: null };
+            const { task, resolved, authorized, field, value, status } = await evaluate(
+              repos,
+              d,
+            );
+            const def = d.proposal.definition;
+            const hasExtraActions = Boolean(def.extraActions && def.extraActions.length > 0);
+            const hasHttpRequest = Boolean(def.httpRequest);
+            const input = JSON.stringify([
+              workspace,
+              projectId,
+              event,
+              rule,
+              revision,
+              d.proposal.task,
+              d.proposal.version,
+              d.proposal.delegate,
+              d.proposal.delegation,
+              field,
+              value,
+              def.apply === true,
+              def.reversible === true,
+              def.ifUnassigned === true,
+              ...(hasExtraActions || hasHttpRequest
+                ? [def.extraActions ?? [], def.httpRequest ?? null]
+                : []),
+            ]);
+            const prior = await repos.automation.receipt(workspace, run);
+            if (prior) {
+              if (prior.input !== input)
+                return { response: { status: "conflict" } as const, httpDispatchPlan: null };
+              if (
+                !resolved ||
+                resolved.project.id !== projectId ||
+                !canReadProject(
+                  await resolveActorProjectRole(
+                    repos,
+                    d.proposal.delegate,
+                    resolved.project,
+                  ),
+                )
+              )
+                return { response: { status: "denied" } as const, httpDispatchPlan: null };
+              return {
+                response: {
+                  status: prior.status,
+                  ...(prior.effects ? { effects: prior.effects } : {}),
+                },
+                httpDispatchPlan: null,
+              };
+            }
+            if (!def.apply)
+              return {
+                response: { status } as { status: "prepared" | "skipped" | "denied" },
+                httpDispatchPlan: null,
+              };
+            const known =
+              (await repos.automation.confirmed(workspace, event, rule)) ??
+              (await repos.automation.operationRun(event, rule));
+            if (known && known !== run)
+              return { response: { status: "conflict" } as const, httpDispatchPlan: null };
+            if (!canStart())
+              return { response: { status: "canceled" } as const, httpDispatchPlan: null };
+            if (probe) {
+              if (await repos.automation.firstCheck(d, run, "review"))
+                await appendOutbox(repos, {
+                  workspaceId: workspace,
+                  projectId,
+                  eventType: "automation.review",
+                  action: "automation.lookup",
+                  outcome: "succeeded",
+                  actor: {
+                    userId: d.proposal.delegate,
+                    actorType: "user",
+                    channel: "automation",
+                  },
+                  targetType: "task",
+                  targetId: d.proposal.task,
+                  reasonCode: "receipt-unconfirmed",
+                  payload: { rule, run, revision, cause: event, origin: d.proposal.origin },
+                });
+              return { response: { status: "review" } as const, httpDispatchPlan: null };
+            }
+            const primaryChanges = Boolean(task && task[field] !== value);
+            const outcome =
+              !authorized || !task || !resolved
+                ? "denied"
+                : status === "skipped" ||
+                    (!primaryChanges && !hasExtraActions && !hasHttpRequest)
+                  ? "skipped"
+                  : "applied";
+            const version =
+              outcome === "applied" && primaryChanges
+                ? await change(repos, d, task!, field, value, run, false)
+                : (task?.version ?? 0);
+            let effects: AutomationCompoundEffectSummary | undefined;
+            let httpDispatchPlan: HttpDispatchPlan | null = null;
+            if (outcome === "applied" && (hasExtraActions || hasHttpRequest)) {
+              effects = hasExtraActions
+                ? await applyCompoundActionsInTx(
+                    repos,
+                    d,
+                    resolved!.project,
+                    task!,
+                    run,
+                    def.extraActions!,
+                  )
+                : { commentIds: [], subtaskIds: [], approvalIds: [], noteIds: [] };
+              if (hasHttpRequest) {
+                effects.httpDispatched = Boolean(deps.automationHttpExecutor);
+                effects.httpOk = null;
+                effects.httpStatus = null;
+                effects.httpErrorCode = null;
+                if (deps.automationHttpExecutor) {
+                  httpDispatchPlan = {
+                    taskId: task!.id,
+                    delegateUserId: d.proposal.delegate,
+                    origin: d.proposal.origin,
+                    request: def.httpRequest!,
+                    effects,
+                  };
+                }
+              }
+            }
+            const receipt: EffectReceipt = {
+              input,
+              workspace,
+              project: projectId,
+              run,
+              event,
+              rule,
+              revision,
+              task: d.proposal.task,
+              field,
+              before: authorized ? task![field] : null,
+              after: authorized ? value : null,
+              version,
+              status: outcome,
+              decision: null,
+              reason:
+                outcome === "denied"
+                  ? "permission"
+                  : status === "skipped"
+                    ? "stale-or-condition"
+                    : outcome === "skipped"
+                      ? "unchanged"
+                      : "applied",
+              ...(effects ? { effects } : {}),
+            };
+            await repos.automation.record(receipt);
             await appendOutbox(repos, {
               workspaceId: workspace,
               projectId,
-              eventType: "automation.review",
-              action: "automation.lookup",
-              outcome: "succeeded",
+              eventType: "automation." + outcome,
+              action: "automation.execute",
+              outcome: outcome === "denied" ? "denied" : "succeeded",
               actor: {
                 userId: d.proposal.delegate,
                 actorType: "user",
@@ -1242,99 +1335,36 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
               },
               targetType: "task",
               targetId: d.proposal.task,
-              reasonCode: "receipt-unconfirmed",
-              payload: { rule, run, revision, cause: event, origin: d.proposal.origin },
-            });
-          return { status: "review" } as const;
-        }
-        const primaryChanges = Boolean(task && task[field] !== value);
-        const outcome =
-          !authorized || !task
-            ? "denied"
-            : status === "skipped" || (!primaryChanges && !hasExtraActions && !hasHttpRequest)
-              ? "skipped"
-              : "applied";
-        const version =
-          outcome === "applied" && primaryChanges
-            ? await change(repos, d, task!, field, value, run, false)
-            : (task?.version ?? 0);
-        let effects: AutomationCompoundEffectSummary | undefined;
-        if (outcome === "applied" && (hasExtraActions || hasHttpRequest)) {
-          effects = hasExtraActions
-            ? await applyCompoundActionsInTx(repos, d, task!, run, def.extraActions!)
-            : { commentIds: [], subtaskIds: [], approvalIds: [], noteIds: [] };
-          if (hasHttpRequest) {
-            effects.httpDispatched = Boolean(deps.automationHttpExecutor);
-            effects.httpStatus = null;
-            if (deps.automationHttpExecutor) {
-              httpDispatchPlan = {
-                taskId: task!.id,
-                delegateUserId: d.proposal.delegate,
+              reasonCode: receipt.reason,
+              payload: {
+                rule,
+                run,
+                revision,
+                cause: event,
                 origin: d.proposal.origin,
-                request: def.httpRequest!,
-                effects,
-              };
-            }
+                ...(effects ? { effects } : {}),
+              },
+            });
+            return {
+              response: { status: outcome, ...(effects ? { effects } : {}) },
+              httpDispatchPlan,
+            };
+          });
+          break;
+        } catch (error) {
+          if (error instanceof RebalanceRequiredRetryError && attempt === 0) {
+            await rebalanceSiblingsInOwnTx(error.projectId, error.parentTaskId);
+            continue;
           }
+          throw error;
         }
-        const receipt: EffectReceipt = {
-          input,
-          workspace,
-          project: projectId,
-          run,
-          event,
-          rule,
-          revision,
-          task: d.proposal.task,
-          field,
-          before: authorized ? task![field] : null,
-          after: authorized ? value : null,
-          version,
-          status: outcome,
-          decision: null,
-          reason:
-            outcome === "denied"
-              ? "permission"
-              : status === "skipped"
-                ? "stale-or-condition"
-                : outcome === "skipped"
-                  ? "unchanged"
-                  : "applied",
-          ...(effects ? { effects } : {}),
-        };
-        await repos.automation.record(receipt);
-        await appendOutbox(repos, {
-          workspaceId: workspace,
-          projectId,
-          eventType: "automation." + outcome,
-          action: "automation.execute",
-          outcome: outcome === "denied" ? "denied" : "succeeded",
-          actor: { userId: d.proposal.delegate, actorType: "user", channel: "automation" },
-          targetType: "task",
-          targetId: d.proposal.task,
-          reasonCode: receipt.reason,
-          payload: {
-            rule,
-            run,
-            revision,
-            cause: event,
-            origin: d.proposal.origin,
-            ...(effects ? { effects } : {}),
-          },
-        });
-        return { status: outcome, ...(effects ? { effects } : {}) };
-      });
+      }
 
       // Controlled external HTTP dispatch MUST happen strictly outside DB transactions
-      // and only on the first committed execution (never on replay or dry-run).
-      if (httpDispatchPlan !== null && deps.automationHttpExecutor) {
-        const plan = httpDispatchPlan as {
-          taskId: TaskPublicId;
-          delegateUserId: UserId;
-          origin: UserId | null;
-          request: RuleHttpRequestAction;
-          effects: AutomationCompoundEffectSummary;
-        };
+      // and only from the successfully committed transaction's plan (never on replay,
+      // dry-run, or rolled-back retry attempts).
+      if (committedOutcome.httpDispatchPlan !== null && deps.automationHttpExecutor) {
+        const plan = committedOutcome.httpDispatchPlan;
         const operationKey = `prood_http:${workspace}:${run}`;
         let httpResult: { ok: boolean; status: number | null; errorCode?: string };
         try {
@@ -1352,7 +1382,17 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
         } catch {
           httpResult = { ok: false, status: null, errorCode: "executor_error" };
         }
+        const completedEffects: AutomationCompoundEffectSummary = {
+          ...plan.effects,
+          httpDispatched: true,
+          httpOk: httpResult.ok,
+          httpStatus: httpResult.status,
+          httpErrorCode: httpResult.ok
+            ? null
+            : (httpResult.errorCode ?? "http_error"),
+        };
         await trackedUow.run(async (repos) => {
+          await repos.automation.updateEffects?.(workspace, run, completedEffects);
           await appendOutbox(repos, {
             workspaceId: workspace,
             projectId,
@@ -1387,16 +1427,12 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
           });
         });
         return {
-          ...txResult,
-          effects: {
-            ...plan.effects,
-            httpDispatched: true,
-            httpStatus: httpResult.status,
-          },
+          ...committedOutcome.response,
+          effects: completedEffects,
         };
       }
 
-      return txResult;
+      return committedOutcome.response;
     },
 
     async automationOptions(actor: AuditActorContext, projectId: ProjectId) {

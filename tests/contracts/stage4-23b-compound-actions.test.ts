@@ -739,7 +739,8 @@ describe(`Stage 4 PR 23b compound automation & safety (${targetDb})`, () => {
       .execute();
     expect(httpOutbox).toHaveLength(1);
 
-    // Idempotent replay with same (workspace, run) applies 0 extra effects & 0 extra HTTP calls
+    // Idempotent replay with same (workspace, run) applies 0 extra effects, 0 extra HTTP calls,
+    // and preserves persisted HTTP status/outcome on the receipt.
     const replay = await work.executeAutomation(
       fx.workspaceId,
       delivery.event,
@@ -749,7 +750,30 @@ describe(`Stage 4 PR 23b compound automation & safety (${targetDb})`, () => {
       delivery.revision,
     );
     expect(replay.status).toBe("applied");
+    expect("effects" in replay && replay.effects?.httpDispatched).toBe(true);
+    expect("effects" in replay && replay.effects?.httpOk).toBe(true);
+    expect("effects" in replay && replay.effects?.httpStatus).toBe(202);
     expect(httpCalls).toHaveLength(1);
+
+    // automationHistory exposes both the applied receipt (with persisted HTTP status) and automation.http.succeeded
+    const history = await work.automationHistory(adminActor, fx.projectId, fx.taskId);
+    expect(history.ok).toBe(true);
+    if (history.ok) {
+      expect(
+        history.data.entries.some(
+          (entry) => entry.event === "automation.http.succeeded" && entry.run === runId,
+        ),
+      ).toBe(true);
+      const appliedEntry = history.data.entries.find(
+        (entry) => entry.event === "automation.applied" && entry.run === runId,
+      );
+      expect(
+        appliedEntry && "effects" in appliedEntry && appliedEntry.effects?.httpOk,
+      ).toBe(true);
+      expect(
+        appliedEntry && "effects" in appliedEntry && appliedEntry.effects?.httpStatus,
+      ).toBe(202);
+    }
 
     const [commentRows, subtaskRows, approvalRows, noteRows] = await Promise.all([
       db.kysely.selectFrom("task_comments").select("id").execute(),
@@ -1144,5 +1168,278 @@ describe(`Stage 4 PR 23b compound automation & safety (${targetDb})`, () => {
     expect(saved?.definition?.httpRequest?.url).toBe(
       "https://hooks.example.com/release",
     );
+  });
+
+  it("allocates issue keys for automation subtasks, requires write-capable approvers, resets HTTP plan on tx retry, and persists HTTP failures", async () => {
+    const db = await createIsolatedClient();
+    const fx = await seedWorkspaceFixture(db);
+    const viewerId = fx.ids.next("usr");
+    const now = "2026-12-05T10:35:00.000Z";
+    await db.uow.run(async (repos) => {
+      await repos.users.create({
+        id: viewerId,
+        email: "viewer-23b@example.com",
+        displayName: "Read Only Viewer",
+        isInstanceAdmin: false,
+        createdAt: now,
+      });
+      await repos.memberships.create({
+        id: fx.ids.next("mbr"),
+        workspaceId: fx.workspaceId,
+        userId: viewerId,
+        role: "viewer",
+        createdAt: now,
+      });
+    });
+
+    const clock = { now: () => new Date("2026-12-05T10:36:00.000Z") };
+    const httpCalls: AutomationHttpExecutionInput[] = [];
+    let httpShouldFail = true;
+    const httpExecutor: AutomationHttpExecutorPort = {
+      async execute(input) {
+        httpCalls.push(input);
+        if (httpShouldFail) {
+          return { ok: false, status: 500, errorCode: "upstream_500" };
+        }
+        return { ok: true, status: 200 };
+      },
+    };
+    const work = createWorkUseCases({
+      uow: db.uow,
+      idGenerator: fx.ids,
+      clock,
+      realtimeHub: createRealtimeHub(),
+      automationHttpExecutor: httpExecutor,
+    });
+    const adminActor = {
+      userId: fx.adminId,
+      actorType: "user" as const,
+      channel: "web" as const,
+    };
+
+    // 1. Viewer approver MUST be rejected on publish & simulate
+    const viewerApprovalRule: RuleDefinition = {
+      when: "manual",
+      apply: true,
+      action: { field: "statusId", value: fx.doingStatusId },
+      extraActions: [{ type: "request_approval", approverUserId: viewerId }],
+    };
+    const viewerPub = await work.manageAutomation(
+      adminActor,
+      fx.projectId,
+      "viewer_approval_rule",
+      {
+        op: "publish",
+        revision: 0,
+        delegate: fx.adminId,
+        definition: viewerApprovalRule,
+      },
+    );
+    expect(viewerPub.ok).toBe(false);
+    if (!viewerPub.ok) expect(viewerPub.status).toBe(400);
+
+    // 2. Enable development project issue keys (AUTO-*) and verify create_subtask allocates an issue key
+    const wsSettings = await work.updateWorkspaceSettings(adminActor, fx.workspaceId, {
+      devProjectsEnabled: true,
+    });
+    expect(wsSettings.ok).toBe(true);
+    const devEnabled = await work.enableDevProject(adminActor, fx.projectId, {
+      prefix: "AUTO",
+    });
+    expect(devEnabled.ok).toBe(true);
+
+    const subtaskAndHttpRule: RuleDefinition = {
+      when: "manual",
+      apply: true,
+      action: { field: "statusId", value: fx.doingStatusId },
+      extraActions: [
+        { type: "create_subtask", title: "Keyed subtask", statusId: fx.todoStatusId },
+      ],
+      httpRequest: {
+        method: "POST",
+        url: "https://hooks.example.com/fail-once",
+      },
+    };
+    // Publish via Draflow mock so httpRequest is allowed
+    const draflow = await startMockDraflowServer({
+      organization: fx.workspaceId,
+      token: OPERATOR_TOKEN,
+    });
+    const workWithDraflow = createWorkUseCases({
+      uow: db.uow,
+      idGenerator: fx.ids,
+      clock,
+      realtimeHub: createRealtimeHub(),
+      draflowPublication: createDraflowOperatorClient({
+        baseUrl: draflow.baseUrl,
+        serviceToken: OPERATOR_TOKEN,
+      }),
+      automationHttpExecutor: httpExecutor,
+    });
+    const prev = await workWithDraflow.manageAutomation(
+      adminActor,
+      fx.projectId,
+      "subtask_http_fail",
+      {
+        op: "preview",
+        revision: 0,
+        delegate: fx.adminId,
+        definition: subtaskAndHttpRule,
+      },
+    );
+    expect(prev.ok).toBe(true);
+    if (!prev.ok) return;
+    const pub = await workWithDraflow.manageAutomation(
+      adminActor,
+      fx.projectId,
+      "subtask_http_fail",
+      {
+        op: "publish",
+        revision: 0,
+        delegate: fx.adminId,
+        definition: subtaskAndHttpRule,
+        review: prev.data.draflow!.review,
+        requireHttpGrants: true,
+      },
+    );
+    expect(pub.ok).toBe(true);
+
+    await workWithDraflow.manualAutomation(
+      adminActor,
+      fx.projectId,
+      "subtask_http_fail",
+      fx.taskId,
+    );
+    let del1: Delivery | null = null;
+    await deliverNext(
+      { uow: db.uow, clock, idGenerator: fx.ids },
+      fx.workspaceId,
+      async (d) => {
+        del1 = d;
+        return "run_subtask_http_fail";
+      },
+    );
+
+    const execFail = await workWithDraflow.executeAutomation(
+      fx.workspaceId,
+      del1!.event,
+      del1!.rule,
+      "run_subtask_http_fail",
+      fx.projectId,
+      del1!.revision,
+    );
+    expect(execFail.status).toBe("applied");
+    expect("effects" in execFail && execFail.effects?.subtaskIds).toHaveLength(1);
+    const createdSubtaskId =
+      "effects" in execFail ? execFail.effects!.subtaskIds[0]! : "";
+
+    // Verify subtask received a development issue key (AUTO-2) atomically
+    await db.uow.run(async (repos) => {
+      const keyMap = await repos.issueKeys.findByTaskIds([
+        createdSubtaskId as TaskPublicId,
+      ]);
+      const subtaskKey = keyMap.get(createdSubtaskId as TaskPublicId);
+      expect(subtaskKey).toBeDefined();
+      expect(subtaskKey?.currentPrefix).toBe("AUTO");
+      expect(subtaskKey?.issueNumber).toBeGreaterThanOrEqual(2);
+    });
+
+    // Verify HTTP 500 failure is persisted on replay (without re-dispatching) and visible in history
+    const replayFail = await workWithDraflow.executeAutomation(
+      fx.workspaceId,
+      del1!.event,
+      del1!.rule,
+      "run_subtask_http_fail",
+      fx.projectId,
+      del1!.revision,
+    );
+    expect(replayFail.status).toBe("applied");
+    expect("effects" in replayFail && replayFail.effects?.httpOk).toBe(false);
+    expect("effects" in replayFail && replayFail.effects?.httpStatus).toBe(500);
+    expect("effects" in replayFail && replayFail.effects?.httpErrorCode).toBe(
+      "upstream_500",
+    );
+    expect(httpCalls).toHaveLength(1);
+
+    const hist = await workWithDraflow.automationHistory(
+      adminActor,
+      fx.projectId,
+      fx.taskId,
+    );
+    expect(hist.ok).toBe(true);
+    if (hist.ok) {
+      expect(
+        hist.data.entries.some(
+          (entry) =>
+            entry.event === "automation.http.failed" &&
+            entry.run === "run_subtask_http_fail",
+        ),
+      ).toBe(true);
+    }
+
+    // 3. Transient tx retry where retry hits `canceled` MUST NOT dispatch rolled-back HTTP plan
+    httpShouldFail = false;
+    await workWithDraflow.manualAutomation(
+      adminActor,
+      fx.projectId,
+      "subtask_http_fail",
+      fx.taskId,
+    );
+    let del2: Delivery | null = null;
+    await deliverNext(
+      { uow: db.uow, clock, idGenerator: fx.ids },
+      fx.workspaceId,
+      async (d) => {
+        del2 = d;
+        return "run_retry_rollback";
+      },
+    );
+
+    let txAttempts = 0;
+    let allowStart = true;
+    const flakyUow = {
+      async run<T>(fn: Parameters<typeof db.uow.run<T>>[0]): Promise<T> {
+        txAttempts += 1;
+        if (txAttempts === 1) {
+          // Simulate a rolled-back first attempt (e.g. serialization conflict after callback assigned plan)
+          try {
+            await db.uow.run(async (repos) => {
+              await fn(repos);
+              throw new Error("SIMULATED_TRANSIENT_ROLLBACK");
+            });
+          } catch (err) {
+            if (
+              !(err instanceof Error) ||
+              err.message !== "SIMULATED_TRANSIENT_ROLLBACK"
+            ) {
+              throw err;
+            }
+          }
+          allowStart = false;
+          return db.uow.run(fn);
+        }
+        return db.uow.run(fn);
+      },
+    };
+    const flakyWork = createWorkUseCases({
+      uow: flakyUow,
+      idGenerator: fx.ids,
+      clock,
+      realtimeHub: createRealtimeHub(),
+      automationHttpExecutor: httpExecutor,
+    });
+    const retryRes = await flakyWork.executeAutomation(
+      fx.workspaceId,
+      del2!.event,
+      del2!.rule,
+      "run_retry_rollback",
+      fx.projectId,
+      del2!.revision,
+      false,
+      () => allowStart,
+    );
+    expect(retryRes.status).toBe("canceled");
+    // HTTP call count MUST still be 1 (the rolled-back attempt did NOT leak its HTTP plan!)
+    expect(httpCalls).toHaveLength(1);
   });
 });

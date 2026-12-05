@@ -167,7 +167,9 @@ interface AutomationHistoryEntryDto {
     noteIds: string[];
     skippedApprovalCount?: number;
     httpDispatched?: boolean;
+    httpOk?: boolean | null;
     httpStatus?: number | null;
+    httpErrorCode?: string | null;
   };
 }
 
@@ -1589,11 +1591,22 @@ export function createAutomationStudioView(
           );
         }
         if (entry.effects.httpDispatched) {
+          const httpFailed = entry.effects.httpOk === false;
+          const httpDetail =
+            entry.effects.httpStatus !== undefined && entry.effects.httpStatus !== null
+              ? ` (${entry.effects.httpStatus})`
+              : entry.effects.httpErrorCode
+                ? ` (${entry.effects.httpErrorCode})`
+                : "";
           badges.push(
             h(
               "span",
-              { class: "prood-automation-badge prood-automation-badge-info" },
-              t("automation.effects.http"),
+              {
+                class: httpFailed
+                  ? "prood-automation-badge prood-automation-badge-danger"
+                  : "prood-automation-badge prood-automation-badge-info",
+              },
+              `${t("automation.effects.http")}${httpDetail}`,
             ),
           );
         }

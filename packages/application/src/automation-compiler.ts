@@ -222,6 +222,7 @@ export function compileRuleToDraflowWorkflow(
       actionValue: validated.action.value,
       extraActionCount: validated.extraActions?.length ?? 0,
       extraActionTypes: (validated.extraActions ?? []).map((a) => a.type),
+      extraActions: validated.extraActions ?? [],
     },
   };
 

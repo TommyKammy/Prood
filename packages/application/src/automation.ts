@@ -53,7 +53,9 @@ export interface AutomationCompoundEffectSummary {
   noteIds: string[];
   skippedApprovalCount?: number;
   httpDispatched?: boolean;
+  httpOk?: boolean | null;
   httpStatus?: number | null;
+  httpErrorCode?: string | null;
 }
 
 export interface SimulatedAutomationAction {
@@ -194,6 +196,11 @@ export interface AutomationRepository {
   operationRun(event: string, rule: string): Promise<string | null>;
   receipt(workspace: string, run: string): Promise<EffectReceipt | null>;
   record(effect: EffectReceipt, createdAt?: string): Promise<void>;
+  updateEffects?(
+    workspace: string,
+    run: string,
+    effects: AutomationCompoundEffectSummary,
+  ): Promise<void>;
   decide(workspace: string, run: string, decision: "keep" | "undo"): Promise<boolean>;
   confirmed(workspace: string, event: string, rule: string): Promise<string | null>;
 

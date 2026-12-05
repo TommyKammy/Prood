@@ -178,6 +178,31 @@ describe("Stage 4 PR 23b compound automation rules & compiler", () => {
       "create_subtask",
       "create_note",
     ]);
+    expect(wf1.meta?.extraActions).toEqual(def!.extraActions);
     expect(inspectDraflowWorkflowConstraints(wf1).valid).toBe(true);
+
+    // Changing a compound action payload while keeping action types identical MUST change the compiled workflow
+    const modifiedDef = parseRule({
+      when: "status.changed",
+      apply: true,
+      action: { field: "statusId", value: STS },
+      extraActions: [
+        { type: "add_comment", body: "Updated comment payload" },
+        { type: "create_subtask", title: "Follow up" },
+        { type: "create_note", title: "Summary", body: "Created by rule" },
+      ],
+      httpRequest: {
+        method: "POST",
+        url: "https://hooks.example.com/events",
+        credentialRef: "hooks.token",
+      },
+    });
+    const wfModified = compileRuleToDraflowWorkflow({
+      workspaceId: WKS,
+      projectId: PRJ,
+      ruleId: "compound_rule",
+      definition: modifiedDef!,
+    });
+    expect(JSON.stringify(wfModified)).not.toBe(JSON.stringify(wf1));
   });
 });
