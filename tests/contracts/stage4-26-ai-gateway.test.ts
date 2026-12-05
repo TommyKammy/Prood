@@ -1676,5 +1676,74 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     const failedEvt = outbox.find((e) => e.eventType === "ai.execution.failed");
     expect(failedEvt).toBeDefined();
     expect(mapOutboxEventToRetraced(failedEvt!).is_failure).toBe(true);
+
+    // 4) Inherited private subtasks (projectId=null) with higher match rank MUST NOT crowd out authorized tasks!
+    const privateParentId = h.ids.next("tsk") as TaskPublicId;
+    const publicBodyTaskId = h.ids.next("tsk") as TaskPublicId;
+    await h.db.uow.run(async (repos) => {
+      await repos.tasks.create({
+        id: privateParentId,
+        workspaceId: h.workspaceId,
+        projectId: h.privateProjectId,
+        parentTaskId: null,
+        statusId: h.privateStatusId,
+        title: "Private Parent Container",
+        description: "",
+        assigneeId: null,
+        createdBy: h.adminId,
+        dueOn: null,
+        position: 0,
+        sortOrder: "a0",
+        createdAt: nowIso,
+      });
+      // 25 higher-ranked inherited subtasks (exact title match, projectId=null) under privateParentId
+      for (let i = 0; i < 25; i += 1) {
+        await repos.tasks.create({
+          id: h.ids.next("tsk"),
+          workspaceId: h.workspaceId,
+          projectId: null,
+          parentTaskId: privateParentId,
+          statusId: null,
+          title: "paginatedneedle",
+          description: `PRIVATE_SUBTASK_SECRET_${i}`,
+          assigneeId: null,
+          createdBy: h.adminId,
+          dueOn: null,
+          position: i,
+          sortOrder: `a${String(i).padStart(2, "0")}`,
+          createdAt: "2026-12-06T03:00:00.000Z",
+        });
+      }
+      // 1 lower-ranked authorized task in publicProjectId (body match only)
+      await repos.tasks.create({
+        id: publicBodyTaskId,
+        workspaceId: h.workspaceId,
+        projectId: h.publicProjectId,
+        parentTaskId: null,
+        statusId: h.todoStatusId,
+        title: "Public Authorized Follow-up",
+        description: "Mentions paginatedneedle in authorized body",
+        assigneeId: null,
+        createdBy: h.memberId,
+        dueOn: null,
+        position: 99,
+        sortOrder: "z99",
+        createdAt: "2026-12-06T01:00:00.000Z",
+      });
+    });
+
+    mockLlm.customResponse = () => "Found the authorized follow-up task.";
+    const pagedRes = await h.reqAs(
+      "member",
+      "POST",
+      `/api/v1/workspaces/${h.workspaceId}/ai/search-assist`,
+      { query: "paginatedneedle" },
+    );
+    expect(pagedRes.status).toBe(201);
+    const pagedPrompt = JSON.stringify(
+      mockLlm.captured[mockLlm.captured.length - 1],
+    );
+    expect(pagedPrompt).toContain(publicBodyTaskId);
+    expect(pagedPrompt).not.toContain("PRIVATE_SUBTASK_SECRET_");
   });
 });

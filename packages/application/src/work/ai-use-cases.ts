@@ -2077,38 +2077,77 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         }> = [];
 
         if (scopedProjectIds.length > 0) {
-          const rawTasks: TaskRecord[] = await repos.tasks.searchInWorkspace({
-            workspaceId,
-            allowedProjectIds: scopedProjectIds,
-            query,
-            limit: MAX_SEARCH_CANDIDATES,
-            orderByMatchRank: true,
-          });
-          for (const task of rawTasks) {
-            if (task.deletedAt !== null || task.workspaceId !== workspaceId) {
-              continue;
-            }
-            const effective = await resolveTaskEffectiveProject(repos, task);
-            if (
-              !effective ||
-              !readableProjectIdSet.has(effective.project.id) ||
-              (projectId !== null && effective.project.id !== projectId)
-            ) {
-              continue;
-            }
-            citations.push({
-              entityType: "task",
-              id: task.id,
-              projectId: effective.project.id,
-              title: sanitizeAiText(task.title, 200),
-              excerpt: sanitizeAiText(task.description || task.title, 600),
-              matchRank: computeSearchCandidateRank(
-                task.title,
-                task.description,
-                queryNorm,
-              ),
-              updatedAt: task.updatedAt,
+          let visibleTaskCount = 0;
+          let taskCursor:
+            | { updatedAt: string; id: TaskPublicId; matchRank: number }
+            | undefined;
+          const pageSize = Math.max(MAX_SEARCH_CANDIDATES * 2, 20);
+          const maxTaskPages = 25;
+
+          for (
+            let page = 0;
+            page < maxTaskPages && visibleTaskCount < MAX_SEARCH_CANDIDATES;
+            page += 1
+          ) {
+            const rawTasks: TaskRecord[] = await repos.tasks.searchInWorkspace({
+              workspaceId,
+              allowedProjectIds: scopedProjectIds,
+              query,
+              limit: pageSize,
+              orderByMatchRank: true,
+              ...(taskCursor ? { before: taskCursor } : {}),
             });
+            if (rawTasks.length === 0) {
+              break;
+            }
+            for (const task of rawTasks) {
+              if (visibleTaskCount >= MAX_SEARCH_CANDIDATES) {
+                break;
+              }
+              if (task.deletedAt !== null || task.workspaceId !== workspaceId) {
+                continue;
+              }
+              const effective = await resolveTaskEffectiveProject(repos, task);
+              if (
+                !effective ||
+                !readableProjectIdSet.has(effective.project.id) ||
+                (projectId !== null && effective.project.id !== projectId)
+              ) {
+                continue;
+              }
+              citations.push({
+                entityType: "task",
+                id: task.id,
+                projectId: effective.project.id,
+                title: sanitizeAiText(task.title, 200),
+                excerpt: sanitizeAiText(task.description || task.title, 600),
+                matchRank: computeSearchCandidateRank(
+                  task.title,
+                  task.description,
+                  queryNorm,
+                ),
+                updatedAt: task.updatedAt,
+              });
+              visibleTaskCount += 1;
+            }
+            if (rawTasks.length < pageSize) {
+              break;
+            }
+            const last = rawTasks[rawTasks.length - 1]!;
+            const lastTitleNorm = normalizeSearchText(last.title);
+            const lastMatchRank =
+              lastTitleNorm === queryNorm
+                ? 0
+                : lastTitleNorm.startsWith(queryNorm)
+                  ? 1
+                  : lastTitleNorm.includes(queryNorm)
+                    ? 2
+                    : 3;
+            taskCursor = {
+              updatedAt: last.updatedAt,
+              id: last.id,
+              matchRank: lastMatchRank,
+            };
           }
         }
 
