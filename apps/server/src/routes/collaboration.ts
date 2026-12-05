@@ -803,4 +803,111 @@ export function registerCollaborationRoutes(
       return sendWorkResult(c, result);
     },
   );
+
+  app.get(
+    "/api/v1/approval-requests/:requestId",
+    requireSessionWithCore,
+    async (c) => {
+      if (!workflowApprovalUseCases) {
+        return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
+      }
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      if (!parsedWs.workspaceId) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workflowApprovalUseCases.getApprovalRequestDetail(
+        actorResult.actor,
+        parsedWs.workspaceId,
+        c.req.param("requestId"),
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.get(
+    "/api/v1/approval-snapshots/:snapshotId",
+    requireSessionWithCore,
+    async (c) => {
+      if (!workflowApprovalUseCases) {
+        return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
+      }
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      if (!parsedWs.workspaceId) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workflowApprovalUseCases.getApprovalSnapshot(
+        actorResult.actor,
+        parsedWs.workspaceId,
+        c.req.param("snapshotId"),
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.get(
+    "/api/v1/change-set-requests",
+    requireSessionWithCore,
+    async (c) => {
+      if (!workflowApprovalUseCases) {
+        return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
+      }
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      if (!parsedWs.workspaceId) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workflowApprovalUseCases.listChangeSetRequests(
+        actorResult.actor,
+        parsedWs.workspaceId,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.get(
+    "/api/v1/change-set-requests/:operationId",
+    requireSessionWithCore,
+    async (c) => {
+      if (!workflowApprovalUseCases) {
+        return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
+      }
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      if (!parsedWs.workspaceId) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workflowApprovalUseCases.getChangeSetRequest(
+        actorResult.actor,
+        parsedWs.workspaceId,
+        c.req.param("operationId"),
+      );
+      return sendWorkResult(c, result);
+    },
+  );
 }

@@ -14,6 +14,7 @@ import {
   createSystemIdGenerator,
   createWorkflowApprovalUseCases,
   createWorkUseCases,
+  PROOD_AGENT_CHANGE_ROUTE_RULE,
   PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE,
 } from "@prood/application";
 import type { DbDriverKind } from "@prood/contracts";
@@ -1500,6 +1501,14 @@ describe(`I1a Contract 8 — createDraflowHostAdapter workspace scoping, deliver
     expect(resolved?.definition.id).toBe("due-change.long-delay-route");
     expect(resolved?.definition.revision).toBe(1);
     expect(resolved?.dependencies).toEqual([]);
+    const resolvedChangeSet = adapterA.resolveRule(
+      { id: "agent-change.route", revision: 1 },
+      signal(),
+    );
+    expect(resolvedChangeSet).toEqual(PROOD_AGENT_CHANGE_ROUTE_RULE);
+    expect(resolvedChangeSet?.definition.id).toBe("agent-change.route");
+    expect(resolvedChangeSet?.definition.revision).toBe(1);
+    expect(resolvedChangeSet?.dependencies).toEqual([]);
     expect(
       adapterA.resolveRule(
         { id: "due-change.long-delay-route", revision: 2 },
@@ -1531,7 +1540,12 @@ describe(`I1a Contract 8 — createDraflowHostAdapter workspace scoping, deliver
     expect(firstClaim?.attempt).toBe(1);
     if (firstClaim?.eventType === "operation.requested") {
       expect(firstClaim.payload.operationId).toBe(opA.id);
-      expect(firstClaim.payload.delayDays).toBe(20);
+      expect(firstClaim.payload.operationType).toBe("task.dueChange");
+      expect(firstClaim.payload.subject).toEqual({
+        previousDueOn: "2027-01-31",
+        requestedDueOn: "2027-02-20",
+      });
+      expect(firstClaim.payload.facts).toEqual({ delayDays: 20 });
     }
 
     // Cross-workspace confirm must fail even with the exact deliveryId and leaseToken.

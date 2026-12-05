@@ -7,6 +7,7 @@ import type {
   ActorType,
   ApprovalOperationId,
   ApprovalOperationState,
+  ApprovalSnapshotId,
   AttachmentId,
   AttachmentOwnerType,
   AttachmentUploadStatus,
@@ -51,6 +52,7 @@ import type {
   WorkflowApprovalSource,
   WorkflowCommandType,
   WorkflowDeliveryId,
+  WorkflowOperationType,
   WorkspaceId,
   WorkspaceRole,
 } from "@prood/domain";
@@ -291,6 +293,7 @@ export interface TaskApprovalRecord {
   createIdempotencyKey?: string | null;
   createFingerprint?: string | null;
   cancelIdempotencyKey?: string | null;
+  immutableSnapshotRef?: ApprovalSnapshotId | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -320,6 +323,11 @@ export interface ApprovalOperationRecord {
   id: ApprovalOperationId;
   workspaceId: WorkspaceId;
   taskId: TaskPublicId;
+  operationType?: WorkflowOperationType;
+  resourceType?: string;
+  resourceId?: string | null;
+  agentId?: string | null;
+  immutableSnapshotRef?: ApprovalSnapshotId | null;
   purpose: string;
   requesterUserId: UserId;
   previousDueOn: string | null;
@@ -329,6 +337,64 @@ export interface ApprovalOperationRecord {
   state: ApprovalOperationState;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ApprovalOperationChangeRecord {
+  operationId: ApprovalOperationId;
+  position: number;
+  workspaceId: WorkspaceId;
+  taskId: TaskPublicId;
+  subjectContentVersion: number;
+  hasStatusChange: boolean;
+  previousStatusId: StatusId | null;
+  requestedStatusId: StatusId | null;
+  hasAssigneeChange: boolean;
+  previousAssigneeId: UserId | null;
+  requestedAssigneeId: UserId | null;
+  hasDueOnChange: boolean;
+  previousDueOn: string | null;
+  requestedDueOn: string | null;
+  createdAt: string;
+}
+
+export interface CreateApprovalOperationChangeInput {
+  operationId: ApprovalOperationId;
+  position: number;
+  workspaceId: WorkspaceId;
+  taskId: TaskPublicId;
+  subjectContentVersion: number;
+  hasStatusChange: boolean;
+  previousStatusId: StatusId | null;
+  requestedStatusId: StatusId | null;
+  hasAssigneeChange: boolean;
+  previousAssigneeId: UserId | null;
+  requestedAssigneeId: UserId | null;
+  hasDueOnChange: boolean;
+  previousDueOn: string | null;
+  requestedDueOn: string | null;
+  createdAt: string;
+}
+
+export interface ApprovalSnapshotRecord {
+  id: ApprovalSnapshotId;
+  workspaceId: WorkspaceId;
+  operationId: ApprovalOperationId;
+  approvalId: TaskApprovalId | null;
+  operationType: string;
+  contentDigest: string;
+  snapshotJson: string;
+  createdAt: string;
+}
+
+export interface CreateApprovalSnapshotInput {
+  id: ApprovalSnapshotId;
+  workspaceId: WorkspaceId;
+  operationId: ApprovalOperationId;
+  approvalId?: TaskApprovalId | null;
+  operationType: string;
+  contentDigest: string;
+  snapshotJson: string;
+  createdAt: string;
 }
 
 export interface ApprovalCommandResultRecord {
@@ -355,6 +421,11 @@ export interface CreateApprovalOperationInput {
   id: ApprovalOperationId;
   workspaceId: WorkspaceId;
   taskId: TaskPublicId;
+  operationType?: WorkflowOperationType;
+  resourceType?: string;
+  resourceId?: string | null;
+  agentId?: string | null;
+  immutableSnapshotRef?: ApprovalSnapshotId | null;
   purpose: string;
   requesterUserId: UserId;
   previousDueOn: string | null;
@@ -381,6 +452,7 @@ export interface CreateWorkflowApprovalInput {
   dueAtMs: number;
   createIdempotencyKey: string;
   createFingerprint: string;
+  immutableSnapshotRef?: ApprovalSnapshotId | null;
   assignees: readonly UserId[];
   createdAt: string;
 }
@@ -427,6 +499,7 @@ export interface TaskApprovalReceiptRecord {
   mode: WorkflowApprovalMode;
   assignees: UserId[];
   decisions: Array<{ actor: UserId; answer: WorkflowApprovalAnswerValue }>;
+  immutableSnapshotRef?: ApprovalSnapshotId | null;
   createdAt: string;
 }
 
@@ -1717,6 +1790,22 @@ export interface ApprovalOperationRepository {
     workspaceId: WorkspaceId,
     taskId: TaskPublicId,
   ): Promise<ApprovalOperationRecord[]>;
+  listByWorkspaceAndType(
+    workspaceId: WorkspaceId,
+    operationType: WorkflowOperationType,
+  ): Promise<ApprovalOperationRecord[]>;
+  setSnapshotRef(input: {
+    workspaceId: WorkspaceId;
+    operationId: string;
+    immutableSnapshotRef: ApprovalSnapshotId;
+  }): Promise<void>;
+  createChanges(
+    inputs: readonly CreateApprovalOperationChangeInput[],
+  ): Promise<ApprovalOperationChangeRecord[]>;
+  listChangesByOperation(
+    workspaceId: WorkspaceId,
+    operationId: string,
+  ): Promise<ApprovalOperationChangeRecord[]>;
   findCommandResult(
     workspaceId: WorkspaceId,
     commandType: WorkflowCommandType,
@@ -1802,6 +1891,18 @@ export interface WorkflowApprovalRepository {
     workspaceId: WorkspaceId,
     operationId: string,
   ): Promise<TaskApprovalRecord[]>;
+  createSnapshot(
+    input: CreateApprovalSnapshotInput,
+  ): Promise<ApprovalSnapshotRecord>;
+  findSnapshotByWorkspaceAndId(
+    workspaceId: WorkspaceId,
+    snapshotId: string,
+  ): Promise<ApprovalSnapshotRecord | null>;
+  linkSnapshotToApproval(input: {
+    workspaceId: WorkspaceId;
+    snapshotId: string;
+    approvalId: TaskApprovalId;
+  }): Promise<void>;
 }
 
 export type WorkflowDeliveryEventType =

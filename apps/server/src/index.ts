@@ -19,6 +19,7 @@ import {
   createRealtimeHub,
   createRealtimeUseCases,
   createSystemIdGenerator,
+  createWorkflowApprovalUseCases,
   createWorkUseCases,
   type Clock,
   type PostgresTxidGuardMode,
@@ -1508,6 +1509,12 @@ export async function startNodeServer(): Promise<void> {
       ? { maxBytes: attachmentLimits.maxBytes }
       : {}),
   });
+  const workflowApprovals = createWorkflowApprovalUseCases({
+    uow: db.uow,
+    idGenerator,
+    clock,
+    realtimeHub: writeRealtimeHub,
+  });
 
   mcpHandler = createProodMcpServer({
     resource: config.mcpResource,
@@ -1518,6 +1525,7 @@ export async function startNodeServer(): Promise<void> {
     realtimeHub: writeRealtimeHub,
     knowledgeUseCases,
     attachmentUseCases,
+    workflowApprovals,
     trustedOrigins: [origin],
     onAuthFailure: (info) =>
       workUseCases.recordEntryAuthFailure({
@@ -1539,6 +1547,7 @@ export async function startNodeServer(): Promise<void> {
     mcpHandler,
     trustedOrigins: [origin],
     realtimeHub: writeRealtimeHub,
+    workflowApprovals,
     realtime: {
       shutdownSignal: realtimeShutdown.signal,
     },

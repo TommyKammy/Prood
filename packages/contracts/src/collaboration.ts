@@ -1,6 +1,7 @@
 import type {
   ApprovalDecision,
   ApprovalOperationId,
+  ApprovalSnapshotId,
   EventId,
   InboxItemId,
   InboxItemKind,
@@ -291,9 +292,83 @@ export interface WithdrawDueChangeRequestBody {
   idempotencyKey?: string;
 }
 
+export type ChangeSetFieldName = "status" | "assignee" | "dueOn";
+
+export interface ChangeSetFieldDiffDto {
+  field: ChangeSetFieldName;
+  before: string | null;
+  after: string | null;
+  beforeId?: string | null;
+  afterId?: string | null;
+}
+
+export interface ChangeSetTaskDiffDto {
+  taskId: TaskPublicId;
+  issueKey?: string | null;
+  taskTitle: string;
+  subjectContentVersion: number;
+  fields: ChangeSetFieldDiffDto[];
+}
+
+export interface ApprovalSnapshotPayloadDto {
+  agent: string | null;
+  requesterUserId: UserId;
+  requesterName: string;
+  reason: string;
+  targetCount: number;
+  changes: ChangeSetTaskDiffDto[];
+}
+
+export interface ApprovalSnapshotDto {
+  snapshotId: ApprovalSnapshotId;
+  operationId: ApprovalOperationId;
+  approvalId: TaskApprovalId | null;
+  operationType: string;
+  contentDigest: string;
+  createdAt: string;
+  payload: ApprovalSnapshotPayloadDto;
+}
+
+export interface ApprovalSnapshotResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  snapshot: ApprovalSnapshotDto;
+}
+
+export type ChangeSetRequestStatus = DueChangeRequestStatus;
+
+export interface ChangeSetRequestDto {
+  operationId: ApprovalOperationId;
+  operationType: "agent.taskChangeSet";
+  status: ChangeSetRequestStatus;
+  agent: string;
+  requesterUserId: UserId;
+  requesterName: string;
+  reason: string;
+  targetCount: number;
+  approvalRequestId: TaskApprovalId | null;
+  receiptId: string | null;
+  immutableSnapshotRef: ApprovalSnapshotId | null;
+  snapshotDigest: string | null;
+  changes: ChangeSetTaskDiffDto[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChangeSetRequestResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  request: ChangeSetRequestDto;
+  idempotentReplay?: boolean;
+}
+
+export interface ListChangeSetRequestsResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  items: ChangeSetRequestDto[];
+}
+
 export interface PendingApprovalRequestDto {
   requestId: TaskApprovalId;
   operationId: ApprovalOperationId;
+  operationType?: "task.dueChange" | "agent.taskChangeSet";
   taskRef: TaskPublicId;
   taskTitle: string;
   requestedDueOn: string;
@@ -301,6 +376,39 @@ export interface PendingApprovalRequestDto {
   delayDays: number;
   requester: string;
   dueAt: string | null;
+  agent?: string | null;
+  reason?: string;
+  targetCount?: number;
+  immutableSnapshotRef?: ApprovalSnapshotId | null;
+  snapshotDigest?: string | null;
+  changes?: ChangeSetTaskDiffDto[];
+}
+
+export interface ApprovalRequestDetailDto {
+  requestId: TaskApprovalId;
+  operationId: ApprovalOperationId;
+  operationType: "task.dueChange" | "agent.taskChangeSet";
+  status: TaskApprovalStatus;
+  requester: string;
+  agent: string | null;
+  reason: string;
+  taskRef: TaskPublicId;
+  taskTitle: string;
+  requestedDueOn: string;
+  currentDueOn: string | null;
+  delayDays: number;
+  targetCount: number;
+  dueAt: string | null;
+  decidedAt: string | null;
+  result: WorkflowApprovalResult | null;
+  immutableSnapshotRef: ApprovalSnapshotId | null;
+  snapshot: ApprovalSnapshotDto | null;
+  receipt: import("@prood/domain").WorkflowApprovalReceipt | null;
+}
+
+export interface ApprovalRequestDetailResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  approval: ApprovalRequestDetailDto;
 }
 
 export interface ListApprovalRequestsResponse {
@@ -318,4 +426,6 @@ export interface AnswerApprovalRequestResponse {
   status: "accepted" | "recorded" | "closed";
   result?: WorkflowApprovalResult;
   replayed?: boolean;
+  receiptId?: string;
+  immutableSnapshotRef?: ApprovalSnapshotId | null;
 }

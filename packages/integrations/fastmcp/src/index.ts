@@ -3,6 +3,7 @@ import { WebStreamableHTTPServerTransport } from "fastmcp/edge";
 import { z } from "zod";
 import {
   createMcpIdentityUseCase,
+  createWorkflowApprovalUseCases,
   createWorkUseCases,
   isEmailVerificationRequiredError,
   isUserDisabledError,
@@ -13,6 +14,7 @@ import {
   type McpVerifiedToken,
   type RealtimeHub,
   type UnitOfWork,
+  type WorkflowApprovalUseCases,
   type WorkUseCaseResult,
 } from "@prood/application";
 import {
@@ -115,6 +117,7 @@ export interface ProodMcpServerDeps {
   realtimeHub?: RealtimeHub;
   knowledgeUseCases?: KnowledgeMcpPort;
   attachmentUseCases?: AttachmentMcpPort;
+  workflowApprovals?: WorkflowApprovalUseCases;
   onWhoamiExecuted?: () => void;
   onAuthFailure?: (info: {
     path: string;
@@ -167,6 +170,7 @@ const TOOL_REQUIRED_SCOPES = new Map<string, readonly string[]>([
   ["list_task_approvals", [MCP_READ_SCOPE]],
   ["request_task_approval", [MCP_WRITE_SCOPE]],
   ["decide_task_approval", [MCP_WRITE_SCOPE]],
+  ["request_task_change_set", [MCP_WRITE_SCOPE]],
   ["complete_task", [MCP_WRITE_SCOPE]],
   ["move_task", [MCP_WRITE_SCOPE]],
   ["list_trash", [MCP_READ_SCOPE]],
@@ -283,6 +287,14 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
     clock: deps.clock,
     realtimeHub: deps.realtimeHub,
   });
+  const workflowApprovals =
+    deps.workflowApprovals ??
+    createWorkflowApprovalUseCases({
+      uow: deps.uow,
+      idGenerator: deps.idGenerator,
+      clock: deps.clock,
+      realtimeHub: deps.realtimeHub,
+    });
 
   function throwMcpToolError(
     status: number,
@@ -1216,6 +1228,61 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
             : {}),
         },
       );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "request_task_change_set",
+    description:
+      "Request approval for an atomic change set of 1 to 20 tasks (status, assignee, or due date). All changes are held pending until approved.",
+    parameters: z
+      .object({
+        workspaceId: z.string().min(1),
+        changes: z
+          .array(
+            z
+              .object({
+                taskId: z.string().min(1),
+                statusId: z.string().nullable().optional(),
+                assigneeId: z.string().nullable().optional(),
+                dueOn: z.string().nullable().optional(),
+              })
+              .strict(),
+          )
+          .min(1)
+          .max(20),
+        reason: z.string().max(2000).optional(),
+        idempotencyKey: z.string().min(1).max(128).optional(),
+      })
+      .strict(),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      idempotentHint: true,
+      title: "Request task change set",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const agentId = actor.clientId ?? context.session?.clientId ?? "mcp-agent";
+      const result = await workflowApprovals.requestAgentTaskChangeSet(actor, {
+        workspaceId: args.workspaceId as WorkspaceId,
+        agentId,
+        changes: args.changes.map((entry) => ({
+          taskRef: entry.taskId,
+          ...(entry.statusId !== undefined
+            ? { statusId: entry.statusId as StatusId | null }
+            : {}),
+          ...(entry.assigneeId !== undefined
+            ? { assigneeId: entry.assigneeId as UserId | null }
+            : {}),
+          ...(entry.dueOn !== undefined ? { dueOn: entry.dueOn } : {}),
+        })),
+        ...(args.reason !== undefined ? { reason: args.reason } : {}),
+        ...(args.idempotencyKey !== undefined
+          ? { idempotencyKey: args.idempotencyKey }
+          : {}),
+      });
       return unwrapWorkResult(result);
     },
   });

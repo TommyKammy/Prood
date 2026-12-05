@@ -1,5 +1,8 @@
 import type {
   AnswerApprovalRequestResponse,
+  ApprovalRequestDetailDto,
+  ApprovalRequestDetailResponse,
+  ChangeSetTaskDiffDto,
   HomeSummaryResponse,
   InboxItemDto,
   InboxItemResponse,
@@ -200,6 +203,9 @@ class WorkbenchController implements WorkbenchViewController {
   private notice = "";
   private busy = false;
   private inboxFilter: "unread" | "all" = "all";
+  private expandedChangeSets = new Set<string>();
+  private loadingChangeSets = new Set<string>();
+  private changeSetDetails = new Map<string, ApprovalRequestDetailDto>();
   private seq = 0;
   private destroyed = false;
 
@@ -231,6 +237,9 @@ class WorkbenchController implements WorkbenchViewController {
       this.error = "";
       this.notice = "";
       this.inboxFilter = "all";
+      this.expandedChangeSets.clear();
+      this.loadingChangeSets.clear();
+      this.changeSetDetails.clear();
       void this.load();
       return;
     }
@@ -743,6 +752,9 @@ class WorkbenchController implements WorkbenchViewController {
   }
 
   private approvalRequestRow(item: PendingApprovalRequestDto): HTMLElement {
+    if (item.operationType === "agent.taskChangeSet") {
+      return this.changeSetApprovalRequestRow(item);
+    }
     return el(
       "li",
       {
@@ -750,6 +762,7 @@ class WorkbenchController implements WorkbenchViewController {
         attrs: {
           "data-approval-request-id": item.requestId,
           "data-approval-operation-id": item.operationId,
+          "data-approval-operation-type": "task.dueChange",
         },
       },
       el(
@@ -795,6 +808,233 @@ class WorkbenchController implements WorkbenchViewController {
     );
   }
 
+  private changeSetApprovalRequestRow(
+    item: PendingApprovalRequestDto,
+  ): HTMLElement {
+    const isExpanded = this.expandedChangeSets.has(item.requestId);
+    const isLoading = this.loadingChangeSets.has(item.requestId);
+    const detail = this.changeSetDetails.get(item.requestId) ?? null;
+    const changes: ChangeSetTaskDiffDto[] =
+      detail?.snapshot?.payload.changes ?? item.changes ?? [];
+    const targetCount =
+      detail?.targetCount ?? item.targetCount ?? changes.length;
+    const snapshotRef =
+      detail?.immutableSnapshotRef ?? item.immutableSnapshotRef ?? null;
+
+    let detailRegion: HTMLElement | null = null;
+    if (isExpanded) {
+      const tableBodyRows: HTMLElement[] = [];
+      for (const taskChange of changes) {
+        const taskLabel = taskChange.issueKey
+          ? `${taskChange.issueKey} — ${taskChange.taskTitle}`
+          : taskChange.taskTitle;
+        for (const fieldDiff of taskChange.fields) {
+          tableBodyRows.push(
+            el(
+              "tr",
+              {
+                attrs: {
+                  "data-change-task-id": taskChange.taskId,
+                  "data-change-field": fieldDiff.field,
+                },
+              },
+              el("td", { text: taskLabel }),
+              el("td", {
+                text: this.opts.t(
+                  `workbench.inbox.changeSetField.${fieldDiff.field}`,
+                ),
+              }),
+              el("td", { text: fieldDiff.before ?? "—" }),
+              el("td", { text: fieldDiff.after ?? "—" }),
+            ),
+          );
+        }
+      }
+
+      detailRegion = el(
+        "section",
+        {
+          cls: "prood-change-set-detail",
+          attrs: {
+            role: "region",
+            "aria-label": this.opts.t(
+              "workbench.inbox.changeSetDetailsRegion",
+            ),
+            "data-change-set-detail": item.requestId,
+            ...(snapshotRef
+              ? { "data-change-set-snapshot-ref": snapshotRef }
+              : {}),
+          },
+        },
+        snapshotRef
+          ? el("p", {
+              cls: "prood-count prood-mono",
+              text: this.opts.t("workbench.inbox.changeSetSnapshot", {
+                ref: snapshotRef,
+              }),
+            })
+          : null,
+        isLoading && changes.length === 0
+          ? el("p", {
+              cls: "prood-count",
+              text: this.opts.t("workbench.inbox.changeSetLoading"),
+            })
+          : el(
+              "table",
+              {
+                cls: "prood-change-set-table",
+                attrs: {
+                  "aria-label": this.opts.t(
+                    "workbench.inbox.changeSetTableLabel",
+                  ),
+                },
+              },
+              el(
+                "thead",
+                undefined,
+                el(
+                  "tr",
+                  undefined,
+                  el("th", {
+                    attrs: { scope: "col" },
+                    text: this.opts.t("workbench.inbox.changeSetColTask"),
+                  }),
+                  el("th", {
+                    attrs: { scope: "col" },
+                    text: this.opts.t("workbench.inbox.changeSetColField"),
+                  }),
+                  el("th", {
+                    attrs: { scope: "col" },
+                    text: this.opts.t("workbench.inbox.changeSetColBefore"),
+                  }),
+                  el("th", {
+                    attrs: { scope: "col" },
+                    text: this.opts.t("workbench.inbox.changeSetColAfter"),
+                  }),
+                ),
+              ),
+              el("tbody", undefined, ...tableBodyRows),
+            ),
+        el(
+          "div",
+          { cls: "prood-workbench-row" },
+          el("button", {
+            cls: "prood-btn-primary prood-btn-compact",
+            text: this.opts.t("workbench.inbox.approvalApprove"),
+            attrs: { "data-approval-approve": item.requestId },
+            disabled: this.busy || isLoading,
+            on: {
+              click: () => void this.answerApprovalRequest(item, "approve"),
+            },
+          }),
+          el("button", {
+            cls: "prood-btn-secondary prood-btn-compact",
+            text: this.opts.t("workbench.inbox.approvalReject"),
+            attrs: { "data-approval-reject": item.requestId },
+            disabled: this.busy || isLoading,
+            on: {
+              click: () => void this.answerApprovalRequest(item, "reject"),
+            },
+          }),
+        ),
+      );
+    }
+
+    return el(
+      "li",
+      {
+        cls: "prood-approval-request-item",
+        attrs: {
+          "data-approval-request-id": item.requestId,
+          "data-approval-operation-id": item.operationId,
+          "data-approval-operation-type": "agent.taskChangeSet",
+          ...(snapshotRef ? { "data-approval-snapshot-ref": snapshotRef } : {}),
+        },
+      },
+      el(
+        "div",
+        { cls: "prood-inbox-item-head" },
+        el("h3", {
+          cls: "prood-inbox-item-title",
+          text: this.opts.t("workbench.inbox.changeSetTitle", {
+            count: targetCount,
+          }),
+        }),
+      ),
+      item.agent
+        ? el("p", {
+            cls: "prood-count",
+            text: this.opts.t("workbench.inbox.changeSetAgent", {
+              agent: item.agent,
+            }),
+          })
+        : null,
+      el("p", {
+        cls: "prood-count",
+        text: this.opts.t("workbench.inbox.approvalRequester", {
+          name: item.requester,
+        }),
+      }),
+      item.reason
+        ? el("p", {
+            cls: "prood-workbench-note",
+            text: this.opts.t("workbench.inbox.changeSetReason", {
+              reason: item.reason,
+            }),
+          })
+        : null,
+      el(
+        "div",
+        { cls: "prood-workbench-row" },
+        el("button", {
+          cls: "prood-btn-secondary prood-btn-compact",
+          text: this.opts.t(
+            isExpanded
+              ? "workbench.inbox.changeSetHide"
+              : "workbench.inbox.changeSetReview",
+          ),
+          attrs: {
+            "data-approval-review": item.requestId,
+            "aria-expanded": isExpanded ? "true" : "false",
+          },
+          disabled: this.busy,
+          on: { click: () => void this.toggleChangeSetReview(item) },
+        }),
+      ),
+      detailRegion,
+    );
+  }
+
+  private async toggleChangeSetReview(
+    item: PendingApprovalRequestDto,
+  ): Promise<void> {
+    if (this.expandedChangeSets.has(item.requestId)) {
+      this.expandedChangeSets.delete(item.requestId);
+      this.render();
+      return;
+    }
+    this.expandedChangeSets.add(item.requestId);
+    if (this.changeSetDetails.has(item.requestId)) {
+      this.render();
+      return;
+    }
+    this.loadingChangeSets.add(item.requestId);
+    this.error = "";
+    this.render();
+    const wsQuery = `?workspaceId=${encodeURIComponent(this.opts.workspaceId)}`;
+    const result = await request<ApprovalRequestDetailResponse>(
+      `/api/v1/approval-requests/${encodeURIComponent(item.requestId)}${wsQuery}`,
+    );
+    if (this.destroyed) return;
+    this.loadingChangeSets.delete(item.requestId);
+    if (result.ok) {
+      this.changeSetDetails.set(item.requestId, result.data.approval);
+    } else {
+      this.error = this.alertMessage(result);
+    }
+    this.render();
+  }
+
   private async answerApprovalRequest(
     item: PendingApprovalRequestDto,
     answer: "approve" | "reject",
@@ -822,6 +1062,9 @@ class WorkbenchController implements WorkbenchViewController {
       return;
     }
     if (this.data?.mode === "inbox") {
+      this.expandedChangeSets.delete(item.requestId);
+      this.loadingChangeSets.delete(item.requestId);
+      this.changeSetDetails.delete(item.requestId);
       this.data = {
         ...this.data,
         approvalRequests: this.data.approvalRequests.filter(
