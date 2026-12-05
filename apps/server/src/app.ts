@@ -5,6 +5,7 @@ import {
   createHealthCheckUseCase,
   createIdentityUseCases,
   createRealtimeUseCases,
+  createRulePublicationUseCases,
   createWorkUseCases,
   createWorkflowApprovalUseCases,
   isEmailVerificationRequiredError,
@@ -43,6 +44,7 @@ import { registerDashboardRoutes } from "./routes/dashboard.js";
 import { registerNoteRoutes } from "./routes/notes.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
 import { registerRealtimeRoutes } from "./routes/realtime.js";
+import { registerRulePublicationRoutes } from "./routes/rules.js";
 import { registerScheduleRoutes } from "./routes/schedules.js";
 import { registerUiPreferencesRoutes } from "./routes/ui-preferences.js";
 import { registerWorkRoutes } from "./routes/work.js";
@@ -221,6 +223,13 @@ export function createApp(deps: AppDeps): Hono {
             realtimeHub: deps.realtimeHub,
           })
         : null);
+    const rulePublicationUseCases = hasCoreDeps
+      ? createRulePublicationUseCases({
+          uow: deps.uow!,
+          idGenerator: deps.idGenerator!,
+          clock: deps.clock,
+        })
+      : null;
 
     async function recordAuthFailure(
       path: string,
@@ -515,6 +524,14 @@ export function createApp(deps: AppDeps): Hono {
 
     registerNotificationRoutes(api, {
       workUseCases,
+      requireSessionWithCore,
+      resolveActorOrRespond,
+    });
+
+    registerRulePublicationRoutes(api, {
+      rulePublicationUseCases,
+      identityUseCases,
+      recordAuthFailure,
       requireSessionWithCore,
       resolveActorOrRespond,
     });

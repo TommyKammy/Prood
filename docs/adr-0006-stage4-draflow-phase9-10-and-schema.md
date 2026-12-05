@@ -1,6 +1,6 @@
 # ADR-0006: Stage 4 (`23a`) — Draflow Phase 9–10 統合契約・変換層・`automation_*` スキーマ統一
 
-- **Status**: Accepted
+- **Status**: Accepted (extended by [ADR-0007](./adr-0007-draflow-r2-rule-publication.md))
 - **Date**: 2026-12-05
 - **Scope**: Stage 4 (`23a`〜`23b`) — Draflow Phase 9–10 公開契約、Prood ルール ↔ Draflow Workflow グラフ変換・制約検証層、認可・監査正本の Prood 一元化、`automation_*` 列名統一（Migration v26）、および Draflow 台帳 DB のバックアップ／運用コンソール連携
 - **Extends**: [ADR-0002](./adr-0002-worker-and-draflow-boundary.md)
