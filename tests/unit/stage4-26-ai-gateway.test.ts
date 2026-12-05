@@ -1,0 +1,333 @@
+import {
+  createServer,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from "node:http";
+import { afterEach, describe, expect, it } from "vitest";
+import type { OutboxEventRecord } from "@prood/application";
+import {
+  computeMonthStartUtcIso,
+  extractApiKeyLast4,
+  isValidAiBudgetMicros,
+  isValidAiModelName,
+  isValidAiProviderKind,
+  isValidAiTimeoutMs,
+  isValidAiTokenLimit,
+  normalizeAiGatewayBaseUrl,
+  sanitizeAiText,
+  type EventId,
+  type OutboxId,
+  type ProjectId,
+  type UserId,
+  type WorkspaceId,
+} from "@prood/domain";
+import {
+  createAiSecretCipher,
+  createAiSecretCipherFromEnv,
+  createOpenAiCompatibleLlmClient,
+  LlmGatewayError,
+  resolveChatCompletionsUrl,
+} from "@prood/integration-llm";
+import { mapOutboxEventToRetraced } from "@prood/integration-retraced";
+
+const servers: Server[] = [];
+
+afterEach(async () => {
+  while (servers.length > 0) {
+    const srv = servers.pop()!;
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
+});
+
+async function startMockServer(
+  handler: (req: IncomingMessage, res: ServerResponse) => void,
+): Promise<string> {
+  const server = createServer(handler);
+  servers.push(server);
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === "string") {
+    throw new Error("Expected TCP address");
+  }
+  return `http://127.0.0.1:${addr.port}`;
+}
+
+describe("Stage 4 PR 26: AI domain helpers, cipher, HTTP client & Retraced mapping", () => {
+  it("validates AI gateway URLs, model names, caps, timeout, and key masks", () => {
+    expect(normalizeAiGatewayBaseUrl("http://127.0.0.1:4000/")).toBe(
+      "http://127.0.0.1:4000",
+    );
+    expect(normalizeAiGatewayBaseUrl("https://litellm.internal/v1///")).toBe(
+      "https://litellm.internal/v1",
+    );
+    expect(normalizeAiGatewayBaseUrl("ftp://litellm.internal")).toBeNull();
+    expect(
+      normalizeAiGatewayBaseUrl("https://user:pass@litellm.internal"),
+    ).toBeNull();
+    expect(
+      normalizeAiGatewayBaseUrl("https://litellm.internal?foo=bar"),
+    ).toBeNull();
+    expect(
+      normalizeAiGatewayBaseUrl("https://litellm.internal#frag"),
+    ).toBeNull();
+
+    expect(isValidAiProviderKind("litellm")).toBe(true);
+    expect(isValidAiProviderKind("openai_compatible")).toBe(true);
+    expect(isValidAiProviderKind("anthropic")).toBe(false);
+
+    expect(isValidAiModelName("gpt-4o-mini")).toBe(true);
+    expect(isValidAiModelName("ollama/llama3.2:latest")).toBe(true);
+    expect(isValidAiModelName("bad model name")).toBe(false);
+    expect(isValidAiModelName("")).toBe(false);
+
+    expect(isValidAiTimeoutMs(20_000)).toBe(true);
+    expect(isValidAiTimeoutMs(500)).toBe(false);
+    expect(isValidAiTimeoutMs(200_000)).toBe(false);
+
+    expect(isValidAiBudgetMicros(0)).toBe(true);
+    expect(isValidAiBudgetMicros(5_000_000)).toBe(true);
+    expect(isValidAiBudgetMicros(-1)).toBe(false);
+    expect(isValidAiBudgetMicros(1.5)).toBe(false);
+
+    expect(isValidAiTokenLimit(100_000)).toBe(true);
+    expect(isValidAiTokenLimit(-10)).toBe(false);
+
+    expect(extractApiKeyLast4("sk-live-secret-9876")).toBe("9876");
+    expect(extractApiKeyLast4("short")).toBeNull();
+  });
+
+  it("computes timezone-aware month boundaries and redacts credentials from prompt text", () => {
+    // 2026-11-30T16:00:00Z is 2026-12-01T01:00:00+09:00 in Asia/Tokyo
+    const now = new Date("2026-11-30T16:00:00.000Z");
+    expect(computeMonthStartUtcIso(now, "UTC")).toBe(
+      "2026-11-01T00:00:00.000Z",
+    );
+    expect(computeMonthStartUtcIso(now, "Asia/Tokyo")).toBe(
+      "2026-11-30T15:00:00.000Z",
+    );
+
+    const sanitized = sanitizeAiText(
+      "Check Authorization: Bearer topsecret123 and api_key=sk-abc123456\u0000",
+      500,
+    );
+    expect(sanitized).not.toContain("topsecret123");
+    expect(sanitized).not.toContain("sk-abc123456");
+  });
+
+  it("encrypts and decrypts API keys with AES-256-GCM and fails closed in production", async () => {
+    const cipher = createAiSecretCipher(
+      "unit-test-master-secret-at-least-32-chars",
+    );
+    const enc1 = await cipher.encrypt("sk-litellm-super-secret-key");
+    const enc2 = await cipher.encrypt("sk-litellm-super-secret-key");
+    expect(enc1.startsWith("v1:")).toBe(true);
+    expect(enc1).not.toBe(enc2); // random IV every time
+    expect(enc1).not.toContain("sk-litellm-super-secret-key");
+    expect(await cipher.decrypt(enc1)).toBe("sk-litellm-super-secret-key");
+    expect(await cipher.decrypt(enc2)).toBe("sk-litellm-super-secret-key");
+
+    // Tampered ciphertext must fail authentication tag check
+    const parts = enc1.split(":");
+    const tampered = `${parts[0]}:${parts[1]}:${parts[2]!.slice(0, -2)}AA`;
+    await expect(cipher.decrypt(tampered)).rejects.toThrow();
+
+    // Production without PROOD_AI_ENCRYPTION_KEY fails closed (returns undefined)
+    expect(
+      createAiSecretCipherFromEnv(
+        { NODE_ENV: "production" },
+        "fallback-secret-32-chars-minimum",
+      ),
+    ).toBeUndefined();
+    // Development falls back to auth secret
+    const devCipher = createAiSecretCipherFromEnv(
+      { NODE_ENV: "development" },
+      "fallback-secret-32-chars-minimum",
+    );
+    expect(devCipher).toBeDefined();
+    expect(await devCipher!.decrypt(await devCipher!.encrypt("k-123"))).toBe(
+      "k-123",
+    );
+  });
+
+  it("resolves /v1/chat/completions URLs and handles LiteLLM / OpenAI-compatible HTTP responses & errors", async () => {
+    expect(resolveChatCompletionsUrl("http://127.0.0.1:4000")).toBe(
+      "http://127.0.0.1:4000/v1/chat/completions",
+    );
+    expect(resolveChatCompletionsUrl("http://127.0.0.1:11434/v1")).toBe(
+      "http://127.0.0.1:11434/v1/chat/completions",
+    );
+    expect(
+      resolveChatCompletionsUrl("http://127.0.0.1:4000/v1/chat/completions"),
+    ).toBe("http://127.0.0.1:4000/v1/chat/completions");
+
+    let mode: "ok" | "401" | "429" | "503" | "slow" = "ok";
+    const baseUrl = await startMockServer((req, res) => {
+      if (mode === "slow") {
+        setTimeout(() => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ choices: [{ message: { content: "late" } }] }));
+        }, 500);
+        return;
+      }
+      if (mode === "401") {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "invalid key" }));
+        return;
+      }
+      if (mode === "429") {
+        res.writeHead(429, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "rate limited" }));
+        return;
+      }
+      if (mode === "503") {
+        res.writeHead(503, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "upstream down" }));
+        return;
+      }
+      expect(req.url).toBe("/v1/chat/completions");
+      expect(req.headers.authorization).toBe("Bearer test-key-1234");
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "x-litellm-response-cost": "0.0025",
+      });
+      res.end(
+        JSON.stringify({
+          model: "gpt-4o-mini",
+          choices: [{ message: { content: "Hello summary" } }],
+          usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 },
+        }),
+      );
+    });
+
+    const client = createOpenAiCompatibleLlmClient();
+    const ok = await client.completeChat({
+      providerKind: "litellm",
+      baseUrl,
+      apiKey: "test-key-1234",
+      model: "gpt-4o-mini",
+      messages: [{ role: "user", content: "hi" }],
+      timeoutMs: 2_000,
+    });
+    expect(ok).toEqual({
+      content: "Hello summary",
+      model: "gpt-4o-mini",
+      promptTokens: 120,
+      completionTokens: 30,
+      totalTokens: 150,
+      estimatedCostMicros: 2_500,
+    });
+
+    mode = "401";
+    await expect(
+      client.completeChat({
+        providerKind: "litellm",
+        baseUrl,
+        apiKey: "bad",
+        model: "gpt-4o-mini",
+        messages: [{ role: "user", content: "hi" }],
+        timeoutMs: 2_000,
+      }),
+    ).rejects.toMatchObject({ code: "auth_failed" });
+
+    mode = "429";
+    await expect(
+      client.completeChat({
+        providerKind: "openai_compatible",
+        baseUrl,
+        apiKey: null,
+        model: "local-llama",
+        messages: [{ role: "user", content: "hi" }],
+        timeoutMs: 2_000,
+      }),
+    ).rejects.toMatchObject({ code: "rate_limited" });
+
+    mode = "503";
+    await expect(
+      client.completeChat({
+        providerKind: "openai_compatible",
+        baseUrl,
+        apiKey: null,
+        model: "local-llama",
+        messages: [{ role: "user", content: "hi" }],
+        timeoutMs: 2_000,
+      }),
+    ).rejects.toMatchObject({ code: "provider_unavailable" });
+
+    mode = "slow";
+    try {
+      await client.completeChat({
+        providerKind: "openai_compatible",
+        baseUrl,
+        apiKey: null,
+        model: "local-llama",
+        messages: [{ role: "user", content: "hi" }],
+        timeoutMs: 100,
+      });
+      throw new Error("Expected timeout");
+    } catch (error) {
+      expect(error).toBeInstanceOf(LlmGatewayError);
+      expect((error as LlmGatewayError).code).toBe("timeout");
+    }
+  });
+
+  it("maps ai.* outbox events into Retraced structured fields without copying raw prompts or keys", () => {
+    const outboxEvent: OutboxEventRecord = {
+      id: "out_01TEST00000000000000000001" as OutboxId,
+      eventId: "evt_01TEST00000000000000000001" as EventId,
+      schemaVersion: 1,
+      workspaceId: "wks_01TEST00000000000000000001" as WorkspaceId,
+      projectId: "prj_01TEST00000000000000000001" as ProjectId,
+      eventType: "ai.execution.completed",
+      action: "ai.task_summary",
+      outcome: "succeeded",
+      actorUserId: "usr_01TEST00000000000000000001" as UserId,
+      actorType: "user",
+      channel: "api",
+      targetType: "task",
+      targetId: "tsk_01TEST00000000000000000001",
+      reasonCode: null,
+      payload: {
+        workspaceId: "wks_01TEST00000000000000000001",
+        projectId: "prj_01TEST00000000000000000001",
+        actorUserId: "usr_01TEST00000000000000000001",
+        executionId: "air_01TEST00000000000000000001",
+        purpose: "task_summary",
+        model: "gpt-4o-mini",
+        targetType: "task",
+        targetId: "tsk_01TEST00000000000000000001",
+        totalTokens: 256,
+        estimatedCostMicros: 1200,
+        resultNoteId: "not_01TEST00000000000000000001",
+        proposalId: "aip_01TEST00000000000000000001",
+        outcome: "succeeded",
+        rawPrompt: "SHOULD_NEVER_APPEAR",
+        apiKey: "sk-never-copy",
+      },
+      occurredAt: "2026-12-06T00:00:00.000Z",
+      deliveryStatus: "pending",
+      attempts: 0,
+      leaseOwner: null,
+      leaseExpiresAt: null,
+      nextAttemptAt: "2026-12-06T00:00:00.000Z",
+      lastError: null,
+      deliveredAt: null,
+      createdAt: "2026-12-06T00:00:00.000Z",
+    };
+
+    const mapped = mapOutboxEventToRetraced(outboxEvent);
+    expect(mapped.action).toBe("ai.execution.completed");
+    expect(mapped.is_failure).toBe(false);
+    expect(mapped.fields["ai.purpose"]).toBe("task_summary");
+    expect(mapped.fields["ai.model"]).toBe("gpt-4o-mini");
+    expect(mapped.fields["ai.targetType"]).toBe("task");
+    expect(mapped.fields["ai.targetId"]).toBe("tsk_01TEST00000000000000000001");
+    expect(mapped.fields["ai.totalTokens"]).toBe("256");
+    expect(mapped.fields["ai.resultNoteId"]).toBe("not_01TEST00000000000000000001");
+    expect(mapped.fields["ai.proposalId"]).toBe("aip_01TEST00000000000000000001");
+    expect(JSON.stringify(mapped)).not.toContain("SHOULD_NEVER_APPEAR");
+    expect(JSON.stringify(mapped)).not.toContain("sk-never-copy");
+  });
+});

@@ -1,0 +1,2263 @@
+import {
+  CONTRACT_VERSION,
+  type AiAutomationRuleDraftRequest,
+  type AiExecutionLogDto,
+  type AiExecutionLogListResponse,
+  type AiGenerationResponse,
+  type AiNoteDraftRequest,
+  type AiProposalDto,
+  type AiProposalListResponse,
+  type AiSearchAssistRequest,
+  type AiTaskSummaryRequest,
+  type UpdateWorkspaceAiSettingsRequest,
+  type WorkspaceAiPublicAvailabilityDto,
+  type WorkspaceAiSettingsDto,
+  type WorkspaceAiSettingsResponse,
+} from "@prood/contracts";
+import {
+  AI_PURPOSES,
+  canManageProject,
+  canReadProject,
+  canWriteProjectTasks,
+  computeMonthStartUtcIso,
+  DEFAULT_AI_TIMEOUT_MS,
+  DEFAULT_WORKSPACE_TIMEZONE,
+  extractApiKeyLast4,
+  isValidAiBudgetMicros,
+  isValidAiModelName,
+  isValidAiProviderKind,
+  isValidAiPurpose,
+  isValidAiTimeoutMs,
+  isValidAiTokenLimit,
+  isValidEntityId,
+  MAX_AI_PROMPT_CHARS,
+  MAX_AI_RESPONSE_CHARS,
+  MAX_AI_USER_INSTRUCTION_CHARS,
+  normalizeAiGatewayBaseUrl,
+  OUTBOX_SCHEMA_VERSION,
+  sanitizeAiText,
+  type AiExecutionId,
+  type AiExecutionOutcome,
+  type AiModelsConfig,
+  type AiProposalId,
+  type AiProviderKind,
+  type AiPurpose,
+  type AuditActorContext,
+  type EventOutcome,
+  type NoteId,
+  type ProjectId,
+  type StatusId,
+  type TaskPublicId,
+  type UserId,
+  type WorkspaceId,
+} from "@prood/domain";
+import type {
+  AiCreatedNoteSummary,
+  AiNoteCreatorPort,
+  AiSecretCipherPort,
+  LlmChatCompletionResult,
+  LlmChatMessage,
+  LlmGatewayPort,
+} from "../ai-ports.js";
+import { parseRule, type RuleDefinition } from "../automation.js";
+import {
+  compileRuleToDraflowWorkflow,
+  inspectDraflowWorkflowConstraints,
+} from "../automation-compiler.js";
+import type { IdGenerator } from "../id.js";
+import type { Clock } from "../index.js";
+import type {
+  AiExecutionLogRecord,
+  AiProposalRecord,
+  AiTargetType,
+  NoteRecord,
+  ProjectRecord,
+  ProjectStatusRecord,
+  TaskRecord,
+  TransactionRepositories,
+  UnitOfWork,
+  WorkspaceAiSettingsRecord,
+} from "../persistence.js";
+import {
+  resolveActorProjectRole,
+  resolveTaskEffectiveProject,
+} from "../work-helpers.js";
+import { fail, isPlainObject, type WorkUseCaseResult } from "./shared.js";
+
+export interface AiUseCasesDeps {
+  readonly uow: UnitOfWork;
+  readonly idGenerator: IdGenerator;
+  readonly clock: Clock;
+  readonly llmGateway?: LlmGatewayPort;
+  readonly aiSecretCipher?: AiSecretCipherPort;
+  readonly aiNoteCreator?: AiNoteCreatorPort;
+}
+
+const MAX_SOURCE_TASKS = 10;
+const MAX_SOURCE_NOTES = 10;
+const MAX_COMMENTS_FOR_SUMMARY = 30;
+const MAX_SEARCH_CANDIDATES = 10;
+const MAX_SEARCH_QUERY_CHARS = 500;
+const MAX_NOTE_TITLE_CHARS = 200;
+
+function extractLlmErrorCode(error: unknown): string {
+  if (
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    typeof (error as { code?: unknown }).code === "string"
+  ) {
+    return (error as { code: string }).code;
+  }
+  return "provider_unavailable";
+}
+
+function listConfiguredPurposes(models: AiModelsConfig): AiPurpose[] {
+  const configured: AiPurpose[] = [];
+  for (const purpose of AI_PURPOSES) {
+    const model = models[purpose];
+    if (typeof model === "string" && model.trim().length > 0) {
+      configured.push(purpose);
+    }
+  }
+  return configured;
+}
+
+function toAvailabilityDto(
+  workspaceId: WorkspaceId,
+  settings: WorkspaceAiSettingsRecord | null,
+): WorkspaceAiPublicAvailabilityDto {
+  const configuredPurposes = settings
+    ? listConfiguredPurposes(settings.models)
+    : [];
+  const enabled = Boolean(
+    settings?.enabled && settings.baseUrl && configuredPurposes.length > 0,
+  );
+  return {
+    workspaceId,
+    enabled,
+    configuredPurposes,
+  };
+}
+
+function toSettingsDto(
+  workspaceId: WorkspaceId,
+  settings: WorkspaceAiSettingsRecord | null,
+): WorkspaceAiSettingsDto {
+  if (!settings) {
+    return {
+      workspaceId,
+      enabled: false,
+      providerKind: "litellm",
+      baseUrl: null,
+      hasApiKey: false,
+      apiKeyLast4: null,
+      models: {},
+      monthlyBudgetMicros: null,
+      monthlyTokenLimit: null,
+      timeoutMs: DEFAULT_AI_TIMEOUT_MS,
+      updatedBy: null,
+      updatedAt: null,
+    };
+  }
+  return {
+    workspaceId: settings.workspaceId,
+    enabled: settings.enabled,
+    providerKind: settings.providerKind,
+    baseUrl: settings.baseUrl,
+    hasApiKey: settings.apiKeyEncrypted !== null,
+    apiKeyLast4: settings.apiKeyLast4,
+    models: { ...settings.models },
+    monthlyBudgetMicros: settings.monthlyBudgetMicros,
+    monthlyTokenLimit: settings.monthlyTokenLimit,
+    timeoutMs: settings.timeoutMs,
+    updatedBy: settings.updatedBy,
+    updatedAt: settings.updatedAt,
+  };
+}
+
+function parseProposalContentJson(raw: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (isPlainObject(parsed)) {
+      return parsed;
+    }
+  } catch {
+    // Fall through to safe wrapper.
+  }
+  return { text: raw };
+}
+
+function toProposalDto(record: AiProposalRecord): AiProposalDto {
+  return {
+    id: record.id,
+    workspaceId: record.workspaceId,
+    projectId: record.projectId,
+    actorUserId: record.actorUserId,
+    purpose: record.purpose,
+    sourceType: record.sourceType,
+    sourceId: record.sourceId,
+    title: record.title,
+    content: parseProposalContentJson(record.contentJson),
+    status: record.status,
+    savedNoteId: record.savedNoteId,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+function toExecutionDto(record: AiExecutionLogRecord): AiExecutionLogDto {
+  return {
+    id: record.id,
+    workspaceId: record.workspaceId,
+    projectId: record.projectId,
+    actorUserId: record.actorUserId,
+    purpose: record.purpose,
+    model: record.model,
+    targetType: record.targetType,
+    targetId: record.targetId,
+    outcome: record.outcome,
+    promptTokens: record.promptTokens,
+    completionTokens: record.completionTokens,
+    totalTokens: record.totalTokens,
+    estimatedCostMicros: record.estimatedCostMicros,
+    resultNoteId: record.resultNoteId,
+    resultProposalId: record.resultProposalId,
+    errorCode: record.errorCode,
+    createdAt: record.createdAt,
+  };
+}
+
+function splitParagraphs(text: string): string[] {
+  const lines = text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.trimEnd());
+  return lines.length > 0 ? lines : [""];
+}
+
+function clampPromptText(text: string): string {
+  if (text.length <= MAX_AI_PROMPT_CHARS) {
+    return text;
+  }
+  return `${text.slice(0, MAX_AI_PROMPT_CHARS)}\n[truncated]`;
+}
+
+function stripJsonCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  const fenceMatch = /^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i.exec(trimmed);
+  return fenceMatch?.[1] ? fenceMatch[1].trim() : trimmed;
+}
+
+function collectRuleStatusIds(def: RuleDefinition): string[] {
+  const ids: string[] = [];
+  if (def.when === "status.changed") {
+    if (typeof def.from === "string") ids.push(def.from);
+    if (typeof def.to === "string") ids.push(def.to);
+  }
+  if (def.action.field === "statusId" && typeof def.action.value === "string") {
+    ids.push(def.action.value);
+  }
+  if (def.extraActions) {
+    for (const action of def.extraActions) {
+      if (action.type === "create_subtask" && typeof action.statusId === "string") {
+        ids.push(action.statusId);
+      }
+    }
+  }
+  return ids;
+}
+
+function collectRuleUserIds(def: RuleDefinition): string[] {
+  const ids: string[] = [];
+  if (def.when === "assignee.changed") {
+    if (typeof def.from === "string") ids.push(def.from);
+    if (typeof def.to === "string") ids.push(def.to);
+  }
+  if (def.action.field === "assigneeId" && typeof def.action.value === "string") {
+    ids.push(def.action.value);
+  }
+  if (def.extraActions) {
+    for (const action of def.extraActions) {
+      if (action.type === "create_subtask" && typeof action.assigneeId === "string") {
+        ids.push(action.assigneeId);
+      } else if (action.type === "request_approval") {
+        ids.push(action.approverUserId);
+      }
+    }
+  }
+  return ids;
+}
+
+export function createAiUseCases(deps: AiUseCasesDeps) {
+  function runRead<T>(
+    fn: (repos: TransactionRepositories) => Promise<T>,
+  ): Promise<T> {
+    return deps.uow.runReadOnly ? deps.uow.runReadOnly(fn) : deps.uow.run(fn);
+  }
+
+  async function appendAiOutbox(
+    repos: TransactionRepositories,
+    input: {
+      workspaceId: WorkspaceId;
+      projectId: ProjectId | null;
+      eventType: string;
+      action: string;
+      outcome: EventOutcome;
+      actor: AuditActorContext;
+      targetType: string;
+      targetId: string;
+      reasonCode?: string | null;
+      payload: Record<string, unknown>;
+    },
+  ): Promise<void> {
+    const nowIso = deps.clock.now().toISOString();
+    await repos.outbox.append({
+      id: deps.idGenerator.next("out"),
+      eventId: deps.idGenerator.next("evt"),
+      schemaVersion: OUTBOX_SCHEMA_VERSION,
+      workspaceId: input.workspaceId,
+      projectId: input.projectId,
+      eventType: input.eventType,
+      action: input.action,
+      outcome: input.outcome,
+      channel: "api",
+      actorType: input.actor.actorType,
+      actorUserId: input.actor.userId,
+      targetType: input.targetType,
+      targetId: input.targetId,
+      reasonCode: input.reasonCode ?? null,
+      payload: {
+        ...input.payload,
+        workspaceId: input.workspaceId,
+        projectId: input.projectId,
+        actorUserId: input.actor.userId,
+      },
+      occurredAt: nowIso,
+    });
+  }
+
+  async function recordFailedExecution(input: {
+    workspaceId: WorkspaceId;
+    projectId: ProjectId | null;
+    actor: AuditActorContext;
+    purpose: AiPurpose;
+    model: string;
+    targetType: AiTargetType;
+    targetId: string;
+    outcome: Exclude<AiExecutionOutcome, "succeeded">;
+    errorCode: string;
+    promptTokens?: number;
+    completionTokens?: number;
+    totalTokens?: number;
+    estimatedCostMicros?: number;
+  }): Promise<void> {
+    if (!input.actor.userId) return;
+    const actorUserId = input.actor.userId;
+    const nowIso = deps.clock.now().toISOString();
+    const executionId = deps.idGenerator.next("air") as AiExecutionId;
+    const isDenied =
+      input.outcome === "denied" || input.outcome === "budget_exceeded";
+
+    await deps.uow.run(async (repos) => {
+      await repos.ai.createExecutionLog({
+        id: executionId,
+        workspaceId: input.workspaceId,
+        projectId: input.projectId,
+        actorUserId,
+        purpose: input.purpose,
+        model: input.model,
+        targetType: input.targetType,
+        targetId: input.targetId,
+        outcome: input.outcome,
+        promptTokens: input.promptTokens ?? 0,
+        completionTokens: input.completionTokens ?? 0,
+        totalTokens: input.totalTokens ?? 0,
+        estimatedCostMicros: input.estimatedCostMicros ?? 0,
+        resultNoteId: null,
+        resultProposalId: null,
+        errorCode: input.errorCode,
+        createdAt: nowIso,
+      });
+      await appendAiOutbox(repos, {
+        workspaceId: input.workspaceId,
+        projectId: input.projectId,
+        eventType: isDenied ? "ai.execution.denied" : "ai.execution.failed",
+        action: `ai.${input.purpose}`,
+        outcome: isDenied ? "denied" : "succeeded",
+        actor: input.actor,
+        targetType: input.targetType,
+        targetId: input.targetId,
+        reasonCode: input.errorCode,
+        payload: {
+          executionId,
+          purpose: input.purpose,
+          model: input.model,
+          targetType: input.targetType,
+          targetId: input.targetId,
+          totalTokens: input.totalTokens ?? 0,
+          estimatedCostMicros: input.estimatedCostMicros ?? 0,
+          outcome: input.outcome,
+        },
+      });
+    });
+  }
+
+  interface PreparedGatewayExecution {
+    readonly settings: WorkspaceAiSettingsRecord;
+    readonly model: string;
+    readonly baseUrl: string;
+  }
+
+  /**
+   * Validates workspace AI configuration and monthly budget/token caps inside
+   * Tx 1, AFTER resource authorization has already succeeded.
+   */
+  async function checkGatewayAndBudgetInTx(
+    repos: TransactionRepositories,
+    input: {
+      workspaceId: WorkspaceId;
+      projectId: ProjectId | null;
+      actor: AuditActorContext;
+      purpose: AiPurpose;
+      targetType: AiTargetType;
+      targetId: string;
+    },
+  ): Promise<
+    | { ok: true; prepared: PreparedGatewayExecution }
+    | { ok: false; result: Extract<WorkUseCaseResult<never>, { ok: false }> }
+  > {
+    if (!deps.llmGateway) {
+      return {
+        ok: false,
+        result: fail(503, "SERVICE_UNAVAILABLE", "error.ai.notConfigured"),
+      };
+    }
+
+    const settings = await repos.ai.findSettings(input.workspaceId);
+    if (!settings || !settings.enabled || !settings.baseUrl) {
+      return {
+        ok: false,
+        result: fail(503, "SERVICE_UNAVAILABLE", "error.ai.disabled"),
+      };
+    }
+
+    const model = settings.models[input.purpose];
+    if (!model) {
+      return {
+        ok: false,
+        result: fail(503, "SERVICE_UNAVAILABLE", "error.ai.modelNotConfigured"),
+      };
+    }
+
+    if (settings.apiKeyEncrypted !== null && !deps.aiSecretCipher) {
+      return {
+        ok: false,
+        result: fail(503, "SERVICE_UNAVAILABLE", "error.ai.cipherUnavailable"),
+      };
+    }
+
+    const now = deps.clock.now();
+    const wsSettings = await repos.workspaceSettings.findByWorkspaceId(
+      input.workspaceId,
+    );
+    const monthStartIso = computeMonthStartUtcIso(
+      now,
+      wsSettings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE,
+    );
+    const usage = await repos.ai.getUsageTotalsSince(
+      input.workspaceId,
+      monthStartIso,
+    );
+
+    const budgetExceeded =
+      settings.monthlyBudgetMicros !== null &&
+      usage.estimatedCostMicros >= settings.monthlyBudgetMicros;
+    const tokenExceeded =
+      settings.monthlyTokenLimit !== null &&
+      usage.totalTokens >= settings.monthlyTokenLimit;
+
+    if (budgetExceeded || tokenExceeded) {
+      const executionId = deps.idGenerator.next("air") as AiExecutionId;
+      const nowIso = now.toISOString();
+      await repos.ai.createExecutionLog({
+        id: executionId,
+        workspaceId: input.workspaceId,
+        projectId: input.projectId,
+        actorUserId: input.actor.userId!,
+        purpose: input.purpose,
+        model,
+        targetType: input.targetType,
+        targetId: input.targetId,
+        outcome: "budget_exceeded",
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        estimatedCostMicros: 0,
+        resultNoteId: null,
+        resultProposalId: null,
+        errorCode: "BUDGET_EXCEEDED",
+        createdAt: nowIso,
+      });
+      await appendAiOutbox(repos, {
+        workspaceId: input.workspaceId,
+        projectId: input.projectId,
+        eventType: "ai.execution.denied",
+        action: `ai.${input.purpose}`,
+        outcome: "denied",
+        actor: input.actor,
+        targetType: input.targetType,
+        targetId: input.targetId,
+        reasonCode: "BUDGET_EXCEEDED",
+        payload: {
+          executionId,
+          purpose: input.purpose,
+          model,
+          targetType: input.targetType,
+          targetId: input.targetId,
+          totalTokens: 0,
+          estimatedCostMicros: 0,
+          outcome: "budget_exceeded",
+        },
+      });
+      return {
+        ok: false,
+        result: fail(429, "BUDGET_EXCEEDED", "error.ai.budgetExceeded"),
+      };
+    }
+
+    return {
+      ok: true,
+      prepared: {
+        settings,
+        model,
+        baseUrl: settings.baseUrl,
+      },
+    };
+  }
+
+  /**
+   * Decrypts the stored API key and invokes the LLM gateway strictly OUTSIDE
+   * any database transaction.
+   */
+  async function invokeLlmOutsideTx(input: {
+    workspaceId: WorkspaceId;
+    projectId: ProjectId | null;
+    actor: AuditActorContext;
+    purpose: AiPurpose;
+    targetType: AiTargetType;
+    targetId: string;
+    prepared: PreparedGatewayExecution;
+    messages: readonly LlmChatMessage[];
+    maxTokens?: number;
+    temperature?: number;
+    responseFormatJson?: boolean;
+  }): Promise<
+    | { ok: true; llmResult: LlmChatCompletionResult }
+    | { ok: false; result: Extract<WorkUseCaseResult<never>, { ok: false }> }
+  > {
+    let apiKey: string | null = null;
+    if (input.prepared.settings.apiKeyEncrypted !== null) {
+      try {
+        apiKey = await deps.aiSecretCipher!.decrypt(
+          input.prepared.settings.apiKeyEncrypted,
+        );
+      } catch {
+        await recordFailedExecution({
+          workspaceId: input.workspaceId,
+          projectId: input.projectId,
+          actor: input.actor,
+          purpose: input.purpose,
+          model: input.prepared.model,
+          targetType: input.targetType,
+          targetId: input.targetId,
+          outcome: "failed",
+          errorCode: "AI_KEY_DECRYPT_FAILED",
+        });
+        return {
+          ok: false,
+          result: fail(503, "SERVICE_UNAVAILABLE", "error.ai.providerUnavailable"),
+        };
+      }
+    }
+
+    try {
+      const llmResult = await deps.llmGateway!.completeChat({
+        providerKind: input.prepared.settings.providerKind,
+        baseUrl: input.prepared.baseUrl,
+        apiKey,
+        model: input.prepared.model,
+        messages: input.messages,
+        timeoutMs: input.prepared.settings.timeoutMs,
+        maxTokens: input.maxTokens,
+        temperature: input.temperature,
+        responseFormatJson: input.responseFormatJson,
+        userTag: `${input.workspaceId}:${input.actor.userId ?? "system"}`,
+      });
+      return { ok: true, llmResult };
+    } catch (error) {
+      const code = extractLlmErrorCode(error);
+      const outcome: Exclude<AiExecutionOutcome, "succeeded"> =
+        code === "timeout" ? "timeout" : "failed";
+      const errorCode =
+        code === "timeout"
+          ? "AI_TIMEOUT"
+          : code === "rate_limited"
+            ? "AI_RATE_LIMITED"
+            : code === "auth_failed"
+              ? "AI_AUTH_FAILED"
+              : "AI_PROVIDER_ERROR";
+      await recordFailedExecution({
+        workspaceId: input.workspaceId,
+        projectId: input.projectId,
+        actor: input.actor,
+        purpose: input.purpose,
+        model: input.prepared.model,
+        targetType: input.targetType,
+        targetId: input.targetId,
+        outcome,
+        errorCode,
+      });
+      if (code === "rate_limited") {
+        return {
+          ok: false,
+          result: fail(429, "RATE_LIMITED", "error.ai.rateLimited"),
+        };
+      }
+      return {
+        ok: false,
+        result: fail(
+          503,
+          "SERVICE_UNAVAILABLE",
+          code === "timeout" ? "error.ai.timeout" : "error.ai.providerUnavailable",
+        ),
+      };
+    }
+  }
+
+  async function persistProposalAndExecution(input: {
+    workspaceId: WorkspaceId;
+    projectId: ProjectId | null;
+    actor: AuditActorContext;
+    purpose: AiPurpose;
+    targetType: AiTargetType;
+    targetId: string;
+    title: string;
+    contentObject: Record<string, unknown>;
+    llmResult: LlmChatCompletionResult;
+    createdNote?: AiCreatedNoteSummary | null;
+  }): Promise<AiGenerationResponse> {
+    const nowIso = deps.clock.now().toISOString();
+    const proposalId = deps.idGenerator.next("aip") as AiProposalId;
+    const executionId = deps.idGenerator.next("air") as AiExecutionId;
+    const savedNoteId = input.createdNote?.id ?? null;
+
+    const { proposal, execution } = await deps.uow.run(async (repos) => {
+      const createdProposal = await repos.ai.createProposal({
+        id: proposalId,
+        workspaceId: input.workspaceId,
+        projectId: input.projectId,
+        actorUserId: input.actor.userId!,
+        purpose: input.purpose,
+        sourceType: input.targetType,
+        sourceId: input.targetId,
+        title: input.title,
+        contentJson: JSON.stringify(input.contentObject),
+        status: savedNoteId ? "saved_as_note" : "pending",
+        savedNoteId,
+        createdAt: nowIso,
+      });
+
+      const createdExecution = await repos.ai.createExecutionLog({
+        id: executionId,
+        workspaceId: input.workspaceId,
+        projectId: input.projectId,
+        actorUserId: input.actor.userId!,
+        purpose: input.purpose,
+        model: input.llmResult.model,
+        targetType: input.targetType,
+        targetId: input.targetId,
+        outcome: "succeeded",
+        promptTokens: input.llmResult.promptTokens,
+        completionTokens: input.llmResult.completionTokens,
+        totalTokens: input.llmResult.totalTokens,
+        estimatedCostMicros: input.llmResult.estimatedCostMicros,
+        resultNoteId: savedNoteId,
+        resultProposalId: createdProposal.id,
+        errorCode: null,
+        createdAt: nowIso,
+      });
+
+      await appendAiOutbox(repos, {
+        workspaceId: input.workspaceId,
+        projectId: input.projectId,
+        eventType: "ai.execution.completed",
+        action: `ai.${input.purpose}`,
+        outcome: "succeeded",
+        actor: input.actor,
+        targetType: input.targetType,
+        targetId: input.targetId,
+        payload: {
+          executionId: createdExecution.id,
+          purpose: input.purpose,
+          model: input.llmResult.model,
+          targetType: input.targetType,
+          targetId: input.targetId,
+          totalTokens: input.llmResult.totalTokens,
+          estimatedCostMicros: input.llmResult.estimatedCostMicros,
+          resultNoteId: savedNoteId,
+          proposalId: createdProposal.id,
+          outcome: "succeeded",
+        },
+      });
+
+      return { proposal: createdProposal, execution: createdExecution };
+    });
+
+    return {
+      contractVersion: CONTRACT_VERSION,
+      execution: toExecutionDto(execution),
+      proposal: toProposalDto(proposal),
+      ...(input.createdNote ? { createdNote: input.createdNote } : {}),
+    };
+  }
+
+  async function listReadableProjectIdsInTx(
+    repos: TransactionRepositories,
+    userId: UserId,
+    workspaceId: WorkspaceId,
+  ): Promise<Set<ProjectId>> {
+    const projects = await repos.projects.listByWorkspace(workspaceId);
+    const allowed = new Set<ProjectId>();
+    for (const project of projects) {
+      const role = await resolveActorProjectRole(repos, userId, project);
+      if (canReadProject(role)) {
+        allowed.add(project.id);
+      }
+    }
+    return allowed;
+  }
+
+  return {
+    async getAiSettings(
+      actor: AuditActorContext,
+      workspaceIdRaw: string,
+    ): Promise<WorkUseCaseResult<WorkspaceAiSettingsResponse>> {
+      if (!actor.userId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      if (!isValidEntityId("wks", workspaceIdRaw)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      const workspaceId = workspaceIdRaw as WorkspaceId;
+      const actorUserId = actor.userId;
+
+      return runRead(async (repos) => {
+        const membership = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          actorUserId,
+        );
+        if (!membership) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        const settings = await repos.ai.findSettings(workspaceId);
+        const availability = toAvailabilityDto(workspaceId, settings);
+
+        if (membership.role !== "admin") {
+          return {
+            ok: true as const,
+            data: {
+              contractVersion: CONTRACT_VERSION,
+              isAdminView: false,
+              availability,
+            },
+          };
+        }
+
+        const now = deps.clock.now();
+        const wsSettings =
+          await repos.workspaceSettings.findByWorkspaceId(workspaceId);
+        const periodStartIso = computeMonthStartUtcIso(
+          now,
+          wsSettings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE,
+        );
+        const usageTotals = await repos.ai.getUsageTotalsSince(
+          workspaceId,
+          periodStartIso,
+        );
+
+        return {
+          ok: true as const,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            isAdminView: true,
+            settings: toSettingsDto(workspaceId, settings),
+            usage: {
+              periodStartIso,
+              totalTokens: usageTotals.totalTokens,
+              estimatedCostMicros: usageTotals.estimatedCostMicros,
+              executionCount: usageTotals.executionCount,
+            },
+            availability,
+          },
+        };
+      });
+    },
+
+    async updateAiSettings(
+      actor: AuditActorContext,
+      workspaceIdRaw: string,
+      rawInput: UpdateWorkspaceAiSettingsRequest | unknown,
+    ): Promise<WorkUseCaseResult<WorkspaceAiSettingsResponse>> {
+      if (!actor.userId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      if (!isValidEntityId("wks", workspaceIdRaw)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (!isPlainObject(rawInput)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      const workspaceId = workspaceIdRaw as WorkspaceId;
+      const actorUserId = actor.userId;
+
+      // Strict input validation before touching DB or crypto.
+      let enabledInput: boolean | undefined;
+      if (rawInput.enabled !== undefined) {
+        if (typeof rawInput.enabled !== "boolean") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        enabledInput = rawInput.enabled;
+      }
+
+      let providerKindInput: AiProviderKind | undefined;
+      if (rawInput.providerKind !== undefined) {
+        if (!isValidAiProviderKind(rawInput.providerKind)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        providerKindInput = rawInput.providerKind;
+      }
+
+      let baseUrlInput: string | null | undefined;
+      if (rawInput.baseUrl !== undefined) {
+        if (rawInput.baseUrl === null || rawInput.baseUrl === "") {
+          baseUrlInput = null;
+        } else {
+          const normalized = normalizeAiGatewayBaseUrl(rawInput.baseUrl);
+          if (!normalized) {
+            return fail(400, "VALIDATION_ERROR", "error.ai.invalidBaseUrl");
+          }
+          baseUrlInput = normalized;
+        }
+      }
+
+      let clearApiKey = false;
+      if (rawInput.clearApiKey !== undefined) {
+        if (typeof rawInput.clearApiKey !== "boolean") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        clearApiKey = rawInput.clearApiKey;
+      }
+
+      let rawApiKey: string | null | undefined;
+      if (rawInput.apiKey !== undefined) {
+        if (rawInput.apiKey === null) {
+          rawApiKey = null;
+        } else if (typeof rawInput.apiKey === "string") {
+          const trimmed = rawInput.apiKey.trim();
+          if (trimmed.length > 4096) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          rawApiKey = trimmed.length > 0 ? trimmed : null;
+        } else {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+      if (clearApiKey && typeof rawApiKey === "string") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      let modelsPatch: Partial<Record<AiPurpose, string | null>> | undefined;
+      if (rawInput.models !== undefined) {
+        if (!isPlainObject(rawInput.models)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        modelsPatch = {};
+        for (const [key, value] of Object.entries(rawInput.models)) {
+          if (!isValidAiPurpose(key)) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          if (value === null || value === "") {
+            modelsPatch[key] = null;
+          } else if (isValidAiModelName(value)) {
+            modelsPatch[key] = value.trim();
+          } else {
+            return fail(400, "VALIDATION_ERROR", "error.ai.invalidModel");
+          }
+        }
+      }
+
+      let monthlyBudgetMicrosInput: number | null | undefined;
+      if (rawInput.monthlyBudgetMicros !== undefined) {
+        if (rawInput.monthlyBudgetMicros === null) {
+          monthlyBudgetMicrosInput = null;
+        } else if (isValidAiBudgetMicros(rawInput.monthlyBudgetMicros)) {
+          monthlyBudgetMicrosInput = rawInput.monthlyBudgetMicros;
+        } else {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+
+      let monthlyTokenLimitInput: number | null | undefined;
+      if (rawInput.monthlyTokenLimit !== undefined) {
+        if (rawInput.monthlyTokenLimit === null) {
+          monthlyTokenLimitInput = null;
+        } else if (isValidAiTokenLimit(rawInput.monthlyTokenLimit)) {
+          monthlyTokenLimitInput = rawInput.monthlyTokenLimit;
+        } else {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+
+      let timeoutMsInput: number | undefined;
+      if (rawInput.timeoutMs !== undefined) {
+        if (!isValidAiTimeoutMs(rawInput.timeoutMs)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        timeoutMsInput = rawInput.timeoutMs;
+      }
+
+      // Phase 1: check membership + admin role before touching cipher.
+      const authCheck = await runRead(async (repos) => {
+        const membership = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          actorUserId,
+        );
+        if (!membership) {
+          return { kind: "not_found" as const };
+        }
+        if (membership.role !== "admin") {
+          return { kind: "forbidden" as const };
+        }
+        return { kind: "ok" as const };
+      });
+
+      if (authCheck.kind === "not_found") {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (authCheck.kind === "forbidden") {
+        await deps.uow.run(async (repos) => {
+          await appendAiOutbox(repos, {
+            workspaceId,
+            projectId: null,
+            eventType: "ai.settings.update.denied",
+            action: "ai.settings.update",
+            outcome: "denied",
+            actor,
+            targetType: "workspace",
+            targetId: workspaceId,
+            reasonCode: "FORBIDDEN",
+            payload: { workspaceId },
+          });
+        });
+        return fail(403, "FORBIDDEN", "error.forbidden");
+      }
+
+      // Phase 2: encrypt new API key strictly outside DB transaction.
+      let encryptedApiKeyToStore: string | null | undefined;
+      let apiKeyLast4ToStore: string | null | undefined;
+      if (clearApiKey || rawApiKey === null) {
+        encryptedApiKeyToStore = null;
+        apiKeyLast4ToStore = null;
+      } else if (typeof rawApiKey === "string") {
+        if (!deps.aiSecretCipher) {
+          return fail(
+            503,
+            "SERVICE_UNAVAILABLE",
+            "error.ai.cipherUnavailable",
+          );
+        }
+        encryptedApiKeyToStore = await deps.aiSecretCipher.encrypt(rawApiKey);
+        apiKeyLast4ToStore = extractApiKeyLast4(rawApiKey);
+      }
+
+      // Phase 3: atomic upsert + outbox audit.
+      return deps.uow.run(async (repos) => {
+        const membership = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          actorUserId,
+        );
+        if (!membership) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (membership.role !== "admin") {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const existing = await repos.ai.findSettings(workspaceId);
+        const nextEnabled = enabledInput ?? existing?.enabled ?? false;
+        const nextProviderKind =
+          providerKindInput ?? existing?.providerKind ?? "litellm";
+        const nextBaseUrl =
+          baseUrlInput !== undefined
+            ? baseUrlInput
+            : (existing?.baseUrl ?? null);
+        if (nextEnabled && !nextBaseUrl) {
+          return fail(400, "VALIDATION_ERROR", "error.ai.baseUrlRequired");
+        }
+
+        const nextModels: Partial<Record<AiPurpose, string>> = {
+          ...(existing?.models ?? {}),
+        };
+        if (modelsPatch) {
+          for (const [purpose, modelName] of Object.entries(modelsPatch) as Array<
+            [AiPurpose, string | null]
+          >) {
+            if (modelName === null) {
+              delete nextModels[purpose];
+            } else {
+              nextModels[purpose] = modelName;
+            }
+          }
+        }
+
+        const now = deps.clock.now();
+        const nowIso = now.toISOString();
+        const saved = await repos.ai.upsertSettings({
+          workspaceId,
+          enabled: nextEnabled,
+          providerKind: nextProviderKind,
+          baseUrl: nextBaseUrl,
+          apiKeyEncrypted:
+            encryptedApiKeyToStore !== undefined
+              ? encryptedApiKeyToStore
+              : (existing?.apiKeyEncrypted ?? null),
+          apiKeyLast4:
+            apiKeyLast4ToStore !== undefined
+              ? apiKeyLast4ToStore
+              : (existing?.apiKeyLast4 ?? null),
+          models: nextModels,
+          monthlyBudgetMicros:
+            monthlyBudgetMicrosInput !== undefined
+              ? monthlyBudgetMicrosInput
+              : (existing?.monthlyBudgetMicros ?? null),
+          monthlyTokenLimit:
+            monthlyTokenLimitInput !== undefined
+              ? monthlyTokenLimitInput
+              : (existing?.monthlyTokenLimit ?? null),
+          timeoutMs:
+            timeoutMsInput ?? existing?.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS,
+          updatedBy: actorUserId,
+          updatedAt: nowIso,
+        });
+
+        await appendAiOutbox(repos, {
+          workspaceId,
+          projectId: null,
+          eventType: "ai.settings.updated",
+          action: "ai.settings.update",
+          outcome: "succeeded",
+          actor,
+          targetType: "workspace",
+          targetId: workspaceId,
+          payload: {
+            workspaceId,
+            providerKind: saved.providerKind,
+            enabled: saved.enabled,
+            hasApiKey: saved.apiKeyEncrypted !== null,
+            configuredPurposeCount: listConfiguredPurposes(saved.models).length,
+          },
+        });
+
+        const wsSettings =
+          await repos.workspaceSettings.findByWorkspaceId(workspaceId);
+        const periodStartIso = computeMonthStartUtcIso(
+          now,
+          wsSettings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE,
+        );
+        const usageTotals = await repos.ai.getUsageTotalsSince(
+          workspaceId,
+          periodStartIso,
+        );
+
+        return {
+          ok: true as const,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            isAdminView: true,
+            settings: toSettingsDto(workspaceId, saved),
+            usage: {
+              periodStartIso,
+              totalTokens: usageTotals.totalTokens,
+              estimatedCostMicros: usageTotals.estimatedCostMicros,
+              executionCount: usageTotals.executionCount,
+            },
+            availability: toAvailabilityDto(workspaceId, saved),
+          },
+        };
+      });
+    },
+
+    async generateTaskSummary(
+      actor: AuditActorContext,
+      workspaceIdRaw: string,
+      rawInput: AiTaskSummaryRequest | unknown,
+    ): Promise<WorkUseCaseResult<AiGenerationResponse>> {
+      if (!actor.userId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      if (!isValidEntityId("wks", workspaceIdRaw)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        !isPlainObject(rawInput) ||
+        typeof rawInput.taskId !== "string" ||
+        !isValidEntityId("tsk", rawInput.taskId)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        rawInput.saveAsNewNote !== undefined &&
+        typeof rawInput.saveAsNewNote !== "boolean"
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        rawInput.instructions !== undefined &&
+        (typeof rawInput.instructions !== "string" ||
+          rawInput.instructions.trim().length > MAX_AI_USER_INSTRUCTION_CHARS)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      const workspaceId = workspaceIdRaw as WorkspaceId;
+      const actorUserId = actor.userId;
+      const taskId = rawInput.taskId as TaskPublicId;
+      const saveAsNewNote = rawInput.saveAsNewNote ?? true;
+      const instructions =
+        typeof rawInput.instructions === "string"
+          ? sanitizeAiText(rawInput.instructions, MAX_AI_USER_INSTRUCTION_CHARS)
+          : "";
+
+      if (saveAsNewNote && !deps.aiNoteCreator) {
+        return fail(503, "SERVICE_UNAVAILABLE", "error.ai.notConfigured");
+      }
+
+      // Tx 1: authorize task, extract non-attachment context, verify AI budget.
+      const prep = await deps.uow.run(async (repos) => {
+        const membership = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          actorUserId,
+        );
+        if (!membership) {
+          return {
+            ok: false as const,
+            result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
+          };
+        }
+
+        const task = await repos.tasks.findById(taskId);
+        if (!task || task.workspaceId !== workspaceId || task.deletedAt !== null) {
+          return {
+            ok: false as const,
+            result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
+          };
+        }
+
+        const effective = await resolveTaskEffectiveProject(repos, task);
+        if (!effective || effective.project.workspaceId !== workspaceId) {
+          return {
+            ok: false as const,
+            result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
+          };
+        }
+
+        const role = await resolveActorProjectRole(
+          repos,
+          actorUserId,
+          effective.project,
+        );
+        if (!canReadProject(role)) {
+          return {
+            ok: false as const,
+            result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
+          };
+        }
+        if (saveAsNewNote && !canWriteProjectTasks(role)) {
+          return {
+            ok: false as const,
+            result: fail<AiGenerationResponse>(403, "FORBIDDEN", "error.forbidden"),
+          };
+        }
+
+        const gate = await checkGatewayAndBudgetInTx(repos, {
+          workspaceId,
+          projectId: effective.project.id,
+          actor,
+          purpose: "task_summary",
+          targetType: "task",
+          targetId: task.id,
+        });
+        if (!gate.ok) {
+          return { ok: false as const, result: gate.result };
+        }
+
+        const status = task.statusId
+          ? await repos.statuses.findById(task.statusId)
+          : null;
+        const allComments = await repos.taskComments.listByTask(task.id);
+        const recentComments = allComments
+          .filter((comment) => comment.deletedAt === null)
+          .slice(-MAX_COMMENTS_FOR_SUMMARY)
+          .map((comment) => sanitizeAiText(comment.body, 800))
+          .filter(Boolean);
+
+        const safeTitle = sanitizeAiText(task.title, 300);
+        const safeDescription = sanitizeAiText(task.description, 6000);
+
+        return {
+          ok: true as const,
+          projectId: effective.project.id,
+          prepared: gate.prepared,
+          taskTitle: safeTitle,
+          statusName: status ? sanitizeAiText(status.name, 100) : "Unknown",
+          startOn: task.startOn,
+          dueOn: task.dueOn,
+          completedAt: task.completedAt,
+          description: safeDescription,
+          comments: recentComments,
+        };
+      });
+
+      if (!prep.ok) {
+        return prep.result;
+      }
+
+      const contextParts = [
+        `Task ID: ${taskId}`,
+        `Title: ${prep.taskTitle}`,
+        `Status: ${prep.statusName}`,
+        ...(prep.startOn ? [`Start Date: ${prep.startOn}`] : []),
+        ...(prep.dueOn ? [`Due Date: ${prep.dueOn}`] : []),
+        ...(prep.completedAt ? [`Completed At: ${prep.completedAt}`] : []),
+        `Description:\n${prep.description || "(empty)"}`,
+      ];
+      if (prep.comments.length > 0) {
+        contextParts.push(
+          `Recent Comments (${prep.comments.length}):\n${prep.comments
+            .map((body, idx) => `${idx + 1}. ${body}`)
+            .join("\n")}`,
+        );
+      }
+      if (instructions) {
+        contextParts.push(`Additional Instructions:\n${instructions}`);
+      }
+
+      const llmCall = await invokeLlmOutsideTx({
+        workspaceId,
+        projectId: prep.projectId,
+        actor,
+        purpose: "task_summary",
+        targetType: "task",
+        targetId: taskId,
+        prepared: prep.prepared,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You summarize a single project task for a team workspace. Output concise, factual plain text covering current state, key discussion points, and concrete next actions. Never invent information not present in the task.",
+          },
+          {
+            role: "user",
+            content: clampPromptText(contextParts.join("\n\n")),
+          },
+        ],
+        temperature: 0.2,
+      });
+      if (!llmCall.ok) {
+        return llmCall.result;
+      }
+
+      const summaryText = sanitizeAiText(
+        llmCall.llmResult.content,
+        MAX_AI_RESPONSE_CHARS,
+      );
+      const noteTitle = `Summary: ${prep.taskTitle}`.slice(0, MAX_NOTE_TITLE_CHARS);
+
+      let createdNote: AiCreatedNoteSummary | null = null;
+      if (saveAsNewNote && deps.aiNoteCreator) {
+        const noteResult = await deps.aiNoteCreator.createPlainTextNote({
+          actor,
+          workspaceId,
+          projectId: prep.projectId,
+          title: noteTitle,
+          paragraphs: splitParagraphs(summaryText),
+        });
+        if (!noteResult.ok) {
+          return fail(
+            noteResult.status === 413 ? 422 : noteResult.status,
+            noteResult.status === 403
+              ? "FORBIDDEN"
+              : noteResult.status === 404
+                ? "NOT_FOUND"
+                : "VALIDATION_ERROR",
+            noteResult.messageKey,
+          );
+        }
+        createdNote = noteResult.note;
+      }
+
+      const response = await persistProposalAndExecution({
+        workspaceId,
+        projectId: prep.projectId,
+        actor,
+        purpose: "task_summary",
+        targetType: "task",
+        targetId: taskId,
+        title: noteTitle,
+        contentObject: {
+          taskId,
+          summary: summaryText,
+        },
+        llmResult: llmCall.llmResult,
+        createdNote,
+      });
+
+      return { ok: true, data: response };
+    },
+
+    async generateNoteDraft(
+      actor: AuditActorContext,
+      workspaceIdRaw: string,
+      rawInput: AiNoteDraftRequest | unknown,
+    ): Promise<WorkUseCaseResult<AiGenerationResponse>> {
+      if (!actor.userId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      if (!isValidEntityId("wks", workspaceIdRaw)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (!isPlainObject(rawInput) || typeof rawInput.prompt !== "string") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const userPrompt = sanitizeAiText(
+        rawInput.prompt,
+        MAX_AI_USER_INSTRUCTION_CHARS,
+      );
+      if (!userPrompt) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      let projectId: ProjectId | null = null;
+      if (rawInput.projectId !== undefined && rawInput.projectId !== null) {
+        if (
+          typeof rawInput.projectId !== "string" ||
+          !isValidEntityId("prj", rawInput.projectId)
+        ) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        projectId = rawInput.projectId as ProjectId;
+      }
+
+      let requestedTitle = "";
+      if (rawInput.title !== undefined) {
+        if (typeof rawInput.title !== "string") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        requestedTitle = sanitizeAiText(rawInput.title, MAX_NOTE_TITLE_CHARS);
+      }
+
+      if (
+        rawInput.saveAsNewNote !== undefined &&
+        typeof rawInput.saveAsNewNote !== "boolean"
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const saveAsNewNote = rawInput.saveAsNewNote ?? true;
+
+      const sourceTaskIds: TaskPublicId[] = [];
+      if (rawInput.sourceTaskIds !== undefined) {
+        if (
+          !Array.isArray(rawInput.sourceTaskIds) ||
+          rawInput.sourceTaskIds.length > MAX_SOURCE_TASKS
+        ) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        for (const id of rawInput.sourceTaskIds) {
+          if (typeof id !== "string" || !isValidEntityId("tsk", id)) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          if (!sourceTaskIds.includes(id as TaskPublicId)) {
+            sourceTaskIds.push(id as TaskPublicId);
+          }
+        }
+      }
+
+      const sourceNoteIds: NoteId[] = [];
+      if (rawInput.sourceNoteIds !== undefined) {
+        if (
+          !Array.isArray(rawInput.sourceNoteIds) ||
+          rawInput.sourceNoteIds.length > MAX_SOURCE_NOTES
+        ) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        for (const id of rawInput.sourceNoteIds) {
+          if (typeof id !== "string" || !isValidEntityId("not", id)) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          if (!sourceNoteIds.includes(id as NoteId)) {
+            sourceNoteIds.push(id as NoteId);
+          }
+        }
+      }
+
+      if (saveAsNewNote && !deps.aiNoteCreator) {
+        return fail(503, "SERVICE_UNAVAILABLE", "error.ai.notConfigured");
+      }
+
+      const workspaceId = workspaceIdRaw as WorkspaceId;
+      const actorUserId = actor.userId;
+
+      // Tx 1: verify target scope AND every single source task/note permission!
+      const prep = await deps.uow.run(async (repos) => {
+        const membership = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          actorUserId,
+        );
+        if (!membership) {
+          return {
+            ok: false as const,
+            result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
+          };
+        }
+
+        if (projectId !== null) {
+          const project = await repos.projects.findById(projectId);
+          if (!project || project.workspaceId !== workspaceId) {
+            return {
+              ok: false as const,
+              result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
+            };
+          }
+          const role = await resolveActorProjectRole(repos, actorUserId, project);
+          if (!canReadProject(role)) {
+            return {
+              ok: false as const,
+              result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
+            };
+          }
+          if (saveAsNewNote && !canWriteProjectTasks(role)) {
+            return {
+              ok: false as const,
+              result: fail<AiGenerationResponse>(403, "FORBIDDEN", "error.forbidden"),
+            };
+          }
+        } else if (
+          saveAsNewNote &&
+          membership.role !== "admin" &&
+          membership.role !== "member"
+        ) {
+          return {
+            ok: false as const,
+            result: fail<AiGenerationResponse>(403, "FORBIDDEN", "error.forbidden"),
+          };
+        }
+
+        const taskSnippets: string[] = [];
+        for (const sourceTaskId of sourceTaskIds) {
+          const task = await repos.tasks.findById(sourceTaskId);
+          if (!task || task.workspaceId !== workspaceId || task.deletedAt !== null) {
+            return {
+              ok: false as const,
+              result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
+            };
+          }
+          const effective = await resolveTaskEffectiveProject(repos, task);
+          if (!effective || effective.project.workspaceId !== workspaceId) {
+            return {
+              ok: false as const,
+              result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
+            };
+          }
+          const role = await resolveActorProjectRole(
+            repos,
+            actorUserId,
+            effective.project,
+          );
+          if (!canReadProject(role)) {
+            return {
+              ok: false as const,
+              result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
+            };
+          }
+          taskSnippets.push(
+            `[Task ${task.id}] ${sanitizeAiText(task.title, 200)}\n${sanitizeAiText(task.description, 1500)}`,
+          );
+        }
+
+        const noteSnippets: string[] = [];
+        for (const sourceNoteId of sourceNoteIds) {
+          const note = await repos.notes.findById(sourceNoteId);
+          if (!note || note.workspaceId !== workspaceId || note.deletedAt !== null) {
+            return {
+              ok: false as const,
+              result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
+            };
+          }
+          if (note.projectId !== null) {
+            const noteProject = await repos.projects.findById(note.projectId);
+            if (!noteProject || noteProject.workspaceId !== workspaceId) {
+              return {
+                ok: false as const,
+                result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
+              };
+            }
+            const role = await resolveActorProjectRole(
+              repos,
+              actorUserId,
+              noteProject,
+            );
+            if (!canReadProject(role)) {
+              return {
+                ok: false as const,
+                result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
+              };
+            }
+          }
+          noteSnippets.push(
+            `[Note ${note.id}] ${sanitizeAiText(note.title, 200)}\n${sanitizeAiText(note.searchText, 2000)}`,
+          );
+        }
+
+        const targetType: AiTargetType =
+          sourceNoteIds.length === 1 && sourceTaskIds.length === 0
+            ? "note"
+            : projectId !== null
+              ? "project"
+              : "workspace";
+        const targetId =
+          targetType === "note"
+            ? sourceNoteIds[0]!
+            : (projectId ?? workspaceId);
+
+        const gate = await checkGatewayAndBudgetInTx(repos, {
+          workspaceId,
+          projectId,
+          actor,
+          purpose: "note_draft",
+          targetType,
+          targetId,
+        });
+        if (!gate.ok) {
+          return { ok: false as const, result: gate.result };
+        }
+
+        return {
+          ok: true as const,
+          prepared: gate.prepared,
+          targetType,
+          targetId,
+          taskSnippets,
+          noteSnippets,
+        };
+      });
+
+      if (!prep.ok) {
+        return prep.result;
+      }
+
+      const contextSections = [`Draft Request:\n${userPrompt}`];
+      if (requestedTitle) {
+        contextSections.push(`Desired Title: ${requestedTitle}`);
+      }
+      if (prep.taskSnippets.length > 0) {
+        contextSections.push(
+          `Reference Tasks:\n${prep.taskSnippets.join("\n\n")}`,
+        );
+      }
+      if (prep.noteSnippets.length > 0) {
+        contextSections.push(
+          `Reference Notes:\n${prep.noteSnippets.join("\n\n")}`,
+        );
+      }
+
+      const llmCall = await invokeLlmOutsideTx({
+        workspaceId,
+        projectId,
+        actor,
+        purpose: "note_draft",
+        targetType: prep.targetType,
+        targetId: prep.targetId,
+        prepared: prep.prepared,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You draft a new workspace note in clean plain text paragraphs. Use only the provided request and reference items. Do not fabricate links, attachments, or credentials.",
+          },
+          {
+            role: "user",
+            content: clampPromptText(contextSections.join("\n\n")),
+          },
+        ],
+        temperature: 0.3,
+      });
+      if (!llmCall.ok) {
+        return llmCall.result;
+      }
+
+      const draftBody = sanitizeAiText(
+        llmCall.llmResult.content,
+        MAX_AI_RESPONSE_CHARS,
+      );
+      const noteTitle = (
+        requestedTitle || `Draft: ${userPrompt.slice(0, 80)}`
+      ).slice(0, MAX_NOTE_TITLE_CHARS);
+
+      let createdNote: AiCreatedNoteSummary | null = null;
+      if (saveAsNewNote && deps.aiNoteCreator) {
+        const noteResult = await deps.aiNoteCreator.createPlainTextNote({
+          actor,
+          workspaceId,
+          projectId,
+          title: noteTitle,
+          paragraphs: splitParagraphs(draftBody),
+        });
+        if (!noteResult.ok) {
+          return fail(
+            noteResult.status === 413 ? 422 : noteResult.status,
+            noteResult.status === 403
+              ? "FORBIDDEN"
+              : noteResult.status === 404
+                ? "NOT_FOUND"
+                : "VALIDATION_ERROR",
+            noteResult.messageKey,
+          );
+        }
+        createdNote = noteResult.note;
+      }
+
+      const response = await persistProposalAndExecution({
+        workspaceId,
+        projectId,
+        actor,
+        purpose: "note_draft",
+        targetType: prep.targetType,
+        targetId: prep.targetId,
+        title: noteTitle,
+        contentObject: {
+          title: noteTitle,
+          body: draftBody,
+          sourceTaskIds,
+          sourceNoteIds,
+        },
+        llmResult: llmCall.llmResult,
+        createdNote,
+      });
+
+      return { ok: true, data: response };
+    },
+
+    async generateSearchAssist(
+      actor: AuditActorContext,
+      workspaceIdRaw: string,
+      rawInput: AiSearchAssistRequest | unknown,
+    ): Promise<WorkUseCaseResult<AiGenerationResponse>> {
+      if (!actor.userId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      if (!isValidEntityId("wks", workspaceIdRaw)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (!isPlainObject(rawInput) || typeof rawInput.query !== "string") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const query = sanitizeAiText(rawInput.query, MAX_SEARCH_QUERY_CHARS);
+      if (!query) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      let projectId: ProjectId | null = null;
+      if (rawInput.projectId !== undefined && rawInput.projectId !== null) {
+        if (
+          typeof rawInput.projectId !== "string" ||
+          !isValidEntityId("prj", rawInput.projectId)
+        ) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        projectId = rawInput.projectId as ProjectId;
+      }
+
+      const workspaceId = workspaceIdRaw as WorkspaceId;
+      const actorUserId = actor.userId;
+
+      // Tx 1: collect strictly permission-filtered search candidates!
+      const prep = await deps.uow.run(async (repos) => {
+        const membership = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          actorUserId,
+        );
+        if (!membership) {
+          return {
+            ok: false as const,
+            result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
+          };
+        }
+
+        const readableProjects: ProjectRecord[] = [];
+        const allProjects = await repos.projects.listByWorkspace(workspaceId);
+        for (const project of allProjects) {
+          const role = await resolveActorProjectRole(repos, actorUserId, project);
+          if (canReadProject(role)) {
+            readableProjects.push(project);
+          }
+        }
+        const readableProjectIdSet = new Set<ProjectId>(
+          readableProjects.map((project) => project.id),
+        );
+
+        if (projectId !== null && !readableProjectIdSet.has(projectId)) {
+          return {
+            ok: false as const,
+            result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
+          };
+        }
+
+        const targetType: AiTargetType = projectId ? "project" : "workspace";
+        const targetId = projectId ?? workspaceId;
+
+        const gate = await checkGatewayAndBudgetInTx(repos, {
+          workspaceId,
+          projectId,
+          actor,
+          purpose: "search_assist",
+          targetType,
+          targetId,
+        });
+        if (!gate.ok) {
+          return { ok: false as const, result: gate.result };
+        }
+
+        const scopedProjectIds =
+          projectId !== null
+            ? [projectId]
+            : readableProjects.map((project) => project.id);
+
+        const citations: Array<{
+          entityType: "task" | "note";
+          id: string;
+          projectId: ProjectId | null;
+          title: string;
+          excerpt: string;
+        }> = [];
+
+        if (scopedProjectIds.length > 0) {
+          const rawTasks: TaskRecord[] = await repos.tasks.searchInWorkspace({
+            workspaceId,
+            allowedProjectIds: scopedProjectIds,
+            query,
+            limit: MAX_SEARCH_CANDIDATES,
+            orderByMatchRank: true,
+          });
+          for (const task of rawTasks) {
+            if (task.deletedAt !== null || task.workspaceId !== workspaceId) {
+              continue;
+            }
+            const effective = await resolveTaskEffectiveProject(repos, task);
+            if (
+              !effective ||
+              !readableProjectIdSet.has(effective.project.id) ||
+              (projectId !== null && effective.project.id !== projectId)
+            ) {
+              continue;
+            }
+            citations.push({
+              entityType: "task",
+              id: task.id,
+              projectId: effective.project.id,
+              title: sanitizeAiText(task.title, 200),
+              excerpt: sanitizeAiText(task.description || task.title, 600),
+            });
+          }
+        }
+
+        const rawNotes: NoteRecord[] = await repos.notes.searchVisible({
+          workspaceId,
+          allowedProjectIds: scopedProjectIds,
+          ...(projectId !== null ? { projectId } : {}),
+          query,
+          limit: MAX_SEARCH_CANDIDATES,
+          orderByMatchRank: true,
+        });
+        for (const note of rawNotes) {
+          if (note.deletedAt !== null || note.workspaceId !== workspaceId) {
+            continue;
+          }
+          if (note.projectId !== null && !readableProjectIdSet.has(note.projectId)) {
+            continue;
+          }
+          if (projectId !== null && note.projectId !== projectId) {
+            continue;
+          }
+          citations.push({
+            entityType: "note",
+            id: note.id,
+            projectId: note.projectId,
+            title: sanitizeAiText(note.title, 200),
+            excerpt: sanitizeAiText(note.searchText || note.title, 600),
+          });
+        }
+
+        return {
+          ok: true as const,
+          prepared: gate.prepared,
+          targetType,
+          targetId,
+          citations: citations.slice(0, MAX_SEARCH_CANDIDATES),
+        };
+      });
+
+      if (!prep.ok) {
+        return prep.result;
+      }
+
+      const candidateBlock =
+        prep.citations.length === 0
+          ? "(No matching authorized tasks or notes were found.)"
+          : prep.citations
+              .map(
+                (item, index) =>
+                  `${index + 1}. [${item.entityType}:${item.id}] ${item.title}\n${item.excerpt}`,
+              )
+              .join("\n\n");
+
+      const llmCall = await invokeLlmOutsideTx({
+        workspaceId,
+        projectId,
+        actor,
+        purpose: "search_assist",
+        targetType: prep.targetType,
+        targetId: prep.targetId,
+        prepared: prep.prepared,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You answer workspace search questions strictly using the provided authorized candidate items. Cite item IDs when relevant. If the candidates do not answer the question, state that clearly.",
+          },
+          {
+            role: "user",
+            content: clampPromptText(
+              `Question / Query:\n${query}\n\nAuthorized Search Candidates:\n${candidateBlock}`,
+            ),
+          },
+        ],
+        temperature: 0.2,
+      });
+      if (!llmCall.ok) {
+        return llmCall.result;
+      }
+
+      const answer = sanitizeAiText(
+        llmCall.llmResult.content,
+        MAX_AI_RESPONSE_CHARS,
+      );
+      const proposalTitle = `Search Assist: ${query}`.slice(
+        0,
+        MAX_NOTE_TITLE_CHARS,
+      );
+
+      const response = await persistProposalAndExecution({
+        workspaceId,
+        projectId,
+        actor,
+        purpose: "search_assist",
+        targetType: prep.targetType,
+        targetId: prep.targetId,
+        title: proposalTitle,
+        contentObject: {
+          query,
+          answer,
+          citations: prep.citations.map(({ entityType, id, projectId: pid, title }) => ({
+            entityType,
+            id,
+            projectId: pid,
+            title,
+          })),
+        },
+        llmResult: llmCall.llmResult,
+        createdNote: null,
+      });
+
+      return { ok: true, data: response };
+    },
+
+    async generateAutomationRuleDraft(
+      actor: AuditActorContext,
+      workspaceIdRaw: string,
+      rawInput: AiAutomationRuleDraftRequest | unknown,
+    ): Promise<WorkUseCaseResult<AiGenerationResponse>> {
+      if (!actor.userId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      if (!isValidEntityId("wks", workspaceIdRaw)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        !isPlainObject(rawInput) ||
+        typeof rawInput.projectId !== "string" ||
+        !isValidEntityId("prj", rawInput.projectId) ||
+        typeof rawInput.prompt !== "string"
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const userPrompt = sanitizeAiText(
+        rawInput.prompt,
+        MAX_AI_USER_INSTRUCTION_CHARS,
+      );
+      if (!userPrompt) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      const workspaceId = workspaceIdRaw as WorkspaceId;
+      const projectId = rawInput.projectId as ProjectId;
+      const actorUserId = actor.userId;
+
+      // Tx 1: require project manage permission + load statuses + check budget.
+      const prep = await deps.uow.run(async (repos) => {
+        const membership = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          actorUserId,
+        );
+        if (!membership) {
+          return {
+            ok: false as const,
+            result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
+          };
+        }
+
+        const project = await repos.projects.findById(projectId);
+        if (!project || project.workspaceId !== workspaceId) {
+          return {
+            ok: false as const,
+            result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
+          };
+        }
+
+        const role = await resolveActorProjectRole(repos, actorUserId, project);
+        if (!canReadProject(role)) {
+          return {
+            ok: false as const,
+            result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
+          };
+        }
+        if (!canManageProject(role)) {
+          return {
+            ok: false as const,
+            result: fail<AiGenerationResponse>(403, "FORBIDDEN", "error.forbidden"),
+          };
+        }
+
+        const gate = await checkGatewayAndBudgetInTx(repos, {
+          workspaceId,
+          projectId,
+          actor,
+          purpose: "automation_rule_draft",
+          targetType: "project",
+          targetId: projectId,
+        });
+        if (!gate.ok) {
+          return { ok: false as const, result: gate.result };
+        }
+
+        const statuses: ProjectStatusRecord[] =
+          await repos.statuses.listByProject(projectId);
+
+        return {
+          ok: true as const,
+          prepared: gate.prepared,
+          projectName: sanitizeAiText(project.name, 120),
+          statuses: statuses.map((status) => ({
+            id: status.id,
+            name: sanitizeAiText(status.name, 80),
+            category: status.category,
+          })),
+        };
+      });
+
+      if (!prep.ok) {
+        return prep.result;
+      }
+
+      const statusListText = prep.statuses
+        .map((s) => `- ${s.id}: ${s.name} (${s.category})`)
+        .join("\n");
+
+      const llmCall = await invokeLlmOutsideTx({
+        workspaceId,
+        projectId,
+        actor,
+        purpose: "automation_rule_draft",
+        targetType: "project",
+        targetId: projectId,
+        prepared: prep.prepared,
+        responseFormatJson: true,
+        temperature: 0.1,
+        messages: [
+          {
+            role: "system",
+            content: [
+              "You draft a Prood automation rule as strict JSON with keys `name` (string) and `definition` (object).",
+              "Allowed triggers (`when`): `task.created`, `status.changed`, `assignee.changed`, or `manual` (optional `from`, `to` string|null).",
+              "Required primary `action`: `{ \"field\": \"statusId\"|\"assigneeId\", \"value\": \"<id>\"|null }`.",
+              "Optional `extraActions` array items:",
+              '- `{ "type": "add_comment", "body": "<text>" }`',
+              '- `{ "type": "create_subtask", "title": "<text>", "statusId"?: "<id>" }`',
+              '- `{ "type": "create_note", "title": "<text>", "body": "<text>" }`',
+              "Use ONLY status IDs from the provided project status list. Output ONLY valid JSON.",
+            ].join("\n"),
+          },
+          {
+            role: "user",
+            content: clampPromptText(
+              `Project: ${prep.projectName} (${projectId})\nAvailable Statuses:\n${statusListText}\n\nRule Request:\n${userPrompt}`,
+            ),
+          },
+        ],
+      });
+      if (!llmCall.ok) {
+        return llmCall.result;
+      }
+
+      // Strictly validate generated JSON against Prood's closed rule & Draflow vocabulary.
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(stripJsonCodeFences(llmCall.llmResult.content));
+      } catch {
+        parsedJson = null;
+      }
+
+      let draftName = `Draft Rule: ${userPrompt.slice(0, 60)}`;
+      let candidateDefinition: unknown = null;
+      if (isPlainObject(parsedJson)) {
+        if (typeof parsedJson.name === "string" && parsedJson.name.trim()) {
+          draftName = sanitizeAiText(parsedJson.name, 120);
+        }
+        candidateDefinition =
+          parsedJson.definition !== undefined ? parsedJson.definition : parsedJson;
+      }
+
+      const validatedRule = parseRule(candidateDefinition);
+      const validStatusIds = new Set<StatusId>(prep.statuses.map((s) => s.id));
+      let referencesValid = validatedRule !== null;
+
+      if (validatedRule) {
+        for (const statusId of collectRuleStatusIds(validatedRule)) {
+          if (!validStatusIds.has(statusId as StatusId)) {
+            referencesValid = false;
+            break;
+          }
+        }
+      }
+
+      if (validatedRule && referencesValid) {
+        const referencedUserIds = collectRuleUserIds(validatedRule);
+        if (referencedUserIds.length > 0) {
+          const usersReadable = await runRead(async (repos) => {
+            const project = await repos.projects.findById(projectId);
+            if (!project) return false;
+            for (const uid of referencedUserIds) {
+              if (!isValidEntityId("usr", uid)) return false;
+              const role = await resolveActorProjectRole(
+                repos,
+                uid as UserId,
+                project,
+              );
+              if (!canReadProject(role)) return false;
+            }
+            return true;
+          });
+          if (!usersReadable) {
+            referencesValid = false;
+          }
+        }
+      }
+
+      if (!validatedRule || !referencesValid) {
+        await recordFailedExecution({
+          workspaceId,
+          projectId,
+          actor,
+          purpose: "automation_rule_draft",
+          model: llmCall.llmResult.model,
+          targetType: "project",
+          targetId: projectId,
+          outcome: "failed",
+          errorCode: "INVALID_AI_RULE_DRAFT",
+          promptTokens: llmCall.llmResult.promptTokens,
+          completionTokens: llmCall.llmResult.completionTokens,
+          totalTokens: llmCall.llmResult.totalTokens,
+          estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
+        });
+        return fail(422, "VALIDATION_ERROR", "error.ai.invalidRuleDraft");
+      }
+
+      let workflowPreview: unknown;
+      try {
+        const compiled = compileRuleToDraflowWorkflow({
+          workspaceId,
+          projectId,
+          ruleId: "draft_preview",
+          definition: validatedRule,
+        });
+        const check = inspectDraflowWorkflowConstraints(compiled);
+        if (!check.valid) {
+          throw new Error("Compiled draft violated Draflow workflow constraints");
+        }
+        workflowPreview = compiled;
+      } catch {
+        await recordFailedExecution({
+          workspaceId,
+          projectId,
+          actor,
+          purpose: "automation_rule_draft",
+          model: llmCall.llmResult.model,
+          targetType: "project",
+          targetId: projectId,
+          outcome: "failed",
+          errorCode: "INVALID_AI_RULE_DRAFT",
+          promptTokens: llmCall.llmResult.promptTokens,
+          completionTokens: llmCall.llmResult.completionTokens,
+          totalTokens: llmCall.llmResult.totalTokens,
+          estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
+        });
+        return fail(422, "VALIDATION_ERROR", "error.ai.invalidRuleDraft");
+      }
+
+      // Strictly uncommitted proposal: NEVER writes to `automation_rules`!
+      const response = await persistProposalAndExecution({
+        workspaceId,
+        projectId,
+        actor,
+        purpose: "automation_rule_draft",
+        targetType: "project",
+        targetId: projectId,
+        title: draftName,
+        contentObject: {
+          name: draftName,
+          definition: validatedRule,
+          workflowPreview,
+          committed: false,
+        },
+        llmResult: llmCall.llmResult,
+        createdNote: null,
+      });
+
+      return { ok: true, data: response };
+    },
+
+    async listAiProposals(
+      actor: AuditActorContext,
+      workspaceIdRaw: string,
+      options: { limit?: number } = {},
+    ): Promise<WorkUseCaseResult<AiProposalListResponse>> {
+      if (!actor.userId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      if (!isValidEntityId("wks", workspaceIdRaw)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      const workspaceId = workspaceIdRaw as WorkspaceId;
+      const actorUserId = actor.userId;
+
+      return runRead(async (repos) => {
+        const membership = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          actorUserId,
+        );
+        if (!membership) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        const readableProjects = await listReadableProjectIdsInTx(
+          repos,
+          actorUserId,
+          workspaceId,
+        );
+        const rows = await repos.ai.listProposals({
+          workspaceId,
+          actorUserId,
+          limit: options.limit,
+        });
+        const visible = rows.filter(
+          (row) => row.projectId === null || readableProjects.has(row.projectId),
+        );
+
+        return {
+          ok: true as const,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            proposals: visible.map(toProposalDto),
+          },
+        };
+      });
+    },
+
+    async listAiExecutions(
+      actor: AuditActorContext,
+      workspaceIdRaw: string,
+      options: { limit?: number } = {},
+    ): Promise<WorkUseCaseResult<AiExecutionLogListResponse>> {
+      if (!actor.userId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      if (!isValidEntityId("wks", workspaceIdRaw)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      const workspaceId = workspaceIdRaw as WorkspaceId;
+      const actorUserId = actor.userId;
+
+      return runRead(async (repos) => {
+        const membership = await repos.memberships.findByWorkspaceAndUser(
+          workspaceId,
+          actorUserId,
+        );
+        if (!membership) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        const isAdmin = membership.role === "admin";
+        const rows = await repos.ai.listExecutionLogs({
+          workspaceId,
+          ...(isAdmin ? {} : { actorUserId }),
+          limit: options.limit,
+        });
+
+        let visible = rows;
+        if (!isAdmin) {
+          const readableProjects = await listReadableProjectIdsInTx(
+            repos,
+            actorUserId,
+            workspaceId,
+          );
+          visible = rows.filter(
+            (row) =>
+              row.projectId === null || readableProjects.has(row.projectId),
+          );
+        }
+
+        return {
+          ok: true as const,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            executions: visible.map(toExecutionDto),
+          },
+        };
+      });
+    },
+  };
+}
+
+export type AiUseCases = ReturnType<typeof createAiUseCases>;

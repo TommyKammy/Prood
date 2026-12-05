@@ -45,10 +45,13 @@ export type ApiErrorCode =
   | "PAYLOAD_TOO_LARGE"
   | "INVALID_NOTE_MEDIA_REFERENCE"
   | "HTTP_GRANT_DRIFT"
+  | "BUDGET_EXCEEDED"
+  | "RATE_LIMITED"
   | "INTERNAL_ERROR"
   | "SERVICE_UNAVAILABLE"
   | "AUDIT_UNAVAILABLE";
 
+export * from "./ai.js";
 export * from "./attachments.js";
 export * from "./audit.js";
 export * from "./collaboration.js";

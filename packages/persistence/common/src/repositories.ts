@@ -1,5 +1,10 @@
 import { sql, type Kysely, type Transaction } from "kysely";
 import type {
+  AiExecutionLogRecord,
+  AiProposalRecord,
+  AiRepository,
+  AiTargetType,
+  AiUsageTotals,
   AppendOutboxEventInput,
   AppendRealtimeEventInput,
   ApprovalCommandResultRecord,
@@ -19,6 +24,8 @@ import type {
   BootstrapTokenRepository,
   CancelTaskApprovalResult,
   ClaimOutboxInput,
+  CreateAiExecutionLogInput,
+  CreateAiProposalInput,
   CreateApprovalCommandResultInput,
   CreateApprovalOperationChangeInput,
   CreateApprovalOperationInput,
@@ -134,6 +141,7 @@ import type {
   UpsertNotificationPreferencesInput,
   UpsertProjectMembershipInput,
   UpsertUserUiPreferencesInput,
+  UpsertWorkspaceAiSettingsInput,
   UpsertWorkspaceSettingsInput,
   UserNotificationPreferencesRecord,
   UserRecord,
@@ -146,6 +154,7 @@ import type {
   WorkflowCommandResultRecord,
   WorkflowDeliveryRecord,
   WorkflowDeliveryRepository,
+  WorkspaceAiSettingsRecord,
   WorkspaceInvitationRecord,
   WorkspaceInvitationRepository,
   WorkspaceMembershipRecord,
@@ -177,6 +186,13 @@ import {
   TASK_COMPLETION_FILTERS,
   TASK_DUE_BUCKETS,
   type ActorType,
+  type AiExecutionId,
+  type AiExecutionOutcome,
+  type AiModelsConfig,
+  type AiProposalId,
+  type AiProposalStatus,
+  type AiProviderKind,
+  type AiPurpose,
   type ApprovalOperationId,
   type ApprovalOperationState,
   type ApprovalSnapshotId,
@@ -239,6 +255,8 @@ import {
   type WorkspaceRole,
 } from "@prood/domain";
 import type {
+  AiExecutionLogTable,
+  AiProposalTable,
   ApprovalCommandResultTable,
   ApprovalOperationChangeTable,
   ApprovalOperationTable,
@@ -270,6 +288,7 @@ import type {
   TaskTable,
   UserTable,
   UserUiPreferencesTable,
+  WorkspaceAiSettingsTable,
   WorkspaceInvitationTable,
   WorkspaceMembershipTable,
   WorkspaceSettingsTable,
@@ -10263,11 +10282,331 @@ export function createKyselyRepositories(
     },
   };
 
+  function parseAiModelsJson(raw: string): AiModelsConfig {
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+    const obj =
+      parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    const out: Partial<Record<AiPurpose, string>> = {};
+    for (const key of [
+      "task_summary",
+      "note_draft",
+      "search_assist",
+      "automation_rule_draft",
+    ] as const) {
+      const value = obj[key];
+      if (typeof value === "string" && value.trim().length > 0) {
+        out[key] = value.trim();
+      }
+    }
+    return out;
+  }
+
+  function toNullableNumber(value: number | string | null | undefined): number | null {
+    if (value === null || value === undefined) {
+      return null;
+    }
+    const parsed = typeof value === "number" ? value : Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  function mapWorkspaceAiSettingsRow(
+    row: WorkspaceAiSettingsTable,
+  ): WorkspaceAiSettingsRecord {
+    return {
+      workspaceId: row.workspace_id as WorkspaceId,
+      enabled: Number(row.enabled) === 1,
+      providerKind: row.provider_kind as AiProviderKind,
+      baseUrl: row.base_url,
+      apiKeyEncrypted: row.api_key_encrypted,
+      apiKeyLast4: row.api_key_last4,
+      models: parseAiModelsJson(row.models_json),
+      monthlyBudgetMicros: toNullableNumber(row.monthly_budget_micros),
+      monthlyTokenLimit: toNullableNumber(row.monthly_token_limit),
+      timeoutMs: Number(row.timeout_ms),
+      updatedBy: (row.updated_by as UserId | null) ?? null,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  function mapAiProposalRow(row: AiProposalTable): AiProposalRecord {
+    return {
+      id: row.id as AiProposalId,
+      workspaceId: row.workspace_id as WorkspaceId,
+      projectId: (row.project_id as ProjectId | null) ?? null,
+      actorUserId: row.actor_user_id as UserId,
+      purpose: row.purpose as AiPurpose,
+      sourceType: row.source_type as AiTargetType,
+      sourceId: row.source_id,
+      title: row.title,
+      contentJson: row.content_json,
+      status: row.status as AiProposalStatus,
+      savedNoteId: (row.saved_note_id as NoteId | null) ?? null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  function mapAiExecutionLogRow(row: AiExecutionLogTable): AiExecutionLogRecord {
+    return {
+      id: row.id as AiExecutionId,
+      workspaceId: row.workspace_id as WorkspaceId,
+      projectId: (row.project_id as ProjectId | null) ?? null,
+      actorUserId: row.actor_user_id as UserId,
+      purpose: row.purpose as AiPurpose,
+      model: row.model,
+      targetType: row.target_type as AiTargetType,
+      targetId: row.target_id,
+      outcome: row.outcome as AiExecutionOutcome,
+      promptTokens: Number(row.prompt_tokens),
+      completionTokens: Number(row.completion_tokens),
+      totalTokens: Number(row.total_tokens),
+      estimatedCostMicros: Number(row.estimated_cost_micros),
+      resultNoteId: (row.result_note_id as NoteId | null) ?? null,
+      resultProposalId: (row.result_proposal_id as AiProposalId | null) ?? null,
+      errorCode: row.error_code,
+      createdAt: row.created_at,
+    };
+  }
+
+  const ai: AiRepository = {
+    async findSettings(
+      workspaceId: WorkspaceId,
+    ): Promise<WorkspaceAiSettingsRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("workspace_ai_settings")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? mapWorkspaceAiSettingsRow(row) : null;
+    },
+
+    async upsertSettings(
+      input: UpsertWorkspaceAiSettingsInput,
+    ): Promise<WorkspaceAiSettingsRecord> {
+      const normalizedModels: Partial<Record<AiPurpose, string>> = {};
+      for (const key of [
+        "task_summary",
+        "note_draft",
+        "search_assist",
+        "automation_rule_draft",
+      ] as const) {
+        const value = input.models[key];
+        if (typeof value === "string" && value.trim().length > 0) {
+          normalizedModels[key] = value.trim();
+        }
+      }
+      const modelsJson = JSON.stringify(normalizedModels);
+      await runQuery(
+        () =>
+          executor
+            .insertInto("workspace_ai_settings")
+            .values({
+              workspace_id: input.workspaceId,
+              enabled: input.enabled ? 1 : 0,
+              provider_kind: input.providerKind,
+              base_url: input.baseUrl,
+              api_key_encrypted: input.apiKeyEncrypted,
+              api_key_last4: input.apiKeyLast4,
+              models_json: modelsJson,
+              monthly_budget_micros: input.monthlyBudgetMicros,
+              monthly_token_limit: input.monthlyTokenLimit,
+              timeout_ms: input.timeoutMs,
+              updated_by: input.updatedBy,
+              updated_at: input.updatedAt,
+            })
+            .onConflict((oc) =>
+              oc.column("workspace_id").doUpdateSet({
+                enabled: input.enabled ? 1 : 0,
+                provider_kind: input.providerKind,
+                base_url: input.baseUrl,
+                api_key_encrypted: input.apiKeyEncrypted,
+                api_key_last4: input.apiKeyLast4,
+                models_json: modelsJson,
+                monthly_budget_micros: input.monthlyBudgetMicros,
+                monthly_token_limit: input.monthlyTokenLimit,
+                timeout_ms: input.timeoutMs,
+                updated_by: input.updatedBy,
+                updated_at: input.updatedAt,
+              }),
+            )
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return {
+        workspaceId: input.workspaceId,
+        enabled: input.enabled,
+        providerKind: input.providerKind,
+        baseUrl: input.baseUrl,
+        apiKeyEncrypted: input.apiKeyEncrypted,
+        apiKeyLast4: input.apiKeyLast4,
+        models: normalizedModels,
+        monthlyBudgetMicros: input.monthlyBudgetMicros,
+        monthlyTokenLimit: input.monthlyTokenLimit,
+        timeoutMs: input.timeoutMs,
+        updatedBy: input.updatedBy,
+        updatedAt: input.updatedAt,
+      };
+    },
+
+    async createProposal(
+      input: CreateAiProposalInput,
+    ): Promise<AiProposalRecord> {
+      const row: AiProposalTable = {
+        id: input.id,
+        workspace_id: input.workspaceId,
+        project_id: input.projectId,
+        actor_user_id: input.actorUserId,
+        purpose: input.purpose,
+        source_type: input.sourceType,
+        source_id: input.sourceId,
+        title: input.title,
+        content_json: input.contentJson,
+        status: input.status,
+        saved_note_id: input.savedNoteId,
+        created_at: input.createdAt,
+        updated_at: input.createdAt,
+      };
+      await runQuery(
+        () => executor.insertInto("ai_proposals").values(row).execute(),
+        mapError,
+        assertActive,
+      );
+      return mapAiProposalRow(row);
+    },
+
+    async listProposals(input: {
+      workspaceId: WorkspaceId;
+      actorUserId?: UserId;
+      limit?: number;
+    }): Promise<AiProposalRecord[]> {
+      const capped = Math.max(1, Math.min(200, Math.trunc(input.limit ?? 50)));
+      const rows = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("ai_proposals")
+            .selectAll()
+            .where("workspace_id", "=", input.workspaceId);
+          if (input.actorUserId !== undefined) {
+            query = query.where("actor_user_id", "=", input.actorUserId);
+          }
+          return query
+            .orderBy("created_at", "desc")
+            .orderBy("id", "desc")
+            .limit(capped)
+            .execute();
+        },
+        mapError,
+        assertActive,
+      );
+      return rows.map(mapAiProposalRow);
+    },
+
+    async createExecutionLog(
+      input: CreateAiExecutionLogInput,
+    ): Promise<AiExecutionLogRecord> {
+      const row: AiExecutionLogTable = {
+        id: input.id,
+        workspace_id: input.workspaceId,
+        project_id: input.projectId,
+        actor_user_id: input.actorUserId,
+        purpose: input.purpose,
+        model: input.model,
+        target_type: input.targetType,
+        target_id: input.targetId,
+        outcome: input.outcome,
+        prompt_tokens: input.promptTokens,
+        completion_tokens: input.completionTokens,
+        total_tokens: input.totalTokens,
+        estimated_cost_micros: input.estimatedCostMicros,
+        result_note_id: input.resultNoteId,
+        result_proposal_id: input.resultProposalId,
+        error_code: input.errorCode,
+        created_at: input.createdAt,
+      };
+      await runQuery(
+        () => executor.insertInto("ai_execution_logs").values(row).execute(),
+        mapError,
+        assertActive,
+      );
+      return mapAiExecutionLogRow(row);
+    },
+
+    async listExecutionLogs(input: {
+      workspaceId: WorkspaceId;
+      actorUserId?: UserId;
+      limit?: number;
+    }): Promise<AiExecutionLogRecord[]> {
+      const capped = Math.max(1, Math.min(200, Math.trunc(input.limit ?? 50)));
+      const rows = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("ai_execution_logs")
+            .selectAll()
+            .where("workspace_id", "=", input.workspaceId);
+          if (input.actorUserId !== undefined) {
+            query = query.where("actor_user_id", "=", input.actorUserId);
+          }
+          return query
+            .orderBy("created_at", "desc")
+            .orderBy("id", "desc")
+            .limit(capped)
+            .execute();
+        },
+        mapError,
+        assertActive,
+      );
+      return rows.map(mapAiExecutionLogRow);
+    },
+
+    async getUsageTotalsSince(
+      workspaceId: WorkspaceId,
+      sinceIso: string,
+    ): Promise<AiUsageTotals> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("ai_execution_logs")
+            .select([
+              sql<number>`COALESCE(SUM(total_tokens), 0)`.as("total_tokens"),
+              sql<number>`COALESCE(SUM(estimated_cost_micros), 0)`.as(
+                "estimated_cost_micros",
+              ),
+              sql<number>`COUNT(*)`.as("execution_count"),
+            ])
+            .where("workspace_id", "=", workspaceId)
+            .where("created_at", ">=", sinceIso)
+            .where("outcome", "=", "succeeded")
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return {
+        totalTokens: Number(row?.total_tokens ?? 0),
+        estimatedCostMicros: Number(row?.estimated_cost_micros ?? 0),
+        executionCount: Number(row?.execution_count ?? 0),
+      };
+    },
+  };
+
   return {
     automation,
     schedules,
     publishedRules,
     notifications,
+    ai,
     driver,
     workspaces,
     workspaceSettings,

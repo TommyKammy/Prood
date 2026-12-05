@@ -15,6 +15,7 @@
     { "path": "../../packages/integrations/draflow" },
     { "path": "../../packages/integrations/email" },
     { "path": "../../packages/integrations/fastmcp" },
+    { "path": "../../packages/integrations/llm" },
     { "path": "../../packages/integrations/retraced" },
     { "path": "../../packages/integrations/storage" },
     { "path": "../../packages/features/dashboard" },

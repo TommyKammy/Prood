@@ -33,6 +33,10 @@ import {
 import { createSmtpEmailTransportFromEnv } from "@prood/integration-email";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
 import {
+  createAiSecretCipherFromEnv,
+  createOpenAiCompatibleLlmClient,
+} from "@prood/integration-llm";
+import {
   createRetracedAuditLogPort,
   createRetracedClientFromEnv,
   type RetracedClient,
@@ -1543,6 +1547,9 @@ export async function startNodeServer(): Promise<void> {
       }),
   });
 
+  const llmGateway = createOpenAiCompatibleLlmClient();
+  const aiSecretCipher = createAiSecretCipherFromEnv(process.env, config.secret);
+
   const apiApp = createApp({
     operatorConsole: operatorConsoleUrl,
     ...(draflowPublication ? { draflowPublication } : {}),
@@ -1556,6 +1563,8 @@ export async function startNodeServer(): Promise<void> {
     trustedOrigins: [origin],
     realtimeHub: writeRealtimeHub,
     workflowApprovals,
+    llmGateway,
+    ...(aiSecretCipher ? { aiSecretCipher } : {}),
     realtime: {
       shutdownSignal: realtimeShutdown.signal,
     },

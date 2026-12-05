@@ -339,6 +339,7 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "@prood/integration-better-auth",
     "@prood/integration-email",
     "@prood/integration-fastmcp",
+    "@prood/integration-llm",
     /^@prood\/integration-/,
     /^@prood\/persistence-/,
     "@prood/server",
@@ -384,6 +385,7 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "@prood/integration-better-auth",
     "@prood/integration-email",
     "@prood/integration-fastmcp",
+    "@prood/integration-llm",
     /^@prood\/integration-/,
     "@prood/server",
     "@prood/web",
@@ -421,6 +423,7 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "@prood/integration-better-auth",
     "@prood/integration-email",
     "@prood/integration-fastmcp",
+    "@prood/integration-llm",
     /^@prood\/persistence-/,
     /^@prood\/integration-/,
     "@hono/node-server",
@@ -596,6 +599,18 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "packages/integrations/email/package.json",
     [...INTEGRATION_DB_FORBIDDEN, ...RETRACED_EXTRA_FORBIDDEN],
     "integration-email-pkg",
+  );
+
+  // 11e. packages/integrations/llm must not reach into browser layers or raw DB drivers.
+  assertNoForbiddenImports(
+    resolve(resolvedRoot, "packages/integrations/llm"),
+    RETRACED_EXTRA_FORBIDDEN,
+    "integration-llm",
+  );
+  assertPackageJsonDepsClean(
+    "packages/integrations/llm/package.json",
+    [...INTEGRATION_DB_FORBIDDEN, ...RETRACED_EXTRA_FORBIDDEN],
+    "integration-llm-pkg",
   );
 
   if (skipWebDist) {
@@ -784,8 +799,11 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "PROOD_S3_ENDPOINT",
     "PROOD_SMTP_PASS",
     "PROOD_SMTP_HOST",
+    "PROOD_AI_ENCRYPTION_KEY",
+    "PROOD_LLM_API_KEY",
     "nodemailer",
     "@prood/integration-email",
+    "@prood/integration-llm",
     "@prood/integration-storage",
   ];
   const allWebDistJsPaths = new Set([

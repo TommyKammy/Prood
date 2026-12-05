@@ -259,6 +259,20 @@ const AUTOMATION_FIELD_MAPPINGS = [
   ["automation.driftKind", "driftKind"],
 ] as const;
 
+const AI_FIELD_MAPPINGS = [
+  ["ai.purpose", "purpose"],
+  ["ai.model", "model"],
+  ["ai.targetType", "targetType"],
+  ["ai.targetId", "targetId"],
+  ["ai.totalTokens", "totalTokens"],
+  ["ai.estimatedCostMicros", "estimatedCostMicros"],
+  ["ai.resultNoteId", "resultNoteId"],
+  ["ai.proposalId", "proposalId"],
+  ["ai.executionId", "executionId"],
+  ["ai.outcome", "outcome"],
+  ["ai.providerKind", "providerKind"],
+] as const;
+
 function buildAuditFields(
   event: OutboxEventRecord,
   scope: ResolvedAuditScope,
@@ -318,6 +332,14 @@ function buildAuditFields(
   if (event.eventType === "auth.failed" || event.eventType.startsWith("auth.")) {
     assignIfPresent(fields, "auth.path", payload.path);
     assignIfPresent(fields, "auth.detail", payload.detail);
+  }
+
+  const isAiEvent =
+    event.eventType.startsWith("ai.") || event.action.startsWith("ai.");
+  if (isAiEvent) {
+    for (const [fieldKey, payloadKey] of AI_FIELD_MAPPINGS) {
+      assignIfPresent(fields, fieldKey, payload[payloadKey]);
+    }
   }
 
   return fields;
