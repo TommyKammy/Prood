@@ -41,6 +41,7 @@ import {
   type TaskFilterState,
 } from "./api.js";
 import type { AuditViewerController } from "./audit-viewer.js";
+import type { renderAutomationView } from "./automation-view.js";
 import type { renderDashboardView } from "./dashboard-view.js";
 import { alertBanner, el } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
@@ -72,6 +73,7 @@ import {
   updateProjectViewTab,
   viewKindSupportsFilters,
   viewTabFiltersToTaskFilters,
+  type BuiltinProjectTabView,
 } from "./project-view-tabs.js";
 import type { RealtimeController } from "./realtime.js";
 import type { SearchPaletteController } from "./search-dialog.js";
@@ -103,6 +105,7 @@ const PROJECT_VIEW_SET = new Set<ShellView>([
   "calendar",
   "dashboard",
   "notes",
+  "automation",
 ]);
 
 const isWorkbenchView = (
@@ -129,7 +132,7 @@ const isTaskPaneView = (view: ShellView): boolean =>
 const isFilterView = (view: ShellView): boolean =>
   view === "list" || isScheduleView(view);
 
-const isProjectView = (view: ShellView): view is ProjectViewKind =>
+const isProjectView = (view: ShellView): view is BuiltinProjectTabView =>
   PROJECT_VIEW_SET.has(view);
 
 declare const __PROOD_VIEWS_CSS_PATH__: string;
@@ -253,7 +256,11 @@ function parseRouteState(): {
   const params = new URLSearchParams(window.location.search);
   const taskId = params.get("task") ?? "";
   const rawView = params.get("view");
-  const explicitView = SHELL_VIEWS.includes(rawView as ShellView);
+  const isAutomationStudioPath =
+    window.location.pathname === "/automation/studio" ||
+    window.location.pathname === "/automation/studio/";
+  const explicitView =
+    SHELL_VIEWS.includes(rawView as ShellView) || isAutomationStudioPath;
   const rawViewTab = params.get("viewTab") ?? "";
   const customViewTabId = isValidEntityId("vtb", rawViewTab)
     ? (rawViewTab as ProjectViewTabId)
@@ -261,7 +268,11 @@ function parseRouteState(): {
   return {
     workspaceId: (params.get("workspace") as WorkspaceId | null) || null,
     projectId: (params.get("project") as ProjectId | null) || null,
-    view: explicitView ? (rawView as ShellView) : "list",
+    view: SHELL_VIEWS.includes(rawView as ShellView)
+      ? (rawView as ShellView)
+      : isAutomationStudioPath
+        ? "automation"
+        : "list",
     explicitView,
     customViewTabId,
     taskId: isValidEntityId("tsk", taskId) ? (taskId as TaskPublicId) : null,
@@ -347,6 +358,7 @@ export class ShellWorkspaceRuntime {
   private renderTaskListFn: typeof renderTaskListView | null = null;
   private renderBoardFn: typeof renderBoardView | null = null;
   private renderDashboardFn: typeof renderDashboardView | null = null;
+  private renderAutomationFn: typeof renderAutomationView | null = null;
   private renderKnowledgeFn: typeof import("./knowledge-view.js")["renderKnowledgeView"] | null =
     null;
   private renderTimelineFn: typeof renderTimelineView | null = null;
@@ -748,15 +760,6 @@ export class ShellWorkspaceRuntime {
                 on: { click: () => this.switchView(view) },
               }),
             ),
-            el("a", {
-              cls: "prood-nav-btn",
-              attrs: {
-                href: this.activeProjectId
-                  ? `/projects/${encodeURIComponent(this.activeProjectId)}/automation`
-                  : `/automation?workspace=${encodeURIComponent(this.activeWorkspaceId ?? "")}`,
-              },
-              text: "Automation",
-            }),
           ]
         : []),
     );
@@ -1074,6 +1077,20 @@ export class ShellWorkspaceRuntime {
                   void this.loadProjectData(this.activeProjectId);
                 }
               },
+            }),
+          );
+        }
+      } else if (this.activeView === "automation") {
+        if (activeProject && !this.renderAutomationFn) {
+          void this.ensureAutomation();
+          content.appendChild(loadingEl(t));
+        } else if (activeProject && this.renderAutomationFn) {
+          content.appendChild(
+            this.renderAutomationFn({
+              projectId: activeProject.id,
+              currentUserId: user.id,
+              t: (key, params) =>
+                this.host.i18n.t(key as MessageKey, params),
             }),
           );
         }
@@ -1646,6 +1663,18 @@ export class ShellWorkspaceRuntime {
     });
   }
 
+  private ensureAutomation(): Promise<void> {
+    if (this.renderAutomationFn) return Promise.resolve();
+    return this.loadLazy("auto", async () => {
+      const [mod] = await Promise.all([
+        import("./automation-view.js"),
+        this.host.ensureViewMessages(),
+      ]);
+      await mod.ensureAutomationFeature();
+      this.renderAutomationFn = mod.renderAutomationView;
+    });
+  }
+
   private ensureDashboard(): Promise<void> {
     if (this.renderDashboardFn) return Promise.resolve();
     return this.loadLazy("db", async () => {
@@ -1701,6 +1730,7 @@ export class ShellWorkspaceRuntime {
     if (view === "settings") return this.ensureSettingsPanel();
     if (view === "audit") return this.ensureAuditViewer();
     if (view === "board") return this.ensureBoard();
+    if (view === "automation") return this.ensureAutomation();
     if (view === "dashboard") return this.ensureDashboard();
     if (view === "notes") return this.ensureKnowledge();
     if (isScheduleView(view)) return this.ensureTimeline();
@@ -2703,7 +2733,7 @@ export class ShellWorkspaceRuntime {
     }
   }
 
-  private selectBuiltinView(kind: ProjectViewKind): void {
+  private selectBuiltinView(kind: BuiltinProjectTabView): void {
     if (this.activeView === kind && this.activeCustomViewTabId === null) return;
     this.noteNavigationSeq += 1;
     this.activeView = kind;

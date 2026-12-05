@@ -2222,3 +2222,308 @@ dialog.prood-search-dialog::backdrop {
   font-weight: 600;
   color: var(--prood-fg);
 }
+
+/* Automation Studio (Workbench lazy tab, Stage 4 PR 23b) */
+.prood-automation-studio {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+  color: var(--prood-fg);
+}
+
+.prood-automation-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--prood-border);
+}
+
+.prood-automation-title {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 600;
+  color: var(--prood-fg);
+}
+
+.prood-automation-subtitle {
+  margin: 0.25rem 0 0;
+  font-size: 0.8125rem;
+  color: var(--prood-muted);
+}
+
+.prood-automation-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.prood-automation-status {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 6px;
+  background: var(--prood-surface-subtle);
+  color: var(--prood-fg);
+  font-size: 0.8125rem;
+}
+
+.prood-automation-status-empty {
+  display: none;
+}
+
+.prood-automation-alert {
+  padding: 0.75rem;
+  border: 1px solid var(--prood-danger);
+  border-radius: 6px;
+  background: var(--prood-danger-bg);
+  color: var(--prood-danger);
+  font-size: 0.8125rem;
+}
+
+.prood-automation-alert p {
+  margin: 0;
+}
+
+.prood-automation-readonly-banner {
+  margin: 0;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 6px;
+  background: var(--prood-surface-subtle);
+  color: var(--prood-muted);
+  font-size: 0.8125rem;
+}
+
+.prood-automation-rule-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.prood-automation-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .prood-automation-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.prood-automation-form,
+.prood-automation-side,
+.prood-automation-review-panels {
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+  min-width: 0;
+}
+
+.prood-automation-fieldset,
+.prood-automation-card {
+  margin: 0;
+  padding: 0.875rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 8px;
+  background: var(--prood-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.prood-automation-legend,
+.prood-automation-card-title {
+  margin: 0;
+  padding: 0 0.25rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--prood-fg);
+}
+
+.prood-automation-label {
+  display: block;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--prood-fg);
+}
+
+.prood-automation-hint,
+.prood-automation-meta,
+.prood-automation-empty {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--prood-muted);
+}
+
+.prood-automation-digest {
+  margin: 0;
+  font-family: var(--prood-mono);
+  font-size: 0.75rem;
+  color: var(--prood-muted);
+}
+
+.prood-automation-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.625rem;
+}
+
+.prood-automation-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.prood-automation-select,
+.prood-automation-textarea {
+  width: 100%;
+}
+
+.prood-automation-check-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.prood-automation-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8125rem;
+  color: var(--prood-fg);
+  cursor: pointer;
+}
+
+.prood-automation-compound-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+.prood-automation-compound-card {
+  padding: 0.625rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 6px;
+  background: var(--prood-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.prood-automation-compound-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.prood-automation-compound-type {
+  font-size: 0.8125rem;
+  color: var(--prood-fg);
+}
+
+.prood-automation-add-row,
+.prood-automation-btn-bar,
+.prood-automation-badge-row,
+.prood-automation-history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.prood-automation-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  padding: 0.875rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 8px;
+  background: var(--prood-surface-subtle);
+}
+
+.prood-automation-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  border: 1px solid var(--prood-border);
+}
+
+.prood-automation-badge-neutral {
+  background: var(--prood-surface-subtle);
+  color: var(--prood-fg);
+}
+
+.prood-automation-badge-info {
+  background: var(--prood-accent-tint);
+  border-color: var(--prood-accent);
+  color: var(--prood-accent);
+}
+
+.prood-automation-badge-ok {
+  background: var(--prood-success-bg);
+  border-color: var(--prood-success);
+  color: var(--prood-success);
+}
+
+.prood-automation-badge-danger {
+  background: var(--prood-danger-bg);
+  border-color: var(--prood-danger);
+  color: var(--prood-danger);
+}
+
+.prood-automation-action-list,
+.prood-automation-change-list,
+.prood-automation-grant-list,
+.prood-automation-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.prood-automation-action-item,
+.prood-automation-change-item,
+.prood-automation-grant-item,
+.prood-automation-history-item {
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 6px;
+  background: var(--prood-surface-subtle);
+  font-size: 0.8125rem;
+}
+
+.prood-automation-history-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.prood-automation-history-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.25rem;
+}
+
+.prood-automation-studio [aria-invalid="true"] {
+  border-color: var(--prood-danger);
+  box-shadow: 0 0 0 2px var(--prood-danger-ring);
+}

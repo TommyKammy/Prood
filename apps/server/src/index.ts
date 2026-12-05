@@ -1205,6 +1205,7 @@ export function mountWebShellAssets(rootApp: Hono, customWebDistDir?: string): v
     { route: "/", file: "index.html" },
     { route: "/oauth/consent", file: "index.html" },
     { route: "/oauth/consent/", file: "index.html" },
+    { route: "/automation/studio", file: "index.html" },
     { route: "/automation", file: "studio.html" },
     {
       route: "/projects/:projectId/automation",

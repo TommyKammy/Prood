@@ -220,6 +220,8 @@ export function compileRuleToDraflowWorkflow(
       reversible: validated.reversible === true,
       actionField: validated.action.field,
       actionValue: validated.action.value,
+      extraActionCount: validated.extraActions?.length ?? 0,
+      extraActionTypes: (validated.extraActions ?? []).map((a) => a.type),
     },
   };
 

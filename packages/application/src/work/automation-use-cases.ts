@@ -1,9 +1,13 @@
 import {
   matchesTrigger,
   parseRule,
+  type AutomationCompoundEffectSummary,
+  type CompoundAutomationAction,
   type Delivery,
   type EffectReceipt,
   type RuleDefinition,
+  type RuleHttpRequestAction,
+  type SimulatedAutomationAction,
   type Subscription,
   type TaskField,
 } from "../automation.js";
@@ -22,7 +26,10 @@ import {
   canManageProject,
   canReadProject,
   canWriteProjectTasks,
+  compareSortOrder,
+  generateSortOrderBetween,
   isValidEntityId,
+  normalizeSearchText,
   type AuditActorContext,
   type ProjectId,
   type StatusId,
@@ -30,12 +37,14 @@ import {
   type UserId,
   type WorkspaceId,
 } from "@prood/domain";
+import type { IdGenerator } from "../id.js";
 import type {
   ProjectRecord,
   TaskRecord,
   TransactionRepositories,
 } from "../persistence.js";
 import {
+  MAX_PARENT_HOPS,
   resolveActorProjectRole,
   resolveTaskEffectiveProject,
 } from "../work-helpers.js";
@@ -44,6 +53,28 @@ import {
   type WorkRuntime,
   type WorkUseCaseResult,
 } from "./shared.js";
+
+function buildAutomationNoteDocJson(
+  idGenerator: IdGenerator,
+  title: string,
+  body: string,
+): string {
+  const docId = `doc_${idGenerator.next("not").slice(4)}`;
+  const lines = body.replace(/\r\n?/g, "\n").split("\n");
+  const blocks = (lines.length > 0 ? lines : [""]).map((line) => ({
+    id: `blk_${idGenerator.next("out").slice(4)}`,
+    type: "paragraph",
+    text: line.length > 0 ? [{ text: line }] : [],
+    props: {},
+    children: [],
+  }));
+  return JSON.stringify({
+    version: 1,
+    id: docId,
+    title,
+    blocks,
+  });
+}
 
 export function createAutomationUseCases(runtime: WorkRuntime) {
   const { deps, trackedUow, appendOutbox, collectProjectTasksInTx } = runtime;
@@ -76,10 +107,46 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
         return false;
     return true;
   }
+  async function validExtraActions(
+    repos: TransactionRepositories,
+    project: ProjectRecord,
+    delegateUserId: UserId,
+    extraActions: readonly CompoundAutomationAction[] | undefined,
+  ): Promise<boolean> {
+    if (!extraActions || extraActions.length === 0) return true;
+    for (const action of extraActions) {
+      if (action.type === "create_subtask") {
+        if (
+          action.statusId !== undefined &&
+          action.statusId !== null &&
+          !(await allowedValue(repos, project, "statusId", action.statusId))
+        ) {
+          return false;
+        }
+        if (
+          action.assigneeId !== undefined &&
+          action.assigneeId !== null &&
+          !(await allowedValue(repos, project, "assigneeId", action.assigneeId))
+        ) {
+          return false;
+        }
+      } else if (action.type === "request_approval") {
+        if (
+          action.approverUserId === delegateUserId ||
+          !(await allowedValue(repos, project, "assigneeId", action.approverUserId))
+        ) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   async function validCandidates(
     repos: TransactionRepositories,
     project: ProjectRecord,
     def: RuleDefinition,
+    delegateUserId?: UserId,
   ) {
     return (
       (await visibleFilters(repos, project, def)) &&
@@ -89,7 +156,10 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
           project,
           def.action.field,
           def.action.value as string | null,
-        )))
+        ))) &&
+      (delegateUserId
+        ? await validExtraActions(repos, project, delegateUserId, def.extraActions)
+        : true)
     );
   }
 
@@ -103,6 +173,7 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
     const field = p.definition.action.field;
     const ref = p.definition.action.value;
     const value = ref !== null && typeof ref === "object" ? p.fields[ref.event] : ref;
+    const delegateUser = await repos.users.findById(p.delegate);
     const authorized = !!(
       task &&
       resolved &&
@@ -111,19 +182,260 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
       sub?.enabled &&
       sub.delegation === p.delegation &&
       sub.actor === p.delegate &&
+      delegateUser &&
+      delegateUser.disabledAt === null &&
       canWriteProjectTasks(
         await resolveActorProjectRole(repos, p.delegate, resolved.project),
       ) &&
       (await visibleFilters(repos, resolved.project, p.definition)) &&
-      (await allowedValue(repos, resolved.project, field, value))
+      (await allowedValue(repos, resolved.project, field, value)) &&
+      (await validExtraActions(
+        repos,
+        resolved.project,
+        p.delegate,
+        p.definition.extraActions,
+      ))
+    );
+    const subtaskDepthExceeded = Boolean(
+      resolved &&
+        p.definition.extraActions?.some((a) => a.type === "create_subtask") &&
+        resolved.depth + 1 >= MAX_PARENT_HOPS,
     );
     const status = !authorized
       ? "denied"
       : task!.version !== p.version ||
-          (p.definition.ifUnassigned && task!.assigneeId !== null)
+          (p.definition.ifUnassigned && task!.assigneeId !== null) ||
+          subtaskDepthExceeded
         ? "skipped"
         : "prepared";
     return { status, field, value, authorized, task, resolved };
+  }
+
+  async function applyCompoundActionsInTx(
+    repos: TransactionRepositories,
+    d: Delivery,
+    task: TaskRecord,
+    run: string,
+    extraActions: readonly CompoundAutomationAction[],
+  ): Promise<AutomationCompoundEffectSummary> {
+    const summary: AutomationCompoundEffectSummary = {
+      commentIds: [],
+      subtaskIds: [],
+      approvalIds: [],
+      noteIds: [],
+    };
+    const nowIso = deps.clock.now().toISOString();
+    const autoActor: AuditActorContext = {
+      actorType: "user",
+      userId: d.proposal.delegate,
+      channel: "automation",
+      parentRun: run,
+    };
+
+    for (const action of extraActions) {
+      if (action.type === "add_comment") {
+        const commentId = deps.idGenerator.next("cmt");
+        await repos.taskComments.create({
+          id: commentId,
+          workspaceId: d.organization,
+          taskId: task.id,
+          authorUserId: d.proposal.delegate,
+          body: action.body,
+          mentionedUserIds: [],
+          createdAt: nowIso,
+        });
+        await appendOutbox(repos, {
+          workspaceId: d.organization,
+          projectId: d.project,
+          eventType: "task.comment.created",
+          action: "task.comment.create",
+          outcome: "succeeded",
+          actor: autoActor,
+          targetType: "task",
+          targetId: task.id,
+          reasonCode: null,
+          payload: {
+            taskId: task.id,
+            projectId: d.project,
+            commentId,
+            rule: d.rule,
+            revision: d.revision,
+            run,
+            origin: d.proposal.origin,
+          },
+        });
+        summary.commentIds.push(commentId);
+      } else if (action.type === "create_subtask") {
+        const siblings = await repos.tasks.listSubtasksByParentIds([task.id]);
+        let lastSortOrder: string | null = null;
+        for (const sibling of siblings) {
+          if (
+            lastSortOrder === null ||
+            compareSortOrder(sibling.sortOrder, lastSortOrder) > 0
+          ) {
+            lastSortOrder = sibling.sortOrder;
+          }
+        }
+        const sortOrder = generateSortOrderBetween(lastSortOrder, null) ?? "a0";
+        const subtaskId = deps.idGenerator.next("tsk");
+        const subtask = await repos.tasks.create({
+          id: subtaskId,
+          workspaceId: d.organization,
+          projectId: null,
+          parentTaskId: task.id,
+          statusId: action.statusId ?? null,
+          title: action.title,
+          description: "",
+          assigneeId: action.assigneeId ?? null,
+          createdBy: d.proposal.delegate,
+          startOn: null,
+          dueOn: null,
+          position: siblings.length,
+          sortOrder,
+          createdAt: nowIso,
+        });
+        await appendOutbox(
+          repos,
+          {
+            workspaceId: d.organization,
+            projectId: d.project,
+            eventType: "task.created",
+            action: "task.create",
+            outcome: "succeeded",
+            actor: autoActor,
+            targetType: "task",
+            targetId: subtask.id,
+            reasonCode: null,
+            payload: {
+              taskId: subtask.id,
+              parentTaskId: task.id,
+              projectId: d.project,
+              taskVersion: subtask.version,
+              statusId: subtask.statusId,
+              assigneeId: subtask.assigneeId,
+              rule: d.rule,
+              revision: d.revision,
+              run,
+              origin: d.proposal.origin,
+            },
+          },
+          undefined,
+          d,
+        );
+        summary.subtaskIds.push(subtask.id);
+      } else if (action.type === "request_approval") {
+        const existingApprovals = await repos.taskApprovals.listByTask(task.id);
+        const alreadyPending = existingApprovals.some(
+          (item) =>
+            item.status === "pending" &&
+            item.approverUserId === action.approverUserId &&
+            (item.source === undefined || item.source === "manual"),
+        );
+        if (alreadyPending) {
+          summary.skippedApprovalCount = (summary.skippedApprovalCount ?? 0) + 1;
+          continue;
+        }
+        const approvalId = deps.idGenerator.next("apr");
+        const requestNote = action.note ?? "";
+        await repos.taskApprovals.create({
+          id: approvalId,
+          workspaceId: d.organization,
+          taskId: task.id,
+          requestedBy: d.proposal.delegate,
+          approverUserId: action.approverUserId,
+          requestNote,
+          createdAt: nowIso,
+        });
+        await repos.inboxItems.create({
+          id: deps.idGenerator.next("ibx"),
+          workspaceId: d.organization,
+          recipientUserId: action.approverUserId,
+          kind: "approval_requested",
+          actorUserId: d.proposal.delegate,
+          projectId: d.project,
+          taskId: task.id,
+          commentId: null,
+          approvalId,
+          title: task.title,
+          bodyPreview: requestNote.slice(0, 200),
+          createdAt: nowIso,
+        });
+        await appendOutbox(repos, {
+          workspaceId: d.organization,
+          projectId: d.project,
+          eventType: "task.approval.requested",
+          action: "task.approval.request",
+          outcome: "succeeded",
+          actor: autoActor,
+          targetType: "task",
+          targetId: task.id,
+          reasonCode: null,
+          payload: {
+            taskId: task.id,
+            projectId: d.project,
+            approvalId,
+            approverUserId: action.approverUserId,
+            rule: d.rule,
+            revision: d.revision,
+            run,
+            origin: d.proposal.origin,
+          },
+        });
+        summary.approvalIds.push(approvalId);
+      } else if (action.type === "create_note") {
+        const noteId = deps.idGenerator.next("not");
+        const docJson = buildAutomationNoteDocJson(
+          deps.idGenerator,
+          action.title,
+          action.body,
+        );
+        const searchText = normalizeSearchText(`${action.title}\n${action.body}`);
+        const createdNote = await repos.notes.create({
+          id: noteId,
+          workspaceId: d.organization,
+          projectId: d.project,
+          title: action.title,
+          icon: null,
+          docJson,
+          searchText,
+          createdBy: d.proposal.delegate,
+          createdAt: nowIso,
+        });
+        await repos.notes.createRevision({
+          id: deps.idGenerator.next("nrv"),
+          noteId: createdNote.id,
+          workspaceId: d.organization,
+          version: createdNote.version,
+          title: createdNote.title,
+          docJson: createdNote.docJson,
+          createdBy: d.proposal.delegate,
+          createdAt: nowIso,
+        });
+        await appendOutbox(repos, {
+          workspaceId: d.organization,
+          projectId: d.project,
+          eventType: "note.created",
+          action: "note.create",
+          outcome: "succeeded",
+          actor: autoActor,
+          targetType: "note",
+          targetId: createdNote.id,
+          reasonCode: null,
+          payload: {
+            noteId: createdNote.id,
+            projectId: d.project,
+            taskId: task.id,
+            title: createdNote.title,
+            rule: d.rule,
+            revision: d.revision,
+            run,
+            origin: d.proposal.origin,
+          },
+        });
+        summary.noteIds.push(createdNote.id);
+      }
+    }
+    return summary;
   }
 
   async function change(
@@ -323,7 +635,7 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
           !definition ||
           (!stop &&
             (command.delegate !== actor.userId ||
-              !(await validCandidates(repos, project, definition))))
+              !(await validCandidates(repos, project, definition, actor.userId))))
         ) {
           return fail<never>(400, "VALIDATION_ERROR", "error.validation");
         }
@@ -354,12 +666,20 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
           : delegate;
         const labels: Record<string, string> = {};
         if (!stop) {
-          for (const id of [
+          const labelIds: unknown[] = [
             definition.from,
             definition.to,
             definition.action.value,
-          ]) {
-            if (typeof id !== "string") continue;
+          ];
+          for (const extra of definition.extraActions ?? []) {
+            if (extra.type === "create_subtask") {
+              labelIds.push(extra.assigneeId, extra.statusId);
+            } else if (extra.type === "request_approval") {
+              labelIds.push(extra.approverUserId);
+            }
+          }
+          for (const id of labelIds) {
+            if (typeof id !== "string" || labels[id]) continue;
             if (isValidEntityId("usr", id)) {
               labels[id] = (await repos.users.findById(id))?.displayName ?? id;
             }
@@ -849,13 +1169,23 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
       probe = false,
       canStart: () => boolean = () => true,
     ) {
-      return trackedUow.run(async (repos) => {
+      let httpDispatchPlan: {
+        taskId: TaskPublicId;
+        delegateUserId: UserId;
+        origin: UserId | null;
+        request: RuleHttpRequestAction;
+        effects: AutomationCompoundEffectSummary;
+      } | null = null;
+
+      const txResult = await trackedUow.run(async (repos) => {
         await repos.automation.lockOperation(workspace, run);
         const d = await repos.automation.intent(workspace, event, rule);
         if (!d || d.project !== projectId || d.revision !== revision)
           return { status: "conflict" } as const;
         const { task, resolved, authorized, field, value, status } = await evaluate(repos, d);
         const def = d.proposal.definition;
+        const hasExtraActions = Boolean(def.extraActions && def.extraActions.length > 0);
+        const hasHttpRequest = Boolean(def.httpRequest);
         const input = JSON.stringify([
           workspace,
           projectId,
@@ -871,6 +1201,9 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
           def.apply === true,
           def.reversible === true,
           def.ifUnassigned === true,
+          ...(hasExtraActions || hasHttpRequest
+            ? [def.extraActions ?? [], def.httpRequest ?? null]
+            : []),
         ]);
         const prior = await repos.automation.receipt(workspace, run);
         if (prior) {
@@ -883,7 +1216,10 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
             )
           )
             return { status: "denied" } as const;
-          return { status: prior.status };
+          return {
+            status: prior.status,
+            ...(prior.effects ? { effects: prior.effects } : {}),
+          };
         }
         if (!def.apply) return { status } as { status: "prepared" | "skipped" | "denied" };
         const known =
@@ -911,16 +1247,36 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
             });
           return { status: "review" } as const;
         }
+        const primaryChanges = Boolean(task && task[field] !== value);
         const outcome =
           !authorized || !task
             ? "denied"
-            : status === "skipped" || task[field] === value
+            : status === "skipped" || (!primaryChanges && !hasExtraActions && !hasHttpRequest)
               ? "skipped"
               : "applied";
         const version =
-          outcome === "applied"
+          outcome === "applied" && primaryChanges
             ? await change(repos, d, task!, field, value, run, false)
             : (task?.version ?? 0);
+        let effects: AutomationCompoundEffectSummary | undefined;
+        if (outcome === "applied" && (hasExtraActions || hasHttpRequest)) {
+          effects = hasExtraActions
+            ? await applyCompoundActionsInTx(repos, d, task!, run, def.extraActions!)
+            : { commentIds: [], subtaskIds: [], approvalIds: [], noteIds: [] };
+          if (hasHttpRequest) {
+            effects.httpDispatched = Boolean(deps.automationHttpExecutor);
+            effects.httpStatus = null;
+            if (deps.automationHttpExecutor) {
+              httpDispatchPlan = {
+                taskId: task!.id,
+                delegateUserId: d.proposal.delegate,
+                origin: d.proposal.origin,
+                request: def.httpRequest!,
+                effects,
+              };
+            }
+          }
+        }
         const receipt: EffectReceipt = {
           input,
           workspace,
@@ -944,6 +1300,7 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
                 : outcome === "skipped"
                   ? "unchanged"
                   : "applied",
+          ...(effects ? { effects } : {}),
         };
         await repos.automation.record(receipt);
         await appendOutbox(repos, {
@@ -956,10 +1313,90 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
           targetType: "task",
           targetId: d.proposal.task,
           reasonCode: receipt.reason,
-          payload: { rule, run, revision, cause: event, origin: d.proposal.origin },
+          payload: {
+            rule,
+            run,
+            revision,
+            cause: event,
+            origin: d.proposal.origin,
+            ...(effects ? { effects } : {}),
+          },
         });
-        return { status: outcome };
+        return { status: outcome, ...(effects ? { effects } : {}) };
       });
+
+      // Controlled external HTTP dispatch MUST happen strictly outside DB transactions
+      // and only on the first committed execution (never on replay or dry-run).
+      if (httpDispatchPlan !== null && deps.automationHttpExecutor) {
+        const plan = httpDispatchPlan as {
+          taskId: TaskPublicId;
+          delegateUserId: UserId;
+          origin: UserId | null;
+          request: RuleHttpRequestAction;
+          effects: AutomationCompoundEffectSummary;
+        };
+        const operationKey = `prood_http:${workspace}:${run}`;
+        let httpResult: { ok: boolean; status: number | null; errorCode?: string };
+        try {
+          httpResult = await deps.automationHttpExecutor.execute({
+            workspaceId: workspace,
+            projectId,
+            rule,
+            revision,
+            run,
+            operationKey,
+            taskId: plan.taskId,
+            delegateUserId: plan.delegateUserId,
+            request: plan.request,
+          });
+        } catch {
+          httpResult = { ok: false, status: null, errorCode: "executor_error" };
+        }
+        await trackedUow.run(async (repos) => {
+          await appendOutbox(repos, {
+            workspaceId: workspace,
+            projectId,
+            eventType: httpResult.ok
+              ? "automation.http.succeeded"
+              : "automation.http.failed",
+            action: "automation.http",
+            outcome: httpResult.ok ? "succeeded" : "denied",
+            actor: {
+              userId: plan.delegateUserId,
+              actorType: "user",
+              channel: "automation",
+              parentRun: run,
+            },
+            targetType: "task",
+            targetId: plan.taskId,
+            reasonCode: httpResult.ok ? null : (httpResult.errorCode ?? "http_error"),
+            payload: {
+              rule,
+              run,
+              revision,
+              cause: event,
+              origin: plan.origin,
+              operationKey,
+              method: plan.request.method,
+              url: plan.request.url,
+              ...(plan.request.credentialRef
+                ? { credentialRef: plan.request.credentialRef }
+                : {}),
+              httpStatus: httpResult.status,
+            },
+          });
+        });
+        return {
+          ...txResult,
+          effects: {
+            ...plan.effects,
+            httpDispatched: true,
+            httpStatus: httpResult.status,
+          },
+        };
+      }
+
+      return txResult;
     },
 
     async automationOptions(actor: AuditActorContext, projectId: ProjectId) {
@@ -976,6 +1413,7 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
           rule: r.rule,
           revision: r.revision,
           enabled: r.enabled,
+          definition: r.definition,
           ...(r.draflowWorkflowId !== undefined
             ? { draflowWorkflowId: r.draflowWorkflowId }
             : {}),
@@ -1036,7 +1474,7 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
         )
           return fail(404, "NOT_FOUND", "error.notFound");
         const def = parseRule(input);
-        if (!def || !(await validCandidates(repos, pr, def)))
+        if (!def || !(await validCandidates(repos, pr, def, actor.userId)))
           return fail(400, "VALIDATION_ERROR", "error.validation");
         const fields = { statusId: task.statusId, assigneeId: task.assigneeId };
         const sample =
@@ -1057,12 +1495,14 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
           return {
             ok: true as const,
             data: {
+              dryRun: true as const,
               task: task.title,
               field: def.action.field,
               before: task[def.action.field],
               after: task[def.action.field],
-              status: "skipped",
+              status: "skipped" as const,
               reason: "trigger-or-condition",
+              actions: [] as SimulatedAutomationAction[],
             },
           };
         const sub: Subscription = {
@@ -1103,25 +1543,124 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
         if (!result.authorized)
           return {
             ok: true as const,
-            data: { task: task.title, status: "denied", reason: "permission" },
+            data: {
+              dryRun: true as const,
+              task: task.title,
+              status: "denied" as const,
+              reason: "permission",
+              actions: [
+                {
+                  type: "update_task",
+                  status: "denied",
+                  summary: `Denied update to ${field}`,
+                },
+              ] as SimulatedAutomationAction[],
+            },
           };
         const before = task[field],
           after = result.value;
+        const actions: SimulatedAutomationAction[] = [];
+        const isPrepared = result.status === "prepared";
+        const primaryChanges = before !== after;
+        actions.push({
+          type: "update_task",
+          status: !isPrepared
+            ? "would_skip"
+            : primaryChanges
+              ? "would_apply"
+              : "unchanged",
+          summary: `${field}: ${before ?? "none"} -> ${isPrepared ? (after ?? "none") : (before ?? "none")}`,
+          details: { field, before, after: isPrepared ? after : before },
+        });
+        const existingApprovals = def.extraActions?.some(
+          (a) => a.type === "request_approval",
+        )
+          ? await repos.taskApprovals.listByTask(task.id)
+          : [];
+        for (const extra of def.extraActions ?? []) {
+          if (extra.type === "add_comment") {
+            actions.push({
+              type: "add_comment",
+              status: isPrepared ? "would_apply" : "would_skip",
+              summary: extra.body.slice(0, 120),
+            });
+          } else if (extra.type === "create_subtask") {
+            actions.push({
+              type: "create_subtask",
+              status: isPrepared ? "would_apply" : "would_skip",
+              summary: extra.title,
+              details: {
+                assigneeId: extra.assigneeId ?? null,
+                statusId: extra.statusId ?? null,
+              },
+            });
+          } else if (extra.type === "request_approval") {
+            const alreadyPending = existingApprovals.some(
+              (item) =>
+                item.status === "pending" &&
+                item.approverUserId === extra.approverUserId &&
+                (item.source === undefined || item.source === "manual"),
+            );
+            actions.push({
+              type: "request_approval",
+              status:
+                !isPrepared || alreadyPending ? "would_skip" : "would_apply",
+              summary: alreadyPending
+                ? `Approval already pending for ${extra.approverUserId}`
+                : `Request approval from ${extra.approverUserId}`,
+              details: {
+                approverUserId: extra.approverUserId,
+                alreadyPending,
+              },
+            });
+          } else if (extra.type === "create_note") {
+            actions.push({
+              type: "create_note",
+              status: isPrepared ? "would_apply" : "would_skip",
+              summary: extra.title,
+            });
+          }
+        }
+        if (def.httpRequest) {
+          actions.push({
+            type: "http_request",
+            status: isPrepared ? "would_apply" : "would_skip",
+            summary: `${def.httpRequest.method} ${def.httpRequest.url}`,
+            details: {
+              method: def.httpRequest.method,
+              url: def.httpRequest.url,
+              ...(def.httpRequest.credentialRef
+                ? { credentialRef: def.httpRequest.credentialRef }
+                : {}),
+            },
+          });
+        }
+        const hasAnyApplicableAction = actions.some((a) => a.status === "would_apply");
+        const hasCompoundOrHttp = Boolean(
+          (def.extraActions && def.extraActions.length > 0) || def.httpRequest,
+        );
+        const overallStatus =
+          result.status === "prepared" && !primaryChanges && !hasCompoundOrHttp
+            ? "skipped"
+            : result.status === "prepared" && !hasAnyApplicableAction
+              ? "skipped"
+              : result.status;
         return {
           ok: true as const,
           data: {
+            dryRun: true as const,
             task: task.title,
             field,
             before,
-            after: result.status === "prepared" ? after : before,
-            status:
-              result.status === "prepared" && before === after ? "skipped" : result.status,
+            after: isPrepared ? after : before,
+            status: overallStatus,
             reason:
               result.status === "skipped"
                 ? "stale-or-condition"
-                : before === after
+                : overallStatus === "skipped"
                   ? "unchanged"
                   : "eligible",
+            actions,
           },
         };
       });
@@ -1164,6 +1703,7 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
                 actions = ["keep"];
                 if (
                   d.proposal.definition.reversible &&
+                  receipt.before !== receipt.after &&
                   current.task?.version === receipt.version &&
                   (await allowedValue(repos, pr, receipt.field, receipt.before))
                 )
@@ -1184,6 +1724,7 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
             reason: e.reasonCode,
             decision: receipt ? receipt.decision : null,
             actions,
+            ...(receipt && receipt.effects ? { effects: receipt.effects } : {}),
           });
         }
         for (const { delivery: d, run, reason, at } of await repos.automation.routed(
@@ -1248,6 +1789,7 @@ export function createAutomationUseCases(runtime: WorkRuntime) {
           current?.decision ||
           (decision === "undo" &&
             (!d.proposal.definition.reversible ||
+              effect.before === effect.after ||
               task.version !== effect.version ||
               task[effect.field] !== effect.after ||
               !(await allowedValue(repos, pr, effect.field, effect.before))))

@@ -1,5 +1,6 @@
 import {
   routeTaskEvent,
+  type AutomationHttpExecutorPort,
   type Delivery,
   type Subscription,
 } from "../automation.js";
@@ -74,6 +75,7 @@ export interface WorkUseCaseDeps {
   auth?: AuthPort;
   auditLog?: Pick<AuditLogReaderPort, "revokeViewerSessions">;
   draflowPublication?: DraflowPublicationPort;
+  automationHttpExecutor?: AutomationHttpExecutorPort;
 }
 
 export const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
