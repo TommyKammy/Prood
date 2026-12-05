@@ -2368,6 +2368,18 @@ export interface NotificationRepository {
     leaseExpiresAt: string;
     limit: number;
   }): Promise<EmailNotificationRecord[]>;
+  renewLease(input: {
+    ids: readonly EmailNotificationId[];
+    leaseToken: string;
+    leaseExpiresAt: string;
+    updatedAt: string;
+  }): Promise<EmailNotificationId[]>;
+  suppressByTaskIds(input: {
+    workspaceId: WorkspaceId;
+    taskIds: readonly TaskPublicId[];
+    reason: EmailSuppressionReason;
+    updatedAt: string;
+  }): Promise<EmailNotificationRecord[]>;
   markSent(input: {
     ids: readonly EmailNotificationId[];
     leaseToken: string;

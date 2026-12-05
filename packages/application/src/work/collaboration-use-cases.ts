@@ -3794,9 +3794,41 @@ export function createCollaborationUseCases(
         const subtreeTaskIds = await repos.tasks.listSubtreeIdsIncludingDeleted(
           task.id,
         );
+        const suppressedNotifications =
+          await repos.notifications.suppressByTaskIds({
+            workspaceId,
+            taskIds: subtreeTaskIds,
+            reason: "task_deleted",
+            updatedAt: purgedAt,
+          });
         const purgedCount = await repos.tasks.purgeByIds([task.id]);
         if (purgedCount === 0) {
           return fail(409, "CONFLICT", "error.conflict");
+        }
+        for (const notif of suppressedNotifications) {
+          await appendOutbox(repos, {
+            workspaceId,
+            projectId: notif.projectId ?? project.id,
+            eventType: "notification.email.suppressed",
+            action: "notification.email.suppress",
+            outcome: "succeeded",
+            actor: {
+              userId: null,
+              actorType: "system",
+              channel: "system",
+            },
+            targetType: "email_notification",
+            targetId: notif.id,
+            reasonCode: "task_deleted",
+            payload: {
+              emailNotificationId: notif.id,
+              recipientUserId: notif.recipientUserId,
+              kind: notif.kind,
+              reason: "task_deleted",
+              taskId: notif.taskId,
+              purged: true,
+            },
+          });
         }
         await repos.attachments.markDeletingByOwners(
           "task",

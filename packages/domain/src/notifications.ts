@@ -294,9 +294,9 @@ function buildSafeTaskLink(
     return null;
   }
   if (taskId) {
-    return `${base}/#/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}`;
+    return `${base}/?workspace=${encodeURIComponent(workspaceId)}&task=${encodeURIComponent(taskId)}`;
   }
-  return `${base}/#/workspaces/${encodeURIComponent(workspaceId)}/inbox`;
+  return `${base}/?workspace=${encodeURIComponent(workspaceId)}&view=inbox`;
 }
 
 /**

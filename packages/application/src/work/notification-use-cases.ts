@@ -160,30 +160,71 @@ function toDeliveryDto(
   };
 }
 
+const SMTP_AUTH_FAILURE_CODES = new Set([530, 534, 535]);
+const SMTP_RECIPIENT_BOUNCE_CODES = new Set([550, 551, 553, 554]);
+
 function classifySendError(error: unknown): {
   permanent: boolean;
+  recipientBounce: boolean;
   message: string;
 } {
   const message =
-    error instanceof Error ? error.message : String(error ?? "Unknown error");
+    error instanceof Error
+      ? error.message
+      : error &&
+          typeof error === "object" &&
+          typeof (error as { message?: unknown }).message === "string"
+        ? (error as { message: string }).message
+        : String(error ?? "Unknown error");
   if (error && typeof error === "object") {
     const rec = error as {
       permanent?: unknown;
+      recipientBounce?: unknown;
       responseCode?: unknown;
       code?: unknown;
+      command?: unknown;
+      rejected?: unknown;
+      rejectedErrors?: unknown;
     };
-    if (rec.permanent === true) {
-      return { permanent: true, message };
+    const isAuthFailure =
+      rec.code === "EAUTH" ||
+      rec.command === "AUTH" ||
+      (typeof rec.responseCode === "number" &&
+        SMTP_AUTH_FAILURE_CODES.has(rec.responseCode));
+    if (isAuthFailure) {
+      return { permanent: false, recipientBounce: false, message };
+    }
+    if (typeof rec.recipientBounce === "boolean") {
+      return {
+        permanent: rec.permanent === true || rec.recipientBounce === true,
+        recipientBounce: rec.recipientBounce,
+        message,
+      };
+    }
+    if (Array.isArray(rec.rejectedErrors) && rec.rejectedErrors.length > 0) {
+      const first = rec.rejectedErrors[0] as { responseCode?: unknown };
+      if (typeof first?.responseCode === "number") {
+        const is5xx = first.responseCode >= 500 && first.responseCode < 600;
+        return { permanent: is5xx, recipientBounce: is5xx, message };
+      }
     }
     if (
       typeof rec.responseCode === "number" &&
       rec.responseCode >= 500 &&
       rec.responseCode < 600
     ) {
-      return { permanent: true, message };
+      const hasRejectedRecipients =
+        Array.isArray(rec.rejected) && rec.rejected.length > 0;
+      const isRecipientBounce =
+        hasRejectedRecipients ||
+        SMTP_RECIPIENT_BOUNCE_CODES.has(rec.responseCode);
+      return { permanent: true, recipientBounce: isRecipientBounce, message };
+    }
+    if (rec.permanent === true) {
+      return { permanent: true, recipientBounce: false, message };
     }
   }
-  return { permanent: false, message };
+  return { permanent: false, recipientBounce: false, message };
 }
 
 function parsePayloadObject(raw: string): Record<string, unknown> {
@@ -267,6 +308,7 @@ export async function enqueueEmailNotificationInTx(
   });
 
   const payload: Record<string, unknown> = {
+    ...(input.taskId ? { taskRef: input.taskId } : {}),
     ...(input.triggerKind ? { triggerKind: input.triggerKind } : {}),
     ...(input.dueOn ? { dueOn: input.dueOn } : {}),
     ...(input.approvalDecision
@@ -334,6 +376,11 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
 
     let taskTitle: string | null = null;
     let issueKey: string | null = null;
+    const payloadObj = parsePayloadObject(item.payloadJson);
+
+    if (item.taskId === null && typeof payloadObj.taskRef === "string") {
+      return { ok: false, reason: "task_deleted" };
+    }
 
     if (item.taskId) {
       const task = await repos.tasks.findById(item.taskId, true);
@@ -743,8 +790,22 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
       result.claimed += immediateBatch.length;
 
       for (const item of immediateBatch) {
-        // TX 2: Pre-send re-authorization & safe rendering (never sends inside TX)
+        // TX 2: Revalidate/renew lease, re-authorize recipient, and render safely (never sends inside TX)
         const prepared = await trackedUow.run(async (repos) => {
+          const preSendNow = deps.clock.now();
+          const preSendNowIso = preSendNow.toISOString();
+          const renewedIds = await repos.notifications.renewLease({
+            ids: [item.id],
+            leaseToken: immediateLeaseToken,
+            leaseExpiresAt: new Date(
+              preSendNow.getTime() + leaseMs,
+            ).toISOString(),
+            updatedAt: preSendNowIso,
+          });
+          if (renewedIds.length === 0) {
+            return { status: "lease_lost" as const };
+          }
+
           const auth = await evaluatePreSendAuthInTx(repos, item);
           if (!auth.ok) {
             const nowIso = deps.clock.now().toISOString();
@@ -777,7 +838,7 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
                 },
               });
             }
-            return { suppressed: true as const, marked };
+            return { status: "suppressed" as const, marked };
           }
 
           const payloadObj = parsePayloadObject(item.payloadJson);
@@ -803,14 +864,17 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
             dedupeKey: item.dedupeKey,
           });
           return {
-            suppressed: false as const,
+            status: "send" as const,
             toEmail: auth.toEmail,
             contentPolicy: auth.preferences.contentPolicy,
             rendered,
           };
         });
 
-        if (prepared.suppressed) {
+        if (prepared.status === "lease_lost") {
+          continue;
+        }
+        if (prepared.status === "suppressed") {
           result.suppressed += prepared.marked;
           continue;
         }
@@ -862,6 +926,7 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
         } catch (error) {
           const classified = classifySendError(error);
           const terminal = classified.permanent || item.attempts >= maxAttempts;
+          const isRecipientBounce = classified.recipientBounce;
           await trackedUow.run(async (repos) => {
             const errIso = deps.clock.now().toISOString();
             await repos.notifications.markRetryOrFailed({
@@ -870,11 +935,11 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
               nextAttemptAt: terminal ? errIso : computeRetryAt(item.attempts),
               lastError: classified.message,
               terminal,
-              bounced: classified.permanent,
+              bounced: isRecipientBounce,
               digestMode: false,
               updatedAt: errIso,
             });
-            if (classified.permanent) {
+            if (isRecipientBounce) {
               await repos.notifications.recordBounce({
                 workspaceId: item.workspaceId,
                 userId: item.recipientUserId,
@@ -909,7 +974,9 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
                 actor: systemActor,
                 targetType: "email_notification",
                 targetId: item.id,
-                reasonCode: "DELIVERY_EXHAUSTED",
+                reasonCode: classified.permanent
+                  ? "SMTP_PERMANENT_ERROR"
+                  : "DELIVERY_EXHAUSTED",
                 payload: {
                   emailNotificationId: item.id,
                   recipientUserId: item.recipientUserId,
@@ -919,7 +986,7 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
               });
             }
           });
-          if (classified.permanent) {
+          if (isRecipientBounce) {
             result.bounced += 1;
           } else {
             result.failed += 1;
@@ -950,6 +1017,24 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
       result.claimed += digestGroup.length;
 
       const digestPrepared = await trackedUow.run(async (repos) => {
+        const preDigestNow = deps.clock.now();
+        const renewedSet = new Set(
+          await repos.notifications.renewLease({
+            ids: digestGroup.map((r) => r.id),
+            leaseToken: digestLeaseToken,
+            leaseExpiresAt: new Date(
+              preDigestNow.getTime() + leaseMs,
+            ).toISOString(),
+            updatedAt: preDigestNow.toISOString(),
+          }),
+        );
+        const ownedDigestGroup = digestGroup.filter((item) =>
+          renewedSet.has(item.id),
+        );
+        if (ownedDigestGroup.length === 0) {
+          return { sendable: false as const, suppressedCount: 0 };
+        }
+
         const authorizedIds: EmailNotificationRecord[] = [];
         const digestItems: DigestEmailItem[] = [];
         let toEmail = "";
@@ -958,7 +1043,7 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
         let contentPolicy: EmailContentPolicy = DEFAULT_EMAIL_CONTENT_POLICY;
         let suppressedCount = 0;
 
-        for (const item of digestGroup) {
+        for (const item of ownedDigestGroup) {
           const auth = await evaluatePreSendAuthInTx(repos, item);
           if (!auth.ok) {
             const nowIso = deps.clock.now().toISOString();
@@ -1089,54 +1174,126 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
         result.sent += confirmed;
       } catch (error) {
         const classified = classifySendError(error);
-        const ids = digestPrepared.authorized.map((r) => r.id);
-        const maxSeenAttempts = Math.max(
-          ...digestPrepared.authorized.map((r) => r.attempts),
-        );
-        const terminal = classified.permanent || maxSeenAttempts >= maxAttempts;
+        const isRecipientBounce = classified.recipientBounce;
+        const authorized = digestPrepared.authorized;
         await trackedUow.run(async (repos) => {
           const errIso = deps.clock.now().toISOString();
-          await repos.notifications.markRetryOrFailed({
-            ids,
-            leaseToken: digestLeaseToken,
-            nextAttemptAt: terminal ? errIso : computeRetryAt(maxSeenAttempts),
-            lastError: classified.message,
-            terminal,
-            bounced: classified.permanent,
-            digestMode: true,
-            updatedAt: errIso,
-          });
           if (classified.permanent) {
-            await repos.notifications.recordBounce({
-              workspaceId: digestPrepared.workspaceId,
-              userId: digestPrepared.recipientUserId,
-              reason: classified.message,
-              bouncedAt: errIso,
-              permanent: true,
-              maxSoftBounces: DEFAULT_MAX_SOFT_BOUNCES,
+            const ids = authorized.map((r) => r.id);
+            await repos.notifications.markRetryOrFailed({
+              ids,
+              leaseToken: digestLeaseToken,
+              nextAttemptAt: errIso,
+              lastError: classified.message,
+              terminal: true,
+              bounced: isRecipientBounce,
+              digestMode: true,
+              updatedAt: errIso,
+            });
+            if (isRecipientBounce) {
+              await repos.notifications.recordBounce({
+                workspaceId: digestPrepared.workspaceId,
+                userId: digestPrepared.recipientUserId,
+                reason: classified.message,
+                bouncedAt: errIso,
+                permanent: true,
+                maxSoftBounces: DEFAULT_MAX_SOFT_BOUNCES,
+              });
+              await appendOutbox(repos, {
+                workspaceId: digestPrepared.workspaceId,
+                projectId: null,
+                eventType: "notification.email.bounced",
+                action: "notification.email.bounce",
+                outcome: "denied",
+                actor: systemActor,
+                targetType: "email_notification",
+                targetId: ids[0]!,
+                reasonCode: "HARD_BOUNCE",
+                payload: {
+                  digest: true,
+                  recipientUserId: digestPrepared.recipientUserId,
+                  itemCount: ids.length,
+                },
+              });
+            } else {
+              await appendOutbox(repos, {
+                workspaceId: digestPrepared.workspaceId,
+                projectId: null,
+                eventType: "notification.email.failed",
+                action: "notification.email.send",
+                outcome: "denied",
+                actor: systemActor,
+                targetType: "email_notification",
+                targetId: ids[0]!,
+                reasonCode: "SMTP_PERMANENT_ERROR",
+                payload: {
+                  digest: true,
+                  recipientUserId: digestPrepared.recipientUserId,
+                  itemCount: ids.length,
+                },
+              });
+            }
+            return;
+          }
+
+          // Transient failure: partition rows by each row's individual retry budget
+          // so newly queued items are not prematurely failed by older exhausted rows.
+          const exhausted = authorized.filter((r) => r.attempts >= maxAttempts);
+          const retryable = authorized.filter((r) => r.attempts < maxAttempts);
+
+          if (exhausted.length > 0) {
+            const exhaustedIds = exhausted.map((r) => r.id);
+            await repos.notifications.markRetryOrFailed({
+              ids: exhaustedIds,
+              leaseToken: digestLeaseToken,
+              nextAttemptAt: errIso,
+              lastError: classified.message,
+              terminal: true,
+              bounced: false,
+              digestMode: true,
+              updatedAt: errIso,
             });
             await appendOutbox(repos, {
               workspaceId: digestPrepared.workspaceId,
               projectId: null,
-              eventType: "notification.email.bounced",
-              action: "notification.email.bounce",
+              eventType: "notification.email.failed",
+              action: "notification.email.send",
               outcome: "denied",
               actor: systemActor,
               targetType: "email_notification",
-              targetId: ids[0]!,
-              reasonCode: "HARD_BOUNCE",
+              targetId: exhaustedIds[0]!,
+              reasonCode: "DELIVERY_EXHAUSTED",
               payload: {
                 digest: true,
                 recipientUserId: digestPrepared.recipientUserId,
-                itemCount: ids.length,
+                itemCount: exhaustedIds.length,
               },
             });
           }
+
+          const retryByAttempts = new Map<number, EmailNotificationRecord[]>();
+          for (const row of retryable) {
+            const bucket = retryByAttempts.get(row.attempts) ?? [];
+            bucket.push(row);
+            retryByAttempts.set(row.attempts, bucket);
+          }
+          for (const [attemptCount, rows] of retryByAttempts) {
+            await repos.notifications.markRetryOrFailed({
+              ids: rows.map((r) => r.id),
+              leaseToken: digestLeaseToken,
+              nextAttemptAt: computeRetryAt(attemptCount),
+              lastError: classified.message,
+              terminal: false,
+              bounced: false,
+              digestMode: true,
+              updatedAt: errIso,
+            });
+          }
         });
-        if (classified.permanent) {
-          result.bounced += ids.length;
+        if (isRecipientBounce) {
+          result.bounced += authorized.length;
         } else {
-          result.failed += ids.length;
+          result.failed += authorized.length;
         }
       }
 

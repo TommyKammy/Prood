@@ -1015,4 +1015,246 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
     expect(resetBody.preferences.deliveryStopped).toBe(false);
     expect(resetBody.preferences.bounceCount).toBe(0);
   });
+
+  it("revalidates batch leases before each send so expired items reclaimed by another worker are never duplicate-sent", async () => {
+    const iso = await createIsolatedDb();
+    const db = iso.openClient();
+    await db.migrate();
+    const fx = await seedFixture(db, "UTC");
+
+    let currentTime = new Date("2026-12-06T16:00:00.000Z");
+    const clock = { now: () => currentTime };
+    const work = createWorkUseCases({
+      uow: db.uow,
+      idGenerator: fx.ids,
+      clock,
+    });
+    const admin = makeActor(fx.adminId);
+
+    const t1 = await work.createTask(admin, fx.projectId, {
+      title: "Batch item 1",
+      assigneeId: fx.memberId,
+    });
+    const t2 = await work.createTask(admin, fx.projectId, {
+      title: "Batch item 2",
+      assigneeId: fx.memberId,
+    });
+    const t3 = await work.createTask(admin, fx.projectId, {
+      title: "Batch item 3",
+      assigneeId: fx.memberId,
+    });
+    expect(t1.ok && t2.ok && t3.ok).toBe(true);
+
+    const sent: OutboundEmailMessage[] = [];
+    let sendCall = 0;
+
+    const transportB: EmailTransportPort = {
+      async sendMail(msg) {
+        sent.push(msg);
+        return { messageId: `<b-${sent.length}@prood.test>` };
+      },
+    };
+    const workerB = createProodWorker({
+      uow: db.uow,
+      workerId: "wrk_reclaimer_b",
+      clock,
+      idGenerator: fx.ids,
+      emailTransport: transportB,
+      leaseMs: 5_000,
+      retentionEnabled: false,
+      schedulesEnabled: false,
+      approvalExpiryEnabled: false,
+    });
+
+    const transportA: EmailTransportPort = {
+      async sendMail(msg) {
+        sendCall += 1;
+        sent.push(msg);
+        // Item 1 takes 3s (completes before 5s lease).
+        // Item 2 renews its own lease at T+3s -> T+8s, then takes 3s (T+6s),
+        // at which point item 3's original T+5s lease has expired and workerB
+        // reclaims and delivers item 3 before workerA reaches item 3.
+        currentTime = new Date(currentTime.getTime() + 3_000);
+        if (sendCall === 2) {
+          await workerB.runEmailNotificationsOnce();
+        }
+        return { messageId: `<a-${sent.length}@prood.test>` };
+      },
+    };
+    const workerA = createProodWorker({
+      uow: db.uow,
+      workerId: "wrk_slow_a",
+      clock,
+      idGenerator: fx.ids,
+      emailTransport: transportA,
+      leaseMs: 5_000,
+      retentionEnabled: false,
+      schedulesEnabled: false,
+      approvalExpiryEnabled: false,
+    });
+
+    await workerA.runEmailNotificationsOnce();
+
+    // Items 1 & 2 sent by workerA, item 3 reclaimed & sent by workerB, skipped by workerA -> strictly 3 emails
+    expect(sent).toHaveLength(3);
+    const dedupeKeys = new Set(
+      sent.map((m) => m.headers?.["X-Prood-Dedupe-Key"]),
+    );
+    expect(dedupeKeys.size).toBe(3);
+  });
+
+  it("does not disable recipients on SMTP 535 auth failures, partitions digest retry exhaustion per row, and suppresses pending notifications on task trash purge", async () => {
+    const iso = await createIsolatedDb();
+    const db = iso.openClient();
+    await db.migrate();
+    const fx = await seedFixture(db, "UTC");
+
+    let currentTime = new Date("2026-12-06T08:00:00.000Z");
+    const clock = { now: () => currentTime };
+    const work = createWorkUseCases({
+      uow: db.uow,
+      idGenerator: fx.ids,
+      clock,
+    });
+    const admin = makeActor(fx.adminId);
+    const member = makeActor(fx.memberId);
+
+    // 1. SMTP 535 auth error must NOT bounce/disable recipient
+    const tAuth = await work.createTask(admin, fx.projectId, {
+      title: "Auth failure recovery task",
+      assigneeId: fx.memberId,
+    });
+    expect(tAuth.ok).toBe(true);
+
+    let mode: "auth_error" | "ok" | "transient" = "auth_error";
+    const { transport, sent } = createRecordingTransport(async () => {
+      if (mode === "auth_error") {
+        const err = Object.assign(new Error("535 5.7.8 Invalid credentials"), {
+          code: "EAUTH",
+          responseCode: 535,
+        });
+        throw err;
+      }
+      if (mode === "transient") {
+        throw new EmailSendError("421 Temporary failure", {
+          permanent: false,
+          responseCode: 421,
+        });
+      }
+    });
+
+    const worker = createProodWorker({
+      uow: db.uow,
+      clock,
+      idGenerator: fx.ids,
+      emailTransport: transport,
+      maxEmailAttempts: 2,
+      retryBaseDelayMs: 1_000,
+      maxRetryDelayMs: 5_000,
+      retentionEnabled: false,
+      schedulesEnabled: false,
+      approvalExpiryEnabled: false,
+    });
+
+    const authFailRes = await worker.runEmailNotificationsOnce();
+    expect(authFailRes.bounced).toBe(0);
+    expect(authFailRes.failed).toBe(1);
+
+    const prefsAfter535 = await work.getNotificationPreferences(
+      member,
+      fx.workspaceId,
+    );
+    expect(prefsAfter535.ok).toBe(true);
+    if (!prefsAfter535.ok) return;
+    expect(prefsAfter535.data.preferences.deliveryStopped).toBe(false);
+    expect(prefsAfter535.data.preferences.bounceCount).toBe(0);
+
+    // Credentials fixed -> retries and sends!
+    mode = "ok";
+    currentTime = new Date("2026-12-06T08:00:10.000Z");
+    const recovered = await worker.runEmailNotificationsOnce();
+    expect(recovered.sent).toBe(1);
+    expect(sent).toHaveLength(1);
+
+    // 2. Purge trashed task suppresses pending notification while preserving sent history
+    const tPurge = await work.createTask(admin, fx.projectId, {
+      title: "To be purged before email send",
+      assigneeId: fx.memberId,
+    });
+    expect(tPurge.ok).toBe(true);
+    if (!tPurge.ok) return;
+
+    const softDel = await work.deleteTask(admin, tPurge.data.task.id);
+    expect(softDel.ok).toBe(true);
+    const purged = await work.purgeTrashItem(
+      admin,
+      fx.workspaceId,
+      "task",
+      tPurge.data.task.id,
+    );
+    expect(purged.ok).toBe(true);
+
+    // Worker must NOT send anything for the purged task
+    const afterPurge = await worker.runEmailNotificationsOnce();
+    expect(afterPurge.claimed).toBe(0);
+    expect(afterPurge.sent).toBe(0);
+    expect(sent).toHaveLength(1);
+
+    const deliveries = await work.listMyEmailDeliveries(member, fx.workspaceId, 20);
+    expect(deliveries.ok).toBe(true);
+    if (!deliveries.ok) return;
+    const statuses = deliveries.data.deliveries.map((d) => ({
+      status: d.deliveryStatus,
+      reason: d.suppressionReason,
+    }));
+    expect(statuses).toContainEqual({ status: "sent", reason: null });
+    expect(statuses).toContainEqual({
+      status: "suppressed",
+      reason: "task_deleted",
+    });
+
+    // 3. Digest retry exhaustion is partitioned per row (attempt=1 row stays retryable when attempt=max row fails)
+    await work.updateNotificationPreferences(member, fx.workspaceId, {
+      deliveryMode: "digest",
+      digestHour: 9,
+      contentPolicy: "standard",
+    });
+    const d1 = await work.createTask(admin, fx.projectId, {
+      title: "Older digest item",
+      assigneeId: fx.memberId,
+    });
+    expect(d1.ok).toBe(true);
+
+    // First transient failure at 09:00 UTC -> d1 reaches attempt=1
+    mode = "transient";
+    currentTime = new Date("2026-12-06T09:00:01.000Z");
+    await worker.runEmailNotificationsOnce();
+
+    // Now enqueue a brand-new digest item d2 (due immediately for the same digest retry window)
+    const d2 = await work.createTask(admin, fx.projectId, {
+      title: "Fresh digest item",
+      assigneeId: fx.memberId,
+    });
+    expect(d2.ok).toBe(true);
+    if (!d2.ok) return;
+    // Align d2's next_attempt_at with d1 so both are claimed in the same digest group
+    await db.kysely
+      .updateTable("email_notifications")
+      .set({ next_attempt_at: "2026-12-06T09:00:02.000Z" })
+      .where("task_id", "=", d2.data.task.id)
+      .execute();
+
+    // Second transient failure at 09:00:10 UTC: d1 hits attempts=2 (maxEmailAttempts -> failed),
+    // while d2 is only on attempts=1 (must stay digest_pending and succeed on recovery!)
+    currentTime = new Date("2026-12-06T09:00:10.000Z");
+    await worker.runEmailNotificationsOnce();
+
+    mode = "ok";
+    currentTime = new Date("2026-12-06T09:00:20.000Z");
+    const retryRes = await worker.runEmailNotificationsOnce();
+    expect(retryRes.sent).toBe(1);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]!.text).toContain("Fresh digest item");
+    expect(sent[1]!.text).not.toContain("Older digest item");
+  });
 });

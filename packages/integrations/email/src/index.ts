@@ -20,17 +20,31 @@ export interface SmtpEmailTransportConfig {
   readonly rejectUnauthorized?: boolean;
 }
 
+const SMTP_AUTH_FAILURE_CODES = new Set([530, 534, 535]);
+const SMTP_RECIPIENT_BOUNCE_CODES = new Set([550, 551, 553, 554]);
+
 export class EmailSendError extends Error {
   readonly permanent: boolean;
+  readonly recipientBounce: boolean;
   readonly responseCode?: number;
 
   constructor(
     message: string,
-    options: { permanent: boolean; responseCode?: number; cause?: unknown },
+    options: {
+      permanent: boolean;
+      recipientBounce?: boolean;
+      responseCode?: number;
+      cause?: unknown;
+    },
   ) {
     super(message, options.cause ? { cause: options.cause } : undefined);
     this.name = "EmailSendError";
     this.permanent = options.permanent;
+    this.recipientBounce =
+      options.recipientBounce ??
+      (options.permanent &&
+        options.responseCode !== undefined &&
+        SMTP_RECIPIENT_BOUNCE_CODES.has(options.responseCode));
     if (options.responseCode !== undefined) {
       this.responseCode = options.responseCode;
     }
@@ -39,6 +53,7 @@ export class EmailSendError extends Error {
 
 export function isPermanentSmtpError(error: unknown): {
   permanent: boolean;
+  recipientBounce: boolean;
   responseCode?: number;
   message: string;
 } {
@@ -53,6 +68,7 @@ export function isPermanentSmtpError(error: unknown): {
   if (error instanceof EmailSendError) {
     return {
       permanent: error.permanent,
+      recipientBounce: error.recipientBounce,
       ...(error.responseCode !== undefined
         ? { responseCode: error.responseCode }
         : {}),
@@ -61,32 +77,67 @@ export function isPermanentSmtpError(error: unknown): {
   }
   if (error && typeof error === "object") {
     const rec = error as {
+      code?: unknown;
+      command?: unknown;
       responseCode?: unknown;
       permanent?: unknown;
+      recipientBounce?: unknown;
+      rejected?: unknown;
       rejectedErrors?: unknown;
     };
-    if (rec.permanent === true) {
-      return { permanent: true, message };
-    }
-    if (typeof rec.responseCode === "number") {
+    const isAuthFailure =
+      rec.code === "EAUTH" ||
+      rec.command === "AUTH" ||
+      (typeof rec.responseCode === "number" &&
+        SMTP_AUTH_FAILURE_CODES.has(rec.responseCode));
+    if (isAuthFailure) {
       return {
-        permanent: rec.responseCode >= 500 && rec.responseCode < 600,
-        responseCode: rec.responseCode,
+        permanent: false,
+        recipientBounce: false,
+        ...(typeof rec.responseCode === "number"
+          ? { responseCode: rec.responseCode }
+          : {}),
         message,
       };
     }
     if (Array.isArray(rec.rejectedErrors) && rec.rejectedErrors.length > 0) {
       const first = rec.rejectedErrors[0] as { responseCode?: unknown };
       if (typeof first?.responseCode === "number") {
+        const is5xx = first.responseCode >= 500 && first.responseCode < 600;
         return {
-          permanent: first.responseCode >= 500 && first.responseCode < 600,
+          permanent: is5xx,
+          recipientBounce: is5xx,
           responseCode: first.responseCode,
           message,
         };
       }
     }
+    if (typeof rec.responseCode === "number") {
+      const is5xx = rec.responseCode >= 500 && rec.responseCode < 600;
+      const hasRejectedRecipients =
+        Array.isArray(rec.rejected) && rec.rejected.length > 0;
+      const isRecipientBounce =
+        rec.recipientBounce === true ||
+        (rec.recipientBounce !== false &&
+          is5xx &&
+          (hasRejectedRecipients ||
+            SMTP_RECIPIENT_BOUNCE_CODES.has(rec.responseCode)));
+      return {
+        permanent: is5xx,
+        recipientBounce: isRecipientBounce,
+        responseCode: rec.responseCode,
+        message,
+      };
+    }
+    if (rec.permanent === true) {
+      return {
+        permanent: true,
+        recipientBounce: rec.recipientBounce === true,
+        message,
+      };
+    }
   }
-  return { permanent: false, message };
+  return { permanent: false, recipientBounce: false, message };
 }
 
 /**
@@ -128,6 +179,7 @@ export function createSmtpEmailTransport(
         const classified = isPermanentSmtpError(error);
         throw new EmailSendError(classified.message, {
           permanent: classified.permanent,
+          recipientBounce: classified.recipientBounce,
           ...(classified.responseCode !== undefined
             ? { responseCode: classified.responseCode }
             : {}),

@@ -9993,6 +9993,60 @@ export function createKyselyRepositories(
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     },
 
+    async renewLease(input): Promise<EmailNotificationId[]> {
+      if (input.ids.length === 0) {
+        return [];
+      }
+      const rows = await runQuery(
+        () =>
+          executor
+            .updateTable("email_notifications")
+            .set({
+              lease_expires_at: input.leaseExpiresAt,
+              updated_at: input.updatedAt,
+            })
+            .where("id", "in", [...input.ids])
+            .where("lease_token", "=", input.leaseToken)
+            .where("delivery_status", "in", ["leased", "digest_pending"])
+            .returning("id")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map((r) => r.id as EmailNotificationId);
+    },
+
+    async suppressByTaskIds(input): Promise<EmailNotificationRecord[]> {
+      if (input.taskIds.length === 0) {
+        return [];
+      }
+      const rows = await runQuery(
+        () =>
+          executor
+            .updateTable("email_notifications")
+            .set({
+              delivery_status: "suppressed",
+              suppression_reason: input.reason,
+              lease_owner: null,
+              lease_token: null,
+              lease_expires_at: null,
+              updated_at: input.updatedAt,
+            })
+            .where("workspace_id", "=", input.workspaceId)
+            .where("task_id", "in", [...input.taskIds])
+            .where("delivery_status", "in", [
+              "pending",
+              "digest_pending",
+              "leased",
+            ])
+            .returningAll()
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(mapEmailNotificationRow);
+    },
+
     async markSent(input): Promise<number> {
       if (input.ids.length === 0) {
         return 0;

@@ -171,7 +171,7 @@ describe("Stage 4 PR 25: Domain email notification helpers", () => {
     expect(minimal.html).not.toContain("Rotate");
     expect(minimal.html).not.toContain("<script>");
     expect(minimal.text).toContain(
-      "https://prood.example.com/#/workspaces/wks_01J00000000000000000000001/tasks/tsk_01J00000000000000000000001",
+      "https://prood.example.com/?workspace=wks_01J00000000000000000000001&task=tsk_01J00000000000000000000001",
     );
     expect(minimal.headers["X-Prood-Content-Policy"]).toBe("minimal");
     expect(minimal.headers["X-Prood-Notification-Kind"]).toBe("task_assigned");
@@ -228,6 +228,9 @@ describe("Stage 4 PR 25: Domain email notification helpers", () => {
     expect(minimal.text).not.toContain("hunter2");
     expect(minimal.text).toContain("ENG-1");
     expect(minimal.text).toContain("ENG-2");
+    expect(minimal.text).toContain(
+      "https://prood.example.com/?workspace=wks_01J00000000000000000000001&view=inbox",
+    );
 
     const standard = renderDigestEmail({
       contentPolicy: "standard",
@@ -272,19 +275,45 @@ describe("Stage 4 PR 25: Domain email notification helpers", () => {
 });
 
 describe("Stage 4 PR 25: @prood/integration-email helpers", () => {
-  it("classifies permanent 5xx vs transient 4xx/network SMTP errors", () => {
+  it("classifies permanent recipient bounces vs auth/config errors vs transient SMTP errors", () => {
     expect(isPermanentSmtpError({ responseCode: 550, message: "No such user" })).toEqual({
       permanent: true,
+      recipientBounce: true,
       responseCode: 550,
       message: "No such user",
     });
+    expect(
+      isPermanentSmtpError({
+        code: "EAUTH",
+        responseCode: 535,
+        message: "535 5.7.8 Authentication credentials invalid",
+      }),
+    ).toEqual({
+      permanent: false,
+      recipientBounce: false,
+      responseCode: 535,
+      message: "535 5.7.8 Authentication credentials invalid",
+    });
+    expect(
+      isPermanentSmtpError({
+        responseCode: 502,
+        message: "502 Command not implemented",
+      }),
+    ).toEqual({
+      permanent: true,
+      recipientBounce: false,
+      responseCode: 502,
+      message: "502 Command not implemented",
+    });
     expect(isPermanentSmtpError({ responseCode: 421, message: "Try again later" })).toEqual({
       permanent: false,
+      recipientBounce: false,
       responseCode: 421,
       message: "Try again later",
     });
     expect(isPermanentSmtpError(new Error("connect ECONNREFUSED"))).toEqual({
       permanent: false,
+      recipientBounce: false,
       message: "connect ECONNREFUSED",
     });
     expect(
@@ -296,6 +325,7 @@ describe("Stage 4 PR 25: @prood/integration-email helpers", () => {
       ),
     ).toEqual({
       permanent: true,
+      recipientBounce: true,
       responseCode: 551,
       message: "Mailbox unavailable",
     });
@@ -306,6 +336,7 @@ describe("Stage 4 PR 25: @prood/integration-email helpers", () => {
       }),
     ).toEqual({
       permanent: true,
+      recipientBounce: true,
       responseCode: 553,
       message: "Rejected",
     });
