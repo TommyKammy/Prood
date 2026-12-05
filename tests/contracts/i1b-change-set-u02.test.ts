@@ -577,7 +577,7 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
       },
       wsId,
     );
-    const rule = adapter.resolveRule({ id: "agent-change.route", revision: 1 }, signal());
+    const rule = await adapter.resolveRule({ id: "agent-change.route", revision: 1 }, signal());
     expect(rule).toEqual(PROOD_AGENT_CHANGE_ROUTE_RULE);
 
     // Claim D-B3 delivery

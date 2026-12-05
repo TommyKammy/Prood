@@ -1,4 +1,11 @@
+import type { ResolvedRuleDefinition } from "@draflow/rules";
 import type { WorkflowApprovalPort, WorkspaceId } from "@prood/domain";
+import {
+  createRulePublicationUseCases,
+  PROOD_AGENT_CHANGE_ROUTE_RULE,
+  PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE,
+  type DraflowPublishedDefinition,
+} from "./work/rule-publication-use-cases.js";
 import {
   createWorkflowApprovalUseCases,
   type DraflowHostCommandPort,
@@ -6,59 +13,22 @@ import {
   type WorkflowDeliveryItem,
 } from "./work/workflow-approval-use-cases.js";
 
+export {
+  PROOD_AGENT_CHANGE_ROUTE_RULE,
+  PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE,
+};
+
 export interface DraflowRuleReference {
   readonly id: string;
   readonly revision: number;
 }
 
-export interface DraflowResolvedRuleDefinition {
-  readonly definition: {
-    readonly schema: "draflow.rule";
-    readonly schemaVersion: 1;
-    readonly id: string;
-    readonly revision: number;
-    readonly semanticsVersion: "strict/1";
-    readonly inputSchema: {
-      readonly id: string;
-      readonly revision: number;
-      readonly fields: Readonly<
-        Record<
-          string,
-          {
-            readonly type: "number" | "string" | "boolean";
-            readonly integer?: boolean;
-            readonly required: boolean;
-            readonly nullable: boolean;
-          }
-        >
-      >;
-    };
-    readonly outputSchema: {
-      readonly id: string;
-      readonly revision: number;
-      readonly type: "object";
-      readonly fields: Readonly<
-        Record<
-          string,
-          {
-            readonly type: "number" | "string" | "boolean";
-            readonly required: boolean;
-            readonly nullable: boolean;
-          }
-        >
-      >;
-    };
-    readonly when: Record<string, unknown>;
-    readonly then: Record<string, unknown>;
-  };
-  readonly contentDigest: string;
-  readonly dependencies: readonly { readonly id: string; readonly revision: number }[];
-}
+export type DraflowResolvedRuleDefinition = ResolvedRuleDefinition;
 
 export type DraflowRuleResolver = (
   reference: DraflowRuleReference,
   signal?: AbortSignal,
-) => DraflowResolvedRuleDefinition | undefined;
+) => Promise<DraflowPublishedDefinition | undefined>;
 
 export interface DraflowHostDeliveryQueue {
   claim(input: {
@@ -79,113 +49,28 @@ export interface DraflowHostAdapter {
   readonly resolveRule: DraflowRuleResolver;
 }
 
-/**
- * Published Prood rule definition for I1a due-date change routing (Proposal v0.3 §6.3):
- * requests delaying a task by 14 or more calendar days route to `projectAdmin`.
- */
-export const PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE: DraflowResolvedRuleDefinition =
-  {
-    definition: {
-      schema: "draflow.rule",
-      schemaVersion: 1,
-      id: "due-change.long-delay-route",
-      revision: 1,
-      semanticsVersion: "strict/1",
-      inputSchema: {
-        id: "due-change.approval-facts",
-        revision: 1,
-        fields: {
-          delayDays: {
-            type: "number",
-            integer: true,
-            required: true,
-            nullable: false,
-          },
-        },
-      },
-      outputSchema: {
-        id: "due-change.approval-route",
-        revision: 1,
-        type: "object",
-        fields: {
-          approvalRoute: {
-            type: "string",
-            required: true,
-            nullable: false,
-          },
-        },
-      },
-      when: { all: [{ field: "delayDays", op: "gte", value: 14 }] },
-      then: { approvalRoute: "projectAdmin" },
-    },
-    contentDigest:
-      "sha256:8aa31896db19581f8a8743f283375031bfe96d3476adaec7e4f30b9a735fe257",
-    dependencies: [],
-  };
-
-/**
- * Published Prood rule definition for I1b agent task change-set routing (D-B1):
- * change sets affecting 5 or more tasks route to `workspaceAdmin`.
- */
-export const PROOD_AGENT_CHANGE_ROUTE_RULE: DraflowResolvedRuleDefinition = {
-  definition: {
-    schema: "draflow.rule",
-    schemaVersion: 1,
-    id: "agent-change.route",
-    revision: 1,
-    semanticsVersion: "strict/1",
-    inputSchema: {
-      id: "agent-change.approval-facts",
-      revision: 1,
-      fields: {
-        targetCount: {
-          type: "number",
-          integer: true,
-          required: true,
-          nullable: false,
-        },
-      },
-    },
-    outputSchema: {
-      id: "agent-change.approval-route",
-      revision: 1,
-      type: "object",
-      fields: {
-        approvalRoute: {
-          type: "string",
-          required: true,
-          nullable: false,
-        },
-      },
-    },
-    when: { all: [{ field: "targetCount", op: "gte", value: 5 }] },
-    then: { approvalRoute: "workspaceAdmin" },
-  },
-  contentDigest:
-    "sha256:34fb4a031aa016bbfa922c20278d74f677bedc227314a11b59de68f29e84752c",
-  dependencies: [],
-};
-
-const PUBLISHED_PROOD_RULES: readonly DraflowResolvedRuleDefinition[] = [
+const BUILTIN_PUBLISHED_PROOD_RULES: readonly ResolvedRuleDefinition[] = [
   PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE,
   PROOD_AGENT_CHANGE_ROUTE_RULE,
 ];
 
 /**
- * Resolves a Prood-published Draflow rule by exact `(id, revision)`.
- * Returns `undefined` for unknown IDs or unpublished revisions.
+ * Resolves the two legacy built-in Prood rules (PO decision D-R2-4) synchronously
+ * by exact `(id, revision)`. For workspace-stored rules & decision tables, use
+ * `createDraflowHostAdapter(deps, workspaceId).resolveRule` or
+ * `createRulePublicationUseCases(deps).resolveRule`.
  */
 export function resolveProodPublishedRule(
   reference: DraflowRuleReference,
   signal?: AbortSignal,
-): DraflowResolvedRuleDefinition | undefined {
+): ResolvedRuleDefinition | undefined {
   if (signal?.aborted) {
     throw new Error("Aborted");
   }
   if (!reference) {
     return undefined;
   }
-  for (const rule of PUBLISHED_PROOD_RULES) {
+  for (const rule of BUILTIN_PUBLISHED_PROOD_RULES) {
     if (
       reference.id === rule.definition.id &&
       reference.revision === rule.definition.revision
@@ -197,15 +82,16 @@ export function resolveProodPublishedRule(
 }
 
 /**
- * Creates the workspace-scoped Draflow host adapter (I1a plan §6 Contract 8).
+ * Creates the workspace-scoped Draflow host adapter (I1a plan §6 Contract 8, R2-P1).
  * Accepts the same `deps` object as `createWorkUseCases(deps)` and pins
- * `approvals`, `commands`, and `delivery` strictly to `workspaceId`.
+ * `approvals`, `commands`, `delivery`, and `resolveRule` strictly to `workspaceId`.
  */
 export function createDraflowHostAdapter(
   deps: WorkflowApprovalUseCasesDeps,
   workspaceId: WorkspaceId,
 ): DraflowHostAdapter {
   const workflowApprovals = createWorkflowApprovalUseCases(deps);
+  const rulePublication = createRulePublicationUseCases(deps);
   const approvals = workflowApprovals.createApprovalPort(workspaceId);
   const commands = workflowApprovals.createHostCommandPort(workspaceId);
   const delivery: DraflowHostDeliveryQueue = {
@@ -229,10 +115,24 @@ export function createDraflowHostAdapter(
       });
     },
   };
+  const resolveRule: DraflowRuleResolver = (
+    reference: DraflowRuleReference,
+    signal?: AbortSignal,
+  ) => {
+    if (!reference) {
+      return Promise.resolve(undefined);
+    }
+    return rulePublication.resolveRule({
+      workspaceId,
+      id: reference.id,
+      revision: reference.revision,
+      ...(signal ? { signal } : {}),
+    });
+  };
   return {
     approvals,
     commands,
     delivery,
-    resolveRule: resolveProodPublishedRule,
+    resolveRule,
   };
 }

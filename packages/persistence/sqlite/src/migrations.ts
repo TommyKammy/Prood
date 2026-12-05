@@ -1349,4 +1349,24 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS scheduled_job_runs_workspace_idx ON scheduled_job_runs (workspace_id, project_id, started_at)`,
     ],
   },
+  {
+    version: 28,
+    name: "create_published_rule_revisions",
+    statements: [
+      `CREATE TABLE published_rule_revisions (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        rule_id TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK (revision >= 1),
+        schema_kind TEXT NOT NULL CHECK (schema_kind IN ('draflow.rule', 'draflow.decisionTable')),
+        definition_json TEXT NOT NULL,
+        content_digest TEXT NOT NULL,
+        tests_json TEXT,
+        published_by TEXT NOT NULL REFERENCES users(id),
+        published_at TEXT NOT NULL,
+        UNIQUE (workspace_id, rule_id, revision)
+      )`,
+      `CREATE INDEX IF NOT EXISTS published_rule_revisions_lookup_idx ON published_rule_revisions (workspace_id, rule_id, revision DESC)`,
+    ],
+  },
 ];

@@ -31,6 +31,7 @@ import type {
   ProjectViewKind,
   ProjectViewTabId,
   ProjectVisibility,
+  PublishedRuleRevisionId,
   ResolvedTaskFilter,
   ScheduledJobId,
   ScheduledJobKind,
@@ -2193,9 +2194,58 @@ export interface ScheduledJobRepository {
   getStats(nowIso: string): Promise<ScheduledJobStats>;
 }
 
+export type PublishedRuleSchemaKind = "draflow.rule" | "draflow.decisionTable";
+
+export interface PublishedRuleRevisionRecord {
+  id: PublishedRuleRevisionId;
+  workspaceId: WorkspaceId;
+  ruleId: string;
+  revision: number;
+  schemaKind: PublishedRuleSchemaKind;
+  definitionJson: string;
+  contentDigest: string;
+  testsJson: string | null;
+  publishedBy: UserId;
+  publishedAt: string;
+}
+
+export interface CreatePublishedRuleRevisionInput {
+  id: PublishedRuleRevisionId;
+  workspaceId: WorkspaceId;
+  ruleId: string;
+  revision: number;
+  schemaKind: PublishedRuleSchemaKind;
+  definitionJson: string;
+  contentDigest: string;
+  testsJson: string | null;
+  publishedBy: UserId;
+  publishedAt: string;
+}
+
+export interface PublishedRuleRepository {
+  lockForPublish(workspaceId: WorkspaceId, ruleId: string): Promise<void>;
+  insertIfAbsent(
+    input: CreatePublishedRuleRevisionInput,
+  ): Promise<PublishedRuleRevisionRecord | null>;
+  findByWorkspaceAndKey(
+    workspaceId: WorkspaceId,
+    ruleId: string,
+    revision: number,
+  ): Promise<PublishedRuleRevisionRecord | null>;
+  findLatestByWorkspaceAndRuleId(
+    workspaceId: WorkspaceId,
+    ruleId: string,
+  ): Promise<PublishedRuleRevisionRecord | null>;
+  listByWorkspaceAndRuleId(
+    workspaceId: WorkspaceId,
+    ruleId: string,
+  ): Promise<PublishedRuleRevisionRecord[]>;
+}
+
 export interface TransactionRepositories {
   readonly automation: import("./automation.js").AutomationRepository;
   readonly schedules: ScheduledJobRepository;
+  readonly publishedRules: PublishedRuleRepository;
   readonly driver?: DbDriverKind;
   readonly workspaces: WorkspaceRepository;
   readonly workspaceSettings: WorkspaceSettingsRepository;

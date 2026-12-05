@@ -723,6 +723,19 @@ export interface ScheduledJobRunTable {
   finished_at: string;
 }
 
+export interface PublishedRuleRevisionTable {
+  id: string;
+  workspace_id: string;
+  rule_id: string;
+  revision: number;
+  schema_kind: "draflow.rule" | "draflow.decisionTable";
+  definition_json: string;
+  content_digest: string;
+  tests_json: string | null;
+  published_by: string;
+  published_at: string;
+}
+
 export interface ProodDatabase {
   automation_receipts: {
     workspace_id: string;
@@ -823,4 +836,5 @@ export interface ProodDatabase {
   password_reset_tokens: PasswordResetTokenTable;
   scheduled_jobs: ScheduledJobTable;
   scheduled_job_runs: ScheduledJobRunTable;
+  published_rule_revisions: PublishedRuleRevisionTable;
 }

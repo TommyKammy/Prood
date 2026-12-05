@@ -1,0 +1,21 @@
+{
+  "repository": "https://github.com/TommyKammy/Draflow.git",
+  "commit": "0f92430a63c9b29a14b38a55497dd7aa626b6e86",
+  "pr": 115,
+  "syncedAt": "2026-12-05",
+  "license": "MIT",
+  "packedWith": {
+    "node": "v22.23.0",
+    "pnpm": "10.34.9"
+  },
+  "packages": [
+    {
+      "name": "@draflow/rules",
+      "version": "0.1.0",
+      "tarball": "draflow-rules-0.1.0.tgz",
+      "bytes": 90637,
+      "sha256": "fae6124341abd1ca5128f8284aa05439e2b5bef67e3f8797c4cb06bbdd1cc427"
+    }
+  ],
+  "localPatches": []
+}
