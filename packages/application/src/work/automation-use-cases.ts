@@ -1648,6 +1648,16 @@ export function createAutomationUseCases(
         )
           ? await repos.taskApprovals.listByTask(task.id)
           : [];
+        const pendingApprovers = new Set<UserId>();
+        for (const item of existingApprovals) {
+          if (
+            item.status === "pending" &&
+            item.approverUserId &&
+            (item.source === undefined || item.source === "manual")
+          ) {
+            pendingApprovers.add(item.approverUserId);
+          }
+        }
         for (const extra of def.extraActions ?? []) {
           if (extra.type === "add_comment") {
             actions.push({
@@ -1666,16 +1676,14 @@ export function createAutomationUseCases(
               },
             });
           } else if (extra.type === "request_approval") {
-            const alreadyPending = existingApprovals.some(
-              (item) =>
-                item.status === "pending" &&
-                item.approverUserId === extra.approverUserId &&
-                (item.source === undefined || item.source === "manual"),
-            );
+            const alreadyPending = pendingApprovers.has(extra.approverUserId);
+            const willApply = isPrepared && !alreadyPending;
+            if (willApply) {
+              pendingApprovers.add(extra.approverUserId);
+            }
             actions.push({
               type: "request_approval",
-              status:
-                !isPrepared || alreadyPending ? "would_skip" : "would_apply",
+              status: willApply ? "would_apply" : "would_skip",
               summary: alreadyPending
                 ? `Approval already pending for ${extra.approverUserId}`
                 : `Request approval from ${extra.approverUserId}`,

@@ -390,6 +390,13 @@ function dispatchPreferencesRefresh(): void {
   }
 }
 
+function dispatchAutomationRefresh(): void {
+  if (typeof window !== "undefined") {
+    const EventCtor = window.Event ?? Event;
+    window.dispatchEvent(new EventCtor("prood:automation-refresh"));
+  }
+}
+
 const WORKBENCH_REFRESH_EVENTS = new Set([
   "task.restored",
   "task.purged",
@@ -437,6 +444,7 @@ export function createShellRealtimeController(
         dispatchWorkbenchRefresh();
         dispatchDashboardRefresh();
         dispatchTimelineRefresh();
+        dispatchAutomationRefresh();
       }
     },
     onChange: (ev) => {
@@ -453,6 +461,7 @@ export function createShellRealtimeController(
         dispatchWorkbenchRefresh();
       }
       dispatchDashboardRefresh();
+      dispatchAutomationRefresh();
       if (shouldRefreshTimelineDependencies(ev.eventType)) {
         dispatchTimelineRefresh();
       }
@@ -504,6 +513,7 @@ export function createShellRealtimeController(
       dispatchTimelineRefresh();
       dispatchWorkbenchRefresh();
       dispatchViewTabsRefresh();
+      dispatchAutomationRefresh();
       if (typeof document !== "undefined") {
         const EventCtor = document.defaultView?.Event ?? Event;
         document.dispatchEvent(new EventCtor("prood:admin-refresh"));

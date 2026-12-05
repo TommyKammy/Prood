@@ -1647,6 +1647,9 @@ export function createAutomationStudioView(
     return panel;
   }
 
+  let historySlot: HTMLElement | null = null;
+  let realtimeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
   function render(): void {
     root.textContent = "";
 
@@ -2286,15 +2289,42 @@ export function createAutomationStudioView(
     void formatMemberName;
     void formatStatusName;
 
+    const nextHistory = renderHistoryPanel();
+    historySlot = nextHistory;
     const sideCol = h(
       "div",
       { class: "prood-automation-side" },
       renderReviewPanels(),
-      renderHistoryPanel(),
+      nextHistory,
     );
 
     layout.append(form, sideCol);
     root.append(layout);
+  }
+
+  function handleRealtimeEvent(): void {
+    if (destroyed || busy) return;
+    if (realtimeDebounceTimer !== null) {
+      clearTimeout(realtimeDebounceTimer);
+    }
+    realtimeDebounceTimer = setTimeout(() => {
+      realtimeDebounceTimer = null;
+      if (destroyed || busy) return;
+      void refreshHistory().then(() => {
+        if (destroyed) return;
+        if (historySlot && historySlot.isConnected) {
+          const updated = renderHistoryPanel();
+          historySlot.replaceWith(updated);
+          historySlot = updated;
+        }
+      });
+    }, 150);
+  }
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("prood:automation-refresh", handleRealtimeEvent, {
+      signal: abortController.signal,
+    });
   }
 
   void loadAll(false);
@@ -2303,15 +2333,13 @@ export function createAutomationStudioView(
     element: root,
     destroy(): void {
       destroyed = true;
+      if (realtimeDebounceTimer !== null) {
+        clearTimeout(realtimeDebounceTimer);
+        realtimeDebounceTimer = null;
+      }
       abortController.abort();
       root.textContent = "";
     },
-    handleRealtimeEvent(): void {
-      if (!destroyed && !busy) {
-        void refreshHistory().then(() => {
-          if (!destroyed) render();
-        });
-      }
-    },
+    handleRealtimeEvent,
   };
 }

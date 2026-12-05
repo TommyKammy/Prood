@@ -480,6 +480,11 @@ describe(`Stage 4 PR 23b compound automation & safety (${targetDb})`, () => {
           note: "Please approve",
         },
         {
+          type: "request_approval",
+          approverUserId: fx.approverId,
+          note: "Duplicate approval for same approver should simulate as would_skip",
+        },
+        {
           type: "create_note",
           title: "Dry run handoff",
           body: "Should never be persisted",
@@ -510,6 +515,7 @@ describe(`Stage 4 PR 23b compound automation & safety (${targetDb})`, () => {
       ["add_comment", "would_apply"],
       ["create_subtask", "would_apply"],
       ["request_approval", "would_apply"],
+      ["request_approval", "would_skip"],
       ["create_note", "would_apply"],
       ["http_request", "would_apply"],
     ]);
