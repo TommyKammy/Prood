@@ -2380,6 +2380,20 @@ export interface NotificationRepository {
     reason: EmailSuppressionReason;
     updatedAt: string;
   }): Promise<EmailNotificationRecord[]>;
+  reschedulePendingForUser(input: {
+    workspaceId: WorkspaceId;
+    userId: UserId;
+    fromStatus: "pending" | "digest_pending";
+    toStatus: "pending" | "digest_pending";
+    nextAttemptAt: string;
+    updatedAt: string;
+  }): Promise<number>;
+  deferLeasedToDigest(input: {
+    ids: readonly EmailNotificationId[];
+    leaseToken: string;
+    nextAttemptAt: string;
+    updatedAt: string;
+  }): Promise<number>;
   markSent(input: {
     ids: readonly EmailNotificationId[];
     leaseToken: string;

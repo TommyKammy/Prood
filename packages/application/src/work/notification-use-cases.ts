@@ -588,6 +588,49 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
           updatedAt: nowIso,
         });
 
+        // Reconcile unleased queued notifications when deliveryMode or digestHour changes
+        if (saved.deliveryMode === "digest") {
+          const wsSettings = await repos.workspaceSettings.findByWorkspaceId(
+            workspaceId,
+          );
+          const timeZone = wsSettings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
+          const nextDigestIso = computeNextDigestAt(
+            deps.clock.now(),
+            saved.digestHour,
+            timeZone,
+          ).toISOString();
+          await repos.notifications.reschedulePendingForUser({
+            workspaceId,
+            userId,
+            fromStatus: "pending",
+            toStatus: "digest_pending",
+            nextAttemptAt: nextDigestIso,
+            updatedAt: nowIso,
+          });
+          if (base.deliveryMode === "digest" && saved.digestHour !== base.digestHour) {
+            await repos.notifications.reschedulePendingForUser({
+              workspaceId,
+              userId,
+              fromStatus: "digest_pending",
+              toStatus: "digest_pending",
+              nextAttemptAt: nextDigestIso,
+              updatedAt: nowIso,
+            });
+          }
+        } else if (
+          saved.deliveryMode === "immediate" &&
+          base.deliveryMode === "digest"
+        ) {
+          await repos.notifications.reschedulePendingForUser({
+            workspaceId,
+            userId,
+            fromStatus: "digest_pending",
+            toStatus: "pending",
+            nextAttemptAt: nowIso,
+            updatedAt: nowIso,
+          });
+        }
+
         await appendOutbox(repos, {
           workspaceId,
           projectId: null,
@@ -841,6 +884,22 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
             return { status: "suppressed" as const, marked };
           }
 
+          if (auth.preferences.deliveryMode === "digest") {
+            const deferNow = deps.clock.now();
+            const nextDigestIso = computeNextDigestAt(
+              deferNow,
+              auth.preferences.digestHour,
+              auth.timeZone,
+            ).toISOString();
+            await repos.notifications.deferLeasedToDigest({
+              ids: [item.id],
+              leaseToken: immediateLeaseToken,
+              nextAttemptAt: nextDigestIso,
+              updatedAt: deferNow.toISOString(),
+            });
+            return { status: "deferred" as const };
+          }
+
           const payloadObj = parsePayloadObject(item.payloadJson);
           const rendered = renderNotificationEmail({
             kind: item.kind,
@@ -871,7 +930,7 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
           };
         });
 
-        if (prepared.status === "lease_lost") {
+        if (prepared.status === "lease_lost" || prepared.status === "deferred") {
           continue;
         }
         if (prepared.status === "suppressed") {

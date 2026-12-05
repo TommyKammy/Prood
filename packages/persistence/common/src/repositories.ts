@@ -10047,6 +10047,55 @@ export function createKyselyRepositories(
       return rows.map(mapEmailNotificationRow);
     },
 
+    async reschedulePendingForUser(input): Promise<number> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .updateTable("email_notifications")
+            .set({
+              delivery_status: input.toStatus,
+              next_attempt_at: input.nextAttemptAt,
+              updated_at: input.updatedAt,
+            })
+            .where("workspace_id", "=", input.workspaceId)
+            .where("recipient_user_id", "=", input.userId)
+            .where("delivery_status", "=", input.fromStatus)
+            .where("lease_token", "is", null)
+            .returning("id")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.length;
+    },
+
+    async deferLeasedToDigest(input): Promise<number> {
+      if (input.ids.length === 0) {
+        return 0;
+      }
+      const rows = await runQuery(
+        () =>
+          executor
+            .updateTable("email_notifications")
+            .set({
+              delivery_status: "digest_pending",
+              next_attempt_at: input.nextAttemptAt,
+              lease_owner: null,
+              lease_token: null,
+              lease_expires_at: null,
+              attempts: sql<number>`CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END`,
+              updated_at: input.updatedAt,
+            })
+            .where("id", "in", [...input.ids])
+            .where("lease_token", "=", input.leaseToken)
+            .returning("id")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.length;
+    },
+
     async markSent(input): Promise<number> {
       if (input.ids.length === 0) {
         return 0;

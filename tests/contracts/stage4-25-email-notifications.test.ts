@@ -1257,4 +1257,67 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
     expect(sent[1]!.text).toContain("Fresh digest item");
     expect(sent[1]!.text).not.toContain("Older digest item");
   });
+
+  it("reconciles queued pending notifications when switching from immediate to digest mode", async () => {
+    const iso = await createIsolatedDb();
+    const db = iso.openClient();
+    await db.migrate();
+    const fx = await seedFixture(db, "Asia/Tokyo");
+
+    // 2026-12-06 07:30 JST = 2026-12-05T22:30:00Z
+    let currentTime = new Date("2026-12-05T22:30:00.000Z");
+    const clock = { now: () => currentTime };
+    const work = createWorkUseCases({
+      uow: db.uow,
+      idGenerator: fx.ids,
+      clock,
+    });
+    const admin = makeActor(fx.adminId);
+    const member = makeActor(fx.memberId);
+
+    // Enqueue 2 immediate notifications before worker runs (default deliveryMode is immediate)
+    const t1 = await work.createTask(admin, fx.projectId, {
+      title: "Queued before switch 1",
+      assigneeId: fx.memberId,
+    });
+    const t2 = await work.createTask(admin, fx.projectId, {
+      title: "Queued before switch 2",
+      assigneeId: fx.memberId,
+    });
+    expect(t1.ok && t2.ok).toBe(true);
+
+    // User switches to daily digest at 09:00 JST before worker delivers them
+    const prefRes = await work.updateNotificationPreferences(
+      member,
+      fx.workspaceId,
+      { deliveryMode: "digest", digestHour: 9, contentPolicy: "standard" },
+    );
+    expect(prefRes.ok).toBe(true);
+
+    const { transport, sent } = createRecordingTransport();
+    const worker = createProodWorker({
+      uow: db.uow,
+      clock,
+      idGenerator: fx.ids,
+      emailTransport: transport,
+      retentionEnabled: false,
+      schedulesEnabled: false,
+      approvalExpiryEnabled: false,
+    });
+
+    // At 08:30 JST (before 09:00 JST) -> must NOT send individual immediate emails!
+    currentTime = new Date("2026-12-05T23:30:00.000Z");
+    const early = await worker.runEmailNotificationsOnce();
+    expect(early.sent).toBe(0);
+    expect(sent).toHaveLength(0);
+
+    // At 09:05 JST -> consolidated into 1 single digest email containing both items!
+    currentTime = new Date("2026-12-06T00:05:00.000Z");
+    const due = await worker.runEmailNotificationsOnce();
+    expect(due.sent).toBe(2);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.headers?.["X-Prood-Notification-Kind"]).toBe("digest");
+    expect(sent[0]!.text).toContain("Queued before switch 1");
+    expect(sent[0]!.text).toContain("Queued before switch 2");
+  });
 });
