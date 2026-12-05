@@ -50,6 +50,31 @@ export interface PublishedRuleRevisionSummary {
   readonly publishedAt: number;
 }
 
+export interface PublishedRuleRevisionSummaryWithLegacy
+  extends PublishedRuleRevisionSummary {
+  readonly legacyDigest: boolean;
+}
+
+export interface PublishedRuleRevisionDetail {
+  readonly id: string;
+  readonly revision: number;
+  readonly definition: unknown;
+  readonly contentDigest: string;
+  readonly publishedBy: string;
+  readonly publishedAt: number;
+  readonly legacyDigest: boolean;
+  readonly tests?: unknown;
+}
+
+export type MemberRuleQueryResult<T> =
+  | { readonly ok: true; readonly data: T }
+  | {
+      readonly ok: false;
+      readonly status: 401 | 404;
+      readonly code: "UNAUTHORIZED" | "NOT_FOUND";
+      readonly messageKey: string;
+    };
+
 export interface PublishRuleDefinitionInput {
   readonly workspaceId: WorkspaceId;
   readonly actorUserId: string;
@@ -193,6 +218,20 @@ function findBuiltinRule(
     }
   }
   return undefined;
+}
+
+/**
+ * Returns true iff `(ruleId, revision, contentDigest)` matches one of the two
+ * pre-R2 built-in rules whose digest was produced via legacy `JSON.stringify`
+ * rather than `@draflow/rules/manage`'s canonical digest rule (PO decision D-R2-4).
+ */
+export function isLegacyBuiltinRuleDigest(
+  ruleId: string,
+  revision: number,
+  contentDigest: string,
+): boolean {
+  const builtin = findBuiltinRule(ruleId, revision);
+  return builtin !== undefined && builtin.contentDigest === contentDigest;
 }
 
 function isValidRevisionNumber(revision: unknown): revision is number {
@@ -466,6 +505,180 @@ export function createRulePublicationUseCases(deps: RulePublicationUseCasesDeps)
         });
       }
       return summaries;
+    },
+
+    /**
+     * Lists published revisions for an active workspace member (any workspace
+     * role). Annotates legacy D-R2-4 built-in revision-1 entries with
+     * `legacyDigest: true`.
+     */
+    async listRevisionsForMember(input: {
+      readonly workspaceId: WorkspaceId;
+      readonly actorUserId: string;
+      readonly id: string;
+    }): Promise<MemberRuleQueryResult<PublishedRuleRevisionSummaryWithLegacy[]>> {
+      if (!isValidEntityId("usr", input.actorUserId)) {
+        return {
+          ok: false,
+          status: 401,
+          code: "UNAUTHORIZED",
+          messageKey: "error.unauthorized",
+        };
+      }
+      const actorUserId = input.actorUserId as UserId;
+      return runRead(async (repos) => {
+        const [user, membership] = await Promise.all([
+          repos.users.findById(actorUserId),
+          repos.memberships.findByWorkspaceAndUser(
+            input.workspaceId,
+            actorUserId,
+          ),
+        ]);
+        if (!user || user.disabledAt !== null) {
+          return {
+            ok: false,
+            status: 401,
+            code: "UNAUTHORIZED",
+            messageKey: "error.userDisabled",
+          };
+        }
+        if (!membership) {
+          return {
+            ok: false,
+            status: 404,
+            code: "NOT_FOUND",
+            messageKey: "error.notFound",
+          };
+        }
+        if (typeof input.id !== "string" || input.id.length === 0) {
+          return { ok: true, data: [] };
+        }
+        const rows = await repos.publishedRules.listByWorkspaceAndRuleId(
+          input.workspaceId,
+          input.id,
+        );
+        const revisions: PublishedRuleRevisionSummaryWithLegacy[] = rows.map(
+          (row) => ({
+            revision: row.revision,
+            contentDigest: row.contentDigest,
+            publishedBy: row.publishedBy,
+            publishedAt: Date.parse(row.publishedAt),
+            legacyDigest: false,
+          }),
+        );
+        const builtin = findBuiltinRule(input.id, 1);
+        if (builtin && !revisions.some((entry) => entry.revision === 1)) {
+          revisions.unshift({
+            revision: 1,
+            contentDigest: builtin.contentDigest,
+            publishedBy: "system",
+            publishedAt: 0,
+            legacyDigest: true,
+          });
+        }
+        return { ok: true, data: revisions };
+      });
+    },
+
+    /**
+     * Fetches an exact published revision for an active workspace member (any
+     * workspace role). Never resolves `latest` or falls back to another revision.
+     */
+    async getRevisionForMember(input: {
+      readonly workspaceId: WorkspaceId;
+      readonly actorUserId: string;
+      readonly id: string;
+      readonly revision: number;
+    }): Promise<MemberRuleQueryResult<PublishedRuleRevisionDetail>> {
+      if (!isValidEntityId("usr", input.actorUserId)) {
+        return {
+          ok: false,
+          status: 401,
+          code: "UNAUTHORIZED",
+          messageKey: "error.unauthorized",
+        };
+      }
+      const actorUserId = input.actorUserId as UserId;
+      return runRead(async (repos) => {
+        const [user, membership] = await Promise.all([
+          repos.users.findById(actorUserId),
+          repos.memberships.findByWorkspaceAndUser(
+            input.workspaceId,
+            actorUserId,
+          ),
+        ]);
+        if (!user || user.disabledAt !== null) {
+          return {
+            ok: false,
+            status: 401,
+            code: "UNAUTHORIZED",
+            messageKey: "error.userDisabled",
+          };
+        }
+        if (!membership) {
+          return {
+            ok: false,
+            status: 404,
+            code: "NOT_FOUND",
+            messageKey: "error.notFound",
+          };
+        }
+        if (
+          typeof input.id !== "string" ||
+          input.id.length === 0 ||
+          !isValidRevisionNumber(input.revision)
+        ) {
+          return {
+            ok: false,
+            status: 404,
+            code: "NOT_FOUND",
+            messageKey: "error.notFound",
+          };
+        }
+        const row = await repos.publishedRules.findByWorkspaceAndKey(
+          input.workspaceId,
+          input.id,
+          input.revision,
+        );
+        if (row) {
+          const parsedTests =
+            row.testsJson !== null ? JSON.parse(row.testsJson) : undefined;
+          return {
+            ok: true,
+            data: {
+              id: row.ruleId,
+              revision: row.revision,
+              definition: JSON.parse(row.definitionJson),
+              contentDigest: row.contentDigest,
+              publishedBy: row.publishedBy,
+              publishedAt: Date.parse(row.publishedAt),
+              legacyDigest: false,
+              ...(parsedTests !== undefined ? { tests: parsedTests } : {}),
+            },
+          };
+        }
+        const builtin = findBuiltinRule(input.id, input.revision);
+        if (builtin) {
+          return {
+            ok: true,
+            data: {
+              id: builtin.definition.id,
+              revision: builtin.definition.revision,
+              definition: builtin.definition,
+              contentDigest: builtin.contentDigest,
+              publishedBy: "system",
+              publishedAt: 0,
+              legacyDigest: true,
+            },
+          };
+        }
+        return {
+          ok: false,
+          status: 404,
+          code: "NOT_FOUND",
+          messageKey: "error.notFound",
+        };
+      });
     },
   };
 }

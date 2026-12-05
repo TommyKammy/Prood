@@ -54,6 +54,7 @@ export * from "./audit.js";
 export * from "./collaboration.js";
 export * from "./dashboard.js";
 export * from "./notifications.js";
+export * from "./rules.js";
 export * from "./schedules.js";
 export * from "./notes.js";
 export * from "./search.js";

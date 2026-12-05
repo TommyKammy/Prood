@@ -1,6 +1,6 @@
 # ADR-0002: Unified Worker (`apps/worker`) and Draflow Integration Boundary
 
-- **Status**: Accepted (extended by [ADR-0006](./adr-0006-stage4-draflow-phase9-10-and-schema.md))
+- **Status**: Accepted (extended by [ADR-0006](./adr-0006-stage4-draflow-phase9-10-and-schema.md), [ADR-0007](./adr-0007-draflow-r2-rule-publication.md))
 - **Date**: 2026-11-30 (cross-referenced 2026-12-05)
 - **Scope**: Stage 2 (`13a`) – Stage 4 (`23a`/`23b`)
 

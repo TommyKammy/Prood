@@ -13,6 +13,16 @@ import {
   type WorkflowDeliveryItem,
 } from "./work/workflow-approval-use-cases.js";
 
+/**
+ * Legacy pre-R2 built-in Prood rules (PO decision D-R2-4):
+ * - `due-change.long-delay-route@1`
+ * - `agent-change.route@1`
+ *
+ * IMPORTANT (D-R2-4): Both constants retain their pre-canonical-digest
+ * `JSON.stringify` SHA-256 digests verbatim. Those digests intentionally do NOT
+ * match `@draflow/rules/manage`'s canonical `computeContentDigest(definition)`
+ * output and must not be re-hashed or republished at revision 1.
+ */
 export {
   PROOD_AGENT_CHANGE_ROUTE_RULE,
   PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE,
@@ -49,14 +59,22 @@ export interface DraflowHostAdapter {
   readonly resolveRule: DraflowRuleResolver;
 }
 
+/**
+ * The two pre-R2 built-in Prood rules (`due-change.long-delay-route@1` and
+ * `agent-change.route@1`) kept at revision 1 with their original pre-canonical
+ * `JSON.stringify` SHA-256 digests (PO decision D-R2-4). Their digests do not
+ * equal `computeContentDigest(definition)` from `@draflow/rules/manage`.
+ */
 const BUILTIN_PUBLISHED_PROOD_RULES: readonly ResolvedRuleDefinition[] = [
   PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE,
   PROOD_AGENT_CHANGE_ROUTE_RULE,
 ];
 
 /**
- * Resolves the two legacy built-in Prood rules (PO decision D-R2-4) synchronously
- * by exact `(id, revision)`. For workspace-stored rules & decision tables, use
+ * Resolves the two pre-R2 built-in Prood rules (PO decision D-R2-4) synchronously
+ * by exact `(id, revision)`. Both retain their pre-canonical `JSON.stringify`
+ * SHA-256 digests (non-matching with `@draflow/rules/manage`'s canonical digest
+ * rule). For workspace-stored rules & decision tables, use
  * `createDraflowHostAdapter(deps, workspaceId).resolveRule` or
  * `createRulePublicationUseCases(deps).resolveRule`.
  */
