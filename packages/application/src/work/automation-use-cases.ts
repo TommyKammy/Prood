@@ -1256,6 +1256,43 @@ export function createAutomationUseCases(
               return { response: { status: "review" } as const, httpDispatchPlan: null };
             }
             const primaryChanges = Boolean(task && task[field] !== value);
+            if (
+              authorized &&
+              task &&
+              resolved &&
+              status !== "skipped" &&
+              hasHttpRequest &&
+              !deps.automationHttpExecutor
+            ) {
+              if (await repos.automation.firstCheck(d, run, "http_executor_unconfigured")) {
+                await appendOutbox(repos, {
+                  workspaceId: workspace,
+                  projectId,
+                  eventType: "automation.denied",
+                  action: "automation.execute",
+                  outcome: "denied",
+                  actor: {
+                    userId: d.proposal.delegate,
+                    actorType: "user",
+                    channel: "automation",
+                  },
+                  targetType: "task",
+                  targetId: d.proposal.task,
+                  reasonCode: "http_executor_unconfigured",
+                  payload: {
+                    rule,
+                    run,
+                    revision,
+                    cause: event,
+                    origin: d.proposal.origin,
+                  },
+                });
+              }
+              return {
+                response: { status: "denied" } as const,
+                httpDispatchPlan: null,
+              };
+            }
             const outcome =
               !authorized || !task || !resolved
                 ? "denied"
@@ -1281,19 +1318,17 @@ export function createAutomationUseCases(
                   )
                 : { commentIds: [], subtaskIds: [], approvalIds: [], noteIds: [] };
               if (hasHttpRequest) {
-                effects.httpDispatched = Boolean(deps.automationHttpExecutor);
+                effects.httpDispatched = true;
                 effects.httpOk = null;
                 effects.httpStatus = null;
                 effects.httpErrorCode = null;
-                if (deps.automationHttpExecutor) {
-                  httpDispatchPlan = {
-                    taskId: task!.id,
-                    delegateUserId: d.proposal.delegate,
-                    origin: d.proposal.origin,
-                    request: def.httpRequest!,
-                    effects,
-                  };
-                }
+                httpDispatchPlan = {
+                  taskId: task!.id,
+                  delegateUserId: d.proposal.delegate,
+                  origin: d.proposal.origin,
+                  request: def.httpRequest!,
+                  effects,
+                };
               }
             }
             const receipt: EffectReceipt = {

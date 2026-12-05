@@ -1441,5 +1441,52 @@ describe(`Stage 4 PR 23b compound automation & safety (${targetDb})`, () => {
     expect(retryRes.status).toBe("canceled");
     // HTTP call count MUST still be 1 (the rolled-back attempt did NOT leak its HTTP plan!)
     expect(httpCalls).toHaveLength(1);
+
+    // 4. Executing an httpRequest rule WITHOUT automationHttpExecutor MUST deny before commit
+    // (0 task/subtask writes, 0 receipt) and remain recoverable once an executor is configured.
+    const workWithoutHttp = createWorkUseCases({
+      uow: db.uow,
+      idGenerator: fx.ids,
+      clock,
+      realtimeHub: createRealtimeHub(),
+    });
+    const subtasksBefore = await db.kysely
+      .selectFrom("tasks")
+      .select("id")
+      .where("parent_task_id", "=", fx.taskId)
+      .execute();
+    const deniedNoExec = await workWithoutHttp.executeAutomation(
+      fx.workspaceId,
+      del2!.event,
+      del2!.rule,
+      "run_retry_rollback",
+      fx.projectId,
+      del2!.revision,
+    );
+    expect(deniedNoExec.status).toBe("denied");
+    const subtasksAfterDeny = await db.kysely
+      .selectFrom("tasks")
+      .select("id")
+      .where("parent_task_id", "=", fx.taskId)
+      .execute();
+    expect(subtasksAfterDeny).toHaveLength(subtasksBefore.length);
+    const receiptAfterDeny = await db.uow.run((r) =>
+      r.automation.receipt(fx.workspaceId, "run_retry_rollback"),
+    );
+    expect(receiptAfterDeny).toBeNull();
+
+    // Retrying the same run once an HTTP executor IS configured succeeds cleanly!
+    const recovered = await workWithDraflow.executeAutomation(
+      fx.workspaceId,
+      del2!.event,
+      del2!.rule,
+      "run_retry_rollback",
+      fx.projectId,
+      del2!.revision,
+    );
+    expect(recovered.status).toBe("applied");
+    expect("effects" in recovered && recovered.effects?.httpOk).toBe(true);
+    expect("effects" in recovered && recovered.effects?.httpStatus).toBe(200);
+    expect(httpCalls).toHaveLength(2);
   });
 });
