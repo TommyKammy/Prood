@@ -49,6 +49,9 @@ importers:
       '@prood/integration-better-auth':
         specifier: workspace:*
         version: link:packages/integrations/better-auth
+      '@prood/integration-draflow':
+        specifier: workspace:*
+        version: link:packages/integrations/draflow
       '@prood/integration-fastmcp':
         specifier: workspace:*
         version: link:packages/integrations/fastmcp
@@ -118,6 +121,9 @@ importers:
       '@prood/integration-better-auth':
         specifier: workspace:*
         version: link:../../packages/integrations/better-auth
+      '@prood/integration-draflow':
+        specifier: workspace:*
+        version: link:../../packages/integrations/draflow
       '@prood/integration-fastmcp':
         specifier: workspace:*
         version: link:../../packages/integrations/fastmcp
@@ -313,6 +319,15 @@ importers:
       kysely:
         specifier: ^0.29.9
         version: 0.29.9
+
+  packages/integrations/draflow:
+    dependencies:
+      '@prood/application':
+        specifier: workspace:*
+        version: link:../../application
+      '@prood/domain':
+        specifier: workspace:*
+        version: link:../../domain
 
   packages/integrations/fastmcp:
     dependencies:

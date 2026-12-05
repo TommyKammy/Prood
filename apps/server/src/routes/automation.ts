@@ -93,7 +93,10 @@ export function registerAutomationRoutes(
         }
         if (!response.ok) {
           return c.json(
-            errorBody(response.code, response.messageKey),
+            errorBody(response.code, response.messageKey, {
+              currentVersion: response.currentVersion,
+              details: response.details,
+            }),
             response.status,
           );
         }
@@ -107,7 +110,11 @@ export function registerAutomationRoutes(
         ) {
           return c.json({
             ...response.data,
-            operatorConsole: deps.operatorConsole,
+            operatorConsole:
+              "operatorConsole" in response.data &&
+              typeof response.data.operatorConsole === "string"
+                ? response.data.operatorConsole
+                : deps.operatorConsole,
           });
         }
         return c.json(response.data);
@@ -129,7 +136,13 @@ export function registerAutomationRoutes(
               body,
             );
       if (!result.ok) {
-        return c.json(errorBody(result.code, result.messageKey), result.status);
+        return c.json(
+          errorBody(result.code, result.messageKey, {
+            currentVersion: result.currentVersion,
+            details: result.details,
+          }),
+          result.status,
+        );
       }
       return c.json(result.data);
     },

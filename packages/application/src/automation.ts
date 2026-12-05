@@ -8,6 +8,12 @@ import type {
 } from "./index.js";
 
 export type TaskField = "statusId" | "assigneeId";
+export type RuleHttpMethod = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
+export interface RuleHttpRequestAction {
+  method: RuleHttpMethod;
+  url: string;
+  credentialRef?: string;
+}
 export interface RuleDefinition {
   when: "task.created" | "status.changed" | "assignee.changed" | "manual";
   from?: string | null;
@@ -16,8 +22,10 @@ export interface RuleDefinition {
   apply?: boolean;
   reversible?: boolean;
   action: { field: TaskField; value: string | null | { event: TaskField } };
+  httpRequest?: RuleHttpRequestAction;
 }
 export interface Subscription {
+  workspaceId?: WorkspaceId;
   project: ProjectId;
   rule: string;
   revision: number;
@@ -25,6 +33,12 @@ export interface Subscription {
   delegation: number;
   enabled: boolean;
   definition: RuleDefinition;
+  draflowWorkflowId?: string | null;
+  draflowRevision?: number | null;
+  draflowReviewDigest?: string | null;
+  httpGrantCheckedAt?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
 }
 export interface Proposal {
   task: TaskPublicId;
@@ -268,10 +282,72 @@ function onlyKeys(value: unknown, allowed: string[]): value is Record<string, un
     Object.keys(value).every((k) => allowed.includes(k))
   );
 }
+const ALLOWED_HTTP_METHODS: ReadonlySet<string> = new Set([
+  "GET",
+  "HEAD",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+]);
+
+function parseHttpRequestAction(value: unknown): RuleHttpRequestAction | null {
+  if (!onlyKeys(value, ["method", "url", "credentialRef"])) {
+    return null;
+  }
+  if (typeof value.method !== "string" || !ALLOWED_HTTP_METHODS.has(value.method)) {
+    return null;
+  }
+  if (typeof value.url !== "string") {
+    return null;
+  }
+  const trimmedUrl = value.url.trim();
+  if (!trimmedUrl || trimmedUrl.length > 2048 || trimmedUrl.startsWith("=")) {
+    return null;
+  }
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(trimmedUrl);
+  } catch {
+    return null;
+  }
+  if (
+    (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") ||
+    parsedUrl.username ||
+    parsedUrl.password
+  ) {
+    return null;
+  }
+  if (value.credentialRef !== undefined) {
+    if (
+      typeof value.credentialRef !== "string" ||
+      !/^[A-Za-z0-9._:-]{1,128}$/.test(value.credentialRef)
+    ) {
+      return null;
+    }
+  }
+  return {
+    method: value.method as RuleHttpMethod,
+    url: trimmedUrl,
+    ...(value.credentialRef !== undefined
+      ? { credentialRef: value.credentialRef }
+      : {}),
+  };
+}
+
 // Closed vocabulary shared by preview, publication and import. No executable graph is accepted.
 export function parseRule(value: unknown): RuleDefinition | null {
   if (
-    !onlyKeys(value, ["when", "from", "to", "ifUnassigned", "action", "apply", "reversible"]) ||
+    !onlyKeys(value, [
+      "when",
+      "from",
+      "to",
+      "ifUnassigned",
+      "action",
+      "apply",
+      "reversible",
+      "httpRequest",
+    ]) ||
     typeof value.when !== "string" ||
     !["task.created", "status.changed", "assignee.changed", "manual"].includes(value.when) ||
     (value.apply !== undefined && typeof value.apply !== "boolean") ||
@@ -294,5 +370,15 @@ export function parseRule(value: unknown): RuleDefinition | null {
     if (value.when !== "status.changed" && value.when !== "assignee.changed") return null;
     if (value[key] !== null && typeof value[key] !== "string") return null;
   }
-  return value as unknown as RuleDefinition;
+  let httpRequest: RuleHttpRequestAction | undefined;
+  if (value.httpRequest !== undefined) {
+    const parsedHttp = parseHttpRequestAction(value.httpRequest);
+    if (!parsedHttp) return null;
+    httpRequest = parsedHttp;
+  }
+  const normalized: RuleDefinition = {
+    ...(value as unknown as RuleDefinition),
+    ...(httpRequest ? { httpRequest } : {}),
+  };
+  return normalized;
 }

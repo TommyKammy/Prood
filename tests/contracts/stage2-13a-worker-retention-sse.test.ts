@@ -781,9 +781,52 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
           cause: null,
         },
       };
-      await repos.automation.enqueue(delivery, null, occurredAt);
-      await repos.automation.record(
-        {
+      // Seed v12 rows using legacy pre-v26 schema column names outside uow below.
+      void delivery;
+    });
+    const v12Delivery: Delivery = {
+      organization: workspaceId,
+      project: projectId,
+      event: eventId,
+      rule: "rule-v12",
+      revision: 1,
+      proposal: {
+        task: taskId,
+        version: 1,
+        fields: { statusId: null, assigneeId: null },
+        origin: null,
+        delegate: ids.next("usr") as UserId,
+        delegation: 1,
+        definition: {
+          when: "manual",
+          action: { field: "assigneeId", value: null },
+        },
+        ancestry: ["rule-v12"],
+        cause: null,
+      },
+    };
+    await dbV12.kysely
+      .insertInto("automation_deliveries" as never)
+      .values({
+        workspace: workspaceId,
+        project: projectId,
+        event: eventId,
+        rule: "rule-v12",
+        envelope: JSON.stringify(v12Delivery),
+        token: null,
+        expires: null,
+        run: null,
+        reason: null,
+      } as never)
+      .execute();
+    await dbV12.kysely
+      .insertInto("automation_receipts" as never)
+      .values({
+        workspace: workspaceId,
+        run: "run-v12-1",
+        event: eventId,
+        rule: "rule-v12",
+        result: JSON.stringify({
           input: "manual",
           workspace: workspaceId,
           project: projectId,
@@ -799,10 +842,10 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
           status: "skipped",
           decision: null,
           reason: "v12 fixture",
-        } as never,
-        occurredAt,
-      );
-    });
+        }),
+        decision: null,
+      } as never)
+      .execute();
     await dbV12.kysely
       .insertInto("tasks")
       .values({
@@ -826,25 +869,25 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
 
     const dbV13 = isolated.openClient();
     const upgrade = await dbV13.migrate();
-    expect(upgrade).toEqual({ appliedVersions: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25], currentVersion: 25 });
+    expect(upgrade).toEqual({ appliedVersions: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26], currentVersion: 26 });
 
     const deliveryRow = await dbV13.kysely
       .selectFrom("automation_deliveries")
-      .select(["event", "rule", "created_at", "run"])
-      .where("event", "=", eventId)
-      .where("rule", "=", "rule-v12")
+      .select(["event_id", "rule_id", "created_at", "run_id"])
+      .where("event_id", "=", eventId)
+      .where("rule_id", "=", "rule-v12")
       .executeTakeFirst();
     expect(deliveryRow?.created_at).toBe(occurredAt);
-    expect(deliveryRow?.run).toBeNull();
+    expect(deliveryRow?.run_id).toBeNull();
 
     const receiptRow = await dbV13.kysely
       .selectFrom("automation_receipts")
-      .select(["event", "rule", "created_at", "run"])
-      .where("event", "=", eventId)
-      .where("rule", "=", "rule-v12")
+      .select(["event_id", "rule_id", "created_at", "run_id"])
+      .where("event_id", "=", eventId)
+      .where("rule_id", "=", "rule-v12")
       .executeTakeFirst();
     expect(receiptRow?.created_at).toBe(occurredAt);
-    expect(receiptRow?.run).toBe("run-v12-1");
+    expect(receiptRow?.run_id).toBe("run-v12-1");
 
     const workspace = await dbV13.uow.run((repos) =>
       repos.workspaces.findById(workspaceId),
@@ -863,25 +906,25 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
     await dbV13.kysely
       .insertInto("automation_deliveries")
       .values({
-        workspace: workspaceId,
-        project: projectId,
-        event: rollingEventId,
-        rule: "rule-rolling-v12",
-        envelope: JSON.stringify({ proposal: { task: taskId } }),
-        token: null,
-        expires: null,
-        run: null,
+        workspace_id: workspaceId,
+        project_id: projectId,
+        event_id: rollingEventId,
+        rule_id: "rule-rolling-v12",
+        envelope_json: JSON.stringify({ proposal: { task: taskId } }),
+        lease_token: null,
+        lease_expires_at: null,
+        run_id: null,
         reason: null,
       } as never)
       .execute();
     await dbV13.kysely
       .insertInto("automation_receipts")
       .values({
-        workspace: workspaceId,
-        run: "run-rolling-v12",
-        event: rollingEventId,
-        rule: "rule-rolling-v12",
-        result: JSON.stringify({ status: "applied" }),
+        workspace_id: workspaceId,
+        run_id: "run-rolling-v12",
+        event_id: rollingEventId,
+        rule_id: "rule-rolling-v12",
+        result_json: JSON.stringify({ status: "applied" }),
         decision: null,
       } as never)
       .execute();
@@ -889,14 +932,14 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
     const rollingDelivery = await dbV13.kysely
       .selectFrom("automation_deliveries")
       .select(["created_at"])
-      .where("event", "=", rollingEventId)
-      .where("rule", "=", "rule-rolling-v12")
+      .where("event_id", "=", rollingEventId)
+      .where("rule_id", "=", "rule-rolling-v12")
       .executeTakeFirst();
     const rollingReceipt = await dbV13.kysely
       .selectFrom("automation_receipts")
       .select(["created_at"])
-      .where("workspace", "=", workspaceId)
-      .where("run", "=", "run-rolling-v12")
+      .where("workspace_id", "=", workspaceId)
+      .where("run_id", "=", "run-rolling-v12")
       .executeTakeFirst();
     expect(rollingDelivery?.created_at).not.toBe("1970-01-01T00:00:00.000Z");
     expect(rollingReceipt?.created_at).not.toBe("1970-01-01T00:00:00.000Z");
@@ -922,18 +965,18 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
     await rollingPurge.purge();
     const rollingDeliveryAfterPurge = await dbV13.kysely
       .selectFrom("automation_deliveries")
-      .select(["event"])
-      .where("event", "=", rollingEventId)
-      .where("rule", "=", "rule-rolling-v12")
+      .select(["event_id"])
+      .where("event_id", "=", rollingEventId)
+      .where("rule_id", "=", "rule-rolling-v12")
       .executeTakeFirst();
     const rollingReceiptAfterPurge = await dbV13.kysely
       .selectFrom("automation_receipts")
-      .select(["run"])
-      .where("workspace", "=", workspaceId)
-      .where("run", "=", "run-rolling-v12")
+      .select(["run_id"])
+      .where("workspace_id", "=", workspaceId)
+      .where("run_id", "=", "run-rolling-v12")
       .executeTakeFirst();
-    expect(rollingDeliveryAfterPurge?.event).toBe(rollingEventId);
-    expect(rollingReceiptAfterPurge?.run).toBe("run-rolling-v12");
+    expect(rollingDeliveryAfterPurge?.event_id).toBe(rollingEventId);
+    expect(rollingReceiptAfterPurge?.run_id).toBe("run-rolling-v12");
 
     if (targetDb === "sqlite" && isolated.sqliteFilePath) {
       await dbV13.close();
@@ -1056,15 +1099,15 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
 
     const deliveryRows = await dbA.kysely
       .selectFrom("automation_deliveries")
-      .select(["event", "rule", "run", "token", "expires"])
-      .where("workspace", "=", workspaceId)
+      .select(["event_id", "rule_id", "run_id", "lease_token", "lease_expires_at"])
+      .where("workspace_id", "=", workspaceId)
       .execute();
     expect(deliveryRows).toHaveLength(12);
-    expect(deliveryRows.every((row) => typeof row.run === "string" && row.run.length > 0)).toBe(
+    expect(deliveryRows.every((row) => typeof row.run_id === "string" && row.run_id.length > 0)).toBe(
       true,
     );
-    expect(deliveryRows.every((row) => row.token === null && row.expires === null)).toBe(true);
-    expect(new Set(deliveryRows.map((row) => row.run)).size).toBe(12);
+    expect(deliveryRows.every((row) => row.lease_token === null && row.lease_expires_at === null)).toBe(true);
+    expect(new Set(deliveryRows.map((row) => row.run_id)).size).toBe(12);
   }, 30_000);
 
   it("recovers expired outbox and automation leases left behind by a stopped worker", async () => {
@@ -1107,12 +1150,12 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
     await db.kysely
       .updateTable("automation_deliveries")
       .set({
-        token: "stale-automation-token",
-        expires: expiredAt,
-        run: null,
+        lease_token: "stale-automation-token",
+        lease_expires_at: expiredAt,
+        run_id: null,
       })
-      .where("event", "=", automationEventId)
-      .where("rule", "=", "rule-expired")
+      .where("event_id", "=", automationEventId)
+      .where("rule_id", "=", "rule-expired")
       .execute();
 
     const outboxSeen: string[] = [];
@@ -1150,13 +1193,13 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
 
     const deliveryRow = await db.kysely
       .selectFrom("automation_deliveries")
-      .select(["run", "token", "expires"])
-      .where("event", "=", automationEventId)
-      .where("rule", "=", "rule-expired")
+      .select(["run_id", "lease_token", "lease_expires_at"])
+      .where("event_id", "=", automationEventId)
+      .where("rule_id", "=", "rule-expired")
       .executeTakeFirst();
-    expect(deliveryRow?.run).toBe("run_recovered_1");
-    expect(deliveryRow?.token).toBeNull();
-    expect(deliveryRow?.expires).toBeNull();
+    expect(deliveryRow?.run_id).toBe("run_recovered_1");
+    expect(deliveryRow?.lease_token).toBeNull();
+    expect(deliveryRow?.lease_expires_at).toBeNull();
   });
 
   it("marks outbox events failed after maxOutboxAttempts and exposes them only as failed backlog", async () => {
@@ -1284,25 +1327,25 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
 
     const terminalRow = await db.kysely
       .selectFrom("automation_deliveries")
-      .select(["run", "token", "expires", "reason"])
-      .where("event", "=", eventTerminal)
-      .where("rule", "=", "rule-terminal")
+      .select(["run_id", "lease_token", "lease_expires_at", "reason"])
+      .where("event_id", "=", eventTerminal)
+      .where("rule_id", "=", "rule-terminal")
       .executeTakeFirst();
-    expect(terminalRow?.run).toBeNull();
-    expect(terminalRow?.token).toBeNull();
-    expect(terminalRow?.expires).toBeNull();
+    expect(terminalRow?.run_id).toBeNull();
+    expect(terminalRow?.lease_token).toBeNull();
+    expect(terminalRow?.lease_expires_at).toBeNull();
     expect(terminalRow?.reason).toContain("dispatch_failed:");
 
     const deferredRow = await db.kysely
       .selectFrom("automation_deliveries")
-      .select(["run", "token", "expires", "reason"])
-      .where("event", "=", eventTransient)
-      .where("rule", "=", "rule-transient")
+      .select(["run_id", "lease_token", "lease_expires_at", "reason"])
+      .where("event_id", "=", eventTransient)
+      .where("rule_id", "=", "rule-transient")
       .executeTakeFirst();
-    expect(deferredRow?.run).toBeNull();
-    expect(deferredRow?.token).toBeNull();
+    expect(deferredRow?.run_id).toBeNull();
+    expect(deferredRow?.lease_token).toBeNull();
     expect(deferredRow?.reason).toBeNull();
-    expect(deferredRow?.expires).toBe(new Date(RETENTION_NOW_MS + 5_000).toISOString());
+    expect(deferredRow?.lease_expires_at).toBe(new Date(RETENTION_NOW_MS + 5_000).toISOString());
 
     const metricsBeforeRetry = await workerA.getMetrics();
     expect(metricsBeforeRetry.automation?.confirmed).toBe(1);
@@ -1322,13 +1365,13 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
 
     const confirmed = await db.kysely
       .selectFrom("automation_deliveries")
-      .select(["run", "token", "expires"])
-      .where("event", "=", eventTransient)
-      .where("rule", "=", "rule-transient")
+      .select(["run_id", "lease_token", "lease_expires_at"])
+      .where("event_id", "=", eventTransient)
+      .where("rule_id", "=", "rule-transient")
       .executeTakeFirst();
-    expect(confirmed?.run).toBe("run_after_retry_1");
-    expect(confirmed?.token).toBeNull();
-    expect(confirmed?.expires).toBeNull();
+    expect(confirmed?.run_id).toBe("run_after_retry_1");
+    expect(confirmed?.lease_token).toBeNull();
+    expect(confirmed?.lease_expires_at).toBeNull();
   });
 });
 
@@ -1522,15 +1565,15 @@ describe(`Stage 2 PR 13a retention windows (${targetDb})`, () => {
       .execute();
     await db.kysely
       .updateTable("automation_deliveries")
-      .set({ run: "run-keep-receipt" })
-      .where("event", "=", seeded.keepReceiptOutboxA)
-      .where("rule", "=", "rule-keep-receipt")
+      .set({ run_id: "run-keep-receipt" })
+      .where("event_id", "=", seeded.keepReceiptOutboxA)
+      .where("rule_id", "=", "rule-keep-receipt")
       .execute();
     await db.kysely
       .updateTable("automation_deliveries")
-      .set({ run: "run-old-receipt" })
-      .where("event", "=", "evt-retention-old-receipt")
-      .where("rule", "=", "rule-old-receipt")
+      .set({ run_id: "run-old-receipt" })
+      .where("event_id", "=", "evt-retention-old-receipt")
+      .where("rule_id", "=", "rule-old-receipt")
       .execute();
 
     // Age the realtime rows explicitly. PostgreSQL pruning deliberately waits
@@ -1590,17 +1633,17 @@ describe(`Stage 2 PR 13a retention windows (${targetDb})`, () => {
 
     const remainingDeliveries = await db.kysely
       .selectFrom("automation_deliveries")
-      .select(["event", "rule", "run"])
-      .where("workspace", "=", workspaceA)
+      .select(["event_id", "rule_id", "run_id"])
+      .where("workspace_id", "=", workspaceA)
       .execute();
-    expect(remainingDeliveries.map((row) => row.event).sort()).toEqual(
+    expect(remainingDeliveries.map((row) => row.event_id).sort()).toEqual(
       [
         "evt-retention-unconfirmed-recent",
         seeded.keepReceiptOutboxA,
       ].sort(),
     );
     expect(
-      remainingDeliveries.find((row) => row.event === seeded.keepReceiptOutboxA)?.run,
+      remainingDeliveries.find((row) => row.event_id === seeded.keepReceiptOutboxA)?.run_id,
     ).toBe("run-keep-receipt");
 
     const receiptAfterOutboxPurge = await db.uow.run(async (repos) => ({
@@ -1621,22 +1664,22 @@ describe(`Stage 2 PR 13a retention windows (${targetDb})`, () => {
 
     const oldReceipt = await db.kysely
       .selectFrom("automation_receipts")
-      .select(["run"])
-      .where("run", "in", ["run-old-receipt", "run-keep-receipt"])
+      .select(["run_id"])
+      .where("run_id", "in", ["run-old-receipt", "run-keep-receipt"])
       .execute();
-    expect(oldReceipt.map((row) => row.run)).toEqual(["run-keep-receipt"]);
+    expect(oldReceipt.map((row) => row.run_id)).toEqual(["run-keep-receipt"]);
 
     const checks = await db.kysely
       .selectFrom("automation_checks")
-      .select(["event", "run"])
-      .where("event", "in", [
+      .select(["event_id", "run_id"])
+      .where("event_id", "in", [
         "evt-retention-unconfirmed-old",
         "evt-retention-old-receipt",
         seeded.keepReceiptOutboxA,
       ])
       .execute();
     expect(checks).toHaveLength(1);
-    expect(checks[0]?.run).toBe("run-keep-receipt");
+    expect(checks[0]?.run_id).toBe("run-keep-receipt");
 
     const remainingRealtime = await db.kysely
       .selectFrom("realtime_events")
@@ -1659,14 +1702,14 @@ describe(`Stage 2 PR 13a retention windows (${targetDb})`, () => {
       const deliveries = Array.from({ length: end - start }, (_, offset) => {
         const index = start + offset;
         return {
-          workspace: workspaceA,
-          project: projectA,
-          event: `evt-chunk-${index}`,
-          rule: "rule-chunk",
-          envelope: chunkEnvelope,
-          token: null,
-          expires: null,
-          run: null,
+          workspace_id: workspaceA,
+          project_id: projectA,
+          event_id: `evt-chunk-${index}`,
+          rule_id: "rule-chunk",
+          envelope_json: chunkEnvelope,
+          lease_token: null,
+          lease_expires_at: null,
+          run_id: null,
           reason: null,
           created_at: OLD,
         };
@@ -1678,9 +1721,9 @@ describe(`Stage 2 PR 13a retention windows (${targetDb})`, () => {
       const checksForChunk = Array.from({ length: end - start }, (_, offset) => {
         const index = start + offset;
         return {
-          event: `evt-chunk-${index}`,
-          rule: "rule-chunk",
-          run: `run-chunk-${index}`,
+          event_id: `evt-chunk-${index}`,
+          rule_id: "rule-chunk",
+          run_id: `run-chunk-${index}`,
           status: "applied",
         };
       });
@@ -1702,14 +1745,14 @@ describe(`Stage 2 PR 13a retention windows (${targetDb})`, () => {
 
     const chunkDeliveries = await db.kysely
       .selectFrom("automation_deliveries")
-      .select(["event"])
-      .where("rule", "=", "rule-chunk")
+      .select(["event_id"])
+      .where("rule_id", "=", "rule-chunk")
       .execute();
     expect(chunkDeliveries).toEqual([]);
     const chunkChecks = await db.kysely
       .selectFrom("automation_checks")
-      .select(["event"])
-      .where("rule", "=", "rule-chunk")
+      .select(["event_id"])
+      .where("rule_id", "=", "rule-chunk")
       .execute();
     expect(chunkChecks).toEqual([]);
 
@@ -1727,22 +1770,22 @@ describe(`Stage 2 PR 13a retention windows (${targetDb})`, () => {
     await db.kysely
       .updateTable("automation_deliveries")
       .set({
-        token: "active-lease-token",
-        expires: new Date(RETENTION_NOW_MS + 60_000).toISOString(),
+        lease_token: "active-lease-token",
+        lease_expires_at: new Date(RETENTION_NOW_MS + 60_000).toISOString(),
       })
-      .where("event", "=", "evt-active-lease-aged")
-      .where("rule", "=", "rule-active-lease")
+      .where("event_id", "=", "evt-active-lease-aged")
+      .where("rule_id", "=", "rule-active-lease")
       .execute();
 
     const duringLeasePurge = await purge.purge({ nowIso: RETENTION_NOW });
     expect(duringLeasePurge.automationDeliveriesPurged).toBe(0);
     const stillLeased = await db.kysely
       .selectFrom("automation_deliveries")
-      .select(["token"])
-      .where("event", "=", "evt-active-lease-aged")
-      .where("rule", "=", "rule-active-lease")
+      .select(["lease_token"])
+      .where("event_id", "=", "evt-active-lease-aged")
+      .where("rule_id", "=", "rule-active-lease")
       .executeTakeFirst();
-    expect(stillLeased?.token).toBe("active-lease-token");
+    expect(stillLeased?.lease_token).toBe("active-lease-token");
 
     const afterLeaseExpiryPurge = await purge.purge({
       nowIso: new Date(RETENTION_NOW_MS + 120_000).toISOString(),

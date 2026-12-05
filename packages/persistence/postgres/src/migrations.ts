@@ -1064,4 +1064,54 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS approval_snapshots_approval_idx ON approval_snapshots (approval_id)`,
     ],
   },
+  {
+    version: 26,
+    name: "0026_unify_automation_schema_and_draflow_metadata",
+    statements: [
+      // Unify automation_rules columns and add workspace_id, Draflow sync metadata, and timestamps.
+      `ALTER TABLE automation_rules RENAME COLUMN project TO project_id`,
+      `ALTER TABLE automation_rules RENAME COLUMN rule TO rule_id`,
+      `ALTER TABLE automation_rules RENAME COLUMN delegation TO delegation_revision`,
+      `ALTER TABLE automation_rules RENAME COLUMN actor TO actor_user_id`,
+      `ALTER TABLE automation_rules RENAME COLUMN definition TO definition_json`,
+      `ALTER TABLE automation_rules ADD COLUMN workspace_id TEXT REFERENCES workspaces(id)`,
+      `ALTER TABLE automation_rules ADD COLUMN draflow_workflow_id TEXT`,
+      `ALTER TABLE automation_rules ADD COLUMN draflow_revision INTEGER`,
+      `ALTER TABLE automation_rules ADD COLUMN draflow_review_digest TEXT`,
+      `ALTER TABLE automation_rules ADD COLUMN http_grant_checked_at TEXT`,
+      `ALTER TABLE automation_rules ADD COLUMN created_at TEXT`,
+      `ALTER TABLE automation_rules ADD COLUMN updated_at TEXT`,
+      `UPDATE automation_rules r
+       SET workspace_id = p.workspace_id,
+           created_at = p.created_at,
+           updated_at = p.updated_at
+       FROM projects p
+       WHERE p.id = r.project_id`,
+      `ALTER TABLE automation_rules ALTER COLUMN workspace_id SET NOT NULL`,
+      `ALTER TABLE automation_rules ALTER COLUMN created_at SET NOT NULL`,
+      `ALTER TABLE automation_rules ALTER COLUMN updated_at SET NOT NULL`,
+      `CREATE INDEX IF NOT EXISTS automation_rules_workspace_idx ON automation_rules (workspace_id, project_id, rule_id)`,
+      // Unify automation_deliveries columns (preserve decoupled outbox_events reference).
+      `DROP INDEX IF EXISTS automation_pending`,
+      `ALTER TABLE automation_deliveries RENAME COLUMN workspace TO workspace_id`,
+      `ALTER TABLE automation_deliveries RENAME COLUMN project TO project_id`,
+      `ALTER TABLE automation_deliveries RENAME COLUMN event TO event_id`,
+      `ALTER TABLE automation_deliveries RENAME COLUMN rule TO rule_id`,
+      `ALTER TABLE automation_deliveries RENAME COLUMN envelope TO envelope_json`,
+      `ALTER TABLE automation_deliveries RENAME COLUMN token TO lease_token`,
+      `ALTER TABLE automation_deliveries RENAME COLUMN expires TO lease_expires_at`,
+      `ALTER TABLE automation_deliveries RENAME COLUMN run TO run_id`,
+      `CREATE INDEX IF NOT EXISTS automation_pending ON automation_deliveries (workspace_id, lease_expires_at, event_id, rule_id) WHERE run_id IS NULL AND reason IS NULL`,
+      // Unify automation_checks columns.
+      `ALTER TABLE automation_checks RENAME COLUMN event TO event_id`,
+      `ALTER TABLE automation_checks RENAME COLUMN rule TO rule_id`,
+      `ALTER TABLE automation_checks RENAME COLUMN run TO run_id`,
+      // Unify automation_receipts columns.
+      `ALTER TABLE automation_receipts RENAME COLUMN workspace TO workspace_id`,
+      `ALTER TABLE automation_receipts RENAME COLUMN run TO run_id`,
+      `ALTER TABLE automation_receipts RENAME COLUMN event TO event_id`,
+      `ALTER TABLE automation_receipts RENAME COLUMN rule TO rule_id`,
+      `ALTER TABLE automation_receipts RENAME COLUMN result TO result_json`,
+    ],
+  },
 ];

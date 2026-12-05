@@ -20,7 +20,9 @@ async function submit(url: string, body: Record<string, unknown>) {
     throw Error(
       response.status === 409
         ? "Rule changed. Check the revision and preview again."
-        : "Check access, rule definition and project values.",
+        : response.status === 422
+          ? "HTTP credential grants changed or are blocked. Check grants and preview again."
+          : "Check access, rule definition and project values.",
     );
   return response.json();
 }
@@ -80,7 +82,12 @@ form.onsubmit = async (e) => {
       description.textContent = String(value);
       summary.append(term, description);
     }
-    pending = { url, body };
+    const review =
+      typeof result?.draflow?.review === "string" &&
+      result.draflow.review.length > 0
+        ? result.draflow.review
+        : undefined;
+    pending = { url, body: { ...body, ...(review ? { review } : {}) } };
     panel.hidden = false;
     publish.focus();
     feedback.textContent = result.definition.apply

@@ -261,8 +261,8 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
 
     const v5 = await db.migrate();
     expect(v5).toEqual({
-      appliedVersions: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25],
-      currentVersion: 25,
+      appliedVersions: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26],
+      currentVersion: 26,
     });
 
     const loaded = await db.uow.run(async (repos) => ({
@@ -1564,10 +1564,34 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
         payload: { taskId, projectId },
         occurredAt: nowIso,
       });
-      await r.automation.save(legacyRule as never, 0);
-      await r.automation.enqueue(legacyEnvelope as never, null);
     });
-    expect((await db.migrate()).appliedVersions).toEqual([9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]);
+    await db.kysely
+      .insertInto("automation_rules" as never)
+      .values({
+        project: legacyRule.project,
+        rule: legacyRule.rule,
+        revision: legacyRule.revision,
+        delegation: legacyRule.delegation,
+        actor: legacyRule.actor,
+        enabled: Number(legacyRule.enabled),
+        definition: JSON.stringify(legacyRule.definition),
+      } as never)
+      .execute();
+    await db.kysely
+      .insertInto("automation_deliveries" as never)
+      .values({
+        workspace: legacyEnvelope.organization,
+        project: legacyEnvelope.project,
+        event: legacyEnvelope.event,
+        rule: legacyEnvelope.rule,
+        envelope: JSON.stringify(legacyEnvelope),
+        token: null,
+        expires: null,
+        run: null,
+        reason: null,
+      } as never)
+      .execute();
+    expect((await db.migrate()).appliedVersions).toEqual([9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
     await enableExampleDomainSignups(db);
     const h = createServerHarness(db);
     const deps = { uow: db.uow, idGenerator: ids, clock: { now: () => new Date() } };
@@ -1642,7 +1666,7 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     });
     expect(await db.uow.run((r) => r.outbox.listByWorkspace(workspace))).toEqual(beforeTrial);
     expect(
-      await db.kysely.selectFrom("automation_deliveries").where("rule","=","assign").selectAll().execute(),
+      await db.kysely.selectFrom("automation_deliveries").where("rule_id","=","assign").selectAll().execute(),
     ).toHaveLength(0);
     const args = await start();
     const pendingHistory = await w.automationHistory(actor, project.id, task.id, "assign");
@@ -1894,8 +1918,8 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
       .execute();
 
     expect(await db.migrate()).toEqual({
-      appliedVersions: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25],
-      currentVersion: 25,
+      appliedVersions: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26],
+      currentVersion: 26,
     });
 
     const loaded = await db.uow.run(async (repos) => ({

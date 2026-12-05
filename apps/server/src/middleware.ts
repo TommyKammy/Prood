@@ -31,7 +31,7 @@ export type IdentityUseCases = ReturnType<typeof createIdentityUseCases>;
 export function errorBody(
   code: ApiErrorResponse["error"]["code"],
   messageKey: string,
-  extra?: { currentVersion?: number },
+  extra?: { currentVersion?: number; details?: Record<string, unknown> },
 ): ApiErrorResponse {
   return {
     contractVersion: CONTRACT_VERSION,
@@ -41,6 +41,7 @@ export function errorBody(
       ...(extra?.currentVersion !== undefined
         ? { currentVersion: extra.currentVersion }
         : {}),
+      ...(extra?.details !== undefined ? { details: extra.details } : {}),
     },
   };
 }
