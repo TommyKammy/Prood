@@ -10397,6 +10397,21 @@ export function createKyselyRepositories(
     async findSettingsForUpdate(
       workspaceId: WorkspaceId,
     ): Promise<WorkspaceAiSettingsRecord | null> {
+      if (driver === "postgres") {
+        // Lock the parent workspace row first so concurrent settings upserts
+        // and budget reservations serialize even before a settings row exists.
+        await runQuery(
+          () =>
+            executor
+              .selectFrom("workspaces")
+              .select("id")
+              .where("id", "=", workspaceId)
+              .forUpdate()
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+      }
       const row = await runQuery(
         () => {
           const base = executor

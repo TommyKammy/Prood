@@ -1745,5 +1745,95 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     );
     expect(pagedPrompt).toContain(publicBodyTaskId);
     expect(pagedPrompt).not.toContain("PRIVATE_SUBTASK_SECRET_");
+
+    // 5) Long task discussion (>24,000 chars) trims OLDEST comments first and ALWAYS preserves newest comment + explicit instructions!
+    await h.reqAs(
+      "admin",
+      "PATCH",
+      `/api/v1/workspaces/${h.workspaceId}/ai/settings`,
+      {
+        models: {
+          task_summary: "gpt-4o-mini",
+          search_assist: "gpt-4o-mini",
+        },
+        monthlyBudgetMicros: 100_000,
+        monthlyTokenLimit: 100_000,
+      },
+    );
+    const longTaskId = h.ids.next("tsk") as TaskPublicId;
+    await h.db.uow.run(async (repos) => {
+      await repos.tasks.create({
+        id: longTaskId,
+        workspaceId: h.workspaceId,
+        projectId: h.publicProjectId,
+        parentTaskId: null,
+        statusId: h.todoStatusId,
+        title: "Long Discussion Task",
+        description: "D".repeat(5_800),
+        assigneeId: null,
+        createdBy: h.adminId,
+        dueOn: null,
+        position: 100,
+        sortOrder: "z999",
+        createdAt: nowIso,
+      });
+      for (let i = 0; i < 30; i += 1) {
+        const tag =
+          i === 0
+            ? "OLDEST_COMMENT_MARKER_000"
+            : i === 29
+              ? "NEWEST_COMMENT_MARKER_029"
+              : `MID_COMMENT_${i}`;
+        await repos.taskComments.create({
+          id: h.ids.next("cmt"),
+          workspaceId: h.workspaceId,
+          taskId: longTaskId,
+          authorUserId: h.adminId,
+          body: `${tag} ${"X".repeat(760)}`,
+          mentionedUserIds: [],
+          createdAt: `2026-12-06T01:${String(i).padStart(2, "0")}:00.000Z`,
+        });
+      }
+    });
+
+    mockLlm.customResponse = () => "Summary following explicit instructions.";
+    const longSummaryRes = await h.reqAs(
+      "member",
+      "POST",
+      `/api/v1/workspaces/${h.workspaceId}/ai/task-summary`,
+      {
+        taskId: longTaskId,
+        saveAsNewNote: false,
+        instructions: "EXPLICIT_LANGUAGE_INSTRUCTION_JAPANESE",
+      },
+    );
+    expect(longSummaryRes.status).toBe(201);
+    const longPrompt = JSON.stringify(
+      mockLlm.captured[mockLlm.captured.length - 1],
+    );
+    expect(longPrompt).toContain("EXPLICIT_LANGUAGE_INSTRUCTION_JAPANESE");
+    expect(longPrompt).toContain("NEWEST_COMMENT_MARKER_029");
+    expect(longPrompt).not.toContain("OLDEST_COMMENT_MARKER_000");
+
+    // 6) Concurrent overlapping settings PATCHes serialize cleanly without lost updates!
+    const [patchDisable, patchModel] = await Promise.all([
+      h.reqAs("admin", "PATCH", `/api/v1/workspaces/${h.workspaceId}/ai/settings`, {
+        enabled: false,
+      }),
+      h.reqAs("admin", "PATCH", `/api/v1/workspaces/${h.workspaceId}/ai/settings`, {
+        models: { note_draft: "llama3.3" },
+      }),
+    ]);
+    expect(patchDisable.status).toBe(200);
+    expect(patchModel.status).toBe(200);
+    const finalSettingsRes = await h.reqAs(
+      "admin",
+      "GET",
+      `/api/v1/workspaces/${h.workspaceId}/ai/settings`,
+    );
+    const finalSettings =
+      (await finalSettingsRes.json()) as WorkspaceAiSettingsResponse;
+    expect(finalSettings.settings?.enabled).toBe(false);
+    expect(finalSettings.settings?.models.note_draft).toBe("llama3.3");
   });
 });

@@ -1227,7 +1227,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
-        const existing = await repos.ai.findSettings(workspaceId);
+        const existing = await repos.ai.findSettingsForUpdate(workspaceId);
         const nextEnabled = enabledInput ?? existing?.enabled ?? false;
         const nextProviderKind =
           providerKindInput ?? existing?.providerKind ?? "litellm";
@@ -1466,7 +1466,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         return prep.result;
       }
 
-      const contextParts = [
+      const baseParts = [
         `Task ID: ${taskId}`,
         `Title: ${prep.taskTitle}`,
         `Status: ${prep.statusName}`,
@@ -1475,16 +1475,48 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         ...(prep.completedAt ? [`Completed At: ${prep.completedAt}`] : []),
         `Description:\n${prep.description || "(empty)"}`,
       ];
-      if (prep.comments.length > 0) {
-        contextParts.push(
-          `Recent Comments (${prep.comments.length}):\n${prep.comments
-            .map((body, idx) => `${idx + 1}. ${body}`)
-            .join("\n")}`,
-        );
+      const instructionsSection = instructions
+        ? `Additional Instructions:\n${instructions}`
+        : null;
+
+      // Reserve full budget for task metadata + explicit instructions first,
+      // then retain the newest comments in chronological order so older
+      // comments are trimmed before recent decisions or user instructions.
+      const baseText = baseParts.join("\n\n");
+      const reservedChars =
+        baseText.length +
+        (instructionsSection ? instructionsSection.length + 2 : 0) +
+        64;
+      const commentBudget = Math.max(0, MAX_AI_PROMPT_CHARS - reservedChars);
+
+      let commentsSection: string | null = null;
+      if (prep.comments.length > 0 && commentBudget > 0) {
+        const keptNewest: string[] = [];
+        let used = 0;
+        for (let i = prep.comments.length - 1; i >= 0; i -= 1) {
+          const entry = `- ${prep.comments[i]!}`;
+          const extra = entry.length + (keptNewest.length > 0 ? 1 : 0);
+          if (used + extra > commentBudget) {
+            break;
+          }
+          keptNewest.push(entry);
+          used += extra;
+        }
+        keptNewest.reverse();
+        if (keptNewest.length > 0) {
+          const trimmedNote =
+            keptNewest.length < prep.comments.length
+              ? ` (latest ${keptNewest.length} of ${prep.comments.length})`
+              : ` (${keptNewest.length})`;
+          commentsSection = `Recent Comments${trimmedNote}:\n${keptNewest.join("\n")}`;
+        }
       }
-      if (instructions) {
-        contextParts.push(`Additional Instructions:\n${instructions}`);
-      }
+
+      const promptSections = [
+        baseText,
+        ...(commentsSection ? [commentsSection] : []),
+        ...(instructionsSection ? [instructionsSection] : []),
+      ];
 
       const llmCall = await invokeLlmOutsideTx({
         workspaceId,
@@ -1502,7 +1534,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           },
           {
             role: "user",
-            content: clampPromptText(contextParts.join("\n\n")),
+            content: clampPromptText(promptSections.join("\n\n")),
           },
         ],
         temperature: 0.2,
