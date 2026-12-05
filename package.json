@@ -35,6 +35,7 @@
     "@prood/application": "workspace:*",
     "@prood/contracts": "workspace:*",
     "@prood/domain": "workspace:*",
+    "@prood/feature-automation": "workspace:*",
     "@prood/feature-knowledge": "workspace:*",
     "@prood/feature-task-timeline": "workspace:*",
     "@prood/feature-workbench": "workspace:*",

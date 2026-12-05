@@ -12,6 +12,7 @@ import {
   type AttachmentStoragePort,
   type AuditLogReaderPort,
   type AuthPort,
+  type AutomationHttpExecutorPort,
   type Clock,
   type DatabaseHealthPort,
   type DraflowPublicationPort,
@@ -77,6 +78,7 @@ export interface AppDeps {
    */
   auditLog?: AuditLogReaderPort;
   draflowPublication?: DraflowPublicationPort;
+  automationHttpExecutor?: AutomationHttpExecutorPort;
   /**
    * Pure Web-Standard attachment storage port injected from the Node entrypoint
    * so `app.ts` never imports Node filesystem or S3 adapters directly.
@@ -155,6 +157,9 @@ export function createApp(deps: AppDeps): Hono {
           ...(deps.auditLog ? { auditLog: deps.auditLog } : {}),
           ...(deps.draflowPublication
             ? { draflowPublication: deps.draflowPublication }
+            : {}),
+          ...(deps.automationHttpExecutor
+            ? { automationHttpExecutor: deps.automationHttpExecutor }
             : {}),
         })
       : null;

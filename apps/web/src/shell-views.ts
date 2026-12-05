@@ -9,6 +9,7 @@ export const SHELL_VIEWS = [
   "calendar",
   "dashboard",
   "notes",
+  "automation",
   "settings",
   "audit",
 ] as const;

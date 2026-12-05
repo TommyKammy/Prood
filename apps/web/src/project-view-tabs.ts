@@ -134,10 +134,12 @@ export function taskFiltersToViewTabFilters(
   };
 }
 
+export type BuiltinProjectTabView = ProjectViewKind | "automation";
+
 export interface ProjectViewTabsOptions {
   i18n: I18nInstance;
   tabs: ProjectViewTabDto[];
-  activeView: ProjectViewKind;
+  activeView: BuiltinProjectTabView;
   activeCustomTabId: ProjectViewTabId | null;
   canManage: boolean;
   loading: boolean;
@@ -150,7 +152,7 @@ export interface ProjectViewTabsOptions {
   renamingTabId: ProjectViewTabId | null;
   renameDraft: string;
   submitting: boolean;
-  onSelectBuiltin: (kind: ProjectViewKind) => void;
+  onSelectBuiltin: (kind: BuiltinProjectTabView) => void;
   onSelectTab: (tab: ProjectViewTabDto) => void;
   onToggleForm: () => void;
   onNameChange: (name: string) => void;
@@ -221,6 +223,15 @@ export function renderProjectViewTabs(
       ),
     );
   }
+
+  list.appendChild(
+    tabButton(
+      t("nav.automation"),
+      opts.activeView === "automation" && opts.activeCustomTabId === null,
+      { "data-builtin-view-tab": "automation" },
+      () => opts.onSelectBuiltin("automation"),
+    ),
+  );
 
   for (const tab of opts.tabs) {
     const isActive = opts.activeCustomTabId === tab.id;

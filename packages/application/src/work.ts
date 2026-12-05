@@ -31,7 +31,7 @@ export function createWorkUseCases(deps: WorkUseCaseDeps) {
   const issueKeyHelpers = createIssueKeyHelpers(runtime);
 
   return {
-    ...createAutomationUseCases(runtime),
+    ...createAutomationUseCases(runtime, issueKeyHelpers),
     ...createAdminUseCases(runtime),
     ...createProjectUseCases(runtime),
     ...createSearchUseCases(runtime),

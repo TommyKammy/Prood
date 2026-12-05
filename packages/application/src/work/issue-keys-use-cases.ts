@@ -30,6 +30,7 @@ import {
   type UserId,
   type WorkspaceId,
 } from "@prood/domain";
+import type { Delivery } from "../automation.js";
 import type {
   IssueKeyNamespaceRecord,
   ProjectRecord,
@@ -211,6 +212,8 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       creationKind: "create" | "subtask" | "copy";
       copiedFromTaskId?: TaskPublicId;
       rebalanced?: boolean;
+      automationCause?: Delivery;
+      extraPayload?: Record<string, unknown>;
     },
   ): Promise<{ task: TaskRecord; issueKey: TaskIssueKeyView | null }> {
     // Serialize against concurrent enableDevProject() FOR UPDATE lock on the project row.
@@ -277,33 +280,39 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       ? formatIssueKey(issueKeyView.currentPrefix, issueKeyView.issueNumber)
       : null;
 
-    await appendOutbox(repos, {
-      workspaceId: params.effectiveProject.workspaceId,
-      projectId: params.effectiveProject.id,
-      eventType: "task.created",
-      action: "task.create",
-      outcome: "succeeded",
-      actor: params.actor,
-      targetType: "task",
-      targetId: task.id,
-      reasonCode: null,
-      payload: {
-        taskId: task.id,
-        taskVersion: task.version,
+    await appendOutbox(
+      repos,
+      {
+        workspaceId: params.effectiveProject.workspaceId,
         projectId: params.effectiveProject.id,
-        projectKind: params.effectiveProject.kind,
-        parentTaskId: task.parentTaskId,
-        creationKind: params.creationKind,
-        ...(params.copiedFromTaskId
-          ? { copiedFromTaskId: params.copiedFromTaskId }
-          : {}),
-        ...(params.rebalanced ? { rebalanced: true } : {}),
-        issueKey: formattedKey,
-        title: task.title,
-        statusId: task.statusId,
-        assigneeId: task.assigneeId,
+        eventType: "task.created",
+        action: "task.create",
+        outcome: "succeeded",
+        actor: params.actor,
+        targetType: "task",
+        targetId: task.id,
+        reasonCode: null,
+        payload: {
+          taskId: task.id,
+          taskVersion: task.version,
+          projectId: params.effectiveProject.id,
+          projectKind: params.effectiveProject.kind,
+          parentTaskId: task.parentTaskId,
+          creationKind: params.creationKind,
+          ...(params.copiedFromTaskId
+            ? { copiedFromTaskId: params.copiedFromTaskId }
+            : {}),
+          ...(params.rebalanced ? { rebalanced: true } : {}),
+          issueKey: formattedKey,
+          title: task.title,
+          statusId: task.statusId,
+          assigneeId: task.assigneeId,
+          ...(params.extraPayload ?? {}),
+        },
       },
-    });
+      undefined,
+      params.automationCause,
+    );
 
     return { task, issueKey: issueKeyView };
   }

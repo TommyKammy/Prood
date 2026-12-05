@@ -1,4 +1,11 @@
-import type { ProjectId, TaskPublicId, UserId, WorkspaceId } from "@prood/domain";
+import {
+  isValidEntityId,
+  type ProjectId,
+  type StatusId,
+  type TaskPublicId,
+  type UserId,
+  type WorkspaceId,
+} from "@prood/domain";
 import type {
   Clock,
   IdGenerator,
@@ -14,6 +21,85 @@ export interface RuleHttpRequestAction {
   url: string;
   credentialRef?: string;
 }
+
+export type CompoundAutomationAction =
+  | {
+      type: "add_comment";
+      body: string;
+    }
+  | {
+      type: "create_subtask";
+      title: string;
+      assigneeId?: UserId | null;
+      statusId?: StatusId | null;
+    }
+  | {
+      type: "request_approval";
+      approverUserId: UserId;
+      note?: string;
+    }
+  | {
+      type: "create_note";
+      title: string;
+      body: string;
+    };
+
+export const MAX_COMPOUND_AUTOMATION_ACTIONS = 5;
+
+export interface AutomationCompoundEffectSummary {
+  commentIds: string[];
+  subtaskIds: string[];
+  approvalIds: string[];
+  noteIds: string[];
+  skippedApprovalCount?: number;
+  httpDispatched?: boolean;
+  httpOk?: boolean | null;
+  httpStatus?: number | null;
+  httpErrorCode?: string | null;
+}
+
+export interface SimulatedAutomationAction {
+  type:
+    | "update_task"
+    | "add_comment"
+    | "create_subtask"
+    | "request_approval"
+    | "create_note"
+    | "http_request";
+  status: "would_apply" | "unchanged" | "would_skip" | "denied";
+  summary: string;
+  details?: Record<string, unknown>;
+}
+
+export interface AutomationHttpExecutionInput {
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  rule: string;
+  revision: number;
+  run: string;
+  operationKey: string;
+  taskId: TaskPublicId;
+  delegateUserId: UserId;
+  request: RuleHttpRequestAction;
+}
+
+export interface AutomationHttpExecutionResult {
+  ok: boolean;
+  status: number | null;
+  errorCode?: string;
+}
+
+/**
+ * Pure port for controlled external HTTP dispatch during automation execution
+ * (Stage 4 PR 23b). Implementations MUST run outside Prood database
+ * transactions and MUST NEVER be called during dry-run (`simulateAutomation`).
+ */
+export interface AutomationHttpExecutorPort {
+  execute(
+    input: AutomationHttpExecutionInput,
+  ): Promise<AutomationHttpExecutionResult>;
+}
+
 export interface RuleDefinition {
   when: "task.created" | "status.changed" | "assignee.changed" | "manual";
   from?: string | null;
@@ -22,6 +108,7 @@ export interface RuleDefinition {
   apply?: boolean;
   reversible?: boolean;
   action: { field: TaskField; value: string | null | { event: TaskField } };
+  extraActions?: CompoundAutomationAction[];
   httpRequest?: RuleHttpRequestAction;
 }
 export interface Subscription {
@@ -76,6 +163,7 @@ export interface EffectReceipt {
   status: EffectStatus;
   decision: "keep" | "undo" | null;
   reason: string;
+  effects?: AutomationCompoundEffectSummary;
 }
 export interface AutomationDeliveryStats {
   pending: number;
@@ -108,6 +196,11 @@ export interface AutomationRepository {
   operationRun(event: string, rule: string): Promise<string | null>;
   receipt(workspace: string, run: string): Promise<EffectReceipt | null>;
   record(effect: EffectReceipt, createdAt?: string): Promise<void>;
+  updateEffects?(
+    workspace: string,
+    run: string,
+    effects: AutomationCompoundEffectSummary,
+  ): Promise<void>;
   decide(workspace: string, run: string, decision: "keep" | "undo"): Promise<boolean>;
   confirmed(workspace: string, event: string, rule: string): Promise<string | null>;
 
@@ -335,6 +428,104 @@ function parseHttpRequestAction(value: unknown): RuleHttpRequestAction | null {
   };
 }
 
+function parseCompoundAction(value: unknown): CompoundAutomationAction | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const candidate = value as Record<string, unknown>;
+  if (candidate.type === "add_comment") {
+    if (!onlyKeys(candidate, ["type", "body"]) || typeof candidate.body !== "string") {
+      return null;
+    }
+    const body = candidate.body.trim();
+    if (!body || body.length > 4000) {
+      return null;
+    }
+    return { type: "add_comment", body };
+  }
+  if (candidate.type === "create_subtask") {
+    if (
+      !onlyKeys(candidate, ["type", "title", "assigneeId", "statusId"]) ||
+      typeof candidate.title !== "string"
+    ) {
+      return null;
+    }
+    const title = candidate.title.trim();
+    if (!title || title.length > 240) {
+      return null;
+    }
+    let assigneeId: UserId | null | undefined;
+    if (candidate.assigneeId !== undefined) {
+      if (
+        candidate.assigneeId !== null &&
+        (typeof candidate.assigneeId !== "string" ||
+          !isValidEntityId("usr", candidate.assigneeId))
+      ) {
+        return null;
+      }
+      assigneeId = candidate.assigneeId as UserId | null;
+    }
+    let statusId: StatusId | null | undefined;
+    if (candidate.statusId !== undefined) {
+      if (
+        candidate.statusId !== null &&
+        (typeof candidate.statusId !== "string" ||
+          !isValidEntityId("sts", candidate.statusId))
+      ) {
+        return null;
+      }
+      statusId = candidate.statusId as StatusId | null;
+    }
+    return {
+      type: "create_subtask",
+      title,
+      ...(assigneeId !== undefined ? { assigneeId } : {}),
+      ...(statusId !== undefined ? { statusId } : {}),
+    };
+  }
+  if (candidate.type === "request_approval") {
+    if (
+      !onlyKeys(candidate, ["type", "approverUserId", "note"]) ||
+      typeof candidate.approverUserId !== "string" ||
+      !isValidEntityId("usr", candidate.approverUserId)
+    ) {
+      return null;
+    }
+    let note: string | undefined;
+    if (candidate.note !== undefined) {
+      if (typeof candidate.note !== "string") {
+        return null;
+      }
+      const trimmedNote = candidate.note.trim();
+      if (trimmedNote.length > 500) {
+        return null;
+      }
+      note = trimmedNote;
+    }
+    return {
+      type: "request_approval",
+      approverUserId: candidate.approverUserId as UserId,
+      ...(note !== undefined ? { note } : {}),
+    };
+  }
+  if (candidate.type === "create_note") {
+    if (
+      !onlyKeys(candidate, ["type", "title", "body"]) ||
+      typeof candidate.title !== "string" ||
+      typeof candidate.body !== "string"
+    ) {
+      return null;
+    }
+    const title = candidate.title.trim();
+    const body = candidate.body.trim();
+    if (!title || title.length > 200 || !body || body.length > 16000) {
+      return null;
+    }
+    return { type: "create_note", title, body };
+  }
+  return null;
+}
+
 // Closed vocabulary shared by preview, publication and import. No executable graph is accepted.
 export function parseRule(value: unknown): RuleDefinition | null {
   if (
@@ -346,6 +537,7 @@ export function parseRule(value: unknown): RuleDefinition | null {
       "action",
       "apply",
       "reversible",
+      "extraActions",
       "httpRequest",
     ]) ||
     typeof value.when !== "string" ||
@@ -370,6 +562,24 @@ export function parseRule(value: unknown): RuleDefinition | null {
     if (value.when !== "status.changed" && value.when !== "assignee.changed") return null;
     if (value[key] !== null && typeof value[key] !== "string") return null;
   }
+  let extraActions: CompoundAutomationAction[] | undefined;
+  if (value.extraActions !== undefined) {
+    if (
+      !Array.isArray(value.extraActions) ||
+      value.extraActions.length > MAX_COMPOUND_AUTOMATION_ACTIONS
+    ) {
+      return null;
+    }
+    const parsedExtras: CompoundAutomationAction[] = [];
+    for (const item of value.extraActions) {
+      const parsedItem = parseCompoundAction(item);
+      if (!parsedItem) return null;
+      parsedExtras.push(parsedItem);
+    }
+    if (parsedExtras.length > 0) {
+      extraActions = parsedExtras;
+    }
+  }
   let httpRequest: RuleHttpRequestAction | undefined;
   if (value.httpRequest !== undefined) {
     const parsedHttp = parseHttpRequestAction(value.httpRequest);
@@ -378,7 +588,11 @@ export function parseRule(value: unknown): RuleDefinition | null {
   }
   const normalized: RuleDefinition = {
     ...(value as unknown as RuleDefinition),
+    ...(extraActions ? { extraActions } : {}),
     ...(httpRequest ? { httpRequest } : {}),
   };
+  if (!extraActions) {
+    delete normalized.extraActions;
+  }
   return normalized;
 }

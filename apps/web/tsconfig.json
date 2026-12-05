@@ -9,6 +9,7 @@
   "references": [
     { "path": "../../packages/domain" },
     { "path": "../../packages/contracts" },
+    { "path": "../../packages/features/automation" },
     { "path": "../../packages/features/dashboard" },
     { "path": "../../packages/features/knowledge" },
     { "path": "../../packages/features/task-timeline" },

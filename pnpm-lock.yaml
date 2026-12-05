@@ -37,6 +37,9 @@ importers:
       '@prood/domain':
         specifier: workspace:*
         version: link:packages/domain
+      '@prood/feature-automation':
+        specifier: workspace:*
+        version: link:packages/features/automation
       '@prood/feature-knowledge':
         specifier: workspace:*
         version: link:packages/features/knowledge
@@ -157,6 +160,9 @@ importers:
       '@prood/domain':
         specifier: workspace:*
         version: link:../../packages/domain
+      '@prood/feature-automation':
+        specifier: workspace:*
+        version: link:../../packages/features/automation
       '@prood/feature-dashboard':
         specifier: workspace:*
         version: link:../../packages/features/dashboard
@@ -226,6 +232,15 @@ importers:
         version: file:packages/vendor/timelinekit-core-0.0.0.tgz
 
   packages/domain: {}
+
+  packages/features/automation:
+    dependencies:
+      '@prood/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@prood/domain':
+        specifier: workspace:*
+        version: link:../../domain
 
   packages/features/dashboard:
     dependencies:

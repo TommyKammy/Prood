@@ -3997,6 +3997,8 @@ export function createKyselyRepositories(
           "automation.applied",
           "automation.denied",
           "automation.skipped",
+          "automation.http.succeeded",
+          "automation.http.failed",
           "automation.keep",
           "automation.undo",
           "automation.prepared",
@@ -4090,6 +4092,23 @@ export function createKyselyRepositories(
         .insertInto("automation_receipts")
         .values(values)
         .executeTakeFirstOrThrow();
+    },
+    async updateEffects(workspace, run, effects) {
+      const row = await executor
+        .selectFrom("automation_receipts")
+        .select(["result_json"])
+        .where("workspace_id", "=", workspace)
+        .where("run_id", "=", run)
+        .executeTakeFirst();
+      if (!row) return;
+      const parsed = JSON.parse(row.result_json) as Record<string, unknown>;
+      parsed.effects = effects;
+      await executor
+        .updateTable("automation_receipts")
+        .set({ result_json: JSON.stringify(parsed) })
+        .where("workspace_id", "=", workspace)
+        .where("run_id", "=", run)
+        .executeTakeFirst();
     },
     async decide(workspace, run, decision) {
       const row = await executor
