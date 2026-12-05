@@ -488,6 +488,7 @@ export interface TaskApprovalTable {
   create_idempotency_key: import("kysely").Generated<string | null>;
   create_fingerprint: import("kysely").Generated<string | null>;
   cancel_idempotency_key: import("kysely").Generated<string | null>;
+  immutable_snapshot_ref: import("kysely").Generated<string | null>;
   created_at: string;
   updated_at: string;
 }
@@ -507,6 +508,11 @@ export interface ApprovalOperationTable {
   id: string;
   workspace_id: string;
   task_id: string;
+  operation_type: import("kysely").Generated<string>;
+  resource_type: import("kysely").Generated<string>;
+  resource_id: import("kysely").Generated<string | null>;
+  agent_id: import("kysely").Generated<string | null>;
+  immutable_snapshot_ref: import("kysely").Generated<string | null>;
   purpose: string;
   requester_user_id: string;
   previous_due_on: string | null;
@@ -516,6 +522,35 @@ export interface ApprovalOperationTable {
   state: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface ApprovalOperationChangeTable {
+  operation_id: string;
+  position: number;
+  workspace_id: string;
+  task_id: string;
+  subject_content_version: number;
+  has_status_change: number;
+  previous_status_id: string | null;
+  requested_status_id: string | null;
+  has_assignee_change: number;
+  previous_assignee_id: string | null;
+  requested_assignee_id: string | null;
+  has_due_on_change: number;
+  previous_due_on: string | null;
+  requested_due_on: string | null;
+  created_at: string;
+}
+
+export interface ApprovalSnapshotTable {
+  id: string;
+  workspace_id: string;
+  operation_id: string;
+  approval_id: string | null;
+  operation_type: string;
+  content_digest: string;
+  snapshot_json: string;
+  created_at: string;
 }
 
 export interface TaskApprovalAssigneeTable {
@@ -555,6 +590,7 @@ export interface TaskApprovalReceiptTable {
   mode: string;
   assignees_json: string;
   decisions_json: string;
+  immutable_snapshot_ref: import("kysely").Generated<string | null>;
   created_at: string;
 }
 
@@ -712,6 +748,8 @@ export interface ProodDatabase {
   task_approvals: TaskApprovalTable;
   approval_policies: ApprovalPolicyTable;
   approval_operations: ApprovalOperationTable;
+  approval_operation_changes: ApprovalOperationChangeTable;
+  approval_snapshots: ApprovalSnapshotTable;
   task_approval_assignees: TaskApprovalAssigneeTable;
   task_approval_answers: TaskApprovalAnswerTable;
   task_approval_receipts: TaskApprovalReceiptTable;

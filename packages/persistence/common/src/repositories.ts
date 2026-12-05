@@ -3,11 +3,13 @@ import type {
   AppendOutboxEventInput,
   AppendRealtimeEventInput,
   ApprovalCommandResultRecord,
+  ApprovalOperationChangeRecord,
   ApprovalOperationRecord,
   ApprovalOperationReflectionRecord,
   ApprovalOperationRepository,
   ApprovalPolicyRecord,
   ApprovalPolicyRepository,
+  ApprovalSnapshotRecord,
   AttachmentRecord,
   AttachmentRepository,
   AuthIdentityRecord,
@@ -18,7 +20,9 @@ import type {
   CancelTaskApprovalResult,
   ClaimOutboxInput,
   CreateApprovalCommandResultInput,
+  CreateApprovalOperationChangeInput,
   CreateApprovalOperationInput,
+  CreateApprovalSnapshotInput,
   CreateBootstrapTokenInput,
   CreateIdempotencyRecordInput,
   CreateInboxItemInput,
@@ -152,6 +156,7 @@ import {
   type ActorType,
   type ApprovalOperationId,
   type ApprovalOperationState,
+  type ApprovalSnapshotId,
   type AttachmentId,
   type AttachmentOwnerType,
   type AttachmentUploadStatus,
@@ -194,13 +199,16 @@ import {
   type WorkflowApprovalSource,
   type WorkflowCommandType,
   type WorkflowDeliveryId,
+  type WorkflowOperationType,
   type WorkspaceId,
   type WorkspaceRole,
 } from "@prood/domain";
 import type {
   ApprovalCommandResultTable,
+  ApprovalOperationChangeTable,
   ApprovalOperationTable,
   ApprovalPolicyTable,
+  ApprovalSnapshotTable,
   AuthIdentityTable,
   BootstrapTokenTable,
   DashboardLayoutTable,
@@ -540,6 +548,7 @@ function toTaskApprovalRecord(
     create_idempotency_key?: string | null;
     create_fingerprint?: string | null;
     cancel_idempotency_key?: string | null;
+    immutable_snapshot_ref?: string | null;
   };
   return {
     id: row.id as TaskApprovalId,
@@ -584,6 +593,9 @@ function toTaskApprovalRecord(
     createIdempotencyKey: ext.create_idempotency_key ?? null,
     createFingerprint: ext.create_fingerprint ?? null,
     cancelIdempotencyKey: ext.cancel_idempotency_key ?? null,
+    immutableSnapshotRef:
+      (ext.immutable_snapshot_ref as ApprovalSnapshotId | null | undefined) ??
+      null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -648,10 +660,26 @@ function toApprovalPolicyRecord(
 function toApprovalOperationRecord(
   row: import("kysely").Selectable<ApprovalOperationTable>,
 ): ApprovalOperationRecord {
+  const ext = row as {
+    operation_type?: string;
+    resource_type?: string;
+    resource_id?: string | null;
+    agent_id?: string | null;
+    immutable_snapshot_ref?: string | null;
+  };
   return {
     id: row.id as ApprovalOperationId,
     workspaceId: row.workspace_id as WorkspaceId,
     taskId: row.task_id as TaskPublicId,
+    operationType:
+      (ext.operation_type as WorkflowOperationType | undefined) ??
+      "task.dueChange",
+    resourceType: ext.resource_type ?? "task",
+    resourceId: ext.resource_id ?? null,
+    agentId: ext.agent_id ?? null,
+    immutableSnapshotRef:
+      (ext.immutable_snapshot_ref as ApprovalSnapshotId | null | undefined) ??
+      null,
     purpose: row.purpose,
     requesterUserId: row.requester_user_id as UserId,
     previousDueOn: row.previous_due_on ?? null,
@@ -661,6 +689,43 @@ function toApprovalOperationRecord(
     state: row.state as ApprovalOperationState,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function toApprovalOperationChangeRecord(
+  row: import("kysely").Selectable<ApprovalOperationChangeTable>,
+): ApprovalOperationChangeRecord {
+  return {
+    operationId: row.operation_id as ApprovalOperationId,
+    position: Number(row.position),
+    workspaceId: row.workspace_id as WorkspaceId,
+    taskId: row.task_id as TaskPublicId,
+    subjectContentVersion: Number(row.subject_content_version),
+    hasStatusChange: Number(row.has_status_change) === 1,
+    previousStatusId: (row.previous_status_id as StatusId | null) ?? null,
+    requestedStatusId: (row.requested_status_id as StatusId | null) ?? null,
+    hasAssigneeChange: Number(row.has_assignee_change) === 1,
+    previousAssigneeId: (row.previous_assignee_id as UserId | null) ?? null,
+    requestedAssigneeId: (row.requested_assignee_id as UserId | null) ?? null,
+    hasDueOnChange: Number(row.has_due_on_change) === 1,
+    previousDueOn: row.previous_due_on ?? null,
+    requestedDueOn: row.requested_due_on ?? null,
+    createdAt: row.created_at,
+  };
+}
+
+function toApprovalSnapshotRecord(
+  row: import("kysely").Selectable<ApprovalSnapshotTable>,
+): ApprovalSnapshotRecord {
+  return {
+    id: row.id as ApprovalSnapshotId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    operationId: row.operation_id as ApprovalOperationId,
+    approvalId: (row.approval_id as TaskApprovalId | null) ?? null,
+    operationType: row.operation_type,
+    contentDigest: row.content_digest,
+    snapshotJson: row.snapshot_json,
+    createdAt: row.created_at,
   };
 }
 
@@ -716,6 +781,11 @@ function toTaskApprovalReceiptRecord(
     mode: row.mode as WorkflowApprovalMode,
     assignees: parseUserIdArrayJson(row.assignees_json),
     decisions: parseReceiptDecisionsJson(row.decisions_json),
+    immutableSnapshotRef:
+      ((row as { immutable_snapshot_ref?: string | null }).immutable_snapshot_ref as
+        | ApprovalSnapshotId
+        | null
+        | undefined) ?? null,
     createdAt: row.created_at,
   };
 }
@@ -2579,15 +2649,36 @@ export function createKyselyRepositories(
       }
       if (input.dueOn !== undefined) {
         patch.due_on = input.dueOn;
-        if (input.bumpSubjectContentVersion === true) {
-          patch.subject_content_version = sql<number>`subject_content_version + 1`;
-        } else if (input.dueOn === null) {
-          patch.subject_content_version = sql<number>`CASE WHEN due_on IS NOT NULL THEN subject_content_version + 1 ELSE subject_content_version END`;
-        } else {
-          patch.subject_content_version = sql<number>`CASE WHEN due_on IS NULL OR due_on <> ${input.dueOn} THEN subject_content_version + 1 ELSE subject_content_version END`;
-        }
-      } else if (input.bumpSubjectContentVersion === true) {
+      }
+      if (input.bumpSubjectContentVersion === true) {
         patch.subject_content_version = sql<number>`subject_content_version + 1`;
+      } else {
+        const subjectDiffConditions = [];
+        if (input.statusId !== undefined) {
+          subjectDiffConditions.push(
+            input.statusId === null
+              ? sql<boolean>`status_id IS NOT NULL`
+              : sql<boolean>`(status_id IS NULL OR status_id <> ${input.statusId})`,
+          );
+        }
+        if (input.assigneeId !== undefined) {
+          subjectDiffConditions.push(
+            input.assigneeId === null
+              ? sql<boolean>`assignee_id IS NOT NULL`
+              : sql<boolean>`(assignee_id IS NULL OR assignee_id <> ${input.assigneeId})`,
+          );
+        }
+        if (input.dueOn !== undefined) {
+          subjectDiffConditions.push(
+            input.dueOn === null
+              ? sql<boolean>`due_on IS NOT NULL`
+              : sql<boolean>`(due_on IS NULL OR due_on <> ${input.dueOn})`,
+          );
+        }
+        if (subjectDiffConditions.length > 0) {
+          const combined = sql.join(subjectDiffConditions, sql` OR `);
+          patch.subject_content_version = sql<number>`CASE WHEN (${combined}) THEN subject_content_version + 1 ELSE subject_content_version END`;
+        }
       }
       if (input.completedAt !== undefined) {
         patch.completed_at = input.completedAt;
@@ -7417,6 +7508,11 @@ export function createKyselyRepositories(
               id: input.id,
               workspace_id: input.workspaceId,
               task_id: input.taskId,
+              operation_type: input.operationType ?? "task.dueChange",
+              resource_type: input.resourceType ?? "task",
+              resource_id: input.resourceId ?? null,
+              agent_id: input.agentId ?? null,
+              immutable_snapshot_ref: input.immutableSnapshotRef ?? null,
               purpose: input.purpose,
               requester_user_id: input.requesterUserId,
               previous_due_on: input.previousDueOn,
@@ -7507,6 +7603,7 @@ export function createKyselyRepositories(
             .selectAll()
             .where("workspace_id", "=", workspaceId)
             .where("task_id", "=", taskId)
+            .where("operation_type", "=", "task.dueChange")
             .orderBy("created_at", "asc")
             .orderBy("id", "asc")
             .execute(),
@@ -7514,6 +7611,100 @@ export function createKyselyRepositories(
         assertActive,
       );
       return rows.map(toApprovalOperationRecord);
+    },
+
+    async listByWorkspaceAndType(
+      workspaceId: WorkspaceId,
+      operationType: WorkflowOperationType,
+    ): Promise<ApprovalOperationRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("approval_operations")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("operation_type", "=", operationType)
+            .orderBy("created_at", "desc")
+            .orderBy("id", "desc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toApprovalOperationRecord);
+    },
+
+    async setSnapshotRef(input: {
+      workspaceId: WorkspaceId;
+      operationId: string;
+      immutableSnapshotRef: ApprovalSnapshotId;
+    }): Promise<void> {
+      await runQuery(
+        () =>
+          executor
+            .updateTable("approval_operations")
+            .set({ immutable_snapshot_ref: input.immutableSnapshotRef })
+            .where("workspace_id", "=", input.workspaceId)
+            .where("id", "=", input.operationId)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+    },
+
+    async createChanges(
+      inputs: readonly CreateApprovalOperationChangeInput[],
+    ): Promise<ApprovalOperationChangeRecord[]> {
+      if (inputs.length === 0) {
+        return [];
+      }
+      const rows = await runQuery(
+        () =>
+          executor
+            .insertInto("approval_operation_changes")
+            .values(
+              inputs.map((entry) => ({
+                operation_id: entry.operationId,
+                position: entry.position,
+                workspace_id: entry.workspaceId,
+                task_id: entry.taskId,
+                subject_content_version: entry.subjectContentVersion,
+                has_status_change: entry.hasStatusChange ? 1 : 0,
+                previous_status_id: entry.previousStatusId,
+                requested_status_id: entry.requestedStatusId,
+                has_assignee_change: entry.hasAssigneeChange ? 1 : 0,
+                previous_assignee_id: entry.previousAssigneeId,
+                requested_assignee_id: entry.requestedAssigneeId,
+                has_due_on_change: entry.hasDueOnChange ? 1 : 0,
+                previous_due_on: entry.previousDueOn,
+                requested_due_on: entry.requestedDueOn,
+                created_at: entry.createdAt,
+              })),
+            )
+            .returningAll()
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toApprovalOperationChangeRecord);
+    },
+
+    async listChangesByOperation(
+      workspaceId: WorkspaceId,
+      operationId: string,
+    ): Promise<ApprovalOperationChangeRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("approval_operation_changes")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("operation_id", "=", operationId)
+            .orderBy("position", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toApprovalOperationChangeRecord);
     },
 
     async findCommandResult(
@@ -7571,6 +7762,7 @@ export function createKyselyRepositories(
             .where("workspace_id", "=", workspaceId)
             .where("event_type", "in", [
               "task.dueDateChanged",
+              "task.changeSetApplied",
               "operation.canceled",
             ])
             .orderBy("id", "asc")
@@ -7616,6 +7808,7 @@ export function createKyselyRepositories(
               create_idempotency_key: input.createIdempotencyKey,
               create_fingerprint: input.createFingerprint,
               cancel_idempotency_key: null,
+              immutable_snapshot_ref: input.immutableSnapshotRef ?? null,
               created_at: input.createdAt,
               updated_at: input.createdAt,
             })
@@ -7696,6 +7889,7 @@ export function createKyselyRepositories(
         a_create_idempotency_key: string | null;
         a_create_fingerprint: string | null;
         a_cancel_idempotency_key: string | null;
+        a_immutable_snapshot_ref: string | null;
         a_created_at: string | null;
         a_updated_at: string | null;
         assignee_user_id: string | null;
@@ -7725,6 +7919,7 @@ export function createKyselyRepositories(
         r_mode: string | null;
         r_assignees_json: string | null;
         r_decisions_json: string | null;
+        r_immutable_snapshot_ref: string | null;
         r_created_at: string | null;
       }
 
@@ -7766,6 +7961,7 @@ export function createKyselyRepositories(
               a.create_idempotency_key AS a_create_idempotency_key,
               a.create_fingerprint AS a_create_fingerprint,
               a.cancel_idempotency_key AS a_cancel_idempotency_key,
+              a.immutable_snapshot_ref AS a_immutable_snapshot_ref,
               a.created_at AS a_created_at,
               a.updated_at AS a_updated_at,
               NULL AS assignee_user_id,
@@ -7795,6 +7991,7 @@ export function createKyselyRepositories(
               r.mode AS r_mode,
               r.assignees_json AS r_assignees_json,
               r.decisions_json AS r_decisions_json,
+              r.immutable_snapshot_ref AS r_immutable_snapshot_ref,
               r.created_at AS r_created_at
             FROM target_approval a
             LEFT JOIN task_approval_receipts r
@@ -7806,11 +8003,11 @@ export function createKyselyRepositories(
               asg.position AS sort_order,
               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-              NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
               asg.user_id AS assignee_user_id,
               NULL, NULL, NULL, NULL, NULL, NULL, CAST(NULL AS INTEGER), NULL, NULL,
               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
             FROM task_approval_assignees asg
             INNER JOIN target_approval a
               ON a.id = asg.approval_id
@@ -7820,7 +8017,7 @@ export function createKyselyRepositories(
               ans.seq AS sort_order,
               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-              NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
               NULL,
               ans.id AS ans_id,
               ans.approval_id AS ans_approval_id,
@@ -7832,7 +8029,7 @@ export function createKyselyRepositories(
               ans.decided_result AS ans_decided_result,
               ans.created_at AS ans_created_at,
               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
             FROM task_approval_answers ans
             INNER JOIN target_approval a
               ON a.id = ans.approval_id
@@ -7884,6 +8081,7 @@ export function createKyselyRepositories(
             create_idempotency_key: row.a_create_idempotency_key,
             create_fingerprint: row.a_create_fingerprint,
             cancel_idempotency_key: row.a_cancel_idempotency_key,
+            immutable_snapshot_ref: row.a_immutable_snapshot_ref,
             created_at: row.a_created_at!,
             updated_at: row.a_updated_at!,
           });
@@ -7906,6 +8104,7 @@ export function createKyselyRepositories(
               mode: row.r_mode!,
               assignees_json: row.r_assignees_json!,
               decisions_json: row.r_decisions_json!,
+              immutable_snapshot_ref: row.r_immutable_snapshot_ref,
               created_at: row.r_created_at!,
             });
           }
@@ -8166,6 +8365,7 @@ export function createKyselyRepositories(
               mode: input.mode,
               assignees_json: JSON.stringify(input.assignees),
               decisions_json: JSON.stringify(input.decisions),
+              immutable_snapshot_ref: input.immutableSnapshotRef ?? null,
               created_at: input.createdAt,
             })
             .returningAll()
@@ -8287,6 +8487,68 @@ export function createKyselyRepositories(
         assertActive,
       );
       return rows.map(toTaskApprovalRecord);
+    },
+
+    async createSnapshot(
+      input: CreateApprovalSnapshotInput,
+    ): Promise<ApprovalSnapshotRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("approval_snapshots")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              operation_id: input.operationId,
+              approval_id: input.approvalId ?? null,
+              operation_type: input.operationType,
+              content_digest: input.contentDigest,
+              snapshot_json: input.snapshotJson,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toApprovalSnapshotRecord(row);
+    },
+
+    async findSnapshotByWorkspaceAndId(
+      workspaceId: WorkspaceId,
+      snapshotId: string,
+    ): Promise<ApprovalSnapshotRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("approval_snapshots")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("id", "=", snapshotId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toApprovalSnapshotRecord(row) : null;
+    },
+
+    async linkSnapshotToApproval(input: {
+      workspaceId: WorkspaceId;
+      snapshotId: string;
+      approvalId: TaskApprovalId;
+    }): Promise<void> {
+      await runQuery(
+        () =>
+          executor
+            .updateTable("approval_snapshots")
+            .set({ approval_id: input.approvalId })
+            .where("workspace_id", "=", input.workspaceId)
+            .where("id", "=", input.snapshotId)
+            .where("approval_id", "is", null)
+            .execute(),
+        mapError,
+        assertActive,
+      );
     },
   };
 

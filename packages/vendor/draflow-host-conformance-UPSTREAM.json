@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/TommyKammy/Draflow.git",
-  "commit": "ba05b492faa2526a5ce049a5873e846742f10135",
-  "pr": 97,
+  "commit": "b7925ce655315c734a50a6f6f97b8e6510cf2636",
+  "pr": 101,
   "syncedAt": "2026-12-05",
   "license": "MIT",
   "packedWith": {
@@ -11,10 +11,10 @@
   "packages": [
     {
       "name": "@draflow/host-conformance",
-      "version": "0.2.0",
-      "tarball": "draflow-host-conformance-0.2.0.tgz",
-      "bytes": 72242,
-      "sha256": "24e11c5c93ff77d725cb59c88358c7f82ebc488c985ac47884a7f458234217dd"
+      "version": "0.3.0",
+      "tarball": "draflow-host-conformance-0.3.0.tgz",
+      "bytes": 84657,
+      "sha256": "988e5fbad982ee8f35ca7fc0df0f9e8413caf4797ac503b01413d8786c3efa86"
     }
   ],
   "localPatches": []

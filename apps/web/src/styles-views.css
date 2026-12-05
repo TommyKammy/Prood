@@ -1942,6 +1942,35 @@ dialog.prood-search-dialog::backdrop {
   border-inline-start: 3px solid var(--prood-warning);
 }
 
+.prood-change-set-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.35rem;
+  padding: 0.65rem;
+  border: 1px solid var(--prood-border);
+  border-radius: 6px;
+  background: var(--prood-surface);
+}
+
+.prood-change-set-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.prood-change-set-table th,
+.prood-change-set-table td {
+  padding: 0.35rem 0.5rem;
+  border-bottom: 1px solid var(--prood-border);
+  text-align: left;
+}
+
+.prood-change-set-table th {
+  font-weight: 600;
+  color: var(--prood-muted);
+}
+
 .prood-comment-form,
 .prood-comment-edit,
 .prood-approval-request,

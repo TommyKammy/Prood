@@ -10,6 +10,15 @@ import type { TaskApprovalStatus } from "./collaboration.js";
 import type { UserId } from "./id.js";
 
 export const MAX_WORKFLOW_APPROVAL_ID_LENGTH = 256;
+export const MAX_AGENT_CHANGE_SET_SIZE = 20;
+
+export const WORKFLOW_OPERATION_TYPES = {
+  dueChange: "task.dueChange",
+  changeSet: "agent.taskChangeSet",
+} as const;
+
+export type WorkflowOperationType =
+  (typeof WORKFLOW_OPERATION_TYPES)[keyof typeof WORKFLOW_OPERATION_TYPES];
 
 export type WorkflowApprovalSource = "manual" | "workflow";
 
@@ -103,6 +112,7 @@ export interface WorkflowApprovalReceipt {
   mode: WorkflowApprovalMode;
   assignees: string[];
   decisions: Array<{ actor: string; answer: WorkflowApprovalAnswerValue }>;
+  immutableSnapshotRef?: string;
 }
 
 export interface WorkflowApprovalDecisionEvent {

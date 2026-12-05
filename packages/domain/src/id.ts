@@ -26,6 +26,7 @@ export const PUBLIC_ENTITY_PREFIXES = [
   "opr",
   "aan",
   "arc",
+  "asn",
   "wfd",
 ] as const;
 
@@ -60,6 +61,7 @@ export type ProjectViewTabId = EntityId<"vtb">;
 export type ApprovalOperationId = EntityId<"opr">;
 export type TaskApprovalAnswerId = EntityId<"aan">;
 export type TaskApprovalReceiptId = EntityId<"arc">;
+export type ApprovalSnapshotId = EntityId<"asn">;
 export type WorkflowDeliveryId = EntityId<"wfd">;
 
 const TIMESTAMP_LENGTH = 10;

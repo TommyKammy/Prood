@@ -124,6 +124,54 @@ export const PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE: DraflowResolvedRuleDefiniti
   };
 
 /**
+ * Published Prood rule definition for I1b agent task change-set routing (D-B1):
+ * change sets affecting 5 or more tasks route to `workspaceAdmin`.
+ */
+export const PROOD_AGENT_CHANGE_ROUTE_RULE: DraflowResolvedRuleDefinition = {
+  definition: {
+    schema: "draflow.rule",
+    schemaVersion: 1,
+    id: "agent-change.route",
+    revision: 1,
+    semanticsVersion: "strict/1",
+    inputSchema: {
+      id: "agent-change.approval-facts",
+      revision: 1,
+      fields: {
+        targetCount: {
+          type: "number",
+          integer: true,
+          required: true,
+          nullable: false,
+        },
+      },
+    },
+    outputSchema: {
+      id: "agent-change.approval-route",
+      revision: 1,
+      type: "object",
+      fields: {
+        approvalRoute: {
+          type: "string",
+          required: true,
+          nullable: false,
+        },
+      },
+    },
+    when: { all: [{ field: "targetCount", op: "gte", value: 5 }] },
+    then: { approvalRoute: "workspaceAdmin" },
+  },
+  contentDigest:
+    "sha256:34fb4a031aa016bbfa922c20278d74f677bedc227314a11b59de68f29e84752c",
+  dependencies: [],
+};
+
+const PUBLISHED_PROOD_RULES: readonly DraflowResolvedRuleDefinition[] = [
+  PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE,
+  PROOD_AGENT_CHANGE_ROUTE_RULE,
+];
+
+/**
  * Resolves a Prood-published Draflow rule by exact `(id, revision)`.
  * Returns `undefined` for unknown IDs or unpublished revisions.
  */
@@ -134,13 +182,16 @@ export function resolveProodPublishedRule(
   if (signal?.aborted) {
     throw new Error("Aborted");
   }
-  if (
-    reference &&
-    reference.id === PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE.definition.id &&
-    reference.revision ===
-      PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE.definition.revision
-  ) {
-    return structuredClone(PROOD_DUE_CHANGE_LONG_DELAY_ROUTE_RULE);
+  if (!reference) {
+    return undefined;
+  }
+  for (const rule of PUBLISHED_PROOD_RULES) {
+    if (
+      reference.id === rule.definition.id &&
+      reference.revision === rule.definition.revision
+    ) {
+      return structuredClone(rule);
+    }
   }
   return undefined;
 }

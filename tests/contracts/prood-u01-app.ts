@@ -17,16 +17,21 @@ import {
   createSystemIdGenerator,
   createWorkflowApprovalUseCases,
   createWorkUseCases,
+  resolveActorProjectRole,
+  resolveTaskEffectiveProject,
   type Clock,
   type WorkflowApprovalFaultHooks,
 } from "@prood/application";
 import type { DbDriverKind } from "@prood/contracts";
-import type {
-  AuditActorContext,
-  ProjectId,
-  TaskPublicId,
-  UserId,
-  WorkspaceId,
+import {
+  canWriteProjectTasks,
+  isValidEntityId,
+  type AuditActorContext,
+  type ProjectId,
+  type StatusId,
+  type TaskPublicId,
+  type UserId,
+  type WorkspaceId,
 } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
@@ -44,6 +49,7 @@ import {
 import { createProodWorker } from "@prood/worker";
 
 const APPROVAL_STEP_ID = "manager";
+const ALLOWED_APPROVAL_STEPS = ["manager", "reviewer"] as const;
 const APPROVAL_MS = 3 * 86_400_000;
 const U01_AUTH_SECRET = "prood-draflow-u01-contract-secret-at-least-32-chars";
 const U01_USER_PASSWORD = "u01-synthetic-password-123";
@@ -190,7 +196,7 @@ export async function openProodU01App(
     clock,
     realtimeHub,
     allowMultiApproval: true,
-    allowedStepIds: [APPROVAL_STEP_ID],
+    allowedStepIds: ALLOWED_APPROVAL_STEPS,
     faultHooks,
   });
   const worker = createProodWorker({
@@ -225,8 +231,41 @@ export async function openProodU01App(
   httpServer.on("request", createNodeAppListener(app));
 
   const tenantTaskMap = new Map<string, { projectId: ProjectId; taskId: TaskPublicId }>();
+  const tenantChangeSetMap = new Map<
+    string,
+    {
+      projectId: ProjectId;
+      agent: string;
+      owner: string;
+      resourceIds: TaskPublicId[];
+    }
+  >();
   const credentialedUsers = new Map<string, { email: string; password: string }>();
   let sceneSeq = 0;
+
+  async function ensureStatusByName(
+    workspaceId: WorkspaceId,
+    projectId: ProjectId,
+    name: string,
+  ): Promise<StatusId> {
+    return db.uow.run(async (repos) => {
+      const existing = await repos.statuses.listByProject(projectId);
+      const found = existing.find((s) => s.name === name);
+      if (found) {
+        return found.id;
+      }
+      const created = await repos.statuses.create({
+        id: idGenerator.next("sts"),
+        workspaceId,
+        projectId,
+        name,
+        category: "todo",
+        position: existing.length,
+        createdAt: clock.now().toISOString(),
+      });
+      return created.id;
+    });
+  }
 
   async function seedTenant(
     tag: string,
@@ -360,6 +399,18 @@ export async function openProodU01App(
           revision: 1,
           mode: "any" as const,
           approvers: [approver, requester],
+        },
+        {
+          id: "agent-change.workspace-admin",
+          revision: 1,
+          mode: "single" as const,
+          approvers: [approver],
+        },
+        {
+          id: "agent-change.project-lead",
+          revision: 1,
+          mode: "single" as const,
+          approvers: [approver],
         },
       ];
 
@@ -550,6 +601,196 @@ export async function openProodU01App(
           tenantId as WorkspaceId,
           operationId,
         );
+      },
+    },
+
+    changeSets: {
+      async prepare(scene: Scene) {
+        const wsId = scene.tenantId as WorkspaceId;
+        const target = tenantTaskMap.get(wsId);
+        if (!target) {
+          throw new Error(`Unknown tenant: ${scene.tenantId}`);
+        }
+        const projectId = target.projectId;
+        const openStatusId = await ensureStatusByName(wsId, projectId, "open");
+        const actor: AuditActorContext = {
+          userId: scene.requester as UserId,
+          actorType: "user",
+          channel: "web",
+        };
+        const resourceIds: TaskPublicId[] = [];
+        for (let index = 1; index <= 4; index += 1) {
+          const res = await work.createTask(actor, projectId, {
+            title: `U02 ChangeSet Task ${index}`,
+            description: "",
+            statusId: openStatusId,
+          });
+          if (!res.ok) {
+            throw new Error(`Failed to create U02 task: ${res.code}`);
+          }
+          resourceIds.push(res.data.task.id);
+        }
+        const agent = `agt_${wsId}`;
+        tenantChangeSetMap.set(wsId, {
+          projectId,
+          agent,
+          owner: scene.requester,
+          resourceIds,
+        });
+        return { agent, resourceIds };
+      },
+
+      async open(input) {
+        const wsId = input.tenantId as WorkspaceId;
+        const state = tenantChangeSetMap.get(wsId);
+        if (!state || state.agent !== input.agent || state.owner !== input.actor) {
+          throw new Error("Agent does not act for this actor");
+        }
+        if (input.changes.length === 0 || input.changes.length > 20) {
+          throw new Error("A change set holds 1 to 20 changes");
+        }
+        const seen = new Set<string>();
+        for (const change of input.changes) {
+          if (
+            typeof change.value !== "string" ||
+            change.value === "" ||
+            !isValidEntityId("tsk", change.resourceId) ||
+            seen.has(change.resourceId)
+          ) {
+            throw new Error("Invalid or duplicate change entry");
+          }
+          seen.add(change.resourceId);
+        }
+        await db.uow.run(async (repos) => {
+          const membership = await repos.memberships.findByWorkspaceAndUser(
+            wsId,
+            input.actor as UserId,
+          );
+          if (!membership) {
+            throw new Error("Forbidden");
+          }
+          for (const change of input.changes) {
+            const task = await repos.tasks.findById(change.resourceId as TaskPublicId);
+            if (!task || task.workspaceId !== wsId || task.deletedAt !== null) {
+              throw new Error("Unknown task");
+            }
+            const resolved = await resolveTaskEffectiveProject(repos, task);
+            if (!resolved || resolved.project.workspaceId !== wsId) {
+              throw new Error("Unknown task project");
+            }
+            const role = await resolveActorProjectRole(
+              repos,
+              input.actor as UserId,
+              resolved.project,
+            );
+            if (!canWriteProjectTasks(role)) {
+              throw new Error("Forbidden");
+            }
+          }
+        });
+        const statusIds: StatusId[] = [];
+        for (const change of input.changes) {
+          statusIds.push(
+            await ensureStatusByName(wsId, state.projectId, change.value),
+          );
+        }
+        const op = await workflowApprovals.openChangeSetOperation({
+          workspaceId: wsId,
+          requesterUserId: input.actor as UserId,
+          agentId: input.agent,
+          changes: input.changes.map((change, idx) => ({
+            taskRef: change.resourceId,
+            statusId: statusIds[idx]!,
+          })),
+        });
+        return { operationId: op.id };
+      },
+
+      async edit(input) {
+        const wsId = input.tenantId as WorkspaceId;
+        const taskId = input.resourceId as TaskPublicId;
+        if (!isValidEntityId("tsk", taskId)) {
+          return { status: "rejected", reason: "forbidden" };
+        }
+        const existing = await db.uow.run((repos) => repos.tasks.findById(taskId));
+        if (!existing || existing.workspaceId !== wsId || existing.deletedAt !== null) {
+          return { status: "rejected", reason: "forbidden" };
+        }
+        const actor: AuditActorContext = {
+          userId: input.actor as UserId,
+          actorType: "user",
+          channel: "web",
+        };
+        if (input.field === "subject") {
+          const authorized = await db.uow.run(async (repos) => {
+            const membership = await repos.memberships.findByWorkspaceAndUser(
+              wsId,
+              input.actor as UserId,
+            );
+            if (!membership) return null;
+            const resolved = await resolveTaskEffectiveProject(repos, existing);
+            if (!resolved || resolved.project.workspaceId !== wsId) return null;
+            const role = await resolveActorProjectRole(
+              repos,
+              input.actor as UserId,
+              resolved.project,
+            );
+            return canWriteProjectTasks(role) ? resolved.project.id : null;
+          });
+          if (!authorized) {
+            return { status: "rejected", reason: "forbidden" };
+          }
+          const statusId = await ensureStatusByName(wsId, authorized, input.value);
+          const updated = await work.updateTask(
+            actor,
+            taskId,
+            { statusId, expectedVersion: input.expectedRecordVersion },
+            { workspaceId: wsId, requireExpectedVersion: true },
+          );
+          if (!updated.ok) {
+            return updated.code === "VERSION_CONFLICT"
+              ? { status: "rejected", reason: "stale_version" }
+              : { status: "rejected", reason: "forbidden" };
+          }
+          return { status: "saved", recordVersion: updated.data.task.version };
+        }
+        const updated = await work.updateTask(
+          actor,
+          taskId,
+          { description: input.value, expectedVersion: input.expectedRecordVersion },
+          { workspaceId: wsId, requireExpectedVersion: true },
+        );
+        if (!updated.ok) {
+          return updated.code === "VERSION_CONFLICT"
+            ? { status: "rejected", reason: "stale_version" }
+            : { status: "rejected", reason: "forbidden" };
+        }
+        return { status: "saved", recordVersion: updated.data.task.version };
+      },
+
+      async records(tenantId: string): Promise<ResourceState[]> {
+        const state = tenantChangeSetMap.get(tenantId);
+        if (!state) {
+          return [];
+        }
+        return db.uow.run(async (repos) => {
+          const statuses = await repos.statuses.listByProject(state.projectId);
+          const statusNames = new Map(statuses.map((s) => [s.id, s.name]));
+          const out: ResourceState[] = [];
+          for (const taskId of state.resourceIds) {
+            const task = await repos.tasks.findById(taskId);
+            if (!task) continue;
+            out.push({
+              resourceType: "task",
+              resourceId: task.id,
+              subject: task.statusId ? (statusNames.get(task.statusId) ?? "") : "",
+              note: task.description,
+              recordVersion: task.version,
+              subjectContentVersion: task.subjectContentVersion ?? 1,
+            });
+          }
+          return out;
+        });
       },
     },
 

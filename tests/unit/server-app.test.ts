@@ -484,6 +484,10 @@ describe("@prood/server Web-Standard app", () => {
             findByWorkspaceAndIdForUpdate: async () => null,
             updateState: async () => null,
             listByTask: async () => [],
+            listByWorkspaceAndType: async () => [],
+            setSnapshotRef: async () => {},
+            createChanges: async () => [],
+            listChangesByOperation: async () => [],
             findCommandResult: async () => null,
             saveCommandResult: async () => {
               throw new Error("not implemented");
@@ -515,6 +519,11 @@ describe("@prood/server Web-Standard app", () => {
             listDecisionOutboxEvents: async () => [],
             listPendingAssignedForUser: async () => [],
             listByOperation: async () => [],
+            createSnapshot: async () => {
+              throw new Error("not implemented");
+            },
+            findSnapshotByWorkspaceAndId: async () => null,
+            linkSnapshotToApproval: async () => {},
           },
           workflowDeliveries: {
             enqueue: async () => {
