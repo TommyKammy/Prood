@@ -46,6 +46,15 @@ export default defineConfig({
           testTimeout: 60000,
         },
       },
+      {
+        test: {
+          name: "stage4-exit-integration",
+          include: ["tests/integration/stage4-exit/**/*.test.ts"],
+          environment: "node",
+          fileParallelism: false,
+          testTimeout: 90000,
+        },
+      },
     ],
   },
 });

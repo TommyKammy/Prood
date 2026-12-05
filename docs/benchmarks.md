@@ -150,3 +150,17 @@ The Stage 3 exit Playwright journey (`tests/e2e/stage3-22-exit-journey.spec.ts`)
 | Zoom switch p50 / max | `117.56 ms` / `133.86 ms` | `116.83 ms` / `134.22 ms` |
 
 - **Reproducible exit evidence**: `tests/unit/stage3-22-search.test.ts`, `tests/contracts/stage3-22-search-fts.test.ts`, `tests/e2e/stage3-22-exit-journey.spec.ts`, `scripts/bench-stage3.mjs`.
+
+---
+
+### Stage 4 Exit Verification Evidence (PR 27, Schema v30)
+
+Verified across **SQLite** and **PostgreSQL 16 / 18** before entering Stage 4.5 (UI/UX convergence):
+
+| Gate | Target | Measured Result |
+|---|---|---|
+| Eager shell critical path (`pnpm measure:shell`) | `<= 12,288 B` gzip (`<= 16,384 B` hard gate) | **`5,793 B` gzip** (`4,923 B` brotli, `0 B` added across Stage 4 PRs 24–27) |
+| Boundary & CSP static audit (`pnpm check:boundaries`) | 0 violations | **Pass** (Cloudflare Workers portable core, `@prood/integration-{email,llm,retraced,draflow,storage}` isolated from browser bundles) |
+| Draflow Conformance Kit 0.4.0 (`p1-01-draflow-conformance.test.ts`) | 66/66 passed, 0 skipped (both DBs) | **66/66 passed, 0 skipped** (SQLite & PostgreSQL) |
+| SSE 50-connection live write p95 (`db-sla`) | `<= 50 ms` | **~8.95 ms** (PostgreSQL) / **< 10 ms** (SQLite) |
+| Longitudinal Stage 4 chain + DR replay + total outage isolation | Zero duplicates, zero unauthorized leakage, 100% core uptime | **Pass** (`tests/contracts/stage4-27-exit-verification.test.ts` + live `tests/integration/stage4-exit/stage4-exit-live.test.ts` against real Retraced, real Mailpit SMTP, and real OpenAI-compatible HTTP server) |

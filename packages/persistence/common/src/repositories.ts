@@ -1,6 +1,7 @@
 import { sql, type Kysely, type Transaction } from "kysely";
 import type {
   AiExecutionLogRecord,
+  AiExecutionStats,
   AiProposalRecord,
   AiRepository,
   AiTargetType,
@@ -10746,6 +10747,55 @@ export function createKyselyRepositories(
         totalTokens: Number(row?.total_tokens ?? 0),
         estimatedCostMicros: Number(row?.estimated_cost_micros ?? 0),
         executionCount: Number(row?.execution_count ?? 0),
+      };
+    },
+
+    async getExecutionStats(nowIso: string): Promise<AiExecutionStats> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("ai_execution_logs")
+            .select([
+              sql<number>`COALESCE(SUM(CASE WHEN outcome = 'in_progress' AND (lease_expires_at IS NULL OR lease_expires_at > ${nowIso}) THEN 1 ELSE 0 END), 0)`.as(
+                "in_flight",
+              ),
+              sql<number>`COALESCE(SUM(CASE WHEN outcome = 'in_progress' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ${nowIso} THEN 1 ELSE 0 END), 0)`.as(
+                "expired_in_flight",
+              ),
+              sql<number>`COALESCE(SUM(CASE WHEN outcome = 'succeeded' THEN 1 ELSE 0 END), 0)`.as(
+                "succeeded",
+              ),
+              sql<number>`COALESCE(SUM(CASE WHEN outcome = 'failed' THEN 1 ELSE 0 END), 0)`.as(
+                "failed",
+              ),
+              sql<number>`COALESCE(SUM(CASE WHEN outcome = 'denied' THEN 1 ELSE 0 END), 0)`.as(
+                "denied",
+              ),
+              sql<number>`COALESCE(SUM(CASE WHEN outcome = 'budget_exceeded' THEN 1 ELSE 0 END), 0)`.as(
+                "budget_exceeded",
+              ),
+              sql<number>`COALESCE(SUM(CASE WHEN outcome = 'timeout' THEN 1 ELSE 0 END), 0)`.as(
+                "timeout",
+              ),
+              sql<number>`COALESCE(SUM(total_tokens), 0)`.as("total_tokens"),
+              sql<number>`COALESCE(SUM(estimated_cost_micros), 0)`.as(
+                "estimated_cost_micros",
+              ),
+            ])
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return {
+        inFlight: Number(row?.in_flight ?? 0),
+        expiredInFlight: Number(row?.expired_in_flight ?? 0),
+        succeeded: Number(row?.succeeded ?? 0),
+        failed: Number(row?.failed ?? 0),
+        denied: Number(row?.denied ?? 0),
+        budgetExceeded: Number(row?.budget_exceeded ?? 0),
+        timeout: Number(row?.timeout ?? 0),
+        totalTokens: Number(row?.total_tokens ?? 0),
+        estimatedCostMicros: Number(row?.estimated_cost_micros ?? 0),
       };
     },
   };

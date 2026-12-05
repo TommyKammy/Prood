@@ -4,6 +4,7 @@ import {
   createSystemIdGenerator,
   createWorkUseCases,
   createWorkflowApprovalUseCases,
+  type AiExecutionStats,
   type AttachmentGcResult,
   type AttachmentStoragePort,
   type AutomationDeliveryStats,
@@ -72,6 +73,7 @@ export interface ProodWorkerMetrics {
   automation: AutomationDeliveryStats | null;
   schedules: ScheduledJobStats | null;
   email: EmailNotificationStats | null;
+  ai: AiExecutionStats | null;
   counters: WorkerCounters;
   retention: WorkerRetentionState;
   lastError: { phase: WorkerPhase; message: string } | null;
@@ -717,7 +719,10 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       const email = repos.notifications?.getQueueStats
         ? await repos.notifications.getQueueStats(nowIso)
         : null;
-      return { outbox, automation, schedules, email };
+      const ai = repos.ai?.getExecutionStats
+        ? await repos.ai.getExecutionStats(nowIso)
+        : null;
+      return { outbox, automation, schedules, email, ai };
     });
     return {
       workerId,
@@ -726,6 +731,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       automation: queues.automation,
       schedules: queues.schedules,
       email: queues.email,
+      ai: queues.ai,
       counters: { ...counters },
       retention: { ...retentionState },
       lastError,
