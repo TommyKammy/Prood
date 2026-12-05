@@ -28,6 +28,8 @@ export const PUBLIC_ENTITY_PREFIXES = [
   "arc",
   "asn",
   "wfd",
+  "sch",
+  "sjr",
 ] as const;
 
 export type PublicEntityPrefix = (typeof PUBLIC_ENTITY_PREFIXES)[number];
@@ -63,6 +65,8 @@ export type TaskApprovalAnswerId = EntityId<"aan">;
 export type TaskApprovalReceiptId = EntityId<"arc">;
 export type ApprovalSnapshotId = EntityId<"asn">;
 export type WorkflowDeliveryId = EntityId<"wfd">;
+export type ScheduledJobId = EntityId<"sch">;
+export type ScheduledJobRunId = EntityId<"sjr">;
 
 const TIMESTAMP_LENGTH = 10;
 const RANDOM_LENGTH = 16;

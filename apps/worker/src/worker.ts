@@ -2,6 +2,7 @@ import {
   createAttachmentGcUseCase,
   createRetentionPurgeUseCase,
   createSystemIdGenerator,
+  createWorkUseCases,
   createWorkflowApprovalUseCases,
   type AttachmentGcResult,
   type AttachmentStoragePort,
@@ -14,6 +15,7 @@ import {
   type RealtimeHub,
   type RetentionPurgeResult,
   type RetentionWindows,
+  type ScheduledJobStats,
   type TransactionRepositories,
   type UnitOfWork,
   type WorkflowApprovalUseCases,
@@ -24,6 +26,7 @@ import { DraflowDispatchError } from "./draflow-client.js";
 export type WorkerPhase =
   | "outbox"
   | "automation"
+  | "schedule"
   | "retention"
   | "attachment_gc"
   | "approval_expiry"
@@ -38,6 +41,9 @@ export interface WorkerCounters {
   automationConfirmed: number;
   automationFailed: number;
   automationConfirmLost: number;
+  scheduleTicks: number;
+  scheduleJobsProcessed: number;
+  scheduleJobsFailed: number;
   retentionRuns: number;
   approvalExpiryRuns: number;
   approvalExpiredCount: number;
@@ -55,6 +61,7 @@ export interface ProodWorkerMetrics {
   running: boolean;
   outbox: OutboxQueueStats | null;
   automation: AutomationDeliveryStats | null;
+  schedules: ScheduledJobStats | null;
   counters: WorkerCounters;
   retention: WorkerRetentionState;
   lastError: { phase: WorkerPhase; message: string } | null;
@@ -99,6 +106,8 @@ export interface ProodWorkerOptions {
    */
   workflowApprovals?: WorkflowApprovalUseCases;
   approvalExpiryEnabled?: boolean;
+  schedulesEnabled?: boolean;
+  scheduleBatchSize?: number;
   realtimeHub?: RealtimeHub;
   clock?: Clock;
   idGenerator?: IdGenerator;
@@ -114,6 +123,7 @@ export interface ProodWorker {
   runRetentionOnce(): Promise<RetentionPurgeResult>;
   runAttachmentGcOnce(): Promise<AttachmentGcResult | null>;
   runApprovalExpiryOnce(): Promise<number>;
+  runSchedulesOnce(): Promise<number>;
   getMetrics(): Promise<ProodWorkerMetrics>;
 }
 
@@ -297,6 +307,17 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     : null;
 
   const approvalExpiryEnabled = options.approvalExpiryEnabled ?? true;
+  const schedulesEnabled = options.schedulesEnabled ?? true;
+  const scheduleBatchSize = Math.min(
+    100,
+    positiveInt(options.scheduleBatchSize, 10, "scheduleBatchSize"),
+  );
+  const scheduleWorkUseCases = createWorkUseCases({
+    uow: options.uow,
+    idGenerator,
+    clock,
+    ...(options.realtimeHub ? { realtimeHub: options.realtimeHub } : {}),
+  });
   const workflowApprovals =
     options.workflowApprovals ??
     createWorkflowApprovalUseCases({
@@ -315,6 +336,9 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     automationConfirmed: 0,
     automationFailed: 0,
     automationConfirmLost: 0,
+    scheduleTicks: 0,
+    scheduleJobsProcessed: 0,
+    scheduleJobsFailed: 0,
     retentionRuns: 0,
     approvalExpiryRuns: 0,
     approvalExpiredCount: 0,
@@ -558,6 +582,34 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     }
   }
 
+  async function runSchedulesOnce(): Promise<number> {
+    if (!schedulesEnabled) {
+      return 0;
+    }
+    counters.scheduleTicks += 1;
+    let processed = 0;
+    for (let i = 0; i < scheduleBatchSize; i += 1) {
+      try {
+        const result = await scheduleWorkUseCases.runDueScheduledJobOnce({
+          workerId,
+          leaseMs,
+        });
+        if (!result.claimed) {
+          break;
+        }
+        if (result.status !== "lease_lost") {
+          processed += 1;
+          counters.scheduleJobsProcessed += 1;
+        }
+      } catch (error) {
+        counters.scheduleJobsFailed += 1;
+        reportError(error, "schedule");
+        break;
+      }
+    }
+    return processed;
+  }
+
   async function runRetentionOnce(): Promise<RetentionPurgeResult> {
     const nowIso = clock.now().toISOString();
     try {
@@ -588,13 +640,17 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       const automation = repos.automation.getDeliveryStats
         ? await repos.automation.getDeliveryStats(nowIso)
         : null;
-      return { outbox, automation };
+      const schedules = repos.schedules?.getStats
+        ? await repos.schedules.getStats(nowIso)
+        : null;
+      return { outbox, automation, schedules };
     });
     return {
       workerId,
       running,
       outbox: queues.outbox,
       automation: queues.automation,
+      schedules: queues.schedules,
       counters: { ...counters },
       retention: { ...retentionState },
       lastError,
@@ -610,6 +666,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       const tick = (async () => {
         try {
           await runApprovalExpiryOnce();
+          await runSchedulesOnce();
           await runOutboxBatchOnce();
           await runAutomationOnce();
         } catch (error) {
@@ -679,6 +736,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     runRetentionOnce,
     runAttachmentGcOnce,
     runApprovalExpiryOnce,
+    runSchedulesOnce,
     getMetrics,
   };
 }

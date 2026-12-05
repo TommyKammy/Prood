@@ -32,6 +32,11 @@ import type {
   ProjectViewTabId,
   ProjectVisibility,
   ResolvedTaskFilter,
+  ScheduledJobId,
+  ScheduledJobKind,
+  ScheduledJobRunId,
+  ScheduledJobRunStatus,
+  ScheduleMisfirePolicy,
   SignupMode,
   StatusCategory,
   StatusId,
@@ -2048,8 +2053,144 @@ export interface TaskTimelineRepository {
   ): Promise<boolean>;
 }
 
+export interface ScheduledJobRecord {
+  id: ScheduledJobId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  name: string;
+  kind: ScheduledJobKind;
+  enabled: boolean;
+  cronExpr: string;
+  misfirePolicy: ScheduleMisfirePolicy;
+  configJson: string;
+  actorUserId: UserId;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  leaseOwner: string | null;
+  leaseToken: string | null;
+  leaseExpiresAt: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateScheduledJobRecordInput {
+  id: ScheduledJobId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  name: string;
+  kind: ScheduledJobKind;
+  enabled: boolean;
+  cronExpr: string;
+  misfirePolicy: ScheduleMisfirePolicy;
+  configJson: string;
+  actorUserId: UserId;
+  nextRunAt: string | null;
+  createdAt: string;
+}
+
+export interface UpdateScheduledJobRecordInput {
+  id: ScheduledJobId;
+  expectedVersion: number;
+  name?: string;
+  enabled?: boolean;
+  cronExpr?: string;
+  misfirePolicy?: ScheduleMisfirePolicy;
+  configJson?: string;
+  nextRunAt?: string | null;
+  updatedAt: string;
+}
+
+export type UpdateScheduledJobRecordResult =
+  | { ok: true; record: ScheduledJobRecord }
+  | { ok: false; reason: "VERSION_CONFLICT"; currentVersion: number }
+  | { ok: false; reason: "NOT_FOUND" };
+
+export interface ScheduledJobRunRecord {
+  id: ScheduledJobRunId;
+  jobId: ScheduledJobId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  slotKey: string;
+  scheduledFor: string;
+  status: ScheduledJobRunStatus;
+  workerId: string;
+  resultJson: string;
+  startedAt: string;
+  finishedAt: string;
+}
+
+export interface CreateScheduledJobRunInput {
+  id: ScheduledJobRunId;
+  jobId: ScheduledJobId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  slotKey: string;
+  scheduledFor: string;
+  status: ScheduledJobRunStatus;
+  workerId: string;
+  resultJson: string;
+  startedAt: string;
+  finishedAt: string;
+}
+
+export interface ScheduledJobStats {
+  total: number;
+  enabled: number;
+  due: number;
+  leased: number;
+}
+
+export interface ScheduledJobRepository {
+  create(input: CreateScheduledJobRecordInput): Promise<ScheduledJobRecord>;
+  findById(id: ScheduledJobId): Promise<ScheduledJobRecord | null>;
+  findByProjectAndName(
+    projectId: ProjectId,
+    name: string,
+  ): Promise<ScheduledJobRecord | null>;
+  listByProject(projectId: ProjectId): Promise<ScheduledJobRecord[]>;
+  updateWithVersion(
+    input: UpdateScheduledJobRecordInput,
+  ): Promise<UpdateScheduledJobRecordResult>;
+  deleteById(id: ScheduledJobId): Promise<boolean>;
+  claimNextDueJob(input: {
+    workerId: string;
+    leaseToken: string;
+    nowIso: string;
+    leaseExpiresAt: string;
+  }): Promise<ScheduledJobRecord | null>;
+  finishJobLease(input: {
+    id: ScheduledJobId;
+    leaseToken: string;
+    nextRunAt: string | null;
+    lastRunAt: string;
+    updatedAt: string;
+  }): Promise<boolean>;
+  releaseJobLease(input: {
+    id: ScheduledJobId;
+    leaseToken: string;
+    nextRunAt?: string | null;
+    updatedAt: string;
+  }): Promise<boolean>;
+  insertRunSlotIfAbsent(
+    input: CreateScheduledJobRunInput,
+  ): Promise<ScheduledJobRunRecord | null>;
+  updateRunResult(input: {
+    id: ScheduledJobRunId;
+    status: ScheduledJobRunStatus;
+    resultJson: string;
+    finishedAt: string;
+  }): Promise<void>;
+  listRunsByJob(
+    jobId: ScheduledJobId,
+    limit?: number,
+  ): Promise<ScheduledJobRunRecord[]>;
+  getStats(nowIso: string): Promise<ScheduledJobStats>;
+}
+
 export interface TransactionRepositories {
   readonly automation: import("./automation.js").AutomationRepository;
+  readonly schedules: ScheduledJobRepository;
   readonly driver?: DbDriverKind;
   readonly workspaces: WorkspaceRepository;
   readonly workspaceSettings: WorkspaceSettingsRepository;

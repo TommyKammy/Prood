@@ -7,6 +7,7 @@ import {
   type OutboxEventRecord,
   type OutboxRepository,
   type RealtimeEventsRepository,
+  type ScheduledJobRepository,
   type TransactionRepositories,
   type UnitOfWork,
 } from "@prood/application";
@@ -107,6 +108,7 @@ interface FakeRepoOverrides {
   outbox?: Partial<OutboxRepository>;
   automation?: Partial<AutomationRepository>;
   realtimeEvents?: Partial<RealtimeEventsRepository>;
+  schedules?: Partial<ScheduledJobRepository>;
 }
 
 function createFakeRepos(overrides: FakeRepoOverrides = {}): TransactionRepositories {
@@ -170,11 +172,37 @@ function createFakeRepos(overrides: FakeRepoOverrides = {}): TransactionReposito
     ...overrides.realtimeEvents,
   };
 
+  const schedules: ScheduledJobRepository = {
+    create: async () => {
+      throw new Error("schedules.create is not stubbed");
+    },
+    findById: async () => null,
+    findByProjectAndName: async () => null,
+    listByProject: async () => [],
+    updateWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
+    deleteById: async () => false,
+    claimNextDueJob: async () => null,
+    finishJobLease: async () => true,
+    releaseJobLease: async () => true,
+    insertRunSlotIfAbsent: async () => null,
+    updateRunResult: async () => {},
+    listRunsByJob: async () => [],
+    getStats: async () => ({
+      total: 0,
+      enabled: 0,
+      due: 0,
+      leased: 0,
+      expiredLeases: 0,
+    }),
+    ...overrides.schedules,
+  };
+
   return {
     driver: "sqlite",
     outbox,
     automation,
     realtimeEvents,
+    schedules,
   } as unknown as TransactionRepositories;
 }
 
