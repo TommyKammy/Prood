@@ -896,4 +896,114 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
     );
     expect(delRes.status).toBe(200);
   });
+
+  it("fences execution with row locking & version checks so concurrent job updates never lose next_run_at", async () => {
+    const isolated = await createIsolatedDb();
+    const db = isolated.openClient();
+    await db.migrate();
+    const fx = await seedFixture(db, "UTC");
+
+    let currentTime = new Date("2026-12-05T08:00:00.000Z");
+    const clock = { now: () => new Date(currentTime.getTime()) };
+    const work = createWorkUseCases({
+      uow: db.uow,
+      idGenerator: fx.ids,
+      clock,
+      realtimeHub: createRealtimeHub(),
+    });
+    const adminActor = {
+      userId: fx.adminId,
+      actorType: "user" as const,
+      channel: "web" as const,
+    };
+
+    // Daily job at 09:00 UTC -> nextRunAt = 2026-12-05T09:00:00Z
+    const created = await work.createScheduledJob(adminActor, fx.projectId, {
+      name: "daily-fenced",
+      kind: "cron_rule",
+      cronExpr: "0 9 * * *",
+      config: { eventLabel: "daily" },
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const jobId = created.data.job.id;
+
+    // At 09:00 UTC, worker claims lease, then admin updates cron to 10:00 UTC before worker finishes.
+    currentTime = new Date("2026-12-05T09:00:00.000Z");
+    const claimed = await db.uow.run((repos) =>
+      repos.schedules.claimNextDueJob({
+        workerId: "wrk-stale",
+        leaseToken: "tok-stale",
+        nowIso: currentTime.toISOString(),
+        leaseExpiresAt: new Date(currentTime.getTime() + 30_000).toISOString(),
+      }),
+    );
+    expect(claimed?.version).toBe(1);
+
+    const updated = await work.updateScheduledJob(adminActor, fx.projectId, jobId, {
+      expectedVersion: 1,
+      cronExpr: "0 10 * * *",
+    });
+    expect(updated.ok).toBe(true);
+    if (!updated.ok) return;
+    expect(updated.data.job.version).toBe(2);
+    expect(updated.data.job.nextRunAt).toBe("2026-12-05T10:00:00.000Z");
+
+    // Stale worker attempting to finish with old leaseToken/version MUST be rejected
+    // and MUST NOT overwrite today's 10:00Z nextRunAt with tomorrow's 09:00Z.
+    const staleFinish = await db.uow.run((repos) =>
+      repos.schedules.finishJobLease({
+        id: jobId,
+        leaseToken: "tok-stale",
+        expectedVersion: 1,
+        nextRunAt: "2026-12-06T09:00:00.000Z",
+        lastRunAt: currentTime.toISOString(),
+        updatedAt: currentTime.toISOString(),
+      }),
+    );
+    expect(staleFinish).toBe(false);
+
+    const storedAfterUpdate = await db.uow.run((repos) =>
+      repos.schedules.findById(jobId),
+    );
+    expect(storedAfterUpdate?.cronExpr).toBe("0 10 * * *");
+    expect(storedAfterUpdate?.nextRunAt).toBe("2026-12-05T10:00:00.000Z");
+    expect(storedAfterUpdate?.leaseToken).toBeNull();
+
+    // And at 10:00 UTC, worker executes the updated schedule cleanly (today's 10:00 occurrence is not missed!)
+    currentTime = new Date("2026-12-05T10:00:00.000Z");
+    const runAt10 = await work.runDueScheduledJobOnce({ workerId: "wrk-fresh" });
+    expect(runAt10).toEqual({
+      claimed: true,
+      jobId,
+      status: "succeeded",
+      emittedCount: 1,
+    });
+
+    const runs = await work.listScheduledJobRuns(adminActor, fx.projectId, jobId);
+    expect(runs.ok).toBe(true);
+    if (!runs.ok) return;
+    expect(runs.data.runs.map((r) => r.slotKey)).toEqual([
+      "cron:2026-12-05T10:00Z",
+    ]);
+
+    // Also test a live concurrent race between runDueScheduledJobOnce and updateScheduledJob
+    // (10:00 -> 11:00 at 2026-12-06T10:00:00Z): regardless of lock acquisition order,
+    // the updated cronExpr and today's 11:00Z nextRunAt MUST be preserved.
+    currentTime = new Date("2026-12-06T10:00:00.000Z");
+    const [raceRun, raceUpdate] = await Promise.all([
+      work.runDueScheduledJobOnce({ workerId: "wrk-race" }),
+      work.updateScheduledJob(adminActor, fx.projectId, jobId, {
+        expectedVersion: 2,
+        cronExpr: "0 11 * * *",
+      }),
+    ]);
+    expect(raceUpdate.ok).toBe(true);
+    expect(["succeeded", "lease_lost"]).toContain(raceRun.status);
+
+    const afterRace = await db.uow.run((repos) => repos.schedules.findById(jobId));
+    expect(afterRace?.cronExpr).toBe("0 11 * * *");
+    expect(afterRace?.nextRunAt).toBe("2026-12-06T11:00:00.000Z");
+    expect(afterRace?.version).toBe(3);
+  });
 });

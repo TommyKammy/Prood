@@ -2144,6 +2144,7 @@ export interface ScheduledJobStats {
 export interface ScheduledJobRepository {
   create(input: CreateScheduledJobRecordInput): Promise<ScheduledJobRecord>;
   findById(id: ScheduledJobId): Promise<ScheduledJobRecord | null>;
+  findByIdForUpdate(id: ScheduledJobId): Promise<ScheduledJobRecord | null>;
   findByProjectAndName(
     projectId: ProjectId,
     name: string,
@@ -2162,6 +2163,7 @@ export interface ScheduledJobRepository {
   finishJobLease(input: {
     id: ScheduledJobId;
     leaseToken: string;
+    expectedVersion?: number;
     nextRunAt: string | null;
     lastRunAt: string;
     updatedAt: string;

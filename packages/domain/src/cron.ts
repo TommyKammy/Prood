@@ -141,9 +141,27 @@ export function getZonedDateTimeParts(
   return { year, month, day, hour, minute, second, dayOfWeek, isoDate };
 }
 
+function getTimeZoneOffsetMs(utcMs: number, timeZone: string): number {
+  const zoned = getZonedDateTimeParts(new Date(utcMs), timeZone);
+  const zonedAsUtcMs = Date.UTC(
+    zoned.year,
+    zoned.month - 1,
+    zoned.day,
+    zoned.hour,
+    zoned.minute,
+    zoned.second,
+    0,
+  );
+  return zonedAsUtcMs - utcMs;
+}
+
 /**
  * Resolves a civil wall-clock timestamp in an IANA `timeZone` into a UTC `Date`.
- * Handles DST spring-forward gaps and fall-back overlaps deterministically.
+ * - For DST fall-back overlaps (ambiguous wall times), deterministically picks
+ *   the first occurrence (pre-transition offset), matching Temporal "compatible".
+ * - For DST spring-forward gaps (nonexistent wall times, e.g. 02:00 Europe/Berlin
+ *   on 2026-03-29), explicitly resolves forward into the post-transition offset
+ *   (03:00 CEST / 01:00Z) rather than oscillating backward before the transition.
  */
 export function zonedWallTimeToUtc(
   wall: {
@@ -165,25 +183,32 @@ export function zonedWallTimeToUtc(
     wall.second ?? 0,
     0,
   );
-  let guessMs = targetAsUtcMs;
-  for (let i = 0; i < 3; i += 1) {
-    const zoned = getZonedDateTimeParts(new Date(guessMs), timeZone);
-    const zonedAsUtcMs = Date.UTC(
-      zoned.year,
-      zoned.month - 1,
-      zoned.day,
-      zoned.hour,
-      zoned.minute,
-      zoned.second,
-      0,
-    );
-    const diffMs = targetAsUtcMs - zonedAsUtcMs;
-    if (diffMs === 0) {
-      break;
-    }
-    guessMs += diffMs;
+  const initialOffset = getTimeZoneOffsetMs(targetAsUtcMs, timeZone);
+  const approxUtcMs = targetAsUtcMs - initialOffset;
+  const offsetEarlier = getTimeZoneOffsetMs(
+    approxUtcMs - 4 * MS_PER_HOUR,
+    timeZone,
+  );
+  const offsetLater = getTimeZoneOffsetMs(
+    approxUtcMs + 4 * MS_PER_HOUR,
+    timeZone,
+  );
+
+  const candEarlier = targetAsUtcMs - offsetEarlier;
+  if (
+    candEarlier + getTimeZoneOffsetMs(candEarlier, timeZone) === targetAsUtcMs
+  ) {
+    return new Date(candEarlier);
   }
-  return new Date(guessMs);
+
+  const candLater = targetAsUtcMs - offsetLater;
+  if (candLater + getTimeZoneOffsetMs(candLater, timeZone) === targetAsUtcMs) {
+    return new Date(candLater);
+  }
+
+  // Nonexistent wall time inside a spring-forward gap: push forward into the
+  // post-transition timeline so deadlines never fire early before the transition.
+  return new Date(candEarlier);
 }
 
 function parseCronField(
@@ -195,12 +220,16 @@ function parseCronField(
   if (!token || token.length > 64) {
     return null;
   }
-  const wildcard = token === "*";
   const values = new Set<number>();
   const segments = token.split(",");
   if (segments.length === 0 || segments.length > 64) {
     return null;
   }
+  // Standard Vixie-cron wildcard semantics: both `*` and stepped wildcards (`*/N`)
+  // count as wildcard fields so `0 9 */1 * 1` does not activate the DOM/DOW OR branch.
+  const wildcard = segments.every(
+    (segment) => segment === "*" || segment.startsWith("*/"),
+  );
 
   const normalize = (v: number): number =>
     isDayOfWeek && v === 7 ? 0 : v;

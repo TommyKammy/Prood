@@ -81,6 +81,29 @@ const DUE_TRIGGER_EVENT_MAP: Readonly<Record<DueReminderTriggerKind, string>> = 
   due_overdue: "task.due.overdue",
 };
 
+class ScheduledJobLeaseLostError extends Error {
+  constructor() {
+    super("Scheduled job lease or version was lost before commit");
+  }
+}
+
+async function finishLeaseOrThrow(
+  repos: TransactionRepositories,
+  input: {
+    id: ScheduledJobId;
+    leaseToken: string;
+    expectedVersion: number;
+    nextRunAt: string | null;
+    lastRunAt: string;
+    updatedAt: string;
+  },
+): Promise<void> {
+  const updated = await repos.schedules.finishJobLease(input);
+  if (!updated) {
+    throw new ScheduledJobLeaseLostError();
+  }
+}
+
 function toScheduledJobDto(record: ScheduledJobRecord): ScheduledJobDto {
   return {
     id: record.id,
@@ -772,15 +795,21 @@ export function createScheduleUseCases(
         for (let attempt = 0; attempt < 2; attempt += 1) {
           try {
             return await trackedUow.run<RunDueScheduledJobResult>(async (repos) => {
-              const job = await repos.schedules.findById(claimed.id);
-              if (!job || !job.enabled || job.leaseToken !== leaseToken) {
+              const job = await repos.schedules.findByIdForUpdate(claimed.id);
+              if (
+                !job ||
+                !job.enabled ||
+                job.leaseToken !== leaseToken ||
+                job.version !== claimed.version
+              ) {
                 return { claimed: true, jobId: claimed.id, status: "lease_lost" };
               }
               const project = await repos.projects.findById(job.projectId);
               if (!project || project.workspaceId !== job.workspaceId) {
-                await repos.schedules.finishJobLease({
+                await finishLeaseOrThrow(repos, {
                   id: job.id,
                   leaseToken,
+                  expectedVersion: job.version,
                   nextRunAt: null,
                   lastRunAt: claimNowIso,
                   updatedAt: claimNowIso,
@@ -851,9 +880,10 @@ export function createScheduleUseCases(
                     },
                   });
                 }
-                await repos.schedules.finishJobLease({
+                await finishLeaseOrThrow(repos, {
                   id: job.id,
                   leaseToken,
+                  expectedVersion: job.version,
                   nextRunAt: nextRunAtIso,
                   lastRunAt: nowIso,
                   updatedAt: nowIso,
@@ -910,9 +940,10 @@ export function createScheduleUseCases(
                     },
                   });
                 }
-                await repos.schedules.finishJobLease({
+                await finishLeaseOrThrow(repos, {
                   id: job.id,
                   leaseToken,
+                  expectedVersion: job.version,
                   nextRunAt: nextRunAtIso,
                   lastRunAt: nowIso,
                   updatedAt: nowIso,
@@ -1293,9 +1324,10 @@ export function createScheduleUseCases(
                 }
               }
 
-              await repos.schedules.finishJobLease({
+              await finishLeaseOrThrow(repos, {
                 id: job.id,
                 leaseToken,
+                expectedVersion: job.version,
                 nextRunAt: nextRunAtIso,
                 lastRunAt: nowIso,
                 updatedAt: nowIso,
@@ -1309,6 +1341,9 @@ export function createScheduleUseCases(
               };
             });
           } catch (error) {
+            if (error instanceof ScheduledJobLeaseLostError) {
+              return { claimed: true, jobId: claimed.id, status: "lease_lost" };
+            }
             if (error instanceof RebalanceRequiredRetryError && attempt === 0) {
               await rebalanceSiblingsInOwnTx(error.projectId, error.parentTaskId);
               continue;

@@ -9136,6 +9136,24 @@ export function createKyselyRepositories(
       return row ? mapScheduledJobRow(row) : null;
     },
 
+    async findByIdForUpdate(id: ScheduledJobId): Promise<ScheduledJobRecord | null> {
+      const row = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("scheduled_jobs")
+            .selectAll()
+            .where("id", "=", id);
+          if (driver === "postgres") {
+            query = query.forUpdate();
+          }
+          return query.executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? mapScheduledJobRow(row) : null;
+    },
+
     async findByProjectAndName(
       projectId: ProjectId,
       name: string,
@@ -9175,6 +9193,9 @@ export function createKyselyRepositories(
     ): Promise<UpdateScheduledJobRecordResult> {
       const patch: Partial<ProodDatabase["scheduled_jobs"]> = {
         version: input.expectedVersion + 1,
+        lease_owner: null,
+        lease_token: null,
+        lease_expires_at: null,
         updated_at: input.updatedAt,
       };
       if (input.name !== undefined) patch.name = input.name;
@@ -9289,8 +9310,8 @@ export function createKyselyRepositories(
 
     async finishJobLease(input): Promise<boolean> {
       const row = await runQuery(
-        () =>
-          executor
+        () => {
+          let query = executor
             .updateTable("scheduled_jobs")
             .set({
               next_run_at: input.nextRunAt,
@@ -9301,9 +9322,12 @@ export function createKyselyRepositories(
               updated_at: input.updatedAt,
             })
             .where("id", "=", input.id)
-            .where("lease_token", "=", input.leaseToken)
-            .returning("id")
-            .executeTakeFirst(),
+            .where("lease_token", "=", input.leaseToken);
+          if (input.expectedVersion !== undefined) {
+            query = query.where("version", "=", input.expectedVersion);
+          }
+          return query.returning("id").executeTakeFirst();
+        },
         mapError,
         assertActive,
       );

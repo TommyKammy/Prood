@@ -164,4 +164,69 @@ describe("Stage 4 PR 24 domain cron & timezone schedule engine", () => {
       })?.activeTriggers,
     ).toEqual(["due_today", "due_before_1h"]);
   });
+
+  it("preserves wildcard semantics for stepped cron fields (*/N) in next and latest fire evaluation", () => {
+    // Saturday 2026-12-05: `0 9 */1 * 1` must match Monday 2026-12-07 09:00Z, NOT Saturday 2026-12-05
+    const nextMon = computeNextCronFireAt(
+      "0 9 */1 * 1",
+      new Date("2026-12-05T00:00:00.000Z"),
+      "UTC",
+    );
+    expect(nextMon?.toISOString()).toBe("2026-12-07T09:00:00.000Z");
+
+    // Latest fire on Saturday 2026-12-05 12:00Z looking back to 2026-11-28 must match Monday 2026-11-30 09:00Z
+    const latestMon = computeLatestCronFireAt(
+      "0 9 */1 * 1",
+      new Date("2026-12-05T12:00:00.000Z"),
+      new Date("2026-11-28T00:00:00.000Z"),
+      "UTC",
+    );
+    expect(latestMon?.toISOString()).toBe("2026-11-30T09:00:00.000Z");
+
+    // Stepped DOM with restricted DOW: `0 9 */2 * 1` (odd days of month AND Monday)
+    // Dec 7 is odd Monday; Dec 14 is even Monday -> should match Dec 7
+    const oddMon = computeNextCronFireAt(
+      "0 9 */2 * 1",
+      new Date("2026-12-05T00:00:00.000Z"),
+      "UTC",
+    );
+    expect(oddMon?.toISOString()).toBe("2026-12-07T09:00:00.000Z");
+  });
+
+  it("explicitly resolves DST spring-forward gaps forward and fall-back overlaps deterministically", () => {
+    // Europe/Berlin 2026-03-29 springs forward 02:00 CET -> 03:00 CEST at 01:00Z.
+    // Nonexistent wall time 02:00 must resolve forward to 01:00Z (03:00 CEST), NEVER backward to 00:00Z (01:00 CET).
+    const berlinGap = zonedWallTimeToUtc(
+      { year: 2026, month: 3, day: 29, hour: 2, minute: 0 },
+      "Europe/Berlin",
+    );
+    expect(berlinGap.toISOString()).toBe("2026-03-29T01:00:00.000Z");
+
+    // At 01:30 CET (00:30Z), cutoffHour=2 must NOT be overdue yet; it is due_today + due_before_1h
+    const beforeTransition = evaluateDueReminderTriggers({
+      dueOn: "2026-03-29",
+      now: new Date("2026-03-29T00:30:00.000Z"),
+      timeZone: "Europe/Berlin",
+      cutoffHour: 2,
+    });
+    expect(beforeTransition?.deadlineUtc.toISOString()).toBe("2026-03-29T01:00:00.000Z");
+    expect(beforeTransition?.oneHourBeforeUtc.toISOString()).toBe("2026-03-29T00:00:00.000Z");
+    expect(beforeTransition?.activeTriggers).toEqual(["due_today", "due_before_1h"]);
+
+    // At 03:00 CEST (01:00Z), cutoffHour=2 becomes due_overdue
+    const atTransition = evaluateDueReminderTriggers({
+      dueOn: "2026-03-29",
+      now: new Date("2026-03-29T01:00:00.000Z"),
+      timeZone: "Europe/Berlin",
+      cutoffHour: 2,
+    });
+    expect(atTransition?.activeTriggers).toEqual(["due_overdue"]);
+
+    // Fall-back overlap: America/New_York 2026-11-01 01:30 resolves deterministically to first occurrence (05:30Z = 01:30 EDT)
+    const nyFold = zonedWallTimeToUtc(
+      { year: 2026, month: 11, day: 1, hour: 1, minute: 30 },
+      "America/New_York",
+    );
+    expect(nyFold.toISOString()).toBe("2026-11-01T05:30:00.000Z");
+  });
 });

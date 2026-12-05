@@ -177,6 +177,7 @@ function createFakeRepos(overrides: FakeRepoOverrides = {}): TransactionReposito
       throw new Error("schedules.create is not stubbed");
     },
     findById: async () => null,
+    findByIdForUpdate: async () => null,
     findByProjectAndName: async () => null,
     listByProject: async () => [],
     updateWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
