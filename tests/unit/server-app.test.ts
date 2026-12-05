@@ -126,6 +126,25 @@ describe("@prood/server Web-Standard app", () => {
             intent: async () => null,
             lookup: async () => null,
           },
+          schedules: {
+            create: async () => {
+              throw new Error("not implemented");
+            },
+            findById: async () => null,
+            findByIdForUpdate: async () => null,
+            findByProjectAndName: async () => null,
+            listByProject: async () => [],
+            listEnabledByWorkspaceForUpdate: async () => [],
+            updateWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
+            deleteById: async () => false,
+            claimNextDueJob: async () => null,
+            finishJobLease: async () => false,
+            releaseJobLease: async () => false,
+            insertRunSlotIfAbsent: async () => null,
+            updateRunResult: async () => {},
+            listRunsByJob: async () => [],
+            getStats: async () => ({ total: 0, enabled: 0, due: 0, leased: 0 }),
+          },
           workspaces: {
             create: async () => {
               throw new Error("not implemented");

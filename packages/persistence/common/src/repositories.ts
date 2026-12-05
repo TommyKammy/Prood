@@ -34,6 +34,8 @@ import type {
   CreateProjectInput,
   CreateProjectStatusInput,
   CreateProjectViewTabInput,
+  CreateScheduledJobRecordInput,
+  CreateScheduledJobRunInput,
   CreateTaskApprovalAnswerInput,
   CreateTaskApprovalInput,
   CreateTaskCommentInput,
@@ -86,6 +88,10 @@ import type {
   RealtimeHeadState,
   RealtimeSnapshotState,
   RenewOutboxLeaseInput,
+  ScheduledJobRecord,
+  ScheduledJobRepository,
+  ScheduledJobRunRecord,
+  ScheduledJobStats,
   SoftDeleteAttachmentResult,
   SoftDeleteNoteResult,
   TaskApprovalAnswerRecord,
@@ -111,6 +117,8 @@ import type {
   UpdateProjectStatusInput,
   UpdateProjectViewTabInput,
   UpdateProjectViewTabResult,
+  UpdateScheduledJobRecordInput,
+  UpdateScheduledJobRecordResult,
   UpdateTaskInput,
   UpdateTaskCommentResult,
   UpsertApprovalPolicyInput,
@@ -180,6 +188,11 @@ import {
   type ProjectViewTabId,
   type ProjectVisibility,
   type ResolvedTaskFilter,
+  type ScheduledJobId,
+  type ScheduledJobKind,
+  type ScheduledJobRunId,
+  type ScheduledJobRunStatus,
+  type ScheduleMisfirePolicy,
   type SignupMode,
   type StatusCategory,
   type StatusId,
@@ -9036,8 +9049,440 @@ export function createKyselyRepositories(
     },
   };
 
+  const mapScheduledJobRow = (
+    row: ProodDatabase["scheduled_jobs"],
+  ): ScheduledJobRecord => ({
+    id: row.id as ScheduledJobId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    projectId: row.project_id as ProjectId,
+    name: row.name,
+    kind: row.kind as ScheduledJobKind,
+    enabled: Number(row.enabled) === 1,
+    cronExpr: row.cron_expr,
+    misfirePolicy: row.misfire_policy as ScheduleMisfirePolicy,
+    configJson: row.config_json,
+    actorUserId: row.actor_user_id as UserId,
+    nextRunAt: row.next_run_at,
+    lastRunAt: row.last_run_at,
+    leaseOwner: row.lease_owner,
+    leaseToken: row.lease_token,
+    leaseExpiresAt: row.lease_expires_at,
+    version: Number(row.version),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  });
+
+  const mapScheduledJobRunRow = (
+    row: ProodDatabase["scheduled_job_runs"],
+  ): ScheduledJobRunRecord => ({
+    id: row.id as ScheduledJobRunId,
+    jobId: row.job_id as ScheduledJobId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    projectId: row.project_id as ProjectId,
+    slotKey: row.slot_key,
+    scheduledFor: row.scheduled_for,
+    status: row.status as ScheduledJobRunStatus,
+    workerId: row.worker_id,
+    resultJson: row.result_json,
+    startedAt: row.started_at,
+    finishedAt: row.finished_at,
+  });
+
+  const schedules: ScheduledJobRepository = {
+    async create(input: CreateScheduledJobRecordInput): Promise<ScheduledJobRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("scheduled_jobs")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              project_id: input.projectId,
+              name: input.name,
+              kind: input.kind,
+              enabled: input.enabled ? 1 : 0,
+              cron_expr: input.cronExpr,
+              misfire_policy: input.misfirePolicy,
+              config_json: input.configJson,
+              actor_user_id: input.actorUserId,
+              next_run_at: input.nextRunAt,
+              last_run_at: null,
+              lease_owner: null,
+              lease_token: null,
+              lease_expires_at: null,
+              version: 1,
+              created_at: input.createdAt,
+              updated_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return mapScheduledJobRow(row);
+    },
+
+    async findById(id: ScheduledJobId): Promise<ScheduledJobRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("scheduled_jobs")
+            .selectAll()
+            .where("id", "=", id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? mapScheduledJobRow(row) : null;
+    },
+
+    async findByIdForUpdate(id: ScheduledJobId): Promise<ScheduledJobRecord | null> {
+      const row = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("scheduled_jobs")
+            .selectAll()
+            .where("id", "=", id);
+          if (driver === "postgres") {
+            query = query.forUpdate();
+          }
+          return query.executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? mapScheduledJobRow(row) : null;
+    },
+
+    async findByProjectAndName(
+      projectId: ProjectId,
+      name: string,
+    ): Promise<ScheduledJobRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("scheduled_jobs")
+            .selectAll()
+            .where("project_id", "=", projectId)
+            .where("name", "=", name)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? mapScheduledJobRow(row) : null;
+    },
+
+    async listByProject(projectId: ProjectId): Promise<ScheduledJobRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("scheduled_jobs")
+            .selectAll()
+            .where("project_id", "=", projectId)
+            .orderBy("created_at", "asc")
+            .orderBy("id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(mapScheduledJobRow);
+    },
+
+    async listEnabledByWorkspaceForUpdate(
+      workspaceId: WorkspaceId,
+    ): Promise<ScheduledJobRecord[]> {
+      const rows = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("scheduled_jobs")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("enabled", "=", 1)
+            .orderBy("id", "asc");
+          if (driver === "postgres") {
+            query = query.forUpdate();
+          }
+          return query.execute();
+        },
+        mapError,
+        assertActive,
+      );
+      return rows.map(mapScheduledJobRow);
+    },
+
+    async updateWithVersion(
+      input: UpdateScheduledJobRecordInput,
+    ): Promise<UpdateScheduledJobRecordResult> {
+      const patch: Partial<ProodDatabase["scheduled_jobs"]> = {
+        version: input.expectedVersion + 1,
+        lease_owner: null,
+        lease_token: null,
+        lease_expires_at: null,
+        updated_at: input.updatedAt,
+      };
+      if (input.name !== undefined) patch.name = input.name;
+      if (input.enabled !== undefined) patch.enabled = input.enabled ? 1 : 0;
+      if (input.cronExpr !== undefined) patch.cron_expr = input.cronExpr;
+      if (input.misfirePolicy !== undefined) patch.misfire_policy = input.misfirePolicy;
+      if (input.configJson !== undefined) patch.config_json = input.configJson;
+      if (input.nextRunAt !== undefined) patch.next_run_at = input.nextRunAt;
+
+      const updated = await runQuery(
+        () =>
+          executor
+            .updateTable("scheduled_jobs")
+            .set(patch)
+            .where("id", "=", input.id)
+            .where("version", "=", input.expectedVersion)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (updated) {
+        return { ok: true, record: mapScheduledJobRow(updated) };
+      }
+      const existing = await runQuery(
+        () =>
+          executor
+            .selectFrom("scheduled_jobs")
+            .select(["version"])
+            .where("id", "=", input.id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (!existing) {
+        return { ok: false, reason: "NOT_FOUND" };
+      }
+      return {
+        ok: false,
+        reason: "VERSION_CONFLICT",
+        currentVersion: Number(existing.version),
+      };
+    },
+
+    async deleteById(id: ScheduledJobId): Promise<boolean> {
+      const deleted = await runQuery(
+        () =>
+          executor
+            .deleteFrom("scheduled_jobs")
+            .where("id", "=", id)
+            .returning("id")
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Boolean(deleted);
+    },
+
+    async claimNextDueJob(input): Promise<ScheduledJobRecord | null> {
+      const candidate = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("scheduled_jobs")
+            .select(["id"])
+            .where("enabled", "=", 1)
+            .where("next_run_at", "is not", null)
+            .where("next_run_at", "<=", input.nowIso)
+            .where((eb) =>
+              eb.or([
+                eb("lease_expires_at", "is", null),
+                eb("lease_expires_at", "<=", input.nowIso),
+              ]),
+            )
+            .orderBy("next_run_at", "asc")
+            .orderBy("id", "asc")
+            .limit(1);
+          if (driver === "postgres") {
+            query = query.forUpdate().skipLocked();
+          }
+          return query.executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      if (!candidate) {
+        return null;
+      }
+      const claimed = await runQuery(
+        () =>
+          executor
+            .updateTable("scheduled_jobs")
+            .set({
+              lease_owner: input.workerId,
+              lease_token: input.leaseToken,
+              lease_expires_at: input.leaseExpiresAt,
+            })
+            .where("id", "=", candidate.id)
+            .where("enabled", "=", 1)
+            .where((eb) =>
+              eb.or([
+                eb("lease_expires_at", "is", null),
+                eb("lease_expires_at", "<=", input.nowIso),
+              ]),
+            )
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return claimed ? mapScheduledJobRow(claimed) : null;
+    },
+
+    async finishJobLease(input): Promise<boolean> {
+      const row = await runQuery(
+        () => {
+          let query = executor
+            .updateTable("scheduled_jobs")
+            .set({
+              next_run_at: input.nextRunAt,
+              last_run_at: input.lastRunAt,
+              lease_owner: null,
+              lease_token: null,
+              lease_expires_at: null,
+              updated_at: input.updatedAt,
+            })
+            .where("id", "=", input.id)
+            .where("lease_token", "=", input.leaseToken);
+          if (input.expectedVersion !== undefined) {
+            query = query.where("version", "=", input.expectedVersion);
+          }
+          return query.returning("id").executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return Boolean(row);
+    },
+
+    async releaseJobLease(input): Promise<boolean> {
+      const patch: Partial<ProodDatabase["scheduled_jobs"]> = {
+        lease_owner: null,
+        lease_token: null,
+        lease_expires_at: null,
+        updated_at: input.updatedAt,
+      };
+      if (input.nextRunAt !== undefined) {
+        patch.next_run_at = input.nextRunAt;
+      }
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("scheduled_jobs")
+            .set(patch)
+            .where("id", "=", input.id)
+            .where("lease_token", "=", input.leaseToken)
+            .returning("id")
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Boolean(row);
+    },
+
+    async insertRunSlotIfAbsent(
+      input: CreateScheduledJobRunInput,
+    ): Promise<ScheduledJobRunRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("scheduled_job_runs")
+            .values({
+              id: input.id,
+              job_id: input.jobId,
+              workspace_id: input.workspaceId,
+              project_id: input.projectId,
+              slot_key: input.slotKey,
+              scheduled_for: input.scheduledFor,
+              status: input.status,
+              worker_id: input.workerId,
+              result_json: input.resultJson,
+              started_at: input.startedAt,
+              finished_at: input.finishedAt,
+            })
+            .onConflict((oc) => oc.columns(["job_id", "slot_key"]).doNothing())
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? mapScheduledJobRunRow(row) : null;
+    },
+
+    async updateRunResult(input): Promise<void> {
+      await runQuery(
+        () =>
+          executor
+            .updateTable("scheduled_job_runs")
+            .set({
+              status: input.status,
+              result_json: input.resultJson,
+              finished_at: input.finishedAt,
+            })
+            .where("id", "=", input.id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+    },
+
+    async listRunsByJob(
+      jobId: ScheduledJobId,
+      limit = 50,
+    ): Promise<ScheduledJobRunRecord[]> {
+      const capped = Math.max(1, Math.min(200, Math.trunc(limit)));
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("scheduled_job_runs")
+            .selectAll()
+            .where("job_id", "=", jobId)
+            .orderBy("started_at", "desc")
+            .orderBy("id", "desc")
+            .limit(capped)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(mapScheduledJobRunRow);
+    },
+
+    async getStats(nowIso: string): Promise<ScheduledJobStats> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("scheduled_jobs")
+            .select(["enabled", "next_run_at", "lease_expires_at"])
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      let enabled = 0;
+      let due = 0;
+      let leased = 0;
+      for (const row of rows) {
+        const isEnabled = Number(row.enabled) === 1;
+        if (isEnabled) enabled += 1;
+        const isLeased =
+          row.lease_expires_at !== null && row.lease_expires_at > nowIso;
+        if (isLeased) leased += 1;
+        if (
+          isEnabled &&
+          row.next_run_at !== null &&
+          row.next_run_at <= nowIso &&
+          !isLeased
+        ) {
+          due += 1;
+        }
+      }
+      return { total: rows.length, enabled, due, leased };
+    },
+  };
+
   return {
     automation,
+    schedules,
     driver,
     workspaces,
     workspaceSettings,

@@ -688,6 +688,41 @@ export interface TimelineCommentSubmissionTable {
   created_at: string;
 }
 
+export interface ScheduledJobTable {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  name: string;
+  kind: "cron_rule" | "due_reminder" | "stalled_task" | "recurring_task";
+  enabled: number;
+  cron_expr: string;
+  misfire_policy: "fire_once" | "skip";
+  config_json: string;
+  actor_user_id: string;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  lease_owner: string | null;
+  lease_token: string | null;
+  lease_expires_at: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScheduledJobRunTable {
+  id: string;
+  job_id: string;
+  workspace_id: string;
+  project_id: string;
+  slot_key: string;
+  scheduled_for: string;
+  status: "succeeded" | "skipped" | "denied" | "failed";
+  worker_id: string;
+  result_json: string;
+  started_at: string;
+  finished_at: string;
+}
+
 export interface ProodDatabase {
   automation_receipts: {
     workspace_id: string;
@@ -786,4 +821,6 @@ export interface ProodDatabase {
   bootstrap_tokens: BootstrapTokenTable;
   workspace_invitations: WorkspaceInvitationTable;
   password_reset_tokens: PasswordResetTokenTable;
+  scheduled_jobs: ScheduledJobTable;
+  scheduled_job_runs: ScheduledJobRunTable;
 }

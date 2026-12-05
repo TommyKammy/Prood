@@ -7,6 +7,7 @@ import {
   createIssueKeyUseCases,
 } from "./work/issue-keys-use-cases.js";
 import { createProjectUseCases } from "./work/projects-use-cases.js";
+import { createScheduleUseCases } from "./work/schedule-use-cases.js";
 import { createSearchUseCases } from "./work/search-use-cases.js";
 import {
   createWorkRuntime,
@@ -21,6 +22,10 @@ import { createUiPreferencesUseCases } from "./work/ui-preferences-use-cases.js"
 export { toOutboxEventDto, type WorkUseCaseDeps, type WorkUseCaseResult };
 export type { SignUpDecision } from "./work/admin-use-cases.js";
 export { compareWorkspaceSearchItems } from "./work/search-use-cases.js";
+export type {
+  RunDueScheduledJobInput,
+  RunDueScheduledJobResult,
+} from "./work/schedule-use-cases.js";
 
 /**
  * Work-item CRUD, effective permission resolution (including inherited subtask visibility),
@@ -32,6 +37,7 @@ export function createWorkUseCases(deps: WorkUseCaseDeps) {
 
   return {
     ...createAutomationUseCases(runtime, issueKeyHelpers),
+    ...createScheduleUseCases(runtime, issueKeyHelpers),
     ...createAdminUseCases(runtime),
     ...createProjectUseCases(runtime),
     ...createSearchUseCases(runtime),
