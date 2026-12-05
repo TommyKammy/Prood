@@ -232,9 +232,9 @@ All Stage 4 external integrations (Draflow automation, cron/due-date schedules, 
 
 | Subsystem | Metric Field | Healthy Baseline | Warning / Page Threshold | Operational Meaning |
 |---|---|---|---|---|
-| **Retraced Outbox** | `outbox.pending`, `outbox.expiredLeases`, `outbox.failed` | `failed = 0`, `expiredLeases = 0` | `pending > 500` for >5m or `failed > 0` | Retraced sink unreachable or retry budget (`PROOD_WORKER_OUTBOX_MAX_ATTEMPTS=25`) exhausted |
+| **Retraced Outbox** | `outbox.pending`, `outbox.expiredLeases`, `outbox.failed` | `failed = 0`, `expiredLeases = 0` | `pending > 500` for >5m or `failed > 0` | Retraced sink unreachable or retry budget (`PROOD_WORKER_MAX_OUTBOX_ATTEMPTS=25`) exhausted |
 | **Draflow Automation** | `automation.pending`, `automation.expiredLeases`, `counters.automationFailed` | `pending` drains within seconds | `pending > 100` for >5m or `expiredLeases > 0` | Draflow unreachable, token mismatch, or worker crashed mid-dispatch |
-| **Scheduled Jobs** | `schedules.dueNow`, `schedules.expiredLeases`, `counters.scheduleJobsFailed` | `dueNow = 0` after tick | `dueNow > 0` for >2m or `expiredLeases > 0` | Schedule worker stalled or crashed while holding a job lease |
+| **Scheduled Jobs** | `schedules.due`, `schedules.leased`, `counters.scheduleJobsFailed` | `due = 0` after tick | `due > 0` for >2m or `counters.scheduleJobsFailed` rising | Schedule worker stalled or failing (`schedules.due` counts enabled overdue jobs whose lease is unset or expired) |
 | **SMTP Notifications** | `email.pending`, `email.digestPending`, `email.failed`, `email.bounced`, `email.suppressed` | `failed = 0`, `pending` drains cleanly | `pending > 200` for >5m or `failed > 0` | SMTP relay outage, credential error (`535`), or hard bounce spike |
 | **AI Gateway** | `ai.inFlight`, `ai.expiredInFlight`, `ai.failed`, `ai.timeout`, `ai.budgetExceeded`, `ai.totalTokens`, `ai.estimatedCostMicros` | `expiredInFlight = 0` | `expiredInFlight > 0` or sudden spike in `timeout` / `failed` / `budgetExceeded` | Upstream LiteLLM/local LLM latency, outage, crashed in-flight request, or exhausted workspace monthly cap |
 
