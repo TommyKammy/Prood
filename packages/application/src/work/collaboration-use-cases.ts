@@ -87,6 +87,7 @@ import {
   MAX_PARENT_HOPS,
 } from "../work-helpers.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
+import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
 import {
   fail,
   IdempotencyRaceRollbackError,
@@ -724,7 +725,7 @@ export function createCollaborationUseCases(
         bodyPreview: item.bodyPreview,
         createdAt: nowIso,
       });
-      await appendOutbox(repos, {
+      const outboxEv = await appendOutbox(repos, {
         workspaceId: item.workspaceId,
         projectId: item.projectId,
         eventType: "inbox.created",
@@ -742,6 +743,16 @@ export function createCollaborationUseCases(
           commentId: record.commentId,
           approvalId: record.approvalId,
         },
+      });
+      await enqueueEmailNotificationInTx(repos, deps, {
+        workspaceId: item.workspaceId,
+        projectId: item.projectId,
+        recipientUserId: item.recipientUserId,
+        kind: item.kind,
+        sourceEventId: outboxEv.eventId,
+        taskId: item.taskId,
+        commentId: item.commentId,
+        approvalId: item.approvalId,
       });
     }
   }
@@ -3783,9 +3794,41 @@ export function createCollaborationUseCases(
         const subtreeTaskIds = await repos.tasks.listSubtreeIdsIncludingDeleted(
           task.id,
         );
+        const suppressedNotifications =
+          await repos.notifications.suppressByTaskIds({
+            workspaceId,
+            taskIds: subtreeTaskIds,
+            reason: "task_deleted",
+            updatedAt: purgedAt,
+          });
         const purgedCount = await repos.tasks.purgeByIds([task.id]);
         if (purgedCount === 0) {
           return fail(409, "CONFLICT", "error.conflict");
+        }
+        for (const notif of suppressedNotifications) {
+          await appendOutbox(repos, {
+            workspaceId,
+            projectId: notif.projectId ?? project.id,
+            eventType: "notification.email.suppressed",
+            action: "notification.email.suppress",
+            outcome: "succeeded",
+            actor: {
+              userId: null,
+              actorType: "system",
+              channel: "system",
+            },
+            targetType: "email_notification",
+            targetId: notif.id,
+            reasonCode: "task_deleted",
+            payload: {
+              emailNotificationId: notif.id,
+              recipientUserId: notif.recipientUserId,
+              kind: notif.kind,
+              reason: "task_deleted",
+              taskId: notif.taskId,
+              purged: true,
+            },
+          });
         }
         await repos.attachments.markDeletingByOwners(
           "task",

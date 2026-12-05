@@ -31,6 +31,7 @@ export const PUBLIC_ENTITY_PREFIXES = [
   "sch",
   "sjr",
   "rul",
+  "eml",
 ] as const;
 
 export type PublicEntityPrefix = (typeof PUBLIC_ENTITY_PREFIXES)[number];
@@ -69,6 +70,7 @@ export type WorkflowDeliveryId = EntityId<"wfd">;
 export type ScheduledJobId = EntityId<"sch">;
 export type ScheduledJobRunId = EntityId<"sjr">;
 export type PublishedRuleRevisionId = EntityId<"rul">;
+export type EmailNotificationId = EntityId<"eml">;
 
 const TIMESTAMP_LENGTH = 10;
 const RANDOM_LENGTH = 16;

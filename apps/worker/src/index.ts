@@ -6,6 +6,7 @@ import {
   type Clock,
   type PostgresTxidGuardMode,
 } from "@prood/application";
+import { createSmtpEmailTransportFromEnv } from "@prood/integration-email";
 import { createRetracedOutboxDispatcherFromEnv } from "@prood/integration-retraced";
 import {
   createAttachmentStorageFromEnv,
@@ -30,6 +31,8 @@ export * from "./worker.js";
 export interface WorkerProcessOptions {
   outboxDispatcher?: Parameters<typeof createProodWorker>[0]["outboxDispatcher"];
   automationDispatcher?: Parameters<typeof createProodWorker>[0]["automationDispatcher"];
+  emailTransport?: Parameters<typeof createProodWorker>[0]["emailTransport"];
+  emailAppBaseUrl?: string | null;
   attachmentStorage?: Parameters<typeof createProodWorker>[0]["attachmentStorage"];
   fetch?: DraflowFetch;
   clock?: Clock;
@@ -161,6 +164,16 @@ export async function startWorkerProcess(
       processOptions.outboxDispatcher ??
       createRetracedOutboxDispatcherFromEnv(env, processOptions.fetch);
 
+    const envSmtp = processOptions.emailTransport
+      ? undefined
+      : createSmtpEmailTransportFromEnv(env);
+    const emailTransport =
+      processOptions.emailTransport ?? envSmtp?.transport;
+    const emailAppBaseUrl =
+      processOptions.emailAppBaseUrl !== undefined
+        ? processOptions.emailAppBaseUrl
+        : (envSmtp?.appBaseUrl ?? env.PROOD_APP_BASE_URL?.trim() ?? null);
+
     const attachmentStorage =
       processOptions.attachmentStorage ??
       createAttachmentStorageFromEnv(env, {
@@ -175,6 +188,7 @@ export async function startWorkerProcess(
       ...(processOptions.clock ? { clock: processOptions.clock } : {}),
       ...(outboxDispatcher ? { outboxDispatcher } : {}),
       ...(automationDispatcher ? { automationDispatcher } : {}),
+      ...(emailTransport ? { emailTransport, emailAppBaseUrl } : {}),
       attachmentStorage,
       attachmentGc: {
         ...(attachmentLimits.uploadGraceMs !== undefined
@@ -189,7 +203,9 @@ export async function startWorkerProcess(
     console.log(
       `[prood-worker] started ${worker.workerId} (${db.driver})${
         outboxDispatcher ? " with Retraced dispatch" : ""
-      }${automationDispatcher ? " with Draflow dispatch" : ""}`,
+      }${automationDispatcher ? " with Draflow dispatch" : ""}${
+        emailTransport ? " with SMTP email dispatch" : ""
+      }`,
     );
 
     let shuttingDown = false;
@@ -201,6 +217,9 @@ export async function startWorkerProcess(
       try {
         await worker.stop();
       } finally {
+        if (envSmtp?.transport.close) {
+          await envSmtp.transport.close().catch(() => undefined);
+        }
         await db.close();
       }
     };

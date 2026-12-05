@@ -224,3 +224,55 @@ jobs:
       - name: Stop Retraced stack
         if: always()
         run: docker compose -f docker-compose.retraced.yml down -v
+
+  mailpit:
+    name: mailpit (real SMTP Mailpit + sqlite & postgres)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: prood
+          POSTGRES_PASSWORD: prood
+          POSTGRES_DB: prood_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U prood -d prood_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Start Mailpit stack
+        run: docker compose -f docker-compose.mailpit.yml up -d
+      - name: Wait for Mailpit API
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8025/api/v1/messages >/dev/null 2>&1; then
+              echo "Mailpit is ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Mailpit did not become ready" >&2
+          docker compose -f docker-compose.mailpit.yml ps -a
+          exit 1
+      - run: pnpm test:mailpit:sqlite
+      - run: pnpm test:mailpit:postgres
+        env:
+          DATABASE_URL: postgres://prood:prood@127.0.0.1:5432/prood_test
+      - name: Mailpit logs
+        if: failure()
+        run: docker compose -f docker-compose.mailpit.yml logs --tail=100
+      - name: Stop Mailpit stack
+        if: always()
+        run: docker compose -f docker-compose.mailpit.yml down -v

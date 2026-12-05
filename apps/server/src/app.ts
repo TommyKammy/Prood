@@ -41,6 +41,7 @@ import { registerAutomationRoutes } from "./routes/automation.js";
 import { registerCollaborationRoutes } from "./routes/collaboration.js";
 import { registerDashboardRoutes } from "./routes/dashboard.js";
 import { registerNoteRoutes } from "./routes/notes.js";
+import { registerNotificationRoutes } from "./routes/notifications.js";
 import { registerRealtimeRoutes } from "./routes/realtime.js";
 import { registerScheduleRoutes } from "./routes/schedules.js";
 import { registerUiPreferencesRoutes } from "./routes/ui-preferences.js";
@@ -507,6 +508,12 @@ export function createApp(deps: AppDeps): Hono {
     });
 
     registerScheduleRoutes(api, {
+      workUseCases,
+      requireSessionWithCore,
+      resolveActorOrRespond,
+    });
+
+    registerNotificationRoutes(api, {
       workUseCases,
       requireSessionWithCore,
       resolveActorOrRespond,

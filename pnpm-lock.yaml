@@ -59,6 +59,9 @@ importers:
       '@prood/integration-draflow':
         specifier: workspace:*
         version: link:packages/integrations/draflow
+      '@prood/integration-email':
+        specifier: workspace:*
+        version: link:packages/integrations/email
       '@prood/integration-fastmcp':
         specifier: workspace:*
         version: link:packages/integrations/fastmcp
@@ -131,6 +134,9 @@ importers:
       '@prood/integration-draflow':
         specifier: workspace:*
         version: link:../../packages/integrations/draflow
+      '@prood/integration-email':
+        specifier: workspace:*
+        version: link:../../packages/integrations/email
       '@prood/integration-fastmcp':
         specifier: workspace:*
         version: link:../../packages/integrations/fastmcp
@@ -198,6 +204,9 @@ importers:
       '@prood/domain':
         specifier: workspace:*
         version: link:../../packages/domain
+      '@prood/integration-email':
+        specifier: workspace:*
+        version: link:../../packages/integrations/email
       '@prood/integration-retraced':
         specifier: workspace:*
         version: link:../../packages/integrations/retraced
@@ -350,6 +359,22 @@ importers:
       '@prood/domain':
         specifier: workspace:*
         version: link:../../domain
+
+  packages/integrations/email:
+    dependencies:
+      '@prood/application':
+        specifier: workspace:*
+        version: link:../../application
+      '@prood/domain':
+        specifier: workspace:*
+        version: link:../../domain
+      nodemailer:
+        specifier: ^6.10.1
+        version: 6.10.1
+    devDependencies:
+      '@types/nodemailer':
+        specifier: ^6.4.17
+        version: 6.4.24
 
   packages/integrations/fastmcp:
     dependencies:
@@ -1118,6 +1143,9 @@ packages:
   '@types/node@22.20.7':
     resolution: {integrity: sha512-F/Mcc4pD3YwXQCG50hb8BjB5RmrOere6hge7n2XHf0V8tpkZOVEjwYv9Ql7n0MpMn8Bv7+q12P9w6UHsBm0Sfw==}
 
+  '@types/nodemailer@6.4.24':
+    resolution: {integrity: sha512-Ww4u0rT9wQNXh4JiQaIwx3QWdcOFXzOjQA2zc+jtFYNmQiT4mIUqcDin51bDFdkzKubFnQCZNK7FIHlPKQ/q9w==}
+
   '@types/pg@8.23.1':
     resolution: {integrity: sha512-fKVHpikPdg4GKks3JuLEhvwSyvwzF23hnabPy6DD8ljVbC7+6J5dQzdv4arV6jqq57djnMgs1HKBxX4P8aBI3A==}
 
@@ -1656,6 +1684,10 @@ packages:
   node-addon-api@8.9.2:
     resolution: {integrity: sha512-VijLXbi3UACN69I0JVXJsX4tjACjNoQDgv2gTF6sx2wWEi8tkSg2eX8p5gSIFi8z2+DL3oHmY6OyKce38SDolg==}
     engines: {node: ^18 || ^20 || >= 21}
+
+  nodemailer@6.10.1:
+    resolution: {integrity: sha512-Z+iLaBGVaSjbIzQ4pX6XV41HrooLsQ10ZWPUehGmuantvzWoDVBnmsdUcOIDM1t+yPor5pDhVlDESgOMEGxhHA==}
+    engines: {node: '>=6.0.0'}
 
   npm-run-path@6.0.0:
     resolution: {integrity: sha512-9qny7Z9DsQU8Ou39ERsPU4OZQlSTP47ShQzuKZ6PRXpYLtIFgl/DEBYEXKlvcEa+9tHVcK8CF81Y2V72qaZhWA==}
@@ -2555,6 +2587,10 @@ snapshots:
     dependencies:
       undici-types: 6.21.0
 
+  '@types/nodemailer@6.4.24':
+    dependencies:
+      '@types/node': 22.20.7
+
   '@types/pg@8.23.1':
     dependencies:
       '@types/node': 22.20.7
@@ -3121,6 +3157,8 @@ snapshots:
       content-type: 2.1.0
 
   node-addon-api@8.9.2: {}
+
+  nodemailer@6.10.1: {}
 
   npm-run-path@6.0.0:
     dependencies:
