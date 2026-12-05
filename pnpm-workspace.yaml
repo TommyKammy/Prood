@@ -4,4 +4,3 @@ packages:
   - "packages/persistence/*"
   - "packages/integrations/*"
   - "packages/features/*"
-  - "packages/vendor/*"

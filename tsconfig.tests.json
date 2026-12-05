@@ -7,7 +7,6 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"]
   },
   "references": [
-    { "path": "packages/vendor/draflow-host-conformance" },
     { "path": "packages/domain" },
     { "path": "packages/contracts" },
     { "path": "packages/application" },
