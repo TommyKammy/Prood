@@ -1006,4 +1006,67 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
     expect(afterRace?.nextRunAt).toBe("2026-12-06T11:00:00.000Z");
     expect(afterRace?.version).toBe(3);
   });
+
+  it("recalculates pending scheduled jobs immediately with version/lease fencing when workspace timezone changes", async () => {
+    const isolated = await createIsolatedDb();
+    const db = isolated.openClient();
+    await db.migrate();
+    const fx = await seedFixture(db, "UTC");
+
+    // 2026-12-04 23:00Z == 2026-12-05 08:00 Asia/Tokyo
+    let currentTime = new Date("2026-12-04T23:00:00.000Z");
+    const clock = { now: () => new Date(currentTime.getTime()) };
+    const work = createWorkUseCases({
+      uow: db.uow,
+      idGenerator: fx.ids,
+      clock,
+      realtimeHub: createRealtimeHub(),
+    });
+    const adminActor = {
+      userId: fx.adminId,
+      actorType: "user" as const,
+      channel: "web" as const,
+    };
+
+    // Create a daily 09:00 job while workspace is UTC -> nextRunAt = 2026-12-05T09:00:00Z (18:00 JST)
+    const created = await work.createScheduledJob(adminActor, fx.projectId, {
+      name: "tz-sensitive-daily",
+      kind: "cron_rule",
+      cronExpr: "0 9 * * *",
+      config: { eventLabel: "morning" },
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    expect(created.data.job.nextRunAt).toBe("2026-12-05T09:00:00.000Z");
+
+    // Switch workspace timezone from UTC -> Asia/Tokyo at 2026-12-04T23:00:00Z (08:00 JST)
+    const tzRes = await work.updateWorkspaceSettings(adminActor, fx.workspaceId, {
+      timezone: "Asia/Tokyo",
+    });
+    expect(tzRes.ok).toBe(true);
+
+    // Pending nextRunAt MUST immediately move to 2026-12-05T00:00:00Z (09:00 JST) and bump version
+    const refreshed = await db.uow.run((repos) =>
+      repos.schedules.findById(created.data.job.id),
+    );
+    expect(refreshed?.nextRunAt).toBe("2026-12-05T00:00:00.000Z");
+    expect(refreshed?.version).toBe(2);
+    expect(refreshed?.leaseToken).toBeNull();
+
+    // At 2026-12-05T00:00:00Z (09:00 JST), worker fires right on time in Asia/Tokyo!
+    currentTime = new Date("2026-12-05T00:00:00.000Z");
+    const runResult = await work.runDueScheduledJobOnce({ workerId: "tz-worker" });
+    expect(runResult).toEqual({
+      claimed: true,
+      jobId: created.data.job.id,
+      status: "succeeded",
+      emittedCount: 1,
+    });
+
+    // Next fire is 2026-12-06 09:00 JST (2026-12-05T00:00Z + 24h -> 2026-12-06T00:00:00Z), NOT 09:00Z (18:00 JST)
+    const afterFire = await db.uow.run((repos) =>
+      repos.schedules.findById(created.data.job.id),
+    );
+    expect(afterFire?.nextRunAt).toBe("2026-12-06T00:00:00.000Z");
+  });
 });

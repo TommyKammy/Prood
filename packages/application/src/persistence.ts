@@ -2150,6 +2150,9 @@ export interface ScheduledJobRepository {
     name: string,
   ): Promise<ScheduledJobRecord | null>;
   listByProject(projectId: ProjectId): Promise<ScheduledJobRecord[]>;
+  listEnabledByWorkspaceForUpdate(
+    workspaceId: WorkspaceId,
+  ): Promise<ScheduledJobRecord[]>;
   updateWithVersion(
     input: UpdateScheduledJobRecordInput,
   ): Promise<UpdateScheduledJobRecordResult>;

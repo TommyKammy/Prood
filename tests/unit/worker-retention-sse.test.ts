@@ -180,6 +180,7 @@ function createFakeRepos(overrides: FakeRepoOverrides = {}): TransactionReposito
     findByIdForUpdate: async () => null,
     findByProjectAndName: async () => null,
     listByProject: async () => [],
+    listEnabledByWorkspaceForUpdate: async () => [],
     updateWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
     deleteById: async () => false,
     claimNextDueJob: async () => null,

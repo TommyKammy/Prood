@@ -9188,6 +9188,28 @@ export function createKyselyRepositories(
       return rows.map(mapScheduledJobRow);
     },
 
+    async listEnabledByWorkspaceForUpdate(
+      workspaceId: WorkspaceId,
+    ): Promise<ScheduledJobRecord[]> {
+      const rows = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("scheduled_jobs")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("enabled", "=", 1)
+            .orderBy("id", "asc");
+          if (driver === "postgres") {
+            query = query.forUpdate();
+          }
+          return query.execute();
+        },
+        mapError,
+        assertActive,
+      );
+      return rows.map(mapScheduledJobRow);
+    },
+
     async updateWithVersion(
       input: UpdateScheduledJobRecordInput,
     ): Promise<UpdateScheduledJobRecordResult> {

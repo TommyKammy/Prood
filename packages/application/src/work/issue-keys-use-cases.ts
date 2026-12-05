@@ -14,6 +14,8 @@ import {
 import {
   canManageProject,
   canReadProject,
+  computeNextCronFireAt,
+  DEFAULT_WORKSPACE_TIMEZONE,
   DEV_PROJECT_ENABLE_MAX_TASKS,
   formatIssueKey,
   generateSortOrderBetween,
@@ -424,7 +426,14 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
-        const nowIso = deps.clock.now().toISOString();
+        const now = deps.clock.now();
+        const nowIso = now.toISOString();
+        const previousSettings = hasTimezone
+          ? await repos.workspaceSettings.findByWorkspaceId(workspaceId)
+          : null;
+        const previousTimezone =
+          previousSettings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
+
         const saved = await repos.workspaceSettings.patch({
           workspaceId,
           ...(hasLocale
@@ -434,6 +443,32 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
           ...(hasTimezone ? { timezone: input.timezone as string } : {}),
           updatedAt: nowIso,
         });
+
+        // When the workspace timezone changes, immediately recalculate pending
+        // `next_run_at` for all enabled scheduled jobs under row locks and bump
+        // versions / clear leases so concurrent workers cannot execute stale slots.
+        if (
+          hasTimezone &&
+          saved.timezone !== previousTimezone &&
+          repos.schedules?.listEnabledByWorkspaceForUpdate
+        ) {
+          const enabledJobs = await repos.schedules.listEnabledByWorkspaceForUpdate(
+            workspaceId,
+          );
+          for (const job of enabledJobs) {
+            const recomputed = computeNextCronFireAt(
+              job.cronExpr,
+              now,
+              saved.timezone,
+            );
+            await repos.schedules.updateWithVersion({
+              id: job.id,
+              expectedVersion: job.version,
+              nextRunAt: recomputed ? recomputed.toISOString() : null,
+              updatedAt: nowIso,
+            });
+          }
+        }
 
         await appendOutbox(repos, {
           workspaceId,
