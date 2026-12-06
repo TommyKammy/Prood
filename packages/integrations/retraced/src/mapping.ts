@@ -308,6 +308,18 @@ const AI_FIELD_MAPPINGS = [
   ["ai.providerKind", "providerKind"],
 ] as const;
 
+const APPROVAL_EXTENSION_FIELD_MAPPINGS = [
+  ["approval.reassignmentId", "reassignmentId"],
+  ["approval.delegationId", "delegationId"],
+  ["approval.requestId", "requestId"],
+  ["approval.from", "from"],
+  ["approval.to", "to"],
+  ["approval.startsAt", "startsAt"],
+  ["approval.endsAt", "endsAt"],
+  ["approval.revokedAt", "revokedAt"],
+  ["approval.at", "at"],
+] as const;
+
 function buildAuditFields(
   event: OutboxEventRecord,
   scope: ResolvedAuditScope,
@@ -402,6 +414,18 @@ function buildAuditFields(
     event.eventType.startsWith("ai.") || event.action.startsWith("ai.");
   if (isAiEvent) {
     for (const [fieldKey, payloadKey] of AI_FIELD_MAPPINGS) {
+      assignIfPresent(fields, fieldKey, payload[payloadKey]);
+    }
+  }
+
+  const isApprovalExtensionEvent =
+    event.eventType === "approval.reassigned" ||
+    event.eventType === "approval.delegation.created" ||
+    event.eventType === "approval.delegation.revoked" ||
+    event.action === "approval.reassign" ||
+    event.action.startsWith("approval.delegation.");
+  if (isApprovalExtensionEvent) {
+    for (const [fieldKey, payloadKey] of APPROVAL_EXTENSION_FIELD_MAPPINGS) {
       assignIfPresent(fields, fieldKey, payload[payloadKey]);
     }
   }

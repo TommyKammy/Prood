@@ -1972,10 +1972,18 @@ export interface WorkflowApprovalRepository {
     workspaceId: WorkspaceId,
     requestKey: string,
   ): Promise<ApprovalDelegationRecord | null>;
+  findDelegationByWorkspaceAndId(
+    workspaceId: WorkspaceId,
+    delegationId: string,
+  ): Promise<ApprovalDelegationRecord | null>;
   findDelegationByWorkspaceAndIdForUpdate(
     workspaceId: WorkspaceId,
     delegationId: string,
   ): Promise<ApprovalDelegationRecord | null>;
+  listDelegationsForUser(
+    workspaceId: WorkspaceId,
+    userId: UserId,
+  ): Promise<ApprovalDelegationRecord[]>;
   createDelegation(
     input: CreateApprovalDelegationInput,
   ): Promise<ApprovalDelegationRecord>;
@@ -2012,6 +2020,15 @@ export interface WorkflowApprovalRepository {
   listPendingAssignedForUser(
     workspaceId: WorkspaceId,
     userId: UserId,
+    nowMs: number,
+  ): Promise<TaskApprovalRecord[]>;
+  listPendingDelegatedForUser(
+    workspaceId: WorkspaceId,
+    userId: UserId,
+    nowMs: number,
+  ): Promise<Array<{ approval: TaskApprovalRecord; onBehalfOfUserId: UserId }>>;
+  listPendingForWorkspace(
+    workspaceId: WorkspaceId,
     nowMs: number,
   ): Promise<TaskApprovalRecord[]>;
   listByOperation(

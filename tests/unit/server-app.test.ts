@@ -544,7 +544,9 @@ describe("@prood/server Web-Standard app", () => {
             },
             listReassignments: async () => [],
             findDelegationByKey: async () => null,
+            findDelegationByWorkspaceAndId: async () => null,
             findDelegationByWorkspaceAndIdForUpdate: async () => null,
+            listDelegationsForUser: async () => [],
             createDelegation: async () => {
               throw new Error("not implemented");
             },
@@ -558,6 +560,8 @@ describe("@prood/server Web-Standard app", () => {
             findReceiptByWorkspaceAndApproval: async () => null,
             listDecisionOutboxEvents: async () => [],
             listPendingAssignedForUser: async () => [],
+            listPendingDelegatedForUser: async () => [],
+            listPendingForWorkspace: async () => [],
             listByOperation: async () => [],
             createSnapshot: async () => {
               throw new Error("not implemented");

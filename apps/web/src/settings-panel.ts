@@ -5,6 +5,7 @@ import type {
 } from "@prood/contracts";
 import type { StatusId, UserId, WorkspaceId, WorkspaceRole } from "@prood/domain";
 import { renderAdminSettingsSection } from "./admin-settings-section.js";
+import { renderApprovalDelegationsSection } from "./approval-delegations-section.js";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
 
@@ -54,6 +55,13 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
         i18n: opts.i18n,
         onRefreshSession: opts.onRefreshSession,
         onReloadWorkspace: opts.onReloadWorkspace,
+      })
+    : null;
+  const delegationsSection = opts.workspaceId
+    ? renderApprovalDelegationsSection({
+        userId: opts.userId,
+        workspaceId: opts.workspaceId,
+        i18n: opts.i18n,
       })
     : null;
 
@@ -132,6 +140,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
       "section",
       { cls: "prood-settings-stack", attrs: { "aria-label": t("nav.settings") } },
       wsSection,
+      delegationsSection,
       projSection,
       adminSection,
     );
@@ -285,6 +294,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
     "section",
     { cls: "prood-settings-stack", attrs: { "aria-label": t("nav.settings") } },
     wsSection,
+    delegationsSection,
     projSection,
     adminSection,
   );

@@ -8745,6 +8745,24 @@ export function createKyselyRepositories(
       return row ? toApprovalDelegationRecord(row) : null;
     },
 
+    async findDelegationByWorkspaceAndId(
+      workspaceId: WorkspaceId,
+      delegationId: string,
+    ): Promise<ApprovalDelegationRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("approval_delegations")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("id", "=", delegationId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toApprovalDelegationRecord(row) : null;
+    },
+
     async findDelegationByWorkspaceAndIdForUpdate(
       workspaceId: WorkspaceId,
       delegationId: string,
@@ -8762,6 +8780,31 @@ export function createKyselyRepositories(
         assertActive,
       );
       return row ? toApprovalDelegationRecord(row) : null;
+    },
+
+    async listDelegationsForUser(
+      workspaceId: WorkspaceId,
+      userId: UserId,
+    ): Promise<ApprovalDelegationRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("approval_delegations")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where((eb) =>
+              eb.or([
+                eb("from_user_id", "=", userId),
+                eb("to_user_id", "=", userId),
+              ]),
+            )
+            .orderBy("created_at", "desc")
+            .orderBy("id", "desc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toApprovalDelegationRecord);
     },
 
     async createDelegation(
@@ -9012,6 +9055,126 @@ export function createKyselyRepositories(
                     .where("task_approval_answers.slot_user_id", "=", userId),
                 ),
               ),
+            )
+            .orderBy("created_at", "desc")
+            .orderBy("id", "desc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskApprovalRecord);
+    },
+
+    async listPendingDelegatedForUser(
+      workspaceId: WorkspaceId,
+      userId: UserId,
+      nowMs: number,
+    ): Promise<Array<{ approval: TaskApprovalRecord; onBehalfOfUserId: UserId }>> {
+      const delegatorRows = await runQuery(
+        () =>
+          executor
+            .selectFrom("approval_delegations")
+            .select("from_user_id")
+            .distinct()
+            .where("workspace_id", "=", workspaceId)
+            .where("to_user_id", "=", userId)
+            .where("revoked_at_ms", "is", null)
+            .where("starts_at_ms", "<=", nowMs)
+            .where("ends_at_ms", ">", nowMs)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      if (delegatorRows.length === 0) {
+        return [];
+      }
+      const delegatorIds = delegatorRows.map((row) => row.from_user_id);
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approval_assignees")
+            .innerJoin(
+              "task_approvals",
+              "task_approvals.id",
+              "task_approval_assignees.approval_id",
+            )
+            .selectAll("task_approvals")
+            .select("task_approval_assignees.user_id as delegated_slot_user_id")
+            .where("task_approvals.workspace_id", "=", workspaceId)
+            .where("task_approvals.source", "=", "workflow")
+            .where("task_approvals.status", "=", "pending")
+            .where("task_approvals.requested_by", "!=", userId)
+            .where((eb) =>
+              eb.or([
+                eb("task_approvals.due_at_ms", "is", null),
+                eb("task_approvals.due_at_ms", ">", nowMs),
+              ]),
+            )
+            .where("task_approval_assignees.user_id", "in", delegatorIds)
+            .where((eb) =>
+              eb.not(
+                eb.exists(
+                  eb
+                    .selectFrom("task_approval_assignees as co_assignee")
+                    .select("co_assignee.approval_id")
+                    .whereRef(
+                      "co_assignee.approval_id",
+                      "=",
+                      "task_approvals.id",
+                    )
+                    .where("co_assignee.user_id", "=", userId),
+                ),
+              ),
+            )
+            .where((eb) =>
+              eb.not(
+                eb.exists(
+                  eb
+                    .selectFrom("task_approval_answers")
+                    .select("task_approval_answers.approval_id")
+                    .whereRef(
+                      "task_approval_answers.approval_id",
+                      "=",
+                      "task_approvals.id",
+                    )
+                    .whereRef(
+                      "task_approval_answers.slot_user_id",
+                      "=",
+                      "task_approval_assignees.user_id",
+                    ),
+                ),
+              ),
+            )
+            .orderBy("task_approvals.created_at", "desc")
+            .orderBy("task_approvals.id", "desc")
+            .orderBy("task_approval_assignees.position", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map((row) => ({
+        approval: toTaskApprovalRecord(row),
+        onBehalfOfUserId: row.delegated_slot_user_id as UserId,
+      }));
+    },
+
+    async listPendingForWorkspace(
+      workspaceId: WorkspaceId,
+      nowMs: number,
+    ): Promise<TaskApprovalRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approvals")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("source", "=", "workflow")
+            .where("status", "=", "pending")
+            .where((eb) =>
+              eb.or([
+                eb("due_at_ms", "is", null),
+                eb("due_at_ms", ">", nowMs),
+              ]),
             )
             .orderBy("created_at", "desc")
             .orderBy("id", "desc")

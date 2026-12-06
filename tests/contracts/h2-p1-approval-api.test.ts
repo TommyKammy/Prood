@@ -1,0 +1,571 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type {
+  AnswerApprovalRequestResponse,
+  ApprovalRequestDetailResponse,
+  CreateApprovalDelegationResponse,
+  DbDriverKind,
+  DueChangeRequestResponse,
+  ListApprovalDelegationsResponse,
+  ListApprovalRequestsResponse,
+  ListDueChangeRequestsResponse,
+  ReassignApprovalRequestResponse,
+  RevokeApprovalDelegationResponse,
+} from "@prood/contracts";
+import { openProodU01App, type ProodU01App } from "./prood-u01-app.js";
+
+const targetDb = process.env.PROOD_TEST_DB as DbDriverKind | undefined;
+if (targetDb !== "sqlite" && targetDb !== "postgres") {
+  throw new Error(
+    `PROOD_TEST_DB must be "sqlite" or "postgres" (received: ${String(targetDb)})`,
+  );
+}
+
+const cleanups: Array<() => Promise<void>> = [];
+const signal = () => new AbortController().signal;
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop();
+    if (fn) await fn();
+  }
+});
+
+async function openApp(): Promise<ProodU01App> {
+  const app = await openProodU01App({ driver: targetDb });
+  cleanups.push(() => app.close());
+  return app;
+}
+
+async function authedFetch(
+  app: ProodU01App,
+  userId: string,
+  path: string,
+  init: {
+    method?: string;
+    body?: unknown;
+    headers?: Record<string, string>;
+  } = {},
+): Promise<Response> {
+  const { cookies, headers = {} } = await app.session(userId);
+  const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+  return fetch(`${app.baseUrl}${path}`, {
+    method: init.method ?? "GET",
+    headers: {
+      ...headers,
+      cookie: cookieHeader,
+      ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
+      ...(init.headers ?? {}),
+    },
+    ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+  });
+}
+
+async function openDueChangeWithApproval(
+  app: ProodU01App,
+  requestedDueOn: string,
+  policy: { id: string; revision: number } = app.scene.policy,
+): Promise<{ operationId: string; requestId: string }> {
+  const wsQuery = `?workspaceId=${encodeURIComponent(app.scene.tenantId)}`;
+  const res = await authedFetch(
+    app,
+    app.scene.requester,
+    `/api/v1/tasks/${encodeURIComponent(app.taskRef)}/due-change-requests${wsQuery}`,
+    {
+      method: "POST",
+      body: { requestedDueOn },
+    },
+  );
+  expect(res.status).toBe(201);
+  const createdOp = (await res.json()) as DueChangeRequestResponse;
+  const createdApproval = await app.host.approvals(app.scene.tenantId).create(
+    {
+      tenantId: app.scene.tenantId,
+      operationId: createdOp.request.operationId,
+      approvalStepId: app.scene.approvalStepId,
+      occurrence: 1,
+      policyId: policy.id,
+      policyRevision: policy.revision,
+      runId: `run-${createdOp.request.operationId}`,
+      nodeId: "approve",
+    },
+    `create-${createdOp.request.operationId}`,
+    signal(),
+  );
+  expect(createdApproval.status).toBe("created");
+  return {
+    operationId: createdOp.request.operationId,
+    requestId:
+      createdApproval.status === "created" ? createdApproval.requestId : "",
+  };
+}
+
+describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
+  it("handles send-back answer over HTTP, surfaces decisionReason=returned on due-change & detail, and supports resubmission", async () => {
+    const app = await openApp();
+    const wsQuery = `?workspaceId=${encodeURIComponent(app.scene.tenantId)}`;
+    const { operationId, requestId } = await openDueChangeWithApproval(
+      app,
+      "2027-02-20",
+    );
+
+    const ansRes = await authedFetch(
+      app,
+      app.scene.approver,
+      `/api/v1/approval-requests/${encodeURIComponent(requestId)}/answer${wsQuery}`,
+      {
+        method: "POST",
+        headers: { "Idempotency-Key": "http-return-1" },
+        body: { answer: "return" },
+      },
+    );
+    expect(ansRes.status).toBe(200);
+    const ansBody = (await ansRes.json()) as AnswerApprovalRequestResponse;
+    expect(ansBody.status).toBe("accepted");
+    expect(ansBody.result).toBe("rejected");
+    expect(ansBody.reason).toBe("returned");
+    expect(ansBody.replayed).toBe(false);
+
+    // Detail endpoint exposes decisionReason: "returned"
+    const detailRes = await authedFetch(
+      app,
+      app.scene.requester,
+      `/api/v1/approval-requests/${encodeURIComponent(requestId)}${wsQuery}`,
+    );
+    expect(detailRes.status).toBe(200);
+    const detailBody = (await detailRes.json()) as ApprovalRequestDetailResponse;
+    expect(detailBody.approval.status).toBe("rejected");
+    expect(detailBody.approval.decisionReason).toBe("returned");
+    expect(detailBody.approval.receipt?.reason).toBe("returned");
+
+    // Due-change list surfaces decisionReason: "returned" while keeping status: "rejected"
+    const dueListRes = await authedFetch(
+      app,
+      app.scene.requester,
+      `/api/v1/tasks/${encodeURIComponent(app.taskRef)}/due-change-requests${wsQuery}`,
+    );
+    expect(dueListRes.status).toBe(200);
+    const dueList = (await dueListRes.json()) as ListDueChangeRequestsResponse;
+    expect(dueList.items[0]?.operationId).toBe(operationId);
+    expect(dueList.items[0]?.status).toBe("rejected");
+    expect(dueList.items[0]?.decisionReason).toBe("returned");
+
+    // Requester resubmits as a brand-new operation
+    const resubmitRes = await authedFetch(
+      app,
+      app.scene.requester,
+      `/api/v1/tasks/${encodeURIComponent(app.taskRef)}/due-change-requests${wsQuery}`,
+      {
+        method: "POST",
+        body: { requestedDueOn: "2027-02-25" },
+      },
+    );
+    expect(resubmitRes.status).toBe(201);
+    const resubmitted = (await resubmitRes.json()) as DueChangeRequestResponse;
+    expect(resubmitted.request.operationId).not.toBe(operationId);
+    expect(resubmitted.request.requestedDueOn).toBe("2027-02-25");
+  });
+
+  it("enforces admin-only scope=workspace listing and reassignment HTTP contract with idempotency and refusal codes", async () => {
+    const app = await openApp();
+    const wsQuery = `?workspaceId=${encodeURIComponent(app.scene.tenantId)}`;
+    const { admin } = await app.host.reassignment!.prepare(app.scene);
+    const { requestId } = await openDueChangeWithApproval(app, "2027-02-22");
+
+    // Invalid scope -> 400
+    const badScope = await authedFetch(
+      app,
+      admin,
+      `/api/v1/approval-requests${wsQuery}&scope=invalid`,
+    );
+    expect(badScope.status).toBe(400);
+
+    // Non-admin scope=workspace -> 403
+    const memberScope = await authedFetch(
+      app,
+      app.scene.member,
+      `/api/v1/approval-requests${wsQuery}&scope=workspace`,
+    );
+    expect(memberScope.status).toBe(403);
+
+    // Admin scope=workspace lists pending approval with assignee summaries
+    const adminScope = await authedFetch(
+      app,
+      admin,
+      `/api/v1/approval-requests${wsQuery}&scope=workspace`,
+    );
+    expect(adminScope.status).toBe(200);
+    const adminList = (await adminScope.json()) as ListApprovalRequestsResponse;
+    const item = adminList.items.find((i) => i.requestId === requestId);
+    expect(item).toBeDefined();
+    expect(item?.assignees).toHaveLength(1);
+    expect(item?.assignees?.[0]).toMatchObject({
+      userId: app.scene.approver,
+      answered: false,
+    });
+
+    const reassignPath = `/api/v1/approval-requests/${encodeURIComponent(requestId)}/reassign${wsQuery}`;
+
+    // Unauthenticated -> 401
+    expect(
+      (
+        await fetch(`${app.baseUrl}${reassignPath}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            fromUserId: app.scene.approver,
+            toUserId: app.scene.member,
+            reason: "OOO",
+          }),
+        })
+      ).status,
+    ).toBe(401);
+
+    // Non-admin -> 403
+    expect(
+      (
+        await authedFetch(app, app.scene.member, reassignPath, {
+          method: "POST",
+          body: {
+            fromUserId: app.scene.approver,
+            toUserId: app.scene.member,
+            reason: "OOO",
+          },
+        })
+      ).status,
+    ).toBe(403);
+
+    // Self-approval / already-assigned / foreign target -> 400
+    expect(
+      (
+        await authedFetch(app, admin, reassignPath, {
+          method: "POST",
+          body: {
+            fromUserId: app.scene.approver,
+            toUserId: app.scene.requester,
+            reason: "OOO",
+          },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await authedFetch(app, admin, reassignPath, {
+          method: "POST",
+          body: {
+            fromUserId: app.scene.approver,
+            toUserId: app.scene.approver,
+            reason: "OOO",
+          },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await authedFetch(app, admin, reassignPath, {
+          method: "POST",
+          body: {
+            fromUserId: app.scene.approver,
+            toUserId: app.scene.foreign.user,
+            reason: "OOO",
+          },
+        })
+      ).status,
+    ).toBe(400);
+
+    // Valid reassignment + idempotent replay + conflict on same key
+    const moveRes = await authedFetch(app, admin, reassignPath, {
+      method: "POST",
+      headers: { "Idempotency-Key": "http-reassign-1" },
+      body: {
+        fromUserId: app.scene.approver,
+        toUserId: app.scene.member,
+        reason: "Approver out of office",
+      },
+    });
+    expect(moveRes.status).toBe(200);
+    expect((await moveRes.json()) as ReassignApprovalRequestResponse).toEqual({
+      contractVersion: 1,
+      status: "moved",
+      replayed: false,
+      requestId,
+      fromUserId: app.scene.approver,
+      toUserId: app.scene.member,
+    });
+
+    const replayRes = await authedFetch(app, admin, reassignPath, {
+      method: "POST",
+      headers: { "Idempotency-Key": "http-reassign-1" },
+      body: {
+        fromUserId: app.scene.approver,
+        toUserId: app.scene.member,
+        reason: "Approver out of office",
+      },
+    });
+    expect(replayRes.status).toBe(200);
+    expect(((await replayRes.json()) as ReassignApprovalRequestResponse).replayed).toBe(
+      true,
+    );
+
+    const conflictRes = await authedFetch(app, admin, reassignPath, {
+      method: "POST",
+      headers: { "Idempotency-Key": "http-reassign-1" },
+      body: {
+        fromUserId: app.scene.approver,
+        toUserId: app.scene.secondApprover,
+        reason: "Different target",
+      },
+    });
+    expect(conflictRes.status).toBe(409);
+
+    // New assignee sees it and approves; old assignee does not see it
+    const oldList = (await (
+      await authedFetch(app, app.scene.approver, `/api/v1/approval-requests${wsQuery}`)
+    ).json()) as ListApprovalRequestsResponse;
+    expect(oldList.items.some((i) => i.requestId === requestId)).toBe(false);
+
+    const newList = (await (
+      await authedFetch(app, app.scene.member, `/api/v1/approval-requests${wsQuery}`)
+    ).json()) as ListApprovalRequestsResponse;
+    expect(newList.items.some((i) => i.requestId === requestId)).toBe(true);
+
+    const approveRes = await authedFetch(
+      app,
+      app.scene.member,
+      `/api/v1/approval-requests/${encodeURIComponent(requestId)}/answer${wsQuery}`,
+      {
+        method: "POST",
+        body: { answer: "approve" },
+      },
+    );
+    expect(approveRes.status).toBe(200);
+
+    // Reassigning a closed approval returns 409
+    const closedMove = await authedFetch(app, admin, reassignPath, {
+      method: "POST",
+      body: {
+        fromUserId: app.scene.member,
+        toUserId: app.scene.secondApprover,
+        reason: "Too late",
+      },
+    });
+    expect(closedMove.status).toBe(409);
+  });
+
+  it("supports approval delegation CRUD, delegated pending list/detail/answer, and revocation over HTTP", async () => {
+    const app = await openApp();
+    const wsQuery = `?workspaceId=${encodeURIComponent(app.scene.tenantId)}`;
+    const delPath = `/api/v1/approval-delegations${wsQuery}`;
+    const nowMs = app.host.clock.now();
+    const startsAt = new Date(nowMs - 60_000).toISOString();
+    const endsAt = new Date(nowMs + 3_600_000).toISOString();
+
+    // Unauthenticated -> 401
+    expect((await fetch(`${app.baseUrl}${delPath}`)).status).toBe(401);
+
+    // Foreign tenant user -> 404 on list, 403 on create
+    expect(
+      (await authedFetch(app, app.scene.foreign.user, delPath)).status,
+    ).toBe(404);
+
+    // Validation: self, foreign target, >365 days, invalid range -> 400
+    expect(
+      (
+        await authedFetch(app, app.scene.approver, delPath, {
+          method: "POST",
+          body: { toUserId: app.scene.approver, startsAt, endsAt },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await authedFetch(app, app.scene.approver, delPath, {
+          method: "POST",
+          body: { toUserId: app.scene.foreign.user, startsAt, endsAt },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await authedFetch(app, app.scene.approver, delPath, {
+          method: "POST",
+          body: {
+            toUserId: app.scene.member,
+            startsAt,
+            endsAt: new Date(nowMs + 400 * 86_400_000).toISOString(),
+          },
+        })
+      ).status,
+    ).toBe(400);
+    // Out-of-JS-Date-range numeric timestamps must be rejected before persistence
+    expect(
+      (
+        await authedFetch(app, app.scene.approver, delPath, {
+          method: "POST",
+          body: {
+            toUserId: app.scene.member,
+            startsAt: 8_640_000_000_000_001,
+            endsAt: 8_640_000_000_000_002,
+          },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await authedFetch(app, app.scene.approver, delPath, {
+          method: "POST",
+          body: {
+            toUserId: app.scene.member,
+            startsAt: -8_640_000_000_000_001,
+            endsAt: -8_640_000_000_000_000,
+          },
+        })
+      ).status,
+    ).toBe(400);
+    const listAfterInvalid = await authedFetch(app, app.scene.approver, delPath);
+    expect(listAfterInvalid.status).toBe(200);
+    const emptyList =
+      (await listAfterInvalid.json()) as ListApprovalDelegationsResponse;
+    expect(emptyList.granted).toHaveLength(0);
+    expect(emptyList.received).toHaveLength(0);
+
+    // Create delegation (201) + idempotent replay (200) + conflict (409)
+    const createRes = await authedFetch(app, app.scene.approver, delPath, {
+      method: "POST",
+      headers: { "Idempotency-Key": "http-del-1" },
+      body: { toUserId: app.scene.member, startsAt, endsAt },
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as CreateApprovalDelegationResponse;
+    expect(created.replayed).toBe(false);
+    expect(created.delegation.status).toBe("active");
+    expect(created.delegation.fromUserId).toBe(app.scene.approver);
+    expect(created.delegation.toUserId).toBe(app.scene.member);
+
+    const replayRes = await authedFetch(app, app.scene.approver, delPath, {
+      method: "POST",
+      headers: { "Idempotency-Key": "http-del-1" },
+      body: { toUserId: app.scene.member, startsAt, endsAt },
+    });
+    expect(replayRes.status).toBe(200);
+    expect(
+      ((await replayRes.json()) as CreateApprovalDelegationResponse).replayed,
+    ).toBe(true);
+
+    const conflictRes = await authedFetch(app, app.scene.approver, delPath, {
+      method: "POST",
+      headers: { "Idempotency-Key": "http-del-1" },
+      body: {
+        toUserId: app.scene.member,
+        startsAt,
+        endsAt: new Date(nowMs + 7_200_000).toISOString(),
+      },
+    });
+    expect(conflictRes.status).toBe(409);
+
+    // Granted vs received lists
+    const approverList = (await (
+      await authedFetch(app, app.scene.approver, delPath)
+    ).json()) as ListApprovalDelegationsResponse;
+    expect(approverList.granted).toHaveLength(1);
+    expect(approverList.received).toHaveLength(0);
+
+    const memberList = (await (
+      await authedFetch(app, app.scene.member, delPath)
+    ).json()) as ListApprovalDelegationsResponse;
+    expect(memberList.granted).toHaveLength(0);
+    expect(memberList.received).toHaveLength(1);
+
+    // Delegate sees pending approval assigned to approver with onBehalfOf metadata
+    const { requestId } = await openDueChangeWithApproval(app, "2027-02-28");
+    const pendingRes = await authedFetch(
+      app,
+      app.scene.member,
+      `/api/v1/approval-requests${wsQuery}`,
+    );
+    expect(pendingRes.status).toBe(200);
+    const pendingBody = (await pendingRes.json()) as ListApprovalRequestsResponse;
+    const delegatedItem = pendingBody.items.find(
+      (entry) => entry.requestId === requestId,
+    );
+    expect(delegatedItem).toBeDefined();
+    expect(delegatedItem?.onBehalfOfUserId).toBe(app.scene.approver);
+    expect(delegatedItem?.onBehalfOfName).toBeTruthy();
+
+    // Delegate can inspect detail and answer with onBehalfOfUserId
+    const detailRes = await authedFetch(
+      app,
+      app.scene.member,
+      `/api/v1/approval-requests/${encodeURIComponent(requestId)}${wsQuery}`,
+    );
+    expect(detailRes.status).toBe(200);
+
+    const answerRes = await authedFetch(
+      app,
+      app.scene.member,
+      `/api/v1/approval-requests/${encodeURIComponent(requestId)}/answer${wsQuery}`,
+      {
+        method: "POST",
+        body: {
+          answer: "approve",
+          onBehalfOfUserId: app.scene.approver,
+        },
+      },
+    );
+    expect(answerRes.status).toBe(200);
+    const receipt = await app.host.receipt(app.scene.tenantId, requestId);
+    expect(receipt?.decisions).toEqual([
+      {
+        actor: app.scene.member,
+        answer: "approve",
+        onBehalfOf: app.scene.approver,
+      },
+    ]);
+
+    // Non-owner cannot revoke -> 403; owner revokes -> 200 (and idempotent replay)
+    const revokePath = `/api/v1/approval-delegations/${encodeURIComponent(created.delegation.id)}${wsQuery}`;
+    expect(
+      (await authedFetch(app, app.scene.member, revokePath, { method: "DELETE" }))
+        .status,
+    ).toBe(403);
+
+    const revokeRes = await authedFetch(app, app.scene.approver, revokePath, {
+      method: "DELETE",
+    });
+    expect(revokeRes.status).toBe(200);
+    expect((await revokeRes.json()) as RevokeApprovalDelegationResponse).toEqual({
+      contractVersion: 1,
+      delegationId: created.delegation.id,
+      status: "revoked",
+      replayed: false,
+    });
+
+    const revokeReplay = await authedFetch(app, app.scene.approver, revokePath, {
+      method: "DELETE",
+    });
+    expect(revokeReplay.status).toBe(200);
+    expect(
+      ((await revokeReplay.json()) as RevokeApprovalDelegationResponse).replayed,
+    ).toBe(true);
+
+    // After revocation, a new approval for approver is no longer visible to member
+    const { requestId: nextReqId } = await openDueChangeWithApproval(
+      app,
+      "2027-03-05",
+    );
+    const afterList = (await (
+      await authedFetch(app, app.scene.member, `/api/v1/approval-requests${wsQuery}`)
+    ).json()) as ListApprovalRequestsResponse;
+    expect(afterList.items.some((entry) => entry.requestId === nextReqId)).toBe(
+      false,
+    );
+    expect(
+      (
+        await authedFetch(
+          app,
+          app.scene.member,
+          `/api/v1/approval-requests/${encodeURIComponent(nextReqId)}${wsQuery}`,
+        )
+      ).status,
+    ).toBe(403);
+  });
+});

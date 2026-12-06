@@ -973,6 +973,7 @@ export class ShellWorkspaceRuntime {
             this.wbMod.renderWorkbenchView({
               mode: this.activeView,
               workspaceId: this.activeWorkspaceId,
+              workspaceRole: activeMembership?.role ?? null,
               userId: user.id,
               i18n: this.host.i18n,
               onOpenTask: (taskId) => void this.openTaskPane(taskId),
@@ -2719,6 +2720,15 @@ export class ShellWorkspaceRuntime {
 
   private switchView(view: ShellView): void {
     if (this.activeView === view && this.activeCustomViewTabId === null) return;
+    const reusingWorkbench =
+      isWorkbenchView(view) &&
+      this.activeWorkspaceId !== null &&
+      (this.wbMod?.hasWorkbenchView(
+        view,
+        this.activeWorkspaceId,
+        this.host.sessionProfile?.user.id ?? null,
+      ) ??
+        false);
     this.noteNavigationSeq += 1;
     this.activeView = view;
     this.activeCustomViewTabId = null;
@@ -2727,6 +2737,9 @@ export class ShellWorkspaceRuntime {
     this.syncUrlState();
     this.syncRealtime();
     this.render();
+    if (reusingWorkbench) {
+      this.wbMod?.refreshWorkbenchView();
+    }
     if (view === "audit") {
       void this.ensureAuditViewer(true);
     }
