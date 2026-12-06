@@ -143,6 +143,9 @@ export class TaskPaneController {
   private expanded = false;
   private moreMenuOpen = false;
   private moreMenuCleanup: (() => void) | null = null;
+  private sectionsLoadedFor: ProjectId | null = null;
+  private sectionsLoadingFor: ProjectId | null = null;
+  private sectionsLoadSeq = 0;
   private destroyed = false;
 
   private readonly dependenciesSection: TaskPaneDependenciesSection;
@@ -907,6 +910,41 @@ export class TaskPaneController {
     this.populateSectionSelect(this.fields.section, selected);
   }
 
+  private ensureSectionsLoaded(): void {
+    const loader = this.opts.loadSections;
+    if (!loader || this.destroyed || this.deleted) return;
+    const projectId = this.project.id;
+    if (
+      this.sectionsLoadedFor === projectId ||
+      this.sectionsLoadingFor === projectId
+    ) {
+      return;
+    }
+    this.sectionsLoadingFor = projectId;
+    const seq = ++this.sectionsLoadSeq;
+    void loader(projectId).then(
+      () => {
+        if (this.sectionsLoadingFor === projectId) {
+          this.sectionsLoadingFor = null;
+        }
+        if (
+          this.destroyed ||
+          seq !== this.sectionsLoadSeq ||
+          this.project.id !== projectId
+        ) {
+          return;
+        }
+        this.sectionsLoadedFor = projectId;
+        this.refreshSections();
+      },
+      () => {
+        if (this.sectionsLoadingFor === projectId) {
+          this.sectionsLoadingFor = null;
+        }
+      },
+    );
+  }
+
   private markDirty(): void {
     this.editSeq += 1;
     if (!this.draftDirty) {
@@ -1644,6 +1682,7 @@ export class TaskPaneController {
     this.commentsSection.renderActionsHost();
     this.commentsSection.attachSlot();
     void this.populateAssignees();
+    this.ensureSectionsLoaded();
   }
 
   private renderMoveForm(): HTMLFormElement {

@@ -419,4 +419,124 @@ describe("Stage 4.5 PR 32: Task Detail overhaul", () => {
 
     pane.destroy();
   });
+
+  it("loads sections for a task's effective project when opened across projects", async () => {
+    const win = installDom();
+    const activeProject = makeProject();
+    const otherPrjId = "prj_00000000000000000000000002" as ProjectId;
+    const otherProject: ProjectDto = {
+      ...activeProject,
+      id: otherPrjId,
+      name: "Other Project",
+    };
+    const remoteSec = "sec_00000000000000000000000009" as SectionId;
+    const remoteTask = makeTask({
+      id: "tsk_00000000000000000000000009" as TaskPublicId,
+      projectId: otherPrjId,
+      effectiveProjectId: otherPrjId,
+      sectionId: remoteSec,
+      title: "Cross-project Inbox task",
+    });
+    const sectionsCache = new Map<ProjectId, ProjectSectionDto[]>();
+    const loadSections = vi.fn(async (pid: ProjectId) => {
+      if (pid !== otherPrjId) return [];
+      const list: ProjectSectionDto[] = [
+        {
+          id: remoteSec,
+          workspaceId: wksId,
+          projectId: otherPrjId,
+          name: "Remote Sprint",
+          sortOrder: "a",
+          version: 1,
+          createdBy: usrId,
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        },
+      ];
+      sectionsCache.set(pid, list);
+      return list;
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        if (url.pathname === `/api/v1/tasks/${remoteTask.id}`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, task: remoteTask });
+        }
+        if (url.pathname === `/api/v1/projects/${otherPrjId}/tasks`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, tasks: [remoteTask] });
+        }
+        if (url.pathname === `/api/v1/projects/${otherPrjId}/members`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, members: [] });
+        }
+        if (url.pathname === `/api/v1/tasks/${remoteTask.id}/attachments`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, attachments: [] });
+        }
+        if (url.pathname === `/api/v1/tasks/${remoteTask.id}/dependencies`) {
+          return jsonRes({
+            contractVersion: CONTRACT_VERSION,
+            blockers: [],
+            blocking: [],
+          });
+        }
+        if (url.pathname === `/api/v1/tasks/${remoteTask.id}/approvals`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, approvals: [] });
+        }
+        if (url.pathname === `/api/v1/tasks/${remoteTask.id}/due-change-requests`) {
+          return jsonRes({ contractVersion: CONTRACT_VERSION, items: [] });
+        }
+        if (url.pathname === `/api/v1/tasks/${remoteTask.id}/timeline`) {
+          return jsonRes({
+            contractVersion: CONTRACT_VERSION,
+            page: {
+              scope: {
+                tenantId: wksId,
+                subject: { type: "task", id: remoteTask.id },
+              },
+              viewId: "view_001",
+              accessVersion: "v1:prj:admin:m:d0:0",
+              entries: [],
+              nextCursor: null,
+              capabilities: {
+                commentAudiences: ["participants"],
+                maxCommentBytes: 16384,
+              },
+            },
+          });
+        }
+        return jsonRes({}, 404);
+      }),
+    );
+
+    const pane = new TaskPaneController({
+      taskId: remoteTask.id,
+      project: activeProject,
+      projects: [activeProject, otherProject],
+      getSections: (pid) => sectionsCache.get(pid) ?? [],
+      loadSections,
+      i18n: createI18n(),
+      canWrite: true,
+      currentUserId: usrId,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(pane.element);
+
+    await vi.waitFor(() => {
+      const sel = pane.element.querySelector<HTMLSelectElement>(
+        "[data-task-pane-section]",
+      );
+      expect(loadSections).toHaveBeenCalledWith(otherPrjId);
+      expect(sel?.options.length).toBe(2);
+      expect(sel?.options[1]?.textContent).toBe("Remote Sprint");
+      expect(sel?.value).toBe(remoteSec);
+    });
+
+    pane.destroy();
+  });
 });
