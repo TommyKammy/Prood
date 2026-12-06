@@ -2244,8 +2244,14 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           updatedAt: string;
         }> = [];
 
-        if (scopedProjectIds.length > 0) {
-          let visibleTaskCount = 0;
+        const collectVisibleTasksForQuery = async (
+          searchQuery: string,
+          searchQueryNorm: string,
+        ): Promise<Array<{ task: TaskRecord; projectId: ProjectId }>> => {
+          if (scopedProjectIds.length === 0) {
+            return [];
+          }
+          const matched: Array<{ task: TaskRecord; projectId: ProjectId }> = [];
           let taskCursor:
             | { updatedAt: string; id: TaskPublicId; matchRank: number }
             | undefined;
@@ -2254,13 +2260,13 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
 
           for (
             let page = 0;
-            page < maxTaskPages && visibleTaskCount < MAX_SEARCH_CANDIDATES;
+            page < maxTaskPages && matched.length < MAX_SEARCH_CANDIDATES;
             page += 1
           ) {
             const rawTasks: TaskRecord[] = await repos.tasks.searchInWorkspace({
               workspaceId,
               allowedProjectIds: scopedProjectIds,
-              query,
+              query: searchQuery,
               limit: pageSize,
               orderByMatchRank: true,
               ...(taskCursor ? { before: taskCursor } : {}),
@@ -2269,7 +2275,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
               break;
             }
             for (const task of rawTasks) {
-              if (visibleTaskCount >= MAX_SEARCH_CANDIDATES) {
+              if (matched.length >= MAX_SEARCH_CANDIDATES) {
                 break;
               }
               if (task.deletedAt !== null || task.workspaceId !== workspaceId) {
@@ -2283,20 +2289,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
               ) {
                 continue;
               }
-              citations.push({
-                entityType: "task",
-                id: task.id,
-                projectId: effective.project.id,
-                title: sanitizeAiText(task.title, 200),
-                excerpt: sanitizeAiText(task.description || task.title, 600),
-                matchRank: computeSearchCandidateRank(
-                  task.title,
-                  task.description,
-                  queryNorm,
-                ),
-                updatedAt: task.updatedAt,
-              });
-              visibleTaskCount += 1;
+              matched.push({ task, projectId: effective.project.id });
             }
             if (rawTasks.length < pageSize) {
               break;
@@ -2304,11 +2297,11 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             const last = rawTasks[rawTasks.length - 1]!;
             const lastTitleNorm = normalizeSearchText(last.title);
             const lastMatchRank =
-              lastTitleNorm === queryNorm
+              lastTitleNorm === searchQueryNorm
                 ? 0
-                : lastTitleNorm.startsWith(queryNorm)
+                : lastTitleNorm.startsWith(searchQueryNorm)
                   ? 1
-                  : lastTitleNorm.includes(queryNorm)
+                  : lastTitleNorm.includes(searchQueryNorm)
                     ? 2
                     : 3;
             taskCursor = {
@@ -2317,6 +2310,26 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
               matchRank: lastMatchRank,
             };
           }
+          return matched;
+        };
+
+        for (const { task, projectId: effectiveProjectId } of await collectVisibleTasksForQuery(
+          query,
+          queryNorm,
+        )) {
+          citations.push({
+            entityType: "task",
+            id: task.id,
+            projectId: effectiveProjectId,
+            title: sanitizeAiText(task.title, 200),
+            excerpt: sanitizeAiText(task.description || task.title, 600),
+            matchRank: computeSearchCandidateRank(
+              task.title,
+              task.description,
+              queryNorm,
+            ),
+            updatedAt: task.updatedAt,
+          });
         }
 
         const rawNotes: NoteRecord[] = await repos.notes.searchVisible({
@@ -2372,48 +2385,31 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
               }
             >();
             for (const term of fallbackTerms) {
-              if (scopedProjectIds.length > 0) {
-                const tokenTasks = await repos.tasks.searchInWorkspace({
-                  workspaceId,
-                  allowedProjectIds: scopedProjectIds,
-                  query: term,
-                  limit: MAX_SEARCH_CANDIDATES,
-                  orderByMatchRank: true,
-                });
-                for (const task of tokenTasks) {
-                  if (task.deletedAt !== null || task.workspaceId !== workspaceId) {
-                    continue;
-                  }
-                  const effective = await resolveTaskEffectiveProject(repos, task);
-                  if (
-                    !effective ||
-                    !readableProjectIdSet.has(effective.project.id) ||
-                    (projectId !== null && effective.project.id !== projectId)
-                  ) {
-                    continue;
-                  }
-                  const key = `task:${task.id}`;
-                  const rank = computeSearchCandidateRank(
-                    task.title,
-                    task.description,
-                    term,
-                  );
-                  const prev = byKey.get(key);
-                  if (prev) {
-                    prev.matchedTerms += 1;
-                    prev.bestTermRank = Math.min(prev.bestTermRank, rank);
-                  } else {
-                    byKey.set(key, {
-                      entityType: "task",
-                      id: task.id,
-                      projectId: effective.project.id,
-                      title: sanitizeAiText(task.title, 200),
-                      excerpt: sanitizeAiText(task.description || task.title, 600),
-                      bestTermRank: rank,
-                      matchedTerms: 1,
-                      updatedAt: task.updatedAt,
-                    });
-                  }
+              for (const {
+                task,
+                projectId: effectiveProjectId,
+              } of await collectVisibleTasksForQuery(term, term)) {
+                const key = `task:${task.id}`;
+                const rank = computeSearchCandidateRank(
+                  task.title,
+                  task.description,
+                  term,
+                );
+                const prev = byKey.get(key);
+                if (prev) {
+                  prev.matchedTerms += 1;
+                  prev.bestTermRank = Math.min(prev.bestTermRank, rank);
+                } else {
+                  byKey.set(key, {
+                    entityType: "task",
+                    id: task.id,
+                    projectId: effectiveProjectId,
+                    title: sanitizeAiText(task.title, 200),
+                    excerpt: sanitizeAiText(task.description || task.title, 600),
+                    bestTermRank: rank,
+                    matchedTerms: 1,
+                    updatedAt: task.updatedAt,
+                  });
                 }
               }
 

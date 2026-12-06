@@ -560,7 +560,7 @@ describe(`Stage 4 Hardening Part 3 Contracts (${targetDb})`, () => {
       clock,
       realtimeHub: createRealtimeHub(),
     });
-    for (let i = 3; i <= 50; i += 1) {
+    for (let i = 3; i <= 49; i += 1) {
       const res = await work.createScheduledJob(fx.adminActor, fx.projectId, {
         name: `Sched ${i}`,
         kind: "due_reminder",
@@ -568,6 +568,29 @@ describe(`Stage 4 Hardening Part 3 Contracts (${targetDb})`, () => {
         config: { triggerKinds: ["due_today"] },
       });
       expect(res.ok).toBe(true);
+    }
+    // Concurrent creates at count 49 must serialize via FOR UPDATE so total stays <= 50
+    const [raceA, raceB] = await Promise.all([
+      work.createScheduledJob(fx.adminActor, fx.projectId, {
+        name: "Sched 50A",
+        kind: "due_reminder",
+        cronExpr: "0 9 * * *",
+        config: { triggerKinds: ["due_today"] },
+      }),
+      work.createScheduledJob(fx.adminActor, fx.projectId, {
+        name: "Sched 50B",
+        kind: "due_reminder",
+        cronExpr: "0 9 * * *",
+        config: { triggerKinds: ["due_today"] },
+      }),
+    ]);
+    const raceResults = [raceA, raceB];
+    expect(raceResults.filter((r) => r.ok)).toHaveLength(1);
+    const rejectedRace = raceResults.find((r) => !r.ok);
+    expect(rejectedRace).toBeDefined();
+    if (rejectedRace && !rejectedRace.ok) {
+      expect(rejectedRace.status).toBe(409);
+      expect(rejectedRace.code).toBe("CONFLICT");
     }
     const overCap = await work.createScheduledJob(fx.adminActor, fx.projectId, {
       name: "Sched 51",
@@ -638,6 +661,21 @@ describe(`Stage 4 Hardening Part 3 Contracts (${targetDb})`, () => {
     expect(bothTask.ok && singleTask.ok && secretTask.ok).toBe(true);
     if (!bothTask.ok || !singleTask.ok || !secretTask.ok) return;
 
+    // Seed 12 inherited subtasks (project_id IS NULL) under the private task that
+    // match "billing" and "timeout" directly, ensuring token fallback paginates past them.
+    const secretSubtaskIds: string[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      const sub = await work.createTask(fx.adminActor, fx.privateProjectId, {
+        parentTaskId: (secretTask.data as TaskResponse).task.id,
+        title: i % 2 === 0 ? `billing private sub ${i}` : `timeout private sub ${i}`,
+        statusId: fx.privTodoId,
+      });
+      expect(sub.ok).toBe(true);
+      if (sub.ok) {
+        secretSubtaskIds.push((sub.data as TaskResponse).task.id);
+      }
+    }
+
     // Member searches multi-word natural-language query where exact phrase doesn't exist
     const searchRes = await ai.generateSearchAssist(
       fx.memberActor,
@@ -655,10 +693,13 @@ describe(`Stage 4 Hardening Part 3 Contracts (${targetDb})`, () => {
       id: string;
     }>;
     const citationIds = rawCitations.map((c) => c.id);
-    // Multi-term match ranked first, single-term match included, private task strictly excluded
+    // Multi-term match ranked first, single-term match included, private task & subtasks strictly excluded
     expect(citationIds[0]).toBe((bothTask.data as TaskResponse).task.id);
     expect(citationIds).toContain((singleTask.data as TaskResponse).task.id);
     expect(citationIds).not.toContain((secretTask.data as TaskResponse).task.id);
+    for (const subId of secretSubtaskIds) {
+      expect(citationIds).not.toContain(subId);
+    }
 
     // Non-matching multi-word query still short-circuits with 0 LLM calls
     const beforeEmptyCalls = mockLlm.callCount;
