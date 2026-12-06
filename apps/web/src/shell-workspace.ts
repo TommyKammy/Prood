@@ -226,6 +226,8 @@ export class ShellWorkspaceRuntime {
   private wbMod: typeof import("./workbench-view.js") | null = null;
   private taskPane: TaskPaneController | null = null;
   private taskPaneTaskId: TaskPublicId | null = null;
+  private taskPaneReturnFocusTaskId: TaskPublicId | null = null;
+  private taskPaneReturnFocusEl: HTMLElement | null = null;
   private emptyViewMod: typeof import("./empty-workspace-view.js") | null = null;
   private sidebarMod: typeof import("./project-sidebar.js") | null = null;
   private readonly lazyLoads = new Map<string, Promise<void>>();
@@ -1732,13 +1734,14 @@ export class ShellWorkspaceRuntime {
     ) {
       return;
     }
-    this.disposeTaskPane();
+    this.disposeTaskPane(true);
     this.taskPane = new mod.TaskPaneController({
       taskId,
       project,
       projects: this.projects,
       getProjects: () => this.projects,
       getTasks: () => this.tasks,
+      getSections: (pid) => (this.sectionsLoadedFor === pid ? this.sections : []),
       i18n: this.host.i18n,
       canWrite: project.myRole !== "viewer",
       currentUserId: this.host.sessionProfile?.user.id ?? null,
@@ -1763,11 +1766,15 @@ export class ShellWorkspaceRuntime {
     this.host.appendChild(this.taskPane.element);
   }
 
-  private disposeTaskPane(): void {
+  private disposeTaskPane(preserveFocusReturn = false): void {
     this.guard.bumpOp("taskPane");
     this.taskPane?.destroy();
     this.taskPane = null;
     this.taskPaneTaskId = null;
+    if (!preserveFocusReturn) {
+      this.taskPaneReturnFocusTaskId = null;
+      this.taskPaneReturnFocusEl = null;
+    }
   }
 
   async openTaskPane(taskId: TaskPublicId): Promise<void> {
@@ -1778,6 +1785,17 @@ export class ShellWorkspaceRuntime {
     ) {
       return;
     }
+    if (!this.taskPane) {
+      this.taskPaneReturnFocusTaskId = taskId;
+      const active =
+        typeof document !== "undefined" ? document.activeElement : null;
+      this.taskPaneReturnFocusEl =
+        typeof HTMLElement !== "undefined" &&
+        active instanceof HTMLElement &&
+        !active.closest("[data-task-pane]")
+          ? active
+          : null;
+    }
     if (this.activeTaskId !== taskId) {
       this.activeTaskId = taskId;
       this.syncUrlState();
@@ -1786,13 +1804,35 @@ export class ShellWorkspaceRuntime {
     await this.ensureTaskPane(taskId);
   }
 
+  private restoreTaskPaneFocus(
+    returnTaskId: TaskPublicId | null,
+    returnEl: HTMLElement | null,
+  ): void {
+    if (typeof document === "undefined") return;
+    if (returnTaskId) {
+      const originTarget = this.host.querySelector<HTMLElement>(
+        `[data-task-row="${returnTaskId}"], [data-board-card="${returnTaskId}"]`,
+      );
+      if (originTarget && originTarget.tabIndex >= 0) {
+        originTarget.focus();
+        return;
+      }
+    }
+    if (returnEl && returnEl.isConnected && !returnEl.hasAttribute("disabled")) {
+      returnEl.focus();
+    }
+  }
+
   private closeTaskPane(): void {
+    const returnTaskId = this.taskPaneReturnFocusTaskId ?? this.activeTaskId;
+    const returnEl = this.taskPaneReturnFocusEl;
     this.disposeTaskPane();
     if (this.activeTaskId) {
       this.activeTaskId = null;
       this.syncUrlState();
       this.render();
     }
+    this.restoreTaskPaneFocus(returnTaskId, returnEl);
   }
 
   private getNavigableTasks(): readonly TaskDto[] {
@@ -2570,6 +2610,7 @@ export class ShellWorkspaceRuntime {
       );
       this.sectionsLoadedFor = projectId;
       this.sectionsLoadError = "";
+      this.taskPane?.refreshSections?.();
     } else {
       if (this.sectionsLoadedFor !== projectId) {
         this.sections = [];
