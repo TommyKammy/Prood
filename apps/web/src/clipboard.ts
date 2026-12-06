@@ -83,6 +83,27 @@ function showCopyFeedback(
 }
 
 /**
+ * Copies plain text via Clipboard API when available, falling back to
+ * `document.execCommand("copy")`. Returns `true` only if copying succeeded.
+ */
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === "function"
+    ) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+    return legacyCopy(text);
+  } catch {
+    return legacyCopy(text);
+  }
+}
+
+/**
  * Copies text from a target element referenced by `commandfor` to the clipboard
  * and updates accessible status feedback without disabling the copy trigger.
  */
@@ -100,21 +121,7 @@ export async function copyFromTarget(
     return false;
   }
 
-  let succeeded = false;
-  try {
-    if (
-      typeof navigator !== "undefined" &&
-      navigator.clipboard &&
-      typeof navigator.clipboard.writeText === "function"
-    ) {
-      await navigator.clipboard.writeText(text);
-      succeeded = true;
-    } else {
-      succeeded = legacyCopy(text);
-    }
-  } catch {
-    succeeded = legacyCopy(text);
-  }
+  const succeeded = await copyTextToClipboard(text);
 
   showCopyFeedback(button, succeeded, labels);
   return succeeded;

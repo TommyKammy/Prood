@@ -1,5 +1,5 @@
-import type { ProjectDto, TaskDto } from "@prood/contracts";
-import type { TaskPublicId, UserId } from "@prood/domain";
+import type { ProjectDto, ProjectSectionDto, TaskDto } from "@prood/contracts";
+import type { ProjectId, TaskPublicId, UserId } from "@prood/domain";
 import type { I18nInstance, MessageKey } from "../i18n/messages.js";
 
 /** Structural handle to the lazily loaded `@prood/feature-task-timeline/browser` view. */
@@ -34,6 +34,11 @@ export interface TaskPaneOptions {
   projects: ProjectDto[];
   getProjects?: () => ProjectDto[];
   getTasks?: () => readonly TaskDto[];
+  getSections?: (projectId: ProjectId) => readonly ProjectSectionDto[];
+  loadSections?: (
+    projectId: ProjectId,
+    force?: boolean,
+  ) => Promise<readonly ProjectSectionDto[]>;
   i18n: I18nInstance;
   canWrite: boolean;
   currentUserId?: UserId | null;

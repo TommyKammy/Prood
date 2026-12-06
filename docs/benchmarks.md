@@ -164,3 +164,48 @@ Verified across **SQLite** and **PostgreSQL 16 / 18** before entering Stage 4.5 
 | Draflow Conformance Kit 0.4.0 (`p1-01-draflow-conformance.test.ts`) | 66/66 passed, 0 skipped (both DBs) | **66/66 passed, 0 skipped** (SQLite & PostgreSQL) |
 | SSE 50-connection live write p95 (`db-sla`) | `<= 50 ms` | **~8.95 ms** (PostgreSQL) / **< 10 ms** (SQLite) |
 | Longitudinal Stage 4 chain + DR replay + total outage isolation | Zero duplicates, zero unauthorized leakage, 100% core uptime | **Pass** (`tests/contracts/stage4-27-exit-verification.test.ts` + live `tests/integration/stage4-exit/stage4-exit-live.test.ts` against real Retraced, real Mailpit SMTP, and real OpenAI-compatible HTTP server) |
+
+---
+
+### Stage 4.5 Exit Verification Evidence (PR 32, Schema v34)
+
+Measured on 2026-12-07 (Apple M3 Ultra, macOS arm64, Node.js v22.23.0, schema `v34`) after `pnpm build` via `pnpm measure:shell`, `node scripts/bench-stage45.mjs`, `pnpm test:db:sqlite`, and Playwright Chromium E2E:
+
+#### 1. Concept A "Quiet Precision" Eager Shell Critical-Path Transfer
+
+| Asset | Raw (B) | Gzip-9 (B) | Brotli-11 (B) |
+|---|---:|---:|---:|
+| `index.html` | 372 | 251 | 157 |
+| `assets/shell-NYEACLRZ.js` | 6,192 | 1,929 | 1,698 |
+| Eager chunks (4 chunks, incl. `src/i18n/shell-en.ts` = 1,284 B) | 4,371 | 2,228 | 1,932 |
+| `assets/shell-3I3FEM77.css` | 5,244 | 1,694 | 1,402 |
+| **TOTAL** | **16,179** | **6,102** | **5,189** |
+
+- **Stage 3/4.5 Target (`<= 12,288 B` gzip)**: **PASS** (`6,102 B`, `6,186 B` headroom; Brotli `5,189 B`).
+- **Hard Gate (`<= 16,384 B` gzip)**: **PASS**.
+- `task-list`, `task-board`, `task-pane` (+ `task-pane/*` submodules), `project-view-tabs`, `search-dialog`, `dashboard`, `knowledge`, `timeline`, `automation`, and `audit-viewer` remain dynamically loaded outside the eager shell graph (`pnpm check:boundaries` 0 violations).
+
+#### 2. Fixed 1,000-Task + 20-Section Stage 4.5 Benchmark & SSE SLA
+
+Dataset: **2 workspaces**, **4 projects** (general + development, workspace + private visibility), **20 sections** (5/project), **1,000 tasks** (250/project distributed across sections).
+
+| Metric | SQLite (Local WAL) | PostgreSQL | Status / Notes |
+|---|---|---|---|
+| Initial Section + List read — Cold (250 tasks + 5 sections, fresh DB handle) | `3.34 ms` | `NOT RUN` locally | Verified via `scripts/bench-stage45.mjs` |
+| Initial Section + List HTTP (`GET /tasks` + `GET /sections`, `n = 30`, p50 / p95) | `4.60 ms` / `8.09 ms` | `NOT RUN` locally | Includes cookies + JSON serialization |
+| Cross-section task reorder (`POST /tasks/:id/reorder`, `n = 20`, p50 / p95) | `3.07 ms` / `4.56 ms` | `NOT RUN` locally | Atomic fractional-index move across sections |
+| Bulk edit 50 tasks (`POST /tasks/bulk` `setSection`, `n = 5`, p50 / p95) | `6.75 ms` / `6.84 ms` | `NOT RUN` locally | Single transactional batch with idempotency key |
+| SSE 50-connection live write tx (`db-sla`, p50 / p95) | `1.26 ms` / **`3.09 ms`** | CI verified (`postgres 16` / `18`) | **PASS** (`13a` SLA `<= 50 ms` p95; e2e p95 `3.71 ms`) |
+
+#### 3. Verification Matrix & Unverified Scope (`ARC-08` / `ENG-04`)
+
+| Suite / Scope | SQLite | PostgreSQL 16 / 18 | Notes |
+|---|---|---|---|
+| Unit suite (`pnpm test:unit`, 44 files / 519 tests) | PASS | — | DOM, Concept A shell, List/Board/Detail, i18n parity, boundaries |
+| DB Contract & Migration suite (`pnpm test:db:sqlite` + CI PG jobs) | PASS (45/45, `336 passed / 2 skipped`) | PASS in CI (`postgres 16` & `18`) | Sections `v33`, view layouts/tabs `v34`, bulk ops, SSE, backup/restore |
+| Stage 4.5 Exit Playwright Journey (`stage45-32-exit-journey.spec.ts`) | PASS (Chromium) | PASS in CI (`e2e postgres 16` & `18`) | Sections, Board, Bulk edit, Detail expand/overflow/crumb/focus return, MCP `start_task` SSE, `UI-01` downgrade, Dashboard parity |
+| Accessibility & Light/Dark contrast (`stage3-21-workbench-polish-wcag.spec.ts`) | PASS (Chromium) | PASS in CI | Automated axe / contrast & keyboard navigation |
+| Local PostgreSQL benchmark (`bench-stage45.mjs`) | — | NOT RUN locally | Local host has no standalone PG `DATABASE_URL`; CI runs full PG 16/18 contract + E2E suites |
+| Explicit unverified scope | — | — | Real-device Safari/VoiceOver/NVDA screen-reader passes, physical mobile touch D&D ergonomics, and multi-node horizontal scaling benchmarks |
+
+- **Reproducible exit evidence**: `tests/unit/stage45-32-task-detail.test.ts`, `tests/e2e/stage45-32-exit-journey.spec.ts`, `scripts/bench-stage45.mjs`.

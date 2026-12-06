@@ -165,6 +165,9 @@ export class ShellWorkspaceRuntime {
   private sections: ProjectSectionDto[] = [];
   private sectionsLoadedFor: ProjectId | null = null;
   private sectionsLoadError = "";
+  private readonly sectionCache = new Map<ProjectId, ProjectSectionDto[]>();
+  private readonly sectionLoadGen = new Map<ProjectId, number>();
+  private globalSectionEpoch = 0;
   private activeViewLayout: ProjectViewLayoutDto = {};
   private layoutSaveLoopId = 0;
   private nextLayoutSaveLoopId = 0;
@@ -226,6 +229,8 @@ export class ShellWorkspaceRuntime {
   private wbMod: typeof import("./workbench-view.js") | null = null;
   private taskPane: TaskPaneController | null = null;
   private taskPaneTaskId: TaskPublicId | null = null;
+  private taskPaneReturnFocusTaskId: TaskPublicId | null = null;
+  private taskPaneReturnFocusEl: HTMLElement | null = null;
   private emptyViewMod: typeof import("./empty-workspace-view.js") | null = null;
   private sidebarMod: typeof import("./project-sidebar.js") | null = null;
   private readonly lazyLoads = new Map<string, Promise<void>>();
@@ -278,6 +283,21 @@ export class ShellWorkspaceRuntime {
       formatTaskNotice: (title) =>
         this.host.i18n.t("realtime.taskUpdated", { title }),
       onTaskChange: (event) => {
+        if (
+          event.eventType.indexOf("project.section.") === 0 ||
+          event.eventType.indexOf("section.") === 0
+        ) {
+          const eventProjectId =
+            "projectId" in event && typeof event.projectId === "string"
+              ? (event.projectId as ProjectId)
+              : null;
+          if (eventProjectId) {
+            this.invalidateSectionCache(eventProjectId);
+          } else {
+            this.invalidateSectionCache();
+          }
+          this.taskPane?.refreshSections?.(true);
+        }
         this.taskPane?.handleRealtimeEvent(event);
         if (
           (event.eventType.indexOf("task.approval.") === 0 ||
@@ -294,6 +314,8 @@ export class ShellWorkspaceRuntime {
           : undefined;
       },
       onResync: () => {
+        this.invalidateSectionCache();
+        this.taskPane?.refreshSections?.(true);
         void this.taskPane?.syncFromServer();
       },
       isStillAuthenticatedFor: (wsId) =>
@@ -1732,13 +1754,53 @@ export class ShellWorkspaceRuntime {
     ) {
       return;
     }
-    this.disposeTaskPane();
+    this.disposeTaskPane(true);
     this.taskPane = new mod.TaskPaneController({
       taskId,
       project,
       projects: this.projects,
       getProjects: () => this.projects,
       getTasks: () => this.tasks,
+      getSections: (pid) =>
+        this.sectionsLoadedFor === pid
+          ? this.sections
+          : (this.sectionCache.get(pid) ?? []),
+      loadSections: async (pid, force = false) => {
+        if (!force) {
+          if (this.sectionsLoadedFor === pid) {
+            return this.sections;
+          }
+          const cached = this.sectionCache.get(pid);
+          if (cached) {
+            return cached;
+          }
+        }
+        const wsId = this.activeWorkspaceId;
+        if (!wsId || !this.projects.some((item) => item.id === pid)) {
+          throw new Error("Project sections unavailable");
+        }
+        const sectionToken = this.beginSectionLoad(pid);
+        const res = await listProjectSections(pid);
+        if (
+          this.activeWorkspaceId !== wsId ||
+          !this.projects.some((item) => item.id === pid) ||
+          !this.isCurrentSectionLoad(pid, sectionToken)
+        ) {
+          throw new Error("Superseded section request");
+        }
+        if (!res.ok || !Array.isArray(res.data?.sections)) {
+          throw new Error(
+            res.ok ? "Invalid sections response" : res.messageKey,
+          );
+        }
+        const sorted = this.sortProjectSections(res.data.sections);
+        this.sectionCache.set(pid, sorted);
+        if (pid === this.sectionsLoadedFor || pid === this.activeProjectId) {
+          this.sections = sorted;
+          this.sectionsLoadedFor = pid;
+        }
+        return sorted;
+      },
       i18n: this.host.i18n,
       canWrite: project.myRole !== "viewer",
       currentUserId: this.host.sessionProfile?.user.id ?? null,
@@ -1763,11 +1825,15 @@ export class ShellWorkspaceRuntime {
     this.host.appendChild(this.taskPane.element);
   }
 
-  private disposeTaskPane(): void {
+  private disposeTaskPane(preserveFocusReturn = false): void {
     this.guard.bumpOp("taskPane");
     this.taskPane?.destroy();
     this.taskPane = null;
     this.taskPaneTaskId = null;
+    if (!preserveFocusReturn) {
+      this.taskPaneReturnFocusTaskId = null;
+      this.taskPaneReturnFocusEl = null;
+    }
   }
 
   async openTaskPane(taskId: TaskPublicId): Promise<void> {
@@ -1778,6 +1844,17 @@ export class ShellWorkspaceRuntime {
     ) {
       return;
     }
+    if (!this.taskPane) {
+      this.taskPaneReturnFocusTaskId = taskId;
+      const active =
+        typeof document !== "undefined" ? document.activeElement : null;
+      this.taskPaneReturnFocusEl =
+        typeof HTMLElement !== "undefined" &&
+        active instanceof HTMLElement &&
+        !active.closest("[data-task-pane]")
+          ? active
+          : null;
+    }
     if (this.activeTaskId !== taskId) {
       this.activeTaskId = taskId;
       this.syncUrlState();
@@ -1786,13 +1863,35 @@ export class ShellWorkspaceRuntime {
     await this.ensureTaskPane(taskId);
   }
 
+  private restoreTaskPaneFocus(
+    returnTaskId: TaskPublicId | null,
+    returnEl: HTMLElement | null,
+  ): void {
+    if (typeof document === "undefined") return;
+    if (returnTaskId) {
+      const originTarget = this.host.querySelector<HTMLElement>(
+        `[data-task-row="${returnTaskId}"], [data-board-card="${returnTaskId}"]`,
+      );
+      if (originTarget && originTarget.tabIndex >= 0) {
+        originTarget.focus();
+        return;
+      }
+    }
+    if (returnEl && returnEl.isConnected && !returnEl.hasAttribute("disabled")) {
+      returnEl.focus();
+    }
+  }
+
   private closeTaskPane(): void {
+    const returnTaskId = this.taskPaneReturnFocusTaskId ?? this.activeTaskId;
+    const returnEl = this.taskPaneReturnFocusEl;
     this.disposeTaskPane();
     if (this.activeTaskId) {
       this.activeTaskId = null;
       this.syncUrlState();
       this.render();
     }
+    this.restoreTaskPaneFocus(returnTaskId, returnEl);
   }
 
   private getNavigableTasks(): readonly TaskDto[] {
@@ -2153,6 +2252,7 @@ export class ShellWorkspaceRuntime {
     this.sections = [];
     this.sectionsLoadedFor = null;
     this.sectionsLoadError = "";
+    this.invalidateSectionCache();
     this.lastAppliedAsOfDate = "";
     this.visibleTaskIds = null;
     this.activeViewLayout = {};
@@ -2275,6 +2375,7 @@ export class ShellWorkspaceRuntime {
     this.sections = [];
     this.sectionsLoadedFor = null;
     this.sectionsLoadError = "";
+    this.invalidateSectionCache();
     this.activeViewLayout = {};
     this.layoutSaveLoopId = 0;
     this.pendingLayoutSaves.clear();
@@ -2540,6 +2641,7 @@ export class ShellWorkspaceRuntime {
       this.viewTabsLoading = true;
       this.viewTabsError = "";
     }
+    const sectionToken = this.beginSectionLoad(projectId);
 
     const [tasksRes, devRes, tabsRes, sectionsRes] = await Promise.all([
       listProjectTasks(projectId, useFilter ? this.taskFilters : undefined),
@@ -2556,28 +2658,22 @@ export class ShellWorkspaceRuntime {
       return;
     }
 
-    if (sectionsRes.ok && Array.isArray(sectionsRes.data?.sections)) {
-      this.sections = [...sectionsRes.data.sections].sort((a, b) =>
-        a.sortOrder !== b.sortOrder
-          ? a.sortOrder < b.sortOrder
-            ? -1
-            : 1
-          : a.id < b.id
-            ? -1
-            : a.id > b.id
-              ? 1
-              : 0,
-      );
-      this.sectionsLoadedFor = projectId;
-      this.sectionsLoadError = "";
-    } else {
-      if (this.sectionsLoadedFor !== projectId) {
-        this.sections = [];
+    if (this.isCurrentSectionLoad(projectId, sectionToken)) {
+      if (sectionsRes.ok && Array.isArray(sectionsRes.data?.sections)) {
+        this.sections = this.sortProjectSections(sectionsRes.data.sections);
+        this.sectionsLoadedFor = projectId;
+        this.sectionsLoadError = "";
+        this.sectionCache.set(projectId, this.sections);
+        this.taskPane?.refreshSections?.();
+      } else {
+        if (this.sectionsLoadedFor !== projectId) {
+          this.sections = [];
+        }
+        this.sectionsLoadError =
+          !sectionsRes.ok && sectionsRes.status !== 404
+            ? translateApiError(this.host.i18n, sectionsRes.messageKey)
+            : "";
       }
-      this.sectionsLoadError =
-        !sectionsRes.ok && sectionsRes.status !== 404
-          ? translateApiError(this.host.i18n, sectionsRes.messageKey)
-          : "";
     }
 
     let shouldReload = false;
@@ -3583,6 +3679,55 @@ export class ShellWorkspaceRuntime {
       if (typeof dialog.showModal === "function") dialog.showModal();
       else dialog.setAttribute("open", "");
     }
+  }
+
+  private invalidateSectionCache(projectId?: ProjectId): void {
+    if (projectId) {
+      this.sectionCache.delete(projectId);
+      this.sectionLoadGen.set(
+        projectId,
+        (this.sectionLoadGen.get(projectId) ?? 0) + 1,
+      );
+      return;
+    }
+    this.sectionCache.clear();
+    this.globalSectionEpoch += 1;
+    this.sectionLoadGen.clear();
+  }
+
+  private beginSectionLoad(projectId: ProjectId): {
+    epoch: number;
+    gen: number;
+  } {
+    const gen = (this.sectionLoadGen.get(projectId) ?? 0) + 1;
+    this.sectionLoadGen.set(projectId, gen);
+    return { epoch: this.globalSectionEpoch, gen };
+  }
+
+  private isCurrentSectionLoad(
+    projectId: ProjectId,
+    token: { epoch: number; gen: number },
+  ): boolean {
+    return (
+      this.globalSectionEpoch === token.epoch &&
+      this.sectionLoadGen.get(projectId) === token.gen
+    );
+  }
+
+  private sortProjectSections(
+    sections: readonly ProjectSectionDto[],
+  ): ProjectSectionDto[] {
+    return [...sections].sort((a, b) =>
+      a.sortOrder !== b.sortOrder
+        ? a.sortOrder < b.sortOrder
+          ? -1
+          : 1
+        : a.id < b.id
+          ? -1
+          : a.id > b.id
+            ? 1
+            : 0,
+    );
   }
 
   private routeKind(): "consent" | "invite" | "" {
