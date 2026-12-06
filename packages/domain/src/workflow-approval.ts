@@ -34,7 +34,13 @@ export type WorkflowApprovalResult =
   | "expired"
   | "canceled";
 
-export type WorkflowApprovalAnswerValue = "approve" | "reject";
+/**
+ * Why a decision ended as it did when `result` alone does not distinguish it.
+ * `returned` marks a send-back (`D-H2-2`, ADR 0003 §10). Absent otherwise.
+ */
+export type WorkflowApprovalReason = "returned";
+
+export type WorkflowApprovalAnswerValue = "approve" | "reject" | "return";
 
 export type ApprovalOperationState =
   | "open"
@@ -65,6 +71,8 @@ export interface WorkflowApprovalDecision {
   result: WorkflowApprovalResult;
   decidedAt: number;
   recordRef: string;
+  /** Present only on a send-back `rejected` decision (`'returned'`). Absent otherwise. */
+  reason?: WorkflowApprovalReason;
 }
 
 export interface WorkflowApprovalPort {
@@ -94,6 +102,21 @@ export interface WorkflowApprovalPort {
   >;
 }
 
+export interface WorkflowApprovalReceiptDecision {
+  actor: string;
+  answer: WorkflowApprovalAnswerValue;
+  /** The assignee a delegate answered for (`D-H2-5`). Absent when the assignee answered. */
+  onBehalfOf?: string;
+}
+
+export interface WorkflowApprovalReassignmentRecord {
+  from: string;
+  to: string;
+  actor: string;
+  reason: string;
+  at: number;
+}
+
 export interface WorkflowApprovalReceipt {
   receiptId: string;
   requestId: string;
@@ -111,9 +134,43 @@ export interface WorkflowApprovalReceipt {
   decidedAt: number;
   mode: WorkflowApprovalMode;
   assignees: string[];
-  decisions: Array<{ actor: string; answer: WorkflowApprovalAnswerValue }>;
+  decisions: WorkflowApprovalReceiptDecision[];
+  /** Present only on a send-back `rejected` decision (`'returned'`). Absent otherwise. */
+  reason?: WorkflowApprovalReason;
+  /** Ordered reassignment history (`D-H2-4`). Absent when none occurred. */
+  reassignments?: WorkflowApprovalReassignmentRecord[];
   immutableSnapshotRef?: string;
 }
+
+export type WorkflowReassignRefusal =
+  | "forbidden"
+  | "not_found"
+  | "closed"
+  | "not_assigned"
+  | "answered"
+  | "self_approval"
+  | "already_assigned"
+  | "invalid_target"
+  | "invalid_input";
+
+export type WorkflowReassignOutcome =
+  | { status: "moved"; replayed: boolean }
+  | { status: "conflict" }
+  | { status: "refused"; reason: WorkflowReassignRefusal };
+
+export type WorkflowDelegateRefusal =
+  | "forbidden"
+  | "invalid_target"
+  | "invalid_period";
+
+export type WorkflowDelegateOutcome =
+  | { status: "delegated"; delegationId: string; replayed: boolean }
+  | { status: "conflict" }
+  | { status: "refused"; reason: WorkflowDelegateRefusal };
+
+export type WorkflowRevokeDelegationOutcome =
+  | { status: "revoked"; replayed: boolean }
+  | { status: "refused"; reason: "forbidden" | "not_found" };
 
 export interface WorkflowApprovalDecisionEvent {
   organization: string;
@@ -183,7 +240,11 @@ export interface WorkflowBusinessEvent {
 }
 
 const MODE_SET = /*#__PURE__*/ new Set<string>(["single", "all", "any"]);
-const ANSWER_SET = /*#__PURE__*/ new Set<string>(["approve", "reject"]);
+const ANSWER_SET = /*#__PURE__*/ new Set<string>([
+  "approve",
+  "reject",
+  "return",
+]);
 
 export function isValidWorkflowApprovalMode(
   value: unknown,
@@ -247,8 +308,10 @@ export function normalizeApprovalAssignees(
 }
 
 /**
- * Aggregates recorded approver answers under Proposal v0.3 §7.4.
+ * Aggregates recorded approver answers under Proposal v0.3 §7.4 and H2 (`D-H2-2`, `D-H2-3`).
  *
+ * - Any `'return'` (send-back) immediately yields `'rejected'` in EVERY mode
+ *   (`single`, `all`, and `any`).
  * - `single` / `all`: any rejection immediately yields `'rejected'`; all
  *   `assigneeCount` approvals yield `'approved'`; otherwise still pending.
  * - `any`: any approval immediately yields `'approved'`; all `assigneeCount`
@@ -264,6 +327,9 @@ export function aggregateApprovalAnswers(
   let approvals = 0;
   let rejections = 0;
   for (const entry of answers) {
+    if (entry.answer === "return") {
+      return "rejected";
+    }
     if (entry.answer === "approve") {
       approvals += 1;
     } else {
@@ -280,6 +346,24 @@ export function aggregateApprovalAnswers(
     return "rejected";
   }
   return approvals === assigneeCount ? "approved" : undefined;
+}
+
+/**
+ * Returns `'returned'` when a terminal `'rejected'` decision was caused by a
+ * send-back answer, and `undefined` for all other outcomes (plain reject,
+ * approve, expire, cancel).
+ */
+export function resolveApprovalDecisionReason(
+  result: WorkflowApprovalResult,
+  answers: ReadonlyArray<{ answer: WorkflowApprovalAnswerValue }>,
+): WorkflowApprovalReason | undefined {
+  if (
+    result === "rejected" &&
+    answers.some((entry) => entry.answer === "return")
+  ) {
+    return "returned";
+  }
+  return undefined;
 }
 
 /**

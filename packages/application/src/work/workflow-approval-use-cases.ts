@@ -40,6 +40,7 @@ import {
   normalizeApprovalAssignees,
   normalizeIdempotencyKey,
   parseIssueKey,
+  resolveApprovalDecisionReason,
   toWorkflowApprovalResult,
   WORKFLOW_OPERATION_TYPES,
   type ApprovalOperationId,
@@ -57,15 +58,20 @@ import {
   type WorkflowApprovalDecisionEvent,
   type WorkflowApprovalMode,
   type WorkflowApprovalPort,
+  type WorkflowApprovalReason,
+  type WorkflowApprovalReassignmentRecord,
   type WorkflowApprovalReceipt,
   type WorkflowApprovalResult,
   type WorkflowBusinessEvent,
   type WorkflowCancelOperationCommand,
   type WorkflowCancelOperationOutcome,
   type WorkflowCommandType,
+  type WorkflowDelegateOutcome,
   type WorkflowExecuteCommand,
   type WorkflowExecuteOutcome,
+  type WorkflowReassignOutcome,
   type WorkflowRejectReason,
+  type WorkflowRevokeDelegationOutcome,
   type WorkspaceId,
 } from "@prood/domain";
 import { routeTaskEvent } from "../automation.js";
@@ -81,6 +87,7 @@ import type {
   TaskApprovalRecord,
   TransactionRepositories,
   UnitOfWork,
+  WorkspaceMembershipRecord,
 } from "../persistence.js";
 import type { RealtimeHub } from "../realtime.js";
 import {
@@ -92,6 +99,11 @@ import { fail, type WorkUseCaseResult } from "./shared.js";
 
 export const DEFAULT_APPROVAL_STEP_IDS = ["manager", "reviewer"] as const;
 export const APPROVAL_DECISION_EVENT_TYPE = "approval.decision.committed";
+export const APPROVAL_REASSIGNED_EVENT_TYPE = "approval.reassigned";
+export const APPROVAL_DELEGATION_CREATED_EVENT_TYPE =
+  "approval.delegation.created";
+export const APPROVAL_DELEGATION_REVOKED_EVENT_TYPE =
+  "approval.delegation.revoked";
 export const OPERATION_REQUESTED_DELIVERY_EVENT_TYPE = "operation.requested";
 export const DUE_CHANGE_REQUESTED_EVENT_TYPE = "dueChange.requested";
 export const DUE_DATE_CHANGED_EVENT_TYPE = "task.dueDateChanged";
@@ -183,6 +195,32 @@ export interface WorkflowAnswerInput {
   requestId: string;
   answer: WorkflowApprovalAnswerValue;
   requestKey: string;
+  onBehalfOfUserId?: UserId;
+}
+
+export interface WorkflowReassignInput {
+  workspaceId: WorkspaceId;
+  actorUserId: UserId;
+  requestId: string;
+  fromUserId: UserId;
+  toUserId: UserId;
+  reason: string;
+  requestKey: string;
+}
+
+export interface WorkflowDelegateInput {
+  workspaceId: WorkspaceId;
+  fromUserId: UserId;
+  toUserId: UserId;
+  startsAtMs: number;
+  endsAtMs: number;
+  requestKey: string;
+}
+
+export interface WorkflowRevokeDelegationInput {
+  workspaceId: WorkspaceId;
+  actorUserId: UserId;
+  delegationId: string;
 }
 
 export type WorkflowAnswerOutcome =
@@ -443,13 +481,28 @@ function toReceiptView(
     definitionId: record.definitionId,
     definitionRevision: record.definitionRevision,
     result: record.result,
+    ...(record.reason === "returned" ? { reason: "returned" as const } : {}),
     decidedAt: record.decidedAtMs,
     mode: record.mode,
     assignees: [...record.assignees],
     decisions: record.decisions.map((entry) => ({
       actor: entry.actor,
       answer: entry.answer,
+      ...(entry.onBehalfOf !== undefined
+        ? { onBehalfOf: entry.onBehalfOf }
+        : {}),
     })),
+    ...(record.reassignments && record.reassignments.length > 0
+      ? {
+          reassignments: record.reassignments.map((entry) => ({
+            from: entry.from,
+            to: entry.to,
+            actor: entry.actor,
+            reason: entry.reason,
+            at: entry.at,
+          })),
+        }
+      : {}),
     ...(record.immutableSnapshotRef
       ? { immutableSnapshotRef: record.immutableSnapshotRef }
       : {}),
@@ -467,6 +520,7 @@ function toDecisionFromReceipt(
     result: record.result,
     decidedAt: record.decidedAtMs,
     recordRef: record.id,
+    ...(record.reason === "returned" ? { reason: "returned" as const } : {}),
   };
 }
 
@@ -497,6 +551,7 @@ function parseDecisionEventFromPayload(
     result: rec.result as WorkflowApprovalResult,
     decidedAt: rec.decidedAt,
     recordRef: rec.recordRef,
+    ...(rec.reason === "returned" ? { reason: "returned" as const } : {}),
   };
 }
 
@@ -583,13 +638,26 @@ export function createWorkflowApprovalUseCases(
     notifyWorkspace(input.workspaceId);
   }
 
+  async function findActiveWorkspaceMembership(
+    repos: TransactionRepositories,
+    workspaceId: WorkspaceId,
+    userId: UserId,
+  ): Promise<WorkspaceMembershipRecord | null> {
+    const user = await repos.users.findById(userId);
+    if (!user || user.disabledAt !== null) {
+      return null;
+    }
+    return repos.memberships.findByWorkspaceAndUser(workspaceId, userId);
+  }
+
   async function isUserActiveForTask(
     repos: TransactionRepositories,
     workspaceId: WorkspaceId,
     userId: UserId,
     taskId: TaskPublicId,
   ): Promise<boolean> {
-    const membership = await repos.memberships.findByWorkspaceAndUser(
+    const membership = await findActiveWorkspaceMembership(
+      repos,
       workspaceId,
       userId,
     );
@@ -626,7 +694,8 @@ export function createWorkflowApprovalUseCases(
         operation?.taskId ?? fallbackTaskId,
       );
     }
-    const membership = await repos.memberships.findByWorkspaceAndUser(
+    const membership = await findActiveWorkspaceMembership(
+      repos,
       workspaceId,
       userId,
     );
@@ -708,6 +777,7 @@ export function createWorkflowApprovalUseCases(
     options?: {
       cancelIdempotencyKey?: string | null;
       action?: string;
+      reason?: WorkflowApprovalReason;
     },
   ): Promise<{
     receipt: TaskApprovalReceiptRecord;
@@ -732,6 +802,17 @@ export function createWorkflowApprovalUseCases(
 
     const assignees = await repos.workflowApprovals.listAssignees(approval.id);
     const answers = await repos.workflowApprovals.listAnswers(approval.id);
+    const reassignments = await repos.workflowApprovals.listReassignments(
+      approval.id,
+    );
+    const receiptReassignments: WorkflowApprovalReassignmentRecord[] =
+      reassignments.map((entry) => ({
+        from: entry.fromUserId,
+        to: entry.toUserId,
+        actor: entry.actorUserId,
+        reason: entry.reason,
+        at: entry.reassignedAtMs,
+      }));
     const operation = approval.operationId
       ? await repos.approvalOperations.findByWorkspaceAndId(
           approval.workspaceId,
@@ -757,13 +838,22 @@ export function createWorkflowApprovalUseCases(
       definitionId: approval.policyId!,
       definitionRevision: approval.policyRevision ?? 1,
       result,
+      ...(options?.reason === "returned"
+        ? { reason: "returned" as const }
+        : {}),
       decidedAtMs,
       mode: approval.approvalMode ?? "single",
       assignees,
       decisions: answers.map((entry) => ({
         actor: entry.actorUserId,
         answer: entry.answer,
+        ...(entry.onBehalfOfUserId !== null
+          ? { onBehalfOf: entry.onBehalfOfUserId }
+          : {}),
       })),
+      ...(receiptReassignments.length > 0
+        ? { reassignments: receiptReassignments }
+        : {}),
       immutableSnapshotRef,
       createdAt: decidedAtIso,
     });
@@ -1535,10 +1625,14 @@ export function createWorkflowApprovalUseCases(
     ): Promise<WorkflowAnswerOutcome> {
       if (
         !isValidWorkflowApprovalAnswer(input.answer) ||
-        !isValidWorkflowApprovalId(input.requestKey)
+        !isValidWorkflowApprovalId(input.requestKey) ||
+        (input.onBehalfOfUserId !== undefined &&
+          !isValidWorkflowApprovalId(input.onBehalfOfUserId))
       ) {
         return { status: "denied", reason: "invalid_request" };
       }
+
+      const requestedOnBehalfOf = input.onBehalfOfUserId ?? null;
 
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
@@ -1585,6 +1679,7 @@ export function createWorkflowApprovalUseCases(
                 if (
                   existingByKey.approvalId !== approval.id ||
                   existingByKey.actorUserId !== input.actorUserId ||
+                  existingByKey.onBehalfOfUserId !== requestedOnBehalfOf ||
                   existingByKey.answer !== input.answer
                 ) {
                   return {
@@ -1622,14 +1717,66 @@ export function createWorkflowApprovalUseCases(
               const assignees = await repos.workflowApprovals.listAssignees(
                 approval.id,
               );
-              if (!assignees.includes(input.actorUserId)) {
-                return {
-                  result: { status: "denied" as const, reason: "not_assigned" },
-                  mutated: false,
-                };
+              const nowMs = deps.clock.now().getTime();
+              let slotUserId: UserId;
+              if (input.onBehalfOfUserId !== undefined) {
+                if (input.onBehalfOfUserId === input.actorUserId) {
+                  return {
+                    result: {
+                      status: "denied" as const,
+                      reason: "invalid_delegation",
+                    },
+                    mutated: false,
+                  };
+                }
+                if (assignees.includes(input.actorUserId)) {
+                  return {
+                    result: {
+                      status: "denied" as const,
+                      reason: "co_assignee_delegate",
+                    },
+                    mutated: false,
+                  };
+                }
+                if (!assignees.includes(input.onBehalfOfUserId)) {
+                  return {
+                    result: {
+                      status: "denied" as const,
+                      reason: "not_assigned",
+                    },
+                    mutated: false,
+                  };
+                }
+                const hasDelegation =
+                  await repos.workflowApprovals.hasActiveDelegation({
+                    workspaceId: input.workspaceId,
+                    fromUserId: input.onBehalfOfUserId,
+                    toUserId: input.actorUserId,
+                    nowMs,
+                  });
+                if (!hasDelegation) {
+                  return {
+                    result: {
+                      status: "denied" as const,
+                      reason: "no_active_delegation",
+                    },
+                    mutated: false,
+                  };
+                }
+                slotUserId = input.onBehalfOfUserId;
+              } else {
+                if (!assignees.includes(input.actorUserId)) {
+                  return {
+                    result: {
+                      status: "denied" as const,
+                      reason: "not_assigned",
+                    },
+                    mutated: false,
+                  };
+                }
+                slotUserId = input.actorUserId;
               }
 
-              const nowMs = deps.clock.now().getTime();
               let expiredNow = false;
               if (
                 approval.status === "pending" &&
@@ -1651,12 +1798,12 @@ export function createWorkflowApprovalUseCases(
                 expiredNow = true;
               }
 
-              const priorByActor =
-                await repos.workflowApprovals.findAnswerByApprovalAndActor(
+              const priorForSlot =
+                await repos.workflowApprovals.findAnswerByApprovalAndSlot(
                   approval.id,
-                  input.actorUserId,
+                  slotUserId,
                 );
-              if (priorByActor) {
+              if (priorForSlot) {
                 return {
                   result: { status: "conflict" as const },
                   mutated: expiredNow,
@@ -1695,6 +1842,9 @@ export function createWorkflowApprovalUseCases(
                 assignees.length,
                 nextAnswers,
               );
+              const decisionReason = settled
+                ? resolveApprovalDecisionReason(settled, nextAnswers)
+                : undefined;
 
               const nowIso = new Date(nowMs).toISOString();
               await repos.workflowApprovals.createAnswer({
@@ -1702,6 +1852,8 @@ export function createWorkflowApprovalUseCases(
                 approvalId: approval.id,
                 workspaceId: approval.workspaceId,
                 actorUserId: input.actorUserId,
+                onBehalfOfUserId: requestedOnBehalfOf,
+                slotUserId,
                 answer: input.answer,
                 requestKey: input.requestKey,
                 seq: existingAnswers.length + 1,
@@ -1717,7 +1869,10 @@ export function createWorkflowApprovalUseCases(
                   settled,
                   input.actorUserId,
                   nowMs,
-                  { action: "approval.decide" },
+                  {
+                    action: "approval.decide",
+                    ...(decisionReason ? { reason: decisionReason } : {}),
+                  },
                 );
                 return {
                   result: {
@@ -1744,6 +1899,466 @@ export function createWorkflowApprovalUseCases(
       }
 
       throw new Error("Approval answer idempotency retry budget exceeded");
+    },
+
+    async reassignApproval(
+      input: WorkflowReassignInput,
+    ): Promise<WorkflowReassignOutcome> {
+      if (!isValidWorkflowApprovalId(input.requestKey)) {
+        return { status: "refused", reason: "invalid_input" };
+      }
+
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          return await runMutatingTx<WorkflowReassignOutcome>(
+            async (repos) => {
+              const actorMembership = await findActiveWorkspaceMembership(
+                repos,
+                input.workspaceId,
+                input.actorUserId,
+              );
+              if (!actorMembership || actorMembership.role !== "admin") {
+                return {
+                  result: { status: "refused" as const, reason: "forbidden" },
+                  mutated: false,
+                };
+              }
+
+              const existingByKey =
+                await repos.workflowApprovals.findReassignmentByKey(
+                  input.workspaceId,
+                  input.requestKey,
+                );
+              if (existingByKey) {
+                if (
+                  existingByKey.approvalId === input.requestId &&
+                  existingByKey.actorUserId === input.actorUserId &&
+                  existingByKey.fromUserId === input.fromUserId &&
+                  existingByKey.toUserId === input.toUserId &&
+                  existingByKey.reason === input.reason
+                ) {
+                  return {
+                    result: { status: "moved" as const, replayed: true },
+                    mutated: false,
+                  };
+                }
+                return {
+                  result: { status: "conflict" as const },
+                  mutated: false,
+                };
+              }
+
+              const approval =
+                await repos.workflowApprovals.lockByWorkspaceAndId(
+                  input.workspaceId,
+                  input.requestId,
+                );
+              if (!approval) {
+                return {
+                  result: { status: "refused" as const, reason: "not_found" },
+                  mutated: false,
+                };
+              }
+
+              const nowMs = deps.clock.now().getTime();
+              if (
+                approval.status !== "pending" ||
+                (approval.dueAtMs !== null &&
+                  approval.dueAtMs !== undefined &&
+                  nowMs >= approval.dueAtMs)
+              ) {
+                return {
+                  result: { status: "refused" as const, reason: "closed" },
+                  mutated: false,
+                };
+              }
+
+              if (
+                typeof input.reason !== "string" ||
+                input.reason.trim().length === 0
+              ) {
+                return {
+                  result: {
+                    status: "refused" as const,
+                    reason: "invalid_input",
+                  },
+                  mutated: false,
+                };
+              }
+
+              const assignees = await repos.workflowApprovals.listAssignees(
+                approval.id,
+              );
+              if (!assignees.includes(input.fromUserId)) {
+                return {
+                  result: {
+                    status: "refused" as const,
+                    reason: "not_assigned",
+                  },
+                  mutated: false,
+                };
+              }
+
+              const priorAnswer =
+                await repos.workflowApprovals.findAnswerByApprovalAndSlot(
+                  approval.id,
+                  input.fromUserId,
+                );
+              if (priorAnswer) {
+                return {
+                  result: { status: "refused" as const, reason: "answered" },
+                  mutated: false,
+                };
+              }
+
+              const linkedOperation = approval.operationId
+                ? await repos.approvalOperations.findByWorkspaceAndId(
+                    input.workspaceId,
+                    approval.operationId,
+                  )
+                : null;
+              if (
+                input.toUserId === approval.requestedBy ||
+                (linkedOperation?.agentId &&
+                  input.toUserId === linkedOperation.agentId)
+              ) {
+                return {
+                  result: {
+                    status: "refused" as const,
+                    reason: "self_approval",
+                  },
+                  mutated: false,
+                };
+              }
+
+              if (assignees.includes(input.toUserId)) {
+                return {
+                  result: {
+                    status: "refused" as const,
+                    reason: "already_assigned",
+                  },
+                  mutated: false,
+                };
+              }
+
+              const targetActive = await isUserActiveForOperation(
+                repos,
+                input.workspaceId,
+                input.toUserId,
+                linkedOperation,
+                approval.taskId,
+              );
+              if (!targetActive) {
+                return {
+                  result: {
+                    status: "refused" as const,
+                    reason: "invalid_target",
+                  },
+                  mutated: false,
+                };
+              }
+
+              const nowIso = new Date(nowMs).toISOString();
+              const replaced =
+                await repos.workflowApprovals.replaceAssigneeInPlace({
+                  approvalId: approval.id,
+                  fromUserId: input.fromUserId,
+                  toUserId: input.toUserId,
+                  updatedAt: nowIso,
+                });
+              if (!replaced) {
+                return {
+                  result: {
+                    status: "refused" as const,
+                    reason: "not_assigned",
+                  },
+                  mutated: false,
+                };
+              }
+
+              const reassignmentId = deps.idGenerator.next("ara");
+              await repos.workflowApprovals.createReassignment({
+                id: reassignmentId,
+                approvalId: approval.id,
+                workspaceId: approval.workspaceId,
+                fromUserId: input.fromUserId,
+                toUserId: input.toUserId,
+                actorUserId: input.actorUserId,
+                reason: input.reason,
+                reassignedAtMs: nowMs,
+                requestKey: input.requestKey,
+                createdAt: nowIso,
+              });
+
+              const { projectId } = await resolveTaskProjectId(
+                repos,
+                approval.workspaceId,
+                approval.taskId,
+              );
+              await repos.outbox.append({
+                id: deps.idGenerator.next("out"),
+                eventId: deps.idGenerator.next("evt"),
+                schemaVersion: 1,
+                workspaceId: approval.workspaceId,
+                projectId,
+                eventType: APPROVAL_REASSIGNED_EVENT_TYPE,
+                action: "approval.reassign",
+                outcome: "succeeded",
+                actorUserId: input.actorUserId,
+                actorType: "user",
+                channel: "web",
+                targetType: "approval",
+                targetId: approval.id,
+                reasonCode: null,
+                payload: {
+                  reassignmentId,
+                  requestId: approval.id,
+                  from: input.fromUserId,
+                  to: input.toUserId,
+                  actor: input.actorUserId,
+                  reason: input.reason,
+                  at: nowMs,
+                },
+                occurredAt: nowIso,
+              });
+
+              return {
+                result: { status: "moved" as const, replayed: false },
+                mutated: true,
+              };
+            },
+          );
+        } catch (error) {
+          if (isUniqueViolationError(error) && attempt < 2) {
+            continue;
+          }
+          throw error;
+        }
+      }
+
+      throw new Error(
+        "Approval reassignment idempotency retry budget exceeded",
+      );
+    },
+
+    async delegateApproval(
+      input: WorkflowDelegateInput,
+    ): Promise<WorkflowDelegateOutcome> {
+      if (!isValidWorkflowApprovalId(input.requestKey)) {
+        return { status: "refused", reason: "invalid_period" };
+      }
+
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          return await runMutatingTx<WorkflowDelegateOutcome>(async (repos) => {
+            const fromMembership = await findActiveWorkspaceMembership(
+              repos,
+              input.workspaceId,
+              input.fromUserId,
+            );
+            if (!fromMembership) {
+              return {
+                result: { status: "refused" as const, reason: "forbidden" },
+                mutated: false,
+              };
+            }
+
+            const existingByKey =
+              await repos.workflowApprovals.findDelegationByKey(
+                input.workspaceId,
+                input.requestKey,
+              );
+            if (existingByKey) {
+              if (
+                existingByKey.fromUserId === input.fromUserId &&
+                existingByKey.toUserId === input.toUserId &&
+                existingByKey.startsAtMs === input.startsAtMs &&
+                existingByKey.endsAtMs === input.endsAtMs
+              ) {
+                return {
+                  result: {
+                    status: "delegated" as const,
+                    delegationId: existingByKey.id,
+                    replayed: true,
+                  },
+                  mutated: false,
+                };
+              }
+              return {
+                result: { status: "conflict" as const },
+                mutated: false,
+              };
+            }
+
+            if (
+              !Number.isSafeInteger(input.startsAtMs) ||
+              !Number.isSafeInteger(input.endsAtMs) ||
+              input.startsAtMs >= input.endsAtMs
+            ) {
+              return {
+                result: {
+                  status: "refused" as const,
+                  reason: "invalid_period",
+                },
+                mutated: false,
+              };
+            }
+
+            if (input.toUserId === input.fromUserId) {
+              return {
+                result: {
+                  status: "refused" as const,
+                  reason: "invalid_target",
+                },
+                mutated: false,
+              };
+            }
+
+            const toMembership = await findActiveWorkspaceMembership(
+              repos,
+              input.workspaceId,
+              input.toUserId,
+            );
+            if (!toMembership) {
+              return {
+                result: {
+                  status: "refused" as const,
+                  reason: "invalid_target",
+                },
+                mutated: false,
+              };
+            }
+
+            const nowIso = deps.clock.now().toISOString();
+            const delegationId = deps.idGenerator.next("adg");
+            await repos.workflowApprovals.createDelegation({
+              id: delegationId,
+              workspaceId: input.workspaceId,
+              fromUserId: input.fromUserId,
+              toUserId: input.toUserId,
+              startsAtMs: input.startsAtMs,
+              endsAtMs: input.endsAtMs,
+              requestKey: input.requestKey,
+              createdAt: nowIso,
+            });
+
+            await repos.outbox.append({
+              id: deps.idGenerator.next("out"),
+              eventId: deps.idGenerator.next("evt"),
+              schemaVersion: 1,
+              workspaceId: input.workspaceId,
+              projectId: null,
+              eventType: APPROVAL_DELEGATION_CREATED_EVENT_TYPE,
+              action: "approval.delegation.create",
+              outcome: "succeeded",
+              actorUserId: input.fromUserId,
+              actorType: "user",
+              channel: "web",
+              targetType: "approval_delegation",
+              targetId: delegationId,
+              reasonCode: null,
+              payload: {
+                delegationId,
+                from: input.fromUserId,
+                to: input.toUserId,
+                startsAt: input.startsAtMs,
+                endsAt: input.endsAtMs,
+              },
+              occurredAt: nowIso,
+            });
+
+            return {
+              result: {
+                status: "delegated" as const,
+                delegationId,
+                replayed: false,
+              },
+              mutated: true,
+            };
+          });
+        } catch (error) {
+          if (isUniqueViolationError(error) && attempt < 2) {
+            continue;
+          }
+          throw error;
+        }
+      }
+
+      throw new Error("Approval delegation idempotency retry budget exceeded");
+    },
+
+    async revokeApprovalDelegation(
+      input: WorkflowRevokeDelegationInput,
+    ): Promise<WorkflowRevokeDelegationOutcome> {
+      return runMutatingTx<WorkflowRevokeDelegationOutcome>(async (repos) => {
+        const delegation =
+          await repos.workflowApprovals.findDelegationByWorkspaceAndIdForUpdate(
+            input.workspaceId,
+            input.delegationId,
+          );
+        if (!delegation) {
+          return {
+            result: { status: "refused" as const, reason: "not_found" },
+            mutated: false,
+          };
+        }
+
+        const actorMembership = await findActiveWorkspaceMembership(
+          repos,
+          input.workspaceId,
+          input.actorUserId,
+        );
+        if (!actorMembership || delegation.fromUserId !== input.actorUserId) {
+          return {
+            result: { status: "refused" as const, reason: "forbidden" },
+            mutated: false,
+          };
+        }
+
+        if (delegation.revokedAtMs !== null) {
+          return {
+            result: { status: "revoked" as const, replayed: true },
+            mutated: false,
+          };
+        }
+
+        const nowMs = deps.clock.now().getTime();
+        const nowIso = new Date(nowMs).toISOString();
+        await repos.workflowApprovals.revokeDelegation({
+          workspaceId: input.workspaceId,
+          delegationId: delegation.id,
+          revokedAtMs: nowMs,
+        });
+
+        await repos.outbox.append({
+          id: deps.idGenerator.next("out"),
+          eventId: deps.idGenerator.next("evt"),
+          schemaVersion: 1,
+          workspaceId: input.workspaceId,
+          projectId: null,
+          eventType: APPROVAL_DELEGATION_REVOKED_EVENT_TYPE,
+          action: "approval.delegation.revoke",
+          outcome: "succeeded",
+          actorUserId: input.actorUserId,
+          actorType: "user",
+          channel: "web",
+          targetType: "approval_delegation",
+          targetId: delegation.id,
+          reasonCode: null,
+          payload: {
+            delegationId: delegation.id,
+            from: delegation.fromUserId,
+            to: delegation.toUserId,
+            revokedAt: nowMs,
+          },
+          occurredAt: nowIso,
+        });
+
+        return {
+          result: { status: "revoked" as const, replayed: false },
+          mutated: true,
+        };
+      });
     },
 
     async cancelApprovalByActor(
@@ -5533,8 +6148,18 @@ export function createWorkflowApprovalUseCases(
       if (!isPlainRecord(input)) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
-      if (input.answer !== "approve" && input.answer !== "reject") {
+      if (!isValidWorkflowApprovalAnswer(input.answer)) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      let onBehalfOfUserId: UserId | undefined;
+      if (input.onBehalfOfUserId !== undefined) {
+        if (
+          typeof input.onBehalfOfUserId !== "string" ||
+          !isValidWorkflowApprovalId(input.onBehalfOfUserId)
+        ) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        onBehalfOfUserId = input.onBehalfOfUserId;
       }
       let requestKey: string;
       if (input.requestKey !== undefined) {
@@ -5556,6 +6181,7 @@ export function createWorkflowApprovalUseCases(
         requestId,
         answer: input.answer,
         requestKey,
+        ...(onBehalfOfUserId !== undefined ? { onBehalfOfUserId } : {}),
       });
 
       if (outcome.status === "denied") {
@@ -5572,6 +6198,7 @@ export function createWorkflowApprovalUseCases(
       }
       let receiptId: string | undefined;
       let immutableSnapshotRef: ApprovalSnapshotId | null | undefined;
+      let reason: WorkflowApprovalReason | undefined;
       if ("result" in outcome) {
         const refMeta = await runRead(async (repos) => {
           const approval = await repos.workflowApprovals.findByWorkspaceAndId(
@@ -5586,6 +6213,7 @@ export function createWorkflowApprovalUseCases(
             : null;
           return {
             receiptId: receipt?.id,
+            reason: receipt?.reason === "returned" ? ("returned" as const) : undefined,
             immutableSnapshotRef:
               receipt?.immutableSnapshotRef ??
               approval?.immutableSnapshotRef ??
@@ -5594,6 +6222,7 @@ export function createWorkflowApprovalUseCases(
         });
         receiptId = refMeta.receiptId;
         immutableSnapshotRef = refMeta.immutableSnapshotRef;
+        reason = refMeta.reason;
       }
       return {
         ok: true,
@@ -5601,6 +6230,7 @@ export function createWorkflowApprovalUseCases(
           contractVersion: CONTRACT_VERSION,
           status: outcome.status,
           ...("result" in outcome ? { result: outcome.result } : {}),
+          ...(reason ? { reason } : {}),
           ...("replayed" in outcome ? { replayed: outcome.replayed } : {}),
           ...(receiptId ? { receiptId } : {}),
           ...(immutableSnapshotRef ? { immutableSnapshotRef } : {}),

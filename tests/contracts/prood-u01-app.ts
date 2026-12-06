@@ -277,6 +277,7 @@ export async function openProodU01App(
     users: Record<string, UserId>;
   }> {
     const workspaceId = idGenerator.next("wks");
+    const seedAdminId = idGenerator.next("usr");
     const nowIso = clock.now().toISOString();
     const users: Record<string, UserId> = {};
 
@@ -285,6 +286,21 @@ export async function openProodU01App(
         id: workspaceId,
         slug: `u01-${tag}-${++sceneSeq}`,
         name: `U01 Synthetic ${tag}`,
+        createdAt: nowIso,
+      });
+
+      await repos.users.create({
+        id: seedAdminId,
+        email: `seed-admin.${workspaceId}@example.com`,
+        displayName: `Seed Admin (${tag})`,
+        createdAt: nowIso,
+        isInstanceAdmin: false,
+      });
+      await repos.memberships.create({
+        id: idGenerator.next("mbr"),
+        workspaceId,
+        userId: seedAdminId,
+        role: "admin",
         createdAt: nowIso,
       });
 
@@ -303,15 +319,14 @@ export async function openProodU01App(
           id: idGenerator.next("mbr"),
           workspaceId,
           userId,
-          role: i === 0 ? "admin" : "member",
+          role: "member",
           createdAt: nowIso,
         });
       }
     });
 
-    const firstUserId = users[roleNames[0]!]!;
     const actor: AuditActorContext = {
-      userId: firstUserId,
+      userId: seedAdminId,
       actorType: "user",
       channel: "web",
     };
@@ -454,7 +469,69 @@ export async function openProodU01App(
         requestId: input.requestId,
         answer: input.answer,
         requestKey: input.requestKey,
+        ...(input.onBehalfOf !== undefined
+          ? { onBehalfOfUserId: input.onBehalfOf as UserId }
+          : {}),
       });
+    },
+
+    sendBack: true as const,
+
+    reassignment: {
+      async prepare(scene: Scene) {
+        const admin = idGenerator.next("usr");
+        const nowIso = clock.now().toISOString();
+        await db.uow.run(async (repos) => {
+          await repos.users.create({
+            id: admin,
+            email: `reassign-admin.${admin}@example.com`,
+            displayName: "Reassignment Admin",
+            createdAt: nowIso,
+            isInstanceAdmin: false,
+          });
+          await repos.memberships.create({
+            id: idGenerator.next("mbr"),
+            workspaceId: scene.tenantId as WorkspaceId,
+            userId: admin,
+            role: "admin",
+            createdAt: nowIso,
+          });
+        });
+        return { admin };
+      },
+
+      async reassign(input) {
+        return workflowApprovals.reassignApproval({
+          workspaceId: input.tenantId as WorkspaceId,
+          actorUserId: input.actor as UserId,
+          requestId: input.requestId,
+          fromUserId: input.from as UserId,
+          toUserId: input.to as UserId,
+          reason: input.reason,
+          requestKey: input.requestKey,
+        });
+      },
+    },
+
+    delegation: {
+      async delegate(input) {
+        return workflowApprovals.delegateApproval({
+          workspaceId: input.tenantId as WorkspaceId,
+          fromUserId: input.from as UserId,
+          toUserId: input.to as UserId,
+          startsAtMs: input.startsAt,
+          endsAtMs: input.endsAt,
+          requestKey: input.requestKey,
+        });
+      },
+
+      async revokeDelegation(input) {
+        return workflowApprovals.revokeApprovalDelegation({
+          workspaceId: input.tenantId as WorkspaceId,
+          actorUserId: input.actor as UserId,
+          delegationId: input.delegationId,
+        });
+      },
     },
 
     async cancelTask(input): Promise<CancelTaskOutcome> {

@@ -12,6 +12,7 @@ import type {
   AiProposalStatus,
   AiProviderKind,
   AiPurpose,
+  ApprovalDelegationId,
   ApprovalOperationId,
   ApprovalOperationState,
   ApprovalSnapshotId,
@@ -58,6 +59,7 @@ import type {
   SupportedUiLocale,
   TaskApprovalAnswerId,
   TaskApprovalId,
+  TaskApprovalReassignmentId,
   TaskApprovalReceiptId,
   TaskApprovalStatus,
   TaskCommentId,
@@ -68,6 +70,8 @@ import type {
   UserId,
   WorkflowApprovalAnswerValue,
   WorkflowApprovalMode,
+  WorkflowApprovalReason,
+  WorkflowApprovalReassignmentRecord,
   WorkflowApprovalResult,
   WorkflowApprovalSource,
   WorkflowCommandType,
@@ -482,6 +486,8 @@ export interface TaskApprovalAnswerRecord {
   approvalId: TaskApprovalId;
   workspaceId: WorkspaceId;
   actorUserId: UserId;
+  onBehalfOfUserId: UserId | null;
+  slotUserId: UserId;
   answer: WorkflowApprovalAnswerValue;
   requestKey: string;
   seq: number;
@@ -494,11 +500,19 @@ export interface CreateTaskApprovalAnswerInput {
   approvalId: TaskApprovalId;
   workspaceId: WorkspaceId;
   actorUserId: UserId;
+  onBehalfOfUserId?: UserId | null;
+  slotUserId?: UserId;
   answer: WorkflowApprovalAnswerValue;
   requestKey: string;
   seq: number;
   decidedResult: WorkflowApprovalResult | null;
   createdAt: string;
+}
+
+export interface TaskApprovalReceiptDecisionRecord {
+  actor: UserId;
+  answer: WorkflowApprovalAnswerValue;
+  onBehalfOf?: UserId;
 }
 
 export interface TaskApprovalReceiptRecord {
@@ -515,11 +529,62 @@ export interface TaskApprovalReceiptRecord {
   definitionId: string;
   definitionRevision: number;
   result: WorkflowApprovalResult;
+  reason?: WorkflowApprovalReason | null;
   decidedAtMs: number;
   mode: WorkflowApprovalMode;
   assignees: UserId[];
-  decisions: Array<{ actor: UserId; answer: WorkflowApprovalAnswerValue }>;
+  decisions: TaskApprovalReceiptDecisionRecord[];
+  reassignments?: WorkflowApprovalReassignmentRecord[];
   immutableSnapshotRef?: ApprovalSnapshotId | null;
+  createdAt: string;
+}
+
+export interface TaskApprovalReassignmentRecord {
+  id: TaskApprovalReassignmentId;
+  approvalId: TaskApprovalId;
+  workspaceId: WorkspaceId;
+  fromUserId: UserId;
+  toUserId: UserId;
+  actorUserId: UserId;
+  reason: string;
+  reassignedAtMs: number;
+  requestKey: string;
+  createdAt: string;
+}
+
+export interface CreateTaskApprovalReassignmentInput {
+  id: TaskApprovalReassignmentId;
+  approvalId: TaskApprovalId;
+  workspaceId: WorkspaceId;
+  fromUserId: UserId;
+  toUserId: UserId;
+  actorUserId: UserId;
+  reason: string;
+  reassignedAtMs: number;
+  requestKey: string;
+  createdAt: string;
+}
+
+export interface ApprovalDelegationRecord {
+  id: ApprovalDelegationId;
+  workspaceId: WorkspaceId;
+  fromUserId: UserId;
+  toUserId: UserId;
+  startsAtMs: number;
+  endsAtMs: number;
+  revokedAtMs: number | null;
+  requestKey: string;
+  createdAt: string;
+}
+
+export interface CreateApprovalDelegationInput {
+  id: ApprovalDelegationId;
+  workspaceId: WorkspaceId;
+  fromUserId: UserId;
+  toUserId: UserId;
+  startsAtMs: number;
+  endsAtMs: number;
+  requestKey: string;
   createdAt: string;
 }
 
@@ -1871,6 +1936,12 @@ export interface WorkflowApprovalRepository {
     occurrence: number,
   ): Promise<TaskApprovalRecord | null>;
   listAssignees(approvalId: TaskApprovalId): Promise<UserId[]>;
+  replaceAssigneeInPlace(input: {
+    approvalId: TaskApprovalId;
+    fromUserId: UserId;
+    toUserId: UserId;
+    updatedAt: string;
+  }): Promise<boolean>;
   findAnswerByKey(
     workspaceId: WorkspaceId,
     requestKey: string,
@@ -1879,10 +1950,46 @@ export interface WorkflowApprovalRepository {
     approvalId: TaskApprovalId,
     actorUserId: UserId,
   ): Promise<TaskApprovalAnswerRecord | null>;
+  findAnswerByApprovalAndSlot(
+    approvalId: TaskApprovalId,
+    slotUserId: UserId,
+  ): Promise<TaskApprovalAnswerRecord | null>;
   listAnswers(approvalId: TaskApprovalId): Promise<TaskApprovalAnswerRecord[]>;
   createAnswer(
     input: CreateTaskApprovalAnswerInput,
   ): Promise<TaskApprovalAnswerRecord>;
+  findReassignmentByKey(
+    workspaceId: WorkspaceId,
+    requestKey: string,
+  ): Promise<TaskApprovalReassignmentRecord | null>;
+  createReassignment(
+    input: CreateTaskApprovalReassignmentInput,
+  ): Promise<TaskApprovalReassignmentRecord>;
+  listReassignments(
+    approvalId: TaskApprovalId,
+  ): Promise<TaskApprovalReassignmentRecord[]>;
+  findDelegationByKey(
+    workspaceId: WorkspaceId,
+    requestKey: string,
+  ): Promise<ApprovalDelegationRecord | null>;
+  findDelegationByWorkspaceAndIdForUpdate(
+    workspaceId: WorkspaceId,
+    delegationId: string,
+  ): Promise<ApprovalDelegationRecord | null>;
+  createDelegation(
+    input: CreateApprovalDelegationInput,
+  ): Promise<ApprovalDelegationRecord>;
+  revokeDelegation(input: {
+    workspaceId: WorkspaceId;
+    delegationId: ApprovalDelegationId;
+    revokedAtMs: number;
+  }): Promise<ApprovalDelegationRecord | null>;
+  hasActiveDelegation(input: {
+    workspaceId: WorkspaceId;
+    fromUserId: UserId;
+    toUserId: UserId;
+    nowMs: number;
+  }): Promise<boolean>;
   listPendingDueForUpdate(nowMs: number): Promise<TaskApprovalRecord[]>;
   markTerminal(input: {
     id: TaskApprovalId;

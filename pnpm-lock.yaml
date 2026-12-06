@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@draflow/host-conformance': file:./packages/vendor/draflow-host-conformance-0.4.0.tgz
+  '@draflow/host-conformance': file:./packages/vendor/draflow-host-conformance-0.5.0.tgz
   '@draflow/rules': file:./packages/vendor/draflow-rules-0.1.0.tgz
   '@nobita/core': file:./packages/vendor/nobita-core-0.1.0.tgz
   '@timelinekit/core': file:./packages/vendor/timelinekit-core-0.0.0.tgz
@@ -15,8 +15,8 @@ importers:
   .:
     devDependencies:
       '@draflow/host-conformance':
-        specifier: file:packages/vendor/draflow-host-conformance-0.4.0.tgz
-        version: file:packages/vendor/draflow-host-conformance-0.4.0.tgz
+        specifier: file:packages/vendor/draflow-host-conformance-0.5.0.tgz
+        version: file:packages/vendor/draflow-host-conformance-0.5.0.tgz
       '@draflow/rules':
         specifier: file:packages/vendor/draflow-rules-0.1.0.tgz
         version: file:packages/vendor/draflow-rules-0.1.0.tgz
@@ -598,9 +598,9 @@ packages:
   '@borewit/text-codec@0.2.3':
     resolution: {integrity: sha512-49CycTz1aAZmvFcwkeFyhud1HUmRIB5Tabf7ALV+VA4Iu85MTfz2cUwzPagMFAdVBvrWdkCxG67I30tUwwpKsw==}
 
-  '@draflow/host-conformance@file:packages/vendor/draflow-host-conformance-0.4.0.tgz':
-    resolution: {integrity: sha512-QQ5Y1BJVxnOh7fh3p7f/z4PZwzUGydJWQJYZ1Op0plKT5VJ+/V1Vzno3RVsOTKoFMLtRaq+clsYlpqH+yzLoaw==, tarball: file:packages/vendor/draflow-host-conformance-0.4.0.tgz}
-    version: 0.4.0
+  '@draflow/host-conformance@file:packages/vendor/draflow-host-conformance-0.5.0.tgz':
+    resolution: {integrity: sha512-L8n4rcbEIAP3psAYsv4MzDdiElS4S9tHLlV9oXv1Ow+CP2giRPuH1ghDcKTeMJcxHGpz08R4+RPQaD0w146zPQ==, tarball: file:packages/vendor/draflow-host-conformance-0.5.0.tgz}
+    version: 0.5.0
 
   '@draflow/rules@file:packages/vendor/draflow-rules-0.1.0.tgz':
     resolution: {integrity: sha512-K/5vq6RrgFktfzN80Z7iCfCDRfPFdq80/n/5rOdhwV1SRkSqDL9z6mf+BW/tRoYxBBzUeuADgYTI7LEeJwkb8g==, tarball: file:packages/vendor/draflow-rules-0.1.0.tgz}
@@ -2263,7 +2263,7 @@ snapshots:
 
   '@borewit/text-codec@0.2.3': {}
 
-  '@draflow/host-conformance@file:packages/vendor/draflow-host-conformance-0.4.0.tgz': {}
+  '@draflow/host-conformance@file:packages/vendor/draflow-host-conformance-0.5.0.tgz': {}
 
   '@draflow/rules@file:packages/vendor/draflow-rules-0.1.0.tgz': {}
 
