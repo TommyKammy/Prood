@@ -973,6 +973,7 @@ export class ShellWorkspaceRuntime {
             this.wbMod.renderWorkbenchView({
               mode: this.activeView,
               workspaceId: this.activeWorkspaceId,
+              workspaceRole: activeMembership?.role ?? null,
               userId: user.id,
               i18n: this.host.i18n,
               onOpenTask: (taskId) => void this.openTaskPane(taskId),

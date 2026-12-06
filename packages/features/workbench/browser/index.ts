@@ -14,18 +14,23 @@ import type {
   PendingApprovalRequestDto,
   ProjectDto,
   PurgeTrashResponse,
+  ReassignApprovalRequestResponse,
   RestoreTrashResponse,
   TaskApprovalDto,
   TaskApprovalStatus,
   TaskDto,
   TrashItemDto,
   TrashListResponse,
+  WorkspaceMemberDto,
+  WorkspaceMemberListResponse,
 } from "@prood/contracts";
 import type {
   LocaleCode,
   ProjectId,
   TaskPublicId,
+  UserId,
   WorkspaceId,
+  WorkspaceRole,
 } from "@prood/domain";
 
 export type WorkbenchMode = "home" | "my-tasks" | "inbox" | "trash";
@@ -34,6 +39,7 @@ export type WorkbenchNavigateTarget = "inbox";
 export interface WorkbenchViewOptions {
   mode: WorkbenchMode;
   workspaceId: WorkspaceId;
+  workspaceRole?: WorkspaceRole | null;
   locale: LocaleCode;
   t: (key: string, params?: Record<string, string | number>) => string;
   onOpenTask: (taskId: TaskPublicId) => void;
@@ -156,6 +162,8 @@ type ModeData =
       mode: "inbox";
       inbox: InboxListResponse;
       approvalRequests: PendingApprovalRequestDto[];
+      workspaceApprovals: PendingApprovalRequestDto[];
+      workspaceMembers: WorkspaceMemberDto[];
     }
   | { mode: "trash"; trash: TrashListResponse };
 
@@ -206,6 +214,9 @@ class WorkbenchController implements WorkbenchViewController {
   private expandedChangeSets = new Set<string>();
   private loadingChangeSets = new Set<string>();
   private changeSetDetails = new Map<string, ApprovalRequestDetailDto>();
+  private reassignSlotKey: string | null = null;
+  private reassignToUserId = "";
+  private reassignReason = "";
   private seq = 0;
   private destroyed = false;
 
@@ -230,6 +241,10 @@ class WorkbenchController implements WorkbenchViewController {
     const reset =
       next.mode !== this.opts.mode ||
       next.workspaceId !== this.opts.workspaceId;
+    const roleChanged =
+      !reset &&
+      next.mode === "inbox" &&
+      next.workspaceRole !== this.opts.workspaceRole;
     this.opts = next;
     if (reset) {
       this.data = null;
@@ -240,8 +255,14 @@ class WorkbenchController implements WorkbenchViewController {
       this.expandedChangeSets.clear();
       this.loadingChangeSets.clear();
       this.changeSetDetails.clear();
+      this.reassignSlotKey = null;
+      this.reassignToUserId = "";
+      this.reassignReason = "";
       void this.load();
       return;
+    }
+    if (roleChanged) {
+      void this.load(true);
     }
     this.render();
   }
@@ -280,10 +301,22 @@ class WorkbenchController implements WorkbenchViewController {
     }
     if (mode === "inbox") {
       const wsQuery = `?workspaceId=${encodeURIComponent(this.opts.workspaceId)}`;
-      const [inboxRes, approvalRes] = await Promise.all([
-        request<InboxListResponse>(`${base}/inbox`),
-        request<ListApprovalRequestsResponse>(`/api/v1/approval-requests${wsQuery}`),
-      ]);
+      const isAdmin = this.opts.workspaceRole === "admin";
+      const [inboxRes, approvalRes, wsApprovalsRes, membersRes] =
+        await Promise.all([
+          request<InboxListResponse>(`${base}/inbox`),
+          request<ListApprovalRequestsResponse>(
+            `/api/v1/approval-requests${wsQuery}`,
+          ),
+          isAdmin
+            ? request<ListApprovalRequestsResponse>(
+                `/api/v1/approval-requests${wsQuery}&scope=workspace`,
+              )
+            : Promise.resolve(null),
+          isAdmin
+            ? request<WorkspaceMemberListResponse>(`${base}/members`)
+            : Promise.resolve(null),
+        ]);
       if (!inboxRes.ok) {
         return inboxRes;
       }
@@ -293,6 +326,10 @@ class WorkbenchController implements WorkbenchViewController {
           mode,
           inbox: inboxRes.data,
           approvalRequests: approvalRes.ok ? approvalRes.data.items : [],
+          workspaceApprovals:
+            wsApprovalsRes && wsApprovalsRes.ok ? wsApprovalsRes.data.items : [],
+          workspaceMembers:
+            membersRes && membersRes.ok ? membersRes.data.members : [],
         },
       };
     }
@@ -409,7 +446,12 @@ class WorkbenchController implements WorkbenchViewController {
     if (data.mode === "home") return this.renderHome(data.home);
     if (data.mode === "my-tasks") return this.renderMyTasks(data.myTasks);
     if (data.mode === "inbox") {
-      return this.renderInbox(data.inbox, data.approvalRequests);
+      return this.renderInbox(
+        data.inbox,
+        data.approvalRequests,
+        data.workspaceApprovals,
+        data.workspaceMembers,
+      );
     }
     return this.renderTrash(data.trash);
   }
@@ -668,6 +710,8 @@ class WorkbenchController implements WorkbenchViewController {
   private renderInbox(
     data: InboxListResponse,
     approvalRequests: PendingApprovalRequestDto[],
+    workspaceApprovals: PendingApprovalRequestDto[],
+    workspaceMembers: WorkspaceMemberDto[],
   ): Array<Node | null> {
     const items =
       this.inboxFilter === "unread"
@@ -739,6 +783,26 @@ class WorkbenchController implements WorkbenchViewController {
             ),
           )
         : null,
+      this.opts.workspaceRole === "admin" && workspaceApprovals.length > 0
+        ? el(
+            "section",
+            {
+              cls: "prood-workbench-section",
+              attrs: { "data-inbox-admin-approvals": true },
+            },
+            el("h2", {
+              cls: "prood-view-subtitle",
+              text: this.opts.t("workbench.inbox.adminApprovalsTitle"),
+            }),
+            el(
+              "ul",
+              { cls: "prood-approval-request-list" },
+              ...workspaceApprovals.map((item) =>
+                this.adminReassignApprovalRow(item, workspaceMembers),
+              ),
+            ),
+          )
+        : null,
       this.section(
         this.opts.t("workbench.inbox.title"),
         items.map((item) => this.inboxRow(item)),
@@ -763,12 +827,24 @@ class WorkbenchController implements WorkbenchViewController {
           "data-approval-request-id": item.requestId,
           "data-approval-operation-id": item.operationId,
           "data-approval-operation-type": "task.dueChange",
+          ...(item.onBehalfOfUserId
+            ? { "data-approval-on-behalf-of": item.onBehalfOfUserId }
+            : {}),
         },
       },
       el(
         "div",
         { cls: "prood-inbox-item-head" },
         el("h3", { cls: "prood-inbox-item-title", text: item.taskTitle }),
+        item.onBehalfOfUserId
+          ? el("span", {
+              cls: "prood-delegation-badge",
+              attrs: { "data-delegation-badge": item.onBehalfOfUserId },
+              text: this.opts.t("workbench.inbox.approvalActingFor", {
+                name: item.onBehalfOfName ?? item.onBehalfOfUserId,
+              }),
+            })
+          : null,
       ),
       el("p", {
         cls: "prood-count",
@@ -793,6 +869,15 @@ class WorkbenchController implements WorkbenchViewController {
           disabled: this.busy,
           on: {
             click: () => void this.answerApprovalRequest(item, "approve"),
+          },
+        }),
+        el("button", {
+          cls: "prood-btn-secondary prood-btn-compact",
+          text: this.opts.t("workbench.inbox.approvalReturn"),
+          attrs: { "data-approval-return": item.requestId },
+          disabled: this.busy,
+          on: {
+            click: () => void this.answerApprovalRequest(item, "return"),
           },
         }),
         el("button", {
@@ -929,6 +1014,15 @@ class WorkbenchController implements WorkbenchViewController {
           }),
           el("button", {
             cls: "prood-btn-secondary prood-btn-compact",
+            text: this.opts.t("workbench.inbox.approvalReturn"),
+            attrs: { "data-approval-return": item.requestId },
+            disabled: this.busy || isLoading,
+            on: {
+              click: () => void this.answerApprovalRequest(item, "return"),
+            },
+          }),
+          el("button", {
+            cls: "prood-btn-secondary prood-btn-compact",
             text: this.opts.t("workbench.inbox.approvalReject"),
             attrs: { "data-approval-reject": item.requestId },
             disabled: this.busy || isLoading,
@@ -949,6 +1043,9 @@ class WorkbenchController implements WorkbenchViewController {
           "data-approval-operation-id": item.operationId,
           "data-approval-operation-type": "agent.taskChangeSet",
           ...(snapshotRef ? { "data-approval-snapshot-ref": snapshotRef } : {}),
+          ...(item.onBehalfOfUserId
+            ? { "data-approval-on-behalf-of": item.onBehalfOfUserId }
+            : {}),
         },
       },
       el(
@@ -960,6 +1057,15 @@ class WorkbenchController implements WorkbenchViewController {
             count: targetCount,
           }),
         }),
+        item.onBehalfOfUserId
+          ? el("span", {
+              cls: "prood-delegation-badge",
+              attrs: { "data-delegation-badge": item.onBehalfOfUserId },
+              text: this.opts.t("workbench.inbox.approvalActingFor", {
+                name: item.onBehalfOfName ?? item.onBehalfOfUserId,
+              }),
+            })
+          : null,
       ),
       item.agent
         ? el("p", {
@@ -1035,9 +1141,273 @@ class WorkbenchController implements WorkbenchViewController {
     this.render();
   }
 
+  private adminReassignApprovalRow(
+    item: PendingApprovalRequestDto,
+    workspaceMembers: WorkspaceMemberDto[],
+  ): HTMLElement {
+    const assignees = item.assignees ?? [];
+    const assignedIds = new Set(assignees.map((entry) => entry.userId));
+    const eligibleTargets = workspaceMembers.filter(
+      (member) =>
+        member.disabledAt === null &&
+        member.userId !== item.requesterUserId &&
+        !assignedIds.has(member.userId),
+    );
+
+    return el(
+      "li",
+      {
+        cls: "prood-approval-request-item",
+        attrs: {
+          "data-admin-approval-id": item.requestId,
+        },
+      },
+      el(
+        "div",
+        { cls: "prood-inbox-item-head" },
+        el("h3", { cls: "prood-inbox-item-title", text: item.taskTitle }),
+      ),
+      el("p", {
+        cls: "prood-count",
+        text: this.opts.t("workbench.inbox.approvalRequester", {
+          name: item.requester,
+        }),
+      }),
+      el(
+        "ul",
+        { cls: "prood-reassign-slot-list" },
+        ...assignees.map((assignee) => {
+          const slotKey = `${item.requestId}:${assignee.userId}`;
+          const isOpen = this.reassignSlotKey === slotKey;
+          const selectId = `prood-reassign-to-${item.requestId}-${assignee.userId}`;
+          const reasonId = `prood-reassign-reason-${item.requestId}-${assignee.userId}`;
+
+          let formNode: HTMLElement | null = null;
+          if (isOpen && !assignee.answered) {
+            if (eligibleTargets.length === 0) {
+              formNode = el("p", {
+                cls: "prood-count",
+                text: this.opts.t("workbench.inbox.reassignNoCandidates"),
+              });
+            } else {
+              const targetSelect = el(
+                "select",
+                {
+                  cls: "prood-select",
+                  disabled: this.busy,
+                  attrs: {
+                    id: selectId,
+                    name: "toUserId",
+                    required: true,
+                    "data-reassign-to": slotKey,
+                  },
+                  on: {
+                    change: (e) => {
+                      this.reassignToUserId = (
+                        e.target as HTMLSelectElement
+                      ).value;
+                    },
+                  },
+                },
+                el("option", {
+                  attrs: { value: "" },
+                  text: this.opts.t("workbench.inbox.reassignToPlaceholder"),
+                }),
+                ...eligibleTargets.map((member) =>
+                  el("option", {
+                    attrs: {
+                      value: member.userId,
+                      selected: this.reassignToUserId === member.userId,
+                    },
+                    text: member.displayName || member.email,
+                  }),
+                ),
+              );
+              targetSelect.value = this.reassignToUserId;
+
+              const reasonInput = el("input", {
+                type: "text",
+                cls: "prood-input",
+                disabled: this.busy,
+                attrs: {
+                  id: reasonId,
+                  name: "reason",
+                  required: true,
+                  maxlength: 500,
+                  value: this.reassignReason,
+                  placeholder: this.opts.t(
+                    "workbench.inbox.reassignReasonPlaceholder",
+                  ),
+                  "data-reassign-reason": slotKey,
+                },
+                on: {
+                  input: (e) => {
+                    this.reassignReason = (e.target as HTMLInputElement).value;
+                  },
+                },
+              });
+
+              formNode = el(
+                "form",
+                {
+                  cls: "prood-reassign-form",
+                  attrs: { "data-reassign-form": slotKey },
+                  on: {
+                    submit: (e) => {
+                      e.preventDefault();
+                      void this.submitReassignment(
+                        item.requestId,
+                        assignee.userId,
+                      );
+                    },
+                  },
+                },
+                el(
+                  "div",
+                  { cls: "prood-field" },
+                  el("label", {
+                    attrs: { for: selectId },
+                    text: this.opts.t("workbench.inbox.reassignToLabel"),
+                  }),
+                  targetSelect,
+                ),
+                el(
+                  "div",
+                  { cls: "prood-field" },
+                  el("label", {
+                    attrs: { for: reasonId },
+                    text: this.opts.t("workbench.inbox.reassignReasonLabel"),
+                  }),
+                  reasonInput,
+                ),
+                el(
+                  "div",
+                  { cls: "prood-workbench-row" },
+                  el("button", {
+                    type: "submit",
+                    cls: "prood-btn-primary prood-btn-compact",
+                    text: this.opts.t("workbench.inbox.reassignSubmit"),
+                    attrs: { "data-reassign-submit": slotKey },
+                    disabled: this.busy,
+                  }),
+                  el("button", {
+                    type: "button",
+                    cls: "prood-btn-secondary prood-btn-compact",
+                    text: this.opts.t("workbench.inbox.reassignCancel"),
+                    attrs: { "data-reassign-cancel": slotKey },
+                    disabled: this.busy,
+                    on: {
+                      click: () => {
+                        this.reassignSlotKey = null;
+                        this.reassignToUserId = "";
+                        this.reassignReason = "";
+                        this.render();
+                      },
+                    },
+                  }),
+                ),
+              );
+            }
+          }
+
+          return el(
+            "li",
+            {
+              cls: "prood-reassign-slot-item",
+              attrs: { "data-reassign-slot": slotKey },
+            },
+            el(
+              "div",
+              { cls: "prood-workbench-row" },
+              el("span", {
+                text: this.opts.t("workbench.inbox.reassignAssigneeLabel", {
+                  name: assignee.displayName,
+                }),
+              }),
+              assignee.answered
+                ? el("span", {
+                    cls: "prood-badge",
+                    text: this.opts.t("workbench.inbox.reassignAnsweredBadge"),
+                  })
+                : el("button", {
+                    type: "button",
+                    cls: "prood-btn-secondary prood-btn-compact",
+                    text: this.opts.t("workbench.inbox.reassignOpen"),
+                    attrs: {
+                      "data-reassign-open": slotKey,
+                      "aria-expanded": isOpen ? "true" : "false",
+                      "aria-label": `${this.opts.t("workbench.inbox.reassignOpen")}: ${assignee.displayName}`,
+                    },
+                    disabled: this.busy,
+                    on: {
+                      click: () => {
+                        if (isOpen) {
+                          this.reassignSlotKey = null;
+                          this.reassignToUserId = "";
+                          this.reassignReason = "";
+                        } else {
+                          this.reassignSlotKey = slotKey;
+                          this.reassignToUserId =
+                            eligibleTargets[0]?.userId ?? "";
+                          this.reassignReason = "";
+                          this.error = "";
+                        }
+                        this.render();
+                      },
+                    },
+                  }),
+            ),
+            formNode,
+          );
+        }),
+      ),
+    );
+  }
+
+  private async submitReassignment(
+    requestId: string,
+    fromUserId: UserId,
+  ): Promise<void> {
+    if (this.busy) return;
+    const toUserId = this.reassignToUserId.trim();
+    const reason = this.reassignReason.trim();
+    if (!toUserId || !reason) {
+      this.error = this.opts.t("error.validation");
+      this.render();
+      return;
+    }
+    this.busy = true;
+    this.error = "";
+    this.notice = "";
+    this.render();
+    const requestKey =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? `rea_${crypto.randomUUID()}`
+        : `rea_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const wsQuery = `?workspaceId=${encodeURIComponent(this.opts.workspaceId)}`;
+    const result = await request<ReassignApprovalRequestResponse>(
+      `/api/v1/approval-requests/${encodeURIComponent(requestId)}/reassign${wsQuery}`,
+      "POST",
+      { fromUserId, toUserId, reason, requestKey },
+    );
+    if (this.destroyed) return;
+    this.busy = false;
+    if (!result.ok) {
+      this.error = this.alertMessage(result);
+      this.render();
+      return;
+    }
+    this.reassignSlotKey = null;
+    this.reassignToUserId = "";
+    this.reassignReason = "";
+    this.notice = this.opts.t("workbench.inbox.reassignMoved");
+    this.render();
+    await this.load(true);
+  }
+
   private async answerApprovalRequest(
     item: PendingApprovalRequestDto,
-    answer: "approve" | "reject",
+    answer: "approve" | "reject" | "return",
   ): Promise<void> {
     if (this.busy) return;
     this.busy = true;
@@ -1052,7 +1422,13 @@ class WorkbenchController implements WorkbenchViewController {
     const result = await request<AnswerApprovalRequestResponse>(
       `/api/v1/approval-requests/${encodeURIComponent(item.requestId)}/answer${wsQuery}`,
       "POST",
-      { answer, requestKey },
+      {
+        answer,
+        requestKey,
+        ...(item.onBehalfOfUserId
+          ? { onBehalfOfUserId: item.onBehalfOfUserId }
+          : {}),
+      },
     );
     if (this.destroyed) return;
     this.busy = false;
@@ -1068,7 +1444,11 @@ class WorkbenchController implements WorkbenchViewController {
       this.data = {
         ...this.data,
         approvalRequests: this.data.approvalRequests.filter(
-          (entry) => entry.requestId !== item.requestId,
+          (entry) =>
+            !(
+              entry.requestId === item.requestId &&
+              entry.onBehalfOfUserId === item.onBehalfOfUserId
+            ),
         ),
       };
     }
@@ -1088,7 +1468,9 @@ class WorkbenchController implements WorkbenchViewController {
       this.notice = this.opts.t(
         answer === "approve"
           ? "workbench.inbox.approvalApproved"
-          : "workbench.inbox.approvalRejected",
+          : answer === "return" || result.data.reason === "returned"
+            ? "workbench.inbox.approvalReturned"
+            : "workbench.inbox.approvalRejected",
       );
     }
     this.render();

@@ -2567,7 +2567,9 @@ export class TaskPaneController {
       case "canceled":
         return this.t("taskPane.dueChange.status.canceled");
       case "rejected":
-        return this.t("taskPane.dueChange.status.rejected");
+        return request.decisionReason === "returned"
+          ? this.t("taskPane.dueChange.status.returned")
+          : this.t("taskPane.dueChange.status.rejected");
       case "expired":
         return this.t("taskPane.dueChange.status.expired");
       case "notApplied":
@@ -2683,7 +2685,12 @@ export class TaskPaneController {
       nodes.push(
         el("p", {
           cls: "prood-due-change-status",
-          attrs: { "data-due-change-status": latest.status },
+          attrs: {
+            "data-due-change-status": latest.status,
+            ...(latest.decisionReason
+              ? { "data-due-change-reason": latest.decisionReason }
+              : {}),
+          },
           text: this.dueChangeStatusText(latest),
         }),
         el("p", {
@@ -2719,6 +2726,8 @@ export class TaskPaneController {
 
     if (this.canWrite && !this.deleted) {
       if (!this.dueChangeFormOpen) {
+        const isReturned =
+          latest?.status === "rejected" && latest.decisionReason === "returned";
         nodes.push(
           el(
             "div",
@@ -2726,14 +2735,24 @@ export class TaskPaneController {
             el("button", {
               type: "button",
               cls: "prood-btn-secondary prood-btn-compact",
-              attrs: { "data-due-change-open": true },
-              text: this.t("taskPane.dueChange.requestButton"),
+              attrs: {
+                "data-due-change-open": true,
+                ...(isReturned ? { "data-due-change-resubmit": true } : {}),
+              },
+              text: this.t(
+                isReturned
+                  ? "taskPane.dueChange.resubmitButton"
+                  : "taskPane.dueChange.requestButton",
+              ),
               on: {
                 click: () => {
                   this.dueChangeFormOpen = true;
                   this.dueChangeError = "";
                   if (!this.dueChangeDateDraft) {
-                    this.dueChangeDateDraft = this.state?.task.dueOn ?? "";
+                    this.dueChangeDateDraft =
+                      (isReturned ? latest?.requestedDueOn : null) ??
+                      this.state?.task.dueOn ??
+                      "";
                   }
                   this.renderDueChangeRequests();
                 },

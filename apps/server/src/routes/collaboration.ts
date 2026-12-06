@@ -5,9 +5,11 @@ import type {
 } from "@prood/application";
 import type {
   AnswerApprovalRequestBody,
+  CreateApprovalDelegationBody,
   CreateDueChangeRequestBody,
   CreateTaskCommentRequest,
   DecideTaskApprovalRequest,
+  ReassignApprovalRequestBody,
   RequestTaskApprovalRequest,
   SubmitTaskTimelineCommentRequest,
   UpdateTaskCommentRequest,
@@ -747,6 +749,14 @@ export function registerCollaborationRoutes(
       if (!parsedWs.workspaceId) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
+      const scopeParam = c.req.query("scope");
+      if (
+        scopeParam !== undefined &&
+        scopeParam !== "mine" &&
+        scopeParam !== "workspace"
+      ) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) {
         return actorResult.response;
@@ -754,6 +764,7 @@ export function registerCollaborationRoutes(
       const result = await workflowApprovalUseCases.listPendingApprovalRequests(
         actorResult.actor,
         parsedWs.workspaceId,
+        scopeParam ? { scope: scopeParam } : undefined,
       );
       return sendWorkResult(c, result);
     },
@@ -799,6 +810,153 @@ export function registerCollaborationRoutes(
         parsedWs.workspaceId,
         c.req.param("requestId"),
         body,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/approval-requests/:requestId/reassign",
+    requireSessionWithCore,
+    async (c) => {
+      if (!workflowApprovalUseCases) {
+        return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
+      }
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      if (!parsedWs.workspaceId) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const body = await parseJsonBody<
+        ReassignApprovalRequestBody & Record<string, unknown>
+      >(c, 16_384);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const headerIdempotencyKey = c.req.header("idempotency-key");
+      if (headerIdempotencyKey !== undefined) {
+        if (
+          body.requestKey !== undefined &&
+          (typeof body.requestKey !== "string" ||
+            body.requestKey.trim() !== headerIdempotencyKey.trim())
+        ) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        body.requestKey = headerIdempotencyKey;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result =
+        await workflowApprovalUseCases.reassignPendingApprovalRequest(
+          actorResult.actor,
+          parsedWs.workspaceId,
+          c.req.param("requestId"),
+          body,
+        );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.get(
+    "/api/v1/approval-delegations",
+    requireSessionWithCore,
+    async (c) => {
+      if (!workflowApprovalUseCases) {
+        return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
+      }
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      if (!parsedWs.workspaceId) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workflowApprovalUseCases.listUserApprovalDelegations(
+        actorResult.actor,
+        parsedWs.workspaceId,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/approval-delegations",
+    requireSessionWithCore,
+    async (c) => {
+      if (!workflowApprovalUseCases) {
+        return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
+      }
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      if (!parsedWs.workspaceId) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const body = await parseJsonBody<
+        CreateApprovalDelegationBody & Record<string, unknown>
+      >(c, 16_384);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const headerIdempotencyKey = c.req.header("idempotency-key");
+      if (headerIdempotencyKey !== undefined) {
+        if (
+          body.requestKey !== undefined &&
+          (typeof body.requestKey !== "string" ||
+            body.requestKey.trim() !== headerIdempotencyKey.trim())
+        ) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        body.requestKey = headerIdempotencyKey;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workflowApprovalUseCases.createUserApprovalDelegation(
+        actorResult.actor,
+        parsedWs.workspaceId,
+        body,
+      );
+      return sendWorkResult(
+        c,
+        result,
+        result.ok && !result.data.replayed ? 201 : 200,
+      );
+    },
+  );
+
+  app.delete(
+    "/api/v1/approval-delegations/:delegationId",
+    requireSessionWithCore,
+    async (c) => {
+      if (!workflowApprovalUseCases) {
+        return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
+      }
+      const parsedWs = parseWorkspaceQueryParam(c);
+      if (!parsedWs.ok) {
+        return parsedWs.response;
+      }
+      if (!parsedWs.workspaceId) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workflowApprovalUseCases.revokeUserApprovalDelegation(
+        actorResult.actor,
+        parsedWs.workspaceId,
+        c.req.param("delegationId"),
       );
       return sendWorkResult(c, result);
     },

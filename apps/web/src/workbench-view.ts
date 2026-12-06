@@ -3,6 +3,7 @@ import type {
   ProjectId,
   TaskPublicId,
   WorkspaceId,
+  WorkspaceRole,
 } from "@prood/domain";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 
@@ -12,6 +13,7 @@ export type WorkbenchNavigateTarget = "inbox";
 export interface WorkbenchViewOptions {
   mode: WorkbenchViewMode;
   workspaceId: WorkspaceId;
+  workspaceRole?: WorkspaceRole | null;
   userId?: string | null;
   i18n: I18nInstance;
   onOpenTask: (taskId: TaskPublicId) => void;
@@ -60,6 +62,9 @@ export function renderWorkbenchView(options: WorkbenchViewOptions): HTMLElement 
   const featureOptions: FeatureOptions = {
     mode: options.mode,
     workspaceId: options.workspaceId,
+    ...(options.workspaceRole !== undefined
+      ? { workspaceRole: options.workspaceRole }
+      : {}),
     locale: options.i18n.getLocale() as LocaleCode,
     t: (key: string, params?: Record<string, string | number>) =>
       options.i18n.t(key as MessageKey, params),

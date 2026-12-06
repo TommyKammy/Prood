@@ -1,5 +1,6 @@
 import type {
   ApprovalDecision,
+  ApprovalDelegationId,
   ApprovalOperationId,
   ApprovalSnapshotId,
   EventId,
@@ -12,6 +13,9 @@ import type {
   TaskPublicId,
   TrashItemType,
   UserId,
+  WorkflowApprovalMode,
+  WorkflowApprovalReassignmentRecord,
+  WorkflowApprovalReceipt,
   WorkflowApprovalResult,
   WorkspaceId,
 } from "@prood/domain";
@@ -264,6 +268,7 @@ export interface DueChangeRequestDto {
   requestedDueOn: string;
   previousDueOn: string | null;
   status: DueChangeRequestStatus;
+  decisionReason?: "returned";
   calendar: DueChangeCalendarState;
   approvalRequestId: TaskApprovalId | null;
   requesterUserId: UserId;
@@ -365,16 +370,24 @@ export interface ListChangeSetRequestsResponse {
   items: ChangeSetRequestDto[];
 }
 
+export interface ApprovalAssigneeSummaryDto {
+  userId: UserId;
+  displayName: string;
+  answered: boolean;
+}
+
 export interface PendingApprovalRequestDto {
   requestId: TaskApprovalId;
   operationId: ApprovalOperationId;
   operationType?: "task.dueChange" | "agent.taskChangeSet";
+  mode?: WorkflowApprovalMode;
   taskRef: TaskPublicId;
   taskTitle: string;
   requestedDueOn: string;
   currentDueOn: string | null;
   delayDays: number;
   requester: string;
+  requesterUserId?: UserId;
   dueAt: string | null;
   agent?: string | null;
   reason?: string;
@@ -382,13 +395,19 @@ export interface PendingApprovalRequestDto {
   immutableSnapshotRef?: ApprovalSnapshotId | null;
   snapshotDigest?: string | null;
   changes?: ChangeSetTaskDiffDto[];
+  onBehalfOfUserId?: UserId;
+  onBehalfOfName?: string;
+  assignees?: ApprovalAssigneeSummaryDto[];
+  reassignmentCount?: number;
 }
 
 export interface ApprovalRequestDetailDto {
   requestId: TaskApprovalId;
   operationId: ApprovalOperationId;
   operationType: "task.dueChange" | "agent.taskChangeSet";
+  mode?: WorkflowApprovalMode;
   status: TaskApprovalStatus;
+  decisionReason?: "returned";
   requester: string;
   agent: string | null;
   reason: string;
@@ -403,7 +422,9 @@ export interface ApprovalRequestDetailDto {
   result: WorkflowApprovalResult | null;
   immutableSnapshotRef: ApprovalSnapshotId | null;
   snapshot: ApprovalSnapshotDto | null;
-  receipt: import("@prood/domain").WorkflowApprovalReceipt | null;
+  receipt: WorkflowApprovalReceipt | null;
+  assignees?: ApprovalAssigneeSummaryDto[];
+  reassignments?: WorkflowApprovalReassignmentRecord[];
 }
 
 export interface ApprovalRequestDetailResponse {
@@ -430,4 +451,66 @@ export interface AnswerApprovalRequestResponse {
   replayed?: boolean;
   receiptId?: string;
   immutableSnapshotRef?: ApprovalSnapshotId | null;
+}
+
+export interface ReassignApprovalRequestBody {
+  fromUserId: UserId;
+  toUserId: UserId;
+  reason: string;
+  requestKey?: string;
+}
+
+export interface ReassignApprovalRequestResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  status: "moved";
+  replayed: boolean;
+  requestId: TaskApprovalId;
+  fromUserId: UserId;
+  toUserId: UserId;
+}
+
+export type ApprovalDelegationStatus =
+  | "active"
+  | "scheduled"
+  | "expired"
+  | "revoked";
+
+export interface ApprovalDelegationDto {
+  id: ApprovalDelegationId;
+  workspaceId: WorkspaceId;
+  fromUserId: UserId;
+  fromDisplayName: string;
+  toUserId: UserId;
+  toDisplayName: string;
+  startsAt: string;
+  endsAt: string;
+  revokedAt: string | null;
+  status: ApprovalDelegationStatus;
+  createdAt: string;
+}
+
+export interface ListApprovalDelegationsResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  granted: ApprovalDelegationDto[];
+  received: ApprovalDelegationDto[];
+}
+
+export interface CreateApprovalDelegationBody {
+  toUserId: UserId;
+  startsAt: string | number;
+  endsAt: string | number;
+  requestKey?: string;
+}
+
+export interface CreateApprovalDelegationResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  delegation: ApprovalDelegationDto;
+  replayed: boolean;
+}
+
+export interface RevokeApprovalDelegationResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  delegationId: ApprovalDelegationId;
+  status: "revoked";
+  replayed: boolean;
 }
