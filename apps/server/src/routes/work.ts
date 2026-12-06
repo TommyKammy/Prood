@@ -51,6 +51,7 @@ export function registerWorkRoutes(
   function parseTaskFilterQuery(c: AppContext): RawTaskFilterInput | undefined {
     const status = c.req.queries("status");
     const assignee = c.req.queries("assignee");
+    const createdBy = c.req.queries("createdBy");
     const dueBucket = c.req.queries("dueBucket");
     const section = c.req.queries("section");
     const asOfDate = c.req.queries("asOfDate");
@@ -59,6 +60,7 @@ export function registerWorkRoutes(
     const filter: RawTaskFilterInput = {
       ...(status !== undefined ? { status } : {}),
       ...(assignee !== undefined ? { assignee } : {}),
+      ...(createdBy !== undefined ? { createdBy } : {}),
       ...(dueBucket !== undefined ? { dueBucket } : {}),
       ...(section !== undefined ? { section } : {}),
       ...(asOfDate !== undefined ? { asOfDate } : {}),

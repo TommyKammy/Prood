@@ -147,6 +147,7 @@ export function toAppliedTaskFilterDto(
         ? [TASK_ASSIGNEE_UNASSIGNED_TOKEN]
         : []),
     ],
+    ...(filter.createdBy ? { createdBy: [...filter.createdBy.userIds] } : {}),
     dueBucket: [...filter.dueBuckets],
     ...(filter.section
       ? {

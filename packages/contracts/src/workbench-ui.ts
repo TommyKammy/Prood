@@ -1,6 +1,7 @@
 import type {
   ProjectId,
   ProjectViewKind,
+  ProjectViewLayout,
   ProjectViewTabId,
   SupportedUiLocale,
   TaskCompletionFilter,
@@ -37,11 +38,15 @@ export interface UpdateUserUiPreferencesRequest {
  */
 export interface ProjectViewTabFilterDto {
   status?: string[];
+  section?: string[];
   assignee?: string[];
+  createdBy?: string[];
   dueBucket?: TaskDueBucket[];
   completion?: TaskCompletionFilter;
   includeSubtasks?: boolean;
 }
+
+export type ProjectViewLayoutDto = ProjectViewLayout;
 
 export interface ProjectViewTabDto {
   id: ProjectViewTabId;
@@ -50,6 +55,8 @@ export interface ProjectViewTabDto {
   name: string;
   viewKind: ProjectViewKind;
   filters: ProjectViewTabFilterDto;
+  icon: string | null;
+  layout: ProjectViewLayoutDto;
   position: number;
   isDefault: boolean;
   version: number;
@@ -74,6 +81,8 @@ export interface CreateProjectViewTabRequest {
   name: string;
   viewKind: ProjectViewKind;
   filters?: ProjectViewTabFilterDto;
+  icon?: string | null;
+  layout?: ProjectViewLayoutDto;
   isDefault?: boolean;
   idempotencyKey?: string;
 }
@@ -82,6 +91,8 @@ export interface UpdateProjectViewTabRequest {
   name?: string;
   viewKind?: ProjectViewKind;
   filters?: ProjectViewTabFilterDto;
+  icon?: string | null;
+  layout?: ProjectViewLayoutDto;
   isDefault?: boolean;
   expectedVersion: number;
 }

@@ -1566,4 +1566,12 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS tasks_project_section_order_idx ON tasks (project_id, section_id, sort_order, id)`,
     ],
   },
+  {
+    version: 34,
+    name: "stage45_view_tab_layout",
+    statements: [
+      `ALTER TABLE project_view_tabs ADD COLUMN icon TEXT`,
+      `ALTER TABLE project_view_tabs ADD COLUMN layout_json TEXT NOT NULL DEFAULT '{}'`,
+    ],
+  },
 ];

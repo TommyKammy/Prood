@@ -2,6 +2,7 @@ import {
   CONTRACT_VERSION,
   type CreateProjectViewTabRequest,
   type DeleteProjectViewTabResponse,
+  type ProjectViewLayoutDto,
   type ProjectViewTabDto,
   type ProjectViewTabFilterDto,
   type ProjectViewTabListResponse,
@@ -18,6 +19,7 @@ import {
   canonicalizeIdempotencyPayload,
   DEFAULT_SIDEBAR_WIDTH,
   DEFAULT_UI_THEME,
+  hasNonEmptyViewTabLayout,
   isProjectViewKind,
   isSupportedUiLocale,
   isValidEntityId,
@@ -26,6 +28,8 @@ import {
   MAX_PROJECT_VIEW_TABS,
   MAX_PROJECT_VIEW_TAB_NAME_LENGTH,
   normalizeIdempotencyKey,
+  normalizeProjectViewIcon,
+  sanitizeProjectViewLayout,
   TASK_COMPLETION_FILTERS,
   TASK_DUE_BUCKETS,
   type AuditActorContext,
@@ -75,11 +79,40 @@ const UPDATE_PREFERENCE_KEYS = new Set([
 
 const PROJECT_VIEW_FILTER_KEYS = new Set([
   "status",
+  "section",
   "assignee",
+  "createdBy",
   "dueBucket",
   "completion",
   "includeSubtasks",
 ]);
+
+const CREATE_PROJECT_VIEW_TAB_KEYS = new Set([
+  "name",
+  "viewKind",
+  "filters",
+  "icon",
+  "layout",
+  "isDefault",
+  "idempotencyKey",
+]);
+
+const UPDATE_PROJECT_VIEW_TAB_KEYS = new Set([
+  "name",
+  "viewKind",
+  "filters",
+  "icon",
+  "layout",
+  "isDefault",
+  "expectedVersion",
+]);
+
+function hasUnexpectedKeys(
+  obj: Record<string, unknown>,
+  allowedKeys: ReadonlySet<string>,
+): boolean {
+  return Object.keys(obj).some((key) => !allowedKeys.has(key));
+}
 
 function viewKindSupportsTaskFilters(viewKind: ProjectViewKind): boolean {
   return (
@@ -93,7 +126,9 @@ function viewKindSupportsTaskFilters(viewKind: ProjectViewKind): boolean {
 function hasNonEmptyViewTabFilters(filters: ProjectViewTabFilterDto): boolean {
   return (
     (filters.status !== undefined && filters.status.length > 0) ||
+    (filters.section !== undefined && filters.section.length > 0) ||
     (filters.assignee !== undefined && filters.assignee.length > 0) ||
+    (filters.createdBy !== undefined && filters.createdBy.length > 0) ||
     (filters.dueBucket !== undefined && filters.dueBucket.length > 0) ||
     (filters.completion !== undefined && filters.completion !== "all") ||
     filters.includeSubtasks === false
@@ -158,6 +193,27 @@ function sanitizeProjectViewTabFilters(
     }
   }
 
+  if (value.section !== undefined) {
+    if (!Array.isArray(value.section)) {
+      return null;
+    }
+    const sections: string[] = [];
+    for (const entry of value.section) {
+      if (typeof entry !== "string" || entry.length === 0) {
+        return null;
+      }
+      if (entry !== "none" && !isValidEntityId("sec", entry)) {
+        return null;
+      }
+      if (!sections.includes(entry)) {
+        sections.push(entry);
+      }
+    }
+    if (sections.length > 0) {
+      filters.section = sections;
+    }
+  }
+
   if (value.assignee !== undefined) {
     if (!Array.isArray(value.assignee)) {
       return null;
@@ -180,6 +236,27 @@ function sanitizeProjectViewTabFilters(
     }
     if (assignees.length > 0) {
       filters.assignee = assignees;
+    }
+  }
+
+  if (value.createdBy !== undefined) {
+    if (!Array.isArray(value.createdBy)) {
+      return null;
+    }
+    const creators: string[] = [];
+    for (const entry of value.createdBy) {
+      if (typeof entry !== "string" || entry.length === 0) {
+        return null;
+      }
+      if (entry !== "me" && !isValidEntityId("usr", entry)) {
+        return null;
+      }
+      if (!creators.includes(entry)) {
+        creators.push(entry);
+      }
+    }
+    if (creators.length > 0) {
+      filters.createdBy = creators;
     }
   }
 
@@ -232,6 +309,8 @@ function toProjectViewTabDto(record: ProjectViewTabRecord): ProjectViewTabDto {
     name: record.name,
     viewKind: record.viewKind,
     filters: record.filters,
+    icon: record.icon,
+    layout: record.layout,
     position: record.position,
     isDefault: record.isDefault,
     version: record.version,
@@ -488,7 +567,13 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
       if (!isValidEntityId("prj", projectId)) {
         return fail(404, "NOT_FOUND", "error.notFound");
       }
-      if (!isPlainObject(input)) {
+      if (
+        !isPlainObject(input) ||
+        hasUnexpectedKeys(
+          input as Record<string, unknown>,
+          CREATE_PROJECT_VIEW_TAB_KEYS,
+        )
+      ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const name = normalizeTabName(input.name);
@@ -503,9 +588,22 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
       if (rawFilters === null) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      let icon: string | null = null;
+      if (input.icon !== undefined) {
+        const normalizedIcon = normalizeProjectViewIcon(input.icon);
+        if (!normalizedIcon.ok) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        icon = normalizedIcon.icon;
+      }
+      const rawLayout = sanitizeProjectViewLayout(input.layout);
+      if (rawLayout === null) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
       if (
         !viewKindSupportsTaskFilters(viewKind) &&
-        hasNonEmptyViewTabFilters(rawFilters)
+        (hasNonEmptyViewTabFilters(rawFilters) ||
+          hasNonEmptyViewTabLayout(rawLayout))
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -513,6 +611,9 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
         viewKind,
       )
         ? rawFilters
+        : {};
+      const layout: ProjectViewLayoutDto = viewKindSupportsTaskFilters(viewKind)
+        ? rawLayout
         : {};
       if (
         input.isDefault !== undefined &&
@@ -538,6 +639,8 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
         name,
         viewKind,
         filters,
+        icon,
+        layout,
         isDefault,
       });
 
@@ -612,6 +715,8 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
               name,
               viewKind,
               filters,
+              ...(input.icon !== undefined ? { icon } : {}),
+              ...(input.layout !== undefined ? { layout } : {}),
               position: highestPosition + 1,
               isDefault,
               createdBy: actor.userId,
@@ -657,6 +762,7 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
                 tabId: tab.id,
                 name: tab.name,
                 viewKind: tab.viewKind,
+                icon: tab.icon,
                 position: tab.position,
                 isDefault: tab.isDefault,
                 tabVersion: tab.version,
@@ -687,7 +793,13 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
       if (!isValidEntityId("vtb", tabId)) {
         return fail(404, "NOT_FOUND", "error.notFound");
       }
-      if (!isPlainObject(input)) {
+      if (
+        !isPlainObject(input) ||
+        hasUnexpectedKeys(
+          input as Record<string, unknown>,
+          UPDATE_PROJECT_VIEW_TAB_KEYS,
+        )
+      ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       if (
@@ -718,6 +830,22 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
         filters = normalized;
+      }
+      let icon: string | null | undefined;
+      if (input.icon !== undefined) {
+        const normalizedIcon = normalizeProjectViewIcon(input.icon);
+        if (!normalizedIcon.ok) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        icon = normalizedIcon.icon;
+      }
+      let layout: ProjectViewLayoutDto | undefined;
+      if (input.layout !== undefined) {
+        const normalizedLayout = sanitizeProjectViewLayout(input.layout);
+        if (normalizedLayout === null) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        layout = normalizedLayout;
       }
       if (
         input.isDefault !== undefined &&
@@ -751,9 +879,12 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
           (input.viewKind as ProjectViewKind | undefined) ?? existing.viewKind;
         const effectiveFilters: ProjectViewTabFilterDto =
           filters !== undefined ? filters : existing.filters;
+        const effectiveLayout: ProjectViewLayoutDto =
+          layout !== undefined ? layout : existing.layout;
         if (
           !viewKindSupportsTaskFilters(effectiveViewKind) &&
-          hasNonEmptyViewTabFilters(effectiveFilters)
+          (hasNonEmptyViewTabFilters(effectiveFilters) ||
+            hasNonEmptyViewTabLayout(effectiveLayout))
         ) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
@@ -761,6 +892,12 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
           filters !== undefined
             ? viewKindSupportsTaskFilters(effectiveViewKind)
               ? filters
+              : {}
+            : undefined;
+        const nextLayout =
+          layout !== undefined
+            ? viewKindSupportsTaskFilters(effectiveViewKind)
+              ? layout
               : {}
             : undefined;
 
@@ -775,6 +912,8 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
             ? { viewKind: input.viewKind as ProjectViewKind }
             : {}),
           ...(nextFilters !== undefined ? { filters: nextFilters } : {}),
+          ...(icon !== undefined ? { icon } : {}),
+          ...(nextLayout !== undefined ? { layout: nextLayout } : {}),
           ...(input.isDefault !== undefined
             ? { isDefault: input.isDefault }
             : {}),
@@ -811,6 +950,7 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
             tabId: updated.record.id,
             name: updated.record.name,
             viewKind: updated.record.viewKind,
+            icon: updated.record.icon,
             position: updated.record.position,
             isDefault: updated.record.isDefault,
             tabVersion: updated.record.version,

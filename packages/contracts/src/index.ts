@@ -566,6 +566,7 @@ export interface TaskFilterQuery {
   status?: string | string[];
   section?: string | string[];
   assignee?: string | string[];
+  createdBy?: string | string[];
   dueBucket?: string | string[];
   asOfDate?: string | string[];
   completion?: string | string[];
@@ -582,6 +583,7 @@ export interface AppliedTaskFilterDto {
   status: string[];
   section?: string[];
   assignee: string[];
+  createdBy?: string[];
   dueBucket: TaskDueBucket[];
   completion: TaskCompletionFilter;
   includeSubtasks: boolean;

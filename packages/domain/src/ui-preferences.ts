@@ -68,3 +68,245 @@ export function isProjectViewKind(value: unknown): value is ProjectViewKind {
 
 export const MAX_PROJECT_VIEW_TABS = 20;
 export const MAX_PROJECT_VIEW_TAB_NAME_LENGTH = 80;
+
+export const MAX_PROJECT_VIEW_ICON_LENGTH = 32;
+export const MAX_PROJECT_VIEW_LAYOUT_JSON_BYTES = 4096;
+
+const PROJECT_VIEW_ICON_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+export const PROJECT_VIEW_GROUP_BY_VALUES = [
+  "section",
+  "status",
+  "assignee",
+  "due",
+  "none",
+] as const;
+
+export type ProjectViewGroupBy = (typeof PROJECT_VIEW_GROUP_BY_VALUES)[number];
+
+const PROJECT_VIEW_GROUP_BY_SET = /*#__PURE__*/ new Set<string>(
+  PROJECT_VIEW_GROUP_BY_VALUES,
+);
+
+export const PROJECT_VIEW_SUB_GROUP_BY_VALUES = [
+  "none",
+  "status",
+  "assignee",
+  "due",
+] as const;
+
+export type ProjectViewSubGroupBy =
+  (typeof PROJECT_VIEW_SUB_GROUP_BY_VALUES)[number];
+
+const PROJECT_VIEW_SUB_GROUP_BY_SET = /*#__PURE__*/ new Set<string>(
+  PROJECT_VIEW_SUB_GROUP_BY_VALUES,
+);
+
+export const PROJECT_VIEW_SORT_BY_VALUES = [
+  "manual",
+  "due",
+  "start",
+  "assignee",
+  "status",
+  "title",
+  "createdAt",
+  "updatedAt",
+  "completedAt",
+] as const;
+
+export type ProjectViewSortBy = (typeof PROJECT_VIEW_SORT_BY_VALUES)[number];
+
+const PROJECT_VIEW_SORT_BY_SET = /*#__PURE__*/ new Set<string>(
+  PROJECT_VIEW_SORT_BY_VALUES,
+);
+
+export const PROJECT_VIEW_SORT_DIR_VALUES = ["asc", "desc"] as const;
+
+export type ProjectViewSortDir = (typeof PROJECT_VIEW_SORT_DIR_VALUES)[number];
+
+const PROJECT_VIEW_SORT_DIR_SET = /*#__PURE__*/ new Set<string>(
+  PROJECT_VIEW_SORT_DIR_VALUES,
+);
+
+export const PROJECT_VIEW_COLUMN_IDS = [
+  "issueKey",
+  "status",
+  "section",
+  "assignee",
+  "startOn",
+  "dueOn",
+  "createdBy",
+  "createdAt",
+  "updatedAt",
+  "completedAt",
+] as const;
+
+export type ProjectViewColumnId = (typeof PROJECT_VIEW_COLUMN_IDS)[number];
+
+const PROJECT_VIEW_COLUMN_ID_SET = /*#__PURE__*/ new Set<string>(
+  PROJECT_VIEW_COLUMN_IDS,
+);
+
+const PROJECT_VIEW_LAYOUT_KEYS = /*#__PURE__*/ new Set<string>([
+  "groupBy",
+  "subGroupBy",
+  "sortBy",
+  "sortDir",
+  "hiddenColumns",
+  "columnOrder",
+  "subtasksExpanded",
+  "showEmptyGroups",
+]);
+
+export interface ProjectViewLayout {
+  groupBy?: ProjectViewGroupBy;
+  subGroupBy?: ProjectViewSubGroupBy;
+  sortBy?: ProjectViewSortBy;
+  sortDir?: ProjectViewSortDir;
+  hiddenColumns?: ProjectViewColumnId[];
+  columnOrder?: ProjectViewColumnId[];
+  subtasksExpanded?: boolean;
+  showEmptyGroups?: boolean;
+}
+
+/**
+ * Validates and normalizes an optional project view tab icon identifier.
+ * Accepts `null` or a lowercase alphanumeric/hyphen/underscore token up to 32 chars.
+ */
+export function normalizeProjectViewIcon(
+  value: unknown,
+): { ok: true; icon: string | null } | { ok: false } {
+  if (value === null) {
+    return { ok: true, icon: null };
+  }
+  if (
+    typeof value === "string" &&
+    value.length <= MAX_PROJECT_VIEW_ICON_LENGTH &&
+    PROJECT_VIEW_ICON_PATTERN.test(value)
+  ) {
+    return { ok: true, icon: value };
+  }
+  return { ok: false };
+}
+
+function parseColumnIdArray(value: unknown): ProjectViewColumnId[] | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const result: ProjectViewColumnId[] = [];
+  const seen = new Set<string>();
+  for (const entry of value) {
+    if (typeof entry !== "string" || !PROJECT_VIEW_COLUMN_ID_SET.has(entry)) {
+      return null;
+    }
+    if (!seen.has(entry)) {
+      seen.add(entry);
+      result.push(entry as ProjectViewColumnId);
+    }
+  }
+  return result;
+}
+
+/**
+ * Validates and normalizes a closed project view layout configuration.
+ * Returns `null` when any field has an unknown key, wrong type, invalid enum/column,
+ * or exceeds the serialized layout size limit.
+ */
+export function sanitizeProjectViewLayout(
+  value: unknown,
+): ProjectViewLayout | null {
+  if (value === undefined) {
+    return {};
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const source = value as Record<string, unknown>;
+  for (const key of Object.keys(source)) {
+    if (!PROJECT_VIEW_LAYOUT_KEYS.has(key)) {
+      return null;
+    }
+  }
+
+  const layout: ProjectViewLayout = {};
+
+  if (source.groupBy !== undefined) {
+    if (
+      typeof source.groupBy !== "string" ||
+      !PROJECT_VIEW_GROUP_BY_SET.has(source.groupBy)
+    ) {
+      return null;
+    }
+    layout.groupBy = source.groupBy as ProjectViewGroupBy;
+  }
+
+  if (source.subGroupBy !== undefined) {
+    if (
+      typeof source.subGroupBy !== "string" ||
+      !PROJECT_VIEW_SUB_GROUP_BY_SET.has(source.subGroupBy)
+    ) {
+      return null;
+    }
+    layout.subGroupBy = source.subGroupBy as ProjectViewSubGroupBy;
+  }
+
+  if (source.sortBy !== undefined) {
+    if (
+      typeof source.sortBy !== "string" ||
+      !PROJECT_VIEW_SORT_BY_SET.has(source.sortBy)
+    ) {
+      return null;
+    }
+    layout.sortBy = source.sortBy as ProjectViewSortBy;
+  }
+
+  if (source.sortDir !== undefined) {
+    if (
+      typeof source.sortDir !== "string" ||
+      !PROJECT_VIEW_SORT_DIR_SET.has(source.sortDir)
+    ) {
+      return null;
+    }
+    layout.sortDir = source.sortDir as ProjectViewSortDir;
+  }
+
+  if (source.hiddenColumns !== undefined) {
+    const parsed = parseColumnIdArray(source.hiddenColumns);
+    if (parsed === null) {
+      return null;
+    }
+    layout.hiddenColumns = parsed;
+  }
+
+  if (source.columnOrder !== undefined) {
+    const parsed = parseColumnIdArray(source.columnOrder);
+    if (parsed === null) {
+      return null;
+    }
+    layout.columnOrder = parsed;
+  }
+
+  if (source.subtasksExpanded !== undefined) {
+    if (typeof source.subtasksExpanded !== "boolean") {
+      return null;
+    }
+    layout.subtasksExpanded = source.subtasksExpanded;
+  }
+
+  if (source.showEmptyGroups !== undefined) {
+    if (typeof source.showEmptyGroups !== "boolean") {
+      return null;
+    }
+    layout.showEmptyGroups = source.showEmptyGroups;
+  }
+
+  if (JSON.stringify(layout).length > MAX_PROJECT_VIEW_LAYOUT_JSON_BYTES) {
+    return null;
+  }
+
+  return layout;
+}
+
+export function hasNonEmptyViewTabLayout(layout: ProjectViewLayout): boolean {
+  return Object.keys(layout).length > 0;
+}

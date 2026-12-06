@@ -42,6 +42,9 @@ export const TASK_ASSIGNEE_UNASSIGNED_TOKEN = "unassigned" as const;
 /** Filter token resolving to the requesting actor's `userId`. */
 export const TASK_ASSIGNEE_ME_TOKEN = "me" as const;
 
+/** Filter token resolving to the requesting actor's `userId` for `createdBy`. */
+export const TASK_CREATED_BY_ME_TOKEN = "me" as const;
+
 const TASK_DUE_BUCKET_SET = /*#__PURE__*/ new Set<string>(TASK_DUE_BUCKETS);
 const TASK_COMPLETION_FILTER_SET = /*#__PURE__*/ new Set<string>(TASK_COMPLETION_FILTERS);
 
@@ -206,6 +209,7 @@ export type TaskFilterValidationError =
   | "invalid_status"
   | "invalid_section"
   | "invalid_assignee"
+  | "invalid_created_by"
   | "invalid_due_bucket"
   | "invalid_as_of_date"
   | "invalid_completion"
@@ -226,6 +230,10 @@ export interface ResolvedAssigneeFilter {
   includeUnassigned: boolean;
 }
 
+export interface ResolvedCreatedByFilter {
+  userIds: UserId[];
+}
+
 /**
  * Normalized task filter contract shared by HTTP, application, domain, and SQL.
  * Empty arrays mean "no restriction" for that dimension.
@@ -236,6 +244,7 @@ export interface ResolvedTaskFilter {
   status: ResolvedStatusFilter | null;
   section: ResolvedSectionFilter | null;
   assignee: ResolvedAssigneeFilter | null;
+  createdBy: ResolvedCreatedByFilter | null;
   dueBuckets: TaskDueBucket[];
   completion: TaskCompletionFilter;
   includeSubtasks: boolean;
@@ -257,6 +266,7 @@ export interface RawTaskFilterInput {
   status?: RawTaskFilterValue;
   section?: RawTaskFilterValue;
   assignee?: RawTaskFilterValue;
+  createdBy?: RawTaskFilterValue;
   dueBucket?: RawTaskFilterValue;
   asOfDate?: RawTaskFilterValue;
   completion?: RawTaskFilterValue;
@@ -471,6 +481,36 @@ function resolveAssigneeFilter(
   return { ok: true, assignee: { assigneeIds, includeUnassigned } };
 }
 
+function resolveCreatedByFilter(
+  value: RawTaskFilterValue,
+  actorUserId: UserId | null,
+): { ok: true; createdBy: ResolvedCreatedByFilter | null } | { ok: false } {
+  const parsed = collectTokens(value);
+  if (!parsed.ok) {
+    return { ok: false };
+  }
+  if (parsed.tokens.length === 0) {
+    return { ok: true, createdBy: null };
+  }
+  const userIds: UserId[] = [];
+  const seen = new Set<string>();
+  for (const rawToken of parsed.tokens) {
+    const token =
+      rawToken === TASK_CREATED_BY_ME_TOKEN ? actorUserId : rawToken;
+    if (token === null || !isValidEntityId("usr", token)) {
+      return { ok: false };
+    }
+    if (!seen.has(token)) {
+      seen.add(token);
+      userIds.push(token);
+    }
+  }
+  if (userIds.length === 0) {
+    return { ok: true, createdBy: null };
+  }
+  return { ok: true, createdBy: { userIds } };
+}
+
 function resolveDueBuckets(
   value: RawTaskFilterValue,
 ): { ok: true; dueBuckets: TaskDueBucket[] } | { ok: false } {
@@ -540,6 +580,14 @@ export function resolveTaskFilter(
     return { ok: false, reason: "invalid_assignee" };
   }
 
+  const resolvedCreatedBy = resolveCreatedByFilter(
+    raw?.createdBy,
+    context.actorUserId,
+  );
+  if (!resolvedCreatedBy.ok) {
+    return { ok: false, reason: "invalid_created_by" };
+  }
+
   const resolvedDueBuckets = resolveDueBuckets(raw?.dueBucket);
   if (!resolvedDueBuckets.ok) {
     return { ok: false, reason: "invalid_due_bucket" };
@@ -553,6 +601,7 @@ export function resolveTaskFilter(
       status: resolvedStatus.status,
       section: resolvedSection.section,
       assignee: resolvedAssignee.assignee,
+      createdBy: resolvedCreatedBy.createdBy,
       dueBuckets: resolvedDueBuckets.dueBuckets,
       completion: resolvedCompletion.completion,
       includeSubtasks: resolvedIncludeSubtasks.includeSubtasks,
@@ -568,6 +617,7 @@ export interface TaskFilterableTask {
   statusId: StatusId | null;
   sectionId?: SectionId | null;
   assigneeId: UserId | null;
+  createdBy?: UserId | null;
   dueOn: string | null;
   completedAt: string | null;
   parentTaskId: TaskPublicId | null;
@@ -627,6 +677,15 @@ export function matchesTaskFilter(
     const matchesUnassigned =
       filter.assignee.includeUnassigned && task.assigneeId === null;
     if (!matchesAssigneeId && !matchesUnassigned) {
+      return false;
+    }
+  }
+
+  if (filter.createdBy !== null) {
+    if (
+      task.createdBy == null ||
+      !filter.createdBy.userIds.includes(task.createdBy)
+    ) {
       return false;
     }
   }

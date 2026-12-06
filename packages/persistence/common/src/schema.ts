@@ -211,6 +211,8 @@ export interface ProjectViewTabTable {
   name: string;
   view_kind: string;
   filter_json: string;
+  icon: import("kysely").Generated<string | null>;
+  layout_json: import("kysely").Generated<string>;
   position: number;
   is_default: number;
   version: number;
