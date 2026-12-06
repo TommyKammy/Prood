@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -38,13 +39,22 @@ import {
   createOpenAiCompatibleLlmClient,
 } from "@prood/integration-llm";
 import { mapOutboxEventToRetraced } from "@prood/integration-retraced";
-import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
+import {
+  parseBackupKeyMaterial,
+  type KyselyBackedDatabaseClient,
+} from "@prood/persistence-common";
 import {
   createPostgresDatabase,
   createPostgresSchema,
   dropPostgresSchema,
+  exportPostgresSchemaSnapshot,
+  importPostgresSchemaSnapshot,
 } from "@prood/persistence-postgres";
-import { createSqliteDatabase } from "@prood/persistence-sqlite";
+import {
+  backupSqliteDatabase,
+  createSqliteDatabase,
+  restoreSqliteDatabase,
+} from "@prood/persistence-sqlite";
 import { createApp } from "@prood/server";
 import { createProodWorker, DraflowDispatchError } from "@prood/worker";
 
@@ -65,6 +75,10 @@ afterEach(async () => {
 });
 
 interface IsolatedDb {
+  dir: string;
+  sqliteFilePath?: string;
+  pgUrl?: string;
+  pgSchema?: string;
   openClient: () => KyselyBackedDatabaseClient;
 }
 
@@ -78,6 +92,8 @@ async function createIsolatedDb(): Promise<IsolatedDb> {
       rmSync(dir, { recursive: true, force: true });
     });
     return {
+      dir,
+      sqliteFilePath: filePath,
       openClient: () => {
         const c = createSqliteDatabase({ filePath });
         opened.push(c);
@@ -97,6 +113,9 @@ async function createIsolatedDb(): Promise<IsolatedDb> {
     rmSync(dir, { recursive: true, force: true });
   });
   return {
+    dir,
+    pgUrl: url,
+    pgSchema: schema,
     openClient: () => {
       const c = createPostgresDatabase({ connectionString: url, schema });
       opened.push(c);
@@ -1040,7 +1059,8 @@ describe(`Stage 4 PR 27 Exit Verification [${targetDb}]`, () => {
     expect(aiDenied.status).toBe(404);
     expect(llm.capturedBodies).toHaveLength(llmCallsBefore);
 
-    // 4. AI search assist querying "Confidential" MUST NOT leak private task title/body sentinel into LLM prompt!
+    // 4. AI search assist querying "Confidential" MUST short-circuit with 0 candidates
+    //    (zero LLM calls and zero private title/body leakage)!
     const searchAfterRevoke = await h.reqAs(
       "member",
       "POST",
@@ -1048,12 +1068,14 @@ describe(`Stage 4 PR 27 Exit Verification [${targetDb}]`, () => {
       { query: "Confidential" },
     );
     expect(searchAfterRevoke.status).toBe(201);
-    const searchAfterBody =
-      llm.capturedBodies[llm.capturedBodies.length - 1] ?? "";
-    expect(searchAfterBody).toContain(
-      "(No matching authorized tasks or notes were found.)",
+    expect(llm.capturedBodies).toHaveLength(llmCallsBefore);
+    const searchAfterJson = (await searchAfterRevoke.json()) as AiGenerationResponse;
+    expect(JSON.stringify(searchAfterJson.proposal.content)).toContain(
+      "No matching authorized tasks or notes were found.",
     );
-    expect(searchAfterBody).not.toContain("BOARD_CONFIDENTIAL_EXIT_SECRET");
+    expect(JSON.stringify(searchAfterJson)).not.toContain(
+      "BOARD_CONFIDENTIAL_EXIT_SECRET",
+    );
 
     // 5. Previously cached workspace-search proposal citing private project MUST be hidden!
     const propsRes = await h.reqAs(
@@ -1064,5 +1086,317 @@ describe(`Stage 4 PR 27 Exit Verification [${targetDb}]`, () => {
     expect(propsRes.status).toBe(200);
     const propsJson = (await propsRes.json()) as AiProposalListResponse;
     expect(propsJson.proposals.map((p) => p.id)).not.toContain(cachedProposalId);
+
+    // 6. User disabling (`disabledAt`) MUST deny automation, suppress pending SMTP,
+    //    and reject AI & schedule API calls with 401!
+    const pubTaskForDisabledRes = await h.reqAs(
+      "admin",
+      "POST",
+      `/api/v1/projects/${h.publicProjectId}/tasks`,
+      {
+        title: "Public Task For Approver Before Disable",
+        statusId: h.todoStatusId,
+        assigneeId: h.approverId,
+      },
+    );
+    expect(pubTaskForDisabledRes.status).toBe(201);
+    const pubTaskForDisabled = ((await pubTaskForDisabledRes.json()) as TaskResponse).task;
+
+    await h.db.uow.run(async (repos) => {
+      await repos.projects.upsertMembership({
+        id: h.ids.next("mbr"),
+        projectId: h.publicProjectId,
+        userId: h.approverId,
+        role: "admin",
+        createdAt: "2026-12-06T02:01:00.000Z",
+      });
+    });
+    const approverActor: AuditActorContext = {
+      userId: h.approverId,
+      actorType: "user",
+      channel: "web",
+    };
+    const pubRuleForApprover = await h.work.manageAutomation(
+      approverActor,
+      h.publicProjectId,
+      "approver_disabled_rule",
+      {
+        op: "publish",
+        revision: 0,
+        delegate: h.approverId,
+        definition: {
+          when: "manual",
+          apply: true,
+          action: { field: "statusId", value: h.reviewStatusId },
+        },
+      },
+    );
+    expect(pubRuleForApprover.ok).toBe(true);
+    await h.work.manualAutomation(
+      approverActor,
+      h.publicProjectId,
+      "approver_disabled_rule",
+      pubTaskForDisabled.id,
+    );
+
+    // Disable approver user BEFORE SMTP send & automation execution!
+    await h.db.kysely
+      .updateTable("users")
+      .set({ disabled_at: "2026-12-06T02:02:00.000Z" })
+      .where("id", "=", h.approverId)
+      .execute();
+
+    const disabledEmailRes = await worker.runEmailNotificationsOnce();
+    expect(disabledEmailRes.sent).toBe(0);
+    expect(disabledEmailRes.suppressed).toBeGreaterThanOrEqual(1);
+    expect(deliveredEmails).toHaveLength(0);
+    const approverEmails = await h.db.kysely
+      .selectFrom("email_notifications")
+      .select(["delivery_status", "suppression_reason"])
+      .where("recipient_user_id", "=", h.approverId)
+      .execute();
+    expect(approverEmails.length).toBeGreaterThanOrEqual(1);
+    expect(
+      approverEmails.every((row) => row.delivery_status === "suppressed"),
+    ).toBe(true);
+    expect(
+      approverEmails.some((row) => row.suppression_reason === "user_disabled"),
+    ).toBe(true);
+
+    capturedDeliveries.length = 0;
+    await worker.runAutomationOnce();
+    expect(capturedDeliveries).toHaveLength(1);
+    const disabledAuto = await h.work.executeAutomation(
+      h.workspaceId,
+      capturedDeliveries[0]!.event,
+      capturedDeliveries[0]!.rule,
+      "run_disabled_1",
+      h.publicProjectId,
+      capturedDeliveries[0]!.revision,
+    );
+    expect(disabledAuto.status).toBe("denied");
+
+    const disabledAiRes = await h.reqAs(
+      "approver",
+      "POST",
+      `/api/v1/workspaces/${h.workspaceId}/ai/task-summary`,
+      { taskId: pubTaskForDisabled.id, saveAsNewNote: false },
+    );
+    expect(disabledAiRes.status).toBe(401);
+
+    const disabledSchedRes = await h.reqAs(
+      "approver",
+      "GET",
+      `/api/v1/projects/${h.publicProjectId}/schedules`,
+    );
+    expect(disabledSchedRes.status).toBe(401);
+  });
+
+  it("preserves all Stage 4 v31 tables and encrypted AI secrets across real encrypted backup and full-table restore", async () => {
+    const h = await setupExitHarness(new Date("2026-12-06T03:00:00.000Z"));
+    const llm = await startLocalOpenAiServer();
+
+    // Seed all Stage 4 tables: AI settings (encrypted key), AI execution & proposal,
+    // scheduled job & run, email notification, automation rule & published revision.
+    const cfgRes = await h.reqAs(
+      "admin",
+      "PATCH",
+      `/api/v1/workspaces/${h.workspaceId}/ai/settings`,
+      {
+        enabled: true,
+        providerKind: "litellm",
+        baseUrl: llm.baseUrl,
+        apiKey: "sk-stage4-backup-restore-secret-9999",
+        models: { task_summary: "gpt-4o-mini" },
+        monthlyBudgetMicros: 500_000,
+        monthlyTokenLimit: 100_000,
+      },
+    );
+    expect(cfgRes.status).toBe(200);
+
+    const taskRes = await h.reqAs(
+      "admin",
+      "POST",
+      `/api/v1/projects/${h.publicProjectId}/tasks`,
+      {
+        title: "DR Stage 4 Task",
+        description: "Verify Stage 4 backup/restore fidelity",
+        statusId: h.todoStatusId,
+        assigneeId: h.memberId,
+        dueOn: "2026-12-06",
+      },
+    );
+    expect(taskRes.status).toBe(201);
+    const task = ((await taskRes.json()) as TaskResponse).task;
+
+    const schedRes = await h.work.createScheduledJob(
+      h.adminActor,
+      h.publicProjectId,
+      {
+        name: "dr-due-reminder",
+        kind: "due_reminder",
+        cronExpr: "0 9 * * *",
+        config: { triggerKinds: ["due_today"] },
+      },
+    );
+    expect(schedRes.ok).toBe(true);
+
+    const ruleRes = await h.work.manageAutomation(
+      h.adminActor,
+      h.publicProjectId,
+      "dr_rule",
+      {
+        op: "publish",
+        revision: 0,
+        delegate: h.adminId,
+        definition: {
+          when: "manual",
+          apply: true,
+          action: { field: "statusId", value: h.reviewStatusId },
+        },
+      },
+    );
+    expect(ruleRes.ok).toBe(true);
+
+    // Seed a published_rule_revisions record as well to verify full-table Stage 4 DR coverage
+    await h.db.kysely
+      .insertInto("published_rule_revisions")
+      .values({
+        id: h.ids.next("out"),
+        workspace_id: h.workspaceId,
+        rule_id: "dr_rule",
+        revision: 1,
+        schema_kind: "draflow.rule",
+        definition_json: JSON.stringify({ rule: "dr_rule" }),
+        content_digest: "a".repeat(64),
+        tests_json: null,
+        published_by: h.adminId,
+        published_at: "2026-12-06T03:00:00.000Z",
+      })
+      .execute();
+
+    const aiRes = await h.reqAs(
+      "member",
+      "POST",
+      `/api/v1/workspaces/${h.workspaceId}/ai/task-summary`,
+      { taskId: task.id, saveAsNewNote: false },
+    );
+    expect(aiRes.status).toBe(201);
+
+    const backupKey = parseBackupKeyMaterial(randomBytes(32));
+    const archivePath = join(h.iso.dir, `stage4-v31-${targetDb}.bak`);
+    let restoredDb: KyselyBackedDatabaseClient;
+
+    if (targetDb === "sqlite") {
+      const backupRes = await backupSqliteDatabase({
+        sourcePath: h.iso.sqliteFilePath!,
+        outputPath: archivePath,
+        encryptionKey: backupKey,
+      });
+      expect(backupRes.encrypted).toBe(true);
+      expect(backupRes.schemaVersion).toBe(31);
+
+      const restoredPath = join(h.iso.dir, "stage4-restored.sqlite");
+      await restoreSqliteDatabase({
+        inputPath: archivePath,
+        targetPath: restoredPath,
+        decryptionKey: backupKey,
+      });
+      restoredDb = createSqliteDatabase({ filePath: restoredPath });
+      cleanups.push(async () => {
+        await restoredDb.close().catch(() => undefined);
+      });
+    } else {
+      const exportRes = await exportPostgresSchemaSnapshot({
+        connectionString: h.iso.pgUrl!,
+        schema: h.iso.pgSchema!,
+        outputPath: archivePath,
+        encryptionKey: backupKey,
+      });
+      expect(exportRes.encrypted).toBe(true);
+      expect(exportRes.schemaVersion).toBe(31);
+
+      const restoredSchema = `prood_27_restored_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      await importPostgresSchemaSnapshot({
+        connectionString: h.iso.pgUrl!,
+        schema: restoredSchema,
+        inputPath: archivePath,
+        decryptionKey: backupKey,
+      });
+      restoredDb = createPostgresDatabase({
+        connectionString: h.iso.pgUrl!,
+        schema: restoredSchema,
+      });
+      cleanups.push(async () => {
+        await restoredDb.close().catch(() => undefined);
+        await dropPostgresSchema(h.iso.pgUrl!, restoredSchema);
+      });
+    }
+
+    // Run mandatory restore finalize on restored DB
+    const finalized = await createRealtimeUseCases({
+      uow: restoredDb.uow,
+      clock: h.clock,
+      idGenerator: h.ids,
+    }).finalizeRestore();
+    expect(finalized.epoch).toBeTruthy();
+
+    // Verify all Stage 4 tables survived intact in the restored DB
+    const restoredJobs = await restoredDb.kysely
+      .selectFrom("scheduled_jobs")
+      .selectAll()
+      .where("workspace_id", "=", h.workspaceId)
+      .execute();
+    expect(restoredJobs).toHaveLength(1);
+    expect(restoredJobs[0]!.name).toBe("dr-due-reminder");
+
+    const restoredEmails = await restoredDb.kysely
+      .selectFrom("email_notifications")
+      .selectAll()
+      .where("workspace_id", "=", h.workspaceId)
+      .execute();
+    expect(restoredEmails.length).toBeGreaterThanOrEqual(1);
+
+    const restoredAiSettings = await restoredDb.kysely
+      .selectFrom("workspace_ai_settings")
+      .selectAll()
+      .where("workspace_id", "=", h.workspaceId)
+      .execute();
+    expect(restoredAiSettings).toHaveLength(1);
+    expect(restoredAiSettings[0]!.api_key_encrypted).toBeTruthy();
+    expect(restoredAiSettings[0]!.api_key_last4).toBe("9999");
+
+    const restoredAiLogs = await restoredDb.kysely
+      .selectFrom("ai_execution_logs")
+      .selectAll()
+      .where("workspace_id", "=", h.workspaceId)
+      .execute();
+    expect(restoredAiLogs).toHaveLength(1);
+    expect(restoredAiLogs[0]!.outcome).toBe("succeeded");
+
+    const restoredRules = await restoredDb.kysely
+      .selectFrom("automation_rules")
+      .selectAll()
+      .where("workspace_id", "=", h.workspaceId)
+      .execute();
+    expect(restoredRules).toHaveLength(1);
+    expect(restoredRules[0]!.rule_id).toBe("dr_rule");
+
+    const restoredRevisions = await restoredDb.kysely
+      .selectFrom("published_rule_revisions")
+      .selectAll()
+      .where("workspace_id", "=", h.workspaceId)
+      .execute();
+    expect(restoredRevisions).toHaveLength(1);
+    expect(restoredRevisions[0]!.rule_id).toBe("dr_rule");
+
+    // Verify the encrypted AI API key decrypts cleanly on the restored DB using the same cipher
+    const cipher = createAiSecretCipher(
+      "stage4-27-exit-verification-secret-32-chars",
+    );
+    const decrypted = await cipher.decrypt(
+      restoredAiSettings[0]!.api_key_encrypted!,
+    );
+    expect(decrypted).toBe("sk-stage4-backup-restore-secret-9999");
   });
 });

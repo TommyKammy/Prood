@@ -3,6 +3,7 @@ import type { createWorkUseCases } from "@prood/application";
 import { isValidEntityId } from "@prood/domain";
 import {
   errorBody,
+  hasJsonContentType,
   parseJsonBody,
   type AppEnv,
   type createActorResolver,
@@ -25,7 +26,7 @@ export function registerAutomationRoutes(
     "/api/v1/projects/:projectId/automation/:rule",
     async (c, next) => {
       c.header("Cache-Control", "no-store");
-      if (c.req.header("content-type")?.split(";")[0] !== "application/json") {
+      if (!hasJsonContentType(c)) {
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
       return next();
@@ -68,7 +69,7 @@ export function registerAutomationRoutes(
                   actor.actor,
                   project,
                   task,
-                  task ? undefined : rule,
+                  task || body.allRules === true ? undefined : rule,
                 )
               : body.op === "simulate" && task
                 ? await workUseCases.simulateAutomation(

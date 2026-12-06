@@ -274,6 +274,9 @@ function parseCronField(
       if (start < min || start > max) {
         return null;
       }
+      if (isDayOfWeek && start === 7 && stepParts.length === 2) {
+        start = 0;
+      }
       end = stepParts.length === 2 ? (isDayOfWeek ? 6 : max) : start;
       if (start > end) {
         return null;
@@ -404,6 +407,26 @@ export function computeNextCronFireAt(
       continue;
     }
     if (parsed.minute.values.has(parts.minute)) {
+      // On DST fall-back ambiguous hours, a fixed-hour (non-wildcard) cron
+      // expression would otherwise fire twice for the same local wall-clock
+      // time (e.g. 01:30 EDT and 01:30 EST). Skip the second occurrence to
+      // match `zonedWallTimeToUtc`'s "first occurrence" policy.
+      if (!parsed.hour.wildcard) {
+        const oneHourEarlier = getZonedDateTimeParts(
+          new Date(cursorMs - 60 * MS_PER_MINUTE),
+          timeZone,
+        );
+        if (
+          oneHourEarlier.year === parts.year &&
+          oneHourEarlier.month === parts.month &&
+          oneHourEarlier.day === parts.day &&
+          oneHourEarlier.hour === parts.hour &&
+          oneHourEarlier.minute === parts.minute
+        ) {
+          cursorMs += MS_PER_MINUTE;
+          continue;
+        }
+      }
       return new Date(cursorMs);
     }
     cursorMs += MS_PER_MINUTE;
@@ -457,6 +480,26 @@ export function computeLatestCronFireAt(
       continue;
     }
     if (parsed.minute.values.has(parts.minute)) {
+      // On DST fall-back ambiguous hours, a fixed-hour (non-wildcard) cron
+      // expression would otherwise fire twice for the same local wall-clock
+      // time (e.g. 01:30 EDT and 01:30 EST). Skip the second occurrence to
+      // match `zonedWallTimeToUtc`'s "first occurrence" policy.
+      if (!parsed.hour.wildcard) {
+        const oneHourEarlier = getZonedDateTimeParts(
+          new Date(cursorMs - 60 * MS_PER_MINUTE),
+          timeZone,
+        );
+        if (
+          oneHourEarlier.year === parts.year &&
+          oneHourEarlier.month === parts.month &&
+          oneHourEarlier.day === parts.day &&
+          oneHourEarlier.hour === parts.hour &&
+          oneHourEarlier.minute === parts.minute
+        ) {
+          cursorMs += MS_PER_MINUTE;
+          continue;
+        }
+      }
       return new Date(cursorMs);
     }
     cursorMs -= MS_PER_MINUTE;

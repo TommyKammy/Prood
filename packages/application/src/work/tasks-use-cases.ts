@@ -2036,6 +2036,19 @@ export function createTaskUseCases(
           rebalanced: didRebalance,
         });
 
+        if (task.assigneeId && task.assigneeId !== actor.userId) {
+          await enqueueEmailNotificationInTx(repos, deps, {
+            workspaceId: targetProject.workspaceId,
+            projectId: targetProject.id,
+            recipientUserId: task.assigneeId,
+            kind: "task_assigned",
+            sourceEventId: deps.idGenerator.next("evt"),
+            taskId: task.id,
+            taskVersion: task.version,
+            dueOn: task.dueOn,
+          });
+        }
+
         const assigneeNames = await resolveAssigneeDisplayNames(repos, [task]);
         return {
           ok: true,

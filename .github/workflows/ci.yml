@@ -278,12 +278,16 @@ jobs:
         run: docker compose -f docker-compose.mailpit.yml down -v
 
   stage4-exit:
-    name: stage4-exit (real Retraced + Mailpit + OpenAI-compat + sqlite & postgres)
+    name: stage4-exit postgres ${{ matrix.pg_version }} (real Retraced + Mailpit + OpenAI-compat)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        pg_version: ["16", "18"]
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:${{ matrix.pg_version }}-alpine
         env:
           POSTGRES_USER: prood
           POSTGRES_PASSWORD: prood
@@ -323,7 +327,8 @@ jobs:
           docker compose -f docker-compose.retraced.yml ps -a
           docker compose -f docker-compose.mailpit.yml ps -a
           exit 1
-      - run: pnpm test:stage4-exit:sqlite
+      - if: matrix.pg_version == '16'
+        run: pnpm test:stage4-exit:sqlite
       - run: pnpm test:stage4-exit:postgres
         env:
           DATABASE_URL: postgres://prood:prood@127.0.0.1:5432/prood_test

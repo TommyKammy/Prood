@@ -1101,8 +1101,7 @@ describe("@prood/server web shell static assets", () => {
         "/",
         "/oauth/consent",
         "/oauth/consent/",
-        "/automation",
-        "/projects/proj_1/automation",
+        "/automation/studio",
         "/automation/review",
       ];
       for (const route of htmlRoutes) {
@@ -1119,6 +1118,28 @@ describe("@prood/server web shell static assets", () => {
         expect(res.headers.get("vary")).toContain("Accept-Encoding");
         expect(res.headers.get("etag")).toBeTruthy();
       }
+
+      // Legacy standalone automation editor routes redirect into the integrated Studio
+      const legacyRoot = await rootApp.request("/automation");
+      expect(legacyRoot.status).toBe(302);
+      expect(legacyRoot.headers.get("location")).toBe("/?view=automation");
+      expect(legacyRoot.headers.get("cache-control")).toBe("no-store");
+
+      const legacyProject = await rootApp.request(
+        "/projects/prj_01arz3ndektsv4rrffq69g5fav/automation",
+      );
+      expect(legacyProject.status).toBe(302);
+      expect(legacyProject.headers.get("location")).toBe(
+        "/?project=prj_01arz3ndektsv4rrffq69g5fav&view=automation",
+      );
+
+      const legacyInvalidProject = await rootApp.request(
+        "/projects/proj_1/automation",
+      );
+      expect(legacyInvalidProject.status).toBe(302);
+      expect(legacyInvalidProject.headers.get("location")).toBe(
+        "/?view=automation",
+      );
 
       const compatibilityRoutes = [
         "/shell.js",

@@ -9894,6 +9894,28 @@ export function createKyselyRepositories(
       return row ? mapNotificationPreferencesRow(row) : null;
     },
 
+    async findPreferencesForUpdate(
+      workspaceId: WorkspaceId,
+      userId: UserId,
+    ): Promise<UserNotificationPreferencesRecord | null> {
+      const row = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("user_notification_preferences")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("user_id", "=", userId);
+          if (driver === "postgres") {
+            query = query.forUpdate();
+          }
+          return query.executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? mapNotificationPreferencesRow(row) : null;
+    },
+
     async upsertPreferences(
       input: UpsertNotificationPreferencesInput,
     ): Promise<UserNotificationPreferencesRecord> {
@@ -9943,52 +9965,77 @@ export function createKyselyRepositories(
     },
 
     async recordBounce(input): Promise<UserNotificationPreferencesRecord> {
-      const existing = await notifications.findPreferences(
-        input.workspaceId,
-        input.userId,
+      const safeReason = input.reason.slice(0, 500);
+      const initialStopped =
+        input.permanent || 1 >= input.maxSoftBounces ? 1 : 0;
+      const permanentFlag = input.permanent ? 1 : 0;
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("user_notification_preferences")
+            .values({
+              workspace_id: input.workspaceId,
+              user_id: input.userId,
+              delivery_mode: DEFAULT_EMAIL_DELIVERY_MODE,
+              digest_hour: DEFAULT_EMAIL_DIGEST_HOUR,
+              content_policy: DEFAULT_EMAIL_CONTENT_POLICY,
+              kinds_json: JSON.stringify(DEFAULT_EMAIL_NOTIFICATION_KINDS),
+              bounced_at: input.bouncedAt,
+              bounce_reason: safeReason,
+              bounce_count: 1,
+              delivery_stopped: initialStopped,
+              updated_at: input.bouncedAt,
+            })
+            .onConflict((oc) =>
+              oc.columns(["workspace_id", "user_id"]).doUpdateSet({
+                bounced_at: input.bouncedAt,
+                bounce_reason: safeReason,
+                bounce_count: sql<number>`user_notification_preferences.bounce_count + 1`,
+                delivery_stopped: sql<number>`CASE WHEN ${permanentFlag} = 1 OR user_notification_preferences.bounce_count + 1 >= ${input.maxSoftBounces} OR user_notification_preferences.delivery_stopped = 1 THEN 1 ELSE 0 END`,
+                updated_at: input.bouncedAt,
+              }),
+            )
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
       );
-      const nextCount = (existing?.bounceCount ?? 0) + 1;
-      const shouldStop =
-        input.permanent ||
-        nextCount >= input.maxSoftBounces ||
-        (existing?.deliveryStopped ?? false);
-      return notifications.upsertPreferences({
-        workspaceId: input.workspaceId,
-        userId: input.userId,
-        deliveryMode: existing?.deliveryMode ?? DEFAULT_EMAIL_DELIVERY_MODE,
-        digestHour: existing?.digestHour ?? DEFAULT_EMAIL_DIGEST_HOUR,
-        contentPolicy: existing?.contentPolicy ?? DEFAULT_EMAIL_CONTENT_POLICY,
-        enabledKinds: existing?.enabledKinds ?? {
-          ...DEFAULT_EMAIL_NOTIFICATION_KINDS,
-        },
-        bouncedAt: input.bouncedAt,
-        bounceReason: input.reason.slice(0, 500),
-        bounceCount: nextCount,
-        deliveryStopped: shouldStop,
-        updatedAt: input.bouncedAt,
-      });
+      return mapNotificationPreferencesRow(row);
     },
 
     async resetBounce(input): Promise<UserNotificationPreferencesRecord> {
-      const existing = await notifications.findPreferences(
-        input.workspaceId,
-        input.userId,
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("user_notification_preferences")
+            .values({
+              workspace_id: input.workspaceId,
+              user_id: input.userId,
+              delivery_mode: DEFAULT_EMAIL_DELIVERY_MODE,
+              digest_hour: DEFAULT_EMAIL_DIGEST_HOUR,
+              content_policy: DEFAULT_EMAIL_CONTENT_POLICY,
+              kinds_json: JSON.stringify(DEFAULT_EMAIL_NOTIFICATION_KINDS),
+              bounced_at: null,
+              bounce_reason: null,
+              bounce_count: 0,
+              delivery_stopped: 0,
+              updated_at: input.updatedAt,
+            })
+            .onConflict((oc) =>
+              oc.columns(["workspace_id", "user_id"]).doUpdateSet({
+                bounced_at: null,
+                bounce_reason: null,
+                bounce_count: 0,
+                delivery_stopped: 0,
+                updated_at: input.updatedAt,
+              }),
+            )
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
       );
-      return notifications.upsertPreferences({
-        workspaceId: input.workspaceId,
-        userId: input.userId,
-        deliveryMode: existing?.deliveryMode ?? DEFAULT_EMAIL_DELIVERY_MODE,
-        digestHour: existing?.digestHour ?? DEFAULT_EMAIL_DIGEST_HOUR,
-        contentPolicy: existing?.contentPolicy ?? DEFAULT_EMAIL_CONTENT_POLICY,
-        enabledKinds: existing?.enabledKinds ?? {
-          ...DEFAULT_EMAIL_NOTIFICATION_KINDS,
-        },
-        bouncedAt: null,
-        bounceReason: null,
-        bounceCount: 0,
-        deliveryStopped: false,
-        updatedAt: input.updatedAt,
-      });
+      return mapNotificationPreferencesRow(row);
     },
 
     async enqueueIfAbsent(
@@ -10257,34 +10304,42 @@ export function createKyselyRepositories(
     },
 
     async suppressByTaskIds(input): Promise<EmailNotificationRecord[]> {
-      if (input.taskIds.length === 0) {
+      const uniqueIds = Array.from(new Set(input.taskIds));
+      if (uniqueIds.length === 0) {
         return [];
       }
-      const rows = await runQuery(
-        () =>
-          executor
-            .updateTable("email_notifications")
-            .set({
-              delivery_status: "suppressed",
-              suppression_reason: input.reason,
-              lease_owner: null,
-              lease_token: null,
-              lease_expires_at: null,
-              updated_at: input.updatedAt,
-            })
-            .where("workspace_id", "=", input.workspaceId)
-            .where("task_id", "in", [...input.taskIds])
-            .where("delivery_status", "in", [
-              "pending",
-              "digest_pending",
-              "leased",
-            ])
-            .returningAll()
-            .execute(),
-        mapError,
-        assertActive,
-      );
-      return rows.map(mapEmailNotificationRow);
+      const allUpdated: EmailNotificationRecord[] = [];
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .updateTable("email_notifications")
+              .set({
+                delivery_status: "suppressed",
+                suppression_reason: input.reason,
+                lease_owner: null,
+                lease_token: null,
+                lease_expires_at: null,
+                updated_at: input.updatedAt,
+              })
+              .where("workspace_id", "=", input.workspaceId)
+              .where("task_id", "in", chunk)
+              .where("delivery_status", "in", [
+                "pending",
+                "digest_pending",
+                "leased",
+              ])
+              .returningAll()
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          allUpdated.push(mapEmailNotificationRow(row));
+        }
+      }
+      return allUpdated;
     },
 
     async reschedulePendingForUser(input): Promise<number> {
@@ -10295,18 +10350,53 @@ export function createKyselyRepositories(
             .set({
               delivery_status: input.toStatus,
               next_attempt_at: input.nextAttemptAt,
+              lease_owner: null,
+              lease_token: null,
+              lease_expires_at: null,
               updated_at: input.updatedAt,
             })
             .where("workspace_id", "=", input.workspaceId)
             .where("recipient_user_id", "=", input.userId)
             .where("delivery_status", "=", input.fromStatus)
-            .where("lease_token", "is", null)
+            .where((eb) =>
+              eb.or([
+                eb("lease_token", "is", null),
+                eb("lease_expires_at", "is", null),
+                eb("lease_expires_at", "<=", input.updatedAt),
+              ]),
+            )
             .returning("id")
             .execute(),
         mapError,
         assertActive,
       );
       return rows.length;
+    },
+
+    async listDigestPendingUsersByWorkspace(
+      workspaceId: WorkspaceId,
+      nowIso: string,
+    ): Promise<UserId[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("email_notifications")
+            .select("recipient_user_id")
+            .distinct()
+            .where("workspace_id", "=", workspaceId)
+            .where("delivery_status", "=", "digest_pending")
+            .where((eb) =>
+              eb.or([
+                eb("lease_token", "is", null),
+                eb("lease_expires_at", "is", null),
+                eb("lease_expires_at", "<=", nowIso),
+              ]),
+            )
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map((r) => r.recipient_user_id as UserId);
     },
 
     async deferLeasedToDigest(input): Promise<number> {

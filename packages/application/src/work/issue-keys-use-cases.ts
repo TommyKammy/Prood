@@ -15,6 +15,8 @@ import {
   canManageProject,
   canReadProject,
   computeNextCronFireAt,
+  computeNextDigestAt,
+  DEFAULT_EMAIL_DIGEST_HOUR,
   DEFAULT_WORKSPACE_TIMEZONE,
   DEV_PROJECT_ENABLE_MAX_TASKS,
   formatIssueKey,
@@ -217,7 +219,11 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       automationCause?: Delivery;
       extraPayload?: Record<string, unknown>;
     },
-  ): Promise<{ task: TaskRecord; issueKey: TaskIssueKeyView | null }> {
+  ): Promise<{
+    task: TaskRecord;
+    issueKey: TaskIssueKeyView | null;
+    event: Awaited<ReturnType<typeof appendOutbox>>;
+  }> {
     // Serialize against concurrent enableDevProject() FOR UPDATE lock on the project row.
     await repos.projects.lockForTaskWrite(params.effectiveProject.id);
     const namespace = await repos.issueKeys.findNamespaceByProjectId(
@@ -282,7 +288,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       ? formatIssueKey(issueKeyView.currentPrefix, issueKeyView.issueNumber)
       : null;
 
-    await appendOutbox(
+    const event = await appendOutbox(
       repos,
       {
         workspaceId: params.effectiveProject.workspaceId,
@@ -316,7 +322,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       params.automationCause,
     );
 
-    return { task, issueKey: issueKeyView };
+    return { task, issueKey: issueKeyView, event };
   }
 
   return {
@@ -465,6 +471,39 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
               id: job.id,
               expectedVersion: job.version,
               nextRunAt: recomputed ? recomputed.toISOString() : null,
+              updatedAt: nowIso,
+            });
+          }
+        }
+
+        // Also recalculate queued digest_pending email timestamps under the new timezone.
+        if (
+          hasTimezone &&
+          saved.timezone !== previousTimezone &&
+          repos.notifications?.listDigestPendingUsersByWorkspace
+        ) {
+          const digestUsers =
+            await repos.notifications.listDigestPendingUsersByWorkspace(
+              workspaceId,
+              nowIso,
+            );
+          for (const digestUserId of digestUsers) {
+            const pref = await repos.notifications.findPreferences(
+              workspaceId,
+              digestUserId,
+            );
+            const digestHour = pref?.digestHour ?? DEFAULT_EMAIL_DIGEST_HOUR;
+            const nextDigestIso = computeNextDigestAt(
+              now,
+              digestHour,
+              saved.timezone,
+            ).toISOString();
+            await repos.notifications.reschedulePendingForUser({
+              workspaceId,
+              userId: digestUserId,
+              fromStatus: "digest_pending",
+              toStatus: "digest_pending",
+              nextAttemptAt: nextDigestIso,
               updatedAt: nowIso,
             });
           }

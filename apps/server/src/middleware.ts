@@ -46,7 +46,7 @@ export function errorBody(
   };
 }
 
-function hasJsonContentType(c: Context): boolean {
+export function hasJsonContentType(c: Context): boolean {
   const rawContentType = c.req.header("content-type");
   if (rawContentType === undefined) {
     return false;
@@ -240,14 +240,76 @@ export function createActorResolver(
   };
 }
 
+export const DEFAULT_JSON_BODY_MAX_BYTES = 256 * 1024;
+
+async function readBoundedTextBody(
+  c: Context,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false }> {
+  const rawLength = c.req.header("content-length");
+  if (rawLength !== undefined) {
+    const parsedLength = Number(rawLength.trim());
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      return { ok: false };
+    }
+  }
+  const stream = c.req.raw.body;
+  if (!stream) {
+    try {
+      const text = await c.req.text();
+      if (new TextEncoder().encode(text).byteLength > maxBytes) {
+        return { ok: false };
+      }
+      return { ok: true, text };
+    } catch {
+      return { ok: false };
+    }
+  }
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return { ok: false };
+        }
+        chunks.push(value);
+      }
+    }
+  } catch {
+    return { ok: false };
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, text: new TextDecoder("utf-8").decode(combined) };
+}
+
 export async function parseJsonBody<T extends Record<string, unknown>>(
   c: Context,
+  maxBytes: number = DEFAULT_JSON_BODY_MAX_BYTES,
 ): Promise<T | null> {
   if (!hasJsonContentType(c)) {
     return null;
   }
+  const body = await readBoundedTextBody(c, maxBytes);
+  if (!body.ok) {
+    return null;
+  }
   try {
-    const parsed = (await c.req.json()) as unknown;
+    const parsed = JSON.parse(body.text) as unknown;
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
       return null;
     }
@@ -259,16 +321,20 @@ export async function parseJsonBody<T extends Record<string, unknown>>(
 
 export async function parseOptionalJsonBody<T extends Record<string, unknown>>(
   c: Context,
+  maxBytes: number = DEFAULT_JSON_BODY_MAX_BYTES,
 ): Promise<T | null> {
-  const raw = await c.req.text();
-  if (!raw.trim()) {
+  const body = await readBoundedTextBody(c, maxBytes);
+  if (!body.ok) {
+    return null;
+  }
+  if (!body.text.trim()) {
     return {} as T;
   }
   if (!hasJsonContentType(c)) {
     return null;
   }
   try {
-    const parsed = JSON.parse(raw) as unknown;
+    const parsed = JSON.parse(body.text) as unknown;
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
       return null;
     }

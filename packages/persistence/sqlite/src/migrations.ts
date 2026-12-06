@@ -1475,4 +1475,13 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS ai_execution_logs_usage_idx ON ai_execution_logs (workspace_id, outcome, created_at)`,
     ],
   },
+  {
+    version: 31,
+    name: "stage4_hardening_email_and_schedule_indexes",
+    statements: [
+      `CREATE INDEX IF NOT EXISTS email_notifications_workspace_task_idx ON email_notifications (workspace_id, task_id) WHERE task_id IS NOT NULL`,
+      `CREATE INDEX IF NOT EXISTS email_notifications_task_idx ON email_notifications (task_id) WHERE task_id IS NOT NULL`,
+      `CREATE INDEX IF NOT EXISTS scheduled_job_runs_job_started_idx ON scheduled_job_runs (job_id, started_at DESC, id DESC)`,
+    ],
+  },
 ];

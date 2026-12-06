@@ -243,7 +243,9 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
     Set<WorkspaceId>
   >();
   const rawUow = deps.uow;
-  const trackedUow: UnitOfWork = {
+  const trackedUow: UnitOfWork & {
+    runReadOnly: NonNullable<UnitOfWork["runReadOnly"]>;
+  } = {
     async run<T>(fn: (repos: TransactionRepositories) => Promise<T>): Promise<T> {
       let notifyWorkspaces: WorkspaceId[] = [];
       const result = await rawUow.run(async (repos) => {
@@ -263,6 +265,14 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
         }
       }
       return result;
+    },
+    async runReadOnly<T>(
+      fn: (repos: TransactionRepositories) => Promise<T>,
+    ): Promise<T> {
+      if (rawUow.runReadOnly) {
+        return rawUow.runReadOnly(fn);
+      }
+      return rawUow.run(fn);
     },
   };
 

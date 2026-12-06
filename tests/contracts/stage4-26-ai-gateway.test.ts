@@ -498,10 +498,10 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     expect(atV29.currentVersion).toBe(29);
 
     const upgraded = await db.migrate();
-    expect(upgraded).toEqual({ appliedVersions: [30], currentVersion: 30 });
+    expect(upgraded).toEqual({ appliedVersions: [30, 31], currentVersion: 31 });
 
     const again = await db.migrate();
-    expect(again).toEqual({ appliedVersions: [], currentVersion: 30 });
+    expect(again).toEqual({ appliedVersions: [], currentVersion: 31 });
   });
 
   it("enforces admin-only AI settings, encrypts API keys at rest, and never leaks secrets", async () => {
@@ -1336,6 +1336,19 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
         timeoutMs: 10_000,
       },
     );
+
+    // Seed a visible task matching "burst" so search-assist invokes the LLM rather than 0-candidate short-circuiting.
+    const burstTaskRes = await h.reqAs(
+      "member",
+      "POST",
+      `/api/v1/projects/${h.publicProjectId}/tasks`,
+      {
+        title: "Handle burst concurrency",
+        description: "Verify burst budget reservation under concurrent AI requests",
+        statusId: h.todoStatusId,
+      },
+    );
+    expect(burstTaskRes.status).toBe(201);
 
     // 1) Concurrent burst while first capped request is in-flight -> second gets 429 RATE_LIMITED without calling LLM
     const p1 = h.reqAs(

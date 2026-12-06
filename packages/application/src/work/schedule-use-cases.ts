@@ -40,6 +40,18 @@ import type {
   ScheduledJobRunRecord,
   TransactionRepositories,
 } from "../persistence.js";
+
+function isUniqueViolationError(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+  const code = (error as { code?: unknown }).code;
+  return (
+    code === "UNIQUE_VIOLATION" ||
+    code === "23505" ||
+    code === "SQLITE_CONSTRAINT_UNIQUE"
+  );
+}
 import {
   resolveActorProjectRole,
   resolveTaskEffectiveProject,
@@ -236,6 +248,11 @@ async function parseAndValidateConfig(
       }
       notifyHour = rawConfig.notifyHour;
     }
+    const effectiveNotifyHour = notifyHour ?? 9;
+    const effectiveCutoffHour = cutoffHour ?? 24;
+    if (effectiveNotifyHour >= effectiveCutoffHour) {
+      return null;
+    }
     return {
       kind: "due_reminder",
       triggerKinds,
@@ -404,7 +421,8 @@ export function createScheduleUseCases(
       actor: AuditActorContext,
       projectId: ProjectId,
     ): Promise<WorkUseCaseResult<ScheduledJobListResponse>> {
-      return trackedUow.run(async (repos) => {
+      const runRead = trackedUow.runReadOnly ?? trackedUow.run;
+      return runRead(async (repos) => {
         const project = await repos.projects.findById(projectId);
         const role =
           project && (await resolveActorProjectRole(repos, actor.userId, project));
@@ -493,27 +511,38 @@ export function createScheduleUseCases(
           repos,
           project.workspaceId,
         );
-        const nextRunDate = enabled
-          ? computeNextCronFireAt(parsedCron.raw, now, timeZone)
-          : null;
-        if (enabled && !nextRunDate) {
+        const computedNextRun = computeNextCronFireAt(
+          parsedCron.raw,
+          now,
+          timeZone,
+        );
+        if (!computedNextRun) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
+        const nextRunDate = enabled ? computedNextRun : null;
 
-        const created = await repos.schedules.create({
-          id: deps.idGenerator.next("sch"),
-          workspaceId: project.workspaceId,
-          projectId: project.id,
-          name: trimmedName,
-          kind,
-          enabled,
-          cronExpr: parsedCron.raw,
-          misfirePolicy,
-          configJson: JSON.stringify(config),
-          actorUserId: actor.userId,
-          nextRunAt: nextRunDate ? nextRunDate.toISOString() : null,
-          createdAt: nowIso,
-        });
+        let created: ScheduledJobRecord;
+        try {
+          created = await repos.schedules.create({
+            id: deps.idGenerator.next("sch"),
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            name: trimmedName,
+            kind,
+            enabled,
+            cronExpr: parsedCron.raw,
+            misfirePolicy,
+            configJson: JSON.stringify(config),
+            actorUserId: actor.userId,
+            nextRunAt: nextRunDate ? nextRunDate.toISOString() : null,
+            createdAt: nowIso,
+          });
+        } catch (error) {
+          if (isUniqueViolationError(error)) {
+            return fail(409, "CONFLICT", "error.conflict");
+          }
+          throw error;
+        }
 
         await appendOutbox(repos, {
           workspaceId: project.workspaceId,
@@ -651,18 +680,26 @@ export function createScheduleUseCases(
           nextRunAt = computed.toISOString();
         }
 
-        const updated = await repos.schedules.updateWithVersion({
-          id: existing.id,
-          expectedVersion: input.expectedVersion,
-          name: nextName,
-          enabled: nextEnabled,
-          cronExpr: nextCronExpr,
-          misfirePolicy: nextMisfire,
-          configJson: nextConfigJson,
-          actorUserId: actor.userId,
-          nextRunAt,
-          updatedAt: nowIso,
-        });
+        let updated: Awaited<ReturnType<typeof repos.schedules.updateWithVersion>>;
+        try {
+          updated = await repos.schedules.updateWithVersion({
+            id: existing.id,
+            expectedVersion: input.expectedVersion,
+            name: nextName,
+            enabled: nextEnabled,
+            cronExpr: nextCronExpr,
+            misfirePolicy: nextMisfire,
+            configJson: nextConfigJson,
+            actorUserId: actor.userId,
+            nextRunAt,
+            updatedAt: nowIso,
+          });
+        } catch (error) {
+          if (isUniqueViolationError(error)) {
+            return fail(409, "CONFLICT", "error.conflict");
+          }
+          throw error;
+        }
         if (!updated.ok) {
           if (updated.reason === "VERSION_CONFLICT") {
             return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
@@ -745,7 +782,8 @@ export function createScheduleUseCases(
       jobId: ScheduledJobId,
       limit = 50,
     ): Promise<WorkUseCaseResult<ScheduledJobRunListResponse>> {
-      return trackedUow.run(async (repos) => {
+      const runRead = trackedUow.runReadOnly ?? trackedUow.run;
+      return runRead(async (repos) => {
         const project = await repos.projects.findById(projectId);
         const role =
           project && (await resolveActorProjectRole(repos, actor.userId, project));
@@ -820,8 +858,6 @@ export function createScheduleUseCases(
                 return { claimed: true, jobId: job.id, status: "skipped", emittedCount: 0 };
               }
 
-              await repos.projects.lockForTaskWrite(project.id);
-
               const now = deps.clock.now();
               const nowIso = now.toISOString();
               const timeZone = await resolveWorkspaceTimezoneInTx(
@@ -832,14 +868,20 @@ export function createScheduleUseCases(
               const nextRunDate = computeNextCronFireAt(job.cronExpr, now, timeZone);
               const nextRunAtIso = nextRunDate ? nextRunDate.toISOString() : null;
 
-              const isMisfire = now.getTime() - scheduledAt.getTime() >= 60_000;
-              const latestMissed = isMisfire
+              const isDelayedFromOriginal =
+                now.getTime() - scheduledAt.getTime() >= 60_000;
+              const latestMissed = isDelayedFromOriginal
                 ? computeLatestCronFireAt(job.cronExpr, now, scheduledAt, timeZone)
                 : null;
               const effectiveSlotDate = latestMissed ?? scheduledAt;
+              // For `misfirePolicy === "skip"`, only skip when the latest slot
+              // itself is stale (>= 60s old). If recovery lands within the
+              // current on-time slot's 60s grace window, execute that slot.
+              const isEffectiveSlotStale =
+                now.getTime() - effectiveSlotDate.getTime() >= 60_000;
 
               // Misfire policy: skip missed slots and advance cleanly to next future occurrence
-              if (isMisfire && job.misfirePolicy === "skip") {
+              if (isEffectiveSlotStale && job.misfirePolicy === "skip") {
                 const skipSlotKey = `skip:${formatUtcMinuteSlot(effectiveSlotDate)}`;
                 const insertedSkip = await repos.schedules.insertRunSlotIfAbsent({
                   id: deps.idGenerator.next("sjr"),
@@ -1064,6 +1106,7 @@ export function createScheduleUseCases(
                   emittedCount = 1;
                 }
               } else if (config.kind === "recurring_task") {
+                await repos.projects.lockForTaskWrite(project.id);
                 const slotKey = `recurring:${formatUtcMinuteSlot(effectiveSlotDate)}`;
                 const runRow = await repos.schedules.insertRunSlotIfAbsent({
                   id: deps.idGenerator.next("sjr"),
@@ -1128,6 +1171,18 @@ export function createScheduleUseCases(
                       },
                     },
                   );
+                  if (task.assigneeId) {
+                    await enqueueEmailNotificationInTx(repos, deps, {
+                      workspaceId: project.workspaceId,
+                      projectId: project.id,
+                      recipientUserId: task.assigneeId,
+                      kind: "task_assigned",
+                      sourceEventId: deps.idGenerator.next("evt"),
+                      taskId: task.id,
+                      taskVersion: task.version,
+                      dueOn: task.dueOn,
+                    });
+                  }
                   const formattedKey = issueKey
                     ? formatIssueKey(issueKey.currentPrefix, issueKey.issueNumber)
                     : null;

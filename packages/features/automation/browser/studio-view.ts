@@ -555,6 +555,8 @@ export function createAutomationStudioView(
     const body: Record<string, unknown> = { op: "history" };
     if (historyTaskFilter) {
       body.task = historyTaskFilter;
+    } else {
+      body.allRules = true;
     }
     const res = await postAutomation<{ entries: AutomationHistoryEntryDto[] }>(
       projectId,

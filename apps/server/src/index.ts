@@ -1215,11 +1215,6 @@ export function mountWebShellAssets(rootApp: Hono, customWebDistDir?: string): v
     { route: "/oauth/consent", file: "index.html" },
     { route: "/oauth/consent/", file: "index.html" },
     { route: "/automation/studio", file: "index.html" },
-    { route: "/automation", file: "studio.html" },
-    {
-      route: "/projects/:projectId/automation",
-      file: "studio.html",
-    },
     { route: "/automation/review", file: "automation.html" },
   ];
   for (const { route, file } of htmlRoutes) {
@@ -1231,6 +1226,21 @@ export function mountWebShellAssets(rootApp: Hono, customWebDistDir?: string): v
       return sendAsset(c, asset);
     });
   }
+
+  // Redirect legacy standalone automation editor routes to the integrated
+  // Automation Studio view so Stage 4 compound/HTTP rule fields are never stripped.
+  rootApp.get("/automation", (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.redirect("/?view=automation", 302);
+  });
+  rootApp.get("/projects/:projectId/automation", (c) => {
+    c.header("Cache-Control", "no-store");
+    const projectId = c.req.param("projectId") ?? "";
+    const target = isValidEntityId("prj", projectId)
+      ? `/?project=${encodeURIComponent(projectId)}&view=automation`
+      : "/?view=automation";
+    return c.redirect(target, 302);
+  });
 
   const compatibilityRoutes: Array<{ route: string; file: string }> = [
     { route: "/shell.js", file: "shell.js" },
@@ -1348,111 +1358,18 @@ export async function shutdownServerResources(
 export async function startNodeServer(): Promise<void> {
   const config = resolveServerConfig();
   const db = selectDatabaseClient();
-  await db.migrate();
-  await applyStartupInstanceSettings(db);
 
-  const origin = new URL(config.baseURL).origin;
-  const clock = { now: () => new Date() };
-  const idGenerator = createSystemIdGenerator();
-
-  if (db.driver === "postgres") {
-    const guardMode = resolvePostgresTxidGuardMode(process.env);
-    const guard = await createRealtimeUseCases({
-      uow: db.uow,
-      clock,
-      idGenerator,
-    }).checkPostgresTxidGuard({ mode: guardMode });
-    if (!guard.ok) {
-      await db.close();
-      throw new Error(
-        `PostgreSQL realtime txid guard refused startup: MAX(txid)=${guard.maxTxid} >= pg_snapshot_xmax=${guard.xmax}; run "prood restore finalize" or set PROOD_PG_TXID_GUARD_MODE=auto-finalize`,
-      );
-    }
-  }
-
-  const auth = createBetterAuthAdapter({
-    db,
-    secret: config.secret,
-    baseURL: config.baseURL,
-    trustedOrigins: [origin],
-    mcpResource: config.mcpResource,
-    clock,
-    dcrPolicy: {
-      ...(parseOptionalPositiveInt(
-        process.env.PROOD_DCR_MAX_UNAUTH_CLIENTS,
-      ) !== undefined
-        ? {
-            maxUnauthenticatedClients: parseOptionalPositiveInt(
-              process.env.PROOD_DCR_MAX_UNAUTH_CLIENTS,
-            )!,
-          }
-        : {}),
-      ...(parseOptionalPositiveInt(process.env.PROOD_DCR_UNUSED_TTL_MS) !==
-      undefined
-        ? {
-            unusedClientTtlMs: parseOptionalPositiveInt(
-              process.env.PROOD_DCR_UNUSED_TTL_MS,
-            )!,
-          }
-        : {}),
-    },
-  });
-
-  const realtimeHub = createRealtimeHub();
-  const realtimeShutdown = new AbortController();
   let postgresRealtimeListener:
     | Awaited<ReturnType<typeof createPostgresRealtimeListener>>
     | undefined;
-  if (db.driver === "postgres") {
-    const url = process.env.DATABASE_URL;
-    if (!url) {
-      await db.close();
-      throw new Error("DATABASE_URL is required for PostgreSQL LISTEN/NOTIFY");
-    }
-    const schema = process.env.PROOD_PG_SCHEMA?.trim();
-    postgresRealtimeListener = await createPostgresRealtimeListener({
-      connectionString: url,
-      ...(schema ? { schema } : {}),
-      onNotify: (notifiedWorkspaceId) => {
-        if (isValidEntityId("wks", notifiedWorkspaceId)) {
-          realtimeHub.notify(notifiedWorkspaceId as WorkspaceId);
-        }
-      },
-      onError: (error) => {
-        console.error("[prood:postgres] realtime LISTEN error:", error);
-      },
-    });
-  }
-  // When PostgreSQL LISTEN/NOTIFY is actively connected, commit-time pg_notify
-  // already wakes this process as well as peers; avoid double-waking every SSE
-  // stream on the same commit while keeping immediate local fallback if LISTEN
-  // is temporarily reconnecting.
-  const writeRealtimeHub = postgresRealtimeListener
-    ? {
-        subscribe: realtimeHub.subscribe,
-        notify: (workspaceId: WorkspaceId) => {
-          if (!postgresRealtimeListener?.isConnected()) {
-            realtimeHub.notify(workspaceId);
-          }
-        },
-      }
-    : realtimeHub;
-  const workUseCases = createWorkUseCases({
-    uow: db.uow,
-    idGenerator,
-    clock,
-    realtimeHub: writeRealtimeHub,
-    auth,
-  });
-
   let mcpHandler: ReturnType<typeof createProodMcpServer> | undefined;
   let embeddedEmailConfig:
     | ReturnType<typeof createSmtpEmailTransportFromEnv>
     | undefined;
 
   // Any failure between opening DB/realtime resources and `serve()` must release
-  // them; otherwise a bad optional integration variable leaks a DB pool,
-  // LISTEN connection, and MCP transport until the process exits.
+  // them; otherwise a bad migration, guard, or optional integration variable
+  // leaks a DB pool, LISTEN connection, and MCP transport until the process exits.
   const closePreServeResources = async (): Promise<void> => {
     if (embeddedEmailConfig?.transport.close) {
       await embeddedEmailConfig.transport.close().catch(() => undefined);
@@ -1466,146 +1383,217 @@ export async function startNodeServer(): Promise<void> {
     await db.close().catch(() => undefined);
   };
 
-  let operatorConsoleUrl: string | undefined;
-  let draflowPublication:
-    | ReturnType<typeof createDraflowOperatorClientFromEnv>
-    | undefined;
+  let realtimeShutdown!: AbortController;
+  let embeddedWorker: ReturnType<typeof createProodWorker> | undefined;
+  let server!: ReturnType<typeof serve>;
+
   try {
-    operatorConsoleUrl = resolveDraflowOperatorConsoleUrlFromEnv(process.env);
-    draflowPublication = createDraflowOperatorClientFromEnv(process.env);
-  } catch (error) {
-    await closePreServeResources();
-    throw error;
-  }
+    await db.migrate();
+    await applyStartupInstanceSettings(db);
 
-  // One Retraced client serves both the outbox dispatcher and the audit read
-  // port, so env validation and connection settings cannot drift between the
-  // write and read paths.
-  let retracedClient: RetracedClient | undefined;
-  try {
-    retracedClient = createRetracedClientFromEnv(process.env);
-  } catch (error) {
-    await closePreServeResources();
-    throw error;
-  }
+    const origin = new URL(config.baseURL).origin;
+    const clock = { now: () => new Date() };
+    const idGenerator = createSystemIdGenerator();
 
-  let attachmentStorage: ReturnType<typeof createAttachmentStorageFromEnv>;
-  let attachmentLimits: ReturnType<typeof resolveAttachmentLimitsFromEnv>;
-  try {
-    attachmentStorage = createAttachmentStorageFromEnv(process.env);
-    attachmentLimits = resolveAttachmentLimitsFromEnv(process.env);
-  } catch (error) {
-    await closePreServeResources();
-    throw error;
-  }
+    if (db.driver === "postgres") {
+      const guardMode = resolvePostgresTxidGuardMode(process.env);
+      const guard = await createRealtimeUseCases({
+        uow: db.uow,
+        clock,
+        idGenerator,
+      }).checkPostgresTxidGuard({ mode: guardMode });
+      if (!guard.ok) {
+        throw new Error(
+          `PostgreSQL realtime txid guard refused startup: MAX(txid)=${guard.maxTxid} >= pg_snapshot_xmax=${guard.xmax}; run "prood restore finalize" or set PROOD_PG_TXID_GUARD_MODE=auto-finalize`,
+        );
+      }
+    }
 
-  const parsedNoteMaxBytes =
-    process.env.PROOD_NOTE_MAX_BYTES &&
-    Number.isSafeInteger(Number(process.env.PROOD_NOTE_MAX_BYTES)) &&
-    Number(process.env.PROOD_NOTE_MAX_BYTES) > 0
-      ? Number(process.env.PROOD_NOTE_MAX_BYTES)
-      : undefined;
+    const auth = createBetterAuthAdapter({
+      db,
+      secret: config.secret,
+      baseURL: config.baseURL,
+      trustedOrigins: [origin],
+      mcpResource: config.mcpResource,
+      clock,
+      dcrPolicy: {
+        ...(parseOptionalPositiveInt(
+          process.env.PROOD_DCR_MAX_UNAUTH_CLIENTS,
+        ) !== undefined
+          ? {
+              maxUnauthenticatedClients: parseOptionalPositiveInt(
+                process.env.PROOD_DCR_MAX_UNAUTH_CLIENTS,
+              )!,
+            }
+          : {}),
+        ...(parseOptionalPositiveInt(process.env.PROOD_DCR_UNUSED_TTL_MS) !==
+        undefined
+          ? {
+              unusedClientTtlMs: parseOptionalPositiveInt(
+                process.env.PROOD_DCR_UNUSED_TTL_MS,
+              )!,
+            }
+          : {}),
+      },
+    });
 
-  const knowledgeUseCases = createKnowledgeUseCases({
-    uow: db.uow,
-    idGenerator,
-    clock,
-    realtimeHub: writeRealtimeHub,
-    ...(parsedNoteMaxBytes !== undefined
-      ? { maxNoteBytes: parsedNoteMaxBytes }
-      : {}),
-  });
-  const attachmentUseCases = createAttachmentUseCases({
-    uow: db.uow,
-    idGenerator,
-    clock,
-    storage: attachmentStorage,
-    ...(attachmentLimits.maxBytes !== undefined
-      ? { maxBytes: attachmentLimits.maxBytes }
-      : {}),
-  });
-  const workflowApprovals = createWorkflowApprovalUseCases({
-    uow: db.uow,
-    idGenerator,
-    clock,
-    realtimeHub: writeRealtimeHub,
-  });
+    const realtimeHub = createRealtimeHub();
+    realtimeShutdown = new AbortController();
+    if (db.driver === "postgres") {
+      const url = process.env.DATABASE_URL;
+      if (!url) {
+        throw new Error("DATABASE_URL is required for PostgreSQL LISTEN/NOTIFY");
+      }
+      const schema = process.env.PROOD_PG_SCHEMA?.trim();
+      postgresRealtimeListener = await createPostgresRealtimeListener({
+        connectionString: url,
+        ...(schema ? { schema } : {}),
+        onNotify: (notifiedWorkspaceId) => {
+          if (isValidEntityId("wks", notifiedWorkspaceId)) {
+            realtimeHub.notify(notifiedWorkspaceId as WorkspaceId);
+          }
+        },
+        onError: (error) => {
+          console.error("[prood:postgres] realtime LISTEN error:", error);
+        },
+      });
+    }
+    // When PostgreSQL LISTEN/NOTIFY is actively connected, commit-time pg_notify
+    // already wakes this process as well as peers; avoid double-waking every SSE
+    // stream on the same commit while keeping immediate local fallback if LISTEN
+    // is temporarily reconnecting.
+    const writeRealtimeHub = postgresRealtimeListener
+      ? {
+          subscribe: realtimeHub.subscribe,
+          notify: (workspaceId: WorkspaceId) => {
+            if (!postgresRealtimeListener?.isConnected()) {
+              realtimeHub.notify(workspaceId);
+            }
+          },
+        }
+      : realtimeHub;
+    const workUseCases = createWorkUseCases({
+      uow: db.uow,
+      idGenerator,
+      clock,
+      realtimeHub: writeRealtimeHub,
+      auth,
+    });
 
-  mcpHandler = createProodMcpServer({
-    resource: config.mcpResource,
-    tokenVerifier: auth,
-    uow: db.uow,
-    idGenerator,
-    clock,
-    realtimeHub: writeRealtimeHub,
-    knowledgeUseCases,
-    attachmentUseCases,
-    workflowApprovals,
-    trustedOrigins: [origin],
-    onAuthFailure: (info) =>
-      workUseCases.recordEntryAuthFailure({
-        channel: "mcp",
-        path: info.path,
-        reasonCode: info.reasonCode,
-        detail: info.detail,
-      }),
-  });
+    const operatorConsoleUrl = resolveDraflowOperatorConsoleUrlFromEnv(
+      process.env,
+    );
+    const draflowPublication = createDraflowOperatorClientFromEnv(process.env);
 
-  const llmGateway = createOpenAiCompatibleLlmClient(
-    resolveAiEgressPolicyFromEnv(process.env),
-  );
-  const aiSecretCipher = createAiSecretCipherFromEnv(process.env, config.secret);
+    // One Retraced client serves both the outbox dispatcher and the audit read
+    // port, so env validation and connection settings cannot drift between the
+    // write and read paths.
+    const retracedClient: RetracedClient | undefined =
+      createRetracedClientFromEnv(process.env);
 
-  const apiApp = createApp({
-    operatorConsole: operatorConsoleUrl,
-    ...(draflowPublication ? { draflowPublication } : {}),
-    clock,
-    dbHealth: db,
-    auth,
-    uow: db.uow,
-    idGenerator,
-    mcpAuth: auth,
-    mcpHandler,
-    trustedOrigins: [origin],
-    realtimeHub: writeRealtimeHub,
-    workflowApprovals,
-    llmGateway,
-    ...(aiSecretCipher ? { aiSecretCipher } : {}),
-    realtime: {
-      shutdownSignal: realtimeShutdown.signal,
-    },
-    ...(retracedClient
-      ? { auditLog: createRetracedAuditLogPort(retracedClient) }
-      : {}),
-    attachmentStorage,
-    ...(attachmentLimits.maxBytes !== undefined
-      ? { attachmentMaxBytes: attachmentLimits.maxBytes }
-      : {}),
-    ...(parsedNoteMaxBytes !== undefined
-      ? { noteMaxBytes: parsedNoteMaxBytes }
-      : {}),
-  });
+    const attachmentStorage = createAttachmentStorageFromEnv(process.env);
+    const attachmentLimits = resolveAttachmentLimitsFromEnv(process.env);
 
-  const rootApp = new Hono();
-  rootApp.route("/", apiApp);
-  mountWebShellAssets(rootApp);
+    const parsedNoteMaxBytes = parseOptionalPositiveInt(
+      process.env.PROOD_NOTE_MAX_BYTES,
+    );
 
-  let embeddedWorkerEnabled: boolean;
-  try {
-    embeddedWorkerEnabled = resolveEmbeddedWorkerEnabled(
+    const knowledgeUseCases = createKnowledgeUseCases({
+      uow: db.uow,
+      idGenerator,
+      clock,
+      realtimeHub: writeRealtimeHub,
+      ...(parsedNoteMaxBytes !== undefined
+        ? { maxNoteBytes: parsedNoteMaxBytes }
+        : {}),
+    });
+    const attachmentUseCases = createAttachmentUseCases({
+      uow: db.uow,
+      idGenerator,
+      clock,
+      storage: attachmentStorage,
+      ...(attachmentLimits.maxBytes !== undefined
+        ? { maxBytes: attachmentLimits.maxBytes }
+        : {}),
+    });
+    const workflowApprovals = createWorkflowApprovalUseCases({
+      uow: db.uow,
+      idGenerator,
+      clock,
+      realtimeHub: writeRealtimeHub,
+    });
+
+    mcpHandler = createProodMcpServer({
+      resource: config.mcpResource,
+      tokenVerifier: auth,
+      uow: db.uow,
+      idGenerator,
+      clock,
+      realtimeHub: writeRealtimeHub,
+      knowledgeUseCases,
+      attachmentUseCases,
+      workflowApprovals,
+      trustedOrigins: [origin],
+      onAuthFailure: (info) =>
+        workUseCases.recordEntryAuthFailure({
+          channel: "mcp",
+          path: info.path,
+          reasonCode: info.reasonCode,
+          detail: info.detail,
+        }),
+    });
+
+    const llmGateway = createOpenAiCompatibleLlmClient(
+      resolveAiEgressPolicyFromEnv(process.env),
+    );
+    const aiSecretCipher = createAiSecretCipherFromEnv(
+      process.env,
+      config.secret,
+    );
+
+    const apiApp = createApp({
+      operatorConsole: operatorConsoleUrl,
+      ...(draflowPublication ? { draflowPublication } : {}),
+      clock,
+      dbHealth: db,
+      auth,
+      uow: db.uow,
+      idGenerator,
+      mcpAuth: auth,
+      mcpHandler,
+      trustedOrigins: [origin],
+      realtimeHub: writeRealtimeHub,
+      workflowApprovals,
+      llmGateway,
+      ...(aiSecretCipher ? { aiSecretCipher } : {}),
+      realtime: {
+        shutdownSignal: realtimeShutdown.signal,
+      },
+      ...(retracedClient
+        ? { auditLog: createRetracedAuditLogPort(retracedClient) }
+        : {}),
+      attachmentStorage,
+      ...(attachmentLimits.maxBytes !== undefined
+        ? { attachmentMaxBytes: attachmentLimits.maxBytes }
+        : {}),
+      ...(parsedNoteMaxBytes !== undefined
+        ? { noteMaxBytes: parsedNoteMaxBytes }
+        : {}),
+    });
+
+    const rootApp = new Hono();
+    rootApp.route("/", apiApp);
+    mountWebShellAssets(rootApp);
+
+    const embeddedWorkerEnabled = resolveEmbeddedWorkerEnabled(
       db.driver,
       process.env,
     );
-  } catch (error) {
-    await closePreServeResources();
-    throw error;
-  }
-  const draflowBaseUrl = process.env.PROOD_DRAFLOW_URL?.trim();
-  let embeddedAutomationDispatcher:
-    | ReturnType<typeof createDraflowHttpDispatcher>
-    | undefined;
-  if (embeddedWorkerEnabled && draflowBaseUrl) {
-    try {
+    const draflowBaseUrl = process.env.PROOD_DRAFLOW_URL?.trim();
+    let embeddedAutomationDispatcher:
+      | ReturnType<typeof createDraflowHttpDispatcher>
+      | undefined;
+    if (embeddedWorkerEnabled && draflowBaseUrl) {
       const serviceToken = process.env.PROOD_DRAFLOW_SERVICE_TOKEN?.trim();
       if (!serviceToken) {
         throw new Error(
@@ -1622,70 +1610,59 @@ export async function startNodeServer(): Promise<void> {
         ...(deliveryPath ? { path: deliveryPath } : {}),
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       });
-    } catch (error) {
-      await closePreServeResources();
-      throw error;
     }
-  }
 
-  let embeddedOutboxDispatcher:
-    | ReturnType<RetracedClient["createOutboxDispatcher"]>
-    | undefined;
-  if (embeddedWorkerEnabled && retracedClient) {
-    embeddedOutboxDispatcher = retracedClient.createOutboxDispatcher();
-  }
+    const embeddedOutboxDispatcher =
+      embeddedWorkerEnabled && retracedClient
+        ? retracedClient.createOutboxDispatcher()
+        : undefined;
 
-  let embeddedWorkerRetryOptions: ReturnType<
-    typeof resolveWorkerOutboxRetryOptions
-  > = {};
-  if (embeddedWorkerEnabled) {
-    try {
+    let embeddedWorkerRetryOptions: ReturnType<
+      typeof resolveWorkerOutboxRetryOptions
+    > = {};
+    if (embeddedWorkerEnabled) {
       embeddedWorkerRetryOptions = resolveWorkerOutboxRetryOptions(process.env);
       embeddedEmailConfig = createSmtpEmailTransportFromEnv(process.env);
-    } catch (error) {
-      await closePreServeResources();
-      throw error;
     }
-  }
 
-  const embeddedWorker = embeddedWorkerEnabled
-    ? createProodWorker({
-        uow: db.uow,
-        clock,
-        idGenerator,
-        realtimeHub: writeRealtimeHub,
-        ...embeddedWorkerRetryOptions,
-        ...(embeddedOutboxDispatcher
-          ? { outboxDispatcher: embeddedOutboxDispatcher }
-          : {}),
-        ...(embeddedAutomationDispatcher
-          ? { automationDispatcher: embeddedAutomationDispatcher }
-          : {}),
-        ...(embeddedEmailConfig
-          ? {
-              emailTransport: embeddedEmailConfig.transport,
-              emailAppBaseUrl:
-                embeddedEmailConfig.appBaseUrl ?? config.baseURL,
-            }
-          : {}),
-        attachmentStorage,
-        attachmentGc: {
-          ...(attachmentLimits.uploadGraceMs !== undefined
-            ? { uploadGraceMs: attachmentLimits.uploadGraceMs }
+    embeddedWorker = embeddedWorkerEnabled
+      ? createProodWorker({
+          uow: db.uow,
+          clock,
+          idGenerator,
+          realtimeHub: writeRealtimeHub,
+          ...embeddedWorkerRetryOptions,
+          ...(embeddedOutboxDispatcher
+            ? { outboxDispatcher: embeddedOutboxDispatcher }
             : {}),
-          ...(attachmentLimits.deletedRetentionMs !== undefined
-            ? { deletedRetentionMs: attachmentLimits.deletedRetentionMs }
+          ...(embeddedAutomationDispatcher
+            ? { automationDispatcher: embeddedAutomationDispatcher }
             : {}),
-        },
-      })
-    : undefined;
+          ...(embeddedEmailConfig
+            ? {
+                emailTransport: embeddedEmailConfig.transport,
+                emailAppBaseUrl:
+                  embeddedEmailConfig.appBaseUrl ?? config.baseURL,
+              }
+            : {}),
+          attachmentStorage,
+          attachmentGc: {
+            ...(attachmentLimits.uploadGraceMs !== undefined
+              ? { uploadGraceMs: attachmentLimits.uploadGraceMs }
+              : {}),
+            ...(attachmentLimits.deletedRetentionMs !== undefined
+              ? { deletedRetentionMs: attachmentLimits.deletedRetentionMs }
+              : {}),
+          },
+        })
+      : undefined;
 
-  let server: ReturnType<typeof serve>;
-  try {
     server = serve(
       { fetch: rootApp.fetch, port: config.port, hostname: config.hostname },
       () => {
-        console.log(`Prood server listening on ${config.baseURL} (${db.driver})`);
+        console.log(
+          `Prood server listening on ${config.baseURL} (${db.driver})`,
+        );
       },
     );
   } catch (error) {

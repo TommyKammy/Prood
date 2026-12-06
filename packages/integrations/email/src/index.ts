@@ -9,6 +9,7 @@ export interface SmtpEmailTransportConfig {
   readonly host: string;
   readonly port: number;
   readonly secure?: boolean;
+  readonly requireTLS?: boolean;
   readonly auth?: {
     readonly user: string;
     readonly pass: string;
@@ -21,7 +22,9 @@ export interface SmtpEmailTransportConfig {
 }
 
 const SMTP_AUTH_FAILURE_CODES = new Set([530, 534, 535]);
-const SMTP_RECIPIENT_BOUNCE_CODES = new Set([550, 551, 553, 554]);
+const SMTP_RECIPIENT_BOUNCE_CODES = new Set([551, 553]);
+const RECIPIENT_BOUNCE_MESSAGE_PATTERN =
+  /\b5\.1\.[1236]\b|user unknown|unknown user|no such user|mailbox unavailable|mailbox not found|recipient address rejected|invalid recipient/i;
 
 export class EmailSendError extends Error {
   readonly permanent: boolean;
@@ -44,7 +47,9 @@ export class EmailSendError extends Error {
       options.recipientBounce ??
       (options.permanent &&
         options.responseCode !== undefined &&
-        SMTP_RECIPIENT_BOUNCE_CODES.has(options.responseCode));
+        (SMTP_RECIPIENT_BOUNCE_CODES.has(options.responseCode) ||
+          (options.responseCode === 550 &&
+            RECIPIENT_BOUNCE_MESSAGE_PATTERN.test(message))));
     if (options.responseCode !== undefined) {
       this.responseCode = options.responseCode;
     }
@@ -121,7 +126,9 @@ export function isPermanentSmtpError(error: unknown): {
         (rec.recipientBounce !== false &&
           is5xx &&
           (hasRejectedRecipients ||
-            SMTP_RECIPIENT_BOUNCE_CODES.has(rec.responseCode)));
+            SMTP_RECIPIENT_BOUNCE_CODES.has(rec.responseCode) ||
+            (rec.responseCode === 550 &&
+              RECIPIENT_BOUNCE_MESSAGE_PATTERN.test(message))));
       return {
         permanent: is5xx,
         recipientBounce: isRecipientBounce,
@@ -140,6 +147,31 @@ export function isPermanentSmtpError(error: unknown): {
   return { permanent: false, recipientBounce: false, message };
 }
 
+function assertNoCrLf(value: string, field: string): void {
+  if (/[\r\n]/.test(value)) {
+    throw new EmailSendError(`Invalid CR/LF characters in email ${field}`, {
+      permanent: true,
+      recipientBounce: false,
+    });
+  }
+}
+
+function assertSingleRecipientAddress(to: string): void {
+  const trimmed = to.trim();
+  assertNoCrLf(trimmed, "recipient");
+  if (
+    !trimmed ||
+    !trimmed.includes("@") ||
+    /[,;]/.test(trimmed) ||
+    /\s/.test(trimmed)
+  ) {
+    throw new EmailSendError("Invalid single email recipient address", {
+      permanent: true,
+      recipientBounce: false,
+    });
+  }
+}
+
 /**
  * Nodemailer SMTP transport implementing `EmailTransportPort` for Prood's
  * unified worker. Always executes outside DB transactions.
@@ -147,10 +179,17 @@ export function isPermanentSmtpError(error: unknown): {
 export function createSmtpEmailTransport(
   config: SmtpEmailTransportConfig,
 ): EmailTransportPort {
+  const secure = config.secure ?? false;
+  // Require STARTTLS by default when credentials are used over non-TLS ports
+  // (e.g. port 587) to prevent MITM plaintext downgrade; unauthenticated local
+  // relays (e.g. Mailpit) remain unaffected.
+  const requireTLS =
+    config.requireTLS ?? (!secure && Boolean(config.auth?.user));
   const transporter: Transporter = nodemailer.createTransport({
     host: config.host,
     port: config.port,
-    secure: config.secure ?? false,
+    secure,
+    ...(requireTLS ? { requireTLS: true } : {}),
     ...(config.auth ? { auth: config.auth } : {}),
     connectionTimeout: config.connectionTimeoutMs ?? 10_000,
     greetingTimeout: config.greetingTimeoutMs ?? 10_000,
@@ -162,6 +201,15 @@ export function createSmtpEmailTransport(
 
   return {
     async sendMail(message: OutboundEmailMessage): Promise<EmailSendResult> {
+      assertNoCrLf(config.from, "from");
+      assertSingleRecipientAddress(message.to);
+      assertNoCrLf(message.subject, "subject");
+      if (message.headers) {
+        for (const [k, v] of Object.entries(message.headers)) {
+          assertNoCrLf(k, "header name");
+          assertNoCrLf(v, "header value");
+        }
+      }
       try {
         const info = await transporter.sendMail({
           from: config.from,
@@ -223,6 +271,7 @@ function parsePortEnv(raw: string | undefined, fallback: number): number {
 export interface SmtpEnvResolution {
   readonly transport: EmailTransportPort;
   readonly appBaseUrl: string | null;
+  readonly requireTLS: boolean;
 }
 
 /**
@@ -248,17 +297,23 @@ export function createSmtpEmailTransportFromEnv(
     env.PROOD_SMTP_TLS_REJECT_UNAUTHORIZED !== undefined
       ? parseBoolEnv(env.PROOD_SMTP_TLS_REJECT_UNAUTHORIZED, true)
       : undefined;
+  const resolvedRequireTLS =
+    env.PROOD_SMTP_REQUIRE_TLS !== undefined
+      ? parseBoolEnv(env.PROOD_SMTP_REQUIRE_TLS, !secure && Boolean(user))
+      : !secure && Boolean(user);
 
   return {
     transport: createSmtpEmailTransport({
       host,
       port,
       secure,
+      requireTLS: resolvedRequireTLS,
       ...(user ? { auth: { user, pass: pass ?? "" } } : {}),
       from,
       ...(rejectUnauthorized !== undefined ? { rejectUnauthorized } : {}),
     }),
     appBaseUrl,
+    requireTLS: resolvedRequireTLS,
   };
 }
 

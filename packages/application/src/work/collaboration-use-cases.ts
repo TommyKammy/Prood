@@ -705,6 +705,7 @@ export function createCollaborationUseCases(
       taskId: TaskPublicId | null;
       commentId: TaskCommentId | null;
       approvalId: TaskApprovalId | null;
+      approvalDecision?: "approved" | "rejected";
       title: string;
       bodyPreview: string;
     }>,
@@ -744,16 +745,22 @@ export function createCollaborationUseCases(
           approvalId: record.approvalId,
         },
       });
-      await enqueueEmailNotificationInTx(repos, deps, {
-        workspaceId: item.workspaceId,
-        projectId: item.projectId,
-        recipientUserId: item.recipientUserId,
-        kind: item.kind,
-        sourceEventId: outboxEv.eventId,
-        taskId: item.taskId,
-        commentId: item.commentId,
-        approvalId: item.approvalId,
-      });
+      // Do not send email notifications to the actor for their own action.
+      if (actor.userId === null || item.recipientUserId !== actor.userId) {
+        await enqueueEmailNotificationInTx(repos, deps, {
+          workspaceId: item.workspaceId,
+          projectId: item.projectId,
+          recipientUserId: item.recipientUserId,
+          kind: item.kind,
+          sourceEventId: outboxEv.eventId,
+          taskId: item.taskId,
+          commentId: item.commentId,
+          approvalId: item.approvalId,
+          ...(item.approvalDecision !== undefined
+            ? { approvalDecision: item.approvalDecision }
+            : {}),
+        });
+      }
     }
   }
 
@@ -1247,7 +1254,7 @@ export function createCollaborationUseCases(
               }
             }
 
-            await appendOutbox(repos, {
+            const commentEv = await appendOutbox(repos, {
               workspaceId: effectiveProject.workspaceId,
               projectId: effectiveProject.id,
               eventType: "task.comment.created",
@@ -1282,6 +1289,24 @@ export function createCollaborationUseCases(
                 bodyPreview: preview(body),
               })),
             );
+
+            // Notify task assignee of new comments when not the commenter and
+            // not already notified via @mention for this comment.
+            if (
+              task.assigneeId &&
+              task.assigneeId !== actor.userId &&
+              !mentionedUserIds.includes(task.assigneeId)
+            ) {
+              await enqueueEmailNotificationInTx(repos, deps, {
+                workspaceId: effectiveProject.workspaceId,
+                projectId: effectiveProject.id,
+                recipientUserId: task.assigneeId,
+                kind: "comment",
+                sourceEventId: commentEv.eventId,
+                taskId: task.id,
+                commentId: comment.id,
+              });
+            }
 
             return { ok: true, data: response };
           });
@@ -1937,6 +1962,7 @@ export function createCollaborationUseCases(
             taskId: task.id,
             commentId: null,
             approvalId: decided.record.id,
+            approvalDecision: input.decision,
             title: `Approval ${decided.record.status}: ${task.title}`,
             bodyPreview: preview(note || task.title),
           },
@@ -2679,7 +2705,7 @@ export function createCollaborationUseCases(
               throw new IdempotencyRaceRollbackError();
             }
 
-            await appendOutbox(repos, {
+            const timelineCommentEv = await appendOutbox(repos, {
               workspaceId: effectiveProject.workspaceId,
               projectId: effectiveProject.id,
               eventType: "task.comment.created",
@@ -2714,6 +2740,22 @@ export function createCollaborationUseCases(
                 bodyPreview: preview(normalizedText),
               })),
             );
+
+            if (
+              task.assigneeId &&
+              task.assigneeId !== actor.userId &&
+              !mentionedUserIds.includes(task.assigneeId)
+            ) {
+              await enqueueEmailNotificationInTx(repos, deps, {
+                workspaceId: effectiveProject.workspaceId,
+                projectId: effectiveProject.id,
+                recipientUserId: task.assigneeId,
+                kind: "comment",
+                sourceEventId: timelineCommentEv.eventId,
+                taskId: task.id,
+                commentId: comment.id,
+              });
+            }
 
             const submission: TimelineSubmissionStatus = {
               status: "committed",
