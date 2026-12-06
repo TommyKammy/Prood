@@ -9,6 +9,7 @@ import {
   isValidApprovalDecision,
   isValidTaskApprovalStatus,
   normalizeApprovalAssignees,
+  resolveApprovalDecisionReason,
   toWorkflowApprovalResult,
   type TaskApprovalStatus,
   type UserId,
@@ -251,6 +252,45 @@ describe("workflow approval domain helpers (P1-01)", () => {
         { answer: "reject" },
       ]),
     ).toBe("rejected");
+
+    // H2-P1 send-back ('return') immediately terminates as rejected across all modes
+    expect(
+      aggregateApprovalAnswers("single", 1, [{ answer: "return" }]),
+    ).toBe("rejected");
+    expect(
+      aggregateApprovalAnswers("all", 2, [{ answer: "return" }]),
+    ).toBe("rejected");
+    expect(
+      aggregateApprovalAnswers("all", 2, [
+        { answer: "approve" },
+        { answer: "return" },
+      ]),
+    ).toBe("rejected");
+    expect(
+      aggregateApprovalAnswers("any", 2, [{ answer: "return" }]),
+    ).toBe("rejected");
+    expect(
+      aggregateApprovalAnswers("any", 2, [
+        { answer: "reject" },
+        { answer: "return" },
+      ]),
+    ).toBe("rejected");
+
+    expect(
+      resolveApprovalDecisionReason("rejected", [{ answer: "return" }]),
+    ).toBe("returned");
+    expect(
+      resolveApprovalDecisionReason("rejected", [
+        { answer: "approve" },
+        { answer: "return" },
+      ]),
+    ).toBe("returned");
+    expect(
+      resolveApprovalDecisionReason("rejected", [{ answer: "reject" }]),
+    ).toBeUndefined();
+    expect(
+      resolveApprovalDecisionReason("approved", [{ answer: "approve" }]),
+    ).toBeUndefined();
   });
 
   it("produces deterministic create fingerprints independent of tracing metadata", () => {

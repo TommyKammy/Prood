@@ -565,6 +565,8 @@ export interface TaskApprovalAnswerTable {
   approval_id: string;
   workspace_id: string;
   actor_user_id: string;
+  on_behalf_of_user_id: string | null;
+  slot_user_id: string;
   answer: string;
   request_key: string;
   seq: number;
@@ -586,11 +588,38 @@ export interface TaskApprovalReceiptTable {
   definition_id: string;
   definition_revision: number;
   result: string;
+  reason: import("kysely").Generated<string | null>;
   decided_at_ms: number | string;
   mode: string;
   assignees_json: string;
   decisions_json: string;
+  reassignments_json: import("kysely").Generated<string | null>;
   immutable_snapshot_ref: import("kysely").Generated<string | null>;
+  created_at: string;
+}
+
+export interface TaskApprovalReassignmentTable {
+  id: string;
+  approval_id: string;
+  workspace_id: string;
+  from_user_id: string;
+  to_user_id: string;
+  actor_user_id: string;
+  reason: string;
+  reassigned_at_ms: number | string;
+  request_key: string;
+  created_at: string;
+}
+
+export interface ApprovalDelegationTable {
+  id: string;
+  workspace_id: string;
+  from_user_id: string;
+  to_user_id: string;
+  starts_at_ms: number | string;
+  ends_at_ms: number | string;
+  revoked_at_ms: number | string | null;
+  request_key: string;
   created_at: string;
 }
 
@@ -918,6 +947,8 @@ export interface ProodDatabase {
   task_approval_assignees: TaskApprovalAssigneeTable;
   task_approval_answers: TaskApprovalAnswerTable;
   task_approval_receipts: TaskApprovalReceiptTable;
+  task_approval_reassignments: TaskApprovalReassignmentTable;
+  approval_delegations: ApprovalDelegationTable;
   approval_command_results: ApprovalCommandResultTable;
   workflow_deliveries: WorkflowDeliveryTable;
   workflow_command_results: WorkflowCommandResultTable;

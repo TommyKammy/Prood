@@ -352,7 +352,69 @@ export async function openProodConformanceHost(
         requestId: input.requestId,
         answer: input.answer,
         requestKey: input.requestKey,
+        ...(input.onBehalfOf !== undefined
+          ? { onBehalfOfUserId: input.onBehalfOf as UserId }
+          : {}),
       });
+    },
+
+    sendBack: true as const,
+
+    reassignment: {
+      async prepare(scene: Scene) {
+        const admin = idGenerator.next("usr");
+        const nowIso = clock.now().toISOString();
+        await db.uow.run(async (repos) => {
+          await repos.users.create({
+            id: admin,
+            email: `reassign-admin.${admin}@example.com`,
+            displayName: "Reassignment Admin",
+            createdAt: nowIso,
+            isInstanceAdmin: false,
+          });
+          await repos.memberships.create({
+            id: idGenerator.next("mbr"),
+            workspaceId: scene.tenantId as WorkspaceId,
+            userId: admin,
+            role: "admin",
+            createdAt: nowIso,
+          });
+        });
+        return { admin };
+      },
+
+      async reassign(input) {
+        return workflowApprovals.reassignApproval({
+          workspaceId: input.tenantId as WorkspaceId,
+          actorUserId: input.actor as UserId,
+          requestId: input.requestId,
+          fromUserId: input.from as UserId,
+          toUserId: input.to as UserId,
+          reason: input.reason,
+          requestKey: input.requestKey,
+        });
+      },
+    },
+
+    delegation: {
+      async delegate(input) {
+        return workflowApprovals.delegateApproval({
+          workspaceId: input.tenantId as WorkspaceId,
+          fromUserId: input.from as UserId,
+          toUserId: input.to as UserId,
+          startsAtMs: input.startsAt,
+          endsAtMs: input.endsAt,
+          requestKey: input.requestKey,
+        });
+      },
+
+      async revokeDelegation(input) {
+        return workflowApprovals.revokeApprovalDelegation({
+          workspaceId: input.tenantId as WorkspaceId,
+          actorUserId: input.actor as UserId,
+          delegationId: input.delegationId,
+        });
+      },
     },
 
     async cancelTask(input): Promise<CancelTaskOutcome> {

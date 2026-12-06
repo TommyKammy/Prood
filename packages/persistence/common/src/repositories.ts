@@ -9,6 +9,7 @@ import type {
   AppendOutboxEventInput,
   AppendRealtimeEventInput,
   ApprovalCommandResultRecord,
+  ApprovalDelegationRecord,
   ApprovalOperationChangeRecord,
   ApprovalOperationRecord,
   ApprovalOperationReflectionRecord,
@@ -28,6 +29,7 @@ import type {
   CreateAiExecutionLogInput,
   CreateAiProposalInput,
   CreateApprovalCommandResultInput,
+  CreateApprovalDelegationInput,
   CreateApprovalOperationChangeInput,
   CreateApprovalOperationInput,
   CreateApprovalSnapshotInput,
@@ -47,6 +49,7 @@ import type {
   CreateScheduledJobRunInput,
   CreateTaskApprovalAnswerInput,
   CreateTaskApprovalInput,
+  CreateTaskApprovalReassignmentInput,
   CreateTaskCommentInput,
   CreateTaskDependencyInput,
   CreateTaskInput,
@@ -113,6 +116,8 @@ import type {
   SoftDeleteNoteResult,
   TaskApprovalAnswerRecord,
   TaskApprovalListQuery,
+  TaskApprovalReassignmentRecord,
+  TaskApprovalReceiptDecisionRecord,
   TaskApprovalReceiptRecord,
   TaskApprovalRecord,
   TaskApprovalRepository,
@@ -195,6 +200,7 @@ import {
   type AiProposalStatus,
   type AiProviderKind,
   type AiPurpose,
+  type ApprovalDelegationId,
   type ApprovalOperationId,
   type ApprovalOperationState,
   type ApprovalSnapshotId,
@@ -238,6 +244,7 @@ import {
   type StatusId,
   type TaskApprovalAnswerId,
   type TaskApprovalId,
+  type TaskApprovalReassignmentId,
   type TaskApprovalReceiptId,
   type TaskApprovalStatus,
   type TaskCommentId,
@@ -248,6 +255,8 @@ import {
   type UserId,
   type WorkflowApprovalAnswerValue,
   type WorkflowApprovalMode,
+  type WorkflowApprovalReason,
+  type WorkflowApprovalReassignmentRecord,
   type WorkflowApprovalResult,
   type WorkflowApprovalSource,
   type WorkflowCommandType,
@@ -260,6 +269,7 @@ import type {
   AiExecutionLogTable,
   AiProposalTable,
   ApprovalCommandResultTable,
+  ApprovalDelegationTable,
   ApprovalOperationChangeTable,
   ApprovalOperationTable,
   ApprovalPolicyTable,
@@ -283,6 +293,7 @@ import type {
   ProjectViewTabTable,
   RealtimeEventTable,
   TaskApprovalAnswerTable,
+  TaskApprovalReassignmentTable,
   TaskApprovalReceiptTable,
   TaskApprovalTable,
   TaskCommentTable,
@@ -671,24 +682,66 @@ function parseUserIdArrayJson(raw: string): UserId[] {
 
 function parseReceiptDecisionsJson(
   raw: string,
-): Array<{ actor: UserId; answer: WorkflowApprovalAnswerValue }> {
+): TaskApprovalReceiptDecisionRecord[] {
   try {
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) {
       return [];
     }
-    const out: Array<{ actor: UserId; answer: WorkflowApprovalAnswerValue }> = [];
+    const out: TaskApprovalReceiptDecisionRecord[] = [];
     for (const entry of parsed) {
       if (
         entry &&
         typeof entry === "object" &&
         typeof (entry as { actor?: unknown }).actor === "string" &&
         ((entry as { answer?: unknown }).answer === "approve" ||
-          (entry as { answer?: unknown }).answer === "reject")
+          (entry as { answer?: unknown }).answer === "reject" ||
+          (entry as { answer?: unknown }).answer === "return")
       ) {
+        const onBehalfOf = (entry as { onBehalfOf?: unknown }).onBehalfOf;
         out.push({
           actor: (entry as { actor: UserId }).actor,
           answer: (entry as { answer: WorkflowApprovalAnswerValue }).answer,
+          ...(typeof onBehalfOf === "string"
+            ? { onBehalfOf: onBehalfOf as UserId }
+            : {}),
+        });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function parseReceiptReassignmentsJson(
+  raw: string | null | undefined,
+): WorkflowApprovalReassignmentRecord[] {
+  if (!raw) {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    const out: WorkflowApprovalReassignmentRecord[] = [];
+    for (const entry of parsed) {
+      if (
+        entry &&
+        typeof entry === "object" &&
+        typeof (entry as { from?: unknown }).from === "string" &&
+        typeof (entry as { to?: unknown }).to === "string" &&
+        typeof (entry as { actor?: unknown }).actor === "string" &&
+        typeof (entry as { reason?: unknown }).reason === "string" &&
+        typeof (entry as { at?: unknown }).at === "number"
+      ) {
+        out.push({
+          from: (entry as { from: string }).from,
+          to: (entry as { to: string }).to,
+          actor: (entry as { actor: string }).actor,
+          reason: (entry as { reason: string }).reason,
+          at: (entry as { at: number }).at,
         });
       }
     }
@@ -802,11 +855,18 @@ function toApprovalCommandResultRecord(
 function toTaskApprovalAnswerRecord(
   row: import("kysely").Selectable<TaskApprovalAnswerTable>,
 ): TaskApprovalAnswerRecord {
+  const onBehalfOfUserId =
+    (row.on_behalf_of_user_id as UserId | null | undefined) ?? null;
+  const actorUserId = row.actor_user_id as UserId;
   return {
     id: row.id as TaskApprovalAnswerId,
     approvalId: row.approval_id as TaskApprovalId,
     workspaceId: row.workspace_id as WorkspaceId,
-    actorUserId: row.actor_user_id as UserId,
+    actorUserId,
+    onBehalfOfUserId,
+    slotUserId: ((row.slot_user_id as UserId | null | undefined) ??
+      onBehalfOfUserId ??
+      actorUserId) as UserId,
     answer: row.answer as WorkflowApprovalAnswerValue,
     requestKey: row.request_key,
     seq: Number(row.seq),
@@ -816,9 +876,51 @@ function toTaskApprovalAnswerRecord(
   };
 }
 
+function toTaskApprovalReassignmentRecord(
+  row: import("kysely").Selectable<TaskApprovalReassignmentTable>,
+): TaskApprovalReassignmentRecord {
+  return {
+    id: row.id as TaskApprovalReassignmentId,
+    approvalId: row.approval_id as TaskApprovalId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    fromUserId: row.from_user_id as UserId,
+    toUserId: row.to_user_id as UserId,
+    actorUserId: row.actor_user_id as UserId,
+    reason: row.reason,
+    reassignedAtMs: Number(row.reassigned_at_ms),
+    requestKey: row.request_key,
+    createdAt: row.created_at,
+  };
+}
+
+function toApprovalDelegationRecord(
+  row: import("kysely").Selectable<ApprovalDelegationTable>,
+): ApprovalDelegationRecord {
+  return {
+    id: row.id as ApprovalDelegationId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    fromUserId: row.from_user_id as UserId,
+    toUserId: row.to_user_id as UserId,
+    startsAtMs: Number(row.starts_at_ms),
+    endsAtMs: Number(row.ends_at_ms),
+    revokedAtMs:
+      row.revoked_at_ms !== null && row.revoked_at_ms !== undefined
+        ? Number(row.revoked_at_ms)
+        : null,
+    requestKey: row.request_key,
+    createdAt: row.created_at,
+  };
+}
+
 function toTaskApprovalReceiptRecord(
   row: import("kysely").Selectable<TaskApprovalReceiptTable>,
 ): TaskApprovalReceiptRecord {
+  const rawReason = (row as { reason?: string | null }).reason;
+  const reason: WorkflowApprovalReason | null =
+    rawReason === "returned" ? "returned" : null;
+  const reassignments = parseReceiptReassignmentsJson(
+    (row as { reassignments_json?: string | null }).reassignments_json,
+  );
   return {
     id: row.id as TaskApprovalReceiptId,
     approvalId: row.approval_id as TaskApprovalId,
@@ -833,10 +935,12 @@ function toTaskApprovalReceiptRecord(
     definitionId: row.definition_id,
     definitionRevision: Number(row.definition_revision),
     result: row.result as WorkflowApprovalResult,
+    ...(reason !== null ? { reason } : {}),
     decidedAtMs: Number(row.decided_at_ms),
     mode: row.mode as WorkflowApprovalMode,
     assignees: parseUserIdArrayJson(row.assignees_json),
     decisions: parseReceiptDecisionsJson(row.decisions_json),
+    ...(reassignments.length > 0 ? { reassignments } : {}),
     immutableSnapshotRef:
       ((row as { immutable_snapshot_ref?: string | null }).immutable_snapshot_ref as
         | ApprovalSnapshotId
@@ -8092,6 +8196,8 @@ export function createKyselyRepositories(
         ans_approval_id: string | null;
         ans_workspace_id: string | null;
         ans_actor_user_id: string | null;
+        ans_on_behalf_of_user_id: string | null;
+        ans_slot_user_id: string | null;
         ans_answer: string | null;
         ans_request_key: string | null;
         ans_seq: number | string | null;
@@ -8110,10 +8216,12 @@ export function createKyselyRepositories(
         r_definition_id: string | null;
         r_definition_revision: number | string | null;
         r_result: string | null;
+        r_reason: string | null;
         r_decided_at_ms: number | string | null;
         r_mode: string | null;
         r_assignees_json: string | null;
         r_decisions_json: string | null;
+        r_reassignments_json: string | null;
         r_immutable_snapshot_ref: string | null;
         r_created_at: string | null;
       }
@@ -8164,6 +8272,8 @@ export function createKyselyRepositories(
               NULL AS ans_approval_id,
               NULL AS ans_workspace_id,
               NULL AS ans_actor_user_id,
+              NULL AS ans_on_behalf_of_user_id,
+              NULL AS ans_slot_user_id,
               NULL AS ans_answer,
               NULL AS ans_request_key,
               CAST(NULL AS INTEGER) AS ans_seq,
@@ -8182,10 +8292,12 @@ export function createKyselyRepositories(
               r.definition_id AS r_definition_id,
               r.definition_revision AS r_definition_revision,
               r.result AS r_result,
+              r.reason AS r_reason,
               r.decided_at_ms AS r_decided_at_ms,
               r.mode AS r_mode,
               r.assignees_json AS r_assignees_json,
               r.decisions_json AS r_decisions_json,
+              r.reassignments_json AS r_reassignments_json,
               r.immutable_snapshot_ref AS r_immutable_snapshot_ref,
               r.created_at AS r_created_at
             FROM target_approval a
@@ -8200,9 +8312,10 @@ export function createKyselyRepositories(
               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
               asg.user_id AS assignee_user_id,
-              NULL, NULL, NULL, NULL, NULL, NULL, CAST(NULL AS INTEGER), NULL, NULL,
+              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, CAST(NULL AS INTEGER), NULL, NULL,
               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+              NULL
             FROM task_approval_assignees asg
             INNER JOIN target_approval a
               ON a.id = asg.approval_id
@@ -8218,13 +8331,16 @@ export function createKyselyRepositories(
               ans.approval_id AS ans_approval_id,
               ans.workspace_id AS ans_workspace_id,
               ans.actor_user_id AS ans_actor_user_id,
+              ans.on_behalf_of_user_id AS ans_on_behalf_of_user_id,
+              ans.slot_user_id AS ans_slot_user_id,
               ans.answer AS ans_answer,
               ans.request_key AS ans_request_key,
               ans.seq AS ans_seq,
               ans.decided_result AS ans_decided_result,
               ans.created_at AS ans_created_at,
               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+              NULL
             FROM task_approval_answers ans
             INNER JOIN target_approval a
               ON a.id = ans.approval_id
@@ -8295,10 +8411,12 @@ export function createKyselyRepositories(
               definition_id: row.r_definition_id!,
               definition_revision: Number(row.r_definition_revision),
               result: row.r_result!,
+              reason: row.r_reason,
               decided_at_ms: Number(row.r_decided_at_ms),
               mode: row.r_mode!,
               assignees_json: row.r_assignees_json!,
               decisions_json: row.r_decisions_json!,
+              reassignments_json: row.r_reassignments_json,
               immutable_snapshot_ref: row.r_immutable_snapshot_ref,
               created_at: row.r_created_at!,
             });
@@ -8312,6 +8430,11 @@ export function createKyselyRepositories(
               approval_id: row.ans_approval_id!,
               workspace_id: row.ans_workspace_id!,
               actor_user_id: row.ans_actor_user_id!,
+              on_behalf_of_user_id: row.ans_on_behalf_of_user_id,
+              slot_user_id:
+                row.ans_slot_user_id ??
+                row.ans_on_behalf_of_user_id ??
+                row.ans_actor_user_id!,
               answer: row.ans_answer!,
               request_key: row.ans_request_key!,
               seq: Number(row.ans_seq),
@@ -8403,6 +8526,43 @@ export function createKyselyRepositories(
       return rows.map((row) => row.user_id as UserId);
     },
 
+    async replaceAssigneeInPlace(input: {
+      approvalId: TaskApprovalId;
+      fromUserId: UserId;
+      toUserId: UserId;
+      updatedAt: string;
+    }): Promise<boolean> {
+      const updated = await runQuery(
+        () =>
+          executor
+            .updateTable("task_approval_assignees")
+            .set({ user_id: input.toUserId })
+            .where("approval_id", "=", input.approvalId)
+            .where("user_id", "=", input.fromUserId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (Number(updated.numUpdatedRows) === 0) {
+        return false;
+      }
+      await runQuery(
+        () =>
+          executor
+            .updateTable("task_approvals")
+            .set({
+              approver_user_id: input.toUserId,
+              updated_at: input.updatedAt,
+            })
+            .where("id", "=", input.approvalId)
+            .where("approver_user_id", "=", input.fromUserId)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return true;
+    },
+
     async findAnswerByKey(
       workspaceId: WorkspaceId,
       requestKey: string,
@@ -8439,6 +8599,24 @@ export function createKyselyRepositories(
       return row ? toTaskApprovalAnswerRecord(row) : null;
     },
 
+    async findAnswerByApprovalAndSlot(
+      approvalId: TaskApprovalId,
+      slotUserId: UserId,
+    ): Promise<TaskApprovalAnswerRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approval_answers")
+            .selectAll()
+            .where("approval_id", "=", approvalId)
+            .where("slot_user_id", "=", slotUserId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskApprovalAnswerRecord(row) : null;
+    },
+
     async listAnswers(
       approvalId: TaskApprovalId,
     ): Promise<TaskApprovalAnswerRecord[]> {
@@ -8459,6 +8637,8 @@ export function createKyselyRepositories(
     async createAnswer(
       input: CreateTaskApprovalAnswerInput,
     ): Promise<TaskApprovalAnswerRecord> {
+      const onBehalfOfUserId = input.onBehalfOfUserId ?? null;
+      const slotUserId = input.slotUserId ?? onBehalfOfUserId ?? input.actorUserId;
       const row = await runQuery(
         () =>
           executor
@@ -8468,6 +8648,8 @@ export function createKyselyRepositories(
               approval_id: input.approvalId,
               workspace_id: input.workspaceId,
               actor_user_id: input.actorUserId,
+              on_behalf_of_user_id: onBehalfOfUserId,
+              slot_user_id: slotUserId,
               answer: input.answer,
               request_key: input.requestKey,
               seq: input.seq,
@@ -8480,6 +8662,178 @@ export function createKyselyRepositories(
         assertActive,
       );
       return toTaskApprovalAnswerRecord(row);
+    },
+
+    async findReassignmentByKey(
+      workspaceId: WorkspaceId,
+      requestKey: string,
+    ): Promise<TaskApprovalReassignmentRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approval_reassignments")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("request_key", "=", requestKey)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskApprovalReassignmentRecord(row) : null;
+    },
+
+    async createReassignment(
+      input: CreateTaskApprovalReassignmentInput,
+    ): Promise<TaskApprovalReassignmentRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("task_approval_reassignments")
+            .values({
+              id: input.id,
+              approval_id: input.approvalId,
+              workspace_id: input.workspaceId,
+              from_user_id: input.fromUserId,
+              to_user_id: input.toUserId,
+              actor_user_id: input.actorUserId,
+              reason: input.reason,
+              reassigned_at_ms: input.reassignedAtMs,
+              request_key: input.requestKey,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toTaskApprovalReassignmentRecord(row);
+    },
+
+    async listReassignments(
+      approvalId: TaskApprovalId,
+    ): Promise<TaskApprovalReassignmentRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_approval_reassignments")
+            .selectAll()
+            .where("approval_id", "=", approvalId)
+            .orderBy("reassigned_at_ms", "asc")
+            .orderBy("id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskApprovalReassignmentRecord);
+    },
+
+    async findDelegationByKey(
+      workspaceId: WorkspaceId,
+      requestKey: string,
+    ): Promise<ApprovalDelegationRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("approval_delegations")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("request_key", "=", requestKey)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toApprovalDelegationRecord(row) : null;
+    },
+
+    async findDelegationByWorkspaceAndIdForUpdate(
+      workspaceId: WorkspaceId,
+      delegationId: string,
+    ): Promise<ApprovalDelegationRecord | null> {
+      const row = await runQuery(
+        () => {
+          const base = executor
+            .selectFrom("approval_delegations")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("id", "=", delegationId);
+          return (driver === "postgres" ? base.forUpdate() : base).executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? toApprovalDelegationRecord(row) : null;
+    },
+
+    async createDelegation(
+      input: CreateApprovalDelegationInput,
+    ): Promise<ApprovalDelegationRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("approval_delegations")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              from_user_id: input.fromUserId,
+              to_user_id: input.toUserId,
+              starts_at_ms: input.startsAtMs,
+              ends_at_ms: input.endsAtMs,
+              revoked_at_ms: null,
+              request_key: input.requestKey,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toApprovalDelegationRecord(row);
+    },
+
+    async revokeDelegation(input: {
+      workspaceId: WorkspaceId;
+      delegationId: ApprovalDelegationId;
+      revokedAtMs: number;
+    }): Promise<ApprovalDelegationRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("approval_delegations")
+            .set({ revoked_at_ms: input.revokedAtMs })
+            .where("workspace_id", "=", input.workspaceId)
+            .where("id", "=", input.delegationId)
+            .where("revoked_at_ms", "is", null)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toApprovalDelegationRecord(row) : null;
+    },
+
+    async hasActiveDelegation(input: {
+      workspaceId: WorkspaceId;
+      fromUserId: UserId;
+      toUserId: UserId;
+      nowMs: number;
+    }): Promise<boolean> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("approval_delegations")
+            .select("id")
+            .where("workspace_id", "=", input.workspaceId)
+            .where("from_user_id", "=", input.fromUserId)
+            .where("to_user_id", "=", input.toUserId)
+            .where("revoked_at_ms", "is", null)
+            .where("starts_at_ms", "<=", input.nowMs)
+            .where("ends_at_ms", ">", input.nowMs)
+            .limit(1)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row !== undefined;
     },
 
     async listPendingDueForUpdate(nowMs: number): Promise<TaskApprovalRecord[]> {
@@ -8556,10 +8910,15 @@ export function createKyselyRepositories(
               definition_id: input.definitionId,
               definition_revision: input.definitionRevision,
               result: input.result,
+              reason: input.reason ?? null,
               decided_at_ms: input.decidedAtMs,
               mode: input.mode,
               assignees_json: JSON.stringify(input.assignees),
               decisions_json: JSON.stringify(input.decisions),
+              reassignments_json:
+                input.reassignments && input.reassignments.length > 0
+                  ? JSON.stringify(input.reassignments)
+                  : null,
               immutable_snapshot_ref: input.immutableSnapshotRef ?? null,
               created_at: input.createdAt,
             })
@@ -8650,7 +9009,7 @@ export function createKyselyRepositories(
                       "=",
                       "task_approvals.id",
                     )
-                    .where("task_approval_answers.actor_user_id", "=", userId),
+                    .where("task_approval_answers.slot_user_id", "=", userId),
                 ),
               ),
             )

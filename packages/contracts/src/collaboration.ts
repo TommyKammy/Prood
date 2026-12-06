@@ -417,7 +417,8 @@ export interface ListApprovalRequestsResponse {
 }
 
 export interface AnswerApprovalRequestBody {
-  answer: "approve" | "reject";
+  answer: "approve" | "reject" | "return";
+  onBehalfOfUserId?: UserId;
   requestKey?: string;
 }
 
@@ -425,6 +426,7 @@ export interface AnswerApprovalRequestResponse {
   contractVersion: typeof CONTRACT_VERSION;
   status: "accepted" | "recorded" | "closed";
   result?: WorkflowApprovalResult;
+  reason?: "returned";
   replayed?: boolean;
   receiptId?: string;
   immutableSnapshotRef?: ApprovalSnapshotId | null;

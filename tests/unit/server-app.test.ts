@@ -530,12 +530,26 @@ describe("@prood/server Web-Standard app", () => {
             findByCreateKey: async () => null,
             findByOperationStep: async () => null,
             listAssignees: async () => [],
+            replaceAssigneeInPlace: async () => false,
             findAnswerByKey: async () => null,
             findAnswerByApprovalAndActor: async () => null,
+            findAnswerByApprovalAndSlot: async () => null,
             listAnswers: async () => [],
             createAnswer: async () => {
               throw new Error("not implemented");
             },
+            findReassignmentByKey: async () => null,
+            createReassignment: async () => {
+              throw new Error("not implemented");
+            },
+            listReassignments: async () => [],
+            findDelegationByKey: async () => null,
+            findDelegationByWorkspaceAndIdForUpdate: async () => null,
+            createDelegation: async () => {
+              throw new Error("not implemented");
+            },
+            revokeDelegation: async () => null,
+            hasActiveDelegation: async () => false,
             listPendingDueForUpdate: async () => [],
             markTerminal: async () => null,
             createReceipt: async () => {

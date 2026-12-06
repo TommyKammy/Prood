@@ -52,7 +52,11 @@ afterEach(async () => {
   }
 });
 
-describe(`Draflow P1 host conformance (H1b: P1-01 + P1-02 + P1-03) (${targetDb})`, () => {
+describe(`Draflow P1 + H2-P1 host conformance (H1b + H2-P1: 80 cases, zero skipped) (${targetDb})`, () => {
+  it("runs all 80 kit 0.5.0 cases with zero skipped", () => {
+    expect(conformanceCases.length).toBe(80);
+  });
+
   for (const check of conformanceCases) {
     it(`${check.id} — ${check.title}`, async () => {
       const host = await openProodConformanceHost({
@@ -1922,6 +1926,432 @@ describe(`R2-P1 rule publication: D-R2-4 legacy rules, audit outbox, disabled ad
       definition: rev2Def,
       contentDigest: expectedDigest.contentDigest,
       dependencies: [],
+    });
+  });
+
+  it("upgrades v31 -> v32 cleanly, records H2-P1 audit events without extra decision deliveries, and preserves H2-P1 data across encrypted backup/restore", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prood-h2-p1-mig-"));
+    let db: KyselyBackedDatabaseClient;
+    let sqlitePath: string | undefined;
+    let pgSchema: string | undefined;
+
+    if (targetDb === "sqlite") {
+      sqlitePath = join(dir, "prood.sqlite");
+      db = createSqliteDatabase({ filePath: sqlitePath });
+      cleanups.push(async () => {
+        await db.close();
+        rmSync(dir, { recursive: true, force: true });
+      });
+    } else {
+      const url = process.env.DATABASE_URL!;
+      pgSchema = `prood_h2m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      await createPostgresSchema(url, pgSchema);
+      db = createPostgresDatabase({ connectionString: url, schema: pgSchema });
+      cleanups.push(async () => {
+        await db.close();
+        await dropPostgresSchema(url, pgSchema!);
+        rmSync(dir, { recursive: true, force: true });
+      });
+    }
+
+    // 1. Migrate to v31 and seed an existing pre-v32 approval + answer row
+    const atV31 = await db.migrate({ targetVersion: 31 });
+    expect(atV31.currentVersion).toBe(31);
+
+    let nowMs = Date.UTC(2027, 2, 1, 9, 0, 0, 0);
+    const clock = { now: () => new Date(nowMs) };
+    const ids = createSystemIdGenerator();
+    const wsId: WorkspaceId = ids.next("wks");
+    const adminId: UserId = ids.next("usr");
+    const requesterId: UserId = ids.next("usr");
+    const approver1Id: UserId = ids.next("usr");
+    const approver2Id: UserId = ids.next("usr");
+    const delegateId: UserId = ids.next("usr");
+    const nowIso = clock.now().toISOString();
+
+    await db.uow.run(async (repos) => {
+      await repos.workspaces.create({
+        id: wsId,
+        slug: "h2-p1-ws",
+        name: "H2-P1 Workspace",
+        createdAt: nowIso,
+      });
+      for (const [id, email, role] of [
+        [adminId, "admin@h2.test", "admin"],
+        [requesterId, "req@h2.test", "member"],
+        [approver1Id, "app1@h2.test", "member"],
+        [approver2Id, "app2@h2.test", "member"],
+        [delegateId, "del@h2.test", "member"],
+      ] as const) {
+        await repos.users.create({
+          id,
+          email,
+          displayName: email,
+          createdAt: nowIso,
+          isInstanceAdmin: false,
+        });
+        await repos.memberships.create({
+          id: ids.next("mbr"),
+          workspaceId: wsId,
+          userId: id,
+          role,
+          createdAt: nowIso,
+        });
+      }
+    });
+
+    const work = createWorkUseCases({ uow: db.uow, idGenerator: ids, clock });
+    const adminActor: AuditActorContext = {
+      userId: adminId,
+      actorType: "user",
+      channel: "web",
+    };
+    const proj = await work.createProject(adminActor, wsId, {
+      name: "H2 Project",
+      kind: "general",
+      visibility: "workspace",
+    });
+    if (!proj.ok) throw new Error("expected project");
+    const task = await work.createTask(adminActor, proj.data.project.id, {
+      title: "H2 Task",
+      dueOn: "2027-03-31",
+    });
+    if (!task.ok) throw new Error("expected task");
+
+    const preApprovalId = ids.next("apr");
+    await db.kysely
+      .insertInto("task_approvals")
+      .values({
+        id: preApprovalId,
+        workspace_id: wsId,
+        task_id: task.data.task.id,
+        requested_by: requesterId,
+        approver_user_id: approver1Id,
+        status: "approved",
+        request_note: "",
+        decision_note: "",
+        decided_by: approver1Id,
+        decided_at: nowIso,
+        version: 2,
+        source: "workflow",
+        operation_id: "opr_pre_v32",
+        approval_step_id: "manager",
+        occurrence: 1,
+        policy_id: "single",
+        policy_revision: 1,
+        approval_mode: "single",
+        purpose: "change-due-date",
+        subject_content_version: 1,
+        due_at_ms: nowMs + 86_400_000,
+        decided_at_ms: nowMs,
+        create_idempotency_key: "pre-v32-create",
+        create_fingerprint: "fp-pre-v32",
+        cancel_idempotency_key: null,
+        immutable_snapshot_ref: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      })
+      .execute();
+
+    // Insert a legacy v31 answer row directly (without on_behalf_of_user_id / slot_user_id)
+    const preAnswerId = ids.next("aan");
+    await db.kysely.executeQuery({
+      sql:
+        targetDb === "sqlite"
+          ? `INSERT INTO task_approval_answers (id, approval_id, workspace_id, actor_user_id, answer, request_key, seq, decided_result, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          : `INSERT INTO task_approval_answers (id, approval_id, workspace_id, actor_user_id, answer, request_key, seq, decided_result, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      parameters: [
+        preAnswerId,
+        preApprovalId,
+        wsId,
+        approver1Id,
+        "approve",
+        "pre-v32-key",
+        1,
+        "approved",
+        nowIso,
+      ],
+      query: { kind: "InsertQueryNode" } as never,
+      queryId: { queryId: "h2-p1-pre-v32-answer" },
+    });
+
+    // 2. Upgrade to v32 and verify backfill of slot_user_id
+    const upgraded = await db.migrate();
+    expect(upgraded).toEqual({ appliedVersions: [32], currentVersion: 32 });
+    const migratedAnswer = await db.uow.run((repos) =>
+      repos.workflowApprovals.findAnswerByApprovalAndSlot(
+        preApprovalId,
+        approver1Id,
+      ),
+    );
+    expect(migratedAnswer).toMatchObject({
+      id: preAnswerId,
+      actorUserId: approver1Id,
+      onBehalfOfUserId: null,
+      slotUserId: approver1Id,
+      answer: "approve",
+    });
+
+    // 3. Exercise H2-P1 send-back + reassignment + delegation and verify audit outbox & deliveries
+    const workflowApprovals = createWorkflowApprovalUseCases({
+      uow: db.uow,
+      idGenerator: ids,
+      clock,
+    });
+    await workflowApprovals.upsertPolicy({
+      workspaceId: wsId,
+      policyId: "single",
+      revision: 1,
+      mode: "single",
+      approvalMs: 86_400_000,
+      approvers: [approver1Id],
+    });
+    const op = await workflowApprovals.openOperation({
+      workspaceId: wsId,
+      taskId: task.data.task.id,
+      requesterUserId: requesterId,
+      requestedDueOn: "2027-04-15",
+    });
+    const port = workflowApprovals.createApprovalPort(wsId);
+    const created = await port.create(
+      {
+        tenantId: wsId,
+        operationId: op.id,
+        approvalStepId: "manager",
+        occurrence: 1,
+        policyId: "single",
+        policyRevision: 1,
+        runId: "run-h2",
+        nodeId: "approval",
+      },
+      `h2-create:${op.id}`,
+      signal(),
+    );
+    if (created.status !== "created") throw new Error("expected created");
+
+    const [moveA, moveB] = await Promise.all([
+      workflowApprovals.reassignApproval({
+        workspaceId: wsId,
+        actorUserId: adminId,
+        requestId: created.requestId,
+        fromUserId: approver1Id,
+        toUserId: approver2Id,
+        reason: "OOO coverage",
+        requestKey: "h2-reassign-1",
+      }),
+      workflowApprovals.reassignApproval({
+        workspaceId: wsId,
+        actorUserId: adminId,
+        requestId: created.requestId,
+        fromUserId: approver1Id,
+        toUserId: approver2Id,
+        reason: "OOO coverage",
+        requestKey: "h2-reassign-1",
+      }),
+    ]);
+    expect(
+      [moveA, moveB].sort((a, b) =>
+        Number("replayed" in a && a.replayed) -
+        Number("replayed" in b && b.replayed),
+      ),
+    ).toEqual([
+      { status: "moved", replayed: false },
+      { status: "moved", replayed: true },
+    ]);
+
+    // Replacement assignee receives an approval_requested inbox item
+    const approver2Inbox = await work.listInbox(
+      { userId: approver2Id, actorType: "user", channel: "web" },
+      wsId,
+    );
+    expect(approver2Inbox.ok).toBe(true);
+    if (approver2Inbox.ok) {
+      expect(
+        approver2Inbox.data.items.some(
+          (item) =>
+            item.kind === "approval_requested" &&
+            item.approvalId === created.requestId,
+        ),
+      ).toBe(true);
+    }
+
+    // Reassignment must NOT produce decision events or workflow deliveries
+    expect(await workflowApprovals.listDecisionEvents(wsId)).toEqual([]);
+
+    const delegateActor: AuditActorContext = {
+      userId: delegateId,
+      actorType: "user",
+      channel: "web",
+    };
+    // Before delegation is created, delegate cannot inspect the approval detail
+    const detailBefore = await workflowApprovals.getApprovalRequestDetail(
+      delegateActor,
+      wsId,
+      created.requestId,
+    );
+    expect(detailBefore.ok).toBe(false);
+    if (!detailBefore.ok) {
+      expect(detailBefore.status).toBe(403);
+    }
+
+    const delegated = await workflowApprovals.delegateApproval({
+      workspaceId: wsId,
+      fromUserId: approver2Id,
+      toUserId: delegateId,
+      startsAtMs: nowMs,
+      endsAtMs: nowMs + 3_600_000,
+      requestKey: "h2-delegate-1",
+    });
+    expect(delegated.status).toBe("delegated");
+    if (delegated.status !== "delegated") throw new Error("expected delegated");
+
+    // While delegation is active, delegate can read the approval request detail
+    const detailActive = await workflowApprovals.getApprovalRequestDetail(
+      delegateActor,
+      wsId,
+      created.requestId,
+    );
+    expect(detailActive.ok).toBe(true);
+    if (detailActive.ok) {
+      expect(detailActive.data.approval.requestId).toBe(created.requestId);
+    }
+
+    const answered = await workflowApprovals.answerApproval({
+      workspaceId: wsId,
+      actorUserId: delegateId,
+      onBehalfOfUserId: approver2Id,
+      requestId: created.requestId,
+      answer: "return",
+      requestKey: "h2-return-1",
+    });
+    expect(answered).toEqual({
+      status: "accepted",
+      result: "rejected",
+      replayed: false,
+    });
+
+    const revoked = await workflowApprovals.revokeApprovalDelegation({
+      workspaceId: wsId,
+      actorUserId: approver2Id,
+      delegationId: delegated.delegationId,
+    });
+    expect(revoked).toEqual({ status: "revoked", replayed: false });
+
+    // Once delegation is revoked, delegate is denied access to the approval detail again
+    const detailAfterRevoke = await workflowApprovals.getApprovalRequestDetail(
+      delegateActor,
+      wsId,
+      created.requestId,
+    );
+    expect(detailAfterRevoke.ok).toBe(false);
+    if (!detailAfterRevoke.ok) {
+      expect(detailAfterRevoke.status).toBe(403);
+    }
+
+    const outboxTypes = (
+      await db.kysely
+        .selectFrom("outbox_events")
+        .select(["event_type"])
+        .where("workspace_id", "=", wsId)
+        .execute()
+    ).map((row) => row.event_type);
+    expect(outboxTypes).toContain("approval.reassigned");
+    expect(outboxTypes).toContain("approval.delegation.created");
+    expect(outboxTypes).toContain("approval.delegation.revoked");
+    expect(
+      outboxTypes.filter((t) => t === "approval.decision.committed"),
+    ).toHaveLength(1);
+
+    const expectedReceipt = await workflowApprovals.getReceipt(
+      wsId,
+      created.requestId,
+    );
+    expect(expectedReceipt?.reason).toBe("returned");
+    expect(expectedReceipt?.decisions).toEqual([
+      { actor: delegateId, answer: "return", onBehalfOf: approver2Id },
+    ]);
+    expect(expectedReceipt?.reassignments).toEqual([
+      {
+        from: approver1Id,
+        to: approver2Id,
+        actor: adminId,
+        reason: "OOO coverage",
+        at: nowMs,
+      },
+    ]);
+
+    // 4. Encrypted backup & restore preserves H2-P1 receipt reason, reassignments, and delegations
+    const key = {
+      kind: "raw-key" as const,
+      keyBytes: new Uint8Array(randomBytes(32)),
+    };
+    let restoredDb: KyselyBackedDatabaseClient;
+    if (targetDb === "sqlite") {
+      const backupPath = join(dir, "h2-backup.enc");
+      const restoredPath = join(dir, "h2-restored.sqlite");
+      await backupSqliteDatabase({
+        sourcePath: sqlitePath!,
+        outputPath: backupPath,
+        encryptionKey: key,
+      });
+      await restoreSqliteDatabase({
+        inputPath: backupPath,
+        targetPath: restoredPath,
+        decryptionKey: key,
+      });
+      restoredDb = createSqliteDatabase({ filePath: restoredPath });
+      cleanups.push(() => restoredDb.close());
+    } else {
+      const url = process.env.DATABASE_URL!;
+      const snapshotPath = join(dir, "h2-pg-snapshot.enc");
+      const dstSchema = `prood_h2r_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      await exportPostgresSchemaSnapshot({
+        connectionString: url,
+        schema: pgSchema!,
+        outputPath: snapshotPath,
+        encryptionKey: key,
+      });
+      await createPostgresSchema(url, dstSchema);
+      restoredDb = createPostgresDatabase({
+        connectionString: url,
+        schema: dstSchema,
+      });
+      cleanups.push(async () => {
+        await restoredDb.close();
+        await dropPostgresSchema(url, dstSchema);
+      });
+      await restoredDb.migrate();
+      await importPostgresSchemaSnapshot({
+        connectionString: url,
+        schema: dstSchema,
+        inputPath: snapshotPath,
+        decryptionKey: key,
+      });
+    }
+
+    const restoredWorkflow = createWorkflowApprovalUseCases({
+      uow: restoredDb.uow,
+      idGenerator: ids,
+      clock,
+    });
+    expect(
+      await restoredWorkflow.getReceipt(wsId, created.requestId),
+    ).toEqual(expectedReceipt);
+    const restoredQuery = await restoredWorkflow
+      .createApprovalPort(wsId)
+      .query(created.requestId, signal());
+    expect(restoredQuery).toMatchObject({
+      status: "terminal",
+      decision: { result: "rejected", reason: "returned" },
+    });
+    const restoredDelegation = await restoredDb.uow.run((repos) =>
+      repos.workflowApprovals.findDelegationByKey(wsId, "h2-delegate-1"),
+    );
+    expect(restoredDelegation).toMatchObject({
+      id: delegated.delegationId,
+      fromUserId: approver2Id,
+      toUserId: delegateId,
+      revokedAtMs: nowMs,
     });
   });
 });

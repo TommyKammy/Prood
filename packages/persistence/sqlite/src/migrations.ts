@@ -1484,4 +1484,65 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS scheduled_job_runs_job_started_idx ON scheduled_job_runs (job_id, started_at DESC, id DESC)`,
     ],
   },
+  {
+    version: 32,
+    name: "h2_p1_approval_extensions",
+    statements: [
+      `CREATE TABLE task_approval_answers_v32 (
+        id TEXT NOT NULL PRIMARY KEY,
+        approval_id TEXT NOT NULL REFERENCES task_approvals(id) ON DELETE CASCADE,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        actor_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        on_behalf_of_user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+        slot_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        answer TEXT NOT NULL CHECK (answer IN ('approve', 'reject', 'return')),
+        request_key TEXT NOT NULL,
+        seq INTEGER NOT NULL CHECK (seq >= 1),
+        decided_result TEXT CHECK (decided_result IS NULL OR decided_result IN ('approved', 'rejected', 'expired', 'canceled')),
+        created_at TEXT NOT NULL,
+        UNIQUE (workspace_id, request_key),
+        UNIQUE (approval_id, slot_user_id),
+        UNIQUE (approval_id, seq)
+      )`,
+      `INSERT INTO task_approval_answers_v32 (
+        id, approval_id, workspace_id, actor_user_id, on_behalf_of_user_id, slot_user_id, answer, request_key, seq, decided_result, created_at
+      )
+      SELECT
+        id, approval_id, workspace_id, actor_user_id, NULL, actor_user_id, answer, request_key, seq, decided_result, created_at
+      FROM task_approval_answers`,
+      `DROP TABLE task_approval_answers`,
+      `ALTER TABLE task_approval_answers_v32 RENAME TO task_approval_answers`,
+      `ALTER TABLE task_approval_receipts ADD COLUMN reason TEXT CHECK (reason IS NULL OR reason IN ('returned'))`,
+      `ALTER TABLE task_approval_receipts ADD COLUMN reassignments_json TEXT`,
+      `CREATE TABLE IF NOT EXISTS task_approval_reassignments (
+        id TEXT NOT NULL PRIMARY KEY,
+        approval_id TEXT NOT NULL REFERENCES task_approvals(id) ON DELETE CASCADE,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        from_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        to_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        actor_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        reason TEXT NOT NULL,
+        reassigned_at_ms INTEGER NOT NULL,
+        request_key TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (workspace_id, request_key)
+      )`,
+      `CREATE INDEX IF NOT EXISTS task_approval_reassignments_approval_idx ON task_approval_reassignments (approval_id, reassigned_at_ms, id)`,
+      `CREATE TABLE IF NOT EXISTS approval_delegations (
+        id TEXT NOT NULL PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        from_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        to_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        starts_at_ms INTEGER NOT NULL,
+        ends_at_ms INTEGER NOT NULL,
+        revoked_at_ms INTEGER,
+        request_key TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        CHECK (starts_at_ms < ends_at_ms),
+        CHECK (from_user_id <> to_user_id),
+        UNIQUE (workspace_id, request_key)
+      )`,
+      `CREATE INDEX IF NOT EXISTS approval_delegations_lookup_idx ON approval_delegations (workspace_id, from_user_id, to_user_id, starts_at_ms, ends_at_ms)`,
+    ],
+  },
 ];
