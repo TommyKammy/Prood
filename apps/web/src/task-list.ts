@@ -1,17 +1,19 @@
 import type {
+  BulkTaskEditRequest,
   ProjectDto,
   ProjectMemberDto,
   ProjectSectionDto,
   ProjectViewLayoutDto,
   TaskDto,
 } from "@prood/contracts";
-import type {
-  ProjectViewColumnId,
-  ProjectViewGroupBy,
-  ProjectViewSortBy,
-  SectionId,
-  StatusId,
-  TaskPublicId,
+import {
+  MAX_BULK_TASK_IDS,
+  type ProjectViewColumnId,
+  type ProjectViewGroupBy,
+  type ProjectViewSortBy,
+  type SectionId,
+  type StatusId,
+  type TaskPublicId,
 } from "@prood/domain";
 import { createTask, type TaskFilterState } from "./api.js";
 import { createCopyControl } from "./clipboard.js";
@@ -956,6 +958,30 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
 
   // Floating bulk bar (PR 29b integration) when tasks are selected
   if (canWrite && state.selectedTaskIds.size > 0) {
+    const runBulkAction = (
+      buildBody: (chunkIds: TaskPublicId[]) => BulkTaskEditRequest,
+    ): void => {
+      void runMutation(async () => {
+        const allIds = [...state.selectedTaskIds];
+        let lastRes: Awaited<ReturnType<typeof bulkEditProjectTasks>> | null =
+          null;
+        for (let i = 0; i < allIds.length; i += MAX_BULK_TASK_IDS) {
+          const chunk = allIds.slice(i, i + MAX_BULK_TASK_IDS);
+          const res = await bulkEditProjectTasks(project.id, buildBody(chunk));
+          lastRes = res;
+          if (!res.ok) return res;
+          for (const id of chunk) state.selectedTaskIds.delete(id);
+        }
+        state.bulkConfirmDelete = false;
+        return (
+          lastRes ?? {
+            ok: true,
+            data: { contractVersion: 1, tasks: [], deletedTaskIds: [] },
+          }
+        );
+      });
+    };
+
     const bulkSectionSelect = el(
       "select",
       {
@@ -966,15 +992,11 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             const val = bulkSectionSelect.value;
             if (val === "__prompt__") return;
             const targetSectionId = val === "none" ? null : (val as SectionId);
-            void runMutation(async () => {
-              const res = await bulkEditProjectTasks(project.id, {
-                action: "setSection",
-                taskIds: [...state.selectedTaskIds],
-                sectionId: targetSectionId,
-              });
-              if (res.ok) state.selectedTaskIds.clear();
-              return res;
-            });
+            runBulkAction((chunkIds) => ({
+              action: "setSection",
+              taskIds: chunkIds,
+              sectionId: targetSectionId,
+            }));
           },
         },
       },
@@ -993,15 +1015,11 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             const val = bulkStatusSelect.value;
             if (val === "__prompt__") return;
             const targetStatusId = val === "none" ? null : (val as StatusId);
-            void runMutation(async () => {
-              const res = await bulkEditProjectTasks(project.id, {
-                action: "setStatus",
-                taskIds: [...state.selectedTaskIds],
-                statusId: targetStatusId,
-              });
-              if (res.ok) state.selectedTaskIds.clear();
-              return res;
-            });
+            runBulkAction((chunkIds) => ({
+              action: "setStatus",
+              taskIds: chunkIds,
+              statusId: targetStatusId,
+            }));
           },
         },
       },
@@ -1023,15 +1041,11 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             const val = bulkAssigneeSelect.value;
             if (val === "__prompt__") return;
             const targetAssignee = val === "unassigned" ? null : val;
-            void runMutation(async () => {
-              const res = await bulkEditProjectTasks(project.id, {
-                action: "setAssignee",
-                taskIds: [...state.selectedTaskIds],
-                assigneeId: targetAssignee as TaskDto["assigneeId"],
-              });
-              if (res.ok) state.selectedTaskIds.clear();
-              return res;
-            });
+            runBulkAction((chunkIds) => ({
+              action: "setAssignee",
+              taskIds: chunkIds,
+              assigneeId: targetAssignee as TaskDto["assigneeId"],
+            }));
           },
         },
       },
@@ -1062,14 +1076,10 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         text: t("bulk.complete"),
         on: {
           click: () =>
-            void runMutation(async () => {
-              const res = await bulkEditProjectTasks(project.id, {
-                action: "complete",
-                taskIds: [...state.selectedTaskIds],
-              });
-              if (res.ok) state.selectedTaskIds.clear();
-              return res;
-            }),
+            runBulkAction((chunkIds) => ({
+              action: "complete",
+              taskIds: chunkIds,
+            })),
         },
       }),
       el("button", {
@@ -1079,14 +1089,10 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         text: t("bulk.reopen"),
         on: {
           click: () =>
-            void runMutation(async () => {
-              const res = await bulkEditProjectTasks(project.id, {
-                action: "reopen",
-                taskIds: [...state.selectedTaskIds],
-              });
-              if (res.ok) state.selectedTaskIds.clear();
-              return res;
-            }),
+            runBulkAction((chunkIds) => ({
+              action: "reopen",
+              taskIds: chunkIds,
+            })),
         },
       }),
       bulkSectionSelect,
@@ -1106,17 +1112,10 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               rerenderContainer();
               return;
             }
-            void runMutation(async () => {
-              const res = await bulkEditProjectTasks(project.id, {
-                action: "delete",
-                taskIds: [...state.selectedTaskIds],
-              });
-              if (res.ok) {
-                state.selectedTaskIds.clear();
-                state.bulkConfirmDelete = false;
-              }
-              return res;
-            });
+            runBulkAction((chunkIds) => ({
+              action: "delete",
+              taskIds: chunkIds,
+            }));
           },
         },
       }),
@@ -1499,8 +1498,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             on:
               canWrite && state.editingStatusTaskId !== task.id
                 ? {
-                    click: (event) => {
-                      event.stopPropagation();
+                    dblclick: () => {
                       clearEditModes(state);
                       state.editingStatusTaskId = task.id;
                       rerenderContainer();
@@ -1566,8 +1564,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             on:
               canWrite && state.editingAssigneeTaskId !== task.id
                 ? {
-                    click: (event) => {
-                      event.stopPropagation();
+                    dblclick: () => {
                       clearEditModes(state);
                       state.editingAssigneeTaskId = task.id;
                       if (!peekProjectMembersCached(project.id)?.fresh) {
@@ -1640,8 +1637,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             on:
               canWrite && state.editingDueTaskId !== task.id
                 ? {
-                    click: (event) => {
-                      event.stopPropagation();
+                    dblclick: () => {
                       clearEditModes(state);
                       state.editingDueTaskId = task.id;
                       rerenderContainer();
@@ -1786,11 +1782,37 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           rect.height > 0 && event.clientY < rect.top + rect.height / 2
             ? "before"
             : "after";
+        let effectiveTarget: TaskDto = task;
+        let effectivePosition: "before" | "after" = position;
+        if (
+          draggedTask.parentTaskId === null &&
+          effectiveTarget.parentTaskId !== null
+        ) {
+          const byId = new Map(group.tasks.map((item) => [item.id, item]));
+          let cur: TaskDto | undefined = effectiveTarget;
+          const seen = new Set<TaskPublicId>();
+          while (cur && cur.parentTaskId !== null && !seen.has(cur.id)) {
+            seen.add(cur.id);
+            cur = byId.get(cur.parentTaskId);
+          }
+          if (!cur || cur.parentTaskId !== null) return;
+          effectiveTarget = cur;
+          effectivePosition = "after";
+        }
+        if (
+          effectiveTarget.parentTaskId !== draggedTask.parentTaskId ||
+          effectiveTarget.id === draggedTask.id
+        ) {
+          return;
+        }
+        const siblingScope = group.tasks.filter(
+          (item) => item.parentTaskId === draggedTask.parentTaskId,
+        );
         const neighbors = computeListDropNeighbors(
-          group.tasks,
+          siblingScope,
           draggedTask.id,
-          task.id,
-          position,
+          effectiveTarget.id,
+          effectivePosition,
         );
         if (!neighbors) return;
         const sectionUpdate =
@@ -2076,9 +2098,12 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             (event.dataTransfer?.getData("text/plain") as TaskPublicId);
           dragTaskId = null;
           const dragged = tasks.find((item) => item.id === draggedId);
-          if (!dragged) return;
+          if (!dragged || dragged.parentTaskId !== null) return;
+          const siblingScope = group.tasks.filter(
+            (item) => item.parentTaskId === null,
+          );
           const neighbors = computeListDropNeighbors(
-            group.tasks,
+            siblingScope,
             dragged.id,
             null,
             "end",
@@ -2148,6 +2173,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                           createTask(project.id, {
                             title,
                             parentTaskId: task.id,
+                            ...(task.sectionId ? { sectionId: task.sectionId } : {}),
                           }),
                         );
                       },

@@ -410,7 +410,7 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     );
     expect(reorderCall?.body).toMatchObject({ sectionId: SEC_2 });
 
-    // UI-01 authority clearing: re-rendering as viewer hides write controls & clears bulk selection
+    // Viewer UI-01 authority clearing: re-rendering as viewer hides write controls & clears bulk selection
     const viewerView = renderTaskListView({
       project: makeProject("viewer"),
       tasks: [parent, second],
@@ -432,6 +432,57 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     expect(viewerView.querySelector("[data-task-select]")).toBeNull();
     expect(viewerView.querySelector("[data-add-section-btn]")).toBeNull();
     expect(viewerView.querySelector("[data-readonly-notice]")).not.toBeNull();
+
+    // Row click on status cell still bubbles to onSelectTask, while dblclick opens inline editor;
+    // header drop ignores subtasks and uses root sibling scope; inline subtask preserves parent sectionId.
+    const onSelectTask = vi.fn();
+    requests.length = 0;
+    const view2 = renderTaskListView({
+      project,
+      tasks: [parent, second, subtask],
+      sections,
+      i18n: makeI18n("en"),
+      draftTitle: "",
+      draftStatusId: STS_TODO,
+      creating: false,
+      createError: "",
+      createNotice: "",
+      loadError: "",
+      highlightedTaskId: null,
+      selectedTaskId: null,
+      onSelectTask,
+      onRefresh,
+      onDraftChange: () => {},
+      onSubmitCreate: () => {},
+    });
+    mount.replaceChildren(view2);
+    const statusCell = mount.querySelector<HTMLElement>(
+      `[data-task-row="${parent.id}"] [data-task-status]`,
+    );
+    statusCell?.click();
+    expect(onSelectTask).toHaveBeenCalledWith(parent.id);
+    statusCell?.dispatchEvent(new win.MouseEvent("dblclick", { bubbles: true }) as unknown as Event);
+    expect(mount.querySelector(`[data-inline-status-select="${parent.id}"]`)).not.toBeNull();
+
+    const subAddBtn = mount.querySelector<HTMLButtonElement>(
+      `[data-inline-add-subtask="${parent.id}"]`,
+    );
+    subAddBtn?.click();
+    const subInput = mount.querySelector<HTMLInputElement>(
+      `[data-inline-subtask-input="${parent.id}"]`,
+    );
+    subInput!.value = "Nested in backlog";
+    mount
+      .querySelector<HTMLFormElement>(`[data-inline-subtask-form="${parent.id}"]`)
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    const subCreateCall = requests.find(
+      (r) => r.method === "POST" && r.url.endsWith(`/projects/${PRJ_ID}/tasks`),
+    );
+    expect(subCreateCall?.body).toMatchObject({
+      parentTaskId: parent.id,
+      sectionId: SEC_1,
+    });
   });
 
   it("defaults Board view to section columns when sections exist and falls back to status columns otherwise", () => {
