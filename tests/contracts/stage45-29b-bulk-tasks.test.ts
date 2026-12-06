@@ -109,7 +109,9 @@ afterEach(async () => {
   }
 });
 
-async function createHarness(): Promise<Harness> {
+async function createHarness(options?: {
+  maxBufferedBytes?: number;
+}): Promise<Harness> {
   const driver = targetDriver();
   let currentNow = new Date("2026-12-06T15:00:00.000Z");
   const clock = {
@@ -164,7 +166,13 @@ async function createHarness(): Promise<Harness> {
     auth,
     trustedOrigins: ["http://prood.test"],
     realtimeHub,
-    realtime: { pollIntervalMs: 40, heartbeatIntervalMs: 15_000 },
+    realtime: {
+      pollIntervalMs: 30,
+      heartbeatIntervalMs: 15_000,
+      ...(options?.maxBufferedBytes !== undefined
+        ? { maxBufferedBytes: options.maxBufferedBytes }
+        : {}),
+    },
   });
   const work = createWorkUseCases({
     uow: db.uow,
@@ -1048,4 +1056,239 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       rpc.result.tools.some((tool) => tool.name.toLowerCase().includes("bulk")),
     ).toBe(false);
   });
+
+  it("preserves progress across bulk SSE expansions under tight backpressure (Codex P1)", async () => {
+    const h = await createHarness({ maxBufferedBytes: 256 });
+    const owner = await signUpUser(h.app, "owner-bp@example.com", "Owner BP");
+    const wsId = await createWorkspace(h, owner, "Backpressure Bulk WS");
+    const prj = await createProject(h, owner.jar, wsId, "Backpressure Project");
+
+    const tasks = [] as TaskResponse["task"][];
+    for (let i = 0; i < 6; i += 1) {
+      tasks.push(
+        (
+          await api<TaskResponse>(
+            h,
+            owner.jar,
+            "POST",
+            `/api/v1/projects/${prj.id}/tasks`,
+            { title: `BP Task ${i + 1}` },
+          )
+        ).data.task,
+      );
+    }
+    const extraTask = (
+      await api<TaskResponse>(
+        h,
+        owner.jar,
+        "POST",
+        `/api/v1/projects/${prj.id}/tasks`,
+        { title: "BP After Bulk" },
+      )
+    ).data.task;
+
+    // Open raw SSE stream and wait until initial ready frame arrives before slow reads.
+    const sse = await connectSse(h, owner.jar, wsId);
+    await sse.waitForFrame(
+      (f) => (f.data as { type?: string }).type === "ready",
+      "bp sse ready",
+    );
+
+    // Issue bulk complete (6 expanded task.updated frames > 256 B buffer) followed by a single update.
+    const bulkRes = await api<BulkTaskEditResponse>(
+      h,
+      owner.jar,
+      "POST",
+      `/api/v1/projects/${prj.id}/tasks/bulk`,
+      { action: "complete", taskIds: tasks.map((t) => t.id) },
+    );
+    expect(bulkRes.status).toBe(200);
+
+    const extraUpdate = await api<TaskResponse>(
+      h,
+      owner.jar,
+      "PATCH",
+      `/api/v1/tasks/${extraTask.id}`,
+      { title: "BP After Bulk Updated", expectedVersion: extraTask.version },
+    );
+    expect(extraUpdate.status).toBe(200);
+
+    // Every single bulk task frame AND the subsequent non-bulk task frame must arrive without starvation.
+    for (const t of tasks) {
+      await sse.waitForFrame((f) => {
+        const d = f.data as {
+          eventType?: string;
+          taskId?: string;
+          task?: { completedAt?: string | null };
+        };
+        return (
+          d.eventType === "task.updated" &&
+          d.taskId === t.id &&
+          d.task?.completedAt != null
+        );
+      }, `bp bulk task ${t.id}`);
+    }
+    await sse.waitForFrame((f) => {
+      const d = f.data as {
+        eventType?: string;
+        taskId?: string;
+        task?: { title?: string };
+      };
+      return (
+        d.eventType === "task.updated" &&
+        d.taskId === extraTask.id &&
+        d.task?.title === "BP After Bulk Updated"
+      );
+    }, "bp trailing task update");
+  });
+
+  it("routes bulk status.changed and assignee.changed transitions through automation rules while keeping one aggregate outbox row (Codex P2)", async () => {
+    const h = await createHarness();
+    const owner = await signUpUser(h.app, "owner-auto@example.com", "Owner Auto");
+    const member = await signUpUser(h.app, "member-auto@example.com", "Member Auto");
+    const wsId = await createWorkspace(h, owner, "Auto Bulk WS");
+    await addWorkspaceMember(h, wsId, member.userId, "member");
+
+    const prj = await createProject(h, owner.jar, wsId, "Auto Bulk Project");
+    const todoStatus = prj.statuses.find((s) => s.category === "todo")!;
+    const inProgressStatus = prj.statuses.find((s) => s.category === "in_progress")!;
+    const doneStatus = prj.statuses.find((s) => s.category === "done")!;
+    const ownerActor: AuditActorContext = {
+      userId: owner.userId,
+      actorType: "user",
+      channel: "web",
+    };
+
+    const pubStatusRule = await workRule(
+      h,
+      ownerActor,
+      prj.id,
+      "bulk-done-rule",
+      {
+        when: "status.changed",
+        to: doneStatus.id,
+        action: { field: "assigneeId", value: owner.userId },
+        apply: true,
+      },
+      "a".repeat(64),
+    );
+    expect(pubStatusRule.ok).toBe(true);
+
+    const pubReopenRule = await workRule(
+      h,
+      ownerActor,
+      prj.id,
+      "bulk-reopen-rule",
+      {
+        when: "status.changed",
+        from: doneStatus.id,
+        to: todoStatus.id,
+        action: { field: "statusId", value: inProgressStatus.id },
+        apply: true,
+      },
+      "b".repeat(64),
+    );
+    expect(pubReopenRule.ok).toBe(true);
+
+    const pubAssigneeRule = await workRule(
+      h,
+      ownerActor,
+      prj.id,
+      "bulk-assign-rule",
+      {
+        when: "assignee.changed",
+        to: member.userId,
+        action: { field: "statusId", value: inProgressStatus.id },
+        apply: true,
+      },
+      "c".repeat(64),
+    );
+    expect(pubAssigneeRule.ok).toBe(true);
+
+    const t1 = (
+      await api<TaskResponse>(h, owner.jar, "POST", `/api/v1/projects/${prj.id}/tasks`, {
+        title: "Auto T1",
+      })
+    ).data.task;
+    const t2 = (
+      await api<TaskResponse>(h, owner.jar, "POST", `/api/v1/projects/${prj.id}/tasks`, {
+        title: "Auto T2",
+      })
+    ).data.task;
+
+    // 1. Bulk setStatus -> done triggers bulk-done-rule for BOTH t1 and t2.
+    const bulkDone = await api<BulkTaskEditResponse>(
+      h,
+      owner.jar,
+      "POST",
+      `/api/v1/projects/${prj.id}/tasks/bulk`,
+      { action: "setStatus", taskIds: [t1.id, t2.id], statusId: doneStatus.id },
+    );
+    expect(bulkDone.status).toBe(200);
+
+    // 2. Bulk reopen (done -> todo) triggers bulk-reopen-rule for BOTH t1 and t2.
+    const bulkReopen = await api<BulkTaskEditResponse>(
+      h,
+      owner.jar,
+      "POST",
+      `/api/v1/projects/${prj.id}/tasks/bulk`,
+      { action: "reopen", taskIds: [t1.id, t2.id] },
+    );
+    expect(bulkReopen.status).toBe(200);
+
+    // 3. Bulk setAssignee -> member triggers bulk-assign-rule for BOTH t1 and t2.
+    const bulkAssign = await api<BulkTaskEditResponse>(
+      h,
+      owner.jar,
+      "POST",
+      `/api/v1/projects/${prj.id}/tasks/bulk`,
+      { action: "setAssignee", taskIds: [t1.id, t2.id], assigneeId: member.userId },
+    );
+    expect(bulkAssign.status).toBe(200);
+
+    const deliveries = await h.db.kysely
+      .selectFrom("automation_deliveries")
+      .selectAll()
+      .where("project_id", "=", prj.id)
+      .execute();
+    const byRule = (ruleId: string) =>
+      deliveries.filter((d) => d.rule_id === ruleId);
+    expect(byRule("bulk-done-rule")).toHaveLength(2);
+    expect(byRule("bulk-reopen-rule")).toHaveLength(2);
+    expect(byRule("bulk-assign-rule")).toHaveLength(2);
+
+    // Only ONE aggregate outbox row per bulk request (3 total, NOT 6+ task.updated rows).
+    const bulkOutbox = await h.db.kysely
+      .selectFrom("outbox_events")
+      .selectAll()
+      .where("project_id", "=", prj.id)
+      .where("event_type", "=", "task.bulk_updated")
+      .execute();
+    expect(bulkOutbox).toHaveLength(3);
+
+    const individualUpdates = await h.db.kysely
+      .selectFrom("outbox_events")
+      .selectAll()
+      .where("project_id", "=", prj.id)
+      .where("event_type", "=", "task.updated")
+      .execute();
+    expect(individualUpdates).toHaveLength(0);
+  });
 });
+
+async function workRule(
+  h: Harness,
+  actor: AuditActorContext,
+  projectId: ProjectId,
+  ruleId: string,
+  definition: Parameters<Harness["work"]["manageAutomation"]>[3]["definition"],
+  review: string,
+) {
+  return h.work.manageAutomation(actor, projectId, ruleId, {
+    op: "publish",
+    revision: 0,
+    delegate: actor.userId!,
+    review,
+    definition,
+  });
+}

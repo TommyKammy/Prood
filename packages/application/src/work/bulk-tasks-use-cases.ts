@@ -20,6 +20,7 @@ import {
   type TaskPublicId,
   type UserId,
 } from "@prood/domain";
+import { routeTaskEvent } from "../automation.js";
 import type { TaskRecord, TransactionRepositories } from "../persistence.js";
 import {
   resolveActorProjectRole,
@@ -579,6 +580,12 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
               const updatedById = new Map<TaskPublicId, TaskRecord>();
               const newlyAssignedIds: Array<{ id: TaskPublicId; version: number }> =
                 [];
+              const automationChanges: Array<{
+                taskId: TaskPublicId;
+                taskVersion: number;
+                before: { statusId: StatusId | null; assigneeId: UserId | null };
+                after: { statusId: StatusId | null; assigneeId: UserId | null };
+              }> = [];
 
               for (const id of sortedTaskIds) {
                 const existing = lockedById.get(id)!;
@@ -621,6 +628,23 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
                   );
                 }
                 updatedById.set(updated.id, updated);
+                if (
+                  existing.statusId !== updated.statusId ||
+                  existing.assigneeId !== updated.assigneeId
+                ) {
+                  automationChanges.push({
+                    taskId: updated.id,
+                    taskVersion: updated.version,
+                    before: {
+                      statusId: existing.statusId,
+                      assigneeId: existing.assigneeId,
+                    },
+                    after: {
+                      statusId: updated.statusId,
+                      assigneeId: updated.assigneeId,
+                    },
+                  });
+                }
                 if (
                   action === "setAssignee" &&
                   updated.assigneeId &&
@@ -693,6 +717,28 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
                   changes,
                 },
               });
+
+              for (const change of automationChanges) {
+                await routeTaskEvent(repos, {
+                  ...outboxEvent,
+                  eventId: deps.idGenerator.next("evt"),
+                  eventType: "task.updated",
+                  action: "task.update",
+                  targetType: "task",
+                  targetId: change.taskId,
+                  payload: {
+                    schemaVersion: outboxEvent.schemaVersion,
+                    workspaceId: project.workspaceId,
+                    projectId: project.id,
+                    ...(actor.userId !== null ? { actorUserId: actor.userId } : {}),
+                    taskId: change.taskId,
+                    taskVersion: change.taskVersion,
+                    before: change.before,
+                    after: change.after,
+                    operationId,
+                  },
+                });
+              }
 
               if (action === "setAssignee" && assigneeId != null) {
                 for (const entry of newlyAssignedIds) {
