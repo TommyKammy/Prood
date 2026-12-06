@@ -606,7 +606,12 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
         createError,
         i18n: makeI18n("en"),
         selectedTaskId: null,
-        onQuickAddTask: async () => !shouldFail,
+        onQuickAddTask: async () => {
+          if (shouldFail) return false;
+          // Simulate shell re-rendering Board with new task BEFORE promise resolves true
+          mount.replaceChildren(renderBoard());
+          return true;
+        },
         onSelectTask: () => {},
         onRefresh: () => {},
       });
@@ -636,7 +641,7 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     ).toBe("Keep my draft");
     expect(mount.querySelector("[data-board-error]")?.textContent).toBe("Validation failed");
 
-    // Successful quick-add clears draft
+    // Successful quick-add clears draft on the newly mounted replacement board
     shouldFail = false;
     mount
       .querySelector<HTMLFormElement>(`[data-board-quick-add="${SEC_1}"]`)
@@ -658,6 +663,113 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     expect(
       statusBoard.querySelector(`[data-board-column="${STS_TODO}"]`),
     ).not.toBeNull();
+  });
+
+  it("uses shared completion definition on row toggle, anchors columns popover, and populates async assignee select", async () => {
+    setupDom();
+    const freshPrjId = "prj_00000000000000000000000099" as ProjectId;
+    const project: ProjectDto = {
+      ...makeProject("member"),
+      id: freshPrjId,
+      statuses: [
+        { id: STS_TODO, projectId: freshPrjId, name: "Todo", category: "todo", position: 10 },
+        { id: STS_DONE, projectId: freshPrjId, name: "Done", category: "done", position: 20 },
+      ],
+    };
+    const doneTask = makeTask({
+      id: "tsk_00000000000000000000000009",
+      projectId: freshPrjId,
+      effectiveProjectId: freshPrjId,
+      title: "Done via category only",
+      statusId: STS_DONE,
+      completedAt: null,
+    });
+    const requests: Array<{ url: string; method: string; body: unknown }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        requests.push({ url, method, body });
+        if (url.includes("/members")) {
+          await new Promise((r) => setTimeout(r, 10));
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              projectId: freshPrjId,
+              members: [
+                {
+                  userId: USR_2,
+                  displayName: "Bob Fresh",
+                  email: "bob@example.com",
+                  projectRole: "member",
+                  workspaceRole: "member",
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ contractVersion: 1, task: { ...doneTask, statusId: STS_TODO, version: 2 } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+    const renderList = () =>
+      renderTaskListView({
+        project,
+        tasks: [doneTask],
+        sections: [],
+        i18n: makeI18n("en"),
+        draftTitle: "",
+        draftStatusId: STS_TODO,
+        creating: false,
+        createError: "",
+        createNotice: "",
+        loadError: "",
+        highlightedTaskId: null,
+        selectedTaskId: null,
+        onRefresh: () => {},
+        onDraftChange: () => {},
+        onSubmitCreate: () => {},
+      });
+    mount.replaceChildren(renderList());
+
+    // Popover anchored inside .prood-columns-popover-wrap alongside [data-list-columns-toggle]
+    const wrap = mount.querySelector(".prood-columns-popover-wrap");
+    expect(wrap?.querySelector("[data-list-columns-toggle]")).not.toBeNull();
+    expect(wrap?.querySelector("[data-list-columns-menu]")).not.toBeNull();
+
+    // Done-category task renders as completed even with completedAt: null and reopens to STS_TODO
+    const completeBtn = mount.querySelector<HTMLButtonElement>(
+      `[data-task-complete-toggle="${doneTask.id}"]`,
+    );
+    expect(completeBtn?.classList.contains("is-completed")).toBe(true);
+    completeBtn?.click();
+    await new Promise((r) => setTimeout(r, 10));
+    const patchCall = requests.find(
+      (r) => r.method === "PATCH" && r.url.endsWith(`/tasks/${doneTask.id}`),
+    );
+    expect(patchCall?.body).toMatchObject({
+      completedAt: null,
+      statusId: STS_TODO,
+    });
+
+    // Clicking inline assignee edit updates the latest mounted select even across container replacement
+    mount
+      .querySelector<HTMLButtonElement>(`[data-inline-edit-assignee="${doneTask.id}"]`)
+      ?.click();
+    mount.replaceChildren(renderList());
+    await new Promise((r) => setTimeout(r, 30));
+    const optsText = [
+      ...mount.querySelectorAll(`[data-inline-assignee-select="${doneTask.id}"] option`),
+    ].map((o) => o.textContent);
+    expect(optsText).toContain("Bob Fresh");
   });
 });
 

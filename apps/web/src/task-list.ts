@@ -7,6 +7,7 @@ import type {
   TaskDto,
 } from "@prood/contracts";
 import {
+  isTaskCompleted,
   MAX_BULK_TASK_IDS,
   type ProjectViewColumnId,
   type ProjectViewGroupBy,
@@ -92,6 +93,7 @@ interface ListViewLocalState {
   busy: boolean;
   subtaskDrafts: Map<TaskPublicId, string>;
   sectionQuickDrafts: Map<string, string>;
+  rerenderLatest: (() => void) | null;
 }
 
 let activeListState: ListViewLocalState | null = null;
@@ -118,6 +120,7 @@ function getListState(project: ProjectDto, tasks: readonly TaskDto[]): ListViewL
       busy: false,
       subtaskDrafts: new Map(),
       sectionQuickDrafts: new Map(),
+      rerenderLatest: null,
     };
   }
   const taskIdSet = new Set(tasks.map((task) => task.id));
@@ -599,6 +602,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     const replacement = renderTaskListView(opts);
     parent.replaceChild(replacement, container);
   };
+  state.rerenderLatest = rerenderContainer;
 
   const emitLayout = (patch: Partial<ProjectViewLayoutDto>) => {
     const next: ProjectViewLayoutDto = {
@@ -802,21 +806,26 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         click: () => emitLayout({ subtasksExpanded: !layout.subtasksExpanded }),
       },
     }),
-    el("button", {
-      type: "button",
-      cls: "prood-btn-secondary prood-btn-compact",
-      attrs: {
-        "data-list-columns-toggle": true,
-        "aria-expanded": String(state.columnsMenuOpen),
-      },
-      text: t("list.columnsButton"),
-      on: {
-        click: () => {
-          state.columnsMenuOpen = !state.columnsMenuOpen;
-          rerenderContainer();
+    el(
+      "div",
+      { cls: "prood-columns-popover-wrap" },
+      el("button", {
+        type: "button",
+        cls: "prood-btn-secondary prood-btn-compact",
+        attrs: {
+          "data-list-columns-toggle": true,
+          "aria-expanded": String(state.columnsMenuOpen),
         },
-      },
-    }),
+        text: t("list.columnsButton"),
+        on: {
+          click: () => {
+            state.columnsMenuOpen = !state.columnsMenuOpen;
+            rerenderContainer();
+          },
+        },
+      }),
+      toggleColumnsMenu,
+    ),
     opts.onOpenShortcuts
       ? el("button", {
           type: "button",
@@ -831,7 +840,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         })
       : null,
   );
-  container.append(toolbar, toggleColumnsMenu, renderFilterBar(opts));
+  container.append(toolbar, renderFilterBar(opts));
   const chipsEl = renderActiveFilterChips(opts);
   if (chipsEl) container.appendChild(chipsEl);
 
@@ -958,6 +967,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     (tasks.some((item) => item.dueOn !== null) || opts.layout !== undefined);
 
   const statusById = new Map(project.statuses.map((st) => [st.id, st.name]));
+  const statusCategoryById = new Map(
+    project.statuses.map((st) => [st.id, st.category]),
+  );
   const sectionById = new Map(sections.map((s) => [s.id, s]));
 
   // Floating bulk bar (PR 29b integration) when tasks are selected
@@ -1315,37 +1327,52 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         })
       : null;
 
+    const statusCategory = task.statusId
+      ? (statusCategoryById.get(task.statusId) ?? null)
+      : null;
+    const effectivelyCompleted = isTaskCompleted(task, statusCategory);
+
     const completeBtn = canWrite
       ? el(
           "button",
           {
             type: "button",
-            cls: task.completedAt
+            cls: effectivelyCompleted
               ? "prood-icon-btn prood-complete-btn is-completed"
               : "prood-icon-btn prood-complete-btn",
             attrs: {
               "data-task-complete-toggle": task.id,
-              "aria-label": task.completedAt
+              "aria-label": effectivelyCompleted
                 ? t("list.markIncomplete")
                 : t("list.markComplete"),
-              title: task.completedAt
+              title: effectivelyCompleted
                 ? t("list.markIncomplete")
                 : t("list.markComplete"),
             },
             on: {
-              click: () =>
+              click: () => {
+                const reopenStatus =
+                  effectivelyCompleted && statusCategory === "done"
+                    ? ([...project.statuses]
+                        .sort((a, b) => a.position - b.position)
+                        .find((st) => st.category !== "done")?.id ?? null)
+                    : undefined;
                 void runMutation(() =>
                   updateTask(task.id, {
-                    completedAt: task.completedAt
+                    completedAt: effectivelyCompleted
                       ? null
                       : new Date().toISOString(),
+                    ...(reopenStatus !== undefined
+                      ? { statusId: reopenStatus }
+                      : {}),
                     expectedVersion: task.version,
                   }),
-                ),
+                );
+              },
             },
           },
           makeSvgIcon(
-            task.completedAt
+            effectivelyCompleted
               ? "M3.5 8.5l3 3 6-6"
               : "M8 2a6 6 0 1 1 0 12A6 6 0 0 1 8 2",
           ),
@@ -1454,7 +1481,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     } else {
       titleCellContent = [
         el("span", {
-          cls: task.completedAt
+          cls: effectivelyCompleted
             ? "prood-task-title is-completed"
             : "prood-task-title",
           text: task.title,
@@ -1630,7 +1657,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                 if (!peekProjectMembersCached(project.id)?.fresh) {
                   void loadProjectMembersCached(project.id).then(() => {
                     if (state.editingAssigneeTaskId === task.id) {
-                      rerenderContainer();
+                      state.rerenderLatest?.();
                     }
                   });
                 }

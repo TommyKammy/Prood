@@ -43,6 +43,7 @@ export interface BoardViewOptions {
 const boardQuickDraftsByProject = {
   projectId: "" as string,
   drafts: new Map<string, string>(),
+  latestBoardElement: null as HTMLElement | null,
 };
 
 function getBoardQuickDrafts(projectId: string, canWrite: boolean): Map<string, string> {
@@ -406,8 +407,26 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
               void Promise.resolve(opts.onQuickAddTask(title, statusId, sectionId))
                 .then((created) => {
                   if (created !== false) {
-                    quickDrafts.delete(columnKey);
-                    input.value = "";
+                    if (quickDrafts.get(columnKey) === title) {
+                      quickDrafts.delete(columnKey);
+                    }
+                    if (input.value.trim() === title) {
+                      input.value = "";
+                    }
+                    const liveBoard = boardQuickDraftsByProject.latestBoardElement;
+                    if (liveBoard) {
+                      for (const mountedInput of liveBoard.querySelectorAll<HTMLInputElement>(
+                        "[data-board-quick-add-input]",
+                      )) {
+                        if (
+                          mountedInput.getAttribute("data-board-quick-add-input") ===
+                            columnKey &&
+                          mountedInput.value.trim() === title
+                        ) {
+                          mountedInput.value = "";
+                        }
+                      }
+                    }
                   }
                 })
                 .finally(() => {
@@ -1054,7 +1073,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
 
   renderColumns();
 
-  return el(
+  const boardEl = el(
     "section",
     { cls: "prood-panel prood-board", attrs: { "aria-label": project.name } },
     el(
@@ -1076,4 +1095,6 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     error,
     columnsWrap,
   );
+  boardQuickDraftsByProject.latestBoardElement = boardEl;
+  return boardEl;
 }

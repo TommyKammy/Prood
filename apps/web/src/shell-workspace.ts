@@ -3385,7 +3385,6 @@ export class ShellWorkspaceRuntime {
             item.id === res.data.tab.id ? res.data.tab : item,
           ),
         );
-        requeue = this.layoutSaveQueued;
       } else if (res.status === 409) {
         this.layoutSaveQueued = false;
         await this.reloadViewTabs(true);
@@ -3393,6 +3392,11 @@ export class ShellWorkspaceRuntime {
         this.layoutSaveQueued = false;
       }
     } finally {
+      requeue =
+        this.layoutSaveQueued &&
+        Boolean(this.activeCustomViewTabId) &&
+        this.activeWorkspaceId === workspaceId &&
+        this.activeProjectId === projectId;
       this.layoutSaveQueued = false;
       this.layoutSaveInFlight = false;
     }
