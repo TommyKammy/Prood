@@ -3204,7 +3204,7 @@ export class ShellWorkspaceRuntime {
 
   private async handleCreateTask(
     title: string,
-    statusId: StatusId | null,
+    statusId?: StatusId | null,
     sectionId?: SectionId | null,
   ): Promise<boolean> {
     const workspaceId = this.activeWorkspaceId;
@@ -3222,8 +3222,8 @@ export class ShellWorkspaceRuntime {
 
     const res = await createTask(projectId, {
       title: title.trim(),
-      ...(statusId ? { statusId } : {}),
-      ...(sectionId ? { sectionId } : {}),
+      ...(statusId !== undefined ? { statusId } : {}),
+      ...(sectionId !== undefined ? { sectionId } : {}),
     });
     if (
       !this.guard.isCurrent(token) ||

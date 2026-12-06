@@ -62,8 +62,8 @@ export interface TaskListViewOptions {
   onRefresh?: () => void;
   onSubmitCreateInSection?: (
     title: string,
-    statusId: StatusId | null,
-    sectionId: SectionId | null,
+    statusId: StatusId | null | undefined,
+    sectionId: SectionId | null | undefined,
   ) => Promise<boolean> | boolean | void;
   onOpenShortcuts?: () => void;
   onDraftChange: (title: string, statusId: StatusId | "") => void;
@@ -78,6 +78,7 @@ interface ListViewLocalState {
   selectedTaskIds: Set<TaskPublicId>;
   collapsedGroups: Set<string>;
   collapsedParents: Set<TaskPublicId>;
+  expandedParents: Set<TaskPublicId>;
   editingTitleTaskId: TaskPublicId | null;
   editingStatusTaskId: TaskPublicId | null;
   editingAssigneeTaskId: TaskPublicId | null;
@@ -105,6 +106,7 @@ function getListState(project: ProjectDto, tasks: readonly TaskDto[]): ListViewL
       selectedTaskIds: new Set(),
       collapsedGroups: new Set(),
       collapsedParents: new Set(),
+      expandedParents: new Set(),
       editingTitleTaskId: null,
       editingStatusTaskId: null,
       editingAssigneeTaskId: null,
@@ -803,7 +805,11 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         ? t("list.subtasksCollapse")
         : t("list.subtasksExpand"),
       on: {
-        click: () => emitLayout({ subtasksExpanded: !layout.subtasksExpanded }),
+        click: () => {
+          state.collapsedParents.clear();
+          state.expandedParents.clear();
+          emitLayout({ subtasksExpanded: !layout.subtasksExpanded });
+        },
       },
     }),
     el(
@@ -1106,8 +1112,12 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       ),
     );
     if (!peekProjectMembersCached(project.id)?.fresh) {
-      void loadProjectMembersCached(project.id).then(() => {
-        if (state.selectedTaskIds.size > 0) {
+      void loadProjectMembersCached(project.id).then((members) => {
+        if (
+          state.selectedTaskIds.size > 0 &&
+          (members.length > 0 ||
+            Boolean(peekProjectMembersCached(project.id)?.fresh))
+        ) {
           state.rerenderLatest?.();
         }
       });
@@ -1274,6 +1284,11 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const allowManualDnd = canWrite && layout.sortBy === "manual";
   const showSectionChrome = sections.length > 0 || layout.groupBy !== "section";
 
+  const isParentExpanded = (taskId: TaskPublicId): boolean =>
+    layout.subtasksExpanded
+      ? !state.collapsedParents.has(taskId)
+      : state.expandedParents.has(taskId);
+
   function buildTaskRow(
     task: TaskDto,
     group: TaskViewGroup,
@@ -1281,8 +1296,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   ): HTMLElement {
     const subTasks = childrenByParent.get(task.id) ?? [];
     const hasSubtasks = subTasks.length > 0;
-    const isParentCollapsed =
-      !layout.subtasksExpanded || state.collapsedParents.has(task.id);
+    const isParentCollapsed = !isParentExpanded(task.id);
 
     const keyCell = showKeyColumn
       ? el(
@@ -1421,10 +1435,18 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             },
             on: {
               click: () => {
-                if (state.collapsedParents.has(task.id)) {
-                  state.collapsedParents.delete(task.id);
+                if (layout.subtasksExpanded) {
+                  if (state.collapsedParents.has(task.id)) {
+                    state.collapsedParents.delete(task.id);
+                  } else {
+                    state.collapsedParents.add(task.id);
+                  }
                 } else {
-                  state.collapsedParents.add(task.id);
+                  if (state.expandedParents.has(task.id)) {
+                    state.expandedParents.delete(task.id);
+                  } else {
+                    state.expandedParents.add(task.id);
+                  }
                 }
                 rerenderContainer();
               },
@@ -1659,8 +1681,12 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                 clearEditModes(state);
                 state.editingAssigneeTaskId = task.id;
                 if (!peekProjectMembersCached(project.id)?.fresh) {
-                  void loadProjectMembersCached(project.id).then(() => {
-                    if (state.editingAssigneeTaskId === task.id) {
+                  void loadProjectMembersCached(project.id).then((members) => {
+                    if (
+                      state.editingAssigneeTaskId === task.id &&
+                      (members.length > 0 ||
+                        Boolean(peekProjectMembersCached(project.id)?.fresh))
+                    ) {
                       state.rerenderLatest?.();
                     }
                   });
@@ -2255,8 +2281,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         const subChildren = group.tasks.filter(
           (candidate) => candidate.parentTaskId === task.id,
         );
-        const expanded =
-          layout.subtasksExpanded && !state.collapsedParents.has(task.id);
+        const expanded = isParentExpanded(task.id);
         if (expanded) {
           for (const sub of subChildren) {
             appendTaskSubtree(sub, true);
@@ -2364,7 +2389,11 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                       state.sectionQuickDrafts.set(group.key, title);
                       if (opts.onSubmitCreateInSection) {
                         void Promise.resolve(
-                          opts.onSubmitCreateInSection(title, null, group.sectionId),
+                          opts.onSubmitCreateInSection(
+                            title,
+                            undefined,
+                            group.sectionId,
+                          ),
                         ).then((created) => {
                           if (
                             created !== false &&

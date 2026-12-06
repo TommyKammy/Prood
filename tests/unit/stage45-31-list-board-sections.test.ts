@@ -857,6 +857,83 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     expect(mount.querySelector(`[data-task-row="${unsectionedTask.id}"]`)).toBeNull();
     mount.replaceChildren(renderUnsectioned("section"));
     expect(mount.querySelector(`[data-task-row="${unsectionedTask.id}"]`)).not.toBeNull();
+
+    // Collapsing all subtasks globally still permits individual parent expansion
+    const pGlobal = makeTask({
+      id: "tsk_00000000000000000000000011",
+      projectId: freshPrjId,
+      effectiveProjectId: freshPrjId,
+      title: "Global Collapse Parent",
+      sectionId: null,
+    });
+    const cGlobal = makeTask({
+      id: "tsk_00000000000000000000000012",
+      projectId: freshPrjId,
+      effectiveProjectId: freshPrjId,
+      parentTaskId: pGlobal.id,
+      title: "Global Collapse Child",
+      sectionId: null,
+    });
+    mount.replaceChildren(
+      renderTaskListView({
+        project,
+        tasks: [pGlobal, cGlobal],
+        sections: [],
+        layout: { groupBy: "section", subtasksExpanded: false },
+        i18n: makeI18n("en"),
+        draftTitle: "",
+        draftStatusId: STS_TODO,
+        creating: false,
+        createError: "",
+        createNotice: "",
+        loadError: "",
+        highlightedTaskId: null,
+        selectedTaskId: null,
+        onRefresh: () => {},
+        onDraftChange: () => {},
+        onSubmitCreate: () => {},
+      }),
+    );
+    expect(mount.querySelector(`[data-task-row="${cGlobal.id}"]`)).toBeNull();
+    mount
+      .querySelector<HTMLButtonElement>(`[data-subtask-toggle="${pGlobal.id}"]`)
+      ?.click();
+    expect(mount.querySelector(`[data-task-row="${cGlobal.id}"]`)).not.toBeNull();
+
+    // No-status board column quick-add preserves explicit statusId: null (vs undefined on section quick-add)
+    const noStatusTask = makeTask({
+      id: "tsk_00000000000000000000000013",
+      projectId: freshPrjId,
+      effectiveProjectId: freshPrjId,
+      title: "Orphan board item",
+      statusId: null,
+    });
+    const quickArgs: Array<{ statusId: StatusId | null | undefined; sectionId: SectionId | null | undefined }> = [];
+    mount.replaceChildren(
+      renderBoardView({
+        project,
+        tasks: [noStatusTask],
+        sections: [],
+        layout: { groupBy: "status" },
+        i18n: makeI18n("en"),
+        selectedTaskId: null,
+        onQuickAddTask: async (_t, s, sec) => {
+          quickArgs.push({ statusId: s, sectionId: sec });
+          return true;
+        },
+        onSelectTask: () => {},
+        onRefresh: () => {},
+      }),
+    );
+    const noStatusInput = mount.querySelector<HTMLInputElement>(
+      '[data-board-quick-add-input="status:none"]',
+    );
+    noStatusInput!.value = "Stay unstatused";
+    mount
+      .querySelector<HTMLFormElement>('[data-board-quick-add="status:none"]')
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    expect(quickArgs).toEqual([{ statusId: null, sectionId: undefined }]);
   });
 });
 

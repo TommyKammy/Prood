@@ -32,8 +32,8 @@ export interface BoardViewOptions {
   onVisibleTaskIdsChange?: (ids: TaskPublicId[]) => void;
   onQuickAddTask?: (
     title: string,
-    statusId: StatusId | null,
-    sectionId: SectionId | null,
+    statusId: StatusId | null | undefined,
+    sectionId: SectionId | null | undefined,
   ) => Promise<boolean> | boolean | void;
   onOpenShortcuts?: () => void;
   onSelectTask: (taskId: TaskPublicId) => void;
@@ -374,8 +374,8 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
 
   function quickAddForm(
     columnKey: string,
-    statusId: StatusId | null,
-    sectionId: SectionId | null,
+    statusId: StatusId | null | undefined,
+    sectionId: SectionId | null | undefined,
   ): HTMLElement {
     const input = el("input", {
       type: "text",
@@ -439,8 +439,8 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
               async () => {
                 const res = await createTask(project.id, {
                   title,
-                  ...(statusId ? { statusId } : {}),
-                  ...(sectionId ? { sectionId } : {}),
+                  ...(statusId !== undefined ? { statusId } : {}),
+                  ...(sectionId !== undefined ? { sectionId } : {}),
                 });
                 if (res.ok) {
                   quickDrafts.delete(columnKey);
@@ -864,7 +864,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             secControls,
           ),
           cardsWrap,
-          canWrite ? quickAddForm(group.key, null, group.sectionId) : null,
+          canWrite ? quickAddForm(group.key, undefined, group.sectionId) : null,
         );
         bindColumnDrop(columnEl, columnTasks, null, group.sectionId);
         next.push(columnEl);
@@ -978,7 +978,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             }),
           ),
           cardsWrap,
-          canWrite ? quickAddForm(columnKey, column.statusId, null) : null,
+          canWrite ? quickAddForm(columnKey, column.statusId, undefined) : null,
         );
         bindColumnDrop(columnEl, columnTasks, column.statusId, null);
         next.push(columnEl);
