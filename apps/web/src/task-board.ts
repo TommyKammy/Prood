@@ -27,6 +27,7 @@ export interface BoardViewOptions {
   createError?: string;
   selectedTaskId: TaskPublicId | null;
   sections?: ProjectSectionDto[];
+  sectionsLoadError?: string;
   layout?: ProjectViewLayoutDto;
   onLayoutChange?: (layout: ProjectViewLayoutDto) => void;
   onVisibleTaskIdsChange?: (ids: TaskPublicId[]) => void;
@@ -209,6 +210,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   const { project, i18n } = opts;
   const { t, formatTaskCount } = i18n;
   const canWrite = project.myRole !== "viewer";
+  const sectionsBlocked = Boolean(opts.sectionsLoadError);
   let sections = [...(opts.sections ?? [])].sort(compareSections);
   const defaultGroupBy: "section" | "status" =
     sections.length > 0 ? "section" : "status";
@@ -531,7 +533,10 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
           tabindex: 0,
           role: "button",
           "aria-label": t("board.card.open", { title: task.title }),
-          draggable: canWrite ? "true" : null,
+          draggable:
+            canWrite && !(activeGroupBy === "section" && sectionsBlocked)
+              ? "true"
+              : null,
         },
       },
       el(
@@ -617,6 +622,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                   "select",
                   {
                     cls: "prood-select prood-select-compact",
+                    disabled: sectionsBlocked,
                     attrs: {
                       "data-board-move-section": task.id,
                       "aria-label": t("board.card.moveSection"),
@@ -854,7 +860,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         }
 
         const secControls =
-          canWrite && sec && boardState.renamingSectionId !== sec.id
+          canWrite && !sectionsBlocked && sec && boardState.renamingSectionId !== sec.id
             ? el(
                 "div",
                 { cls: "prood-board-section-actions" },
@@ -933,11 +939,13 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
           cardsWrap,
           canWrite ? quickAddForm(group.key, undefined, group.sectionId) : null,
         );
-        bindColumnDrop(columnEl, columnTasks, null, group.sectionId);
+        if (!sectionsBlocked) {
+          bindColumnDrop(columnEl, columnTasks, null, group.sectionId);
+        }
         next.push(columnEl);
       }
 
-      if (canWrite) {
+      if (canWrite && !sectionsBlocked) {
         const addCol = el("div", { cls: "prood-board-add-section" });
         if (!boardState.addSectionOpen) {
           addCol.appendChild(
@@ -1169,6 +1177,13 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     }),
     conflict,
     error,
+    opts.sectionsLoadError
+      ? el("p", {
+          cls: "prood-auth-feedback",
+          attrs: { role: "alert", "data-sections-load-error": true },
+          text: opts.sectionsLoadError,
+        })
+      : null,
     columnsWrap,
   );
   boardState.latestBoardElement = boardEl;

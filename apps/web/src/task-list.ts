@@ -56,6 +56,7 @@ export interface TaskListViewOptions {
   workspaceTimezone?: string | null;
   selectedTaskId?: TaskPublicId | null;
   sections?: ProjectSectionDto[];
+  sectionsLoadError?: string;
   layout?: ProjectViewLayoutDto;
   onLayoutChange?: (layout: ProjectViewLayoutDto) => void;
   onVisibleTaskIdsChange?: (ids: TaskPublicId[]) => void;
@@ -91,7 +92,8 @@ interface ListViewLocalState {
   columnsMenuOpen: boolean;
   bulkConfirmDelete: boolean;
   errorText: string;
-  busy: boolean;
+  mutationQueue: Promise<void>;
+  pendingMutations: number;
   subtaskDrafts: Map<TaskPublicId, string>;
   sectionQuickDrafts: Map<string, string>;
   titleDrafts: Map<TaskPublicId, string>;
@@ -122,7 +124,8 @@ function getListState(project: ProjectDto, tasks: readonly TaskDto[]): ListViewL
       columnsMenuOpen: false,
       bulkConfirmDelete: false,
       errorText: "",
-      busy: false,
+      mutationQueue: Promise.resolve(),
+      pendingMutations: 0,
       subtaskDrafts: new Map(),
       sectionQuickDrafts: new Map(),
       titleDrafts: new Map(),
@@ -615,10 +618,17 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const layout = normalizeViewLayout(opts.layout, "section");
   const hiddenColumns = new Set<ProjectViewColumnId>(layout.hiddenColumns);
 
+  let liveDraftTitle = opts.draftTitle;
+  let liveDraftStatusId = opts.draftStatusId;
+
   const rerenderContainer = () => {
     const parent = container.parentNode;
     if (!parent) return;
-    const replacement = renderTaskListView(opts);
+    const replacement = renderTaskListView({
+      ...opts,
+      draftTitle: liveDraftTitle,
+      draftStatusId: liveDraftStatusId,
+    });
     parent.replaceChild(replacement, container);
   };
   state.rerenderLatest = rerenderContainer;
@@ -631,27 +641,42 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     opts.onLayoutChange?.(next);
   };
 
-  const runMutation = async (
+  const runMutation = (
     action: () => Promise<{ ok: boolean; messageKey?: string }>,
     refreshAfter = true,
   ): Promise<boolean> => {
-    if (state.busy || project.myRole === "viewer") return false;
-    state.busy = true;
-    state.errorText = "";
-    try {
-      const res = await action();
-      if (!res.ok) {
-        state.errorText = t((res.messageKey as MessageKey | undefined) ?? "error.generic");
-        state.rerenderLatest?.();
-        return false;
-      }
-      if (refreshAfter) {
-        opts.onRefresh?.();
-      }
-      return true;
-    } finally {
-      state.busy = false;
+    if (project.myRole === "viewer") return Promise.resolve(false);
+    const expectedProjectId = project.id;
+    if (state.pendingMutations === 0) {
+      state.errorText = "";
     }
+    state.pendingMutations += 1;
+    const execute = async (): Promise<boolean> => {
+      try {
+        if (activeListState?.projectId !== expectedProjectId) return false;
+        const res = await action();
+        if (activeListState?.projectId !== expectedProjectId) return false;
+        if (!res.ok) {
+          state.errorText = t(
+            (res.messageKey as MessageKey | undefined) ?? "error.generic",
+          );
+          state.rerenderLatest?.();
+          return false;
+        }
+        if (refreshAfter) {
+          opts.onRefresh?.();
+        }
+        return true;
+      } finally {
+        state.pendingMutations = Math.max(0, state.pendingMutations - 1);
+      }
+    };
+    const resultPromise = state.mutationQueue.then(execute, execute);
+    state.mutationQueue = resultPromise.then(
+      () => undefined,
+      () => undefined,
+    );
+    return resultPromise;
   };
 
   const titleRow = el(
@@ -892,11 +917,11 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         }),
       ),
     );
-    const emitDraft = () =>
-      opts.onDraftChange(
-        titleInput.value,
-        (statusSelect.value as StatusId | "") || "",
-      );
+    const emitDraft = () => {
+      liveDraftTitle = titleInput.value;
+      liveDraftStatusId = (statusSelect.value as StatusId | "") || "";
+      opts.onDraftChange(liveDraftTitle, liveDraftStatusId);
+    };
     titleInput.addEventListener("input", emitDraft);
     statusSelect.addEventListener("change", emitDraft);
 
@@ -948,6 +973,16 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
 
   const notice = alertBanner(opts.createError, opts.createNotice);
   if (notice) container.appendChild(notice);
+
+  if (opts.sectionsLoadError) {
+    container.appendChild(
+      el("p", {
+        cls: "prood-auth-feedback",
+        attrs: { role: "alert", "data-sections-load-error": true },
+        text: opts.sectionsLoadError,
+      }),
+    );
+  }
 
   if (state.errorText) {
     container.appendChild(
@@ -1062,10 +1097,12 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       });
     };
 
+    const sectionsBlocked = Boolean(opts.sectionsLoadError);
     const bulkSectionSelect = el(
       "select",
       {
         cls: "prood-select prood-select-compact",
+        disabled: sectionsBlocked,
         attrs: { "data-bulk-section": true, "aria-label": t("bulk.setSection") },
         on: {
           change: () => {
@@ -1305,7 +1342,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
 
   const colSpan = headCells.length;
   let dragTaskId: TaskPublicId | null = null;
-  const allowManualDnd = canWrite && layout.sortBy === "manual";
+  const sectionsBlocked = Boolean(opts.sectionsLoadError);
+  const allowManualDnd = canWrite && layout.sortBy === "manual" && !sectionsBlocked;
   const showSectionChrome = sections.length > 0 || layout.groupBy !== "section";
 
   const isParentExpanded = (taskId: TaskPublicId): boolean =>
@@ -2132,7 +2170,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       }
 
       const sectionControls =
-        canWrite && sec
+        canWrite && !sectionsBlocked && sec
           ? el(
               "div",
               { cls: "prood-section-header-actions" },
@@ -2561,7 +2599,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     ),
   );
 
-  if (canWrite) {
+  if (canWrite && !sectionsBlocked) {
     appendAddSectionControl(
       container,
       project,

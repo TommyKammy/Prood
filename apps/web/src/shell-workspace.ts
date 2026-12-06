@@ -163,6 +163,8 @@ export class ShellWorkspaceRuntime {
   private lastAppliedAsOfDate = "";
   private visibleTaskIds: TaskPublicId[] | null = null;
   private sections: ProjectSectionDto[] = [];
+  private sectionsLoadedFor: ProjectId | null = null;
+  private sectionsLoadError = "";
   private activeViewLayout: ProjectViewLayoutDto = {};
   private layoutSaveInFlight = false;
   private pendingLayoutSaves = new Map<ProjectViewTabId, ProjectViewLayoutDto>();
@@ -957,6 +959,7 @@ export class ShellWorkspaceRuntime {
               createError: this.taskCreateError,
               selectedTaskId: this.activeTaskId,
               sections: this.sections,
+              sectionsLoadError: this.sectionsLoadError,
               layout: this.activeViewLayout,
               onLayoutChange: (layout) => void this.handleViewLayoutChange(layout),
               onVisibleTaskIdsChange: (ids) => {
@@ -1085,6 +1088,7 @@ export class ShellWorkspaceRuntime {
               workspaceTimezone: this.workspaceSettings?.timezone,
               selectedTaskId: this.activeTaskId,
               sections: this.sections,
+              sectionsLoadError: this.sectionsLoadError,
               layout: this.activeViewLayout,
               onLayoutChange: (layout) => void this.handleViewLayoutChange(layout),
               onVisibleTaskIdsChange: (ids) => {
@@ -2146,6 +2150,8 @@ export class ShellWorkspaceRuntime {
     this.renamingViewTabId = null;
     this.renameViewTabDraft = "";
     this.sections = [];
+    this.sectionsLoadedFor = null;
+    this.sectionsLoadError = "";
     this.lastAppliedAsOfDate = "";
     this.visibleTaskIds = null;
     this.activeViewLayout = {};
@@ -2264,6 +2270,8 @@ export class ShellWorkspaceRuntime {
     this.lastAppliedAsOfDate = "";
     this.visibleTaskIds = null;
     this.sections = [];
+    this.sectionsLoadedFor = null;
+    this.sectionsLoadError = "";
     this.activeViewLayout = {};
     this.pendingLayoutSaves.clear();
     this.inFlightLayoutSave = null;
@@ -2556,8 +2564,16 @@ export class ShellWorkspaceRuntime {
               ? 1
               : 0,
       );
+      this.sectionsLoadedFor = projectId;
+      this.sectionsLoadError = "";
     } else {
-      this.sections = [];
+      if (this.sectionsLoadedFor !== projectId) {
+        this.sections = [];
+      }
+      this.sectionsLoadError =
+        !sectionsRes.ok && sectionsRes.status !== 404
+          ? translateApiError(this.host.i18n, sectionsRes.messageKey)
+          : "";
     }
 
     let shouldReload = false;

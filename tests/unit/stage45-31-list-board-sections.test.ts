@@ -918,6 +918,136 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     ]);
   });
 
+  it("preserves live task-creation draft across local rerenders, queues rapid mutations, and blocks section D&D on sectionsLoadError", async () => {
+    setupDom();
+    const project = makeProject("member");
+    const sections = makeSections();
+    const t1 = makeTask({
+      id: "tsk_00000000000000000000000001",
+      title: "Rapid task 1",
+      sectionId: SEC_1,
+      sortOrder: "a0",
+    });
+    const t2 = makeTask({
+      id: "tsk_00000000000000000000000002",
+      title: "Rapid task 2",
+      sectionId: SEC_1,
+      sortOrder: "a1",
+    });
+
+    let releaseFirstPatch!: () => void;
+    const firstPatchGate = new Promise<void>((resolve) => {
+      releaseFirstPatch = resolve;
+    });
+    const patchedTaskIds: string[] = [];
+    let patchCount = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (method === "PATCH" && url.includes("/api/v1/tasks/")) {
+          patchCount += 1;
+          const id = url.split("/api/v1/tasks/")[1] ?? "";
+          if (patchCount === 1) {
+            await firstPatchGate;
+          }
+          patchedTaskIds.push(id);
+          const task = id.includes("000001") ? t1 : t2;
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              task: { ...task, statusId: STS_DONE, completedAt: "2026-12-06T00:00:00.000Z", version: 2 },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ contractVersion: 1, projectId: PRJ_ID, members: [] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+
+    const onRefresh = vi.fn();
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+    mount.replaceChildren(
+      renderTaskListView({
+        project,
+        tasks: [t1, t2],
+        sections,
+        i18n: makeI18n("en"),
+        draftTitle: "",
+        draftStatusId: STS_TODO,
+        creating: false,
+        createError: "",
+        createNotice: "",
+        loadError: "",
+        highlightedTaskId: null,
+        selectedTaskId: null,
+        onRefresh,
+        onDraftChange: () => {},
+        onSubmitCreate: () => {},
+      }),
+    );
+
+    // Type into main task creation form, then trigger local rerender via row selection
+    const draftInput = mount.querySelector<HTMLInputElement>("[data-task-title-input]");
+    const draftStatus = mount.querySelector<HTMLSelectElement>("[data-task-status-select]");
+    draftInput!.value = "Draft before select";
+    draftInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    draftStatus!.value = STS_DONE;
+    draftStatus!.dispatchEvent(new Event("change", { bubbles: true }));
+
+    mount.querySelector<HTMLInputElement>(`[data-task-select="${t1.id}"]`)?.click();
+    expect(
+      mount.querySelector<HTMLInputElement>("[data-task-title-input]")?.value,
+    ).toBe("Draft before select");
+    expect(
+      mount.querySelector<HTMLSelectElement>("[data-task-status-select]")?.value,
+    ).toBe(STS_DONE);
+
+    // Click complete on two tasks before the first PATCH settles: both requests queue and commit
+    mount.querySelector<HTMLButtonElement>(`[data-task-complete-toggle="${t1.id}"]`)?.click();
+    mount.querySelector<HTMLButtonElement>(`[data-task-complete-toggle="${t2.id}"]`)?.click();
+    await Promise.resolve();
+    releaseFirstPatch();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(patchedTaskIds).toEqual([t1.id, t2.id]);
+    expect(onRefresh).toHaveBeenCalledTimes(2);
+
+    // Blocked sections mode renders alert and disables section D&D + section selectors
+    const blockedEl = renderTaskListView({
+      project,
+      tasks: [t1, t2],
+      sections: [],
+      sectionsLoadError: "Failed to load sections",
+      i18n: makeI18n("en"),
+      draftTitle: "",
+      draftStatusId: STS_TODO,
+      creating: false,
+      createError: "",
+      createNotice: "",
+      loadError: "",
+      highlightedTaskId: null,
+      selectedTaskId: null,
+      onDraftChange: () => {},
+      onSubmitCreate: () => {},
+    });
+    expect(blockedEl.querySelector("[data-sections-load-error]")?.textContent).toBe(
+      "Failed to load sections",
+    );
+    expect(
+      blockedEl.querySelector(`[data-task-row="${t1.id}"]`)?.getAttribute("draggable"),
+    ).toBeNull();
+    blockedEl.querySelector<HTMLInputElement>(`[data-task-select="${t1.id}"]`)?.click();
+    expect(
+      blockedEl.querySelector<HTMLSelectElement>("[data-bulk-section]")?.disabled,
+    ).toBe(true);
+  });
+
   it("defaults Board view to section columns, preserves failed quick-add drafts, and surfaces createError", async () => {
     setupDom();
     const sections = makeSections();
@@ -1650,5 +1780,104 @@ describe("Stage 4.5 PR 31: Shortcuts & i18n parity", () => {
       { layout: { groupBy: "due" }, expectedVersion: 2 },
     ]);
     expect(internals.activeViewLayout).toEqual({ groupBy: "due" });
+  });
+
+  it("retains last section snapshot on reload failure and surfaces sectionsLoadError", async () => {
+    setupDom();
+    const project = makeProject("member");
+    const otherPrjId = "prj_00000000000000000000000002" as ProjectId;
+    const otherProject: ProjectDto = {
+      ...project,
+      id: otherPrjId,
+      statuses: project.statuses.map((s) => ({ ...s, projectId: otherPrjId })),
+    };
+    const sections = makeSections();
+    let sectionsCall = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes(`/projects/${PRJ_ID}/sections`)) {
+          sectionsCall += 1;
+          if (sectionsCall === 1) {
+            return new Response(
+              JSON.stringify({ contractVersion: 1, sections }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              error: { code: "INTERNAL_ERROR", message: "Sections offline" },
+            }),
+            { status: 500, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.includes(`/projects/${otherPrjId}/sections`)) {
+          return new Response(
+            JSON.stringify({
+              error: { code: "INTERNAL_ERROR", message: "Initial sections failed" },
+            }),
+            { status: 500, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.includes("/tasks")) {
+          return new Response(
+            JSON.stringify({ contractVersion: 1, tasks: [] }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.includes("/views")) {
+          return new Response(
+            JSON.stringify({ contractVersion: 1, tabs: [] }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ error: { code: "NOT_FOUND", message: "none" } }),
+          { status: 404, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+
+    const runtime = new ShellWorkspaceRuntime({
+      isConnected: false,
+      authState: "authenticated",
+      i18n: makeI18n("en"),
+      sessionProfile: null,
+      refreshSession: vi.fn(),
+      ensureViewMessages: async () => {},
+      ensureMountNodes: () => null,
+    } as unknown as ConstructorParameters<typeof ShellWorkspaceRuntime>[0]);
+
+    const internals = runtime as unknown as {
+      activeWorkspaceId: WorkspaceId | null;
+      activeProjectId: ProjectId | null;
+      projects: ProjectDto[];
+      sections: ProjectSectionDto[];
+      sectionsLoadError: string;
+      activeView: string;
+      loadProjectData: (projectId: ProjectId) => Promise<void>;
+    };
+
+    internals.activeWorkspaceId = WS_ID;
+    internals.activeProjectId = PRJ_ID;
+    internals.projects = [project, otherProject];
+    internals.activeView = "list";
+
+    await internals.loadProjectData(PRJ_ID);
+    expect(internals.sections.map((s) => s.id)).toEqual([SEC_1, SEC_2]);
+    expect(internals.sectionsLoadError).toBe("");
+
+    // Reload fails: retains last good section snapshot and records sectionsLoadError
+    await internals.loadProjectData(PRJ_ID);
+    expect(internals.sections.map((s) => s.id)).toEqual([SEC_1, SEC_2]);
+    expect(internals.sectionsLoadError).not.toBe("");
+
+    // Switching to another project with initial failure resets sections to [] and surfaces error
+    internals.activeProjectId = otherPrjId;
+    await internals.loadProjectData(otherPrjId);
+    expect(internals.sections).toEqual([]);
+    expect(internals.sectionsLoadError).not.toBe("");
   });
 });
