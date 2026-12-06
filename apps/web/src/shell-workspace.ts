@@ -166,6 +166,8 @@ export class ShellWorkspaceRuntime {
   private sectionsLoadedFor: ProjectId | null = null;
   private sectionsLoadError = "";
   private readonly sectionCache = new Map<ProjectId, ProjectSectionDto[]>();
+  private readonly sectionLoadGen = new Map<ProjectId, number>();
+  private globalSectionEpoch = 0;
   private activeViewLayout: ProjectViewLayoutDto = {};
   private layoutSaveLoopId = 0;
   private nextLayoutSaveLoopId = 0;
@@ -290,9 +292,9 @@ export class ShellWorkspaceRuntime {
               ? (event.projectId as ProjectId)
               : null;
           if (eventProjectId) {
-            this.sectionCache.delete(eventProjectId);
+            this.invalidateSectionCache(eventProjectId);
           } else {
-            this.sectionCache.clear();
+            this.invalidateSectionCache();
           }
           this.taskPane?.refreshSections?.(true);
         }
@@ -312,7 +314,7 @@ export class ShellWorkspaceRuntime {
           : undefined;
       },
       onResync: () => {
-        this.sectionCache.clear();
+        this.invalidateSectionCache();
         this.taskPane?.refreshSections?.(true);
         void this.taskPane?.syncFromServer();
       },
@@ -1777,29 +1779,21 @@ export class ShellWorkspaceRuntime {
         if (!wsId || !this.projects.some((item) => item.id === pid)) {
           throw new Error("Project sections unavailable");
         }
+        const sectionToken = this.beginSectionLoad(pid);
         const res = await listProjectSections(pid);
         if (
           this.activeWorkspaceId !== wsId ||
-          !this.projects.some((item) => item.id === pid)
+          !this.projects.some((item) => item.id === pid) ||
+          !this.isCurrentSectionLoad(pid, sectionToken)
         ) {
-          throw new Error("Project context changed");
+          throw new Error("Superseded section request");
         }
         if (!res.ok || !Array.isArray(res.data?.sections)) {
           throw new Error(
             res.ok ? "Invalid sections response" : res.messageKey,
           );
         }
-        const sorted = [...res.data.sections].sort((a, b) =>
-          a.sortOrder !== b.sortOrder
-            ? a.sortOrder < b.sortOrder
-              ? -1
-              : 1
-            : a.id < b.id
-              ? -1
-              : a.id > b.id
-                ? 1
-                : 0,
-        );
+        const sorted = this.sortProjectSections(res.data.sections);
         this.sectionCache.set(pid, sorted);
         if (pid === this.sectionsLoadedFor || pid === this.activeProjectId) {
           this.sections = sorted;
@@ -2258,7 +2252,7 @@ export class ShellWorkspaceRuntime {
     this.sections = [];
     this.sectionsLoadedFor = null;
     this.sectionsLoadError = "";
-    this.sectionCache.clear();
+    this.invalidateSectionCache();
     this.lastAppliedAsOfDate = "";
     this.visibleTaskIds = null;
     this.activeViewLayout = {};
@@ -2381,7 +2375,7 @@ export class ShellWorkspaceRuntime {
     this.sections = [];
     this.sectionsLoadedFor = null;
     this.sectionsLoadError = "";
-    this.sectionCache.clear();
+    this.invalidateSectionCache();
     this.activeViewLayout = {};
     this.layoutSaveLoopId = 0;
     this.pendingLayoutSaves.clear();
@@ -2647,6 +2641,7 @@ export class ShellWorkspaceRuntime {
       this.viewTabsLoading = true;
       this.viewTabsError = "";
     }
+    const sectionToken = this.beginSectionLoad(projectId);
 
     const [tasksRes, devRes, tabsRes, sectionsRes] = await Promise.all([
       listProjectTasks(projectId, useFilter ? this.taskFilters : undefined),
@@ -2663,30 +2658,22 @@ export class ShellWorkspaceRuntime {
       return;
     }
 
-    if (sectionsRes.ok && Array.isArray(sectionsRes.data?.sections)) {
-      this.sections = [...sectionsRes.data.sections].sort((a, b) =>
-        a.sortOrder !== b.sortOrder
-          ? a.sortOrder < b.sortOrder
-            ? -1
-            : 1
-          : a.id < b.id
-            ? -1
-            : a.id > b.id
-              ? 1
-              : 0,
-      );
-      this.sectionsLoadedFor = projectId;
-      this.sectionsLoadError = "";
-      this.sectionCache.set(projectId, this.sections);
-      this.taskPane?.refreshSections?.();
-    } else {
-      if (this.sectionsLoadedFor !== projectId) {
-        this.sections = [];
+    if (this.isCurrentSectionLoad(projectId, sectionToken)) {
+      if (sectionsRes.ok && Array.isArray(sectionsRes.data?.sections)) {
+        this.sections = this.sortProjectSections(sectionsRes.data.sections);
+        this.sectionsLoadedFor = projectId;
+        this.sectionsLoadError = "";
+        this.sectionCache.set(projectId, this.sections);
+        this.taskPane?.refreshSections?.();
+      } else {
+        if (this.sectionsLoadedFor !== projectId) {
+          this.sections = [];
+        }
+        this.sectionsLoadError =
+          !sectionsRes.ok && sectionsRes.status !== 404
+            ? translateApiError(this.host.i18n, sectionsRes.messageKey)
+            : "";
       }
-      this.sectionsLoadError =
-        !sectionsRes.ok && sectionsRes.status !== 404
-          ? translateApiError(this.host.i18n, sectionsRes.messageKey)
-          : "";
     }
 
     let shouldReload = false;
@@ -3692,6 +3679,55 @@ export class ShellWorkspaceRuntime {
       if (typeof dialog.showModal === "function") dialog.showModal();
       else dialog.setAttribute("open", "");
     }
+  }
+
+  private invalidateSectionCache(projectId?: ProjectId): void {
+    if (projectId) {
+      this.sectionCache.delete(projectId);
+      this.sectionLoadGen.set(
+        projectId,
+        (this.sectionLoadGen.get(projectId) ?? 0) + 1,
+      );
+      return;
+    }
+    this.sectionCache.clear();
+    this.globalSectionEpoch += 1;
+    this.sectionLoadGen.clear();
+  }
+
+  private beginSectionLoad(projectId: ProjectId): {
+    epoch: number;
+    gen: number;
+  } {
+    const gen = (this.sectionLoadGen.get(projectId) ?? 0) + 1;
+    this.sectionLoadGen.set(projectId, gen);
+    return { epoch: this.globalSectionEpoch, gen };
+  }
+
+  private isCurrentSectionLoad(
+    projectId: ProjectId,
+    token: { epoch: number; gen: number },
+  ): boolean {
+    return (
+      this.globalSectionEpoch === token.epoch &&
+      this.sectionLoadGen.get(projectId) === token.gen
+    );
+  }
+
+  private sortProjectSections(
+    sections: readonly ProjectSectionDto[],
+  ): ProjectSectionDto[] {
+    return [...sections].sort((a, b) =>
+      a.sortOrder !== b.sortOrder
+        ? a.sortOrder < b.sortOrder
+          ? -1
+          : 1
+        : a.id < b.id
+          ? -1
+          : a.id > b.id
+            ? 1
+            : 0,
+    );
   }
 
   private routeKind(): "consent" | "invite" | "" {

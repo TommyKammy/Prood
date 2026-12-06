@@ -936,7 +936,10 @@ export class TaskPaneController {
     const seq = ++this.sectionsLoadSeq;
     void loader(projectId, force).then(
       () => {
-        if (this.sectionsLoadingFor === projectId) {
+        if (
+          seq === this.sectionsLoadSeq &&
+          this.sectionsLoadingFor === projectId
+        ) {
           this.sectionsLoadingFor = null;
         }
         if (
@@ -950,7 +953,10 @@ export class TaskPaneController {
         this.refreshSections();
       },
       () => {
-        if (this.sectionsLoadingFor === projectId) {
+        if (
+          seq === this.sectionsLoadSeq &&
+          this.sectionsLoadingFor === projectId
+        ) {
           this.sectionsLoadingFor = null;
         }
       },

@@ -5373,4 +5373,180 @@ describe("@prood/web authenticated invitation acceptance", () => {
         OriginalEventSource;
     }
   });
+
+  it("ignores superseded section responses after SSE invalidation (4818676595)", async () => {
+    const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(1));
+    const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(2));
+    const projA = generateEntityId("prj", 1_795_000_000_000, new Uint8Array(10).fill(3));
+    const projB = generateEntityId("prj", 1_795_000_000_000, new Uint8Array(10).fill(4));
+    const statusA = generateEntityId("sts", 1_795_000_000_000, new Uint8Array(10).fill(5));
+    const statusB = generateEntityId("sts", 1_795_000_000_000, new Uint8Array(10).fill(6));
+    const secB = generateEntityId("sec", 1_795_000_000_000, new Uint8Array(10).fill(7));
+    const projectA = makeProject(wksA, projA, statusA, "Project Alpha");
+    const projectB = makeProject(wksA, projB, statusB, "Project Beta");
+    const taskB = makeTask(wksA, projB, statusB, 91, "Beta Cross-Project Task");
+
+    const staleSection = {
+      id: secB,
+      workspaceId: wksA,
+      projectId: projB,
+      name: "Stale Beta Section",
+      sortOrder: "a",
+      version: 1,
+      createdBy: userId,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    };
+    const freshSection = {
+      ...staleSection,
+      name: "Fresh Beta Section",
+      version: 2,
+    };
+
+    const listeners = new Map<string, Array<(event: { data: string; lastEventId?: string }) => void>>();
+    const OriginalEventSource = (globalThis as unknown as { EventSource?: unknown }).EventSource;
+    class FakeEventSource {
+      readyState = 1;
+      constructor(public readonly url: string) {}
+      addEventListener(type: string, cb: (event: { data: string; lastEventId?: string }) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(cb);
+        listeners.set(type, list);
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
+
+    let resolveStaleSections!: (res: Response) => void;
+    const staleSectionsDeferred = new Promise<Response>((resolve) => {
+      resolveStaleSections = resolve;
+    });
+    let projBSectionCalls = 0;
+
+    try {
+      const { doc, shell } = await mountMockedShell(async (path) => {
+        if (path === "/api/v1/me") {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            user: { id: userId, email: "alice@example.com", displayName: "Alice" },
+            memberships: [
+              {
+                membershipId: makeMembershipId(191),
+                workspaceId: wksA,
+                workspaceSlug: "ws-a",
+                workspaceName: "WS A",
+                role: "admin",
+              },
+            ],
+          } satisfies MeResponse);
+        }
+        if (path === `/api/v1/workspaces/${wksA}/projects`) {
+          return jsonResponse({ contractVersion: CONTRACT_VERSION, projects: [projectA, projectB] });
+        }
+        if (path === `/api/v1/workspaces/${wksA}/settings`) {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            settings: {
+              workspaceId: wksA,
+              defaultLocale: "en",
+              devProjectsEnabled: false,
+              timezone: "UTC",
+              updatedAt: "2026-11-28T12:00:00.000Z",
+            } satisfies WorkspaceSettingsDto,
+          });
+        }
+        if (path === `/api/v1/projects/${projA}/tasks`) {
+          return jsonResponse({ contractVersion: CONTRACT_VERSION, tasks: [] });
+        }
+        if (path === `/api/v1/projects/${projA}/sections`) {
+          return jsonResponse({ contractVersion: CONTRACT_VERSION, sections: [] });
+        }
+        if (path === `/api/v1/projects/${projB}/sections`) {
+          projBSectionCalls += 1;
+          if (projBSectionCalls === 1) {
+            return staleSectionsDeferred;
+          }
+          return jsonResponse({ contractVersion: CONTRACT_VERSION, sections: [freshSection] });
+        }
+        if (path === `/api/v1/tasks/${taskB.id}`) {
+          return jsonResponse({ contractVersion: CONTRACT_VERSION, task: taskB });
+        }
+        if (path.endsWith("/members")) {
+          return jsonResponse({ contractVersion: CONTRACT_VERSION, members: [] });
+        }
+        if (path.endsWith("/dev-settings")) {
+          return jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            allowed: false,
+            canManage: true,
+            dev: null,
+            statuses: path.includes(projA) ? projectA.statuses : projectB.statuses,
+          } satisfies ProjectDevSettingsResponse);
+        }
+        throw new Error(`Unexpected request: GET ${path}`);
+      });
+
+      await waitForCondition(
+        () => shell.getActiveProjectId() === projA && (listeners.get("change")?.length ?? 0) > 0,
+        "initial project and SSE listener ready",
+      );
+
+      await shell.openTaskPane(taskB.id);
+      await waitForCondition(
+        () => projBSectionCalls === 1 && doc.querySelector("[data-task-pane-section]") !== null,
+        "initial sections request in flight for non-active project",
+      );
+
+      for (const listener of listeners.get("change") ?? []) {
+        listener({
+          lastEventId: "1:1",
+          data: JSON.stringify({
+            cursor: "1:1",
+            workspaceId: wksA,
+            projectId: projB,
+            eventType: "project.section.updated",
+            targetType: "project_section",
+            targetId: secB,
+          }),
+        });
+      }
+
+      await waitForCondition(
+        () =>
+          projBSectionCalls >= 2 &&
+          doc.querySelector("[data-task-pane-section]")?.textContent?.includes("Fresh Beta Section") === true,
+        "forced reload populated fresh section",
+      );
+
+      // Superseded initial response resolves after forced reload; must not overwrite cache or UI.
+      resolveStaleSections(
+        jsonResponse({ contractVersion: CONTRACT_VERSION, sections: [staleSection] }),
+      );
+      await flushUiTicks(8);
+      const callsBeforeReopen = projBSectionCalls;
+
+      expect(doc.querySelector("[data-task-pane-section]")?.textContent).toContain("Fresh Beta Section");
+      expect(doc.querySelector("[data-task-pane-section]")?.textContent).not.toContain("Stale Beta Section");
+
+      // Reopening the pane reuses the uncorrupted cache without extra fetches.
+      doc.querySelector<HTMLButtonElement>("[data-task-pane-close]")!.click();
+      await waitForCondition(
+        () => doc.querySelector("[data-task-pane]") === null,
+        "task pane closed",
+      );
+      await shell.openTaskPane(taskB.id);
+      await waitForCondition(
+        () => doc.querySelector("[data-task-pane-section]") !== null,
+        "task pane reopened",
+      );
+      expect(projBSectionCalls).toBe(callsBeforeReopen);
+      expect(doc.querySelector("[data-task-pane-section]")?.textContent).toContain("Fresh Beta Section");
+      expect(doc.querySelector("[data-task-pane-section]")?.textContent).not.toContain("Stale Beta Section");
+    } finally {
+      (globalThis as unknown as { EventSource: unknown }).EventSource =
+        OriginalEventSource;
+    }
+  });
 });
