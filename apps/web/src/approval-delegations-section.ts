@@ -9,6 +9,7 @@ import type {
 } from "@prood/contracts";
 import type { ApprovalDelegationId, UserId, WorkspaceId } from "@prood/domain";
 import { listWorkspaceMembers } from "./admin-api.js";
+import { ADMIN_SETTINGS_REFRESH_EVENT } from "./admin-settings-section.js";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 import { translateApiError } from "./i18n/messages.js";
@@ -156,25 +157,21 @@ class ApprovalDelegationsSection {
     return this.i18n.t(key, params);
   }
 
+  matchesScope(options: ApprovalDelegationsSectionOptions): boolean {
+    return (
+      this.options.workspaceId === options.workspaceId &&
+      (this.options.userId ?? "") === (options.userId ?? "")
+    );
+  }
+
+  refresh(): void {
+    void this.load(true);
+  }
+
   update(next: ApprovalDelegationsSectionOptions): void {
-    const scopeChanged =
-      next.workspaceId !== this.options.workspaceId ||
-      next.userId !== this.options.userId;
     const localeChanged = next.i18n.getLocale() !== this.renderedLocale;
     this.options = next;
     this.i18n = next.i18n;
-    if (scopeChanged) {
-      this.error = "";
-      this.notice = "";
-      this.granted = [];
-      this.received = [];
-      this.members = [];
-      this.toUserIdDraft = "";
-      this.loading = true;
-      this.render();
-      void this.load();
-      return;
-    }
     if (localeChanged) {
       this.renderedLocale = next.i18n.getLocale();
       this.render();
@@ -548,15 +545,31 @@ class ApprovalDelegationsSection {
   }
 }
 
-let cachedDelegationsSection: ApprovalDelegationsSection | null = null;
+const cachedDelegationsSections = new WeakMap<
+  Document,
+  ApprovalDelegationsSection
+>();
+const listeningDelegationDocs = new WeakSet<Document>();
 
 export function renderApprovalDelegationsSection(
   options: ApprovalDelegationsSectionOptions,
 ): HTMLElement {
-  if (!cachedDelegationsSection) {
-    cachedDelegationsSection = new ApprovalDelegationsSection(options);
-  } else {
-    cachedDelegationsSection.update(options);
+  const doc = typeof document !== "undefined" ? document : null;
+  if (!doc) {
+    return new ApprovalDelegationsSection(options).root;
   }
-  return cachedDelegationsSection.root;
+  if (!listeningDelegationDocs.has(doc)) {
+    listeningDelegationDocs.add(doc);
+    doc.addEventListener(ADMIN_SETTINGS_REFRESH_EVENT, () => {
+      cachedDelegationsSections.get(doc)?.refresh();
+    });
+  }
+  const existing = cachedDelegationsSections.get(doc);
+  if (existing && existing.matchesScope(options)) {
+    existing.update(options);
+    return existing.root;
+  }
+  const next = new ApprovalDelegationsSection(options);
+  cachedDelegationsSections.set(doc, next);
+  return next.root;
 }

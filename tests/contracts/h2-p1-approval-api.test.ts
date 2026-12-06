@@ -396,6 +396,37 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
         })
       ).status,
     ).toBe(400);
+    // Out-of-JS-Date-range numeric timestamps must be rejected before persistence
+    expect(
+      (
+        await authedFetch(app, app.scene.approver, delPath, {
+          method: "POST",
+          body: {
+            toUserId: app.scene.member,
+            startsAt: 8_640_000_000_000_001,
+            endsAt: 8_640_000_000_000_002,
+          },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await authedFetch(app, app.scene.approver, delPath, {
+          method: "POST",
+          body: {
+            toUserId: app.scene.member,
+            startsAt: -8_640_000_000_000_001,
+            endsAt: -8_640_000_000_000_000,
+          },
+        })
+      ).status,
+    ).toBe(400);
+    const listAfterInvalid = await authedFetch(app, app.scene.approver, delPath);
+    expect(listAfterInvalid.status).toBe(200);
+    const emptyList =
+      (await listAfterInvalid.json()) as ListApprovalDelegationsResponse;
+    expect(emptyList.granted).toHaveLength(0);
+    expect(emptyList.received).toHaveLength(0);
 
     // Create delegation (201) + idempotent replay (200) + conflict (409)
     const createRes = await authedFetch(app, app.scene.approver, delPath, {

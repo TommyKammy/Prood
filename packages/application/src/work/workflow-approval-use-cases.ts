@@ -116,11 +116,14 @@ export const APPROVAL_DELEGATION_CREATED_EVENT_TYPE =
 export const APPROVAL_DELEGATION_REVOKED_EVENT_TYPE =
   "approval.delegation.revoked";
 const MAX_HTTP_DELEGATION_MS = 365 * 86_400_000;
+const MAX_JS_DATE_MS = 8_640_000_000_000_000;
 const MAX_REASSIGN_REASON_LENGTH = 500;
 
 function parseDelegationTimestampMs(value: unknown): number | null {
   if (typeof value === "number") {
-    return Number.isSafeInteger(value) ? value : null;
+    return Number.isSafeInteger(value) && Math.abs(value) <= MAX_JS_DATE_MS
+      ? value
+      : null;
   }
   if (typeof value === "string") {
     const trimmed = value.trim();
@@ -128,7 +131,9 @@ function parseDelegationTimestampMs(value: unknown): number | null {
       return null;
     }
     const parsed = Date.parse(trimmed);
-    return Number.isFinite(parsed) && Number.isSafeInteger(parsed)
+    return Number.isFinite(parsed) &&
+      Number.isSafeInteger(parsed) &&
+      Math.abs(parsed) <= MAX_JS_DATE_MS
       ? parsed
       : null;
   }

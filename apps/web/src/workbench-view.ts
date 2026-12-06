@@ -83,6 +83,20 @@ export function renderWorkbenchView(options: WorkbenchViewOptions): HTMLElement 
   return controller.element;
 }
 
+/** Returns true when a cached controller already matches the requested workbench scope. */
+export function hasWorkbenchView(
+  mode: WorkbenchViewMode,
+  workspaceId: WorkspaceId,
+  userId?: string | null,
+): boolean {
+  return controller !== null && controllerKey === `${userId ?? ""}:${mode}:${workspaceId}`;
+}
+
+/** Triggers a silent background refresh on the active cached workbench controller. */
+export function refreshWorkbenchView(): void {
+  controller?.refresh();
+}
+
 /** Disposes the cached workbench controller (workspace/session teardown). */
 export function destroyWorkbenchView(): void {
   controller?.destroy();

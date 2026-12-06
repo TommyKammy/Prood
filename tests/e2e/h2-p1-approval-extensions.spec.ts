@@ -192,37 +192,54 @@ test("H2-P1 E2E: approver sets delegation in Settings, delegate approves in Inbo
     const settingsUrl = `/?workspace=${encodeURIComponent(app.scene.tenantId)}&view=settings`;
     const nowMs = app.host.clock.now();
 
-    // 1. Approver creates delegation to member in Settings
-    const approverCtx = await openAuthedPage(browser, app, app.scene.approver);
-    try {
-      await approverCtx.page.goto(settingsUrl);
-      const section = approverCtx.page.locator(
-        "[data-approval-delegations-section]",
-      );
-      await expect(section).toBeVisible();
-      await section
-        .locator("[data-delegation-to]")
-        .selectOption(app.scene.member);
-      await section
-        .locator("[data-delegation-starts]")
-        .fill(toDateTimeLocal(nowMs - 60 * 60_000));
-      await section
-        .locator("[data-delegation-ends]")
-        .fill(toDateTimeLocal(nowMs + 24 * 60 * 60_000));
-      await section.locator("[data-delegation-submit]").click();
-
-      await expect(section).toContainText("Approval delegation saved.");
-      await expect(
-        section.locator("[data-delegations-granted] tr[data-delegation-row]"),
-      ).toHaveCount(1);
-    } finally {
-      await approverCtx.close();
-    }
-
-    // 2. Member opens Inbox, sees delegation badge, approves on behalf of approver
+    // 0. Member visits Settings before delegation exists, then navigates away to Inbox
     const memberCtx = await openAuthedPage(browser, app, app.scene.member);
     try {
-      await memberCtx.page.goto(app.urls.inbox);
+      await memberCtx.page.goto(settingsUrl);
+      const memberSection = memberCtx.page.locator(
+        "[data-approval-delegations-section]",
+      );
+      await expect(memberSection).toBeVisible();
+      await expect(
+        memberSection.locator("[data-delegations-received] tr[data-delegation-row]"),
+      ).toHaveCount(0);
+      await memberCtx.page.locator('[data-nav-view="inbox"]').click();
+
+      // 1. Approver creates delegation to member in Settings
+      const approverCtx = await openAuthedPage(browser, app, app.scene.approver);
+      try {
+        await approverCtx.page.goto(settingsUrl);
+        const section = approverCtx.page.locator(
+          "[data-approval-delegations-section]",
+        );
+        await expect(section).toBeVisible();
+        await section
+          .locator("[data-delegation-to]")
+          .selectOption(app.scene.member);
+        await section
+          .locator("[data-delegation-starts]")
+          .fill(toDateTimeLocal(nowMs - 60 * 60_000));
+        await section
+          .locator("[data-delegation-ends]")
+          .fill(toDateTimeLocal(nowMs + 24 * 60 * 60_000));
+        await section.locator("[data-delegation-submit]").click();
+
+        await expect(section).toContainText("Approval delegation saved.");
+        await expect(
+          section.locator("[data-delegations-granted] tr[data-delegation-row]"),
+        ).toHaveCount(1);
+      } finally {
+        await approverCtx.close();
+      }
+
+      // 1b. Member returns to Settings (same session, no reload) and sees refreshed received delegation
+      await memberCtx.page.locator('[data-nav-view="settings"]').click();
+      await expect(
+        memberSection.locator("[data-delegations-received] tr[data-delegation-row]"),
+      ).toHaveCount(1);
+
+      // 2. Member switches to Inbox, sees delegation badge, approves on behalf of approver
+      await memberCtx.page.locator('[data-nav-view="inbox"]').click();
       const card = memberCtx.page.locator(
         `li[data-approval-request-id="${requestId}"][data-approval-on-behalf-of="${app.scene.approver}"]`,
       );
