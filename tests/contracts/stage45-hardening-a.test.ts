@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createRealtimeHub,
+  createRealtimeUseCases,
   createSystemIdGenerator,
   createWorkUseCases,
 } from "@prood/application";
@@ -80,6 +81,7 @@ interface Harness {
   db: KyselyBackedDatabaseClient;
   app: ReturnType<typeof createApp>;
   work: ReturnType<typeof createWorkUseCases>;
+  realtime: ReturnType<typeof createRealtimeUseCases>;
   clock: { now: () => Date; set: (iso: string) => void };
   close(): Promise<void>;
 }
@@ -157,12 +159,18 @@ async function createHarness(options?: {
     clock,
     realtimeHub,
   });
+  const realtime = createRealtimeUseCases({
+    uow: db.uow,
+    idGenerator,
+    clock,
+  });
 
   const harness: Harness = {
     driver,
     db,
     app,
     work,
+    realtime,
     clock,
     async close() {
       await db.close();
@@ -584,8 +592,14 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
           sectionId: sec.id,
         })
       ).data.task;
-      const delTaskRes = await api(h, owner.jar, "DELETE", `/api/v1/tasks/${task.id}`);
+      const delTaskRes = await api(
+        h,
+        owner.jar,
+        "DELETE",
+        `/api/v1/tasks/${task.id}`,
+      );
       expect(delTaskRes.status).toBe(200);
+      const deletedVersion = task.version + 1;
 
       const [restoreRes, delSecRes] = await Promise.all([
         h.work.restoreTrashItem(actor, wsId, "task", task.id),
@@ -614,12 +628,54 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       const delPayload = JSON.parse(delOutbox.payload_json) as {
         reassignedTaskCount: number;
       };
-      // If deleteProjectSection ran AFTER restoreTrashItem commit, reassignSectionForProject
-      // bumped version once more after task.restored; otherwise restore cleared stale sectionId itself.
-      expect(payload.taskVersion).toBe(
-        live.data.task.version - (delPayload.reassignedTaskCount > 0 ? 1 : 0),
-      );
+      // Both transactions serialize on lockForTaskWrite(prj.id), so both version bumps
+      // are preserved regardless of lock order (no lost update, no deadlock):
+      // - If restoreTrashItem acquired first: task.restored is deletedVersion + 1, then reassign -> +2.
+      // - If deleteProjectSection acquired first: reassign cleared trashed task (+1), then restore -> +2.
+      expect(delPayload.reassignedTaskCount).toBe(1);
+      expect(live.data.task.version).toBe(deletedVersion + 2);
+      expect([deletedVersion + 1, live.data.task.version]).toContain(payload.taskVersion);
     }
+
+    // Deterministic sequential verification when deleteProjectSection commits first:
+    const seqSec = (
+      await api<ProjectSectionResponse>(
+        h,
+        owner.jar,
+        "POST",
+        `/api/v1/projects/${prj.id}/sections`,
+        { name: "Lock Sec Sequential" },
+      )
+    ).data.section;
+    const seqTask = (
+      await api<TaskResponse>(h, owner.jar, "POST", `/api/v1/projects/${prj.id}/tasks`, {
+        title: "Trash Lock Task Sequential",
+        sectionId: seqSec.id,
+      })
+    ).data.task;
+    const seqDelTaskRes = await api(
+      h,
+      owner.jar,
+      "DELETE",
+      `/api/v1/tasks/${seqTask.id}`,
+    );
+    expect(seqDelTaskRes.status).toBe(200);
+    const seqDelSecRes = await h.work.deleteProjectSection(actor, prj.id, seqSec.id);
+    expect(seqDelSecRes.ok).toBe(true);
+    const seqRestoreRes = await h.work.restoreTrashItem(actor, wsId, "task", seqTask.id);
+    expect(seqRestoreRes.ok).toBe(true);
+    const seqLive = await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${seqTask.id}`);
+    expect(seqLive.status).toBe(200);
+    expect(seqLive.data.task.sectionId).toBeNull();
+    const seqOutbox = await h.db.kysely
+      .selectFrom("outbox_events")
+      .selectAll()
+      .where("event_type", "=", "task.restored")
+      .where("target_id", "=", seqTask.id)
+      .executeTakeFirstOrThrow();
+    expect(
+      (JSON.parse(seqOutbox.payload_json) as { taskVersion: number }).taskVersion,
+    ).toBe(seqLive.data.task.version);
   });
 
   it("H-4: inherits parent sectionId on subtask create and propagates parent section updates to same-project descendants only", async () => {
@@ -682,23 +738,77 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       .where("id", "=", crossChild.id)
       .execute();
 
+    // Subscribe to realtime events for Project A to verify propagated descendants emit updates
+    const rtOpen = await h.realtime.openSubscription(actorForUser(owner.userId), wsId, {
+      projectId: prjA.id,
+    });
+    expect(rtOpen.ok).toBe(true);
+    if (!rtOpen.ok) throw new Error("Realtime subscription failed to open");
+    let rtCursor = rtOpen.parsedCursor;
+
+    async function drainProjectARealtimeUpdates() {
+      const updates: Array<{
+        taskId: string;
+        version: number;
+        sectionId: string | null;
+      }> = [];
+      for (let i = 0; i < 5; i += 1) {
+        const poll = await h.realtime.pollSubscription(actorForUser(owner.userId), wsId, rtCursor, {
+          projectId: prjA.id,
+          limit: 50,
+        });
+        expect(poll.status).toBe("ok");
+        if (poll.status !== "ok") break;
+        rtCursor = poll.nextCursor;
+        for (const item of poll.items) {
+          if (
+            item.eventType === "task.updated" &&
+            item.taskId !== undefined &&
+            item.version !== undefined &&
+            item.task !== undefined
+          ) {
+            updates.push({
+              taskId: item.taskId,
+              version: item.version,
+              sectionId: item.task.sectionId,
+            });
+          }
+        }
+        if (poll.items.length === 0) break;
+      }
+      return updates;
+    }
+
     // 3. updateTask on parent propagates to same-project descendants (and leaves crossChild intact)
     const patchParent = await api<TaskResponse>(h, owner.jar, "PATCH", `/api/v1/tasks/${parent.id}`, {
       sectionId: secA2.id,
       expectedVersion: parent.version,
     });
     expect(patchParent.status).toBe(200);
-    expect(
-      (await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${child.id}`)).data.task.sectionId,
-    ).toBe(secA2.id);
-    expect(
-      (await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${grandchild.id}`)).data.task
-        .sectionId,
-    ).toBe(secA2.id);
+    const childAfterPatch = (
+      await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${child.id}`)
+    ).data.task;
+    const grandchildAfterPatch = (
+      await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${grandchild.id}`)
+    ).data.task;
+    expect(childAfterPatch.sectionId).toBe(secA2.id);
+    expect(grandchildAfterPatch.sectionId).toBe(secA2.id);
     expect(
       (await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${crossChild.id}`)).data.task
         .sectionId,
     ).toBe(secB1.id);
+    const patchEvents = await drainProjectARealtimeUpdates();
+    expect(patchEvents).toContainEqual({
+      taskId: child.id,
+      version: childAfterPatch.version,
+      sectionId: secA2.id,
+    });
+    expect(patchEvents).toContainEqual({
+      taskId: grandchild.id,
+      version: grandchildAfterPatch.version,
+      sectionId: secA2.id,
+    });
+    expect(patchEvents.some((e) => e.taskId === crossChild.id)).toBe(false);
 
     // 4. reorderTask with sectionId propagates to same-project descendants
     const topOther = (
@@ -715,13 +825,25 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       { beforeTaskId: topOther.id, afterTaskId: null, sectionId: secA1.id },
     );
     expect(reorderRes.status).toBe(200);
-    expect(
-      (await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${child.id}`)).data.task.sectionId,
-    ).toBe(secA1.id);
-    expect(
-      (await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${grandchild.id}`)).data.task
-        .sectionId,
-    ).toBe(secA1.id);
+    const childAfterReorder = (
+      await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${child.id}`)
+    ).data.task;
+    const grandchildAfterReorder = (
+      await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${grandchild.id}`)
+    ).data.task;
+    expect(childAfterReorder.sectionId).toBe(secA1.id);
+    expect(grandchildAfterReorder.sectionId).toBe(secA1.id);
+    const reorderEvents = await drainProjectARealtimeUpdates();
+    expect(reorderEvents).toContainEqual({
+      taskId: child.id,
+      version: childAfterReorder.version,
+      sectionId: secA1.id,
+    });
+    expect(reorderEvents).toContainEqual({
+      taskId: grandchild.id,
+      version: grandchildAfterReorder.version,
+      sectionId: secA1.id,
+    });
 
     // 5. bulkEditTasks setSection on parent propagates to same-project descendants
     const bulkSecRes = await api<BulkTaskEditResponse>(
@@ -732,17 +854,30 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       { action: "setSection", taskIds: [parent.id], sectionId: secA2.id },
     );
     expect(bulkSecRes.status).toBe(200);
-    expect(
-      (await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${child.id}`)).data.task.sectionId,
-    ).toBe(secA2.id);
-    expect(
-      (await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${grandchild.id}`)).data.task
-        .sectionId,
-    ).toBe(secA2.id);
+    const childAfterBulk = (
+      await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${child.id}`)
+    ).data.task;
+    const grandchildAfterBulk = (
+      await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${grandchild.id}`)
+    ).data.task;
+    expect(childAfterBulk.sectionId).toBe(secA2.id);
+    expect(grandchildAfterBulk.sectionId).toBe(secA2.id);
     expect(
       (await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${crossChild.id}`)).data.task
         .sectionId,
     ).toBe(secB1.id);
+    const bulkEvents = await drainProjectARealtimeUpdates();
+    expect(bulkEvents).toContainEqual({
+      taskId: child.id,
+      version: childAfterBulk.version,
+      sectionId: secA2.id,
+    });
+    expect(bulkEvents).toContainEqual({
+      taskId: grandchild.id,
+      version: grandchildAfterBulk.version,
+      sectionId: secA2.id,
+    });
+    expect(bulkEvents.some((e) => e.taskId === crossChild.id)).toBe(false);
   });
 
   it("M-1 (.strict() MCP) & L-1 (>100 filter tokens / >4096B filter_json): rejects oversized or unknown-key payloads", async () => {

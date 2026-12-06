@@ -98,6 +98,37 @@ export function createTaskUseCases(
     insertTaskAndIssueKeyInTx,
   } = issueKeyHelpers;
 
+  async function appendPropagatedSectionOutboxInTx(
+    repos: TransactionRepositories,
+    params: {
+      workspaceId: WorkspaceId;
+      projectId: ProjectId;
+      actor: AuditActorContext;
+      propagated: ReadonlyArray<{ taskId: TaskPublicId; taskVersion: number }>;
+      sectionId: SectionId | null;
+    },
+  ): Promise<void> {
+    for (const item of params.propagated) {
+      await appendOutbox(repos, {
+        workspaceId: params.workspaceId,
+        projectId: params.projectId,
+        eventType: "task.updated",
+        action: "task.update",
+        outcome: "succeeded",
+        actor: params.actor,
+        targetType: "task",
+        targetId: item.taskId,
+        reasonCode: null,
+        payload: {
+          taskId: item.taskId,
+          taskVersion: item.taskVersion,
+          projectId: params.projectId,
+          changes: { sectionId: params.sectionId },
+        },
+      });
+    }
+  }
+
   async function searchWorkspaceInTx(
     repos: TransactionRepositories,
     actor: AuditActorContext,
@@ -1484,6 +1515,10 @@ export function createTaskUseCases(
           return fail(404, "NOT_FOUND", "error.notFound");
         }
 
+        let propagatedSectionDescendants: Array<{
+          taskId: TaskPublicId;
+          taskVersion: number;
+        }> = [];
         if (isMovingProject) {
           const { movingInheritedDescendants, detachChildIds } =
             await partitionMovingSubtreeInTx(
@@ -1524,13 +1559,14 @@ export function createTaskUseCases(
           resolvedSectionId !== undefined &&
           updated.sectionId !== existing.sectionId
         ) {
-          await propagateSectionToSameProjectDescendantsInTx(
-            repos,
-            [existing.id],
-            targetProject.id,
-            updated.sectionId,
-            nowIso,
-          );
+          propagatedSectionDescendants =
+            await propagateSectionToSameProjectDescendantsInTx(
+              repos,
+              [existing.id],
+              targetProject.id,
+              updated.sectionId,
+              nowIso,
+            );
         }
 
         const updateOutboxEvent = await appendOutbox(repos, {
@@ -1577,6 +1613,13 @@ export function createTaskUseCases(
                 : {}),
             },
           },
+        });
+        await appendPropagatedSectionOutboxInTx(repos, {
+          workspaceId: targetProject.workspaceId,
+          projectId: targetProject.id,
+          actor,
+          propagated: propagatedSectionDescendants,
+          sectionId: updated.sectionId,
         });
 
         if (
@@ -2703,15 +2746,15 @@ export function createTaskUseCases(
               return fail(404, "NOT_FOUND", "error.notFound");
             }
 
-            if (sectionUpdate?.bumpVersion) {
-              await propagateSectionToSameProjectDescendantsInTx(
-                repos,
-                [updatedTask.id],
-                effectiveProject.id,
-                updatedTask.sectionId,
-                nowIso,
-              );
-            }
+            const propagatedSectionDescendants = sectionUpdate?.bumpVersion
+              ? await propagateSectionToSameProjectDescendantsInTx(
+                  repos,
+                  [updatedTask.id],
+                  effectiveProject.id,
+                  updatedTask.sectionId,
+                  nowIso,
+                )
+              : [];
 
             await appendOutbox(repos, {
               workspaceId: effectiveProject.workspaceId,
@@ -2735,6 +2778,13 @@ export function createTaskUseCases(
                     : {}),
                 },
               },
+            });
+            await appendPropagatedSectionOutboxInTx(repos, {
+              workspaceId: effectiveProject.workspaceId,
+              projectId: effectiveProject.id,
+              actor,
+              propagated: propagatedSectionDescendants,
+              sectionId: updatedTask.sectionId,
             });
 
             const [issueKey, activeNamespace, assigneeNames, approvalStatuses] =

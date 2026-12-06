@@ -1165,14 +1165,23 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             const rawTaskIds = Array.isArray(ev.payload.taskIds)
               ? ev.payload.taskIds
               : [];
+            const rawUpdatedTasks = Array.isArray(ev.payload.updatedTasks)
+              ? ev.payload.updatedTasks
+              : [];
+            const candidateIds: string[] = [
+              ...rawTaskIds.filter((entry): entry is string => typeof entry === "string"),
+              ...rawUpdatedTasks.flatMap((entry) =>
+                entry &&
+                typeof entry === "object" &&
+                typeof (entry as { taskId?: unknown }).taskId === "string"
+                  ? [(entry as { taskId: string }).taskId]
+                  : [],
+              ),
+            ];
             const validIds: TaskPublicId[] = [];
             const seenIds = new Set<string>();
-            for (const entry of rawTaskIds) {
-              if (
-                typeof entry === "string" &&
-                isValidEntityId("tsk", entry) &&
-                !seenIds.has(entry)
-              ) {
+            for (const entry of candidateIds) {
+              if (isValidEntityId("tsk", entry) && !seenIds.has(entry)) {
                 seenIds.add(entry);
                 validIds.push(entry as TaskPublicId);
               }
