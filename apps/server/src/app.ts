@@ -629,6 +629,22 @@ export function createApp(deps: AppDeps): Hono {
       workUseCases,
       requireSessionWithCore,
       resolveActorOrRespond,
+      bulkRateLimit: createRouteRateLimiter(
+        "work-bulk",
+        resolvedRateLimitOpts === false
+          ? false
+          : {
+              ...resolvedRateLimitOpts,
+              maxRequests:
+                resolvedRateLimitOpts?.maxRequests !== undefined
+                  ? resolvedRateLimitOpts.maxRequests
+                  : 60,
+            },
+      ),
+      sectionRateLimit: createRouteRateLimiter(
+        "work-sections",
+        resolvedRateLimitOpts,
+      ),
     });
 
     registerCollaborationRoutes(api, {

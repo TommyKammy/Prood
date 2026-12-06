@@ -41,13 +41,21 @@ export interface WorkRouteDeps {
   workUseCases: ReturnType<typeof createWorkUseCases> | null;
   requireSessionWithCore: MiddlewareHandler<AppEnv>;
   resolveActorOrRespond: ReturnType<typeof createActorResolver>;
+  bulkRateLimit?: MiddlewareHandler<AppEnv>;
+  sectionRateLimit?: MiddlewareHandler<AppEnv>;
 }
 
 export function registerWorkRoutes(
   app: Hono<AppEnv>,
   deps: WorkRouteDeps,
 ): void {
-  const { workUseCases, requireSessionWithCore, resolveActorOrRespond } = deps;
+  const {
+    workUseCases,
+    requireSessionWithCore,
+    resolveActorOrRespond,
+    bulkRateLimit = async (_c, next) => next(),
+    sectionRateLimit = async (_c, next) => next(),
+  } = deps;
 
   function parseTaskFilterQuery(c: AppContext): RawTaskFilterInput | undefined {
     const status = c.req.queries("status");
@@ -183,6 +191,7 @@ export function registerWorkRoutes(
   app.post(
     "/api/v1/projects/:projectId/tasks/bulk",
     requireSessionWithCore,
+    bulkRateLimit,
     async (c) => {
       const projectId = c.req.param("projectId");
       if (!isValidEntityId("prj", projectId)) {
@@ -893,6 +902,7 @@ export function registerWorkRoutes(
   app.post(
     "/api/v1/projects/:projectId/sections",
     requireSessionWithCore,
+    sectionRateLimit,
     async (c) => {
       const projectId = c.req.param("projectId");
       if (!isValidEntityId("prj", projectId)) {
@@ -932,6 +942,7 @@ export function registerWorkRoutes(
   app.patch(
     "/api/v1/projects/:projectId/sections/:sectionId",
     requireSessionWithCore,
+    sectionRateLimit,
     async (c) => {
       const projectId = c.req.param("projectId");
       const sectionId = c.req.param("sectionId");
@@ -964,6 +975,7 @@ export function registerWorkRoutes(
   app.post(
     "/api/v1/projects/:projectId/sections/:sectionId/reorder",
     requireSessionWithCore,
+    sectionRateLimit,
     async (c) => {
       const projectId = c.req.param("projectId");
       const sectionId = c.req.param("sectionId");
@@ -996,6 +1008,7 @@ export function registerWorkRoutes(
   app.delete(
     "/api/v1/projects/:projectId/sections/:sectionId",
     requireSessionWithCore,
+    sectionRateLimit,
     async (c) => {
       const projectId = c.req.param("projectId");
       const sectionId = c.req.param("sectionId");

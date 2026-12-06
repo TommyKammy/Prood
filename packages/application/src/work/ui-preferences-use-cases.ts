@@ -25,8 +25,10 @@ import {
   isValidEntityId,
   isValidSidebarWidth,
   isUiTheme,
+  MAX_PROJECT_VIEW_FILTER_JSON_BYTES,
   MAX_PROJECT_VIEW_TABS,
   MAX_PROJECT_VIEW_TAB_NAME_LENGTH,
+  MAX_TASK_FILTER_TOKENS,
   normalizeIdempotencyKey,
   normalizeProjectViewIcon,
   sanitizeProjectViewLayout,
@@ -186,6 +188,9 @@ function sanitizeProjectViewTabFilters(
       }
       if (!statuses.includes(entry)) {
         statuses.push(entry);
+        if (statuses.length > MAX_TASK_FILTER_TOKENS) {
+          return null;
+        }
       }
     }
     if (statuses.length > 0) {
@@ -207,6 +212,9 @@ function sanitizeProjectViewTabFilters(
       }
       if (!sections.includes(entry)) {
         sections.push(entry);
+        if (sections.length > MAX_TASK_FILTER_TOKENS) {
+          return null;
+        }
       }
     }
     if (sections.length > 0) {
@@ -232,6 +240,9 @@ function sanitizeProjectViewTabFilters(
       }
       if (!assignees.includes(entry)) {
         assignees.push(entry);
+        if (assignees.length > MAX_TASK_FILTER_TOKENS) {
+          return null;
+        }
       }
     }
     if (assignees.length > 0) {
@@ -253,6 +264,9 @@ function sanitizeProjectViewTabFilters(
       }
       if (!creators.includes(entry)) {
         creators.push(entry);
+        if (creators.length > MAX_TASK_FILTER_TOKENS) {
+          return null;
+        }
       }
     }
     if (creators.length > 0) {
@@ -296,6 +310,10 @@ function sanitizeProjectViewTabFilters(
       return null;
     }
     filters.includeSubtasks = value.includeSubtasks;
+  }
+
+  if (JSON.stringify(filters).length > MAX_PROJECT_VIEW_FILTER_JSON_BYTES) {
+    return null;
   }
 
   return filters;

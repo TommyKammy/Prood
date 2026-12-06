@@ -82,6 +82,7 @@ export function createTaskUseCases(
     appendOutbox,
     rebalanceSiblingsInOwnTx,
     collectAllDescendantsInTx,
+    propagateSectionToSameProjectDescendantsInTx,
     lockTaskChainInTx,
     resolveProjectRefInTx,
     resolveReadableProjectRefInTx,
@@ -725,7 +726,13 @@ export function createTaskUseCases(
           }
 
           const resolvedSectionId: CreateTaskRequest["sectionId"] | undefined =
-            input.sectionId;
+            input.sectionId !== undefined
+              ? input.sectionId
+              : resolvedParentTaskId !== null &&
+                  parentLocked !== null &&
+                  parentLocked.project.id === effectiveProject.id
+                ? (parentLocked.task.sectionId ?? undefined)
+                : undefined;
           if (resolvedSectionId) {
             const section = await repos.sections.findById(resolvedSectionId);
             if (!section || section.projectId !== effectiveProject.id) {
@@ -1487,11 +1494,16 @@ export function createTaskUseCases(
           if (detachChildIds.length > 0) {
             await repos.tasks.clearParentTaskIds(detachChildIds, nowIso);
           }
+          const nextDescendantSectionId = updated.sectionId;
           const sectionResetIds = movingInheritedDescendants
-            .filter((d) => d.sectionId !== null)
+            .filter((d) => d.sectionId !== nextDescendantSectionId)
             .map((d) => d.id);
           if (sectionResetIds.length > 0) {
-            await repos.tasks.clearSectionIds(sectionResetIds, nowIso);
+            await repos.tasks.updateSectionForTaskIds(
+              sectionResetIds,
+              nextDescendantSectionId,
+              nowIso,
+            );
           }
           await remapMovingSubtreeStatusesInTx(
             repos,
@@ -1506,6 +1518,17 @@ export function createTaskUseCases(
             updated,
             movingInheritedDescendants,
             targetProject,
+            nowIso,
+          );
+        } else if (
+          resolvedSectionId !== undefined &&
+          updated.sectionId !== existing.sectionId
+        ) {
+          await propagateSectionToSameProjectDescendantsInTx(
+            repos,
+            [existing.id],
+            targetProject.id,
+            updated.sectionId,
             nowIso,
           );
         }
@@ -2527,6 +2550,13 @@ export function createTaskUseCases(
                 // Moving into an empty section without sibling anchors preserves existing sortOrder.
                 nextSortOrder = existing.sortOrder;
               } else {
+                const siblingScope =
+                  existing.parentTaskId !== null
+                    ? { parentTaskId: existing.parentTaskId }
+                    : {
+                        projectId: existing.projectId!,
+                        parentTaskId: null as null,
+                      };
                 if (beforeTask && afterTask) {
                   const cmp = compareSortOrder(
                     beforeTask.sortOrder,
@@ -2543,9 +2573,51 @@ export function createTaskUseCases(
                   }
                 }
 
+                let lowerKey: string | null = beforeTask?.sortOrder ?? null;
+                let upperKey: string | null = afterTask?.sortOrder ?? null;
+                if (beforeTask && !afterTask) {
+                  upperKey = await repos.tasks.findAdjacentSortOrder(
+                    siblingScope,
+                    beforeTask,
+                    existing.id,
+                    "next",
+                  );
+                } else if (!beforeTask && afterTask) {
+                  lowerKey = await repos.tasks.findAdjacentSortOrder(
+                    siblingScope,
+                    afterTask,
+                    existing.id,
+                    "prev",
+                  );
+                } else if (beforeTask && afterTask) {
+                  const immediateNext = await repos.tasks.findAdjacentSortOrder(
+                    siblingScope,
+                    beforeTask,
+                    existing.id,
+                    "next",
+                  );
+                  if (
+                    immediateNext !== null &&
+                    compareSortOrder(immediateNext, afterTask.sortOrder) <= 0
+                  ) {
+                    upperKey = immediateNext;
+                  }
+                }
+
+                if (
+                  lowerKey !== null &&
+                  upperKey !== null &&
+                  compareSortOrder(lowerKey, upperKey) >= 0
+                ) {
+                  throw new RebalanceRequiredRetryError(
+                    effectiveProject.id,
+                    existing.parentTaskId,
+                  );
+                }
+
                 const candidateSortOrder = generateSortOrderBetween(
-                  beforeTask?.sortOrder ?? null,
-                  afterTask?.sortOrder ?? null,
+                  lowerKey,
+                  upperKey,
                 );
                 if (
                   candidateSortOrder === null ||
@@ -2629,6 +2701,16 @@ export function createTaskUseCases(
 
             if (!updatedTask) {
               return fail(404, "NOT_FOUND", "error.notFound");
+            }
+
+            if (sectionUpdate?.bumpVersion) {
+              await propagateSectionToSameProjectDescendantsInTx(
+                repos,
+                [updatedTask.id],
+                effectiveProject.id,
+                updatedTask.sectionId,
+                nowIso,
+              );
             }
 
             await appendOutbox(repos, {

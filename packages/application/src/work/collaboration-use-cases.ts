@@ -94,6 +94,8 @@ import {
   IdempotencyRaceRollbackError,
   isPlainObject,
   MAX_IDEMPOTENCY_RACE_RETRIES,
+  MAX_START_LOCK_RETRIES,
+  StartLockOrderRetryError,
   type ResolvedTaskContext,
   type WorkRuntime,
   type WorkUseCaseResult,
@@ -3448,7 +3450,9 @@ export function createCollaborationUseCases(
       if (itemType === "note" && !isValidEntityId("not", itemId)) {
         return fail(404, "NOT_FOUND", "error.notFound");
       }
-      return trackedUow.run(async (repos) => {
+      for (let lockAttempt = 0; lockAttempt < MAX_START_LOCK_RETRIES; lockAttempt += 1) {
+        try {
+          return await trackedUow.run(async (repos) => {
         const context = await resolveWorkspaceContextInTx(
           repos,
           actor,
@@ -3567,6 +3571,49 @@ export function createCollaborationUseCases(
         const restoreIds = new Set<TaskPublicId>(batchIds);
         restoreIds.add(task.id);
 
+        // Acquire project locks (`FOR KEY SHARE` / `projects -> tasks` order) BEFORE
+        // locking trashed tasks `FOR UPDATE` so concurrent `deleteProjectSection`
+        // cannot trigger a PostgreSQL lock-order deadlock (40P01).
+        const preProjectIds = new Set<ProjectId>([project.id]);
+        for (const id of restoreIds) {
+          const candidate =
+            id === task.id
+              ? task
+              : await repos.tasks.findByIdIncludingDeleted(id);
+          if (!candidate || candidate.workspaceId !== workspaceId) {
+            continue;
+          }
+          const resolved = await resolveTrashTaskProjectInTx(repos, candidate);
+          if (resolved && resolved.workspaceId === workspaceId) {
+            preProjectIds.add(resolved.id);
+          }
+        }
+        const sortedPreProjectIds = Array.from(preProjectIds).sort((a, b) =>
+          a < b ? -1 : a > b ? 1 : 0,
+        );
+        const lockedProjectIds = new Set<ProjectId>();
+        for (const pid of sortedPreProjectIds) {
+          const lockedProj = await repos.projects.lockForTaskWrite(pid);
+          if (lockedProj) {
+            lockedProjectIds.add(pid);
+          }
+        }
+        const lockedPrimary = await repos.projects.findById(project.id);
+        if (!lockedPrimary || lockedPrimary.workspaceId !== workspaceId) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const lockedRole = await resolveActorProjectRole(
+          repos,
+          actor.userId,
+          lockedPrimary,
+        );
+        if (!canReadProject(lockedRole)) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (!canWriteProjectTasks(lockedRole)) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
         // Lock the restore batch AND its full ancestor chains `FOR UPDATE` in
         // canonical ascending ID order so concurrent `deleteTask()` on an active
         // ancestor serializes cleanly on PostgreSQL instead of leaving a restored
@@ -3666,6 +3713,9 @@ export function createCollaborationUseCases(
           if (!effective || effective.workspaceId !== workspaceId) {
             continue;
           }
+          if (!lockedProjectIds.has(effective.id)) {
+            throw new StartLockOrderRetryError();
+          }
           const group = projectGroups.get(effective.id);
           if (group) {
             group.tasks.push(rec);
@@ -3676,9 +3726,6 @@ export function createCollaborationUseCases(
         const orderedGroups = Array.from(projectGroups.values()).sort((a, b) =>
           a.project.id < b.project.id ? -1 : a.project.id > b.project.id ? 1 : 0,
         );
-        for (const group of orderedGroups) {
-          await repos.projects.lockForTaskWrite(group.project.id);
-        }
 
         const restoredAt = deps.clock.now().toISOString();
         const restoredCount = await repos.tasks.restoreByIds(
@@ -3722,6 +3769,8 @@ export function createCollaborationUseCases(
             }
           }
         }
+        const lockedTask =
+          restoredRecords.find((candidate) => candidate.id === task.id) ?? task;
         await appendOutbox(repos, {
           workspaceId,
           projectId: project.id,
@@ -3735,7 +3784,8 @@ export function createCollaborationUseCases(
           payload: {
             taskId: task.id,
             taskVersion:
-              task.version + (staleSectionTaskIds.includes(task.id) ? 2 : 1),
+              lockedTask.version +
+              (staleSectionTaskIds.includes(task.id) ? 2 : 1),
             projectId: project.id,
             restoredTaskIds: Array.from(restoreIds),
             deletedBatchId: task.deletedBatchId,
@@ -3750,7 +3800,15 @@ export function createCollaborationUseCases(
             restored: true,
           },
         };
-      });
+          });
+        } catch (error) {
+          if (error instanceof StartLockOrderRetryError) {
+            continue;
+          }
+          throw error;
+        }
+      }
+      return fail(409, "CONFLICT", "error.conflict");
     },
 
     async purgeTrashItem(

@@ -42,7 +42,7 @@ export function createKyselyRepositories(
     createProjectRepositories(ctx);
 
   const { tasks, taskDependencies, issueKeys, dashboard } =
-    createTaskRepositories(ctx, { projects });
+    createTaskRepositories(ctx);
 
   const { outbox, idempotency, realtimeEvents } =
     createOutboxAndRealtimeRepositories(ctx);

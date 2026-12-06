@@ -26,6 +26,7 @@ import type { TaskRecord, TransactionRepositories } from "../persistence.js";
 import {
   resolveActorProjectRole,
   resolveAssigneeDisplayNames,
+  resolveTaskEffectiveProject,
   toTaskDto,
 } from "../work-helpers.js";
 import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
@@ -177,7 +178,41 @@ function validateAndNormalizeBulkInput(
  * re-authorization, idempotency replay, aggregate audit, and per-task SSE emission.
  */
 export function createBulkTaskUseCases(runtime: WorkRuntime) {
-  const { deps, trackedUow, appendOutbox, collectAllDescendantsInTx } = runtime;
+  const {
+    deps,
+    trackedUow,
+    appendOutbox,
+    collectAllDescendantsInTx,
+    propagateSectionToSameProjectDescendantsInTx,
+  } = runtime;
+
+  async function buildBulkTaskDtosInTx(
+    repos: TransactionRepositories,
+    project: { id: ProjectId; workspaceId: WorkspaceId },
+    taskIds: readonly TaskPublicId[],
+    orderedRecords: readonly TaskRecord[],
+  ): Promise<TaskDto[]> {
+    const [issueKeys, activeNamespace, assigneeNames, approvalStatuses] =
+      await Promise.all([
+        repos.issueKeys.findByTaskIds(taskIds),
+        repos.issueKeys.findNamespaceByProjectId(project.id),
+        resolveAssigneeDisplayNames(repos, orderedRecords),
+        repos.taskApprovals.latestStatusByTaskIds(
+          project.workspaceId,
+          taskIds,
+        ),
+      ]);
+    return orderedRecords.map((rec) =>
+      toTaskDto(
+        rec,
+        project.id,
+        issueKeys.get(rec.id) ?? null,
+        activeNamespace !== null,
+        rec.assigneeId ? (assigneeNames.get(rec.assigneeId) ?? null) : undefined,
+        approvalStatuses.get(rec.id),
+      ),
+    );
+  }
 
   async function lockAndVerifyTasksInProjectInTx(
     repos: TransactionRepositories,
@@ -281,6 +316,7 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
     repos: TransactionRepositories,
     sortedTaskIds: readonly TaskPublicId[],
     initialLockedTasks: readonly TaskRecord[],
+    projectId: ProjectId,
   ): Promise<{
     lockedSubtree: Map<TaskPublicId, TaskRecord>;
     reachable: Set<TaskPublicId>;
@@ -311,7 +347,8 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
         if (
           !requestedSet.has(row.id) &&
           row.parentTaskId !== null &&
-          rootWorkspaceIds.has(row.workspaceId)
+          rootWorkspaceIds.has(row.workspaceId) &&
+          (row.projectId === null || row.projectId === projectId)
         ) {
           let list = childrenByParent.get(row.parentTaskId);
           if (!list) {
@@ -463,10 +500,98 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
                   const replayResponse = JSON.parse(
                     existing.responseJson,
                   ) as BulkTaskEditResponse;
+                  if (replayResponse.action === "delete") {
+                    const resurrected = await repos.tasks.findByIds([
+                      ...(replayResponse.deletedTaskIds ?? taskIds),
+                      ...(replayResponse.deletedDescendantIds ?? []),
+                    ]);
+                    for (const row of resurrected) {
+                      const effective = await resolveTaskEffectiveProject(
+                        repos,
+                        row,
+                      );
+                      const liveRole = effective
+                        ? await resolveActorProjectRole(
+                            repos,
+                            actor.userId,
+                            effective.project,
+                          )
+                        : null;
+                      if (!effective || !canReadProject(liveRole)) {
+                        await appendOutbox(repos, {
+                          workspaceId: project.workspaceId,
+                          projectId: project.id,
+                          eventType: "task.bulk_edit.denied",
+                          action: auditAction,
+                          outcome: "denied",
+                          actor,
+                          targetType: "project",
+                          targetId: project.id,
+                          reasonCode: "FORBIDDEN",
+                          payload: {
+                            projectId: project.id,
+                            bulkAction: action,
+                            requestedCount: taskIds.length,
+                          },
+                        });
+                        return fail(404, "NOT_FOUND", "error.notFound");
+                      }
+                    }
+                    return {
+                      ok: true,
+                      data: {
+                        ...replayResponse,
+                        idempotentReplay: true,
+                      },
+                    };
+                  }
+
+                  // Live re-authorization & DTO reconstruction (SEC-08 / H-1):
+                  // never replay cached TaskDto payloads without checking that
+                  // every task is still active and belongs to `project.id`.
+                  const liveRows = await repos.tasks.findByIds(taskIds);
+                  const liveById = new Map<TaskPublicId, TaskRecord>(
+                    liveRows.map((row) => [row.id, row]),
+                  );
+                  const orderedLive: TaskRecord[] = [];
+                  for (const id of taskIds) {
+                    const rec = liveById.get(id);
+                    const effective = rec
+                      ? await resolveTaskEffectiveProject(repos, rec)
+                      : null;
+                    if (!rec || !effective || effective.project.id !== project.id) {
+                      await appendOutbox(repos, {
+                        workspaceId: project.workspaceId,
+                        projectId: project.id,
+                        eventType: "task.bulk_edit.denied",
+                        action: auditAction,
+                        outcome: "denied",
+                        actor,
+                        targetType: "project",
+                        targetId: project.id,
+                        reasonCode: "NOT_FOUND",
+                        payload: {
+                          projectId: project.id,
+                          bulkAction: action,
+                          requestedCount: taskIds.length,
+                        },
+                      });
+                      return fail(404, "NOT_FOUND", "error.notFound");
+                    }
+                    orderedLive.push(rec);
+                  }
+                  const liveDtos = await buildBulkTaskDtosInTx(
+                    repos,
+                    project,
+                    taskIds,
+                    orderedLive,
+                  );
                   return {
                     ok: true,
                     data: {
                       ...replayResponse,
+                      affectedCount: liveDtos.length,
+                      tasks: liveDtos,
                       idempotentReplay: true,
                     },
                   };
@@ -593,6 +718,7 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
                 repos,
                 sortedTaskIds,
                 lockedTasks,
+                project.id,
               );
               if (!subtree) {
                 throw new StartLockOrderRetryError();
@@ -603,13 +729,67 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
                 (id) => !requestedSet.has(id),
               );
               const allTargetIds = [...taskIds, ...deletedDescendantIds];
-              const deletedBatchId = deps.idGenerator.next("del");
 
-              const deletedCount = await repos.tasks.softDeleteSubtree(
-                allTargetIds,
-                nowIso,
-                deletedBatchId,
-              );
+              // Assign a distinct deletedBatchId per independent root subtree so
+              // restoring one task from Trash never couples or blocks unrelated tasks (M-4).
+              const targetSet = new Set<TaskPublicId>(allTargetIds);
+              const childrenWithinBulk = new Map<TaskPublicId, TaskPublicId[]>();
+              for (const id of allTargetIds) {
+                const row = subtree.lockedSubtree.get(id);
+                if (
+                  row?.parentTaskId !== null &&
+                  row?.parentTaskId !== undefined &&
+                  targetSet.has(row.parentTaskId)
+                ) {
+                  let list = childrenWithinBulk.get(row.parentTaskId);
+                  if (!list) {
+                    list = [];
+                    childrenWithinBulk.set(row.parentTaskId, list);
+                  }
+                  list.push(id);
+                }
+              }
+              const roots: TaskPublicId[] = [];
+              for (const id of allTargetIds) {
+                const row = subtree.lockedSubtree.get(id);
+                if (
+                  !row?.parentTaskId ||
+                  !targetSet.has(row.parentTaskId)
+                ) {
+                  roots.push(id);
+                }
+              }
+
+              let primaryDeletedBatchId: string | null = null;
+              const deletedBatchIds: string[] = [];
+              let deletedCount = 0;
+              for (const rootId of roots) {
+                const groupIds: TaskPublicId[] = [];
+                const queue: TaskPublicId[] = [rootId];
+                const seenInGroup = new Set<TaskPublicId>([rootId]);
+                while (queue.length > 0) {
+                  const cur = queue.shift()!;
+                  groupIds.push(cur);
+                  for (const childId of childrenWithinBulk.get(cur) ?? []) {
+                    if (!seenInGroup.has(childId)) {
+                      seenInGroup.add(childId);
+                      queue.push(childId);
+                    }
+                  }
+                }
+                const batchId = deps.idGenerator.next("del");
+                if (primaryDeletedBatchId === null) {
+                  primaryDeletedBatchId = batchId;
+                }
+                deletedBatchIds.push(batchId);
+                deletedCount += await repos.tasks.softDeleteSubtree(
+                  groupIds,
+                  nowIso,
+                  batchId,
+                );
+              }
+              const deletedBatchId =
+                primaryDeletedBatchId ?? deps.idGenerator.next("del");
               if (deletedCount !== allTargetIds.length) {
                 throw new Error(
                   `Bulk delete affected count mismatch: expected ${allTargetIds.length}, got ${deletedCount}`,
@@ -737,28 +917,23 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
               }
 
               const orderedRecords = taskIds.map((id) => updatedById.get(id)!);
-              const [issueKeys, activeNamespace, assigneeNames, approvalStatuses] =
-                await Promise.all([
-                  repos.issueKeys.findByTaskIds(taskIds),
-                  repos.issueKeys.findNamespaceByProjectId(project.id),
-                  resolveAssigneeDisplayNames(repos, orderedRecords),
-                  repos.taskApprovals.latestStatusByTaskIds(
-                    project.workspaceId,
-                    taskIds,
-                  ),
-                ]);
-
-              const updatedDtos: TaskDto[] = orderedRecords.map((rec) =>
-                toTaskDto(
-                  rec,
-                  project.id,
-                  issueKeys.get(rec.id) ?? null,
-                  activeNamespace !== null,
-                  rec.assigneeId
-                    ? (assigneeNames.get(rec.assigneeId) ?? null)
-                    : undefined,
-                  approvalStatuses.get(rec.id),
-                ),
+              const requestedSet = new Set<TaskPublicId>(taskIds);
+              const propagatedSectionTasks =
+                action === "setSection"
+                  ? await propagateSectionToSameProjectDescendantsInTx(
+                      repos,
+                      sortedTaskIds,
+                      project.id,
+                      sectionId ?? null,
+                      nowIso,
+                      requestedSet,
+                    )
+                  : [];
+              const updatedDtos = await buildBulkTaskDtosInTx(
+                repos,
+                project,
+                taskIds,
+                orderedRecords,
               );
 
               const changes: Record<string, unknown> =
@@ -788,10 +963,13 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
                   bulkAction: action,
                   count: updatedDtos.length,
                   taskIds,
-                  updatedTasks: updatedDtos.map((t) => ({
-                    taskId: t.id,
-                    taskVersion: t.version,
-                  })),
+                  updatedTasks: [
+                    ...updatedDtos.map((t) => ({
+                      taskId: t.id,
+                      taskVersion: t.version,
+                    })),
+                    ...propagatedSectionTasks,
+                  ],
                   changes,
                 },
               });

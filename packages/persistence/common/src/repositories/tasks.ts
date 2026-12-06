@@ -138,12 +138,8 @@ function toDashboardLayoutRecord(
   };
 }
 
-export function createTaskRepositories(
-  ctx: KyselyRepoContext,
-  deps: { projects: ProjectRepository },
-) {
+export function createTaskRepositories(ctx: KyselyRepoContext) {
   const { executor, mapError, assertActive, driver } = ctx;
-  const { projects } = deps;
   const tasks: TaskRepository = {
     async create(input: CreateTaskInput): Promise<TaskRecord> {
       const row = await runQuery(
@@ -312,6 +308,63 @@ export function createTaskRepositories(
         assertActive,
       );
       return rows.map(toTaskRecord);
+    },
+
+    async findAdjacentSortOrder(
+      scope:
+        | { projectId: ProjectId; parentTaskId: null }
+        | { parentTaskId: TaskPublicId },
+      anchor: { sortOrder: string; id: TaskPublicId },
+      excludeTaskId: TaskPublicId,
+      direction: "prev" | "next",
+    ): Promise<string | null> {
+      const row = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("tasks")
+            .select("sort_order")
+            .where("deleted_at", "is", null)
+            .where("id", "!=", excludeTaskId);
+          if ("parentTaskId" in scope && scope.parentTaskId !== null) {
+            query = query.where("parent_task_id", "=", scope.parentTaskId);
+          } else {
+            query = query
+              .where("project_id", "=", scope.projectId)
+              .where("parent_task_id", "is", null);
+          }
+          if (direction === "next") {
+            query = query
+              .where((eb) =>
+                eb.or([
+                  eb("sort_order", ">", anchor.sortOrder),
+                  eb.and([
+                    eb("sort_order", "=", anchor.sortOrder),
+                    eb("id", ">", anchor.id),
+                  ]),
+                ]),
+              )
+              .orderBy("sort_order", "asc")
+              .orderBy("id", "asc");
+          } else {
+            query = query
+              .where((eb) =>
+                eb.or([
+                  eb("sort_order", "<", anchor.sortOrder),
+                  eb.and([
+                    eb("sort_order", "=", anchor.sortOrder),
+                    eb("id", "<", anchor.id),
+                  ]),
+                ]),
+              )
+              .orderBy("sort_order", "desc")
+              .orderBy("id", "desc");
+          }
+          return query.limit(1).executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row?.sort_order ?? null;
     },
 
     async listFilteredByProject(
@@ -746,6 +799,14 @@ export function createTaskRepositories(
       taskIds: readonly TaskPublicId[],
       updatedAt: string,
     ): Promise<void> {
+      await tasks.updateSectionForTaskIds(taskIds, null, updatedAt);
+    },
+
+    async updateSectionForTaskIds(
+      taskIds: readonly TaskPublicId[],
+      sectionId: SectionId | null,
+      updatedAt: string,
+    ): Promise<void> {
       const uniqueIds = Array.from(new Set(taskIds));
       for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
         const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
@@ -754,7 +815,7 @@ export function createTaskRepositories(
             executor
               .updateTable("tasks")
               .set({
-                section_id: null,
+                section_id: sectionId,
                 updated_at: updatedAt,
                 version: sql<number>`version + 1`,
               })
@@ -1531,7 +1592,9 @@ export function createTaskRepositories(
       const baseFilter: ResolvedTaskFilter = {
         ...filter,
         status: null,
+        section: null,
         assignee: null,
+        createdBy: null,
         dueBuckets: [],
         completion: "all",
       };

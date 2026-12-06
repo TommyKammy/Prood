@@ -45,6 +45,9 @@ export const TASK_ASSIGNEE_ME_TOKEN = "me" as const;
 /** Filter token resolving to the requesting actor's `userId` for `createdBy`. */
 export const TASK_CREATED_BY_ME_TOKEN = "me" as const;
 
+/** Maximum distinct tokens allowed per multi-value task filter dimension. */
+export const MAX_TASK_FILTER_TOKENS = 100;
+
 const TASK_DUE_BUCKET_SET = /*#__PURE__*/ new Set<string>(TASK_DUE_BUCKETS);
 const TASK_COMPLETION_FILTER_SET = /*#__PURE__*/ new Set<string>(TASK_COMPLETION_FILTERS);
 
@@ -409,6 +412,9 @@ function resolveStatusFilter(
   if (statusIds.length === 0 && !includeNoStatus) {
     return { ok: true, status: null };
   }
+  if (statusIds.length > MAX_TASK_FILTER_TOKENS) {
+    return { ok: false };
+  }
   return { ok: true, status: { statusIds, includeNoStatus } };
 }
 
@@ -437,6 +443,9 @@ function resolveSectionFilter(
   }
   if (sectionIds.length === 0 && !includeNoSection) {
     return { ok: true, section: null };
+  }
+  if (sectionIds.length > MAX_TASK_FILTER_TOKENS) {
+    return { ok: false };
   }
   return { ok: true, section: { sectionIds, includeNoSection } };
 }
@@ -478,6 +487,9 @@ function resolveAssigneeFilter(
   if (assigneeIds.length === 0 && !includeUnassigned) {
     return { ok: true, assignee: null };
   }
+  if (assigneeIds.length > MAX_TASK_FILTER_TOKENS) {
+    return { ok: false };
+  }
   return { ok: true, assignee: { assigneeIds, includeUnassigned } };
 }
 
@@ -507,6 +519,9 @@ function resolveCreatedByFilter(
   }
   if (userIds.length === 0) {
     return { ok: true, createdBy: null };
+  }
+  if (userIds.length > MAX_TASK_FILTER_TOKENS) {
+    return { ok: false };
   }
   return { ok: true, createdBy: { userIds } };
 }

@@ -27,6 +27,7 @@ import {
   type AuditActorContext,
   type ProjectId,
   type ProjectRole,
+  type SectionId,
   type TaskPublicId,
   type WorkspaceId,
 } from "@prood/domain";
@@ -476,6 +477,55 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
       frontier = nextFrontier;
     }
     return Array.from(collected.values());
+  }
+
+  /**
+   * Propagates a parent task's section change to all active inherited-project
+   * (or explicit same-project) descendants within the same transaction.
+   */
+  async function propagateSectionToSameProjectDescendantsInTx(
+    repos: TransactionRepositories,
+    rootTaskIds: readonly TaskPublicId[],
+    targetProjectId: ProjectId,
+    sectionId: SectionId | null,
+    nowIso: string,
+    excludeTaskIds: ReadonlySet<TaskPublicId> = new Set(),
+  ): Promise<Array<{ taskId: TaskPublicId; taskVersion: number }>> {
+    const rootSet = new Set<TaskPublicId>(rootTaskIds);
+    const descendants = await collectDescendantsInTx(
+      repos,
+      rootTaskIds,
+      (child) =>
+        child.projectId === null || child.projectId === targetProjectId,
+    );
+    const targets = descendants.filter(
+      (child) =>
+        !rootSet.has(child.id) &&
+        !excludeTaskIds.has(child.id) &&
+        child.sectionId !== sectionId,
+    );
+    if (targets.length === 0) {
+      return [];
+    }
+    const lockedTargets = (
+      await repos.tasks.lockByIdsForUpdate(targets.map((child) => child.id))
+    ).filter(
+      (child) =>
+        child.sectionId !== sectionId &&
+        (child.projectId === null || child.projectId === targetProjectId),
+    );
+    if (lockedTargets.length === 0) {
+      return [];
+    }
+    await repos.tasks.updateSectionForTaskIds(
+      lockedTargets.map((child) => child.id),
+      sectionId,
+      nowIso,
+    );
+    return lockedTargets.map((child) => ({
+      taskId: child.id,
+      taskVersion: child.version + 1,
+    }));
   }
 
   async function collectProjectTasksInTx(
@@ -996,6 +1046,7 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
     lockTaskChainInTx,
     collectDescendantsInTx,
     collectAllDescendantsInTx,
+    propagateSectionToSameProjectDescendantsInTx,
     collectProjectTasksInTx,
     resolveProjectRefInTx,
     resolveReadableProjectRefInTx,
