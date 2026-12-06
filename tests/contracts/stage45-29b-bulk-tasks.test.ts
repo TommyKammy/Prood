@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createRealtimeHub,
+  createRealtimeUseCases,
   createSystemIdGenerator,
   createWorkUseCases,
 } from "@prood/application";
@@ -16,6 +17,7 @@ import type {
   ProjectSectionResponse,
   TaskListResponse,
   TaskResponse,
+  TaskTimelineListResponse,
   TrashListResponse,
 } from "@prood/contracts";
 import type {
@@ -1273,6 +1275,163 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       .where("event_type", "=", "task.updated")
       .execute();
     expect(individualUpdates).toHaveLength(0);
+
+    // Codex P2 (4817308878): task activity & timeline must include aggregate bulk events.
+    const activityRes = await api<{
+      items: Array<{ eventType: string; details: Record<string, unknown> }>;
+    }>(h, owner.jar, "GET", `/api/v1/tasks/${t1.id}/activity`);
+    expect(activityRes.status).toBe(200);
+    const bulkAct = activityRes.data.items.filter(
+      (item) => item.eventType === "task.bulk_updated",
+    );
+    expect(bulkAct).toHaveLength(3);
+    expect(bulkAct[0]?.details.bulkAction).toBeDefined();
+
+    const timelineRes = await api<TaskTimelineListResponse>(
+      h,
+      owner.jar,
+      "GET",
+      `/api/v1/tasks/${t1.id}/timeline`,
+    );
+    expect(timelineRes.status).toBe(200);
+    expect(
+      timelineRes.data.page.entries.filter(
+        (entry) => entry.eventType === "task.bulk_updated",
+      ),
+    ).toHaveLength(3);
+  });
+
+  it("re-validates buffered expansion project/workspace access (Codex P1 4817308875) and locks inherited ancestor chains (Codex P1 4817308874)", async () => {
+    const h = await createHarness();
+    const owner = await signUpUser(h.app, "owner-anc@example.com", "Owner Anc");
+    const reader = await signUpUser(h.app, "reader-anc@example.com", "Reader Anc");
+    const wsId = await createWorkspace(h, owner, "Ancestor & Revoke WS");
+    await addWorkspaceMember(h, wsId, reader.userId, "member");
+
+    const prjA = await createProject(h, owner.jar, wsId, "Project Alpha");
+    const prjB = await createProject(h, owner.jar, wsId, "Project Beta");
+    const privPrj = await createProject(
+      h,
+      owner.jar,
+      wsId,
+      "Private Project Gamma",
+      "private",
+    );
+    await setProjectMembership(h, privPrj.id, reader.userId, "viewer");
+
+    const secA = (
+      await api<ProjectSectionResponse>(
+        h,
+        owner.jar,
+        "POST",
+        `/api/v1/projects/${prjA.id}/sections`,
+        { name: "Alpha Sec" },
+      )
+    ).data.section.id;
+
+    // 1. Inherited subtask (null projectId, null statusId, null sectionId) in prjA:
+    // bulk setSection succeeds and concurrent parent move -> prjB stays consistent (never leaves prjA secA on prjB child).
+    const parent = (
+      await api<TaskResponse>(h, owner.jar, "POST", `/api/v1/projects/${prjA.id}/tasks`, {
+        title: "Root Parent",
+      })
+    ).data.task;
+    const child = (
+      await api<TaskResponse>(h, owner.jar, "POST", `/api/v1/projects/${prjA.id}/tasks`, {
+        title: "Inherited Child",
+        parentTaskId: parent.id,
+      })
+    ).data.task;
+
+    await Promise.all([
+      api(h, owner.jar, "POST", `/api/v1/projects/${prjA.id}/tasks/bulk`, {
+        action: "setSection",
+        taskIds: [child.id],
+        sectionId: secA,
+      }),
+      api(h, owner.jar, "POST", `/api/v1/tasks/${parent.id}/move`, {
+        projectId: prjB.id,
+        expectedVersion: parent.version,
+      }),
+    ]);
+
+    const finalChild = (
+      await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${child.id}`)
+    ).data.task;
+    if (finalChild.effectiveProjectId === prjB.id) {
+      expect(finalChild.sectionId).toBeNull();
+    } else {
+      expect(finalChild.effectiveProjectId).toBe(prjA.id);
+    }
+
+    // 2. Buffered SSE expansion access recheck (Codex P1 4817308875):
+    const privTask = (
+      await api<TaskResponse>(
+        h,
+        owner.jar,
+        "POST",
+        `/api/v1/projects/${privPrj.id}/tasks`,
+        { title: "Priv Buffered Task" },
+      )
+    ).data.task;
+    const rt = createRealtimeUseCases({
+      uow: h.db.uow,
+      idGenerator: createSystemIdGenerator(),
+      clock: h.clock,
+    });
+    const readerActor: AuditActorContext = {
+      userId: reader.userId,
+      actorType: "user",
+      channel: "web",
+    };
+    const bufferedSample = [
+      {
+        contractVersion: 1 as const,
+        type: "change" as const,
+        eventId: createSystemIdGenerator().next("evt"),
+        eventType: "task.updated" as const,
+        workspaceId: wsId,
+        projectId: privPrj.id,
+        taskId: privTask.id,
+        version: privTask.version,
+        task: privTask,
+        occurredAt: h.clock.now().toISOString(),
+        cursor: "v2:sq:dummy:0",
+      },
+    ];
+
+    // Readable while member of private project
+    const whileReadable = await rt.filterAuthorizedExpansionItems(
+      readerActor,
+      wsId,
+      bufferedSample,
+    );
+    expect(whileReadable.status).toBe("ok");
+    if (whileReadable.status === "ok") {
+      expect(whileReadable.items).toHaveLength(1);
+    }
+
+    // Remove private-project membership -> workspace stream drops private items, project stream returns revoked
+    await h.db.kysely
+      .deleteFrom("project_memberships")
+      .where("project_id", "=", privPrj.id)
+      .where("user_id", "=", reader.userId)
+      .execute();
+
+    const wsAfterRevoke = await rt.filterAuthorizedExpansionItems(
+      readerActor,
+      wsId,
+      bufferedSample,
+    );
+    expect(wsAfterRevoke).toEqual({ status: "ok", items: [] });
+
+    const projAfterRevoke = await rt.filterAuthorizedExpansionItems(
+      readerActor,
+      wsId,
+      bufferedSample,
+      { projectId: privPrj.id },
+    );
+    expect(projAfterRevoke).toEqual({ status: "revoked" });
   });
 });
 

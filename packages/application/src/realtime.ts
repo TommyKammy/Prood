@@ -1396,6 +1396,83 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
       });
     },
 
+    async filterAuthorizedExpansionItems(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      items: readonly RealtimeChangeEventDto[],
+      options: { projectId?: ProjectId | null } = {},
+    ): Promise<
+      | { status: "revoked" }
+      | { status: "ok"; items: RealtimeChangeEventDto[] }
+    > {
+      const requestedProjectId = options.projectId ?? null;
+      return runReadOrWrite(async (repos) => {
+        if (actor.userId) {
+          const actorUser = await repos.users.findById(actor.userId);
+          if (!actorUser || actorUser.disabledAt != null) {
+            return { status: "revoked" };
+          }
+        }
+        const wsMembership = actor.userId
+          ? await repos.memberships.findByWorkspaceAndUser(
+              workspaceId,
+              actor.userId,
+            )
+          : null;
+        if (!wsMembership) {
+          return { status: "revoked" };
+        }
+
+        const projectAccessCache = new Map<ProjectId, boolean>();
+        const canReadScopedProject = async (
+          pid: ProjectId | null,
+        ): Promise<boolean> => {
+          if (!pid) return false;
+          if (requestedProjectId && pid !== requestedProjectId) return false;
+          const cached = projectAccessCache.get(pid);
+          if (cached !== undefined) return cached;
+          const project = await repos.projects.findById(pid);
+          if (!project || project.workspaceId !== workspaceId) {
+            projectAccessCache.set(pid, false);
+            return false;
+          }
+          const role = await resolveActorProjectRole(
+            repos,
+            actor.userId,
+            project,
+          );
+          const readable = canReadProject(role);
+          projectAccessCache.set(pid, readable);
+          return readable;
+        };
+
+        if (
+          requestedProjectId &&
+          !(await canReadScopedProject(requestedProjectId))
+        ) {
+          return { status: "revoked" };
+        }
+
+        const visible: RealtimeChangeEventDto[] = [];
+        for (const item of items) {
+          if (!(await canReadScopedProject(item.projectId))) {
+            continue;
+          }
+          if (item.eventType === "task.updated" && item.taskId) {
+            const task = await repos.tasks.findById(item.taskId);
+            if (!task || task.workspaceId !== workspaceId) continue;
+            const effective = await resolveTaskEffectiveProject(repos, task);
+            if (!effective || effective.project.id !== item.projectId) {
+              continue;
+            }
+          }
+          visible.push(item);
+        }
+
+        return { status: "ok", items: visible };
+      });
+    },
+
     async pruneRealtimeEvents(input: {
       beforeCreatedAt?: string;
       keepLast?: number;

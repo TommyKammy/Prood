@@ -19,13 +19,13 @@ import {
   type StatusId,
   type TaskPublicId,
   type UserId,
+  type WorkspaceId,
 } from "@prood/domain";
 import { routeTaskEvent } from "../automation.js";
 import type { TaskRecord, TransactionRepositories } from "../persistence.js";
 import {
   resolveActorProjectRole,
   resolveAssigneeDisplayNames,
-  resolveTaskEffectiveProject,
   toTaskDto,
 } from "../work-helpers.js";
 import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
@@ -178,6 +178,104 @@ function validateAndNormalizeBulkInput(
  */
 export function createBulkTaskUseCases(runtime: WorkRuntime) {
   const { deps, trackedUow, appendOutbox, collectAllDescendantsInTx } = runtime;
+
+  async function lockAndVerifyTasksInProjectInTx(
+    repos: TransactionRepositories,
+    sortedTaskIds: readonly TaskPublicId[],
+    projectId: ProjectId,
+    workspaceId: WorkspaceId,
+  ): Promise<
+    | { ok: true; lockedById: Map<TaskPublicId, TaskRecord>; lockedTasks: TaskRecord[] }
+    | { ok: false; retry: boolean }
+  > {
+    const MAX_PARENT_HOPS = 64;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const preRows = await repos.tasks.findByIds(sortedTaskIds);
+      const discovered = new Set<TaskPublicId>(sortedTaskIds);
+      const ancestorQueue: TaskRecord[] = [...preRows];
+
+      // Discover all inherited-project ancestors before acquiring FOR UPDATE locks.
+      for (let hop = 0; hop < MAX_PARENT_HOPS && ancestorQueue.length > 0; hop += 1) {
+        const nextParentIds: TaskPublicId[] = [];
+        for (const row of ancestorQueue) {
+          if (
+            row.projectId === null &&
+            row.parentTaskId !== null &&
+            !discovered.has(row.parentTaskId)
+          ) {
+            discovered.add(row.parentTaskId);
+            nextParentIds.push(row.parentTaskId);
+          }
+        }
+        ancestorQueue.length = 0;
+        if (nextParentIds.length === 0) break;
+        const parentRows = await repos.tasks.findByIds(nextParentIds);
+        ancestorQueue.push(...parentRows);
+      }
+
+      const lockedAll = await repos.tasks.lockByIdsForUpdate(Array.from(discovered));
+      const lockedById = new Map<TaskPublicId, TaskRecord>(
+        lockedAll.map((r) => [r.id, r]),
+      );
+
+      let stable = true;
+      let valid = true;
+      for (const id of sortedTaskIds) {
+        let cur = lockedById.get(id);
+        if (!cur || cur.workspaceId !== workspaceId) {
+          valid = false;
+          break;
+        }
+        const seen = new Set<TaskPublicId>();
+        for (let hop = 0; hop < MAX_PARENT_HOPS; hop += 1) {
+          if (cur.projectId !== null) {
+            if (cur.projectId !== projectId) {
+              valid = false;
+            }
+            break;
+          }
+          if (!cur.parentTaskId || seen.has(cur.id)) {
+            valid = false;
+            break;
+          }
+          seen.add(cur.id);
+          const parent = lockedById.get(cur.parentTaskId);
+          if (!parent) {
+            // Either parent disappeared/deleted OR parent changed concurrently before lock acquisition.
+            const liveParent = await repos.tasks.findById(cur.parentTaskId);
+            if (!liveParent) {
+              valid = false;
+            } else {
+              stable = false;
+            }
+            break;
+          }
+          if (parent.workspaceId !== workspaceId) {
+            valid = false;
+            break;
+          }
+          cur = parent;
+          if (hop + 1 >= MAX_PARENT_HOPS) {
+            valid = false;
+          }
+        }
+        if (!valid || !stable) break;
+      }
+
+      if (!valid) {
+        return { ok: false, retry: false };
+      }
+      if (!stable) {
+        continue;
+      }
+      return {
+        ok: true,
+        lockedById,
+        lockedTasks: sortedTaskIds.map((id) => lockedById.get(id)!),
+      };
+    }
+    return { ok: false, retry: true };
+  }
 
   async function lockDescendantSubtreeForBulkDeleteInTx(
     repos: TransactionRepositories,
@@ -416,55 +514,35 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
               return fail(403, "FORBIDDEN", "error.forbidden");
             }
 
-            const lockedTasks = await repos.tasks.lockByIdsForUpdate(
+            const lockCheck = await lockAndVerifyTasksInProjectInTx(
+              repos,
               sortedTaskIds,
+              project.id,
+              project.workspaceId,
             );
-            const lockedById = new Map<TaskPublicId, TaskRecord>(
-              lockedTasks.map((t) => [t.id, t]),
-            );
-
-            for (const id of sortedTaskIds) {
-              const task = lockedById.get(id);
-              if (!task || task.workspaceId !== project.workspaceId) {
-                await appendOutbox(repos, {
-                  workspaceId: project.workspaceId,
-                  projectId: project.id,
-                  eventType: "task.bulk_edit.denied",
-                  action: auditAction,
-                  outcome: "denied",
-                  actor,
-                  targetType: "project",
-                  targetId: project.id,
-                  reasonCode: "FORBIDDEN",
-                  payload: {
-                    projectId: project.id,
-                    bulkAction: action,
-                    requestedCount: taskIds.length,
-                  },
-                });
-                return fail(404, "NOT_FOUND", "error.notFound");
+            if (!lockCheck.ok) {
+              if (lockCheck.retry) {
+                throw new StartLockOrderRetryError();
               }
-              const effective = await resolveTaskEffectiveProject(repos, task);
-              if (!effective || effective.project.id !== project.id) {
-                await appendOutbox(repos, {
-                  workspaceId: project.workspaceId,
+              await appendOutbox(repos, {
+                workspaceId: project.workspaceId,
+                projectId: project.id,
+                eventType: "task.bulk_edit.denied",
+                action: auditAction,
+                outcome: "denied",
+                actor,
+                targetType: "project",
+                targetId: project.id,
+                reasonCode: "FORBIDDEN",
+                payload: {
                   projectId: project.id,
-                  eventType: "task.bulk_edit.denied",
-                  action: auditAction,
-                  outcome: "denied",
-                  actor,
-                  targetType: "project",
-                  targetId: project.id,
-                  reasonCode: "FORBIDDEN",
-                  payload: {
-                    projectId: project.id,
-                    bulkAction: action,
-                    requestedCount: taskIds.length,
-                  },
-                });
-                return fail(404, "NOT_FOUND", "error.notFound");
-              }
+                  bulkAction: action,
+                  requestedCount: taskIds.length,
+                },
+              });
+              return fail(404, "NOT_FOUND", "error.notFound");
             }
+            const { lockedById, lockedTasks } = lockCheck;
 
             if (action === "setSection" && sectionId != null) {
               const section = await repos.sections.findById(sectionId);
