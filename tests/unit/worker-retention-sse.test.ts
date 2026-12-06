@@ -761,6 +761,10 @@ describe("createRetentionPurgeUseCase (unit)", () => {
         deletedDeliveries: 3,
       },
       realtimeEventsPurged: 4,
+      emailNotificationsPurged: 0,
+      scheduledJobRunsPurged: 0,
+      aiExecutionLogsPurged: 0,
+      aiProposalsPurged: 0,
     });
   });
 

@@ -44,6 +44,7 @@ Draflow `main`（`2a2b610`）の `prood-integration` CI が引き続き `createW
   - **決定的な Workflow ID**: `prood:<projectId>:<ruleId>`（Draflow の識別子規約・長さ制約を満たす）。
   - **閉じたノード語彙**: Prood の `RuleDefinition` から生成・許可する Draflow ノード種別は `draflow.manualTrigger`・`draflow.if`・`draflow.noOp`・`draflow.httpRequest`（`typeVersion: 2`）に限定する。任意スクリプト・未宣言外部エフェクト・動的式インジェクション・資格情報埋め込み URL・`http:`/`https:` 以外のスキーム・64 KiB 超グラフはコンパイル段階で `400 VALIDATION_ERROR` として拒否する。
   - **宣言的 HTTP アクション拡張（`23b` 基盤）**: `RuleDefinition` に任意項目 `httpRequest?: { method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE"; url: string; credentialRef?: string }` を安全な閉じた型として追加し、Draflow の `draflow.httpRequest` (v2, `authentication: "credential" | "none"`, `credentials: { httpAuth: credentialRef }`) へ変換する。
+  - **外部 HTTP 実行と資格情報解決の責務境界（2026-12-06 追記 / Composable Architecture Standard `ARC-01`・`ARC-05`・`ARC-08`・`SEC-13`・`SEC-14` 準拠）**: 外部 HTTP リクエストの実送信・`credentialRef` の資格情報解決・Phase 10 グラント強制・リトライ台帳は **Draflow ランタイム側の正本責務**とし、Prood 本番サーバーには自前の汎用 HTTP 実行器を実装しない。Prood の `AutomationHttpExecutorPort` は、将来 Draflow ワークフロー（`prood:<projectId>:<ruleId>`）の外部 HTTP 実行を委譲・照合するためのポートであり、Draflow 側実実行経路との結合実証が完了するまでは `executeAutomation`・`simulateAutomation` の双方で `http_executor_unconfigured` による Fail-Closed を維持する。
 
 ### 4. Phase 9–10 公開プロトコルと `422` vs `409` の厳密分離
 

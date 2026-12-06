@@ -5207,10 +5207,137 @@ export function createKyselyRepositories(
     },
 
     async finalizeRestore(epoch: string, nowIso: string): Promise<void> {
-      // `finalizeRestore` is intentionally the same atomic operation as
-      // `rotateEpoch`: drop all realtime history, reset the retention cursor,
-      // and publish a fresh epoch so every cursor is forced to resync.
+      // 1. Drop all realtime history, reset the retention cursor, and publish a
+      //    fresh epoch so every SSE cursor is forced to resync.
       await realtimeEvents.rotateEpoch(epoch, nowIso);
+
+      // 2. Release stale worker leases captured in live backups across all
+      //    leased queues and finalize interrupted AI in-flight reservations so
+      //    restored instances resume immediately without waiting for lease expiry.
+      await runQuery(
+        () =>
+          executor
+            .updateTable("outbox_events")
+            .set({
+              delivery_status: "pending",
+              lease_owner: null,
+              lease_expires_at: null,
+            })
+            .where("delivery_status", "=", "leased")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      await runQuery(
+        () =>
+          executor
+            .updateTable("automation_deliveries")
+            .set({
+              lease_token: null,
+              lease_expires_at: null,
+            })
+            .where("run_id", "is", null)
+            .where((eb) =>
+              eb.or([
+                eb("lease_token", "is not", null),
+                eb("lease_expires_at", "is not", null),
+              ]),
+            )
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      await runQuery(
+        () =>
+          executor
+            .updateTable("workflow_deliveries")
+            .set({
+              lease_token: null,
+              lease_expires_at_ms: null,
+            })
+            .where("confirmed_at", "is", null)
+            .where((eb) =>
+              eb.or([
+                eb("lease_token", "is not", null),
+                eb("lease_expires_at_ms", "is not", null),
+              ]),
+            )
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      await runQuery(
+        () =>
+          executor
+            .updateTable("scheduled_jobs")
+            .set({
+              lease_owner: null,
+              lease_token: null,
+              lease_expires_at: null,
+            })
+            .where((eb) =>
+              eb.or([
+                eb("lease_owner", "is not", null),
+                eb("lease_token", "is not", null),
+                eb("lease_expires_at", "is not", null),
+              ]),
+            )
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      await runQuery(
+        () =>
+          executor
+            .updateTable("email_notifications")
+            .set({
+              delivery_status: "pending",
+              lease_owner: null,
+              lease_token: null,
+              lease_expires_at: null,
+              updated_at: nowIso,
+            })
+            .where("delivery_status", "=", "leased")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      await runQuery(
+        () =>
+          executor
+            .updateTable("email_notifications")
+            .set({
+              lease_owner: null,
+              lease_token: null,
+              lease_expires_at: null,
+              updated_at: nowIso,
+            })
+            .where("delivery_status", "=", "digest_pending")
+            .where((eb) =>
+              eb.or([
+                eb("lease_owner", "is not", null),
+                eb("lease_token", "is not", null),
+                eb("lease_expires_at", "is not", null),
+              ]),
+            )
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      await runQuery(
+        () =>
+          executor
+            .updateTable("ai_execution_logs")
+            .set({
+              outcome: "failed",
+              error_code: "RESTORE_INTERRUPTED",
+              lease_expires_at: null,
+            })
+            .where("outcome", "=", "in_progress")
+            .execute(),
+        mapError,
+        assertActive,
+      );
     },
   };
 
@@ -9268,6 +9395,7 @@ export function createKyselyRepositories(
       if (input.cronExpr !== undefined) patch.cron_expr = input.cronExpr;
       if (input.misfirePolicy !== undefined) patch.misfire_policy = input.misfirePolicy;
       if (input.configJson !== undefined) patch.config_json = input.configJson;
+      if (input.actorUserId !== undefined) patch.actor_user_id = input.actorUserId;
       if (input.nextRunAt !== undefined) patch.next_run_at = input.nextRunAt;
 
       const updated = await runQuery(
@@ -9403,7 +9531,7 @@ export function createKyselyRepositories(
       const patch: Partial<ProodDatabase["scheduled_jobs"]> = {
         lease_owner: null,
         lease_token: null,
-        lease_expires_at: null,
+        lease_expires_at: input.deferUntilIso ?? null,
         updated_at: input.updatedAt,
       };
       if (input.nextRunAt !== undefined) {
@@ -9492,34 +9620,65 @@ export function createKyselyRepositories(
     },
 
     async getStats(nowIso: string): Promise<ScheduledJobStats> {
-      const rows = await runQuery(
+      const row = await runQuery(
         () =>
           executor
             .selectFrom("scheduled_jobs")
-            .select(["enabled", "next_run_at", "lease_expires_at"])
+            .select([
+              sql<number>`COUNT(*)`.as("total"),
+              sql<number>`COALESCE(SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END), 0)`.as(
+                "enabled",
+              ),
+              sql<number>`COALESCE(SUM(CASE WHEN lease_expires_at IS NOT NULL AND lease_expires_at > ${nowIso} THEN 1 ELSE 0 END), 0)`.as(
+                "leased",
+              ),
+              sql<number>`COALESCE(SUM(CASE WHEN enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ${nowIso} AND (lease_expires_at IS NULL OR lease_expires_at <= ${nowIso}) THEN 1 ELSE 0 END), 0)`.as(
+                "due",
+              ),
+            ])
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return {
+        total: Number(row?.total ?? 0),
+        enabled: Number(row?.enabled ?? 0),
+        due: Number(row?.due ?? 0),
+        leased: Number(row?.leased ?? 0),
+      };
+    },
+
+    async purgeRunsBefore(beforeIso: string, limit = 1000): Promise<number> {
+      const capped = Math.max(1, Math.min(10000, Math.trunc(limit)));
+      const ids = await runQuery(
+        () =>
+          executor
+            .selectFrom("scheduled_job_runs")
+            .select("id")
+            .where("started_at", "<", beforeIso)
+            .orderBy("started_at", "asc")
+            .orderBy("id", "asc")
+            .limit(capped)
             .execute(),
         mapError,
         assertActive,
       );
-      let enabled = 0;
-      let due = 0;
-      let leased = 0;
-      for (const row of rows) {
-        const isEnabled = Number(row.enabled) === 1;
-        if (isEnabled) enabled += 1;
-        const isLeased =
-          row.lease_expires_at !== null && row.lease_expires_at > nowIso;
-        if (isLeased) leased += 1;
-        if (
-          isEnabled &&
-          row.next_run_at !== null &&
-          row.next_run_at <= nowIso &&
-          !isLeased
-        ) {
-          due += 1;
-        }
+      if (ids.length === 0) return 0;
+      let deleted = 0;
+      for (let i = 0; i < ids.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = ids.slice(i, i + IN_CLAUSE_BATCH_SIZE).map((r) => r.id);
+        const res = await runQuery(
+          () =>
+            executor
+              .deleteFrom("scheduled_job_runs")
+              .where("id", "in", chunk)
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+        deleted += Number(res.numDeletedRows ?? 0);
       }
-      return { total: rows.length, enabled, due, leased };
+      return deleted;
     },
   };
 
@@ -9927,31 +10086,73 @@ export function createKyselyRepositories(
 
     async claimNextDueDigestGroup(input): Promise<EmailNotificationRecord[]> {
       const limit = Math.max(1, Math.min(100, Math.trunc(input.limit)));
-      const seed = await runQuery(
-        () => {
-          let query = executor
-            .selectFrom("email_notifications")
-            .select(["workspace_id", "recipient_user_id"])
-            .where("delivery_status", "=", "digest_pending")
-            .where("next_attempt_at", "<=", input.nowIso)
-            .where((eb) =>
-              eb.or([
-                eb("lease_expires_at", "is", null),
-                eb("lease_expires_at", "<=", input.nowIso),
-              ]),
-            )
-            .orderBy("next_attempt_at", "asc")
-            .orderBy("created_at", "asc")
-            .orderBy("id", "asc")
-            .limit(1);
-          if (driver === "postgres") {
-            query = query.forUpdate().skipLocked();
+      let seed: { workspace_id: string; recipient_user_id: string } | undefined;
+
+      if (driver === "postgres") {
+        // Serialize digest claiming per (workspace_id, recipient_user_id) via
+        // non-blocking transaction advisory lock so concurrent PostgreSQL
+        // workers never split a single user's digest into multiple emails.
+        const candidates = await runQuery(
+          () =>
+            executor
+              .selectFrom("email_notifications")
+              .select(["workspace_id", "recipient_user_id"])
+              .where("delivery_status", "=", "digest_pending")
+              .where("next_attempt_at", "<=", input.nowIso)
+              .where((eb) =>
+                eb.or([
+                  eb("lease_expires_at", "is", null),
+                  eb("lease_expires_at", "<=", input.nowIso),
+                ]),
+              )
+              .groupBy(["workspace_id", "recipient_user_id"])
+              .orderBy(sql`MIN(next_attempt_at)`, "asc")
+              .orderBy("workspace_id", "asc")
+              .orderBy("recipient_user_id", "asc")
+              .limit(20)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        for (const candidate of candidates) {
+          const lockKey = `digest:${candidate.workspace_id}:${candidate.recipient_user_id}`;
+          const lockRow = await runQuery(
+            () =>
+              sql<{ locked: boolean }>`SELECT pg_try_advisory_xact_lock(hashtext(${lockKey}), hashtext(${candidate.recipient_user_id})) AS locked`.execute(
+                executor,
+              ),
+            mapError,
+            assertActive,
+          );
+          if (lockRow.rows[0]?.locked) {
+            seed = candidate;
+            break;
           }
-          return query.executeTakeFirst();
-        },
-        mapError,
-        assertActive,
-      );
+        }
+      } else {
+        seed = await runQuery(
+          () =>
+            executor
+              .selectFrom("email_notifications")
+              .select(["workspace_id", "recipient_user_id"])
+              .where("delivery_status", "=", "digest_pending")
+              .where("next_attempt_at", "<=", input.nowIso)
+              .where((eb) =>
+                eb.or([
+                  eb("lease_expires_at", "is", null),
+                  eb("lease_expires_at", "<=", input.nowIso),
+                ]),
+              )
+              .orderBy("next_attempt_at", "asc")
+              .orderBy("created_at", "asc")
+              .orderBy("id", "asc")
+              .limit(1)
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+      }
+
       if (!seed) {
         return [];
       }
@@ -10229,58 +10430,88 @@ export function createKyselyRepositories(
     },
 
     async getQueueStats(nowIso: string): Promise<EmailNotificationStats> {
-      const rows = await runQuery(
+      const row = await runQuery(
         () =>
           executor
             .selectFrom("email_notifications")
-            .select(["delivery_status", "lease_expires_at"])
+            .select([
+              sql<number>`COALESCE(SUM(CASE WHEN delivery_status = 'pending' OR (delivery_status = 'leased' AND (lease_expires_at IS NULL OR lease_expires_at <= ${nowIso})) THEN 1 ELSE 0 END), 0)`.as(
+                "pending",
+              ),
+              sql<number>`COALESCE(SUM(CASE WHEN delivery_status = 'digest_pending' AND (lease_expires_at IS NULL OR lease_expires_at <= ${nowIso}) THEN 1 ELSE 0 END), 0)`.as(
+                "digest_pending",
+              ),
+              sql<number>`COALESCE(SUM(CASE WHEN (delivery_status = 'leased' OR delivery_status = 'digest_pending') AND lease_expires_at IS NOT NULL AND lease_expires_at > ${nowIso} THEN 1 ELSE 0 END), 0)`.as(
+                "leased",
+              ),
+              sql<number>`COALESCE(SUM(CASE WHEN delivery_status = 'sent' THEN 1 ELSE 0 END), 0)`.as(
+                "sent",
+              ),
+              sql<number>`COALESCE(SUM(CASE WHEN delivery_status = 'suppressed' THEN 1 ELSE 0 END), 0)`.as(
+                "suppressed",
+              ),
+              sql<number>`COALESCE(SUM(CASE WHEN delivery_status = 'failed' THEN 1 ELSE 0 END), 0)`.as(
+                "failed",
+              ),
+              sql<number>`COALESCE(SUM(CASE WHEN delivery_status = 'bounced' THEN 1 ELSE 0 END), 0)`.as(
+                "bounced",
+              ),
+            ])
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return {
+        pending: Number(row?.pending ?? 0),
+        digestPending: Number(row?.digest_pending ?? 0),
+        leased: Number(row?.leased ?? 0),
+        sent: Number(row?.sent ?? 0),
+        suppressed: Number(row?.suppressed ?? 0),
+        failed: Number(row?.failed ?? 0),
+        bounced: Number(row?.bounced ?? 0),
+      };
+    },
+
+    async purgeTerminalBefore(
+      beforeIso: string,
+      limit = 1000,
+    ): Promise<number> {
+      const capped = Math.max(1, Math.min(10000, Math.trunc(limit)));
+      const ids = await runQuery(
+        () =>
+          executor
+            .selectFrom("email_notifications")
+            .select("id")
+            .where("delivery_status", "in", [
+              "sent",
+              "suppressed",
+              "failed",
+              "bounced",
+            ])
+            .where("updated_at", "<", beforeIso)
+            .orderBy("updated_at", "asc")
+            .orderBy("id", "asc")
+            .limit(capped)
             .execute(),
         mapError,
         assertActive,
       );
-      const stats: EmailNotificationStats = {
-        pending: 0,
-        digestPending: 0,
-        leased: 0,
-        sent: 0,
-        suppressed: 0,
-        failed: 0,
-        bounced: 0,
-      };
-      for (const row of rows) {
-        switch (row.delivery_status) {
-          case "pending":
-            stats.pending += 1;
-            break;
-          case "digest_pending":
-            if (row.lease_expires_at !== null && row.lease_expires_at > nowIso) {
-              stats.leased += 1;
-            } else {
-              stats.digestPending += 1;
-            }
-            break;
-          case "leased":
-            if (row.lease_expires_at !== null && row.lease_expires_at > nowIso) {
-              stats.leased += 1;
-            } else {
-              stats.pending += 1;
-            }
-            break;
-          case "sent":
-            stats.sent += 1;
-            break;
-          case "suppressed":
-            stats.suppressed += 1;
-            break;
-          case "failed":
-            stats.failed += 1;
-            break;
-          case "bounced":
-            stats.bounced += 1;
-            break;
-        }
+      if (ids.length === 0) return 0;
+      let deleted = 0;
+      for (let i = 0; i < ids.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = ids.slice(i, i + IN_CLAUSE_BATCH_SIZE).map((r) => r.id);
+        const res = await runQuery(
+          () =>
+            executor
+              .deleteFrom("email_notifications")
+              .where("id", "in", chunk)
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+        deleted += Number(res.numDeletedRows ?? 0);
       }
-      return stats;
+      return deleted;
     },
   };
 
@@ -10797,6 +11028,79 @@ export function createKyselyRepositories(
         totalTokens: Number(row?.total_tokens ?? 0),
         estimatedCostMicros: Number(row?.estimated_cost_micros ?? 0),
       };
+    },
+
+    async purgeExecutionLogsBefore(
+      beforeIso: string,
+      limit = 1000,
+    ): Promise<number> {
+      const capped = Math.max(1, Math.min(10000, Math.trunc(limit)));
+      const ids = await runQuery(
+        () =>
+          executor
+            .selectFrom("ai_execution_logs")
+            .select("id")
+            .where("outcome", "!=", "in_progress")
+            .where("created_at", "<", beforeIso)
+            .orderBy("created_at", "asc")
+            .orderBy("id", "asc")
+            .limit(capped)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      if (ids.length === 0) return 0;
+      let deleted = 0;
+      for (let i = 0; i < ids.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = ids.slice(i, i + IN_CLAUSE_BATCH_SIZE).map((r) => r.id);
+        const res = await runQuery(
+          () =>
+            executor
+              .deleteFrom("ai_execution_logs")
+              .where("id", "in", chunk)
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+        deleted += Number(res.numDeletedRows ?? 0);
+      }
+      return deleted;
+    },
+
+    async purgeProposalsBefore(
+      beforeIso: string,
+      limit = 1000,
+    ): Promise<number> {
+      const capped = Math.max(1, Math.min(10000, Math.trunc(limit)));
+      const ids = await runQuery(
+        () =>
+          executor
+            .selectFrom("ai_proposals")
+            .select("id")
+            .where("updated_at", "<", beforeIso)
+            .orderBy("updated_at", "asc")
+            .orderBy("id", "asc")
+            .limit(capped)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      if (ids.length === 0) return 0;
+      let deleted = 0;
+      for (let i = 0; i < ids.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = ids.slice(i, i + IN_CLAUSE_BATCH_SIZE).map((r) => r.id);
+        const res = await runQuery(
+          () =>
+            executor
+              .deleteFrom("ai_proposals")
+              .where("id", "in", chunk)
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+        deleted += Number(res.numDeletedRows ?? 0);
+      }
+      return deleted;
     },
   };
 

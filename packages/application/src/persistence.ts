@@ -2112,6 +2112,7 @@ export interface UpdateScheduledJobRecordInput {
   cronExpr?: string;
   misfirePolicy?: ScheduleMisfirePolicy;
   configJson?: string;
+  actorUserId?: UserId;
   nextRunAt?: string | null;
   updatedAt: string;
 }
@@ -2190,6 +2191,7 @@ export interface ScheduledJobRepository {
     id: ScheduledJobId;
     leaseToken: string;
     nextRunAt?: string | null;
+    deferUntilIso?: string;
     updatedAt: string;
   }): Promise<boolean>;
   insertRunSlotIfAbsent(
@@ -2206,6 +2208,7 @@ export interface ScheduledJobRepository {
     limit?: number,
   ): Promise<ScheduledJobRunRecord[]>;
   getStats(nowIso: string): Promise<ScheduledJobStats>;
+  purgeRunsBefore?(beforeIso: string, limit?: number): Promise<number>;
 }
 
 export type PublishedRuleSchemaKind = "draflow.rule" | "draflow.decisionTable";
@@ -2430,6 +2433,7 @@ export interface NotificationRepository {
     limit?: number,
   ): Promise<EmailNotificationRecord[]>;
   getQueueStats(nowIso: string): Promise<EmailNotificationStats>;
+  purgeTerminalBefore?(beforeIso: string, limit?: number): Promise<number>;
 }
 
 export interface WorkspaceAiSettingsRecord {
@@ -2607,6 +2611,8 @@ export interface AiRepository {
     sinceIso: string,
   ): Promise<AiUsageTotals>;
   getExecutionStats?(nowIso: string): Promise<AiExecutionStats>;
+  purgeExecutionLogsBefore?(beforeIso: string, limit?: number): Promise<number>;
+  purgeProposalsBefore?(beforeIso: string, limit?: number): Promise<number>;
 }
 
 export interface TransactionRepositories {

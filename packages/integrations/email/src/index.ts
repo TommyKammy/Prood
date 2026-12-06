@@ -242,7 +242,8 @@ export function createSmtpEmailTransportFromEnv(
   const user = env.PROOD_SMTP_USER?.trim();
   const pass = env.PROOD_SMTP_PASS;
   const from = env.PROOD_SMTP_FROM?.trim() || "Prood <no-reply@prood.local>";
-  const appBaseUrl = env.PROOD_APP_BASE_URL?.trim() || null;
+  const appBaseUrl =
+    env.PROOD_APP_BASE_URL?.trim() || env.PROOD_BASE_URL?.trim() || null;
   const rejectUnauthorized =
     env.PROOD_SMTP_TLS_REJECT_UNAUTHORIZED !== undefined
       ? parseBoolEnv(env.PROOD_SMTP_TLS_REJECT_UNAUTHORIZED, true)

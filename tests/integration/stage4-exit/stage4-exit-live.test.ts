@@ -348,7 +348,9 @@ describe(`Stage 4 PR 27 Live External Stack Exit Verification [${targetDb}]`, ()
       uow: db.uow,
       idGenerator: ids,
       realtimeHub,
-      llmGateway: createOpenAiCompatibleLlmClient(),
+      llmGateway: createOpenAiCompatibleLlmClient({
+        allowedHosts: ["127.0.0.1"],
+      }),
       aiSecretCipher: createAiSecretCipher("stage4-live-test-cipher-32-chars-ok"),
     });
 

@@ -139,7 +139,16 @@ function toPreferencesDto(
 
 function toDeliveryDto(
   record: EmailNotificationRecord,
+  options?: { readonly redactError?: boolean },
 ): EmailNotificationDeliveryDto {
+  const safeLastError =
+    record.lastError === null
+      ? null
+      : options?.redactError
+        ? record.deliveryStatus === "bounced"
+          ? "DELIVERY_BOUNCED"
+          : "DELIVERY_FAILED"
+        : record.lastError;
   return {
     id: record.id,
     workspaceId: record.workspaceId,
@@ -154,7 +163,7 @@ function toDeliveryDto(
     attempts: record.attempts,
     sentAt: record.sentAt,
     messageId: record.messageId,
-    lastError: record.lastError,
+    lastError: safeLastError,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
@@ -571,8 +580,22 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
           input.deliveryStopped !== undefined
             ? input.deliveryStopped
             : base.deliveryStopped;
+        if (
+          input.deliveryStopped === false &&
+          base.deliveryStopped &&
+          base.bouncedAt !== null &&
+          membership.role !== "admin"
+        ) {
+          return fail(
+            403,
+            "FORBIDDEN",
+            "error.notification.bounceResetAdminOnly",
+          );
+        }
         const clearingBounce =
-          input.deliveryStopped === false && base.deliveryStopped;
+          input.deliveryStopped === false &&
+          base.deliveryStopped &&
+          (base.bouncedAt === null || membership.role === "admin");
 
         const saved = await repos.notifications.upsertPreferences({
           workspaceId,
@@ -677,16 +700,61 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
         if (!membership) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
+        const requestedLimit = Math.max(1, Math.min(200, Math.trunc(limit)));
         const rows = await repos.notifications.listByRecipient(
           workspaceId,
           userId,
-          limit,
+          Math.min(200, requestedLimit * 2),
         );
+        const projectReadableCache = new Map<ProjectId, boolean>();
+        const isProjectReadable = async (pid: ProjectId): Promise<boolean> => {
+          const cached = projectReadableCache.get(pid);
+          if (cached !== undefined) return cached;
+          const project = await repos.projects.findById(pid);
+          if (!project || project.workspaceId !== workspaceId) {
+            projectReadableCache.set(pid, false);
+            return false;
+          }
+          const role = await resolveActorProjectRole(repos, userId, project);
+          const readable = canReadProject(role);
+          projectReadableCache.set(pid, readable);
+          return readable;
+        };
+
+        const redactError = membership.role !== "admin";
+        const visible: EmailNotificationDeliveryDto[] = [];
+        for (const row of rows) {
+          if (row.suppressionReason === "project_hidden") {
+            continue;
+          }
+          if (row.projectId !== null) {
+            if (!(await isProjectReadable(row.projectId))) {
+              continue;
+            }
+          }
+          if (row.taskId !== null) {
+            const task = await repos.tasks.findById(row.taskId);
+            if (task && task.deletedAt === null) {
+              const effProject = await resolveTaskEffectiveProject(repos, task);
+              if (
+                !effProject ||
+                effProject.project.workspaceId !== workspaceId ||
+                !(await isProjectReadable(effProject.project.id))
+              ) {
+                continue;
+              }
+            }
+          }
+          visible.push(toDeliveryDto(row, { redactError }));
+          if (visible.length >= requestedLimit) {
+            break;
+          }
+        }
         return {
           ok: true,
           data: {
             contractVersion: CONTRACT_VERSION,
-            deliveries: rows.map(toDeliveryDto),
+            deliveries: visible,
           },
         };
       });
@@ -986,9 +1054,9 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
           const classified = classifySendError(error);
           const terminal = classified.permanent || item.attempts >= maxAttempts;
           const isRecipientBounce = classified.recipientBounce;
-          await trackedUow.run(async (repos) => {
+          const updatedCount = await trackedUow.run(async (repos) => {
             const errIso = deps.clock.now().toISOString();
-            await repos.notifications.markRetryOrFailed({
+            const count = await repos.notifications.markRetryOrFailed({
               ids: [item.id],
               leaseToken: immediateLeaseToken,
               nextAttemptAt: terminal ? errIso : computeRetryAt(item.attempts),
@@ -998,6 +1066,9 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
               digestMode: false,
               updatedAt: errIso,
             });
+            if (count === 0) {
+              return 0;
+            }
             if (isRecipientBounce) {
               await repos.notifications.recordBounce({
                 workspaceId: item.workspaceId,
@@ -1044,11 +1115,14 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
                 },
               });
             }
+            return count;
           });
-          if (isRecipientBounce) {
-            result.bounced += 1;
-          } else {
-            result.failed += 1;
+          if (updatedCount > 0) {
+            if (isRecipientBounce) {
+              result.bounced += updatedCount;
+            } else {
+              result.failed += updatedCount;
+            }
           }
         }
       }
@@ -1235,11 +1309,11 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
         const classified = classifySendError(error);
         const isRecipientBounce = classified.recipientBounce;
         const authorized = digestPrepared.authorized;
-        await trackedUow.run(async (repos) => {
+        const updatedDigestCount = await trackedUow.run(async (repos) => {
           const errIso = deps.clock.now().toISOString();
           if (classified.permanent) {
             const ids = authorized.map((r) => r.id);
-            await repos.notifications.markRetryOrFailed({
+            const count = await repos.notifications.markRetryOrFailed({
               ids,
               leaseToken: digestLeaseToken,
               nextAttemptAt: errIso,
@@ -1249,6 +1323,9 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
               digestMode: true,
               updatedAt: errIso,
             });
+            if (count === 0) {
+              return 0;
+            }
             if (isRecipientBounce) {
               await repos.notifications.recordBounce({
                 workspaceId: digestPrepared.workspaceId,
@@ -1271,7 +1348,7 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
                 payload: {
                   digest: true,
                   recipientUserId: digestPrepared.recipientUserId,
-                  itemCount: ids.length,
+                  itemCount: count,
                 },
               });
             } else {
@@ -1288,21 +1365,22 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
                 payload: {
                   digest: true,
                   recipientUserId: digestPrepared.recipientUserId,
-                  itemCount: ids.length,
+                  itemCount: count,
                 },
               });
             }
-            return;
+            return count;
           }
 
           // Transient failure: partition rows by each row's individual retry budget
           // so newly queued items are not prematurely failed by older exhausted rows.
           const exhausted = authorized.filter((r) => r.attempts >= maxAttempts);
           const retryable = authorized.filter((r) => r.attempts < maxAttempts);
+          let totalUpdated = 0;
 
           if (exhausted.length > 0) {
             const exhaustedIds = exhausted.map((r) => r.id);
-            await repos.notifications.markRetryOrFailed({
+            const exhaustedCount = await repos.notifications.markRetryOrFailed({
               ids: exhaustedIds,
               leaseToken: digestLeaseToken,
               nextAttemptAt: errIso,
@@ -1312,22 +1390,25 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
               digestMode: true,
               updatedAt: errIso,
             });
-            await appendOutbox(repos, {
-              workspaceId: digestPrepared.workspaceId,
-              projectId: null,
-              eventType: "notification.email.failed",
-              action: "notification.email.send",
-              outcome: "denied",
-              actor: systemActor,
-              targetType: "email_notification",
-              targetId: exhaustedIds[0]!,
-              reasonCode: "DELIVERY_EXHAUSTED",
-              payload: {
-                digest: true,
-                recipientUserId: digestPrepared.recipientUserId,
-                itemCount: exhaustedIds.length,
-              },
-            });
+            totalUpdated += exhaustedCount;
+            if (exhaustedCount > 0) {
+              await appendOutbox(repos, {
+                workspaceId: digestPrepared.workspaceId,
+                projectId: null,
+                eventType: "notification.email.failed",
+                action: "notification.email.send",
+                outcome: "denied",
+                actor: systemActor,
+                targetType: "email_notification",
+                targetId: exhaustedIds[0]!,
+                reasonCode: "DELIVERY_EXHAUSTED",
+                payload: {
+                  digest: true,
+                  recipientUserId: digestPrepared.recipientUserId,
+                  itemCount: exhaustedCount,
+                },
+              });
+            }
           }
 
           const retryByAttempts = new Map<number, EmailNotificationRecord[]>();
@@ -1337,7 +1418,7 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
             retryByAttempts.set(row.attempts, bucket);
           }
           for (const [attemptCount, rows] of retryByAttempts) {
-            await repos.notifications.markRetryOrFailed({
+            totalUpdated += await repos.notifications.markRetryOrFailed({
               ids: rows.map((r) => r.id),
               leaseToken: digestLeaseToken,
               nextAttemptAt: computeRetryAt(attemptCount),
@@ -1348,11 +1429,14 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
               updatedAt: errIso,
             });
           }
+          return totalUpdated;
         });
-        if (isRecipientBounce) {
-          result.bounced += authorized.length;
-        } else {
-          result.failed += authorized.length;
+        if (updatedDigestCount > 0) {
+          if (isRecipientBounce) {
+            result.bounced += updatedDigestCount;
+          } else {
+            result.failed += updatedDigestCount;
+          }
         }
       }
 

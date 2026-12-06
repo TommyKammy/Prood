@@ -20,12 +20,18 @@ import {
   type DraflowFetch,
 } from "./draflow-client.js";
 import {
+  resolveWorkerMetricsServerConfig,
+  startWorkerMetricsServer,
+  type WorkerMetricsServerHandle,
+} from "./metrics-server.js";
+import {
   createProodWorker,
   resolveWorkerOutboxRetryOptions,
   type ProodWorker,
 } from "./worker.js";
 
 export * from "./draflow-client.js";
+export * from "./metrics-server.js";
 export * from "./worker.js";
 
 export interface WorkerProcessOptions {
@@ -41,6 +47,7 @@ export interface WorkerProcessOptions {
 export interface WorkerProcessHandle {
   worker: ProodWorker;
   db: KyselyBackedDatabaseClient;
+  metricsServer?: WorkerMetricsServerHandle;
   shutdown(): Promise<void>;
 }
 
@@ -172,7 +179,10 @@ export async function startWorkerProcess(
     const emailAppBaseUrl =
       processOptions.emailAppBaseUrl !== undefined
         ? processOptions.emailAppBaseUrl
-        : (envSmtp?.appBaseUrl ?? env.PROOD_APP_BASE_URL?.trim() ?? null);
+        : (envSmtp?.appBaseUrl ??
+          env.PROOD_APP_BASE_URL?.trim() ??
+          env.PROOD_BASE_URL?.trim() ??
+          null);
 
     const attachmentStorage =
       processOptions.attachmentStorage ??
@@ -200,28 +210,50 @@ export async function startWorkerProcess(
       },
     });
     await worker.start();
+    const metricsConfig = resolveWorkerMetricsServerConfig(env);
+    let metricsServer: WorkerMetricsServerHandle | undefined;
+    if (metricsConfig) {
+      try {
+        metricsServer = await startWorkerMetricsServer({
+          worker,
+          host: metricsConfig.host,
+          port: metricsConfig.port,
+        });
+      } catch (error) {
+        await worker.stop().catch(() => undefined);
+        if (envSmtp?.transport.close) {
+          await envSmtp.transport.close().catch(() => undefined);
+        }
+        throw error;
+      }
+    }
     console.log(
       `[prood-worker] started ${worker.workerId} (${db.driver})${
         outboxDispatcher ? " with Retraced dispatch" : ""
       }${automationDispatcher ? " with Draflow dispatch" : ""}${
         emailTransport ? " with SMTP email dispatch" : ""
-      }`,
+      }${metricsServer ? ` metrics=${metricsServer.url}` : ""}`,
     );
 
-    let shuttingDown = false;
-    const shutdown = async (): Promise<void> => {
-      if (shuttingDown) {
-        return;
+    let shutdownPromise: Promise<void> | null = null;
+    const shutdown = (): Promise<void> => {
+      if (shutdownPromise) {
+        return shutdownPromise;
       }
-      shuttingDown = true;
-      try {
-        await worker.stop();
-      } finally {
-        if (envSmtp?.transport.close) {
-          await envSmtp.transport.close().catch(() => undefined);
+      shutdownPromise = (async () => {
+        try {
+          if (metricsServer) {
+            await metricsServer.close().catch(() => undefined);
+          }
+          await worker.stop();
+        } finally {
+          if (envSmtp?.transport.close) {
+            await envSmtp.transport.close().catch(() => undefined);
+          }
+          await db.close();
         }
-        await db.close();
-      }
+      })();
+      return shutdownPromise;
     };
 
     const stopAndExit = (signal: string) => {
@@ -238,7 +270,12 @@ export async function startWorkerProcess(
     process.once("SIGINT", () => stopAndExit("SIGINT"));
     process.once("SIGTERM", () => stopAndExit("SIGTERM"));
 
-    return { worker, db, shutdown };
+    return {
+      worker,
+      db,
+      ...(metricsServer ? { metricsServer } : {}),
+      shutdown,
+    };
   } catch (error) {
     await db.close().catch(() => undefined);
     throw error;

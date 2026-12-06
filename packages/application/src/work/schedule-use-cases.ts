@@ -659,6 +659,7 @@ export function createScheduleUseCases(
           cronExpr: nextCronExpr,
           misfirePolicy: nextMisfire,
           configJson: nextConfigJson,
+          actorUserId: actor.userId,
           nextRunAt,
           updatedAt: nowIso,
         });
@@ -686,6 +687,7 @@ export function createScheduleUseCases(
             name: updated.record.name,
             enabled: updated.record.enabled,
             cronExpr: updated.record.cronExpr,
+            actorUserId: updated.record.actorUserId,
             nextRunAt: updated.record.nextRunAt,
             version: updated.record.version,
           },
@@ -1367,12 +1369,17 @@ export function createScheduleUseCases(
         }
         return { claimed: true, jobId: claimed.id, status: "failed" };
       } catch (error) {
+        // Defer the failing job for 60 s instead of clearing lease_expires_at
+        // immediately so a poison-pill job cannot starve other workspaces'
+        // scheduled jobs in a tight poll loop.
+        const errNow = deps.clock.now();
         await trackedUow
           .run((repos) =>
             repos.schedules.releaseJobLease({
               id: claimed.id,
               leaseToken,
-              updatedAt: deps.clock.now().toISOString(),
+              deferUntilIso: new Date(errNow.getTime() + 60_000).toISOString(),
+              updatedAt: errNow.toISOString(),
             }),
           )
           .catch(() => undefined);

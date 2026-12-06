@@ -171,7 +171,7 @@ Because Prood commits business mutations, `outbox_events` (`event_id`), and `aut
      WHERE delivery_status <> 'delivered'
      ORDER BY created_at ASC;
      ```
-   - When `prood-worker` starts after restore, any `pending` / `failed` rows within the retry budget (`PROOD_WORKER_OUTBOX_MAX_ATTEMPTS=25`) are automatically re-dispatched to Retraced.
+   - When `prood-worker` starts after restore, any `pending` / `failed` rows within the retry budget (`PROOD_WORKER_MAX_OUTBOX_ATTEMPTS=25`) are automatically re-dispatched to Retraced.
    - Retraced deduplicates by `external_id = outbox_events.event_id`, so re-delivering an event that Retraced already ingested before the crash is **idempotent** and safe.
 2. **Post-Backup Events Already in Retraced (RPO Window Gap)**:
    - Query Retraced for events whose `created` timestamp is newer than the restored backup timestamp.
@@ -228,6 +228,10 @@ Attachment binary payloads live outside the database in either:
 
 All Stage 4 external integrations (Draflow automation, cron/due-date schedules, SMTP email notifications, OpenAI-compatible AI gateway, and Retraced audit delivery) execute **strictly outside core Prood DB transactions** and expose a unified operational snapshot via `worker.getMetrics()` (`ProodWorkerMetrics`).
 
+When `PROOD_WORKER_METRICS_PORT` is configured (default `9091` on loopback `PROOD_WORKER_METRICS_HOST=127.0.0.1` in `deploy/*/docker-compose.yml`), both standalone `prood-worker` and embedded-worker `prood-server` expose:
+- `GET http://127.0.0.1:<port>/healthz` — liveness check (`200` while running, `503` when stopped)
+- `GET http://127.0.0.1:<port>/metrics` — JSON snapshot of `ProodWorkerMetrics` (`Cache-Control: no-store`)
+
 ### 8.1 Unified Worker & Subsystem Metrics (`ProodWorkerMetrics`)
 
 | Subsystem | Metric Field | Healthy Baseline | Warning / Page Threshold | Operational Meaning |
@@ -261,5 +265,7 @@ During any combination of Draflow, SMTP, AI Gateway, or Retraced outages:
    - Operators can inspect stale leases via `ai.expiredInFlight` (`SELECT id, workspace_id, created_at, lease_expires_at FROM ai_execution_logs WHERE outcome = 'in_progress' AND lease_expires_at <= '<now_iso>'`) and mark abandoned rows `failed` if needed for clean accounting.
    - Monthly caps (`monthly_budget_micros` / `monthly_token_limit`) reset automatically at day 1 `00:00:00` in the workspace's IANA timezone, or can be adjusted immediately by a workspace admin via `PATCH /api/v1/workspaces/:workspaceId/ai/settings`.
    - Always preserve `PROOD_AI_ENCRYPTION_KEY` across restarts/restores; rotating or losing it requires admins to re-enter workspace AI API keys (`PATCH .../ai/settings`).
+   - By default, Prood blocks loopback, RFC1918/ULA private IPs, link-local/metadata IPs, and 3xx redirects on AI gateway URLs. For self-hosted LiteLLM/Ollama endpoints, configure `PROOD_AI_ALLOWED_HOSTS` (e.g., `litellm:4000,127.0.0.1:11434`); set `PROOD_AI_STRICT_ALLOWLIST=true` for closed-network `confidential-local-only` enforcement.
+   - Running `prood restore finalize` automatically releases stale worker leases across `outbox_events`, `automation_deliveries`, `workflow_deliveries`, `scheduled_jobs`, and `email_notifications`, and finalizes interrupted `ai_execution_logs` (`in_progress` -> `failed` with `RESTORE_INTERRUPTED`) so restored instances resume immediately.
 5. **Retraced Audit Outage**:
    - `outbox_events` buffers all `schedule.*`, `task.*`, `automation.*`, `approval.*`, `notification.email.*`, `note.*`, and `ai.*` events durably in the primary DB and replays them idempotently (`external_id = event_id`) once Retraced returns.
