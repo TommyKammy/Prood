@@ -166,7 +166,8 @@ export class ShellWorkspaceRuntime {
   private sectionsLoadedFor: ProjectId | null = null;
   private sectionsLoadError = "";
   private activeViewLayout: ProjectViewLayoutDto = {};
-  private layoutSaveInFlight = false;
+  private layoutSaveLoopId = 0;
+  private nextLayoutSaveLoopId = 0;
   private pendingLayoutSaves = new Map<ProjectViewTabId, ProjectViewLayoutDto>();
   private inFlightLayoutSave: {
     tabId: ProjectViewTabId;
@@ -2155,6 +2156,7 @@ export class ShellWorkspaceRuntime {
     this.lastAppliedAsOfDate = "";
     this.visibleTaskIds = null;
     this.activeViewLayout = {};
+    this.layoutSaveLoopId = 0;
     this.pendingLayoutSaves.clear();
     this.inFlightLayoutSave = null;
   }
@@ -2210,6 +2212,7 @@ export class ShellWorkspaceRuntime {
     this.savingProjectSettings = false;
     this.viewTabSubmitting = false;
     this.viewTabsLoading = false;
+    this.layoutSaveLoopId = 0;
     this.pendingLayoutSaves.clear();
     this.inFlightLayoutSave = null;
   }
@@ -2273,6 +2276,7 @@ export class ShellWorkspaceRuntime {
     this.sectionsLoadedFor = null;
     this.sectionsLoadError = "";
     this.activeViewLayout = {};
+    this.layoutSaveLoopId = 0;
     this.pendingLayoutSaves.clear();
     this.inFlightLayoutSave = null;
     this.activeDevSettings = null;
@@ -3387,14 +3391,25 @@ export class ShellWorkspaceRuntime {
     const tabId = this.activeCustomViewTabId;
     if (!workspaceId || !projectId || !tabId) return;
     this.pendingLayoutSaves.set(tabId, { ...nextLayout });
-    if (this.layoutSaveInFlight) {
+    await this.flushPendingLayoutSaves();
+  }
+
+  private async flushPendingLayoutSaves(): Promise<void> {
+    if (this.layoutSaveLoopId !== 0) {
       return;
     }
-    this.layoutSaveInFlight = true;
+    const workspaceId = this.activeWorkspaceId;
+    const projectId = this.activeProjectId;
+    if (!workspaceId || !projectId || this.pendingLayoutSaves.size === 0) {
+      return;
+    }
+    const myLoopId = (this.nextLayoutSaveLoopId += 1);
+    this.layoutSaveLoopId = myLoopId;
     const layoutToken = this.guard.begin("viewLayoutSave", "authority");
     try {
       while (this.pendingLayoutSaves.size > 0) {
         if (
+          this.layoutSaveLoopId !== myLoopId ||
           this.activeWorkspaceId !== workspaceId ||
           this.activeProjectId !== projectId ||
           !this.guard.isCurrent(layoutToken)
@@ -3426,6 +3441,7 @@ export class ShellWorkspaceRuntime {
           expectedVersion: tab.version,
         });
         if (
+          this.layoutSaveLoopId !== myLoopId ||
           this.activeWorkspaceId !== workspaceId ||
           this.activeProjectId !== projectId ||
           !this.guard.isCurrent(layoutToken)
@@ -3448,6 +3464,7 @@ export class ShellWorkspaceRuntime {
           this.pendingLayoutSaves.delete(nextTabId);
           await this.reloadViewTabs(true);
           if (
+            this.layoutSaveLoopId === myLoopId &&
             this.activeWorkspaceId === workspaceId &&
             this.activeProjectId === projectId &&
             this.guard.isCurrent(layoutToken)
@@ -3476,8 +3493,18 @@ export class ShellWorkspaceRuntime {
         }
       }
     } finally {
-      this.inFlightLayoutSave = null;
-      this.layoutSaveInFlight = false;
+      if (this.layoutSaveLoopId === myLoopId) {
+        this.inFlightLayoutSave = null;
+        this.layoutSaveLoopId = 0;
+      }
+    }
+    if (
+      this.layoutSaveLoopId === 0 &&
+      this.pendingLayoutSaves.size > 0 &&
+      this.activeWorkspaceId &&
+      this.activeProjectId
+    ) {
+      void this.flushPendingLayoutSaves();
     }
   }
 

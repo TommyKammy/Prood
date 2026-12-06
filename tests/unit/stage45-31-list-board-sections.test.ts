@@ -687,6 +687,119 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     ).toBe(true);
   });
 
+  it("advances task expectedVersion from chunk 1 when >100 bulk action precedes a queued inline edit", async () => {
+    setupDom();
+    const freshPrjId = "prj_00000000000000000000000077" as ProjectId;
+    const project: ProjectDto = {
+      ...makeProject("member"),
+      id: freshPrjId,
+      statuses: [
+        { id: STS_TODO, projectId: freshPrjId, name: "Todo", category: "todo", position: 10 },
+        { id: STS_DONE, projectId: freshPrjId, name: "Done", category: "done", position: 20 },
+      ],
+    };
+    const manyTasks: TaskDto[] = [];
+    for (let i = 1; i <= 101; i += 1) {
+      manyTasks.push(
+        makeTask({
+          id: `tsk_${String(i).padStart(26, "0")}`,
+          projectId: freshPrjId,
+          effectiveProjectId: freshPrjId,
+          title: `Chunk Version Task ${i}`,
+          sortOrder: `a${String(i).padStart(3, "0")}`,
+          version: 1,
+        }),
+      );
+    }
+
+    let bulkBatch = 0;
+    const queuedPatchVersions: number[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        if (body.action === "setStatus") {
+          bulkBatch += 1;
+          if (bulkBatch === 1) {
+            return new Response(
+              JSON.stringify({
+                contractVersion: 1,
+                operationId: "bop_chunk_ver_1",
+                projectId: freshPrjId,
+                action: "setStatus",
+                affectedCount: body.taskIds.length,
+                tasks: [{ ...manyTasks[0]!, statusId: null, version: 2 }],
+                deletedTaskIds: [],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              error: { code: "INTERNAL_ERROR", message: "Batch 2 failed" },
+            }),
+            { status: 500, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (method === "PATCH" && url.includes(`/tasks/${manyTasks[0]!.id}`)) {
+          queuedPatchVersions.push(body.expectedVersion as number);
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              task: { ...manyTasks[0]!, completedAt: "2026-12-06T00:00:00.000Z", version: 3 },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ contractVersion: 1, projectId: freshPrjId, members: [] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+    mount.replaceChildren(
+      renderTaskListView({
+        project,
+        tasks: manyTasks,
+        sections: [],
+        i18n: makeI18n("en"),
+        draftTitle: "",
+        draftStatusId: STS_TODO,
+        creating: false,
+        createError: "",
+        createNotice: "",
+        loadError: "",
+        highlightedTaskId: null,
+        selectedTaskId: null,
+        onRefresh: () => {},
+        onDraftChange: () => {},
+        onSubmitCreate: () => {},
+      }),
+    );
+
+    const selectAll = mount.querySelector<HTMLInputElement>("[data-task-select-all]");
+    selectAll!.checked = true;
+    selectAll!.dispatchEvent(new Event("change", { bubbles: true }));
+
+    const statusSelect = mount.querySelector<HTMLSelectElement>("[data-bulk-status]");
+    statusSelect!.value = "none";
+    statusSelect!.dispatchEvent(new Event("change", { bubbles: true }));
+
+    // Queue follow-up click on task 1 before bulk action settles
+    mount
+      .querySelector<HTMLButtonElement>(`[data-task-complete-toggle="${manyTasks[0]!.id}"]`)
+      ?.click();
+
+    await new Promise((r) => setTimeout(r, 25));
+    expect(bulkBatch).toBe(2);
+    expect(queuedPatchVersions).toEqual([2]);
+  });
+
   it("retains inline title drafts across unrelated list rerenders and failed saves", async () => {
     const win = setupDom();
     const project = makeProject("member");
@@ -2287,5 +2400,120 @@ describe("Stage 4.5 PR 31: Shortcuts & i18n parity", () => {
     await internals.handleViewLayoutChange({ groupBy: "status" });
     expect(internals.viewTabsError).not.toBe("");
     expect(internals.activeViewLayout).toEqual({ groupBy: "section" });
+  });
+
+  it("resumes queued layout saves after switching projects while an earlier project PATCH is in flight", async () => {
+    setupDom();
+    const projectA = makeProject("member");
+    const projectBId = "prj_00000000000000000000000002" as ProjectId;
+    const projectB: ProjectDto = {
+      ...projectA,
+      id: projectBId,
+      statuses: projectA.statuses.map((s) => ({ ...s, projectId: projectBId })),
+    };
+    const tabAId = "vtb_00000000000000000000000010" as ProjectViewTabId;
+    const tabBId = "vtb_00000000000000000000000020" as ProjectViewTabId;
+    const tabA: ProjectViewTabDto = {
+      id: tabAId,
+      workspaceId: WS_ID,
+      projectId: PRJ_ID,
+      name: "Tab A",
+      icon: null,
+      viewKind: "list",
+      filters: {},
+      layout: {},
+      position: 1,
+      isDefault: false,
+      version: 1,
+      createdBy: USR_1,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    };
+    const tabB: ProjectViewTabDto = {
+      ...tabA,
+      id: tabBId,
+      projectId: projectBId,
+      name: "Tab B",
+    };
+
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    const patchedB: ProjectViewLayoutDto[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (method === "PATCH" && url.includes(`/views/${tabAId}`)) {
+          await gateA;
+          return new Response(
+            JSON.stringify({ contractVersion: 1, tab: { ...tabA, version: 2 } }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (method === "PATCH" && url.includes(`/views/${tabBId}`)) {
+          const body = JSON.parse(String(init?.body)) as { layout?: ProjectViewLayoutDto };
+          if (body.layout) patchedB.push(body.layout);
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              tab: { ...tabB, layout: body.layout ?? {}, version: 2 },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({}), { status: 404 });
+      }),
+    );
+
+    const runtime = new ShellWorkspaceRuntime({
+      isConnected: false,
+      authState: "authenticated",
+      i18n: makeI18n("en"),
+      sessionProfile: null,
+      refreshSession: vi.fn(),
+      ensureViewMessages: async () => {},
+      ensureMountNodes: () => null,
+    } as unknown as ConstructorParameters<typeof ShellWorkspaceRuntime>[0]);
+
+    const internals = runtime as unknown as {
+      activeWorkspaceId: WorkspaceId | null;
+      activeProjectId: ProjectId | null;
+      activeCustomViewTabId: ProjectViewTabId | null;
+      projects: ProjectDto[];
+      viewTabs: ProjectViewTabDto[];
+      activeView: string;
+      activeViewLayout: ProjectViewLayoutDto;
+      cancelPendingProjectMutations: () => void;
+      handleViewLayoutChange: (nextLayout: ProjectViewLayoutDto) => Promise<void>;
+    };
+
+    internals.activeWorkspaceId = WS_ID;
+    internals.activeProjectId = PRJ_ID;
+    internals.activeCustomViewTabId = tabAId;
+    internals.projects = [projectA, projectB];
+    internals.viewTabs = [tabA];
+    internals.activeView = "list";
+
+    const saveA = internals.handleViewLayoutChange({ groupBy: "status" });
+    await Promise.resolve();
+
+    // Switch to project B while A's layout save is still in flight
+    internals.cancelPendingProjectMutations();
+    internals.activeProjectId = projectBId;
+    internals.activeCustomViewTabId = tabBId;
+    internals.viewTabs = [tabB];
+    await internals.handleViewLayoutChange({ groupBy: "due" });
+
+    // Stale A completes afterward and must not clobber B
+    releaseA();
+    await saveA;
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(patchedB).toEqual([{ groupBy: "due" }]);
+    expect(internals.activeViewLayout).toEqual({ groupBy: "due" });
   });
 });

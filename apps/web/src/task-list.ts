@@ -1153,6 +1153,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             return res;
           }
           anySucceeded = true;
+          advanceMutationVersions(state, res.data);
           const removed = new Set<TaskPublicId>([
             ...chunk,
             ...(res.data.deletedTaskIds ?? []),
