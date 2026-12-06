@@ -1,5 +1,6 @@
 import type {
   DbDriverKind,
+  ProjectViewLayoutDto,
   ProjectViewTabFilterDto,
   WorkspaceMembershipSummary,
 } from "@prood/contracts";
@@ -182,6 +183,8 @@ export interface ProjectViewTabRecord {
   name: string;
   viewKind: ProjectViewKind;
   filters: ProjectViewTabFilterDto;
+  icon: string | null;
+  layout: ProjectViewLayoutDto;
   position: number;
   isDefault: boolean;
   version: number;
@@ -197,6 +200,8 @@ export interface CreateProjectViewTabInput {
   name: string;
   viewKind: ProjectViewKind;
   filters: ProjectViewTabFilterDto;
+  icon?: string | null;
+  layout?: ProjectViewLayoutDto;
   position: number;
   isDefault: boolean;
   createdBy: UserId | null;
@@ -208,6 +213,8 @@ export interface UpdateProjectViewTabInput {
   name?: string;
   viewKind?: ProjectViewKind;
   filters?: ProjectViewTabFilterDto;
+  icon?: string | null;
+  layout?: ProjectViewLayoutDto;
   isDefault?: boolean;
   expectedVersion: number;
   updatedAt: string;

@@ -170,6 +170,8 @@ function viewTab(
     name: `Saved view ${index}`,
     viewKind: "list",
     filters: {},
+    icon: null,
+    layout: {},
     position: index,
     isDefault: false,
     version: 1,

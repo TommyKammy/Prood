@@ -177,6 +177,14 @@ export function buildTaskFilterCondition(
     }
   }
 
+  if (filter.createdBy !== null && filter.createdBy.userIds.length > 0) {
+    conditions.push(
+      sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.created_by`)} IN ${bindList(
+        filter.createdBy.userIds,
+      )}`,
+    );
+  }
+
   if (filter.dueBuckets.length > 0) {
     conditions.push(joinOr(dueBucketConditions(filter)));
   }

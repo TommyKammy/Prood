@@ -1,5 +1,5 @@
 import { type KyselyRepoContext, runQuery } from "./shared.js";
-import { sql } from "kysely";
+import { sql, type Selectable } from "kysely";
 import type {
   CreateProjectInput,
   CreateProjectSectionInput,
@@ -21,9 +21,13 @@ import type {
   UpdateProjectViewTabResult,
   UpsertProjectMembershipInput,
 } from "@prood/application";
-import type { ProjectViewTabFilterDto } from "@prood/contracts";
+import type {
+  ProjectViewLayoutDto,
+  ProjectViewTabFilterDto,
+} from "@prood/contracts";
 import {
   isProjectViewKind,
+  sanitizeProjectViewLayout,
   TASK_COMPLETION_FILTERS,
   TASK_DUE_BUCKETS,
   type MembershipId,
@@ -131,9 +135,17 @@ function parseProjectViewTabFilters(raw: string): ProjectViewTabFilterDto {
   if (status) {
     filters.status = status;
   }
+  const section = parseStoredStringArray(source.section);
+  if (section) {
+    filters.section = section;
+  }
   const assignee = parseStoredStringArray(source.assignee);
   if (assignee) {
     filters.assignee = assignee;
+  }
+  const createdBy = parseStoredStringArray(source.createdBy);
+  if (createdBy) {
+    filters.createdBy = createdBy;
   }
   if (Array.isArray(source.dueBucket)) {
     const buckets = source.dueBucket.filter(
@@ -157,8 +169,23 @@ function parseProjectViewTabFilters(raw: string): ProjectViewTabFilterDto {
   return filters;
 }
 
+function parseProjectViewTabLayout(
+  raw: string | null | undefined,
+): ProjectViewLayoutDto {
+  if (typeof raw !== "string") {
+    return {};
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch {
+    return {};
+  }
+  return sanitizeProjectViewLayout(parsed) ?? {};
+}
+
 function toProjectViewTabRecord(
-  row: ProjectViewTabTable,
+  row: Selectable<ProjectViewTabTable>,
 ): ProjectViewTabRecord {
   return {
     id: row.id as ProjectViewTabId,
@@ -167,6 +194,8 @@ function toProjectViewTabRecord(
     name: row.name,
     viewKind: isProjectViewKind(row.view_kind) ? row.view_kind : "list",
     filters: parseProjectViewTabFilters(row.filter_json),
+    icon: row.icon ?? null,
+    layout: parseProjectViewTabLayout(row.layout_json),
     position: Number(row.position),
     isDefault: Number(row.is_default) === 1,
     version: Number(row.version),
@@ -541,6 +570,13 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
               name: input.name,
               view_kind: input.viewKind,
               filter_json: JSON.stringify(input.filters),
+              ...(input.icon !== undefined && input.icon !== null
+                ? { icon: input.icon }
+                : {}),
+              ...(input.layout !== undefined &&
+              Object.keys(input.layout).length > 0
+                ? { layout_json: JSON.stringify(input.layout) }
+                : {}),
               position: input.position,
               is_default: input.isDefault ? 1 : 0,
               version: 1,
@@ -571,6 +607,12 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
       }
       if (input.filters !== undefined) {
         patch.filter_json = JSON.stringify(input.filters);
+      }
+      if (input.icon !== undefined) {
+        patch.icon = input.icon;
+      }
+      if (input.layout !== undefined) {
+        patch.layout_json = JSON.stringify(input.layout);
       }
       if (input.isDefault !== undefined) {
         patch.is_default = input.isDefault ? 1 : 0;

@@ -31,6 +31,7 @@ import {
   type ListNotesResponse,
   type McpToolErrorPayload,
   type NoteResponse,
+  type ProjectViewLayoutDto,
   type ProjectViewTabFilterDto,
   type RestoreNoteRevisionRequest,
   type UpdateNoteRequest,
@@ -204,12 +205,52 @@ const PROJECT_VIEW_KIND_SCHEMA = z.enum([
 const PROJECT_VIEW_TAB_FILTER_SCHEMA = z
   .object({
     status: z.array(z.string().min(1)).optional(),
+    section: z.array(z.string().min(1)).optional(),
     assignee: z.array(z.string().min(1)).optional(),
+    createdBy: z.array(z.string().min(1)).optional(),
     dueBucket: z
       .array(z.enum(["overdue", "today", "next_7_days", "later", "none"]))
       .optional(),
     completion: z.enum(["all", "incomplete", "completed"]).optional(),
     includeSubtasks: z.boolean().optional(),
+  })
+  .strict();
+
+const PROJECT_VIEW_COLUMN_SCHEMA = z.enum([
+  "issueKey",
+  "status",
+  "section",
+  "assignee",
+  "startOn",
+  "dueOn",
+  "createdBy",
+  "createdAt",
+  "updatedAt",
+  "completedAt",
+]);
+
+const PROJECT_VIEW_LAYOUT_SCHEMA = z
+  .object({
+    groupBy: z.enum(["section", "status", "assignee", "due", "none"]).optional(),
+    subGroupBy: z.enum(["none", "status", "assignee", "due"]).optional(),
+    sortBy: z
+      .enum([
+        "manual",
+        "due",
+        "start",
+        "assignee",
+        "status",
+        "title",
+        "createdAt",
+        "updatedAt",
+        "completedAt",
+      ])
+      .optional(),
+    sortDir: z.enum(["asc", "desc"]).optional(),
+    hiddenColumns: z.array(PROJECT_VIEW_COLUMN_SCHEMA).optional(),
+    columnOrder: z.array(PROJECT_VIEW_COLUMN_SCHEMA).optional(),
+    subtasksExpanded: z.boolean().optional(),
+    showEmptyGroups: z.boolean().optional(),
   })
   .strict();
 
@@ -514,6 +555,8 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
       name: z.string().min(1).max(80),
       viewKind: PROJECT_VIEW_KIND_SCHEMA,
       filters: PROJECT_VIEW_TAB_FILTER_SCHEMA.optional(),
+      icon: z.string().min(1).max(32).nullable().optional(),
+      layout: PROJECT_VIEW_LAYOUT_SCHEMA.optional(),
       isDefault: z.boolean().optional(),
       idempotencyKey: z.string().min(1).max(128).optional(),
     }),
@@ -537,6 +580,10 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
           ...(args.filters !== undefined
             ? { filters: args.filters as ProjectViewTabFilterDto }
             : {}),
+          ...(args.icon !== undefined ? { icon: args.icon } : {}),
+          ...(args.layout !== undefined
+            ? { layout: args.layout as ProjectViewLayoutDto }
+            : {}),
           ...(args.isDefault !== undefined
             ? { isDefault: args.isDefault }
             : {}),
@@ -559,6 +606,8 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
       name: z.string().min(1).max(80).optional(),
       viewKind: PROJECT_VIEW_KIND_SCHEMA.optional(),
       filters: PROJECT_VIEW_TAB_FILTER_SCHEMA.optional(),
+      icon: z.string().min(1).max(32).nullable().optional(),
+      layout: PROJECT_VIEW_LAYOUT_SCHEMA.optional(),
       isDefault: z.boolean().optional(),
       expectedVersion: z.number().int().positive(),
     }),
@@ -586,6 +635,10 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
             : {}),
           ...(args.filters !== undefined
             ? { filters: args.filters as ProjectViewTabFilterDto }
+            : {}),
+          ...(args.icon !== undefined ? { icon: args.icon } : {}),
+          ...(args.layout !== undefined
+            ? { layout: args.layout as ProjectViewLayoutDto }
             : {}),
           ...(args.isDefault !== undefined
             ? { isDefault: args.isDefault }
@@ -866,6 +919,7 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
       projectRef: z.string().min(1),
       workspaceId: z.string().optional(),
       section: z.union([z.string(), z.array(z.string())]).optional(),
+      createdBy: z.union([z.string(), z.array(z.string())]).optional(),
     }),
     scopes: [MCP_READ_SCOPE],
     annotations: {
@@ -874,6 +928,15 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
     },
     execute: async (args, context) => {
       const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      const filterInput =
+        args.section !== undefined || args.createdBy !== undefined
+          ? {
+              ...(args.section !== undefined ? { section: args.section } : {}),
+              ...(args.createdBy !== undefined
+                ? { createdBy: args.createdBy }
+                : {}),
+            }
+          : undefined;
       const result = await workUseCases.listProjectTasksByRef(
         actor,
         args.projectRef,
@@ -881,9 +944,7 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
           ...(args.workspaceId !== undefined
             ? { workspaceId: args.workspaceId as WorkspaceId }
             : {}),
-          ...(args.section !== undefined
-            ? { filter: { section: args.section } }
-            : {}),
+          ...(filterInput !== undefined ? { filter: filterInput } : {}),
         },
       );
       return unwrapWorkResult(result);
