@@ -992,8 +992,29 @@ describe(`Stage 4 Hardening Part 1 (PR 27H-1) (${targetDb})`, () => {
       expect(updatedJob.data.job.actorUserId).toBe(ctx.memberId);
     }
 
-    // P0-5: Stage 4 retention purges aged rows while preserving recent & in_progress rows
+    // P0-5: Stage 4 retention purges aged rows while preserving recent,
+    // in_progress AI logs, and active overdue `due_overdue:<taskId>:<dueOn>` markers
     const oldIso = "2026-01-01T00:00:00.000Z";
+    const openOverdueTaskRes = await work.createTask(ctx.adminActor, ctx.projectId, {
+      title: "Still Overdue Task",
+      statusId: ctx.todoId,
+      dueOn: "2025-12-15",
+    });
+    expect(openOverdueTaskRes.ok).toBe(true);
+    const openOverdueTaskId = openOverdueTaskRes.ok
+      ? openOverdueTaskRes.data.task.id
+      : ("" as TaskPublicId);
+
+    const doneOverdueTaskRes = await work.createTask(ctx.adminActor, ctx.projectId, {
+      title: "Completed Overdue Task",
+      statusId: ctx.doneId,
+      dueOn: "2025-12-15",
+    });
+    expect(doneOverdueTaskRes.ok).toBe(true);
+    const doneOverdueTaskId = doneOverdueTaskRes.ok
+      ? doneOverdueTaskRes.data.task.id
+      : ("" as TaskPublicId);
+
     await ctx.db.uow.run(async (repos) => {
       await repos.schedules.insertRunSlotIfAbsent({
         id: ctx.ids.next("sjr") as ScheduledJobRunId,
@@ -1001,6 +1022,32 @@ describe(`Stage 4 Hardening Part 1 (PR 27H-1) (${targetDb})`, () => {
         workspaceId: ctx.workspaceId,
         projectId: ctx.projectId,
         slotKey: "old-slot",
+        scheduledFor: oldIso,
+        status: "succeeded",
+        workerId: "wrk_1",
+        resultJson: "{}",
+        startedAt: oldIso,
+        finishedAt: oldIso,
+      });
+      await repos.schedules.insertRunSlotIfAbsent({
+        id: ctx.ids.next("sjr") as ScheduledJobRunId,
+        jobId: healthyId,
+        workspaceId: ctx.workspaceId,
+        projectId: ctx.projectId,
+        slotKey: `due_overdue:${openOverdueTaskId}:2025-12-15`,
+        scheduledFor: oldIso,
+        status: "succeeded",
+        workerId: "wrk_1",
+        resultJson: "{}",
+        startedAt: oldIso,
+        finishedAt: oldIso,
+      });
+      await repos.schedules.insertRunSlotIfAbsent({
+        id: ctx.ids.next("sjr") as ScheduledJobRunId,
+        jobId: healthyId,
+        workspaceId: ctx.workspaceId,
+        projectId: ctx.projectId,
+        slotKey: `due_overdue:${doneOverdueTaskId}:2025-12-15`,
         scheduledFor: oldIso,
         status: "succeeded",
         workerId: "wrk_1",
@@ -1100,10 +1147,25 @@ describe(`Stage 4 Hardening Part 1 (PR 27H-1) (${targetDb})`, () => {
       clock: ctx.clock,
     });
     const purgeRes = await retention.purge();
-    expect(purgeRes.scheduledJobRunsPurged).toBe(1);
+    // old-slot + done overdue marker purged; active open overdue marker preserved!
+    expect(purgeRes.scheduledJobRunsPurged).toBe(2);
     expect(purgeRes.emailNotificationsPurged).toBe(1);
     expect(purgeRes.aiExecutionLogsPurged).toBe(1); // in_progress row preserved!
     expect(purgeRes.aiProposalsPurged).toBe(1);
+
+    const remainingRuns = await ctx.db.uow.run((repos) =>
+      repos.schedules.listRunsByJob(healthyId, 50),
+    );
+    expect(
+      remainingRuns.some(
+        (r) => r.slotKey === `due_overdue:${openOverdueTaskId}:2025-12-15`,
+      ),
+    ).toBe(true);
+    expect(
+      remainingRuns.some(
+        (r) => r.slotKey === `due_overdue:${doneOverdueTaskId}:2025-12-15`,
+      ),
+    ).toBe(false);
   });
 
   it("P1-2 + P1-3: prevents stale-lease false hard-bounces, blocks member bounce self-reset, filters private project deliveries & redacts SMTP errors, and serializes PG digest claims", async () => {

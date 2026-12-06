@@ -9656,6 +9656,24 @@ export function createKyselyRepositories(
             .selectFrom("scheduled_job_runs")
             .select("id")
             .where("started_at", "<", beforeIso)
+            // Preserve `due_overdue:<taskId>:<dueOn>` deduplication markers
+            // while the referenced task remains open and eligible for
+            // `due_overdue`, so purging run history never re-fires overdue alerts.
+            .where(
+              sql<boolean>`NOT (
+                scheduled_job_runs.slot_key LIKE 'due_overdue:%'
+                AND EXISTS (
+                  SELECT 1
+                  FROM tasks t
+                  LEFT JOIN project_statuses s ON s.id = t.status_id
+                  WHERE t.deleted_at IS NULL
+                    AND t.completed_at IS NULL
+                    AND t.due_on IS NOT NULL
+                    AND (s.category IS NULL OR s.category <> 'done')
+                    AND scheduled_job_runs.slot_key = ('due_overdue:' || t.id || ':' || t.due_on)
+                )
+              )`,
+            )
             .orderBy("started_at", "asc")
             .orderBy("id", "asc")
             .limit(capped)

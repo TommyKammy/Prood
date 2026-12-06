@@ -404,4 +404,101 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
     const healthStopped = await fetch(`${handle.url}/healthz`);
     expect(healthStopped.status).toBe(503);
   });
+
+  it("Codex P2 fixes: DNS timeout enforcement, rejected streaming 503 immediate socket destroy, and multi-address fallback", async () => {
+    // 1. Slow DNS lookup MUST be bounded by request.timeoutMs
+    let releaseDns: () => void = () => {};
+    const slowDnsClient = createOpenAiCompatibleLlmClient({
+      allowedHosts: ["slow-dns.local"],
+      lookup: () =>
+        new Promise((resolve) => {
+          releaseDns = () => resolve([{ address: "127.0.0.1", family: 4 }]);
+        }),
+    });
+    const t0 = Date.now();
+    await expect(
+      slowDnsClient.completeChat({
+        providerKind: "litellm",
+        baseUrl: "http://slow-dns.local:4000",
+        apiKey: null,
+        model: "gpt-4o-mini",
+        messages: [{ role: "user", content: "hi" }],
+        timeoutMs: 120,
+      }),
+    ).rejects.toMatchObject({ code: "timeout" });
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    releaseDns();
+
+    // 2. Streaming non-2xx (503) response MUST destroy socket immediately instead of draining forever
+    let socketClosed = false;
+    const closePromise = new Promise<void>((resolve) => {
+      const streaming503 = createServer((_req, res) => {
+        res.writeHead(503, { "content-type": "text/plain" });
+        res.write("unending error stream...");
+        res.on("close", () => {
+          socketClosed = true;
+          resolve();
+        });
+      });
+      streaming503.listen(0, "127.0.0.1", () => {
+        openClosers.push(
+          () => new Promise<void>((r) => streaming503.close(() => r())),
+        );
+        const port = (streaming503.address() as AddressInfo).port;
+        const client = createOpenAiCompatibleLlmClient({
+          allowedHosts: [`127.0.0.1:${port}`],
+        });
+        void client
+          .completeChat({
+            providerKind: "litellm",
+            baseUrl: `http://127.0.0.1:${port}`,
+            apiKey: null,
+            model: "gpt-4o-mini",
+            messages: [{ role: "user", content: "hi" }],
+            timeoutMs: 1_500,
+          })
+          .catch(() => undefined);
+      });
+    });
+    await Promise.race([
+      closePromise,
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("503 socket was not destroyed")), 2_000),
+      ),
+    ]);
+    expect(socketClosed).toBe(true);
+
+    // 3. Multi-address DNS (unreachable ::1 followed by reachable 127.0.0.1) falls back cleanly
+    const ipv4OnlyServer = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          model: "gpt-4o-mini",
+          choices: [{ message: { content: "fallback-ok" } }],
+          usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 },
+        }),
+      );
+    });
+    await new Promise<void>((r) => ipv4OnlyServer.listen(0, "127.0.0.1", () => r()));
+    openClosers.push(
+      () => new Promise<void>((r) => ipv4OnlyServer.close(() => r())),
+    );
+    const v4Port = (ipv4OnlyServer.address() as AddressInfo).port;
+    const fallbackClient = createOpenAiCompatibleLlmClient({
+      allowedHosts: [`dualstack.local:${v4Port}`],
+      lookup: async () => [
+        { address: "::1", family: 6 },
+        { address: "127.0.0.1", family: 4 },
+      ],
+    });
+    const res = await fallbackClient.completeChat({
+      providerKind: "litellm",
+      baseUrl: `http://dualstack.local:${v4Port}`,
+      apiKey: null,
+      model: "gpt-4o-mini",
+      messages: [{ role: "user", content: "hi" }],
+      timeoutMs: 3_000,
+    });
+    expect(res.content).toBe("fallback-ok");
+  });
 });

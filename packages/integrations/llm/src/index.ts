@@ -357,6 +357,11 @@ function matchesAllowedHosts(
   );
 }
 
+interface PinnedAddress {
+  readonly address: string;
+  readonly family: 4 | 6;
+}
+
 async function resolveAndValidateEndpoint(
   endpointUrl: string,
   allowed: readonly ParsedAllowedHost[],
@@ -364,8 +369,7 @@ async function resolveAndValidateEndpoint(
   lookupFn: DnsLookupFn,
 ): Promise<{
   readonly url: URL;
-  readonly pinnedAddress: string;
-  readonly pinnedFamily: 4 | 6;
+  readonly pinnedAddresses: readonly PinnedAddress[];
 }> {
   let parsed: URL;
   try {
@@ -412,8 +416,7 @@ async function resolveAndValidateEndpoint(
     }
     return {
       url: parsed,
-      pinnedAddress: bareHost,
-      pinnedFamily: literalFamily,
+      pinnedAddresses: [{ address: bareHost, family: literalFamily }],
     };
   }
 
@@ -446,6 +449,8 @@ async function resolveAndValidateEndpoint(
 
   // Every resolved address MUST pass policy so dual-stack / round-robin DNS
   // cannot smuggle a private or metadata IP alongside a public one.
+  const pinnedAddresses: PinnedAddress[] = [];
+  const seen = new Set<string>();
   for (const entry of resolved) {
     const classification = classifyIpAddress(entry.address);
     if (classification === "link_local") {
@@ -460,15 +465,51 @@ async function resolveAndValidateEndpoint(
         "AI gateway hostname resolved to a blocked loopback or private IP",
       );
     }
+    if (!seen.has(entry.address)) {
+      seen.add(entry.address);
+      const family: 4 | 6 =
+        entry.family === 6 || isIP(entry.address) === 6 ? 6 : 4;
+      pinnedAddresses.push({ address: entry.address, family });
+    }
   }
 
-  const first = resolved[0]!;
-  const family: 4 | 6 = first.family === 6 || isIP(first.address) === 6 ? 6 : 4;
   return {
     url: parsed,
-    pinnedAddress: first.address,
-    pinnedFamily: family,
+    pinnedAddresses,
   };
+}
+
+function awaitWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(
+      new LlmGatewayError("timeout", "AI gateway request timed out", {
+        cause: signal.reason,
+      }),
+    );
+  }
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    const onAbort = () => {
+      rejectPromise(
+        new LlmGatewayError("timeout", "AI gateway request timed out", {
+          cause: signal.reason,
+        }),
+      );
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolvePromise(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        rejectPromise(err);
+      },
+    );
+  });
 }
 
 async function readResponseTextBounded(
@@ -524,8 +565,7 @@ interface RawHttpResult {
 
 function sendPinnedJsonPost(input: {
   readonly url: URL;
-  readonly pinnedAddress: string;
-  readonly pinnedFamily: 4 | 6;
+  readonly pinnedAddresses: readonly PinnedAddress[];
   readonly headers: Record<string, string>;
   readonly body: string;
   readonly signal: AbortSignal;
@@ -543,7 +583,7 @@ function sendPinnedJsonPost(input: {
       fn();
     };
 
-    const req = mod.request(
+    const requestOptions: http.RequestOptions & { autoSelectFamily?: boolean } =
       {
         protocol: input.url.protocol,
         hostname: input.url.hostname,
@@ -558,7 +598,10 @@ function sendPinnedJsonPost(input: {
           ...input.headers,
           "content-length": String(bodyBuf.byteLength),
         },
-        // Pin DNS resolution to the pre-validated IP to prevent DNS rebinding.
+        // Enable Happy Eyeballs fallback across all pre-validated DNS addresses
+        // without re-querying DNS.
+        autoSelectFamily: true,
+        // Pin DNS resolution strictly to the pre-validated IP set to prevent DNS rebinding.
         lookup: ((_hostname: string, optsOrCb: unknown, maybeCb?: unknown) => {
           const cb = (
             typeof optsOrCb === "function" ? optsOrCb : maybeCb
@@ -567,20 +610,33 @@ function sendPinnedJsonPost(input: {
             address: string | ReadonlyArray<{ address: string; family: number }>,
             family?: number,
           ) => void;
-          const allRequested =
-            typeof optsOrCb === "object" &&
-            optsOrCb !== null &&
-            (optsOrCb as { all?: boolean }).all === true;
-          if (allRequested) {
-            cb(null, [
-              { address: input.pinnedAddress, family: input.pinnedFamily },
-            ]);
+          const opts =
+            typeof optsOrCb === "object" && optsOrCb !== null
+              ? (optsOrCb as { all?: boolean; family?: number })
+              : undefined;
+          if (opts?.all) {
+            const list =
+              opts.family === 4 || opts.family === 6
+                ? input.pinnedAddresses.filter((a) => a.family === opts.family)
+                : input.pinnedAddresses;
+            cb(
+              null,
+              (list.length > 0 ? list : input.pinnedAddresses).map((a) => ({
+                address: a.address,
+                family: a.family,
+              })),
+            );
           } else {
-            cb(null, input.pinnedAddress, input.pinnedFamily);
+            const matched =
+              opts?.family === 4 || opts?.family === 6
+                ? (input.pinnedAddresses.find((a) => a.family === opts.family) ??
+                  input.pinnedAddresses[0]!)
+                : input.pinnedAddresses[0]!;
+            cb(null, matched.address, matched.family);
           }
         }) as http.RequestOptions["lookup"],
-      },
-      (res) => {
+      };
+    const req = mod.request(requestOptions, (res) => {
         const status = res.statusCode ?? 0;
         const headerMap = new Map<string, string>();
         for (const [k, v] of Object.entries(res.headers)) {
@@ -590,9 +646,11 @@ function sendPinnedJsonPost(input: {
             headerMap.set(k.toLowerCase(), v.join(", "));
           }
         }
-        // Reject non-2xx early without buffering large error bodies.
+        // Immediately destroy non-2xx responses so hostile gateways cannot keep
+        // sockets open or stream unbounded error bodies past the request timeout.
         if (status < 200 || status >= 300) {
-          res.resume();
+          res.destroy();
+          req.destroy();
           finish(() =>
             resolvePromise({ status, headers: headerMap, bodyText: "" }),
           );
@@ -712,13 +770,6 @@ export function createOpenAiCompatibleLlmClient(
       request: LlmChatCompletionRequest,
     ): Promise<LlmChatCompletionResult> {
       const endpoint = resolveChatCompletionsUrl(request.baseUrl);
-      const resolved = await resolveAndValidateEndpoint(
-        endpoint,
-        parsedAllowed,
-        strictAllowlist,
-        lookupFn,
-      );
-
       const controller = new AbortController();
       const timeoutHandle = setTimeout(() => {
         controller.abort(new Error("AI gateway request timed out"));
@@ -754,6 +805,16 @@ export function createOpenAiCompatibleLlmClient(
       let bodyText: string;
       let body: unknown;
       try {
+        const resolved = await awaitWithAbort(
+          resolveAndValidateEndpoint(
+            endpoint,
+            parsedAllowed,
+            strictAllowlist,
+            lookupFn,
+          ),
+          controller.signal,
+        );
+
         if (customFetch) {
           let response: Response;
           try {
@@ -849,8 +910,7 @@ export function createOpenAiCompatibleLlmClient(
           try {
             rawResult = await sendPinnedJsonPost({
               url: resolved.url,
-              pinnedAddress: resolved.pinnedAddress,
-              pinnedFamily: resolved.pinnedFamily,
+              pinnedAddresses: resolved.pinnedAddresses,
               headers,
               body: payloadJson,
               signal: controller.signal,
