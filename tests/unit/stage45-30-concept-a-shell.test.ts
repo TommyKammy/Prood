@@ -278,20 +278,31 @@ describe("Stage 4.5 PR 30: Concept A Quiet Precision Shell & Tokens", () => {
       revokedAt: null,
     };
 
-    const fetchMock = vi.fn().mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          contractVersion: "1.0.0",
-          invitation: fakeInvitation,
-          token: "tok_secret_once",
-        }),
-        { status: 201, headers: { "content-type": "application/json" } },
-      ),
-    );
+    let resolveSecondSubmit!: (res: Response) => void;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            contractVersion: "1.0.0",
+            invitation: fakeInvitation,
+            token: "tok_secret_once",
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        ),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveSecondSubmit = resolve;
+          }),
+      );
     vi.stubGlobal("fetch", fetchMock);
 
+    const onInvitationCreated = vi.fn();
     const modal = new InviteModalController({
       getContext: () => ({ workspaceId, role, i18n }),
+      onInvitationCreated,
     });
     document.body.appendChild(modal.element);
     modal.open();
@@ -304,6 +315,7 @@ describe("Stage 4.5 PR 30: Concept A Quiet Precision Shell & Tokens", () => {
     await modal.submit();
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onInvitationCreated).toHaveBeenCalledTimes(1);
     const result = modal.element.querySelector<HTMLElement>(
       "[data-invite-result]",
     )!;
@@ -311,9 +323,26 @@ describe("Stage 4.5 PR 30: Concept A Quiet Precision Shell & Tokens", () => {
     expect(result.textContent).toContain("tok_secret_once");
     expect(result.textContent).toContain("/invite?token=tok_secret_once");
 
+    // In-flight submit cancelled via reset() does not fire onInvitationCreated
+    emailInput.value = "carol@example.com";
+    emailInput.dispatchEvent(new win.Event("input") as unknown as Event);
+    const pendingSecond = modal.submit();
+    modal.reset();
+    resolveSecondSubmit(
+      new Response(
+        JSON.stringify({
+          contractVersion: "1.0.0",
+          invitation: fakeInvitation,
+          token: "tok_cancelled",
+        }),
+        { status: 201, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await pendingSecond;
+    expect(onInvitationCreated).toHaveBeenCalledTimes(1);
+
     // Demote role + simulate reset (UI-01): modal clears token & disables further opens
     role = "viewer";
-    modal.reset();
     expect(result.hidden).toBe(true);
     expect(result.textContent).toBe("");
     modal.open();

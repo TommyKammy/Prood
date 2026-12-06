@@ -1396,14 +1396,29 @@ export class ShellWorkspaceRuntime {
     ) {
       return;
     }
+    const workspaceId = this.activeWorkspaceId;
+    const token = this.guard.capture("workspaceData", "workspaceAuthority");
     const memberships = this.host.sessionProfile?.memberships ?? [];
     const role =
-      memberships.find((m) => m.workspaceId === this.activeWorkspaceId)?.role ??
-      null;
+      memberships.find((m) => m.workspaceId === workspaceId)?.role ?? null;
     if (role !== "admin") return;
     this.host.ensureMountNodes();
     const dialog = await this.ensureInviteDialog();
-    dialog?.open();
+    const latestRole =
+      (this.host.sessionProfile?.memberships ?? []).find(
+        (m) => m.workspaceId === workspaceId,
+      )?.role ?? null;
+    if (
+      !dialog ||
+      !this.guard.isCurrent(token) ||
+      this.host.authState !== "authenticated" ||
+      this.isSpecialRoute() ||
+      this.activeWorkspaceId !== workspaceId ||
+      latestRole !== "admin"
+    ) {
+      return;
+    }
+    dialog.open();
   }
 
   private async ensureInviteDialog(): Promise<InviteModalController | null> {
@@ -1427,6 +1442,12 @@ export class ShellWorkspaceRuntime {
                 role,
                 i18n: this.host.i18n,
               };
+            },
+            onInvitationCreated: () => {
+              if (typeof document !== "undefined") {
+                const EventCtor = document.defaultView?.Event ?? Event;
+                document.dispatchEvent(new EventCtor("prood:admin-refresh"));
+              }
             },
           });
           if (
