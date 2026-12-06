@@ -1,4 +1,9 @@
-export type GenerationScope = "session" | "workspace" | "project" | "authority";
+export type GenerationScope =
+  | "session"
+  | "workspace"
+  | "workspaceAuthority"
+  | "project"
+  | "authority";
 
 export type WorkspaceOperationKey =
   | "workspaceData"
@@ -129,6 +134,7 @@ export class WorkspaceGenerationGuard {
     }
     if (
       (token.scope === "workspace" ||
+        token.scope === "workspaceAuthority" ||
         token.scope === "project" ||
         token.scope === "authority") &&
       this.workspace !== token.workspace
@@ -141,7 +147,10 @@ export class WorkspaceGenerationGuard {
     ) {
       return false;
     }
-    if (token.scope === "authority" && this.authority !== token.authority) {
+    if (
+      (token.scope === "workspaceAuthority" || token.scope === "authority") &&
+      this.authority !== token.authority
+    ) {
       return false;
     }
     return true;

@@ -32,24 +32,36 @@ describe("Stage 4.5 Refactor-2: WorkspaceGenerationGuard (UI-01 / AC-34)", () =>
     const guard = new WorkspaceGenerationGuard();
     const sessTok = guard.begin("workspaceData", "session");
     const wsTok = guard.begin("projectData", "workspace");
+    const wsAuthTok = guard.begin("createProject", "workspaceAuthority");
+    const wsSaveTok = guard.begin(
+      "workspaceSettingsSave",
+      "workspaceAuthority",
+    );
     const prjTok = guard.begin("viewTabsLoad", "project");
     const authTok = guard.begin("createTask", "authority");
 
     expect(guard.isCurrent(sessTok)).toBe(true);
     expect(guard.isCurrent(wsTok)).toBe(true);
+    expect(guard.isCurrent(wsAuthTok)).toBe(true);
+    expect(guard.isCurrent(wsSaveTok)).toBe(true);
     expect(guard.isCurrent(prjTok)).toBe(true);
     expect(guard.isCurrent(authTok)).toBe(true);
 
-    // Project invalidation kills project/authority tokens & project mutations, preserves session/workspace data tokens
+    // Project invalidation kills project/authority tokens & project mutations,
+    // while preserving session and workspaceAuthority mutations (createProject / workspaceSettingsSave)
     guard.invalidateProject();
     expect(guard.isCurrent(sessTok)).toBe(true);
     expect(guard.isCurrent(wsTok)).toBe(false);
+    expect(guard.isCurrent(wsAuthTok)).toBe(true);
+    expect(guard.isCurrent(wsSaveTok)).toBe(true);
     expect(guard.isCurrent(prjTok)).toBe(false);
     expect(guard.isCurrent(authTok)).toBe(false);
 
     const wsTok2 = guard.begin("projectData", "workspace");
     guard.invalidateWorkspace();
     expect(guard.isCurrent(wsTok2)).toBe(false);
+    expect(guard.isCurrent(wsAuthTok)).toBe(false);
+    expect(guard.isCurrent(wsSaveTok)).toBe(false);
     expect(guard.isCurrent(sessTok)).toBe(false);
 
     const sessTok2 = guard.begin("workspaceData", "session");

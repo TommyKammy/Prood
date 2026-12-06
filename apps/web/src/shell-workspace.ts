@@ -2840,7 +2840,7 @@ export class ShellWorkspaceRuntime {
       }
     }
 
-    const token = this.guard.begin("createProject", "authority");
+    const token = this.guard.begin("createProject", "workspaceAuthority");
     this.creatingProject = true;
     this.newProjectError = "";
     this.render();
@@ -2992,7 +2992,10 @@ export class ShellWorkspaceRuntime {
     ) {
       return;
     }
-    const token = this.guard.begin("workspaceSettingsSave", "authority");
+    const token = this.guard.begin(
+      "workspaceSettingsSave",
+      "workspaceAuthority",
+    );
     this.savingWorkspaceSettings = true;
     this.wsDevEnabledDraft = devProjectsEnabled;
     this.clearFeedback();
