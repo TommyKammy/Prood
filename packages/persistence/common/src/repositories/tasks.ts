@@ -1,0 +1,1772 @@
+import { type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, buildSqliteFtsMatch, computeTextMatchRank, escapeSqlLikePattern, escapeSqlPrefixPattern, runQuery } from "./shared.js";
+import { sql } from "kysely";
+import type {
+  CreateIssueKeyNamespaceInput,
+  CreateTaskDependencyInput,
+  CreateTaskInput,
+  CreateTaskIssueKeyInput,
+  DashboardLayoutRecord,
+  DashboardRepository,
+  DashboardTaskAggregateRecord,
+  IssueKeyNamespaceRecord,
+  IssueKeyPrefixRecord,
+  IssueKeyRepository,
+  ProjectRepository,
+  TaskDependencyRecord,
+  TaskDependencyRepository,
+  TaskIssueKeyView,
+  TaskRecord,
+  TaskRepository,
+  UpdateIssueKeyNamespaceInput,
+  UpdateTaskInput,
+  UpsertDashboardLayoutInput,
+} from "@prood/application";
+import {
+  compareSortOrder,
+  normalizeSearchText,
+  type NamespaceId,
+  type ProjectId,
+  type ResolvedTaskFilter,
+  type StatusId,
+  type TaskDependencyId,
+  type TaskDueBucket,
+  type TaskPublicId,
+  type UserId,
+  type WorkspaceId,
+} from "@prood/domain";
+import type {
+  DashboardLayoutTable,
+  IssueKeyNamespaceTable,
+  IssueKeyPrefixTable,
+  TaskDependencyTable,
+  TaskTable,
+} from "../schema.js";
+import {
+  buildProjectTaskScopeCondition,
+  buildTaskCompletionCaseSql,
+  buildTaskDueBucketCaseSql,
+  buildTaskFilterCondition,
+  TASK_FILTER_TASK_ALIAS,
+} from "../task-filter.js";
+
+function toTaskRecord(row: import("kysely").Selectable<TaskTable>): TaskRecord {
+  const ext = row as {
+    version?: number;
+    subject_content_version?: number;
+    start_on?: string | null;
+    sort_order?: string;
+    deleted_at?: string | null;
+    deleted_batch_id?: string | null;
+  };
+  return {
+    version: Number(ext.version ?? 1),
+    subjectContentVersion: Number(ext.subject_content_version ?? 1),
+    id: row.id as TaskPublicId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    projectId: row.project_id as ProjectId | null,
+    parentTaskId: row.parent_task_id as TaskPublicId | null,
+    statusId: row.status_id as StatusId | null,
+    title: row.title,
+    description: row.description,
+    assigneeId: row.assignee_id as UserId | null,
+    createdBy: row.created_by as UserId | null,
+    startOn: ext.start_on ?? null,
+    dueOn: row.due_on,
+    completedAt: row.completed_at,
+    position: Number(row.position),
+    sortOrder: ext.sort_order ?? "",
+    deletedAt: ext.deleted_at ?? null,
+    deletedBatchId: ext.deleted_batch_id ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function toTaskDependencyRecord(
+  row: import("kysely").Selectable<TaskDependencyTable>,
+): TaskDependencyRecord {
+  return {
+    id: row.id as TaskDependencyId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    blockerTaskId: row.blocker_task_id as TaskPublicId,
+    blockedTaskId: row.blocked_task_id as TaskPublicId,
+    createdBy: row.created_by as UserId | null,
+    createdAt: row.created_at,
+  };
+}
+
+function toIssueKeyNamespaceRecord(
+  row: IssueKeyNamespaceTable,
+): IssueKeyNamespaceRecord {
+  return {
+    id: row.id as NamespaceId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    projectId: row.project_id as ProjectId | null,
+    currentPrefix: row.current_prefix,
+    branchPrefix: row.branch_prefix,
+    startStatusId: row.start_status_id as StatusId | null,
+    enabledBy: row.enabled_by as UserId | null,
+    enabledAt: row.enabled_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function toIssueKeyPrefixRecord(
+  row: IssueKeyPrefixTable,
+): IssueKeyPrefixRecord {
+  return {
+    workspaceId: row.workspace_id as WorkspaceId,
+    prefix: row.prefix,
+    namespaceId: row.namespace_id as NamespaceId,
+    createdAt: row.created_at,
+  };
+}
+
+function toDashboardLayoutRecord(
+  row: DashboardLayoutTable,
+): DashboardLayoutRecord {
+  return {
+    workspaceId: row.workspace_id as WorkspaceId,
+    projectId: row.project_id as ProjectId,
+    userId: row.user_id as UserId,
+    layoutJson: row.layout_json,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function createTaskRepositories(
+  ctx: KyselyRepoContext,
+  deps: { projects: ProjectRepository },
+) {
+  const { executor, mapError, assertActive, driver } = ctx;
+  const { projects } = deps;
+  const tasks: TaskRepository = {
+    async create(input: CreateTaskInput): Promise<TaskRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("tasks")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              project_id: input.projectId,
+              parent_task_id: input.parentTaskId,
+              status_id: input.statusId,
+              title: input.title,
+              description: input.description,
+              search_title_norm: normalizeSearchText(input.title),
+              search_body_norm: normalizeSearchText(input.description),
+              assignee_id: input.assigneeId,
+              created_by: input.createdBy,
+              ...(input.startOn !== undefined ? { start_on: input.startOn } : {}),
+              due_on: input.dueOn,
+              completed_at: null,
+              position: input.position,
+              ...(input.sortOrder !== undefined
+                ? { sort_order: input.sortOrder }
+                : {}),
+              created_at: input.createdAt,
+              updated_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toTaskRecord(row);
+    },
+
+    async findById(id: TaskPublicId, forUpdate = false): Promise<TaskRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("tasks")
+            .selectAll()
+            .where("id", "=", id)
+            .where("deleted_at", "is", null)
+            .$if(driver === "postgres" && forUpdate, (q) => q.forUpdate())
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskRecord(row) : null;
+    },
+
+    async findByIdIncludingDeleted(id: TaskPublicId): Promise<TaskRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("tasks")
+            .selectAll()
+            .where("id", "=", id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskRecord(row) : null;
+    },
+
+    async lockByIdsForUpdate(
+      ids: readonly TaskPublicId[],
+      options?: { includeDeleted?: boolean },
+    ): Promise<TaskRecord[]> {
+      // Sort ascending to acquire row locks in a canonical order and prevent deadlocks.
+      const sortedUniqueIds = Array.from(new Set(ids)).sort((a, b) =>
+        a < b ? -1 : a > b ? 1 : 0,
+      );
+      if (sortedUniqueIds.length === 0) {
+        return [];
+      }
+
+      const results: TaskRecord[] = [];
+      for (let i = 0; i < sortedUniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = sortedUniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () => {
+            let query = executor
+              .selectFrom("tasks")
+              .selectAll()
+              .where("id", "in", chunk);
+            if (!options?.includeDeleted) {
+              query = query.where("deleted_at", "is", null);
+            }
+            query = query.orderBy("id", "asc");
+            if (driver === "postgres") {
+              query = query.forUpdate();
+            }
+            return query.execute();
+          },
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          results.push(toTaskRecord(row));
+        }
+      }
+      return results;
+    },
+
+    async listByProject(projectId: ProjectId): Promise<TaskRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("tasks")
+            .selectAll()
+            .where("project_id", "=", projectId)
+            .where("deleted_at", "is", null)
+            .orderBy("sort_order", "asc")
+            .orderBy("id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskRecord);
+    },
+
+    async listTopLevelByProject(projectId: ProjectId): Promise<TaskRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("tasks")
+            .selectAll()
+            .where("project_id", "=", projectId)
+            .where("parent_task_id", "is", null)
+            .where("deleted_at", "is", null)
+            .orderBy("sort_order", "asc")
+            .orderBy("id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskRecord);
+    },
+
+    async listFilteredByProject(
+      projectId: ProjectId,
+      filter: ResolvedTaskFilter,
+    ): Promise<TaskRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("tasks")
+            .leftJoin(
+              "project_statuses",
+              "project_statuses.id",
+              "tasks.status_id",
+            )
+            .selectAll("tasks")
+            .where(buildTaskFilterCondition(filter))
+            .where(
+              buildProjectTaskScopeCondition(
+                projectId,
+                filter.includeSubtasks,
+                driver,
+              ),
+            )
+            .orderBy("tasks.sort_order", "asc")
+            .orderBy("tasks.id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskRecord);
+    },
+
+    async listSubtasks(parentTaskId: TaskPublicId): Promise<TaskRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("tasks")
+            .selectAll()
+            .where("parent_task_id", "=", parentTaskId)
+            .where("deleted_at", "is", null)
+            .orderBy("sort_order", "asc")
+            .orderBy("id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskRecord);
+    },
+
+    async listSubtasksByParentIds(
+      parentTaskIds: readonly TaskPublicId[],
+    ): Promise<TaskRecord[]> {
+      const uniqueIds = Array.from(new Set(parentTaskIds));
+      if (uniqueIds.length === 0) {
+        return [];
+      }
+
+      // Keep each IN clause comfortably below SQLite's bind-parameter limit (999).
+      const SUBTASK_PARENT_BATCH_SIZE = 200;
+      const results: TaskRecord[] = [];
+      let chunkCount = 0;
+
+      for (let i = 0; i < uniqueIds.length; i += SUBTASK_PARENT_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + SUBTASK_PARENT_BATCH_SIZE);
+        chunkCount += 1;
+        const rows = await runQuery(
+          () =>
+            executor
+              .selectFrom("tasks")
+              .selectAll()
+              .where("parent_task_id", "in", chunk)
+              .where("deleted_at", "is", null)
+              .orderBy("sort_order", "asc")
+              .orderBy("id", "asc")
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          results.push(toTaskRecord(row));
+        }
+      }
+
+      if (chunkCount > 1) {
+        results.sort((a, b) => {
+          const ord = compareSortOrder(a.sortOrder, b.sortOrder);
+          if (ord !== 0) {
+            return ord;
+          }
+          if (a.id !== b.id) {
+            return a.id < b.id ? -1 : 1;
+          }
+          return 0;
+        });
+      }
+
+      return results;
+    },
+
+    async searchInWorkspace(input: {
+      workspaceId: WorkspaceId;
+      allowedProjectIds: readonly ProjectId[];
+      query: string;
+      limit: number;
+      titleOnly?: boolean;
+      orderByMatchRank?: boolean;
+      before?: { updatedAt: string; id: TaskPublicId; matchRank?: number };
+    }): Promise<TaskRecord[]> {
+      const uniqueProjectIds = Array.from(new Set(input.allowedProjectIds));
+      const limit = Number.isFinite(input.limit) ? Math.trunc(input.limit) : 0;
+      if (uniqueProjectIds.length === 0 || limit <= 0) {
+        return [];
+      }
+
+      const fetchPage = async (
+        beforeCursor:
+          | { updatedAt: string; id: TaskPublicId; matchRank?: number }
+          | undefined,
+        pageLimit: number,
+        search: {
+          normQuery: string;
+          prefixPattern: string;
+          likePattern: string;
+          ftsMatch: string | null;
+        } | null,
+      ): Promise<TaskRecord[]> => {
+        const byId = new Map<TaskPublicId, TaskRecord>();
+        let chunkCount = 0;
+        const rankByMatch = input.orderByMatchRank === true && search !== null;
+
+        for (let i = 0; i < uniqueProjectIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+          const chunk = uniqueProjectIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+          const includeInheritedNulls = i === 0;
+          chunkCount += 1;
+          const rows = await runQuery(
+            () => {
+              let queryBuilder = executor
+                .selectFrom("tasks")
+                .selectAll()
+                .where("workspace_id", "=", input.workspaceId)
+                .where("deleted_at", "is", null)
+                .where((eb) =>
+                  includeInheritedNulls
+                    ? eb.or([
+                        eb("project_id", "in", chunk),
+                        eb("project_id", "is", null),
+                      ])
+                    : eb("project_id", "in", chunk),
+                );
+              if (search !== null) {
+                if (search.ftsMatch !== null) {
+                  queryBuilder = queryBuilder.where(
+                    sql<boolean>`tasks.rowid IN (SELECT rowid FROM tasks_fts WHERE tasks_fts MATCH ${search.ftsMatch})`,
+                  );
+                }
+                const pattern = search.likePattern;
+                queryBuilder = input.titleOnly
+                  ? queryBuilder.where(
+                      sql<boolean>`${sql.ref("search_title_norm")} LIKE ${pattern} ESCAPE '\\'`,
+                    )
+                  : queryBuilder.where((eb) =>
+                      eb.or([
+                        sql<boolean>`${sql.ref("search_title_norm")} LIKE ${pattern} ESCAPE '\\'`,
+                        sql<boolean>`${sql.ref("search_body_norm")} LIKE ${pattern} ESCAPE '\\'`,
+                      ]),
+                    );
+              }
+              const rankExpr =
+                rankByMatch && search !== null
+                  ? sql<number>`CASE
+                      WHEN ${sql.ref("search_title_norm")} = ${search.normQuery} THEN 0
+                      WHEN ${sql.ref("search_title_norm")} LIKE ${search.prefixPattern} ESCAPE '\\' THEN 1
+                      WHEN ${sql.ref("search_title_norm")} LIKE ${search.likePattern} ESCAPE '\\' THEN 2
+                      ELSE 3
+                    END`
+                  : null;
+              if (beforeCursor) {
+                const { updatedAt, id, matchRank } = beforeCursor;
+                if (rankExpr !== null && matchRank !== undefined) {
+                  queryBuilder = queryBuilder.where((eb) =>
+                    eb.or([
+                      sql<boolean>`(${rankExpr}) > ${matchRank}`,
+                      eb.and([
+                        sql<boolean>`(${rankExpr}) = ${matchRank}`,
+                        eb("updated_at", "<", updatedAt),
+                      ]),
+                      eb.and([
+                        sql<boolean>`(${rankExpr}) = ${matchRank}`,
+                        eb("updated_at", "=", updatedAt),
+                        eb("id", "<", id),
+                      ]),
+                    ]),
+                  );
+                } else {
+                  queryBuilder = queryBuilder.where((eb) =>
+                    eb.or([
+                      eb("updated_at", "<", updatedAt),
+                      eb.and([
+                        eb("updated_at", "=", updatedAt),
+                        eb("id", "<", id),
+                      ]),
+                    ]),
+                  );
+                }
+              }
+              if (rankExpr !== null) {
+                queryBuilder = queryBuilder.orderBy(rankExpr, "asc");
+              }
+              return queryBuilder
+                .orderBy("updated_at", "desc")
+                .orderBy("id", "desc")
+                .limit(pageLimit)
+                .execute();
+            },
+            mapError,
+            assertActive,
+          );
+          for (const row of rows) {
+            const rec = toTaskRecord(row);
+            if (!byId.has(rec.id)) {
+              byId.set(rec.id, rec);
+            }
+          }
+        }
+
+        const results = Array.from(byId.values());
+        if (chunkCount > 1) {
+          results.sort((a, b) => {
+            if (rankByMatch && search !== null) {
+              const rankDiff =
+                computeTextMatchRank(normalizeSearchText(a.title), search.normQuery) -
+                computeTextMatchRank(normalizeSearchText(b.title), search.normQuery);
+              if (rankDiff !== 0) return rankDiff;
+            }
+            if (a.updatedAt !== b.updatedAt) {
+              return a.updatedAt > b.updatedAt ? -1 : 1;
+            }
+            if (a.id !== b.id) {
+              return a.id > b.id ? -1 : 1;
+            }
+            return 0;
+          });
+        }
+        return results.slice(0, pageLimit);
+      };
+
+      const trimmedQuery = input.query.trim();
+      if (trimmedQuery.length === 0) {
+        return fetchPage(input.before, limit, null);
+      }
+      const normQuery = normalizeSearchText(trimmedQuery);
+      const prefixPattern = escapeSqlPrefixPattern(normQuery);
+      const likePattern = escapeSqlLikePattern(normQuery);
+      const useFts =
+        driver === "sqlite" && Array.from(normQuery).length >= 3;
+      const ftsMatch = useFts
+        ? buildSqliteFtsMatch(normQuery, input.titleOnly === true)
+        : null;
+      return fetchPage(input.before, limit, {
+        normQuery,
+        prefixPattern,
+        likePattern,
+        ftsMatch,
+      });
+    },
+
+    async update(
+      id: TaskPublicId,
+      input: UpdateTaskInput,
+    ): Promise<TaskRecord | null> {
+      const patch: Record<string, unknown> = {
+        updated_at: input.updatedAt,
+      };
+      if (input.title !== undefined) {
+        patch.title = input.title;
+        patch.search_title_norm = normalizeSearchText(input.title);
+      }
+      if (input.description !== undefined) {
+        patch.description = input.description;
+        patch.search_body_norm = normalizeSearchText(input.description);
+      }
+      if (input.projectId !== undefined) {
+        patch.project_id = input.projectId;
+      }
+      if (input.parentTaskId !== undefined) {
+        patch.parent_task_id = input.parentTaskId;
+      }
+      if (input.statusId !== undefined) {
+        patch.status_id = input.statusId;
+      }
+      if (input.assigneeId !== undefined) {
+        patch.assignee_id = input.assigneeId;
+      }
+      if (input.startOn !== undefined) {
+        patch.start_on = input.startOn;
+      }
+      if (input.dueOn !== undefined) {
+        patch.due_on = input.dueOn;
+      }
+      if (input.bumpSubjectContentVersion === true) {
+        patch.subject_content_version = sql<number>`subject_content_version + 1`;
+      } else {
+        const subjectDiffConditions = [];
+        if (input.statusId !== undefined) {
+          subjectDiffConditions.push(
+            input.statusId === null
+              ? sql<boolean>`status_id IS NOT NULL`
+              : sql<boolean>`(status_id IS NULL OR status_id <> ${input.statusId})`,
+          );
+        }
+        if (input.assigneeId !== undefined) {
+          subjectDiffConditions.push(
+            input.assigneeId === null
+              ? sql<boolean>`assignee_id IS NOT NULL`
+              : sql<boolean>`(assignee_id IS NULL OR assignee_id <> ${input.assigneeId})`,
+          );
+        }
+        if (input.dueOn !== undefined) {
+          subjectDiffConditions.push(
+            input.dueOn === null
+              ? sql<boolean>`due_on IS NOT NULL`
+              : sql<boolean>`(due_on IS NULL OR due_on <> ${input.dueOn})`,
+          );
+        }
+        if (subjectDiffConditions.length > 0) {
+          const combined = sql.join(subjectDiffConditions, sql` OR `);
+          patch.subject_content_version = sql<number>`CASE WHEN (${combined}) THEN subject_content_version + 1 ELSE subject_content_version END`;
+        }
+      }
+      if (input.completedAt !== undefined) {
+        patch.completed_at = input.completedAt;
+      }
+      if (input.sortOrder !== undefined) {
+        patch.sort_order = input.sortOrder;
+      }
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("tasks")
+            .set({ ...patch, version: sql<number>`version + 1` })
+            .where("id", "=", id)
+            .where("deleted_at", "is", null)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskRecord(row) : null;
+    },
+
+    async updateSortOrder(
+      id: TaskPublicId,
+      sortOrder: string,
+      updatedAt: string,
+    ): Promise<TaskRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("tasks")
+            .set({ sort_order: sortOrder, updated_at: updatedAt })
+            .where("id", "=", id)
+            .where("deleted_at", "is", null)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskRecord(row) : null;
+    },
+
+    async bulkUpdateSortOrders(
+      entries: ReadonlyArray<{ id: TaskPublicId; sortOrder: string }>,
+      updatedAt: string,
+    ): Promise<void> {
+      for (const entry of entries) {
+        await runQuery(
+          () =>
+            executor
+              .updateTable("tasks")
+              .set({ sort_order: entry.sortOrder, updated_at: updatedAt })
+              .where("id", "=", entry.id)
+              .where("deleted_at", "is", null)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+      }
+    },
+
+    async clearParentTaskIds(
+      taskIds: readonly TaskPublicId[],
+      updatedAt: string,
+    ): Promise<void> {
+      const uniqueIds = Array.from(new Set(taskIds));
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        await runQuery(
+          () =>
+            executor
+              .updateTable("tasks")
+              .set({
+                parent_task_id: null,
+                updated_at: updatedAt,
+                version: sql<number>`version + 1`,
+              })
+              .where("id", "in", chunk)
+              .where("deleted_at", "is", null)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+      }
+    },
+
+    async updateStatusForTaskIds(
+      taskIds: readonly TaskPublicId[],
+      statusId: StatusId | null,
+      updatedAt: string,
+    ): Promise<void> {
+      const uniqueIds = Array.from(new Set(taskIds));
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        await runQuery(
+          () =>
+            executor
+              .updateTable("tasks")
+              .set({
+                status_id: statusId,
+                updated_at: updatedAt,
+                version: sql<number>`version + 1`,
+              })
+              .where("id", "in", chunk)
+              .where("deleted_at", "is", null)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+      }
+    },
+
+    async replaceStatusInProject(
+      _projectId: ProjectId,
+      fromStatusId: StatusId,
+      toStatusId: StatusId | null,
+      updatedAt: string,
+    ): Promise<void> {
+      await runQuery(
+        () =>
+          executor
+            .updateTable("tasks")
+            .set({
+              status_id: toStatusId,
+              updated_at: updatedAt,
+              version: sql<number>`version + 1`,
+            })
+            .where("status_id", "=", fromStatusId)
+            .where("deleted_at", "is", null)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+    },
+
+    async softDeleteSubtree(
+      ids: readonly TaskPublicId[],
+      deletedAt: string,
+      deletedBatchId: string,
+    ): Promise<number> {
+      const uniqueIds = Array.from(new Set(ids));
+      let total = 0;
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .updateTable("tasks")
+              .set({
+                deleted_at: deletedAt,
+                deleted_batch_id: deletedBatchId,
+                updated_at: deletedAt,
+                version: sql<number>`version + 1`,
+              })
+              .where("id", "in", chunk)
+              .where("deleted_at", "is", null)
+              .returning("id")
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        total += rows.length;
+      }
+      return total;
+    },
+
+    async listDeletedByWorkspace(
+      workspaceId: WorkspaceId,
+    ): Promise<TaskRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("tasks")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("deleted_at", "is not", null)
+            .orderBy("deleted_at", "desc")
+            .orderBy("id", "desc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskRecord);
+    },
+
+    async restoreByIds(
+      ids: readonly TaskPublicId[],
+      restoredAt: string,
+    ): Promise<number> {
+      const uniqueIds = Array.from(new Set(ids));
+      let total = 0;
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        // Restore computes normalized columns from the authoritative title /
+        // description so rows written by pre-v20 servers become searchable
+        // immediately after Trash restore.
+        const rows = await runQuery(
+          () =>
+            executor
+              .selectFrom("tasks")
+              .select(["id", "title", "description"])
+              .where("id", "in", chunk)
+              .where("deleted_at", "is not", null)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          const restored = await runQuery(
+            () =>
+              executor
+                .updateTable("tasks")
+                .set({
+                  deleted_at: null,
+                  deleted_batch_id: null,
+                  updated_at: restoredAt,
+                  version: sql<number>`version + 1`,
+                  search_title_norm: normalizeSearchText(row.title),
+                  search_body_norm: normalizeSearchText(row.description),
+                })
+                .where("id", "=", row.id)
+                .returning("id")
+                .executeTakeFirst(),
+            mapError,
+            assertActive,
+          );
+          if (restored) {
+            total += 1;
+          }
+        }
+      }
+      return total;
+    },
+
+    async listSubtreeIdsIncludingDeleted(
+      rootTaskId: TaskPublicId,
+    ): Promise<TaskPublicId[]> {
+      const visited = new Set<TaskPublicId>([rootTaskId]);
+      let frontier: TaskPublicId[] = [rootTaskId];
+      while (frontier.length > 0) {
+        const next: TaskPublicId[] = [];
+        for (let i = 0; i < frontier.length; i += IN_CLAUSE_BATCH_SIZE) {
+          const chunk = frontier.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+          const rows = await runQuery(
+            () =>
+              executor
+                .selectFrom("tasks")
+                .select("id")
+                .where("parent_task_id", "in", chunk)
+                .execute(),
+            mapError,
+            assertActive,
+          );
+          for (const row of rows) {
+            const childId = row.id as TaskPublicId;
+            if (!visited.has(childId)) {
+              visited.add(childId);
+              next.push(childId);
+            }
+          }
+        }
+        frontier = next;
+      }
+      return Array.from(visited);
+    },
+
+    async purgeByIds(ids: readonly TaskPublicId[]): Promise<number> {
+      const uniqueIds = Array.from(new Set(ids));
+      let total = 0;
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .deleteFrom("tasks")
+              .where("id", "in", chunk)
+              .where("deleted_at", "is not", null)
+              .returning("id")
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        total += rows.length;
+      }
+      return total;
+    },
+
+    async deleteById(id: TaskPublicId): Promise<boolean> {
+      const row = await runQuery(
+        () =>
+          executor
+            .deleteFrom("tasks")
+            .where("id", "=", id)
+            .returning("id")
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row !== undefined;
+    },
+  };
+
+  const issueKeys: IssueKeyRepository = {
+    async createNamespace(
+      input: CreateIssueKeyNamespaceInput,
+    ): Promise<IssueKeyNamespaceRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("issue_key_namespaces")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              project_id: input.projectId,
+              current_prefix: input.currentPrefix,
+              branch_prefix: input.branchPrefix,
+              start_status_id: input.startStatusId,
+              enabled_by: input.enabledBy,
+              enabled_at: input.enabledAt,
+              updated_at: input.enabledAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toIssueKeyNamespaceRecord(row);
+    },
+
+    async findNamespaceByProjectId(
+      projectId: ProjectId,
+    ): Promise<IssueKeyNamespaceRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("issue_key_namespaces")
+            .selectAll()
+            .where("project_id", "=", projectId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toIssueKeyNamespaceRecord(row) : null;
+    },
+
+    async findNamespaceByProjectIdForUpdate(
+      projectId: ProjectId,
+    ): Promise<IssueKeyNamespaceRecord | null> {
+      const row = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("issue_key_namespaces")
+            .selectAll()
+            .where("project_id", "=", projectId);
+          if (driver === "postgres") {
+            query = query.forUpdate();
+          }
+          return query.executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? toIssueKeyNamespaceRecord(row) : null;
+    },
+
+    async findNamespacesByProjectIds(
+      projectIds: readonly ProjectId[],
+    ): Promise<IssueKeyNamespaceRecord[]> {
+      const uniqueIds = Array.from(new Set(projectIds));
+      if (uniqueIds.length === 0) {
+        return [];
+      }
+      const results: IssueKeyNamespaceRecord[] = [];
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .selectFrom("issue_key_namespaces")
+              .selectAll()
+              .where("project_id", "in", chunk)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          results.push(toIssueKeyNamespaceRecord(row));
+        }
+      }
+      return results;
+    },
+
+    async updateNamespace(
+      id: NamespaceId,
+      input: UpdateIssueKeyNamespaceInput,
+    ): Promise<IssueKeyNamespaceRecord | null> {
+      const patch: Record<string, unknown> = {
+        updated_at: input.updatedAt,
+      };
+      if (input.currentPrefix !== undefined) {
+        patch.current_prefix = input.currentPrefix;
+      }
+      if (input.startStatusId !== undefined) {
+        patch.start_status_id = input.startStatusId;
+      }
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("issue_key_namespaces")
+            .set(patch)
+            .where("id", "=", id)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toIssueKeyNamespaceRecord(row) : null;
+    },
+
+    async listPrefixesByNamespace(
+      namespaceId: NamespaceId,
+    ): Promise<IssueKeyPrefixRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("issue_key_prefixes")
+            .selectAll()
+            .where("namespace_id", "=", namespaceId)
+            .orderBy("created_at", "asc")
+            .orderBy("prefix", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toIssueKeyPrefixRecord);
+    },
+
+    async listPrefixesByNamespaceIds(
+      namespaceIds: readonly NamespaceId[],
+    ): Promise<IssueKeyPrefixRecord[]> {
+      const uniqueIds = Array.from(new Set(namespaceIds));
+      if (uniqueIds.length === 0) {
+        return [];
+      }
+      const results: IssueKeyPrefixRecord[] = [];
+      let chunkCount = 0;
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        chunkCount += 1;
+        const rows = await runQuery(
+          () =>
+            executor
+              .selectFrom("issue_key_prefixes")
+              .selectAll()
+              .where("namespace_id", "in", chunk)
+              .orderBy("created_at", "asc")
+              .orderBy("prefix", "asc")
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          results.push(toIssueKeyPrefixRecord(row));
+        }
+      }
+      if (chunkCount > 1) {
+        results.sort((a, b) => {
+          if (a.createdAt !== b.createdAt) {
+            return a.createdAt < b.createdAt ? -1 : 1;
+          }
+          if (a.prefix !== b.prefix) {
+            return a.prefix < b.prefix ? -1 : 1;
+          }
+          return 0;
+        });
+      }
+      return results;
+    },
+
+    async findPrefixOwner(
+      workspaceId: WorkspaceId,
+      prefix: string,
+    ): Promise<IssueKeyPrefixRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("issue_key_prefixes")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("prefix", "=", prefix)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toIssueKeyPrefixRecord(row) : null;
+    },
+
+    async findProjectIdByWorkspacePrefix(
+      workspaceId: WorkspaceId,
+      prefix: string,
+    ): Promise<ProjectId | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("issue_key_prefixes")
+            .innerJoin(
+              "issue_key_namespaces",
+              "issue_key_namespaces.id",
+              "issue_key_prefixes.namespace_id",
+            )
+            .innerJoin(
+              "projects",
+              "projects.id",
+              "issue_key_namespaces.project_id",
+            )
+            .select("issue_key_namespaces.project_id")
+            .where("issue_key_prefixes.workspace_id", "=", workspaceId)
+            .where("issue_key_prefixes.prefix", "=", prefix)
+            .where("projects.archived_at", "is", null)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row?.project_id ? (row.project_id as ProjectId) : null;
+    },
+
+    async findProjectIdsByWorkspacesAndPrefix(
+      workspaceIds: readonly WorkspaceId[],
+      prefix: string,
+    ): Promise<Array<{ workspaceId: WorkspaceId; projectId: ProjectId }>> {
+      const uniqueWorkspaceIds = Array.from(new Set(workspaceIds));
+      if (uniqueWorkspaceIds.length === 0) {
+        return [];
+      }
+      const results: Array<{ workspaceId: WorkspaceId; projectId: ProjectId }> =
+        [];
+      for (let i = 0; i < uniqueWorkspaceIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueWorkspaceIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .selectFrom("issue_key_prefixes")
+              .innerJoin(
+                "issue_key_namespaces",
+                "issue_key_namespaces.id",
+                "issue_key_prefixes.namespace_id",
+              )
+              .innerJoin(
+                "projects",
+                "projects.id",
+                "issue_key_namespaces.project_id",
+              )
+              .select([
+                "issue_key_prefixes.workspace_id",
+                "issue_key_namespaces.project_id",
+              ])
+              .where("issue_key_prefixes.workspace_id", "in", chunk)
+              .where("issue_key_prefixes.prefix", "=", prefix)
+              .where("projects.archived_at", "is", null)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          if (row.project_id) {
+            results.push({
+              workspaceId: row.workspace_id as WorkspaceId,
+              projectId: row.project_id as ProjectId,
+            });
+          }
+        }
+      }
+      return results;
+    },
+
+    async findTaskIdByWorkspaceKey(
+      workspaceId: WorkspaceId,
+      prefix: string,
+      issueNumber: number,
+    ): Promise<TaskPublicId | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("issue_key_prefixes")
+            .innerJoin(
+              "task_issue_keys",
+              "task_issue_keys.namespace_id",
+              "issue_key_prefixes.namespace_id",
+            )
+            .select("task_issue_keys.task_id")
+            .where("issue_key_prefixes.workspace_id", "=", workspaceId)
+            .where("issue_key_prefixes.prefix", "=", prefix)
+            .where("task_issue_keys.issue_number", "=", issueNumber)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? (row.task_id as TaskPublicId) : null;
+    },
+
+    async findTaskIdsByWorkspacesAndKey(
+      workspaceIds: readonly WorkspaceId[],
+      prefix: string,
+      issueNumber: number,
+    ): Promise<Array<{ workspaceId: WorkspaceId; taskId: TaskPublicId }>> {
+      const uniqueWorkspaceIds = Array.from(new Set(workspaceIds));
+      if (uniqueWorkspaceIds.length === 0) {
+        return [];
+      }
+      const results: Array<{ workspaceId: WorkspaceId; taskId: TaskPublicId }> = [];
+      for (let i = 0; i < uniqueWorkspaceIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueWorkspaceIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .selectFrom("issue_key_prefixes")
+              .innerJoin(
+                "task_issue_keys",
+                "task_issue_keys.namespace_id",
+                "issue_key_prefixes.namespace_id",
+              )
+              .select([
+                "issue_key_prefixes.workspace_id",
+                "task_issue_keys.task_id",
+              ])
+              .where("issue_key_prefixes.workspace_id", "in", chunk)
+              .where("issue_key_prefixes.prefix", "=", prefix)
+              .where("task_issue_keys.issue_number", "=", issueNumber)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          results.push({
+            workspaceId: row.workspace_id as WorkspaceId,
+            taskId: row.task_id as TaskPublicId,
+          });
+        }
+      }
+      return results;
+    },
+
+    async reservePrefix(
+      input: IssueKeyPrefixRecord,
+    ): Promise<IssueKeyPrefixRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("issue_key_prefixes")
+            .values({
+              workspace_id: input.workspaceId,
+              prefix: input.prefix,
+              namespace_id: input.namespaceId,
+              created_at: input.createdAt,
+            })
+            .onConflict((oc) =>
+              oc.columns(["workspace_id", "prefix"]).doNothing(),
+            )
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toIssueKeyPrefixRecord(row) : null;
+    },
+
+    async initCounter(
+      namespaceId: NamespaceId,
+      nextNumber: number,
+    ): Promise<void> {
+      await runQuery(
+        () =>
+          executor
+            .insertInto("issue_key_counters")
+            .values({
+              namespace_id: namespaceId,
+              next_number: nextNumber,
+            })
+            .execute(),
+        mapError,
+        assertActive,
+      );
+    },
+
+    async allocateNextNumber(namespaceId: NamespaceId): Promise<number> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("issue_key_counters")
+            .set((eb) => ({
+              next_number: eb("next_number", "+", 1),
+            }))
+            .where("namespace_id", "=", namespaceId)
+            .returning("next_number")
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return Number(row.next_number) - 1;
+    },
+
+    async createTaskKeys(
+      entries: readonly CreateTaskIssueKeyInput[],
+    ): Promise<void> {
+      if (entries.length === 0) {
+        return;
+      }
+      const INSERT_BATCH_SIZE = 150;
+      for (let i = 0; i < entries.length; i += INSERT_BATCH_SIZE) {
+        const chunk = entries.slice(i, i + INSERT_BATCH_SIZE);
+        await runQuery(
+          () =>
+            executor
+              .insertInto("task_issue_keys")
+              .values(
+                chunk.map((entry) => ({
+                  task_id: entry.taskId,
+                  namespace_id: entry.namespaceId,
+                  issue_number: entry.issueNumber,
+                  created_at: entry.createdAt,
+                })),
+              )
+              .execute(),
+          mapError,
+          assertActive,
+        );
+      }
+    },
+
+    async findByTaskId(
+      taskId: TaskPublicId,
+    ): Promise<TaskIssueKeyView | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_issue_keys")
+            .innerJoin(
+              "issue_key_namespaces",
+              "issue_key_namespaces.id",
+              "task_issue_keys.namespace_id",
+            )
+            .select([
+              "task_issue_keys.task_id",
+              "task_issue_keys.namespace_id",
+              "task_issue_keys.issue_number",
+              "issue_key_namespaces.current_prefix",
+              "issue_key_namespaces.branch_prefix",
+              "task_issue_keys.created_at",
+            ])
+            .where("task_issue_keys.task_id", "=", taskId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row
+        ? {
+            taskId: row.task_id as TaskPublicId,
+            namespaceId: row.namespace_id as NamespaceId,
+            issueNumber: Number(row.issue_number),
+            currentPrefix: row.current_prefix,
+            branchPrefix: row.branch_prefix,
+            createdAt: row.created_at,
+          }
+        : null;
+    },
+
+    async findByTaskIds(
+      taskIds: readonly TaskPublicId[],
+    ): Promise<Map<TaskPublicId, TaskIssueKeyView>> {
+      const result = new Map<TaskPublicId, TaskIssueKeyView>();
+      const uniqueIds = Array.from(new Set(taskIds));
+      if (uniqueIds.length === 0) {
+        return result;
+      }
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .selectFrom("task_issue_keys")
+              .innerJoin(
+                "issue_key_namespaces",
+                "issue_key_namespaces.id",
+                "task_issue_keys.namespace_id",
+              )
+              .select([
+                "task_issue_keys.task_id",
+                "task_issue_keys.namespace_id",
+                "task_issue_keys.issue_number",
+                "issue_key_namespaces.current_prefix",
+                "issue_key_namespaces.branch_prefix",
+                "task_issue_keys.created_at",
+              ])
+              .where("task_issue_keys.task_id", "in", chunk)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          const taskId = row.task_id as TaskPublicId;
+          result.set(taskId, {
+            taskId,
+            namespaceId: row.namespace_id as NamespaceId,
+            issueNumber: Number(row.issue_number),
+            currentPrefix: row.current_prefix,
+            branchPrefix: row.branch_prefix,
+            createdAt: row.created_at,
+          });
+        }
+      }
+      return result;
+    },
+  };
+
+  const dashboard: DashboardRepository = {
+    async aggregateProjectTasks(
+      projectId: ProjectId,
+      filter: ResolvedTaskFilter,
+    ): Promise<DashboardTaskAggregateRecord> {
+      const baseFilter: ResolvedTaskFilter = {
+        ...filter,
+        status: null,
+        assignee: null,
+        dueBuckets: [],
+        completion: "all",
+      };
+      const scope = buildProjectTaskScopeCondition(
+        projectId,
+        filter.includeSubtasks,
+        driver,
+      );
+      const baseCondition = buildTaskFilterCondition(baseFilter);
+      const completionExpr = buildTaskCompletionCaseSql();
+      const dueBucketExpr = buildTaskDueBucketCaseSql(filter.asOfDate);
+
+      // Compute every dashboard breakdown from one SQL statement so all counts
+      // reflect a single database snapshot even under PostgreSQL READ COMMITTED.
+      const rows = await runQuery(
+        async () => {
+          const result = await sql<{
+            status_id: string | null;
+            assignee_id: string | null;
+            is_completed: number | string;
+            due_bucket: TaskDueBucket;
+            count: number | string;
+          }>`
+            SELECT
+              scoped.status_id,
+              scoped.assignee_id,
+              scoped.is_completed,
+              scoped.due_bucket,
+              COUNT(*) AS count
+            FROM (
+              SELECT
+                ${sql.ref(`${TASK_FILTER_TASK_ALIAS}.status_id`)} AS status_id,
+                ${sql.ref(`${TASK_FILTER_TASK_ALIAS}.assignee_id`)} AS assignee_id,
+                ${completionExpr} AS is_completed,
+                ${dueBucketExpr} AS due_bucket
+              FROM tasks
+              LEFT JOIN project_statuses ON project_statuses.id = tasks.status_id
+              WHERE ${baseCondition} AND ${scope}
+            ) AS scoped
+            GROUP BY
+              scoped.status_id,
+              scoped.assignee_id,
+              scoped.is_completed,
+              scoped.due_bucket
+          `.execute(executor);
+          return result.rows;
+        },
+        mapError,
+        assertActive,
+      );
+
+      let totalTasks = 0;
+      let openTasks = 0;
+      let completedTasks = 0;
+      const statusTotals = new Map<StatusId | null, number>();
+      const assigneeTotals = new Map<UserId | null, number>();
+      const dueBucketCounts: Record<TaskDueBucket, number> = {
+        overdue: 0,
+        today: 0,
+        next_7_days: 0,
+        later: 0,
+        none: 0,
+      };
+
+      for (const row of rows) {
+        const count = Number(row.count);
+        totalTasks += count;
+        if (Number(row.is_completed) === 1) {
+          completedTasks += count;
+        } else {
+          openTasks += count;
+        }
+        const statusId = row.status_id as StatusId | null;
+        statusTotals.set(statusId, (statusTotals.get(statusId) ?? 0) + count);
+        const assigneeId = row.assignee_id as UserId | null;
+        assigneeTotals.set(
+          assigneeId,
+          (assigneeTotals.get(assigneeId) ?? 0) + count,
+        );
+        dueBucketCounts[row.due_bucket] += count;
+      }
+
+      return {
+        totalTasks,
+        openTasks,
+        completedTasks,
+        statusCounts: Array.from(statusTotals.entries()).map(
+          ([statusId, count]) => ({ statusId, count }),
+        ),
+        dueBucketCounts,
+        assigneeCounts: Array.from(assigneeTotals.entries()).map(
+          ([assigneeId, count]) => ({ assigneeId, count }),
+        ),
+      };
+    },
+
+    async findLayout(
+      projectId: ProjectId,
+      userId: UserId,
+    ): Promise<DashboardLayoutRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("dashboard_layouts")
+            .selectAll()
+            .where("project_id", "=", projectId)
+            .where("user_id", "=", userId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toDashboardLayoutRecord(row) : null;
+    },
+
+    async upsertLayout(
+      input: UpsertDashboardLayoutInput,
+    ): Promise<DashboardLayoutRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("dashboard_layouts")
+            .values({
+              workspace_id: input.workspaceId,
+              project_id: input.projectId,
+              user_id: input.userId,
+              layout_json: input.layoutJson,
+              created_at: input.createdAt,
+              updated_at: input.updatedAt,
+            })
+            .onConflict((oc) =>
+              oc.columns(["project_id", "user_id"]).doUpdateSet({
+                workspace_id: input.workspaceId,
+                layout_json: input.layoutJson,
+                updated_at: input.updatedAt,
+              }),
+            )
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toDashboardLayoutRecord(row);
+    },
+
+    async deleteLayout(
+      projectId: ProjectId,
+      userId: UserId,
+    ): Promise<boolean> {
+      const result = await runQuery(
+        () =>
+          executor
+            .deleteFrom("dashboard_layouts")
+            .where("project_id", "=", projectId)
+            .where("user_id", "=", userId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numDeletedRows) > 0;
+    },
+  };
+
+  const taskDependencies: TaskDependencyRepository = {
+    async create(input: CreateTaskDependencyInput): Promise<TaskDependencyRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("task_dependencies")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              blocker_task_id: input.blockerTaskId,
+              blocked_task_id: input.blockedTaskId,
+              created_by: input.createdBy,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toTaskDependencyRecord(row);
+    },
+
+    async findById(id: TaskDependencyId): Promise<TaskDependencyRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_dependencies")
+            .selectAll()
+            .where("id", "=", id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskDependencyRecord(row) : null;
+    },
+
+    async findByPair(
+      blockerTaskId: TaskPublicId,
+      blockedTaskId: TaskPublicId,
+    ): Promise<TaskDependencyRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_dependencies")
+            .selectAll()
+            .where("blocker_task_id", "=", blockerTaskId)
+            .where("blocked_task_id", "=", blockedTaskId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskDependencyRecord(row) : null;
+    },
+
+    async listActiveByWorkspace(
+      workspaceId: WorkspaceId,
+    ): Promise<TaskDependencyRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_dependencies as d")
+            .innerJoin("tasks as blocker", "blocker.id", "d.blocker_task_id")
+            .innerJoin("tasks as blocked", "blocked.id", "d.blocked_task_id")
+            .select([
+              "d.id",
+              "d.workspace_id",
+              "d.blocker_task_id",
+              "d.blocked_task_id",
+              "d.created_by",
+              "d.created_at",
+            ])
+            .where("d.workspace_id", "=", workspaceId)
+            .where("blocker.deleted_at", "is", null)
+            .where("blocked.deleted_at", "is", null)
+            .orderBy("d.created_at", "asc")
+            .orderBy("d.id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toTaskDependencyRecord);
+    },
+
+    async listByTaskIds(
+      workspaceId: WorkspaceId,
+      taskIds: readonly TaskPublicId[],
+    ): Promise<TaskDependencyRecord[]> {
+      const uniqueIds = Array.from(new Set(taskIds));
+      if (uniqueIds.length === 0) {
+        return [];
+      }
+      const byId = new Map<TaskDependencyId, TaskDependencyRecord>();
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .selectFrom("task_dependencies as d")
+              .innerJoin("tasks as blocker", "blocker.id", "d.blocker_task_id")
+              .innerJoin("tasks as blocked", "blocked.id", "d.blocked_task_id")
+              .select([
+                "d.id",
+                "d.workspace_id",
+                "d.blocker_task_id",
+                "d.blocked_task_id",
+                "d.created_by",
+                "d.created_at",
+              ])
+              .where("d.workspace_id", "=", workspaceId)
+              .where("blocker.deleted_at", "is", null)
+              .where("blocked.deleted_at", "is", null)
+              .where((eb) =>
+                eb.or([
+                  eb("d.blocker_task_id", "in", chunk),
+                  eb("d.blocked_task_id", "in", chunk),
+                ]),
+              )
+              .orderBy("d.created_at", "asc")
+              .orderBy("d.id", "asc")
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          const rec = toTaskDependencyRecord(row);
+          if (!byId.has(rec.id)) {
+            byId.set(rec.id, rec);
+          }
+        }
+      }
+      return Array.from(byId.values()).sort((a, b) =>
+        a.createdAt !== b.createdAt
+          ? a.createdAt < b.createdAt
+            ? -1
+            : 1
+          : a.id < b.id
+            ? -1
+            : a.id > b.id
+              ? 1
+              : 0,
+      );
+    },
+
+    async delete(id: TaskDependencyId): Promise<boolean> {
+      const result = await runQuery(
+        () =>
+          executor
+            .deleteFrom("task_dependencies")
+            .where("id", "=", id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numDeletedRows) > 0;
+    },
+
+    async lockWorkspaceGraph(workspaceId: WorkspaceId): Promise<void> {
+      if (driver !== "postgres") return;
+      await runQuery(
+        () =>
+          sql`SELECT pg_advisory_xact_lock(hashtext('prood_dep_graph:' || current_schema() || ':' || ${workspaceId})::bigint)`.execute(
+            executor,
+          ),
+        mapError,
+        assertActive,
+      );
+    },
+  };
+
+  return {
+    tasks,
+    taskDependencies,
+    issueKeys,
+    dashboard,
+  };
+}
