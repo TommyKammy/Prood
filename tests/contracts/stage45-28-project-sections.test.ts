@@ -1849,5 +1849,74 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
       `/api/v1/projects/${prjId}/tasks?section=none`,
     );
     expect(inNone.data.tasks.map((t) => t.id)).toEqual([tNull]);
+
+    // 3. Inherited subtask trashed in Project A before active parent moves to Project B
+    //    must clear its stale Project A section on Trash restore.
+    const prjB = await createProject(h, owner.jar, wsId, "Target Project B");
+    const parentInA = (
+      await api<TaskResponse>(
+        h,
+        owner.jar,
+        "POST",
+        `/api/v1/projects/${prjId}/tasks`,
+        { title: "Parent in A", sectionId: secLast },
+      )
+    ).data.task;
+    const childInA = (
+      await api<TaskResponse>(
+        h,
+        owner.jar,
+        "POST",
+        `/api/v1/projects/${prjId}/tasks`,
+        {
+          title: "Inherited Subtask in A",
+          parentTaskId: parentInA.id,
+          inheritParentProject: true,
+          sectionId: secLast,
+        },
+      )
+    ).data.task;
+    expect(childInA.sectionId).toBe(secLast);
+
+    expect(
+      (await api(h, owner.jar, "DELETE", `/api/v1/tasks/${childInA.id}`)).status,
+    ).toBe(200);
+    expect(
+      (
+        await api(h, owner.jar, "POST", `/api/v1/tasks/${parentInA.id}/move`, {
+          projectId: prjB,
+          expectedVersion: parentInA.version,
+        })
+      ).status,
+    ).toBe(200);
+
+    const restoreMovedChild = await api(
+      h,
+      owner.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/trash/task/${childInA.id}/restore`,
+    );
+    expect(restoreMovedChild.status).toBe(200);
+
+    const restoredChild = (
+      await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${childInA.id}`)
+    ).data.task;
+    expect(restoredChild.effectiveProjectId).toBe(prjB);
+    expect(restoredChild.sectionId).toBeNull();
+
+    const prjBUnsec = await api<TaskListResponse>(
+      h,
+      owner.jar,
+      "GET",
+      `/api/v1/projects/${prjB}/tasks?section=none`,
+    );
+    expect(prjBUnsec.data.tasks.map((t) => t.id)).toContain(childInA.id);
+    const prjASec = await api<TaskListResponse>(
+      h,
+      owner.jar,
+      "GET",
+      `/api/v1/projects/${prjId}/tasks?section=${secLast}`,
+    );
+    expect(prjASec.data.tasks.map((t) => t.id)).not.toContain(childInA.id);
   });
 });
