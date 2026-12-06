@@ -99,7 +99,25 @@ const MAX_SOURCE_NOTES = 10;
 const MAX_COMMENTS_FOR_SUMMARY = 30;
 const MAX_SEARCH_CANDIDATES = 10;
 const MAX_SEARCH_QUERY_CHARS = 500;
+const MAX_SEARCH_ASSIST_TOKENS = 4;
 const MAX_NOTE_TITLE_CHARS = 200;
+
+function extractSearchAssistTerms(query: string): string[] {
+  const normalized = normalizeSearchText(query);
+  if (!normalized) return [];
+  const rawTokens = normalized.split(
+    /[\s,.;:!?/\\()[\]{}"'、。・！？「」『』（）]+/,
+  );
+  const terms: string[] = [];
+  const seen = new Set<string>();
+  for (const token of rawTokens) {
+    if (token.length < 2 || seen.has(token)) continue;
+    seen.add(token);
+    terms.push(token);
+    if (terms.length >= MAX_SEARCH_ASSIST_TOKENS) break;
+  }
+  return terms;
+}
 
 function extractLlmErrorCode(error: unknown): string {
   if (
@@ -770,6 +788,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
       try {
         apiKey = await deps.aiSecretCipher!.decrypt(
           input.prepared.settings.apiKeyEncrypted,
+          input.workspaceId,
         );
       } catch {
         await recordFailedExecution({
@@ -1228,7 +1247,10 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             "error.ai.cipherUnavailable",
           );
         }
-        encryptedApiKeyToStore = await deps.aiSecretCipher.encrypt(rawApiKey);
+        encryptedApiKeyToStore = await deps.aiSecretCipher.encrypt(
+          rawApiKey,
+          workspaceId,
+        );
         apiKeyLast4ToStore = extractApiKeyLast4(rawApiKey);
       }
 
@@ -2328,6 +2350,135 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             ),
             updatedAt: note.updatedAt,
           });
+        }
+
+        if (citations.length === 0) {
+          const fallbackTerms = extractSearchAssistTerms(query);
+          const shouldRunTokenFallback =
+            fallbackTerms.length > 1 ||
+            (fallbackTerms.length === 1 && fallbackTerms[0] !== queryNorm);
+          if (shouldRunTokenFallback) {
+            const byKey = new Map<
+              string,
+              {
+                entityType: "task" | "note";
+                id: string;
+                projectId: ProjectId | null;
+                title: string;
+                excerpt: string;
+                bestTermRank: number;
+                matchedTerms: number;
+                updatedAt: string;
+              }
+            >();
+            for (const term of fallbackTerms) {
+              if (scopedProjectIds.length > 0) {
+                const tokenTasks = await repos.tasks.searchInWorkspace({
+                  workspaceId,
+                  allowedProjectIds: scopedProjectIds,
+                  query: term,
+                  limit: MAX_SEARCH_CANDIDATES,
+                  orderByMatchRank: true,
+                });
+                for (const task of tokenTasks) {
+                  if (task.deletedAt !== null || task.workspaceId !== workspaceId) {
+                    continue;
+                  }
+                  const effective = await resolveTaskEffectiveProject(repos, task);
+                  if (
+                    !effective ||
+                    !readableProjectIdSet.has(effective.project.id) ||
+                    (projectId !== null && effective.project.id !== projectId)
+                  ) {
+                    continue;
+                  }
+                  const key = `task:${task.id}`;
+                  const rank = computeSearchCandidateRank(
+                    task.title,
+                    task.description,
+                    term,
+                  );
+                  const prev = byKey.get(key);
+                  if (prev) {
+                    prev.matchedTerms += 1;
+                    prev.bestTermRank = Math.min(prev.bestTermRank, rank);
+                  } else {
+                    byKey.set(key, {
+                      entityType: "task",
+                      id: task.id,
+                      projectId: effective.project.id,
+                      title: sanitizeAiText(task.title, 200),
+                      excerpt: sanitizeAiText(task.description || task.title, 600),
+                      bestTermRank: rank,
+                      matchedTerms: 1,
+                      updatedAt: task.updatedAt,
+                    });
+                  }
+                }
+              }
+
+              const tokenNotes = await repos.notes.searchVisible({
+                workspaceId,
+                allowedProjectIds: scopedProjectIds,
+                ...(projectId !== null ? { projectId } : {}),
+                query: term,
+                limit: MAX_SEARCH_CANDIDATES,
+                orderByMatchRank: true,
+              });
+              for (const note of tokenNotes) {
+                if (note.deletedAt !== null || note.workspaceId !== workspaceId) {
+                  continue;
+                }
+                if (
+                  note.projectId !== null &&
+                  !readableProjectIdSet.has(note.projectId)
+                ) {
+                  continue;
+                }
+                if (projectId !== null && note.projectId !== projectId) {
+                  continue;
+                }
+                const key = `note:${note.id}`;
+                const rank = computeSearchCandidateRank(
+                  note.title,
+                  note.searchText,
+                  term,
+                );
+                const prev = byKey.get(key);
+                if (prev) {
+                  prev.matchedTerms += 1;
+                  prev.bestTermRank = Math.min(prev.bestTermRank, rank);
+                } else {
+                  byKey.set(key, {
+                    entityType: "note",
+                    id: note.id,
+                    projectId: note.projectId,
+                    title: sanitizeAiText(note.title, 200),
+                    excerpt: sanitizeAiText(note.searchText || note.title, 600),
+                    bestTermRank: rank,
+                    matchedTerms: 1,
+                    updatedAt: note.updatedAt,
+                  });
+                }
+              }
+            }
+
+            for (const entry of byKey.values()) {
+              citations.push({
+                entityType: entry.entityType,
+                id: entry.id,
+                projectId: entry.projectId,
+                title: entry.title,
+                excerpt: entry.excerpt,
+                // Rank higher term coverage ahead of single-term matches
+                matchRank:
+                  Math.max(0, MAX_SEARCH_ASSIST_TOKENS - entry.matchedTerms) *
+                    10 +
+                  entry.bestTermRank,
+                updatedAt: entry.updatedAt,
+              });
+            }
+          }
         }
 
         citations.sort((a, b) => {

@@ -41,8 +41,8 @@ export interface LlmGatewayPort {
 }
 
 export interface AiSecretCipherPort {
-  encrypt(plaintext: string): Promise<string>;
-  decrypt(ciphertext: string): Promise<string>;
+  encrypt(plaintext: string, aad?: string): Promise<string>;
+  decrypt(ciphertext: string, aad?: string): Promise<string>;
 }
 
 export interface AiCreatedNoteSummary {

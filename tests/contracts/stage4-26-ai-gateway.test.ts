@@ -558,7 +558,7 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       repos.ai.findSettings(h.workspaceId),
     );
     expect(stored?.apiKeyEncrypted).toBeTruthy();
-    expect(stored?.apiKeyEncrypted?.startsWith("v1:")).toBe(true);
+    expect(stored?.apiKeyEncrypted?.startsWith("v2:")).toBe(true);
     expect(stored?.apiKeyEncrypted).not.toContain(secretKey);
 
     // Member GET sees availability only (no baseUrl, no apiKeyLast4, no settings)

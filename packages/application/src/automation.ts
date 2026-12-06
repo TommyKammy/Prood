@@ -278,6 +278,8 @@ export async function routeTaskEvent(
   )
     return;
   const p = e.payload;
+  // Undo compensation updates must never trigger cascading automation rules.
+  if (p.compensation === true) return;
   const before = p.before as Record<TaskField, string | null> | undefined;
   const after = p.after as Record<TaskField, string | null> | undefined;
   // Only committed automation runs may extend a causal chain. Ordinary Web/MCP events start fresh.

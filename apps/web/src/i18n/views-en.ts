@@ -171,6 +171,7 @@ export const viewsEnMessages = {
     "Email verification is required before linking this account.",
   "error.notFound": "The requested item was not found.",
   "error.conflict": "A conflict occurred while updating this item.",
+  "error.rateLimited": "Too many requests. Please wait a moment and try again.",
   "error.devProjectsDisabled":
     "Development projects are not enabled for this workspace.",
   "error.devProjectAlreadyEnabled":

@@ -17,6 +17,7 @@ export interface NotificationRouteDeps {
   workUseCases: ReturnType<typeof createWorkUseCases> | null;
   requireSessionWithCore: MiddlewareHandler<AppEnv>;
   resolveActorOrRespond: ReturnType<typeof createActorResolver>;
+  rateLimit?: MiddlewareHandler<AppEnv>;
 }
 
 export function registerNotificationRoutes(
@@ -24,6 +25,8 @@ export function registerNotificationRoutes(
   deps: NotificationRouteDeps,
 ): void {
   const { workUseCases, requireSessionWithCore, resolveActorOrRespond } = deps;
+  const applyRateLimit: MiddlewareHandler<AppEnv> =
+    deps.rateLimit ?? (async (_c, next) => next());
 
   function parseWorkspaceId(c: { req: { param: (name: string) => string } }):
     | { ok: true; workspaceId: WorkspaceId }
@@ -59,6 +62,7 @@ export function registerNotificationRoutes(
   app.patch(
     "/api/v1/workspaces/:workspaceId/notifications/preferences",
     requireSessionWithCore,
+    applyRateLimit,
     async (c) => {
       if (!workUseCases) {
         return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
@@ -122,6 +126,7 @@ export function registerNotificationRoutes(
   app.post(
     "/api/v1/workspaces/:workspaceId/notifications/bounces",
     requireSessionWithCore,
+    applyRateLimit,
     async (c) => {
       if (!workUseCases) {
         return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);

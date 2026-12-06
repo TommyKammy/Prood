@@ -16,6 +16,7 @@ export interface ScheduleRouteDeps {
   workUseCases: ReturnType<typeof createWorkUseCases> | null;
   requireSessionWithCore: MiddlewareHandler<AppEnv>;
   resolveActorOrRespond: ReturnType<typeof createActorResolver>;
+  rateLimit?: MiddlewareHandler<AppEnv>;
 }
 
 export function registerScheduleRoutes(
@@ -23,6 +24,8 @@ export function registerScheduleRoutes(
   deps: ScheduleRouteDeps,
 ): void {
   const { workUseCases, requireSessionWithCore, resolveActorOrRespond } = deps;
+  const applyRateLimit: MiddlewareHandler<AppEnv> =
+    deps.rateLimit ?? (async (_c, next) => next());
 
   app.get(
     "/api/v1/projects/:projectId/schedules",
@@ -54,6 +57,7 @@ export function registerScheduleRoutes(
   app.post(
     "/api/v1/projects/:projectId/schedules",
     requireSessionWithCore,
+    applyRateLimit,
     async (c) => {
       if (!workUseCases) {
         return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
@@ -89,6 +93,7 @@ export function registerScheduleRoutes(
   app.patch(
     "/api/v1/projects/:projectId/schedules/:jobId",
     requireSessionWithCore,
+    applyRateLimit,
     async (c) => {
       if (!workUseCases) {
         return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
@@ -126,6 +131,7 @@ export function registerScheduleRoutes(
   app.delete(
     "/api/v1/projects/:projectId/schedules/:jobId",
     requireSessionWithCore,
+    applyRateLimit,
     async (c) => {
       if (!workUseCases) {
         return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);

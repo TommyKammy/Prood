@@ -37,10 +37,12 @@ import { isValidEntityId, type LocaleCode } from "@prood/domain";
 import {
   createActorResolver,
   createMutatingApiGuardMiddleware,
+  createRouteRateLimiter,
   createSessionMiddleware,
   createTrustedOriginMiddleware,
   errorBody,
   type AppEnv,
+  type RouteRateLimitOptions,
 } from "./middleware.js";
 import { registerAdminRoutes } from "./routes/admin.js";
 import { registerAiRoutes } from "./routes/ai.js";
@@ -109,6 +111,11 @@ export interface AppDeps {
    */
   llmGateway?: LlmGatewayPort;
   aiSecretCipher?: AiSecretCipherPort;
+  /**
+   * Optional per-route mutation rate limiting for Stage 4 endpoints
+   * (automation, schedules, notifications). Defaults to 120 req / 60s per user.
+   */
+  routeRateLimit?: RouteRateLimitOptions | false;
 }
 
 /**
@@ -570,23 +577,38 @@ export function createApp(deps: AppDeps): Hono {
       },
     );
 
+    const resolvedRateLimitOpts: RouteRateLimitOptions | false | undefined =
+      deps.routeRateLimit === false
+        ? false
+        : {
+            ...deps.routeRateLimit,
+            ...(deps.routeRateLimit?.now
+              ? {}
+              : deps.clock
+                ? { now: () => deps.clock!.now().getTime() }
+                : {}),
+          };
+
     registerAutomationRoutes(api, {
       workUseCases,
       operatorConsole: deps.operatorConsole,
       requireSessionWithCore,
       resolveActorOrRespond,
+      rateLimit: createRouteRateLimiter("automation", resolvedRateLimitOpts),
     });
 
     registerScheduleRoutes(api, {
       workUseCases,
       requireSessionWithCore,
       resolveActorOrRespond,
+      rateLimit: createRouteRateLimiter("schedules", resolvedRateLimitOpts),
     });
 
     registerNotificationRoutes(api, {
       workUseCases,
       requireSessionWithCore,
       resolveActorOrRespond,
+      rateLimit: createRouteRateLimiter("notifications", resolvedRateLimitOpts),
     });
 
     registerAiRoutes(api, {

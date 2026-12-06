@@ -4098,31 +4098,36 @@ export function createKyselyRepositories(
       return !!row;
     },
     async routed(project, task, rule) {
-      let query = executor
-        .selectFrom("automation_deliveries as d")
-        .leftJoin("automation_receipts as a", (j) =>
-          j.onRef("a.event_id", "=", "d.event_id").onRef("a.rule_id", "=", "d.rule_id"),
-        )
-        .select(["d.envelope_json", "d.reason", "d.run_id"])
-        .where("d.project_id", "=", project)
-        .where("a.run_id", "is", null);
-      if (rule) query = query.where("d.rule_id", "=", rule);
-      if (task)
-        query = query.where(
-          driver === "postgres"
-            ? sql<string>`d.envelope_json::jsonb #>> '{proposal,task}'`
-            : sql<string>`json_extract(d.envelope_json,'$.proposal.task')`,
-          "=",
-          task,
-        );
-      return (
-        await query
-          .leftJoin("outbox_events as e", "e.event_id", "d.event_id")
-          .select("e.occurred_at as at")
-          .orderBy("d.event_id", "desc")
-          .limit(100)
-          .execute()
-      ).map((r) => {
+      const rows = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("automation_deliveries as d")
+            .leftJoin("automation_receipts as a", (j) =>
+              j.onRef("a.event_id", "=", "d.event_id").onRef("a.rule_id", "=", "d.rule_id"),
+            )
+            .select(["d.envelope_json", "d.reason", "d.run_id"])
+            .where("d.project_id", "=", project)
+            .where("a.run_id", "is", null);
+          if (rule) query = query.where("d.rule_id", "=", rule);
+          if (task)
+            query = query.where(
+              driver === "postgres"
+                ? sql<string>`d.envelope_json::jsonb #>> '{proposal,task}'`
+                : sql<string>`json_extract(d.envelope_json,'$.proposal.task')`,
+              "=",
+              task,
+            );
+          return query
+            .leftJoin("outbox_events as e", "e.event_id", "d.event_id")
+            .select("e.occurred_at as at")
+            .orderBy("d.event_id", "desc")
+            .limit(100)
+            .execute();
+        },
+        mapError,
+        assertActive,
+      );
+      return rows.map((r) => {
         const delivery = JSON.parse(r.envelope_json) as Record<string, unknown>;
         return {
           delivery: delivery as never,
@@ -4135,107 +4140,134 @@ export function createKyselyRepositories(
       });
     },
     async members(workspace) {
-      const rows = await executor
-        .selectFrom("workspace_memberships as m")
-        .innerJoin("users as u", "u.id", "m.user_id")
-        .select(["u.id", "u.display_name as name"])
-        .where("m.workspace_id", "=", workspace)
-        .orderBy("u.display_name")
-        .execute();
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("workspace_memberships as m")
+            .innerJoin("users as u", "u.id", "m.user_id")
+            .select(["u.id", "u.display_name as name"])
+            .where("m.workspace_id", "=", workspace)
+            .orderBy("u.display_name")
+            .execute(),
+        mapError,
+        assertActive,
+      );
       return rows.map((r) => ({ ...r, id: r.id as UserId }));
     },
     async events(project, task, rule, sampleType) {
-      let query = executor
-        .selectFrom("outbox_events")
-        .selectAll()
-        .where("project_id", "=", project)
-        .where("event_type", "in", [
-          "task.created",
-          "task.updated",
-          "task.started",
-          "task.manual",
-          "automation.applied",
-          "automation.denied",
-          "automation.skipped",
-          "automation.http.succeeded",
-          "automation.http.failed",
-          "automation.keep",
-          "automation.undo",
-          "automation.prepared",
-          "automation.review",
-          "automation.rule.publish",
-          "automation.rule.publish.denied",
-          "automation.rule.stop",
-        ]);
-      if (sampleType) {
-        query =
-          sampleType === "task.updated"
-            ? query.where("event_type", "in", ["task.updated", "task.started"])
-            : query.where("event_type", "=", sampleType);
-        query = query.where("target_type", "=", "task").where("outcome", "=", "succeeded");
-      }
-      if (task) query = query.where("target_id", "=", task);
-      if (rule)
-        query = query.where((eb) =>
-          eb.or([
-            eb("target_id", "=", rule),
-            eb(
-              driver === "postgres"
-                ? sql<string>`payload_json::jsonb ->> 'rule'`
-                : sql<string>`json_extract(payload_json,'$.rule')`,
-              "=",
-              rule,
-            ),
-          ]),
-        );
-      return (
-        await query
-          .orderBy("occurred_at", "desc")
-          .orderBy("id", "desc")
-          .limit(sampleType ? 1 : 100)
-          .execute()
-      ).map(toOutboxEventRecord);
+      const rows = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("outbox_events")
+            .selectAll()
+            .where("project_id", "=", project)
+            .where("event_type", "in", [
+              "task.created",
+              "task.updated",
+              "task.started",
+              "task.manual",
+              "automation.applied",
+              "automation.denied",
+              "automation.skipped",
+              "automation.http.succeeded",
+              "automation.http.failed",
+              "automation.keep",
+              "automation.undo",
+              "automation.prepared",
+              "automation.review",
+              "automation.rule.publish",
+              "automation.rule.publish.denied",
+              "automation.rule.stop",
+            ]);
+          if (sampleType) {
+            query =
+              sampleType === "task.updated"
+                ? query.where("event_type", "in", ["task.updated", "task.started"])
+                : query.where("event_type", "=", sampleType);
+            query = query.where("target_type", "=", "task").where("outcome", "=", "succeeded");
+          }
+          if (task) query = query.where("target_id", "=", task);
+          if (rule)
+            query = query.where((eb) =>
+              eb.or([
+                eb("target_id", "=", rule),
+                eb(
+                  driver === "postgres"
+                    ? sql<string>`payload_json::jsonb ->> 'rule'`
+                    : sql<string>`json_extract(payload_json,'$.rule')`,
+                  "=",
+                  rule,
+                ),
+              ]),
+            );
+          return query
+            .orderBy("occurred_at", "desc")
+            .orderBy("id", "desc")
+            .limit(sampleType ? 1 : 100)
+            .execute();
+        },
+        mapError,
+        assertActive,
+      );
+      return rows.map(toOutboxEventRecord);
     },
     async lockOperation(workspace, run) {
       // SQLite already owns the immediate transaction. PG also serializes requests that reuse
       // one operation key with different target tasks, which would otherwise lock different rows.
-      if (driver === "postgres")
-        await sql`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify([workspace, run])},0))`.execute(
-          executor,
+      if (driver === "postgres") {
+        await runQuery(
+          () =>
+            sql`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify([workspace, run])},0))`.execute(
+              executor,
+            ),
+          mapError,
+          assertActive,
         );
+      } else {
+        assertActive?.();
+      }
     },
     async operationRun(event, rule) {
-      return (
-        (
-          await executor
+      const row = await runQuery(
+        () =>
+          executor
             .selectFrom("automation_receipts")
             .select("run_id")
             .where("event_id", "=", event)
             .where("rule_id", "=", rule)
-            .executeTakeFirst()
-        )?.run_id ?? null
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
       );
+      return row?.run_id ?? null;
     },
     async confirmed(workspace, event, rule) {
-      return (
-        (
-          await executor
+      const row = await runQuery(
+        () =>
+          executor
             .selectFrom("automation_deliveries")
             .select("run_id")
             .where("workspace_id", "=", workspace)
             .where("event_id", "=", event)
             .where("rule_id", "=", rule)
-            .executeTakeFirst()
-        )?.run_id ?? null
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
       );
+      return row?.run_id ?? null;
     },
     async receipt(workspace, run) {
-      const row = await executor
-        .selectFrom("automation_receipts")
-        .select(["result_json", "decision"])
-        .where("workspace_id", "=", workspace)
-        .where("run_id", "=", run)
-        .executeTakeFirst();
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("automation_receipts")
+            .select(["result_json", "decision"])
+            .where("workspace_id", "=", workspace)
+            .where("run_id", "=", run)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
       return row ? { ...JSON.parse(row.result_json), decision: row.decision } : null;
     },
     async record(effect, createdAt = new Date().toISOString()) {
@@ -4248,37 +4280,57 @@ export function createKyselyRepositories(
         decision: null,
         created_at: createdAt,
       };
-      await executor
-        .insertInto("automation_receipts")
-        .values(values)
-        .executeTakeFirstOrThrow();
+      await runQuery(
+        () =>
+          executor
+            .insertInto("automation_receipts")
+            .values(values)
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
     },
     async updateEffects(workspace, run, effects) {
-      const row = await executor
-        .selectFrom("automation_receipts")
-        .select(["result_json"])
-        .where("workspace_id", "=", workspace)
-        .where("run_id", "=", run)
-        .executeTakeFirst();
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("automation_receipts")
+            .select(["result_json"])
+            .where("workspace_id", "=", workspace)
+            .where("run_id", "=", run)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
       if (!row) return;
       const parsed = JSON.parse(row.result_json) as Record<string, unknown>;
       parsed.effects = effects;
-      await executor
-        .updateTable("automation_receipts")
-        .set({ result_json: JSON.stringify(parsed) })
-        .where("workspace_id", "=", workspace)
-        .where("run_id", "=", run)
-        .executeTakeFirst();
+      await runQuery(
+        () =>
+          executor
+            .updateTable("automation_receipts")
+            .set({ result_json: JSON.stringify(parsed) })
+            .where("workspace_id", "=", workspace)
+            .where("run_id", "=", run)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
     },
     async decide(workspace, run, decision) {
-      const row = await executor
-        .updateTable("automation_receipts")
-        .set({ decision })
-        .where("workspace_id", "=", workspace)
-        .where("run_id", "=", run)
-        .where("decision", "is", null)
-        .returning("run_id")
-        .executeTakeFirst();
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("automation_receipts")
+            .set({ decision })
+            .where("workspace_id", "=", workspace)
+            .where("run_id", "=", run)
+            .where("decision", "is", null)
+            .returning("run_id")
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
       return !!row;
     },
     async firstCheck(d, run, status) {

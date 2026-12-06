@@ -34,7 +34,64 @@ export interface DraflowOperatorClientConfig {
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+export const MAX_OPERATOR_RESPONSE_BYTES = 512 * 1024;
 const BEARER_TOKEN_PATTERN = /^[\x21-\x7e]{24,512}$/;
+
+async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number,
+): Promise<string> {
+  const contentLengthHeader = response.headers?.get?.("content-length");
+  if (contentLengthHeader) {
+    const parsedLength = Number(contentLengthHeader);
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Ignore stream cancellation failures
+      }
+      throw new Error(
+        `Draflow operator API response exceeded ${maxBytes} byte limit`,
+      );
+    }
+  }
+  if (response.body && typeof response.body.getReader === "function") {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error(
+            `Draflow operator API response exceeded ${maxBytes} byte limit`,
+          );
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(merged);
+  }
+  const text = await response.text();
+  if (new TextEncoder().encode(text).byteLength > maxBytes) {
+    throw new Error(
+      `Draflow operator API response exceeded ${maxBytes} byte limit`,
+    );
+  }
+  return text;
+}
 const REVIEW_DIGEST_PATTERN = /^[a-f0-9]{64}$/;
 const REQUEST_ID_PATTERN = /^[a-zA-Z0-9_-]{12,80}$/;
 
@@ -100,9 +157,13 @@ export function createDraflowOperatorClient(
           authorization: `Bearer ${serviceToken}`,
         },
         body: JSON.stringify(payload),
+        redirect: "error",
         signal: controller.signal,
       });
-      rawText = await response.text();
+      rawText = await readBoundedResponseText(
+        response,
+        MAX_OPERATOR_RESPONSE_BYTES,
+      );
     } catch (error) {
       throw new DraflowPublicationError(
         `Draflow operator API request failed: ${
