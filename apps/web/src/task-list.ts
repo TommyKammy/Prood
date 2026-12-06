@@ -51,10 +51,13 @@ export interface TaskListViewOptions {
   loadError: string;
   highlightedTaskId: TaskPublicId | null;
   filters?: TaskFilterState;
+  asOfDate?: string;
+  workspaceTimezone?: string | null;
   selectedTaskId?: TaskPublicId | null;
   sections?: ProjectSectionDto[];
   layout?: ProjectViewLayoutDto;
   onLayoutChange?: (layout: ProjectViewLayoutDto) => void;
+  onVisibleTaskIdsChange?: (ids: TaskPublicId[]) => void;
   onRefresh?: () => void;
   onSubmitCreateInSection?: (
     title: string,
@@ -925,6 +928,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   }
 
   if (opts.loadError) {
+    opts.onVisibleTaskIdsChange?.([]);
     container.appendChild(
       el("p", {
         cls: "prood-auth-feedback",
@@ -958,19 +962,53 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
 
   // Floating bulk bar (PR 29b integration) when tasks are selected
   if (canWrite && state.selectedTaskIds.size > 0) {
+    const taskById = new Map(tasks.map((item) => [item.id, item]));
+    const filterTopLevelDeleteTargets = (
+      selectedIds: readonly TaskPublicId[],
+    ): TaskPublicId[] => {
+      const selectedSet = new Set(selectedIds);
+      return selectedIds.filter((id) => {
+        let cur = taskById.get(id);
+        const seen = new Set<TaskPublicId>();
+        while (cur && cur.parentTaskId !== null && !seen.has(cur.id)) {
+          seen.add(cur.id);
+          if (selectedSet.has(cur.parentTaskId)) return false;
+          cur = taskById.get(cur.parentTaskId);
+        }
+        return true;
+      });
+    };
+
     const runBulkAction = (
+      actionName: BulkTaskEditRequest["action"],
       buildBody: (chunkIds: TaskPublicId[]) => BulkTaskEditRequest,
     ): void => {
       void runMutation(async () => {
-        const allIds = [...state.selectedTaskIds];
+        let remaining =
+          actionName === "delete"
+            ? filterTopLevelDeleteTargets([...state.selectedTaskIds])
+            : [...state.selectedTaskIds];
         let lastRes: Awaited<ReturnType<typeof bulkEditProjectTasks>> | null =
           null;
-        for (let i = 0; i < allIds.length; i += MAX_BULK_TASK_IDS) {
-          const chunk = allIds.slice(i, i + MAX_BULK_TASK_IDS);
+        while (remaining.length > 0) {
+          const chunk = remaining.splice(0, MAX_BULK_TASK_IDS);
           const res = await bulkEditProjectTasks(project.id, buildBody(chunk));
           lastRes = res;
           if (!res.ok) return res;
-          for (const id of chunk) state.selectedTaskIds.delete(id);
+          const removed = new Set<TaskPublicId>([
+            ...chunk,
+            ...(res.data.deletedTaskIds ?? []),
+            ...(res.data.deletedDescendantIds ?? []),
+          ]);
+          for (const id of removed) {
+            state.selectedTaskIds.delete(id);
+          }
+          if (actionName === "delete") {
+            remaining = remaining.filter((id) => !removed.has(id));
+          }
+        }
+        if (actionName === "delete") {
+          state.selectedTaskIds.clear();
         }
         state.bulkConfirmDelete = false;
         return (
@@ -992,7 +1030,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             const val = bulkSectionSelect.value;
             if (val === "__prompt__") return;
             const targetSectionId = val === "none" ? null : (val as SectionId);
-            runBulkAction((chunkIds) => ({
+            runBulkAction("setSection", (chunkIds) => ({
               action: "setSection",
               taskIds: chunkIds,
               sectionId: targetSectionId,
@@ -1015,7 +1053,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             const val = bulkStatusSelect.value;
             if (val === "__prompt__") return;
             const targetStatusId = val === "none" ? null : (val as StatusId);
-            runBulkAction((chunkIds) => ({
+            runBulkAction("setStatus", (chunkIds) => ({
               action: "setStatus",
               taskIds: chunkIds,
               statusId: targetStatusId,
@@ -1041,7 +1079,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             const val = bulkAssigneeSelect.value;
             if (val === "__prompt__") return;
             const targetAssignee = val === "unassigned" ? null : val;
-            runBulkAction((chunkIds) => ({
+            runBulkAction("setAssignee", (chunkIds) => ({
               action: "setAssignee",
               taskIds: chunkIds,
               assigneeId: targetAssignee as TaskDto["assigneeId"],
@@ -1076,7 +1114,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         text: t("bulk.complete"),
         on: {
           click: () =>
-            runBulkAction((chunkIds) => ({
+            runBulkAction("complete", (chunkIds) => ({
               action: "complete",
               taskIds: chunkIds,
             })),
@@ -1089,7 +1127,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         text: t("bulk.reopen"),
         on: {
           click: () =>
-            runBulkAction((chunkIds) => ({
+            runBulkAction("reopen", (chunkIds) => ({
               action: "reopen",
               taskIds: chunkIds,
             })),
@@ -1112,7 +1150,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               rerenderContainer();
               return;
             }
-            runBulkAction((chunkIds) => ({
+            runBulkAction("delete", (chunkIds) => ({
               action: "delete",
               taskIds: chunkIds,
             }));
@@ -1137,6 +1175,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   }
 
   if (tasks.length === 0 && sections.length === 0) {
+    opts.onVisibleTaskIdsChange?.([]);
     container.appendChild(
       el(
         "section",
@@ -1166,8 +1205,10 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     sections,
     layout,
     i18n,
-    opts.filters?.asOfDate,
+    opts.asOfDate || opts.filters?.asOfDate,
+    opts.workspaceTimezone,
   );
+  const visibleTaskIds: TaskPublicId[] = [];
 
   // Header columns: leading controls cell + visible columns + trailing publicId cell
   const headCells: HTMLElement[] = [
@@ -1485,6 +1526,32 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         ),
       );
       statusCellContent = sel;
+    } else if (canWrite) {
+      statusCellContent = el(
+        "span",
+        { cls: "prood-inline-cell-inner" },
+        el("span", { text: statusCellContent }),
+        el(
+          "button",
+          {
+            type: "button",
+            cls: "prood-icon-btn prood-cell-edit-btn",
+            attrs: {
+              "data-inline-edit-status": task.id,
+              "aria-label": t("list.editStatus"),
+              title: t("list.editStatus"),
+            },
+            on: {
+              click: () => {
+                clearEditModes(state);
+                state.editingStatusTaskId = task.id;
+                rerenderContainer();
+              },
+            },
+          },
+          makeSvgIcon("M11.5 2.5l2 2-7.5 7.5H4v-2l7.5-7.5z"),
+        ),
+      );
     }
     const statusCell = showStatusColumn
       ? el(
@@ -1495,16 +1562,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               "data-label": t("task.col.status"),
               "data-task-status": task.statusId ?? "",
             },
-            on:
-              canWrite && state.editingStatusTaskId !== task.id
-                ? {
-                    dblclick: () => {
-                      clearEditModes(state);
-                      state.editingStatusTaskId = task.id;
-                      rerenderContainer();
-                    },
-                  }
-                : undefined,
           },
           statusCellContent,
         )
@@ -1551,6 +1608,39 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         ),
       );
       assigneeCellContent = sel;
+    } else if (canWrite) {
+      assigneeCellContent = el(
+        "span",
+        { cls: "prood-inline-cell-inner" },
+        el("span", { text: assigneeCellContent }),
+        el(
+          "button",
+          {
+            type: "button",
+            cls: "prood-icon-btn prood-cell-edit-btn",
+            attrs: {
+              "data-inline-edit-assignee": task.id,
+              "aria-label": t("list.editAssignee"),
+              title: t("list.editAssignee"),
+            },
+            on: {
+              click: () => {
+                clearEditModes(state);
+                state.editingAssigneeTaskId = task.id;
+                if (!peekProjectMembersCached(project.id)?.fresh) {
+                  void loadProjectMembersCached(project.id).then(() => {
+                    if (state.editingAssigneeTaskId === task.id) {
+                      rerenderContainer();
+                    }
+                  });
+                }
+                rerenderContainer();
+              },
+            },
+          },
+          makeSvgIcon("M11.5 2.5l2 2-7.5 7.5H4v-2l7.5-7.5z"),
+        ),
+      );
     }
     const assigneeCell = showAssigneeColumn
       ? el(
@@ -1561,23 +1651,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               "data-label": t("task.col.assignee"),
               "data-task-assignee": task.assigneeId ?? "",
             },
-            on:
-              canWrite && state.editingAssigneeTaskId !== task.id
-                ? {
-                    dblclick: () => {
-                      clearEditModes(state);
-                      state.editingAssigneeTaskId = task.id;
-                      if (!peekProjectMembersCached(project.id)?.fresh) {
-                        void loadProjectMembersCached(project.id).then(() => {
-                          if (state.editingAssigneeTaskId === task.id) {
-                            rerenderContainer();
-                          }
-                        });
-                      }
-                      rerenderContainer();
-                    },
-                  }
-                : undefined,
           },
           assigneeCellContent,
         )
@@ -1624,6 +1697,32 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         },
       });
       dueCellContent = dateInput;
+    } else if (canWrite) {
+      dueCellContent = el(
+        "span",
+        { cls: "prood-inline-cell-inner" },
+        el("span", { text: dueCellContent }),
+        el(
+          "button",
+          {
+            type: "button",
+            cls: "prood-icon-btn prood-cell-edit-btn",
+            attrs: {
+              "data-inline-edit-due": task.id,
+              "aria-label": t("list.editDue"),
+              title: t("list.editDue"),
+            },
+            on: {
+              click: () => {
+                clearEditModes(state);
+                state.editingDueTaskId = task.id;
+                rerenderContainer();
+              },
+            },
+          },
+          makeSvgIcon("M11.5 2.5l2 2-7.5 7.5H4v-2l7.5-7.5z"),
+        ),
+      );
     }
     const dueCell = showDueColumn
       ? el(
@@ -1634,16 +1733,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               "data-label": t("list.col.dueOn"),
               "data-task-due": task.dueOn ?? "",
             },
-            on:
-              canWrite && state.editingDueTaskId !== task.id
-                ? {
-                    dblclick: () => {
-                      clearEditModes(state);
-                      state.editingDueTaskId = task.id;
-                      rerenderContainer();
-                    },
-                  }
-                : undefined,
           },
           dueCellContent,
         )
@@ -2128,6 +2217,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       const appendTaskSubtree = (task: TaskDto, isChild: boolean): void => {
         if (renderedIds.has(task.id)) return;
         renderedIds.add(task.id);
+        visibleTaskIds.push(task.id);
         tbody.appendChild(buildTaskRow(task, group, isChild));
         const subChildren = group.tasks.filter(
           (candidate) => candidate.parentTaskId === task.id,
@@ -2309,6 +2399,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     );
   }
 
+  opts.onVisibleTaskIdsChange?.(visibleTaskIds);
   return container;
 }
 

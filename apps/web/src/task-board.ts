@@ -24,18 +24,33 @@ export interface BoardViewOptions {
   tasks: TaskDto[];
   i18n: I18nInstance;
   loadError?: string;
+  createError?: string;
   selectedTaskId: TaskPublicId | null;
   sections?: ProjectSectionDto[];
   layout?: ProjectViewLayoutDto;
   onLayoutChange?: (layout: ProjectViewLayoutDto) => void;
+  onVisibleTaskIdsChange?: (ids: TaskPublicId[]) => void;
   onQuickAddTask?: (
     title: string,
     statusId: StatusId | null,
     sectionId: SectionId | null,
-  ) => void;
+  ) => Promise<boolean> | boolean | void;
   onOpenShortcuts?: () => void;
   onSelectTask: (taskId: TaskPublicId) => void;
   onRefresh: () => void;
+}
+
+const boardQuickDraftsByProject = {
+  projectId: "" as string,
+  drafts: new Map<string, string>(),
+};
+
+function getBoardQuickDrafts(projectId: string, canWrite: boolean): Map<string, string> {
+  if (!canWrite || boardQuickDraftsByProject.projectId !== projectId) {
+    boardQuickDraftsByProject.projectId = projectId;
+    boardQuickDraftsByProject.drafts = new Map();
+  }
+  return boardQuickDraftsByProject.drafts;
 }
 
 export interface BoardColumn {
@@ -190,8 +205,10 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   const error = el("p", {
     cls: "prood-auth-feedback",
     attrs: { role: "alert", "data-board-error": true },
+    text: opts.createError ?? "",
   });
-  error.hidden = true;
+  error.hidden = !opts.createError;
+  const quickDrafts = getBoardQuickDrafts(project.id, canWrite);
 
   const columnsWrap = el("div", { cls: "prood-board-columns" });
 
@@ -361,11 +378,15 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   ): HTMLElement {
     const input = el("input", {
       type: "text",
+      val: quickDrafts.get(columnKey) ?? "",
       cls: "prood-input prood-input-compact",
       attrs: {
         placeholder: t("sections.quickAddPlaceholder"),
         "aria-label": t("sections.quickAddPlaceholder"),
         "data-board-quick-add-input": columnKey,
+      },
+      on: {
+        input: () => quickDrafts.set(columnKey, input.value),
       },
     });
     return el(
@@ -378,19 +399,36 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             event.preventDefault();
             const title = input.value.trim();
             if (!title) return;
-            input.value = "";
+            quickDrafts.set(columnKey, title);
             if (opts.onQuickAddTask) {
-              opts.onQuickAddTask(title, statusId, sectionId);
+              if (busy) return;
+              busy = true;
+              void Promise.resolve(opts.onQuickAddTask(title, statusId, sectionId))
+                .then((created) => {
+                  if (created !== false) {
+                    quickDrafts.delete(columnKey);
+                    input.value = "";
+                  }
+                })
+                .finally(() => {
+                  busy = false;
+                });
               return;
             }
             void runMutation(
               "" as TaskPublicId,
-              () =>
-                createTask(project.id, {
+              async () => {
+                const res = await createTask(project.id, {
                   title,
                   ...(statusId ? { statusId } : {}),
                   ...(sectionId ? { sectionId } : {}),
-                }),
+                });
+                if (res.ok) {
+                  quickDrafts.delete(columnKey);
+                  input.value = "";
+                }
+                return res;
+              },
             );
           },
         },
@@ -642,6 +680,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
 
   function renderColumns(): void {
     const next: HTMLElement[] = [];
+    const visibleTaskIds: TaskPublicId[] = [];
 
     if (activeGroupBy === "section") {
       const groups = groupTasksForView(
@@ -664,6 +703,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
           );
         } else {
           for (const task of columnTasks) {
+            visibleTaskIds.push(task.id);
             cardsWrap.appendChild(card(task, columnTasks, group.sectionId));
           }
         }
@@ -898,6 +938,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
           );
         } else {
           for (const task of columnTasks) {
+            visibleTaskIds.push(task.id);
             cardsWrap.appendChild(card(task, columnTasks, null));
           }
         }
@@ -926,6 +967,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     }
 
     columnsWrap.replaceChildren(...next);
+    opts.onVisibleTaskIdsChange?.(visibleTaskIds);
   }
 
   if (canWrite) {
@@ -940,6 +982,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   }
 
   if (opts.loadError) {
+    opts.onVisibleTaskIdsChange?.([]);
     return el(
       "section",
       { cls: "prood-panel prood-board", attrs: { "aria-label": project.name } },

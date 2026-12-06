@@ -128,6 +128,26 @@ function addIsoDays(iso: string, days: number): string {
  * Groups tasks for List or Board display according to `layout.groupBy` and
  * `layout.sortBy`. Preserves manual `(sortOrder, id)` parity across views.
  */
+export function resolveWorkspaceTodayIso(timezone?: string | null): string {
+  const now = new Date();
+  if (timezone && timezone.trim() !== "") {
+    try {
+      const formatted = new Intl.DateTimeFormat("en-CA", {
+        timeZone: timezone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(now);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(formatted)) {
+        return formatted;
+      }
+    } catch {
+      // Fall back to UTC YYYY-MM-DD if an unknown timezone string is supplied.
+    }
+  }
+  return now.toISOString().slice(0, 10);
+}
+
 export function groupTasksForView(
   tasks: readonly TaskDto[],
   project: ProjectDto,
@@ -135,6 +155,7 @@ export function groupTasksForView(
   layout: NormalizedViewLayout,
   i18n: I18nInstance,
   asOfDate?: string,
+  workspaceTimezone?: string | null,
 ): TaskViewGroup[] {
   const { t } = i18n;
   const sorted = sortTasksForView(tasks, project, layout.sortBy, layout.sortDir);
@@ -258,7 +279,7 @@ export function groupTasksForView(
   const todayIso =
     asOfDate && /^\d{4}-\d{2}-\d{2}$/.test(asOfDate)
       ? asOfDate
-      : new Date().toISOString().slice(0, 10);
+      : resolveWorkspaceTodayIso(workspaceTimezone);
   const weekEndIso = addIsoDays(todayIso, 7);
   const bucketOrder: Array<{
     key: "overdue" | "today" | "next_7_days" | "later" | "none";

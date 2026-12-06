@@ -2880,12 +2880,19 @@ dialog.prood-invite-dialog::backdrop {
   color: var(--prood-muted);
 }
 
-.prood-inline-cell {
-  cursor: pointer;
+.prood-inline-cell-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
 }
 
-.prood-inline-cell:hover {
-  background: var(--prood-surface-hover);
+.prood-cell-edit-btn {
+  opacity: 0.72;
+}
+
+.prood-inline-cell:hover .prood-cell-edit-btn,
+.prood-cell-edit-btn:focus-visible {
+  opacity: 1;
 }
 
 .prood-subtask-quick-row td,

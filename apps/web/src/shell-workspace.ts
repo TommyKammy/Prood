@@ -108,6 +108,7 @@ import {
   sortViewTabs,
 } from "./workspace/routing.js";
 import { handleWorkspaceKeydown } from "./workspace/shortcuts.js";
+import { resolveWorkspaceTodayIso } from "./workspace/task-view-model.js";
 
 declare const __PROOD_VIEWS_CSS_PATH__: string;
 
@@ -159,6 +160,8 @@ export class ShellWorkspaceRuntime {
   private projects: ProjectDto[] = [];
   private workspaceSettings: WorkspaceSettingsDto | null = null;
   private tasks: TaskDto[] = [];
+  private lastAppliedAsOfDate = "";
+  private visibleTaskIds: TaskPublicId[] | null = null;
   private sections: ProjectSectionDto[] = [];
   private activeViewLayout: ProjectViewLayoutDto = {};
   private layoutSaveInFlight = false;
@@ -947,12 +950,16 @@ export class ShellWorkspaceRuntime {
               tasks: this.tasks,
               i18n: this.host.i18n,
               loadError: this.taskLoadError,
+              createError: this.taskCreateError,
               selectedTaskId: this.activeTaskId,
               sections: this.sections,
               layout: this.activeViewLayout,
               onLayoutChange: (layout) => void this.handleViewLayoutChange(layout),
+              onVisibleTaskIdsChange: (ids) => {
+                this.visibleTaskIds = ids;
+              },
               onQuickAddTask: (title, statusId, sectionId) =>
-                void this.handleCreateTask(title, statusId, sectionId),
+                this.handleCreateTask(title, statusId, sectionId),
               onOpenShortcuts: () => this.openShortcutsDialog(),
               onSelectTask: (taskId) => void this.openTaskPane(taskId),
               onRefresh: () => {
@@ -1067,10 +1074,18 @@ export class ShellWorkspaceRuntime {
               loadError: this.taskLoadError,
               highlightedTaskId: this.highlightedTaskId,
               filters: this.taskFilters,
+              asOfDate:
+                this.taskFilters.asOfDate ||
+                this.lastAppliedAsOfDate ||
+                resolveWorkspaceTodayIso(this.workspaceSettings?.timezone),
+              workspaceTimezone: this.workspaceSettings?.timezone,
               selectedTaskId: this.activeTaskId,
               sections: this.sections,
               layout: this.activeViewLayout,
               onLayoutChange: (layout) => void this.handleViewLayoutChange(layout),
+              onVisibleTaskIdsChange: (ids) => {
+                this.visibleTaskIds = ids;
+              },
               onRefresh: () => {
                 if (this.activeProjectId) {
                   void this.loadProjectData(this.activeProjectId);
@@ -1772,6 +1787,15 @@ export class ShellWorkspaceRuntime {
   }
 
   private getNavigableTasks(): readonly TaskDto[] {
+    if (
+      (this.activeView === "list" || this.activeView === "board") &&
+      this.visibleTaskIds !== null
+    ) {
+      const byId = new Map(this.tasks.map((task) => [task.id, task]));
+      return this.visibleTaskIds
+        .map((id) => byId.get(id))
+        .filter((task): task is TaskDto => task !== undefined);
+    }
     if (this.activeView === "board") {
       const topLevel = this.tasks.filter((task) => task.parentTaskId === null);
       const project = this.projects.find(
@@ -2118,6 +2142,8 @@ export class ShellWorkspaceRuntime {
     this.renamingViewTabId = null;
     this.renameViewTabDraft = "";
     this.sections = [];
+    this.lastAppliedAsOfDate = "";
+    this.visibleTaskIds = null;
     this.activeViewLayout = {};
     this.layoutSaveQueued = false;
   }
@@ -2229,6 +2255,8 @@ export class ShellWorkspaceRuntime {
     this.projects = [];
     this.workspaceSettings = null;
     this.tasks = [];
+    this.lastAppliedAsOfDate = "";
+    this.visibleTaskIds = null;
     this.sections = [];
     this.activeViewLayout = {};
     this.layoutSaveQueued = false;
@@ -2571,6 +2599,7 @@ export class ShellWorkspaceRuntime {
     const buffered = this.realtimeBridge.consumePendingEvents();
 
     if (tasksRes.ok) {
+      this.lastAppliedAsOfDate = tasksRes.data.filter?.asOfDate ?? "";
       const replayed =
         !useFilter && buffered && buffered.length > 0
           ? this.realtimeBridge.replayOnSnapshot(
@@ -2741,6 +2770,7 @@ export class ShellWorkspaceRuntime {
     this.activeView = view;
     this.activeCustomViewTabId = null;
     this.activeViewLayout = {};
+    this.visibleTaskIds = null;
     this.allowDefaultViewTab = false;
     this.clearFeedback();
     this.syncUrlState();
@@ -2775,6 +2805,7 @@ export class ShellWorkspaceRuntime {
     this.activeView = kind;
     this.activeCustomViewTabId = null;
     this.activeViewLayout = {};
+    this.visibleTaskIds = null;
     this.allowDefaultViewTab = false;
     this.clearFeedback();
     this.syncUrlState();
@@ -2791,6 +2822,7 @@ export class ShellWorkspaceRuntime {
     this.activeView = tab.viewKind;
     this.taskFilters = viewTabFiltersToTaskFilters(tab.filters);
     this.activeViewLayout = tab.layout ? { ...tab.layout } : {};
+    this.visibleTaskIds = null;
     this.activeCustomViewTabId = tab.id;
     this.allowDefaultViewTab = false;
     this.routeExplicitView = true;
@@ -3174,13 +3206,16 @@ export class ShellWorkspaceRuntime {
     title: string,
     statusId: StatusId | null,
     sectionId?: SectionId | null,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const workspaceId = this.activeWorkspaceId;
     const projectId = this.activeProjectId;
-    if (!workspaceId || !projectId || this.creatingTask) return;
+    if (!workspaceId || !projectId || this.creatingTask) return false;
+    const isListDraftCreate = sectionId === undefined && this.activeView === "list";
     const token = this.guard.begin("createTask", "authority");
     this.creatingTask = true;
-    this.taskTitleDraft = title;
+    if (isListDraftCreate) {
+      this.taskTitleDraft = title;
+    }
     this.taskCreateError = "";
     this.taskCreateNotice = "";
     this.render();
@@ -3195,7 +3230,7 @@ export class ShellWorkspaceRuntime {
       this.activeWorkspaceId !== workspaceId ||
       this.activeProjectId !== projectId
     ) {
-      return;
+      return false;
     }
     this.creatingTask = false;
     if (!res.ok) {
@@ -3204,15 +3239,16 @@ export class ShellWorkspaceRuntime {
         res.messageKey,
       );
       this.render();
-      return;
+      return false;
     }
 
-    if (this.taskTitleDraft === title) {
+    if (isListDraftCreate && this.taskTitleDraft === title) {
       this.taskTitleDraft = "";
     }
     this.taskCreateNotice = this.host.i18n.t("task.created");
     this.highlightedTaskId = res.data.task.id;
     await this.loadProjectData(projectId);
+    return true;
   }
 
   private async handleSaveWorkspaceSettings(

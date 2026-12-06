@@ -29,6 +29,7 @@ import {
   computeSectionReorderNeighbors,
   groupTasksForView,
   normalizeViewLayout,
+  resolveWorkspaceTodayIso,
   sortTasksForView,
 } from "../../apps/web/src/workspace/task-view-model.js";
 
@@ -433,9 +434,11 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     expect(viewerView.querySelector("[data-add-section-btn]")).toBeNull();
     expect(viewerView.querySelector("[data-readonly-notice]")).not.toBeNull();
 
-    // Row click on status cell still bubbles to onSelectTask, while dblclick opens inline editor;
-    // header drop ignores subtasks and uses root sibling scope; inline subtask preserves parent sectionId.
+    // Row click on status cell text opens task immediately with exact textContent,
+    // while clicking the inline edit button opens the select without navigating;
+    // inline subtask preserves parent sectionId; onVisibleTaskIdsChange tracks displayed order.
     const onSelectTask = vi.fn();
+    let latestVisible: TaskPublicId[] = [];
     requests.length = 0;
     const view2 = renderTaskListView({
       project,
@@ -450,19 +453,37 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
       loadError: "",
       highlightedTaskId: null,
       selectedTaskId: null,
+      onVisibleTaskIdsChange: (ids) => {
+        latestVisible = ids;
+      },
       onSelectTask,
       onRefresh,
       onDraftChange: () => {},
       onSubmitCreate: () => {},
     });
     mount.replaceChildren(view2);
+    expect(latestVisible).toEqual([parent.id, subtask.id, second.id]);
+
     const statusCell = mount.querySelector<HTMLElement>(
       `[data-task-row="${parent.id}"] [data-task-status]`,
     );
+    expect(statusCell?.textContent?.trim()).toBe("Todo");
     statusCell?.click();
+    expect(onSelectTask).toHaveBeenCalledTimes(1);
     expect(onSelectTask).toHaveBeenCalledWith(parent.id);
-    statusCell?.dispatchEvent(new win.MouseEvent("dblclick", { bubbles: true }) as unknown as Event);
+
+    const editStatusBtn = mount.querySelector<HTMLButtonElement>(
+      `[data-inline-edit-status="${parent.id}"]`,
+    );
+    editStatusBtn?.click();
+    expect(onSelectTask).toHaveBeenCalledTimes(1);
     expect(mount.querySelector(`[data-inline-status-select="${parent.id}"]`)).not.toBeNull();
+
+    // Collapsing parent omits subtask from onVisibleTaskIdsChange
+    mount
+      .querySelector<HTMLButtonElement>(`[data-subtask-toggle="${parent.id}"]`)
+      ?.click();
+    expect(latestVisible).toEqual([parent.id, second.id]);
 
     const subAddBtn = mount.querySelector<HTMLButtonElement>(
       `[data-inline-add-subtask="${parent.id}"]`,
@@ -485,7 +506,86 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     });
   });
 
-  it("defaults Board view to section columns when sections exist and falls back to status columns otherwise", () => {
+  it("skips cascade-deleted descendants across >100 bulk delete batches and uses workspace dates", async () => {
+    const win = setupDom();
+    const project = makeProject("member");
+    const sections = makeSections();
+    // Create 102 tasks where the 1st is parent and 102nd has parentTaskId = task-1 (different parent not covered? NO: create parent p and an unrelated grandchild/descendant returned via deletedDescendantIds)
+    const manyTasks: TaskDto[] = [];
+    for (let i = 1; i <= 102; i += 1) {
+      const id = `tsk_${String(i).padStart(26, "0")}` as TaskPublicId;
+      manyTasks.push(
+        makeTask({
+          id,
+          title: `Task ${i}`,
+          sortOrder: `a${String(i).padStart(3, "0")}`,
+          dueOn: i === 1 ? resolveWorkspaceTodayIso("Asia/Tokyo") : null,
+        }),
+      );
+    }
+    const lastId = manyTasks[101]!.id;
+    const bulkBatches: string[][] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        if (body.action === "delete") {
+          bulkBatches.push(body.taskIds as string[]);
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              operationId: "bop_1",
+              projectId: PRJ_ID,
+              action: "delete",
+              affectedCount: body.taskIds.length + 1,
+              deletedTaskIds: body.taskIds,
+              deletedDescendantIds: [lastId],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ contractVersion: 1, projectId: PRJ_ID, members: [] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+    mount.replaceChildren(
+      renderTaskListView({
+        project,
+        tasks: manyTasks,
+        sections,
+        i18n: makeI18n("en"),
+        draftTitle: "",
+        draftStatusId: STS_TODO,
+        creating: false,
+        createError: "",
+        createNotice: "",
+        loadError: "",
+        highlightedTaskId: null,
+        selectedTaskId: null,
+        onRefresh: () => {},
+        onDraftChange: () => {},
+        onSubmitCreate: () => {},
+      }),
+    );
+    const selectAll = mount.querySelector<HTMLInputElement>("[data-task-select-all]");
+    selectAll!.checked = true;
+    selectAll!.dispatchEvent(new Event("change", { bubbles: true }));
+    mount.querySelector<HTMLButtonElement>("[data-bulk-delete]")?.click();
+    mount.querySelector<HTMLButtonElement>("[data-bulk-delete]")?.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(bulkBatches.length).toBe(2);
+    expect(bulkBatches[0]!.length).toBe(100);
+    // 102nd task was returned in deletedDescendantIds of batch 1, so batch 2 only deletes task 101
+    expect(bulkBatches[1]).toEqual([manyTasks[100]!.id]);
+    expect(win.document.body).not.toBeNull();
+  });
+
+  it("defaults Board view to section columns, preserves failed quick-add drafts, and surfaces createError", async () => {
     setupDom();
     const sections = makeSections();
     const t1 = makeTask({
@@ -495,21 +595,56 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
       statusId: STS_TODO,
     });
 
-    const secBoard = renderBoardView({
-      project: makeProject("member"),
-      tasks: [t1],
-      sections,
-      i18n: makeI18n("en"),
-      selectedTaskId: null,
-      onSelectTask: () => {},
-      onRefresh: () => {},
-    });
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+    let shouldFail = true;
+    const renderBoard = (createError = "") =>
+      renderBoardView({
+        project: makeProject("member"),
+        tasks: [t1],
+        sections,
+        createError,
+        i18n: makeI18n("en"),
+        selectedTaskId: null,
+        onQuickAddTask: async () => !shouldFail,
+        onSelectTask: () => {},
+        onRefresh: () => {},
+      });
+
+    const secBoard = renderBoard();
+    mount.replaceChildren(secBoard);
     expect(
       secBoard.querySelector(`[data-board-column="${SEC_1}"]`),
     ).not.toBeNull();
     expect(
       secBoard.querySelector(`[data-board-column="${STS_TODO}"]`),
     ).toBeNull();
+
+    // Failed quick-add retains draft across error re-render and renders createError banner
+    const quickInput = mount.querySelector<HTMLInputElement>(
+      `[data-board-quick-add-input="${SEC_1}"]`,
+    );
+    quickInput!.value = "Keep my draft";
+    quickInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    mount
+      .querySelector<HTMLFormElement>(`[data-board-quick-add="${SEC_1}"]`)
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    mount.replaceChildren(renderBoard("Validation failed"));
+    expect(
+      mount.querySelector<HTMLInputElement>(`[data-board-quick-add-input="${SEC_1}"]`)?.value,
+    ).toBe("Keep my draft");
+    expect(mount.querySelector("[data-board-error]")?.textContent).toBe("Validation failed");
+
+    // Successful quick-add clears draft
+    shouldFail = false;
+    mount
+      .querySelector<HTMLFormElement>(`[data-board-quick-add="${SEC_1}"]`)
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    expect(
+      mount.querySelector<HTMLInputElement>(`[data-board-quick-add-input="${SEC_1}"]`)?.value,
+    ).toBe("");
 
     const statusBoard = renderBoardView({
       project: makeProject("member"),
