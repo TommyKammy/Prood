@@ -3,10 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ProjectDto,
   ProjectSectionDto,
+  ProjectViewLayoutDto,
+  ProjectViewTabDto,
   TaskDto,
 } from "@prood/contracts";
 import type {
   ProjectId,
+  ProjectViewTabId,
   SectionId,
   StatusId,
   TaskPublicId,
@@ -18,6 +21,7 @@ import { shellEnMessages } from "../../apps/web/src/i18n/shell-en.js";
 import { shellJaMessages } from "../../apps/web/src/i18n/shell-ja.js";
 import { viewsEnMessages } from "../../apps/web/src/i18n/views-en.js";
 import { viewsJaMessages } from "../../apps/web/src/i18n/views-ja.js";
+import { ShellWorkspaceRuntime } from "../../apps/web/src/shell-workspace.js";
 import { renderBoardView } from "../../apps/web/src/task-board.js";
 import { renderTaskListView } from "../../apps/web/src/task-list.js";
 import {
@@ -683,6 +687,135 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     ).toBe(true);
   });
 
+  it("retains inline title drafts across unrelated list rerenders and failed saves", async () => {
+    const win = setupDom();
+    const project = makeProject("member");
+    const sections = makeSections();
+    const t1 = makeTask({
+      id: "tsk_00000000000000000000000001",
+      title: "Original title",
+      sectionId: SEC_1,
+      sortOrder: "a0",
+    });
+    const t2 = makeTask({
+      id: "tsk_00000000000000000000000002",
+      title: "Other task",
+      sectionId: SEC_1,
+      sortOrder: "a1",
+    });
+
+    let patchShouldFail = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (method === "PATCH" && url.includes(`/tasks/${t1.id}`)) {
+          if (patchShouldFail) {
+            return new Response(
+              JSON.stringify({
+                error: { code: "INTERNAL_ERROR", message: "Save failed" },
+              }),
+              { status: 500, headers: { "content-type": "application/json" } },
+            );
+          }
+          const body = init?.body ? JSON.parse(String(init.body)) : {};
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              task: { ...t1, title: body.title, version: 2 },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ contractVersion: 1, projectId: PRJ_ID, members: [] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+
+    const onRefresh = vi.fn();
+    const renderWith = (tasksList: TaskDto[]) =>
+      renderTaskListView({
+        project,
+        tasks: tasksList,
+        sections,
+        i18n: makeI18n("en"),
+        draftTitle: "",
+        draftStatusId: STS_TODO,
+        creating: false,
+        createError: "",
+        createNotice: "",
+        loadError: "",
+        highlightedTaskId: null,
+        selectedTaskId: null,
+        onRefresh,
+        onDraftChange: () => {},
+        onSubmitCreate: () => {},
+      });
+
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+    mount.replaceChildren(renderWith([t1, t2]));
+
+    mount.querySelector<HTMLButtonElement>(`[data-inline-edit-title="${t1.id}"]`)?.click();
+    const inputBefore = mount.querySelector<HTMLInputElement>(
+      `[data-inline-title-input="${t1.id}"]`,
+    );
+    expect(inputBefore).not.toBeNull();
+    inputBefore!.value = "Draft title in progress";
+    inputBefore!.dispatchEvent(new Event("input", { bubbles: true }));
+
+    // Simulate SSE rerender of another task while inline title draft is active
+    mount.replaceChildren(renderWith([t1, { ...t2, title: "Other updated" }]));
+    const inputAfterRerender = mount.querySelector<HTMLInputElement>(
+      `[data-inline-title-input="${t1.id}"]`,
+    );
+    expect(inputAfterRerender?.value).toBe("Draft title in progress");
+
+    // Failed Enter keeps the draft and shows error
+    inputAfterRerender!.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }) as unknown as KeyboardEvent,
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    expect(mount.querySelector("[data-list-mutation-error]")).not.toBeNull();
+    const inputAfterError = mount.querySelector<HTMLInputElement>(
+      `[data-inline-title-input="${t1.id}"]`,
+    );
+    expect(inputAfterError?.value).toBe("Draft title in progress");
+
+    // Successful Enter closes inline edit, clears draft, and calls onRefresh
+    patchShouldFail = false;
+    inputAfterError!.value = "Edited title";
+    inputAfterError!.dispatchEvent(new Event("input", { bubbles: true }));
+    inputAfterError!.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }) as unknown as KeyboardEvent,
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(
+      mount.querySelector<HTMLInputElement>(`[data-inline-title-input="${t1.id}"]`),
+    ).toBeNull();
+
+    // Fresh server render uses new title; Escape discards any new edit draft
+    mount.replaceChildren(renderWith([{ ...t1, title: "Edited title", version: 2 }, t2]));
+    mount.querySelector<HTMLButtonElement>(`[data-inline-edit-title="${t1.id}"]`)?.click();
+    const reopened = mount.querySelector<HTMLInputElement>(
+      `[data-inline-title-input="${t1.id}"]`,
+    );
+    expect(reopened?.value).toBe("Edited title");
+    reopened!.value = "Discard me";
+    reopened!.dispatchEvent(new Event("input", { bubbles: true }));
+    reopened!.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }) as unknown as KeyboardEvent,
+    );
+    mount.querySelector<HTMLButtonElement>(`[data-inline-edit-title="${t1.id}"]`)?.click();
+    expect(
+      mount.querySelector<HTMLInputElement>(`[data-inline-title-input="${t1.id}"]`)?.value,
+    ).toBe("Edited title");
+  });
+
   it("defaults Board view to section columns, preserves failed quick-add drafts, and surfaces createError", async () => {
     setupDom();
     const sections = makeSections();
@@ -1144,5 +1277,128 @@ describe("Stage 4.5 PR 31: Shortcuts & i18n parity", () => {
         expect(viewsJaMessages[key]).not.toBe(viewsEnMessages[key]);
       }
     }
+  });
+
+  it("preserves queued local layout changes during view-tab refreshes", async () => {
+    setupDom();
+    const project = makeProject("member");
+    const tabId = "vtb_00000000000000000000000001" as ProjectViewTabId;
+    const baseTab: ProjectViewTabDto = {
+      id: tabId,
+      workspaceId: WS_ID,
+      projectId: PRJ_ID,
+      name: "Sprint View",
+      icon: null,
+      viewKind: "list",
+      filters: {},
+      layout: {},
+      position: 1,
+      isDefault: false,
+      version: 1,
+      createdBy: USR_1,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    };
+
+    let releaseFirstPatch!: () => void;
+    const firstPatchGate = new Promise<void>((resolve) => {
+      releaseFirstPatch = resolve;
+    });
+    const patchPayloads: Array<{ layout?: ProjectViewLayoutDto; expectedVersion: number }> = [];
+    let patchCount = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (method === "PATCH" && url.includes(`/views/${tabId}`)) {
+          patchCount += 1;
+          const body = JSON.parse(String(init?.body)) as {
+            layout?: ProjectViewLayoutDto;
+            expectedVersion: number;
+          };
+          patchPayloads.push(body);
+          if (patchCount === 1) {
+            await firstPatchGate;
+            return new Response(
+              JSON.stringify({
+                contractVersion: 1,
+                tab: { ...baseTab, layout: body.layout ?? {}, version: 2 },
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              tab: { ...baseTab, layout: body.layout ?? {}, version: 3 },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (method === "GET" && url.endsWith(`/projects/${PRJ_ID}/views`)) {
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              tabs: [{ ...baseTab, layout: { groupBy: "status" }, version: 2 }],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({}), {
+          status: 404,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+
+    const runtime = new ShellWorkspaceRuntime({
+      isConnected: false,
+      authState: "authenticated",
+      i18n: makeI18n("en"),
+      sessionProfile: null,
+      refreshSession: vi.fn(),
+      ensureViewMessages: async () => {},
+      ensureMountNodes: () => null,
+    } as unknown as ConstructorParameters<typeof ShellWorkspaceRuntime>[0]);
+
+    const internals = runtime as unknown as {
+      activeWorkspaceId: WorkspaceId | null;
+      activeProjectId: ProjectId | null;
+      activeCustomViewTabId: ProjectViewTabId | null;
+      projects: ProjectDto[];
+      viewTabs: ProjectViewTabDto[];
+      activeView: string;
+      activeViewLayout: ProjectViewLayoutDto;
+      handleViewLayoutChange: (nextLayout: ProjectViewLayoutDto) => Promise<void>;
+      reloadViewTabs: (force?: boolean) => Promise<void>;
+    };
+
+    internals.activeWorkspaceId = WS_ID;
+    internals.activeProjectId = PRJ_ID;
+    internals.activeCustomViewTabId = tabId;
+    internals.projects = [project];
+    internals.viewTabs = [baseTab];
+    internals.activeView = "list";
+
+    const firstSave = internals.handleViewLayoutChange({ groupBy: "status" });
+    await Promise.resolve();
+    await internals.handleViewLayoutChange({ groupBy: "due" });
+    expect(internals.activeViewLayout).toEqual({ groupBy: "due" });
+
+    // SSE project.view_tab.updated triggers reloadViewTabs(true) with earlier server layout
+    await internals.reloadViewTabs(true);
+    expect(internals.activeViewLayout).toEqual({ groupBy: "due" });
+
+    releaseFirstPatch();
+    await firstSave;
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(patchPayloads).toEqual([
+      { layout: { groupBy: "status" }, expectedVersion: 1 },
+      { layout: { groupBy: "due" }, expectedVersion: 2 },
+    ]);
+    expect(internals.activeViewLayout).toEqual({ groupBy: "due" });
   });
 });

@@ -94,6 +94,9 @@ interface ListViewLocalState {
   busy: boolean;
   subtaskDrafts: Map<TaskPublicId, string>;
   sectionQuickDrafts: Map<string, string>;
+  titleDrafts: Map<TaskPublicId, string>;
+  sectionRenameDrafts: Map<SectionId, string>;
+  addSectionDraft: string;
   rerenderLatest: (() => void) | null;
 }
 
@@ -122,6 +125,9 @@ function getListState(project: ProjectDto, tasks: readonly TaskDto[]): ListViewL
       busy: false,
       subtaskDrafts: new Map(),
       sectionQuickDrafts: new Map(),
+      titleDrafts: new Map(),
+      sectionRenameDrafts: new Map(),
+      addSectionDraft: "",
       rerenderLatest: null,
     };
   }
@@ -129,6 +135,11 @@ function getListState(project: ProjectDto, tasks: readonly TaskDto[]): ListViewL
   for (const id of [...activeListState.selectedTaskIds]) {
     if (!taskIdSet.has(id)) {
       activeListState.selectedTaskIds.delete(id);
+    }
+  }
+  for (const id of [...activeListState.titleDrafts.keys()]) {
+    if (!taskIdSet.has(id)) {
+      activeListState.titleDrafts.delete(id);
     }
   }
   if (project.myRole === "viewer") {
@@ -142,11 +153,17 @@ function getListState(project: ProjectDto, tasks: readonly TaskDto[]): ListViewL
     activeListState.deletingSectionId = null;
     activeListState.addSectionOpen = false;
     activeListState.bulkConfirmDelete = false;
+    activeListState.titleDrafts.clear();
+    activeListState.sectionRenameDrafts.clear();
+    activeListState.addSectionDraft = "";
   }
   return activeListState;
 }
 
 function clearEditModes(state: ListViewLocalState): void {
+  if (state.editingTitleTaskId) {
+    state.titleDrafts.delete(state.editingTitleTaskId);
+  }
   state.editingTitleTaskId = null;
   state.editingStatusTaskId = null;
   state.editingAssigneeTaskId = null;
@@ -1478,12 +1495,15 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       const titleInput = el("input", {
         type: "text",
         cls: "prood-input prood-inline-title-input",
-        val: task.title,
+        val: state.titleDrafts.get(task.id) ?? task.title,
         attrs: {
           "data-inline-title-input": task.id,
           autofocus: true,
         },
         on: {
+          input: () => {
+            state.titleDrafts.set(task.id, titleInput.value);
+          },
           keydown: (raw) => {
             const event = raw as KeyboardEvent;
             if (isImeComposing(event)) return;
@@ -1495,8 +1515,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               event.preventDefault();
               const nextTitle = titleInput.value.trim();
               if (!nextTitle) return;
-              clearEditModes(state);
               if (nextTitle === task.title) {
+                clearEditModes(state);
                 rerenderContainer();
                 return;
               }
@@ -1505,7 +1525,15 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                   title: nextTitle,
                   expectedVersion: task.version,
                 }),
-              );
+              ).then((ok) => {
+                if (ok) {
+                  state.titleDrafts.delete(task.id);
+                  if (state.editingTitleTaskId === task.id) {
+                    clearEditModes(state);
+                  }
+                  state.rerenderLatest?.();
+                }
+              });
             }
           },
         },
@@ -2036,8 +2064,13 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         const renameInput = el("input", {
           type: "text",
           cls: "prood-input prood-input-compact",
-          val: sec.name,
+          val: state.sectionRenameDrafts.get(sec.id) ?? sec.name,
           attrs: { "data-section-rename-input": sec.id, maxlength: 120 },
+          on: {
+            input: () => {
+              state.sectionRenameDrafts.set(sec.id, renameInput.value);
+            },
+          },
         });
         titleEl = el(
           "form",
@@ -2048,8 +2081,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               submit: (event) => {
                 event.preventDefault();
                 const name = renameInput.value.trim();
-                state.renamingSectionId = null;
                 if (!name || name === sec.name) {
+                  state.sectionRenameDrafts.delete(sec.id);
+                  state.renamingSectionId = null;
                   rerenderContainer();
                   return;
                 }
@@ -2058,7 +2092,15 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                     name,
                     expectedVersion: sec.version,
                   }),
-                );
+                ).then((ok) => {
+                  if (ok) {
+                    state.sectionRenameDrafts.delete(sec.id);
+                    if (state.renamingSectionId === sec.id) {
+                      state.renamingSectionId = null;
+                    }
+                    state.rerenderLatest?.();
+                  }
+                });
               },
             },
           },
@@ -2074,6 +2116,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             text: t("action.cancel"),
             on: {
               click: () => {
+                state.sectionRenameDrafts.delete(sec.id);
                 state.renamingSectionId = null;
                 rerenderContainer();
               },
@@ -2545,8 +2588,14 @@ function appendAddSectionControl(
     const input = el("input", {
       type: "text",
       cls: "prood-input prood-input-compact",
+      val: state.addSectionDraft,
       placeholder: t("sections.namePlaceholder"),
       attrs: { "data-add-section-input": true, maxlength: 120, autofocus: true },
+      on: {
+        input: () => {
+          state.addSectionDraft = input.value;
+        },
+      },
     });
     wrap.appendChild(
       el(
@@ -2559,10 +2608,15 @@ function appendAddSectionControl(
               event.preventDefault();
               const name = input.value.trim();
               if (!name) return;
-              state.addSectionOpen = false;
               void runMutation(() =>
                 createProjectSection(project.id, { name }),
-              );
+              ).then((ok) => {
+                if (ok) {
+                  state.addSectionDraft = "";
+                  state.addSectionOpen = false;
+                  state.rerenderLatest?.();
+                }
+              });
             },
           },
         },
@@ -2579,6 +2633,7 @@ function appendAddSectionControl(
           text: t("action.cancel"),
           on: {
             click: () => {
+              state.addSectionDraft = "";
               state.addSectionOpen = false;
               rerenderContainer();
             },

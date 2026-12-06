@@ -165,7 +165,11 @@ export class ShellWorkspaceRuntime {
   private sections: ProjectSectionDto[] = [];
   private activeViewLayout: ProjectViewLayoutDto = {};
   private layoutSaveInFlight = false;
-  private layoutSaveQueued = false;
+  private pendingLayoutSaves = new Map<ProjectViewTabId, ProjectViewLayoutDto>();
+  private inFlightLayoutSave: {
+    tabId: ProjectViewTabId;
+    layout: ProjectViewLayoutDto;
+  } | null = null;
   private shortcutsDialogEl: HTMLDialogElement | null = null;
   private shortcutsBackdropPointerDown = false;
   private activeDevSettings: ProjectDevSettingsResponse | null = null;
@@ -2145,7 +2149,8 @@ export class ShellWorkspaceRuntime {
     this.lastAppliedAsOfDate = "";
     this.visibleTaskIds = null;
     this.activeViewLayout = {};
-    this.layoutSaveQueued = false;
+    this.pendingLayoutSaves.clear();
+    this.inFlightLayoutSave = null;
   }
 
   private buildAuthoritySnapshot(): AuthoritySnapshot | null {
@@ -2199,7 +2204,8 @@ export class ShellWorkspaceRuntime {
     this.savingProjectSettings = false;
     this.viewTabSubmitting = false;
     this.viewTabsLoading = false;
-    this.layoutSaveQueued = false;
+    this.pendingLayoutSaves.clear();
+    this.inFlightLayoutSave = null;
   }
 
   private cancelPendingWorkspaceMutations(): void {
@@ -2259,7 +2265,8 @@ export class ShellWorkspaceRuntime {
     this.visibleTaskIds = null;
     this.sections = [];
     this.activeViewLayout = {};
-    this.layoutSaveQueued = false;
+    this.pendingLayoutSaves.clear();
+    this.inFlightLayoutSave = null;
     this.activeDevSettings = null;
     this.loadingWorkspace = false;
     this.workspaceLoadError = "";
@@ -2581,7 +2588,7 @@ export class ShellWorkspaceRuntime {
           }
         } else {
           const nextFilters = viewTabFiltersToTaskFilters(matchedTab.filters);
-          this.activeViewLayout = matchedTab.layout ? { ...matchedTab.layout } : {};
+          this.activeViewLayout = this.resolveTabLayout(matchedTab);
           if (
             this.activeView !== matchedTab.viewKind ||
             !sameTaskFilters(this.taskFilters, nextFilters)
@@ -2821,7 +2828,7 @@ export class ShellWorkspaceRuntime {
     this.guard.bumpOp("noteNavigation");
     this.activeView = tab.viewKind;
     this.taskFilters = viewTabFiltersToTaskFilters(tab.filters);
-    this.activeViewLayout = tab.layout ? { ...tab.layout } : {};
+    this.activeViewLayout = this.resolveTabLayout(tab);
     this.visibleTaskIds = null;
     this.activeCustomViewTabId = tab.id;
     this.allowDefaultViewTab = false;
@@ -3055,7 +3062,7 @@ export class ShellWorkspaceRuntime {
           }
         } else {
           const nextFilters = viewTabFiltersToTaskFilters(activeTab.filters);
-          this.activeViewLayout = activeTab.layout ? { ...activeTab.layout } : {};
+          this.activeViewLayout = this.resolveTabLayout(activeTab);
           if (
             this.activeView !== activeTab.viewKind ||
             !sameTaskFilters(this.taskFilters, nextFilters)
@@ -3345,63 +3352,91 @@ export class ShellWorkspaceRuntime {
     await this.loadWorkspaceData(workspaceId);
   }
 
+  private resolveTabLayout(tab: ProjectViewTabDto): ProjectViewLayoutDto {
+    const pending = this.pendingLayoutSaves.get(tab.id);
+    if (pending) return { ...pending };
+    if (this.inFlightLayoutSave?.tabId === tab.id) {
+      return { ...this.inFlightLayoutSave.layout };
+    }
+    return tab.layout ? { ...tab.layout } : {};
+  }
+
   private async handleViewLayoutChange(
     nextLayout: ProjectViewLayoutDto,
   ): Promise<void> {
-    this.activeViewLayout = nextLayout;
+    this.activeViewLayout = { ...nextLayout };
     this.render();
     const workspaceId = this.activeWorkspaceId;
     const projectId = this.activeProjectId;
     const tabId = this.activeCustomViewTabId;
     if (!workspaceId || !projectId || !tabId) return;
+    this.pendingLayoutSaves.set(tabId, { ...nextLayout });
     if (this.layoutSaveInFlight) {
-      this.layoutSaveQueued = true;
       return;
     }
     this.layoutSaveInFlight = true;
     const projectSeq = this.guard.getOpSeq("projectData");
     const authGen = this.guard.capture("projectData", "authority");
-    let requeue = false;
     try {
-      const project = this.projects.find((item) => item.id === projectId);
-      const tab = this.viewTabs.find((item) => item.id === tabId);
-      if (!project || project.myRole === "viewer" || !tab) return;
-      const res = await updateProjectViewTab(projectId, tab.id, {
-        layout: this.activeViewLayout,
-        expectedVersion: tab.version,
-      });
-      if (
-        this.activeWorkspaceId !== workspaceId ||
-        this.activeProjectId !== projectId ||
-        this.activeCustomViewTabId !== tabId ||
-        !this.guard.isCurrent(authGen) ||
-        this.guard.getOpSeq("projectData") !== projectSeq
-      ) {
-        return;
-      }
-      if (res.ok) {
-        this.viewTabs = sortViewTabs(
-          this.viewTabs.map((item) =>
-            item.id === res.data.tab.id ? res.data.tab : item,
-          ),
-        );
-      } else if (res.status === 409) {
-        this.layoutSaveQueued = false;
-        await this.reloadViewTabs(true);
-      } else {
-        this.layoutSaveQueued = false;
+      while (this.pendingLayoutSaves.size > 0) {
+        if (
+          this.activeWorkspaceId !== workspaceId ||
+          this.activeProjectId !== projectId ||
+          !this.guard.isCurrent(authGen) ||
+          this.guard.getOpSeq("projectData") !== projectSeq
+        ) {
+          break;
+        }
+        const nextTabId =
+          this.activeCustomViewTabId &&
+          this.pendingLayoutSaves.has(this.activeCustomViewTabId)
+            ? this.activeCustomViewTabId
+            : (this.pendingLayoutSaves.keys().next().value as
+                | ProjectViewTabId
+                | undefined);
+        if (!nextTabId) break;
+        const layoutSnapshot = this.pendingLayoutSaves.get(nextTabId);
+        this.pendingLayoutSaves.delete(nextTabId);
+        if (!layoutSnapshot) continue;
+
+        const project = this.projects.find((item) => item.id === projectId);
+        const tab = this.viewTabs.find((item) => item.id === nextTabId);
+        if (!project || project.myRole === "viewer" || !tab) continue;
+
+        this.inFlightLayoutSave = {
+          tabId: nextTabId,
+          layout: { ...layoutSnapshot },
+        };
+        const res = await updateProjectViewTab(projectId, tab.id, {
+          layout: layoutSnapshot,
+          expectedVersion: tab.version,
+        });
+        if (
+          this.activeWorkspaceId !== workspaceId ||
+          this.activeProjectId !== projectId ||
+          !this.guard.isCurrent(authGen) ||
+          this.guard.getOpSeq("projectData") !== projectSeq
+        ) {
+          break;
+        }
+        if (res.ok) {
+          this.viewTabs = sortViewTabs(
+            this.viewTabs.map((item) =>
+              item.id === res.data.tab.id ? res.data.tab : item,
+            ),
+          );
+          this.inFlightLayoutSave = null;
+        } else if (res.status === 409) {
+          this.inFlightLayoutSave = null;
+          this.pendingLayoutSaves.delete(nextTabId);
+          await this.reloadViewTabs(true);
+        } else {
+          this.inFlightLayoutSave = null;
+        }
       }
     } finally {
-      requeue =
-        this.layoutSaveQueued &&
-        Boolean(this.activeCustomViewTabId) &&
-        this.activeWorkspaceId === workspaceId &&
-        this.activeProjectId === projectId;
-      this.layoutSaveQueued = false;
+      this.inFlightLayoutSave = null;
       this.layoutSaveInFlight = false;
-    }
-    if (requeue && this.activeCustomViewTabId) {
-      void this.handleViewLayoutChange(this.activeViewLayout);
     }
   }
 
