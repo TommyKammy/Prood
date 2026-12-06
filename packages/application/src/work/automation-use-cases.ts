@@ -55,6 +55,24 @@ import {
   type WorkUseCaseResult,
 } from "./shared.js";
 
+async function buildDraflowReleaseIdempotencyKey(
+  workspaceId: WorkspaceId,
+  projectId: ProjectId,
+  rule: string,
+  expectedRevision: number,
+  review: string,
+): Promise<string> {
+  const payload = `${workspaceId}:${projectId}:${rule}:${expectedRevision}:${review}`;
+  const digest = await globalThis.crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(payload),
+  );
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `prood_rel_${hex.slice(0, 32)}`;
+}
+
 function buildAutomationNoteDocJson(
   idGenerator: IdGenerator,
   title: string,
@@ -176,10 +194,18 @@ export function createAutomationUseCases(
     );
   }
 
-  async function evaluate(repos: TransactionRepositories, d: Delivery, draft?: Subscription) {
-    await repos.projects.lockForTaskWrite(d.project);
+  async function evaluate(
+    repos: TransactionRepositories,
+    d: Delivery,
+    draft?: Subscription,
+    options?: { lockForWrite?: boolean },
+  ) {
+    const lockForWrite = options?.lockForWrite !== false;
+    if (lockForWrite) {
+      await repos.projects.lockForTaskWrite(d.project);
+    }
     const p = d.proposal;
-    const task = await repos.tasks.findById(p.task, true);
+    const task = await repos.tasks.findById(p.task, lockForWrite);
     const resolved = task && (await resolveTaskEffectiveProject(repos, task));
     const sub =
       draft ?? (await repos.automation.rules(d.project)).find((r) => r.rule === d.rule);
@@ -280,7 +306,8 @@ export function createAutomationUseCases(
         });
         summary.commentIds.push(commentId);
       } else if (action.type === "create_subtask") {
-        const { task: subtask } = await issueKeys.insertTaskAndIssueKeyInTx(
+        const { task: subtask, event: subtaskEvent } =
+          await issueKeys.insertTaskAndIssueKeyInTx(
           repos,
           {
             actor: autoActor,
@@ -302,6 +329,16 @@ export function createAutomationUseCases(
             },
           },
         );
+        if (subtask.assigneeId && subtask.assigneeId !== d.proposal.delegate) {
+          await enqueueEmailNotificationInTx(repos, deps, {
+            workspaceId: d.organization,
+            projectId: d.project,
+            recipientUserId: subtask.assigneeId,
+            kind: "task_assigned",
+            sourceEventId: subtaskEvent.eventId,
+            taskId: subtask.id,
+          });
+        }
         summary.subtaskIds.push(subtask.id);
       } else if (action.type === "request_approval") {
         const existingApprovals = await repos.taskApprovals.listByTask(task.id);
@@ -443,7 +480,7 @@ export function createAutomationUseCases(
       updatedAt: deps.clock.now().toISOString(),
     });
     if (!updated) throw Error("Task disappeared during operation");
-    await appendOutbox(
+    const updateEvent = await appendOutbox(
       repos,
       {
         workspaceId: d.organization,
@@ -477,6 +514,22 @@ export function createAutomationUseCases(
       undefined,
       d,
     );
+    if (
+      !undo &&
+      field === "assigneeId" &&
+      updated.assigneeId !== null &&
+      updated.assigneeId !== task.assigneeId &&
+      updated.assigneeId !== d.proposal.delegate
+    ) {
+      await enqueueEmailNotificationInTx(repos, deps, {
+        workspaceId: d.organization,
+        projectId: d.project,
+        recipientUserId: updated.assigneeId,
+        kind: "task_assigned",
+        sourceEventId: updateEvent.eventId,
+        taskId: task.id,
+      });
+    }
     return updated.version;
   }
 
@@ -567,7 +620,11 @@ export function createAutomationUseCases(
 
       // Tx 1: Authorize, validate inputs & revision, and compile Draflow workflow
       // graph without holding a DB transaction across external Draflow HTTP I/O.
-      const prepared = await trackedUow.run(async (repos) => {
+      const isReadOnlyManageOp = preview || checkGrants;
+      const runManagePrep = isReadOnlyManageOp
+        ? trackedUow.runReadOnly
+        : trackedUow.run;
+      const prepared = await runManagePrep(async (repos) => {
         const project = await repos.projects.findById(projectId);
         if (
           !project ||
@@ -578,7 +635,10 @@ export function createAutomationUseCases(
         ) {
           return fail<never>(404, "NOT_FOUND", "error.notFound");
         }
-        if (!(await repos.projects.lockForTaskWrite(projectId))) {
+        if (
+          !isReadOnlyManageOp &&
+          !(await repos.projects.lockForTaskWrite(projectId))
+        ) {
           return fail<never>(404, "NOT_FOUND", "error.notFound");
         }
         const prior = (await repos.automation.rules(projectId)).find(
@@ -901,7 +961,13 @@ export function createAutomationUseCases(
           }
           const requireHttpGrants =
             hasHttpRequest || command.requireHttpGrants !== false;
-          const idempotencyKey = `prood_${deps.idGenerator.next("out")}`;
+          const idempotencyKey = await buildDraflowReleaseIdempotencyKey(
+            workspaceId,
+            projectId,
+            rule,
+            expected,
+            command.review,
+          );
           try {
             const release = await draflowPort.releaseWorkflow({
               workspaceId,
@@ -1320,7 +1386,7 @@ export function createAutomationUseCases(
                 httpDispatchPlan: null,
               };
             }
-            const outcome =
+            let outcome: "denied" | "skipped" | "applied" =
               !authorized || !task || !resolved
                 ? "denied"
                 : status === "skipped" ||
@@ -1345,7 +1411,10 @@ export function createAutomationUseCases(
                   )
                 : { commentIds: [], subtaskIds: [], approvalIds: [], noteIds: [] };
               if (hasHttpRequest) {
-                effects.httpDispatched = true;
+                // Record httpDispatched=false in Tx 1; Tx 2 updates it to true after
+                // external execution completes so crashes prior to dispatch never
+                // record a false-positive delivery.
+                effects.httpDispatched = false;
                 effects.httpOk = null;
                 effects.httpStatus = null;
                 effects.httpErrorCode = null;
@@ -1356,6 +1425,17 @@ export function createAutomationUseCases(
                   request: def.httpRequest!,
                   effects,
                 };
+              } else if (
+                !primaryChanges &&
+                effects.commentIds.length === 0 &&
+                effects.subtaskIds.length === 0 &&
+                effects.approvalIds.length === 0 &&
+                effects.noteIds.length === 0
+              ) {
+                // Match simulateAutomation: when neither the primary field nor any
+                // compound action mutated state (e.g. only skipped duplicate approvals),
+                // classify the execution as skipped/unchanged.
+                outcome = "skipped";
               }
             }
             const receipt: EffectReceipt = {
@@ -1498,7 +1578,7 @@ export function createAutomationUseCases(
     },
 
     async automationOptions(actor: AuditActorContext, projectId: ProjectId) {
-      return trackedUow.run(async (repos) => {
+      return trackedUow.runReadOnly(async (repos) => {
         const project = await repos.projects.findById(projectId);
         const role = project && (await resolveActorProjectRole(repos, actor.userId, project));
         if (!project || !canReadProject(role))
@@ -1558,10 +1638,8 @@ export function createAutomationUseCases(
       id: TaskPublicId,
       input: unknown,
     ) {
-      return trackedUow.run(async (repos) => {
-        if (!(await repos.projects.lockForTaskWrite(projectId)))
-          return fail(404, "NOT_FOUND", "error.notFound");
-        const task = await repos.tasks.findById(id, true),
+      return trackedUow.runReadOnly(async (repos) => {
+        const task = await repos.tasks.findById(id, false),
           pr = task && (await resolveTaskEffectiveProject(repos, task))?.project;
         if (
           !task ||
@@ -1636,6 +1714,7 @@ export function createAutomationUseCases(
             proposal,
           },
           sub,
+          { lockForWrite: false },
         );
         const field = result.field;
         if (!result.authorized)
@@ -1791,7 +1870,7 @@ export function createAutomationUseCases(
       taskId?: TaskPublicId,
       rule?: string,
     ) {
-      return trackedUow.run(async (repos) => {
+      return trackedUow.runReadOnly(async (repos) => {
         const pr = await repos.projects.findById(projectId);
         const role = pr && (await resolveActorProjectRole(repos, actor.userId, pr));
         if (!pr || !canReadProject(role)) return fail(404, "NOT_FOUND", "error.notFound");
@@ -1818,7 +1897,9 @@ export function createAutomationUseCases(
               receipt.rule,
             );
             if (d) {
-              const current = await evaluate(repos, d);
+              const current = await evaluate(repos, d, undefined, {
+                lockForWrite: false,
+              });
               if (current.authorized) {
                 actions = ["keep"];
                 if (

@@ -274,6 +274,9 @@ function parseCronField(
       if (start < min || start > max) {
         return null;
       }
+      if (isDayOfWeek && start === 7 && stepParts.length === 2) {
+        start = 0;
+      }
       end = stepParts.length === 2 ? (isDayOfWeek ? 6 : max) : start;
       if (start > end) {
         return null;
@@ -361,6 +364,29 @@ function dayMatches(
   return domMatch && dowMatch;
 }
 
+function isRepeatedDstOccurrence(
+  cursorMs: number,
+  parts: ZonedDateTimeParts,
+  timeZone: string,
+): boolean {
+  for (const offsetMinutes of [60, 30]) {
+    const earlier = getZonedDateTimeParts(
+      new Date(cursorMs - offsetMinutes * MS_PER_MINUTE),
+      timeZone,
+    );
+    if (
+      earlier.year === parts.year &&
+      earlier.month === parts.month &&
+      earlier.day === parts.day &&
+      earlier.hour === parts.hour &&
+      earlier.minute === parts.minute
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Computes the next UTC `Date` strictly after `afterDate` matching `cronExpr`
  * in the given IANA `timeZone`.
@@ -404,6 +430,17 @@ export function computeNextCronFireAt(
       continue;
     }
     if (parsed.minute.values.has(parts.minute)) {
+      // On DST fall-back ambiguous hours, a fixed-hour (non-wildcard) cron
+      // expression would otherwise fire twice for the same local wall-clock
+      // time (e.g. 01:30 EDT and 01:30 EST). Skip the second occurrence to
+      // match `zonedWallTimeToUtc`'s "first occurrence" policy.
+      if (
+        !parsed.hour.wildcard &&
+        isRepeatedDstOccurrence(cursorMs, parts, timeZone)
+      ) {
+        cursorMs += MS_PER_MINUTE;
+        continue;
+      }
       return new Date(cursorMs);
     }
     cursorMs += MS_PER_MINUTE;
@@ -457,6 +494,17 @@ export function computeLatestCronFireAt(
       continue;
     }
     if (parsed.minute.values.has(parts.minute)) {
+      // On DST fall-back ambiguous hours, a fixed-hour (non-wildcard) cron
+      // expression would otherwise fire twice for the same local wall-clock
+      // time (e.g. 01:30 EDT and 01:30 EST). Skip the second occurrence to
+      // match `zonedWallTimeToUtc`'s "first occurrence" policy.
+      if (
+        !parsed.hour.wildcard &&
+        isRepeatedDstOccurrence(cursorMs, parts, timeZone)
+      ) {
+        cursorMs -= MS_PER_MINUTE;
+        continue;
+      }
       return new Date(cursorMs);
     }
     cursorMs -= MS_PER_MINUTE;

@@ -569,7 +569,8 @@ describe(`Stage 4 PR 27 Live External Stack Exit Verification [${targetDb}]`, ()
     expect(retracedField(aiNode, "ai.resultNoteId")).toBe(aiBody.createdNote!.id);
     expect(JSON.stringify([...retracedNodes.values()])).not.toContain(secretAiKey);
 
-    // 7. Cut off AI + SMTP -> core Prood task & note writes stay 100% available!
+    // 7. Cut off AI + SMTP -> core Prood task & note writes stay 100% available,
+    //    and once SMTP recovers the queued email delivers cleanly with zero duplicates!
     llm.mode = "503";
     const aiOutage = await reqAs(
       "tok-member",
@@ -578,6 +579,57 @@ describe(`Stage 4 PR 27 Live External Stack Exit Verification [${targetDb}]`, ()
       { taskId: task.id, saveAsNewNote: false },
     );
     expect(aiOutage.status).toBe(503);
+
+    // Reserve a closed localhost port to simulate an unreachable SMTP relay.
+    const closedProbe = createServer();
+    await new Promise<void>((resolve) =>
+      closedProbe.listen(0, "127.0.0.1", () => resolve()),
+    );
+    const probeAddr = closedProbe.address();
+    if (!probeAddr || typeof probeAddr === "string") {
+      throw new Error("Expected TCP address for closed SMTP probe");
+    }
+    const deadSmtpPort = probeAddr.port;
+    await new Promise<void>((resolve) => closedProbe.close(() => resolve()));
+
+    const deadSmtpTransport = createSmtpEmailTransport({
+      host: "127.0.0.1",
+      port: deadSmtpPort,
+      secure: false,
+      from: "Prood <noreply@prood.local>",
+      connectionTimeoutMs: 1_500,
+    });
+    cleanups.push(async () => {
+      await deadSmtpTransport.close?.();
+    });
+    const outageWorker = createProodWorker({
+      uow: db.uow,
+      workerId: "stage4-live-smtp-outage-worker",
+      clock,
+      idGenerator: ids,
+      emailTransport: deadSmtpTransport,
+      emailAppBaseUrl: "https://prood.local",
+      retentionEnabled: false,
+      approvalExpiryEnabled: false,
+    });
+
+    // Enqueue a real task_assigned email while SMTP is unreachable.
+    const outageTaskRes = await reqAs(
+      "tok-admin",
+      "POST",
+      `/api/v1/projects/${projectId}/tasks`,
+      {
+        title: "Core Task While SMTP & AI Are Down",
+        statusId: todoStatusId,
+        assigneeId: memberId,
+      },
+    );
+    expect(outageTaskRes.status).toBe(201);
+
+    const failedSmtpPass = await outageWorker.runEmailNotificationsOnce();
+    expect(failedSmtpPass.sent).toBe(0);
+    expect(failedSmtpPass.failed).toBeGreaterThanOrEqual(1);
+    expect((await mailpit.listMessages()).length).toBe(firstPassMailCount);
 
     const coreNote = await reqAs(
       "tok-member",
@@ -588,5 +640,16 @@ describe(`Stage 4 PR 27 Live External Stack Exit Verification [${targetDb}]`, ()
     expect(coreNote.status).toBe(201);
     const coreNoteBody = (await coreNote.json()) as NoteResponse;
     expect(coreNoteBody.note.id).toMatch(/^not_/);
+
+    // Advance past retry backoff and recover via real Mailpit SMTP -> delivered once, 0 duplicates.
+    current = new Date("2026-12-06T00:10:00.000Z");
+    const recoveredSmtpPass = await worker.runEmailNotificationsOnce();
+    expect(recoveredSmtpPass.sent).toBe(1);
+    const afterRecoveryCount = (await mailpit.listMessages()).length;
+    expect(afterRecoveryCount).toBe(firstPassMailCount + 1);
+
+    const postRecoveryReplay = await worker.runEmailNotificationsOnce();
+    expect(postRecoveryReplay.sent).toBe(0);
+    expect((await mailpit.listMessages()).length).toBe(afterRecoveryCount);
   });
 });

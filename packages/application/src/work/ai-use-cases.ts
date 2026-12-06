@@ -1107,7 +1107,11 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           if (trimmed.length > 4096) {
             return fail(400, "VALIDATION_ERROR", "error.validation");
           }
-          rawApiKey = trimmed.length > 0 ? trimmed : null;
+          // Empty string is treated as "unchanged" (e.g. untouched password input);
+          // callers must pass `clearApiKey: true` or `apiKey: null` to delete an existing key.
+          if (trimmed.length > 0) {
+            rawApiKey = trimmed;
+          }
         } else {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
@@ -1578,6 +1582,25 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         llmCall.llmResult.content,
         MAX_AI_RESPONSE_CHARS,
       );
+      if (!summaryText) {
+        await recordFailedExecution({
+          executionId: prep.prepared.executionId,
+          workspaceId,
+          projectId: prep.projectId,
+          actor,
+          purpose: "task_summary",
+          model: llmCall.llmResult.model,
+          targetType: "task",
+          targetId: taskId,
+          outcome: "failed",
+          errorCode: "EMPTY_AI_RESPONSE",
+          promptTokens: llmCall.llmResult.promptTokens,
+          completionTokens: llmCall.llmResult.completionTokens,
+          totalTokens: llmCall.llmResult.totalTokens,
+          estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
+        });
+        return fail(503, "SERVICE_UNAVAILABLE", "error.ai.providerUnavailable");
+      }
       const noteTitle = `Summary: ${prep.taskTitle}`.slice(0, MAX_NOTE_TITLE_CHARS);
 
       let createdNote: AiCreatedNoteSummary | null = null;
@@ -1642,25 +1665,45 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         createdNote = noteResult.note;
       }
 
-      const response = await persistProposalAndExecution({
-        executionId: prep.prepared.executionId,
-        workspaceId,
-        projectId: prep.projectId,
-        actor,
-        purpose: "task_summary",
-        targetType: "task",
-        targetId: taskId,
-        title: noteTitle,
-        contentObject: {
-          taskId,
-          summary: summaryText,
-          sourceProjectIds: [prep.projectId],
-        },
-        llmResult: llmCall.llmResult,
-        createdNote,
-      });
+      try {
+        const response = await persistProposalAndExecution({
+          executionId: prep.prepared.executionId,
+          workspaceId,
+          projectId: prep.projectId,
+          actor,
+          purpose: "task_summary",
+          targetType: "task",
+          targetId: taskId,
+          title: noteTitle,
+          contentObject: {
+            taskId,
+            summary: summaryText,
+            sourceProjectIds: [prep.projectId],
+          },
+          llmResult: llmCall.llmResult,
+          createdNote,
+        });
 
-      return { ok: true, data: response };
+        return { ok: true, data: response };
+      } catch (error) {
+        await recordFailedExecution({
+          executionId: prep.prepared.executionId,
+          workspaceId,
+          projectId: prep.projectId,
+          actor,
+          purpose: "task_summary",
+          model: llmCall.llmResult.model,
+          targetType: "task",
+          targetId: taskId,
+          outcome: "failed",
+          errorCode: "AI_PERSIST_FAILED",
+          promptTokens: llmCall.llmResult.promptTokens,
+          completionTokens: llmCall.llmResult.completionTokens,
+          totalTokens: llmCall.llmResult.totalTokens,
+          estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
+        }).catch(() => undefined);
+        throw error;
+      }
     },
 
     async generateNoteDraft(
@@ -1955,6 +1998,25 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         llmCall.llmResult.content,
         MAX_AI_RESPONSE_CHARS,
       );
+      if (!draftBody) {
+        await recordFailedExecution({
+          executionId: prep.prepared.executionId,
+          workspaceId,
+          projectId,
+          actor,
+          purpose: "note_draft",
+          model: llmCall.llmResult.model,
+          targetType: prep.targetType,
+          targetId: prep.targetId,
+          outcome: "failed",
+          errorCode: "EMPTY_AI_RESPONSE",
+          promptTokens: llmCall.llmResult.promptTokens,
+          completionTokens: llmCall.llmResult.completionTokens,
+          totalTokens: llmCall.llmResult.totalTokens,
+          estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
+        });
+        return fail(503, "SERVICE_UNAVAILABLE", "error.ai.providerUnavailable");
+      }
       const noteTitle = (
         requestedTitle || `Draft: ${userPrompt.slice(0, 80)}`
       ).slice(0, MAX_NOTE_TITLE_CHARS);
@@ -2021,27 +2083,47 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         createdNote = noteResult.note;
       }
 
-      const response = await persistProposalAndExecution({
-        executionId: prep.prepared.executionId,
-        workspaceId,
-        projectId,
-        actor,
-        purpose: "note_draft",
-        targetType: prep.targetType,
-        targetId: prep.targetId,
-        title: noteTitle,
-        contentObject: {
+      try {
+        const response = await persistProposalAndExecution({
+          executionId: prep.prepared.executionId,
+          workspaceId,
+          projectId,
+          actor,
+          purpose: "note_draft",
+          targetType: prep.targetType,
+          targetId: prep.targetId,
           title: noteTitle,
-          body: draftBody,
-          sourceTaskIds,
-          sourceNoteIds,
-          sourceProjectIds: prep.sourceProjectIds,
-        },
-        llmResult: llmCall.llmResult,
-        createdNote,
-      });
+          contentObject: {
+            title: noteTitle,
+            body: draftBody,
+            sourceTaskIds,
+            sourceNoteIds,
+            sourceProjectIds: prep.sourceProjectIds,
+          },
+          llmResult: llmCall.llmResult,
+          createdNote,
+        });
 
-      return { ok: true, data: response };
+        return { ok: true, data: response };
+      } catch (error) {
+        await recordFailedExecution({
+          executionId: prep.prepared.executionId,
+          workspaceId,
+          projectId,
+          actor,
+          purpose: "note_draft",
+          model: llmCall.llmResult.model,
+          targetType: prep.targetType,
+          targetId: prep.targetId,
+          outcome: "failed",
+          errorCode: "AI_PERSIST_FAILED",
+          promptTokens: llmCall.llmResult.promptTokens,
+          completionTokens: llmCall.llmResult.completionTokens,
+          totalTokens: llmCall.llmResult.totalTokens,
+          estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
+        }).catch(() => undefined);
+        throw error;
+      }
     },
 
     async generateSearchAssist(
@@ -2274,15 +2356,70 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         return prep.result;
       }
 
-      const candidateBlock =
-        prep.citations.length === 0
-          ? "(No matching authorized tasks or notes were found.)"
-          : prep.citations
-              .map(
-                (item, index) =>
-                  `${index + 1}. [${item.entityType}:${item.id}] ${item.title}\n${item.excerpt}`,
-              )
-              .join("\n\n");
+      const proposalTitle = `Search Assist: ${query}`.slice(
+        0,
+        MAX_NOTE_TITLE_CHARS,
+      );
+
+      // Short-circuit when zero authorized candidates match to avoid wasting LLM
+      // calls/tokens while still releasing the in_progress lease cleanly.
+      if (prep.citations.length === 0) {
+        const emptyAnswer = "No matching authorized tasks or notes were found.";
+        const zeroLlmResult: LlmChatCompletionResult = {
+          content: emptyAnswer,
+          model: prep.prepared.model,
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+          estimatedCostMicros: 0,
+        };
+        try {
+          const response = await persistProposalAndExecution({
+            executionId: prep.prepared.executionId,
+            workspaceId,
+            projectId,
+            actor,
+            purpose: "search_assist",
+            targetType: prep.targetType,
+            targetId: prep.targetId,
+            title: proposalTitle,
+            contentObject: {
+              query,
+              answer: emptyAnswer,
+              sourceProjectIds: [],
+              citations: [],
+            },
+            llmResult: zeroLlmResult,
+            createdNote: null,
+          });
+          return { ok: true, data: response };
+        } catch (error) {
+          await recordFailedExecution({
+            executionId: prep.prepared.executionId,
+            workspaceId,
+            projectId,
+            actor,
+            purpose: "search_assist",
+            model: prep.prepared.model,
+            targetType: prep.targetType,
+            targetId: prep.targetId,
+            outcome: "failed",
+            errorCode: "AI_PERSIST_FAILED",
+            promptTokens: 0,
+            completionTokens: 0,
+            totalTokens: 0,
+            estimatedCostMicros: 0,
+          }).catch(() => undefined);
+          throw error;
+        }
+      }
+
+      const candidateBlock = prep.citations
+        .map(
+          (item, index) =>
+            `${index + 1}. [${item.entityType}:${item.id}] ${item.title}\n${item.excerpt}`,
+        )
+        .join("\n\n");
 
       const llmCall = await invokeLlmOutsideTx({
         workspaceId,
@@ -2315,42 +2452,77 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         llmCall.llmResult.content,
         MAX_AI_RESPONSE_CHARS,
       );
-      const proposalTitle = `Search Assist: ${query}`.slice(
-        0,
-        MAX_NOTE_TITLE_CHARS,
-      );
+      if (!answer) {
+        await recordFailedExecution({
+          executionId: prep.prepared.executionId,
+          workspaceId,
+          projectId,
+          actor,
+          purpose: "search_assist",
+          model: llmCall.llmResult.model,
+          targetType: prep.targetType,
+          targetId: prep.targetId,
+          outcome: "failed",
+          errorCode: "EMPTY_AI_RESPONSE",
+          promptTokens: llmCall.llmResult.promptTokens,
+          completionTokens: llmCall.llmResult.completionTokens,
+          totalTokens: llmCall.llmResult.totalTokens,
+          estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
+        });
+        return fail(503, "SERVICE_UNAVAILABLE", "error.ai.providerUnavailable");
+      }
 
-      const response = await persistProposalAndExecution({
-        executionId: prep.prepared.executionId,
-        workspaceId,
-        projectId,
-        actor,
-        purpose: "search_assist",
-        targetType: prep.targetType,
-        targetId: prep.targetId,
-        title: proposalTitle,
-        contentObject: {
-          query,
-          answer,
-          sourceProjectIds: Array.from(
-            new Set(
-              prep.citations
-                .map((c) => c.projectId)
-                .filter((pid): pid is ProjectId => pid !== null),
+      try {
+        const response = await persistProposalAndExecution({
+          executionId: prep.prepared.executionId,
+          workspaceId,
+          projectId,
+          actor,
+          purpose: "search_assist",
+          targetType: prep.targetType,
+          targetId: prep.targetId,
+          title: proposalTitle,
+          contentObject: {
+            query,
+            answer,
+            sourceProjectIds: Array.from(
+              new Set(
+                prep.citations
+                  .map((c) => c.projectId)
+                  .filter((pid): pid is ProjectId => pid !== null),
+              ),
             ),
-          ),
-          citations: prep.citations.map(({ entityType, id, projectId: pid, title }) => ({
-            entityType,
-            id,
-            projectId: pid,
-            title,
-          })),
-        },
-        llmResult: llmCall.llmResult,
-        createdNote: null,
-      });
+            citations: prep.citations.map(({ entityType, id, projectId: pid, title }) => ({
+              entityType,
+              id,
+              projectId: pid,
+              title,
+            })),
+          },
+          llmResult: llmCall.llmResult,
+          createdNote: null,
+        });
 
-      return { ok: true, data: response };
+        return { ok: true, data: response };
+      } catch (error) {
+        await recordFailedExecution({
+          executionId: prep.prepared.executionId,
+          workspaceId,
+          projectId,
+          actor,
+          purpose: "search_assist",
+          model: llmCall.llmResult.model,
+          targetType: prep.targetType,
+          targetId: prep.targetId,
+          outcome: "failed",
+          errorCode: "AI_PERSIST_FAILED",
+          promptTokens: llmCall.llmResult.promptTokens,
+          completionTokens: llmCall.llmResult.completionTokens,
+          totalTokens: llmCall.llmResult.totalTokens,
+          estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
+        }).catch(() => undefined);
+        throw error;
+      }
     },
 
     async generateAutomationRuleDraft(
@@ -2490,117 +2662,160 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         return llmCall.result;
       }
 
-      // Strictly validate generated JSON against Prood's closed rule & Draflow vocabulary.
-      let parsedJson: unknown;
       try {
-        parsedJson = JSON.parse(stripJsonCodeFences(llmCall.llmResult.content));
-      } catch {
-        parsedJson = null;
-      }
-
-      let draftName = `Draft Rule: ${userPrompt.slice(0, 60)}`;
-      let candidateDefinition: unknown = null;
-      if (isPlainObject(parsedJson)) {
-        if (typeof parsedJson.name === "string" && parsedJson.name.trim()) {
-          const cleanedName = sanitizeAiText(parsedJson.name, 120);
-          if (cleanedName) {
-            draftName = cleanedName;
-          }
+        // Strictly validate generated JSON against Prood's closed rule & Draflow vocabulary.
+        let parsedJson: unknown;
+        try {
+          parsedJson = JSON.parse(stripJsonCodeFences(llmCall.llmResult.content));
+        } catch {
+          parsedJson = null;
         }
-        candidateDefinition =
-          parsedJson.definition !== undefined ? parsedJson.definition : parsedJson;
-      }
 
-      const rawValidatedRule = parseRule(candidateDefinition);
-      // Disallow unprompted external HTTP actions in AI-generated rule drafts
-      // and always force `apply: false` (human review & explicit publish required).
-      const validatedRule: RuleDefinition | null =
-        rawValidatedRule && rawValidatedRule.httpRequest === undefined
-          ? { ...rawValidatedRule, apply: false }
-          : null;
-      const validStatusIds = new Set<StatusId>(prep.statuses.map((s) => s.id));
-      let referencesValid = validatedRule !== null;
-
-      if (validatedRule) {
-        for (const statusId of collectRuleStatusIds(validatedRule)) {
-          if (!validStatusIds.has(statusId as StatusId)) {
-            referencesValid = false;
-            break;
+        let draftName = `Draft Rule: ${userPrompt.slice(0, 60)}`;
+        let candidateDefinition: unknown = null;
+        if (isPlainObject(parsedJson)) {
+          if (typeof parsedJson.name === "string" && parsedJson.name.trim()) {
+            const cleanedName = sanitizeAiText(parsedJson.name, 120);
+            if (cleanedName) {
+              draftName = cleanedName;
+            }
           }
+          candidateDefinition =
+            parsedJson.definition !== undefined ? parsedJson.definition : parsedJson;
         }
-      }
 
-      if (validatedRule && referencesValid) {
-        const approvalUserIds = new Set<string>();
-        for (const extra of validatedRule.extraActions ?? []) {
-          if (extra.type === "request_approval") {
-            if (extra.approverUserId === actorUserId) {
+        const rawValidatedRule = parseRule(candidateDefinition);
+        // Disallow unprompted external HTTP actions in AI-generated rule drafts
+        // and always force `apply: false` (human review & explicit publish required).
+        const validatedRule: RuleDefinition | null =
+          rawValidatedRule && rawValidatedRule.httpRequest === undefined
+            ? { ...rawValidatedRule, apply: false }
+            : null;
+        const validStatusIds = new Set<StatusId>(prep.statuses.map((s) => s.id));
+        let referencesValid = validatedRule !== null;
+
+        if (validatedRule) {
+          for (const statusId of collectRuleStatusIds(validatedRule)) {
+            if (!validStatusIds.has(statusId as StatusId)) {
               referencesValid = false;
               break;
             }
-            approvalUserIds.add(extra.approverUserId);
           }
         }
-        const referencedUserIds = collectRuleUserIds(validatedRule);
-        if (referencesValid && referencedUserIds.length > 0) {
-          const usersAuthorized = await runRead(async (repos) => {
-            const project = await repos.projects.findById(projectId);
-            if (!project) return false;
-            for (const uid of referencedUserIds) {
-              if (!isValidEntityId("usr", uid)) return false;
-              const role = await resolveActorProjectRole(
-                repos,
-                uid as UserId,
-                project,
-              );
-              if (approvalUserIds.has(uid)) {
-                if (!canWriteProjectTasks(role)) return false;
-              } else if (!canReadProject(role)) {
-                return false;
+
+        if (validatedRule && referencesValid) {
+          const approvalUserIds = new Set<string>();
+          for (const extra of validatedRule.extraActions ?? []) {
+            if (extra.type === "request_approval") {
+              if (extra.approverUserId === actorUserId) {
+                referencesValid = false;
+                break;
               }
+              approvalUserIds.add(extra.approverUserId);
             }
-            return true;
-          });
-          if (!usersAuthorized) {
-            referencesValid = false;
+          }
+          const referencedUserIds = collectRuleUserIds(validatedRule);
+          if (referencesValid && referencedUserIds.length > 0) {
+            const usersAuthorized = await runRead(async (repos) => {
+              const project = await repos.projects.findById(projectId);
+              if (!project) return false;
+              for (const uid of referencedUserIds) {
+                if (!isValidEntityId("usr", uid)) return false;
+                const role = await resolveActorProjectRole(
+                  repos,
+                  uid as UserId,
+                  project,
+                );
+                if (approvalUserIds.has(uid)) {
+                  if (!canWriteProjectTasks(role)) return false;
+                } else if (!canReadProject(role)) {
+                  return false;
+                }
+              }
+              return true;
+            });
+            if (!usersAuthorized) {
+              referencesValid = false;
+            }
           }
         }
-      }
 
-      if (!validatedRule || !referencesValid) {
-        await recordFailedExecution({
-          executionId: prep.prepared.executionId,
-          workspaceId,
-          projectId,
-          actor,
-          purpose: "automation_rule_draft",
-          model: llmCall.llmResult.model,
-          targetType: "project",
-          targetId: projectId,
-          outcome: "failed",
-          errorCode: "INVALID_AI_RULE_DRAFT",
-          promptTokens: llmCall.llmResult.promptTokens,
-          completionTokens: llmCall.llmResult.completionTokens,
-          totalTokens: llmCall.llmResult.totalTokens,
-          estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
-        });
-        return fail(422, "VALIDATION_ERROR", "error.ai.invalidRuleDraft");
-      }
-
-      let workflowPreview: unknown;
-      try {
-        const compiled = compileRuleToDraflowWorkflow({
-          workspaceId,
-          projectId,
-          ruleId: "draft_preview",
-          definition: validatedRule,
-        });
-        const check = inspectDraflowWorkflowConstraints(compiled);
-        if (!check.valid) {
-          throw new Error("Compiled draft violated Draflow workflow constraints");
+        if (!validatedRule || !referencesValid) {
+          await recordFailedExecution({
+            executionId: prep.prepared.executionId,
+            workspaceId,
+            projectId,
+            actor,
+            purpose: "automation_rule_draft",
+            model: llmCall.llmResult.model,
+            targetType: "project",
+            targetId: projectId,
+            outcome: "failed",
+            errorCode: "INVALID_AI_RULE_DRAFT",
+            promptTokens: llmCall.llmResult.promptTokens,
+            completionTokens: llmCall.llmResult.completionTokens,
+            totalTokens: llmCall.llmResult.totalTokens,
+            estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
+          });
+          return fail(422, "VALIDATION_ERROR", "error.ai.invalidRuleDraft");
         }
-        workflowPreview = compiled;
-      } catch {
+
+        let workflowPreview: unknown;
+        try {
+          const compiled = compileRuleToDraflowWorkflow({
+            workspaceId,
+            projectId,
+            ruleId: "draft_preview",
+            definition: validatedRule,
+          });
+          const check = inspectDraflowWorkflowConstraints(compiled);
+          if (!check.valid) {
+            throw new Error("Compiled draft violated Draflow workflow constraints");
+          }
+          workflowPreview = compiled;
+        } catch {
+          await recordFailedExecution({
+            executionId: prep.prepared.executionId,
+            workspaceId,
+            projectId,
+            actor,
+            purpose: "automation_rule_draft",
+            model: llmCall.llmResult.model,
+            targetType: "project",
+            targetId: projectId,
+            outcome: "failed",
+            errorCode: "INVALID_AI_RULE_DRAFT",
+            promptTokens: llmCall.llmResult.promptTokens,
+            completionTokens: llmCall.llmResult.completionTokens,
+            totalTokens: llmCall.llmResult.totalTokens,
+            estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
+          });
+          return fail(422, "VALIDATION_ERROR", "error.ai.invalidRuleDraft");
+        }
+
+        // Strictly uncommitted proposal: NEVER writes to `automation_rules`!
+        const response = await persistProposalAndExecution({
+          executionId: prep.prepared.executionId,
+          workspaceId,
+          projectId,
+          actor,
+          purpose: "automation_rule_draft",
+          targetType: "project",
+          targetId: projectId,
+          title: draftName,
+          contentObject: {
+            name: draftName,
+            definition: validatedRule,
+            workflowPreview,
+            committed: false,
+            sourceProjectIds: [projectId],
+          },
+          llmResult: llmCall.llmResult,
+          createdNote: null,
+        });
+
+        return { ok: true, data: response };
+      } catch (error) {
         await recordFailedExecution({
           executionId: prep.prepared.executionId,
           workspaceId,
@@ -2611,37 +2826,14 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           targetType: "project",
           targetId: projectId,
           outcome: "failed",
-          errorCode: "INVALID_AI_RULE_DRAFT",
+          errorCode: "AI_PERSIST_FAILED",
           promptTokens: llmCall.llmResult.promptTokens,
           completionTokens: llmCall.llmResult.completionTokens,
           totalTokens: llmCall.llmResult.totalTokens,
           estimatedCostMicros: llmCall.llmResult.estimatedCostMicros,
-        });
-        return fail(422, "VALIDATION_ERROR", "error.ai.invalidRuleDraft");
+        }).catch(() => undefined);
+        throw error;
       }
-
-      // Strictly uncommitted proposal: NEVER writes to `automation_rules`!
-      const response = await persistProposalAndExecution({
-        executionId: prep.prepared.executionId,
-        workspaceId,
-        projectId,
-        actor,
-        purpose: "automation_rule_draft",
-        targetType: "project",
-        targetId: projectId,
-        title: draftName,
-        contentObject: {
-          name: draftName,
-          definition: validatedRule,
-          workflowPreview,
-          committed: false,
-          sourceProjectIds: [projectId],
-        },
-        llmResult: llmCall.llmResult,
-        createdNote: null,
-      });
-
-      return { ok: true, data: response };
     },
 
     async listAiProposals(

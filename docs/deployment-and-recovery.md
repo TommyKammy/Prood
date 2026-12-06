@@ -1,6 +1,6 @@
 # Prood Deployment, Encrypted Backup, Restore & Disaster Recovery Runbook
 
-This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and Stage 4 monitoring/recovery procedures (updated through Stage 4 `PR 27`, schema v30).
+This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and Stage 4 monitoring/recovery procedures (updated through Stage 4 `PR 27H-2`, schema v31).
 
 ---
 
@@ -52,7 +52,7 @@ Backup archives contain **all** Prood persistence tables, including `users`, `au
 
 ## 3. Online Backup Procedures
 
-Always record **App Version**, **Schema Version** (`MAX(version)` from `prood_schema_migrations`, currently `v30`), and **UTC Timestamp** alongside each backup bundle.
+Always record **App Version**, **Schema Version** (`MAX(version)` from `prood_schema_migrations`, currently `v31`), and **UTC Timestamp** alongside each backup bundle.
 
 ### 3.1 SQLite Online Backup (with Pre-Rotated Backup `epoch`)
 
@@ -195,7 +195,7 @@ Because Prood commits business mutations, `outbox_events` (`event_id`), and `aut
 
 ---
 
-## 7. Attachment Binary Storage & Restore Reconciliation (Stage 3 / PR 17)
+## 6. Attachment Binary Storage & Restore Reconciliation (Stage 3 / PR 17)
 
 Prood stores attachment metadata (including `storage_key`, `sha256`, `verified_mime`, `upload_status`, `version`, and `deleted_at`) in the `attachments` database table, which is automatically included in encrypted full-table backups and restores.
 
@@ -224,7 +224,7 @@ Attachment binary payloads live outside the database in either:
 
 ---
 
-## 8. Stage 4 Monitoring Metrics, Alert Thresholds & Fault Recovery Runbook (PR 27)
+## 7. Stage 4 Monitoring Metrics, Alert Thresholds & Fault Recovery Runbook (PR 27)
 
 All Stage 4 external integrations (Draflow automation, cron/due-date schedules, SMTP email notifications, OpenAI-compatible AI gateway, and Retraced audit delivery) execute **strictly outside core Prood DB transactions** and expose a unified operational snapshot via `worker.getMetrics()` (`ProodWorkerMetrics`).
 
@@ -232,7 +232,7 @@ When `PROOD_WORKER_METRICS_PORT` is configured (default `9091` on loopback `PROO
 - `GET http://127.0.0.1:<port>/healthz` — liveness check (`200` while running, `503` when stopped)
 - `GET http://127.0.0.1:<port>/metrics` — JSON snapshot of `ProodWorkerMetrics` (`Cache-Control: no-store`)
 
-### 8.1 Unified Worker & Subsystem Metrics (`ProodWorkerMetrics`)
+### 7.1 Unified Worker & Subsystem Metrics (`ProodWorkerMetrics`)
 
 | Subsystem | Metric Field | Healthy Baseline | Warning / Page Threshold | Operational Meaning |
 |---|---|---|---|---|
@@ -242,13 +242,13 @@ When `PROOD_WORKER_METRICS_PORT` is configured (default `9091` on loopback `PROO
 | **SMTP Notifications** | `email.pending`, `email.digestPending`, `email.failed`, `email.bounced`, `email.suppressed` | `failed = 0`, `pending` drains cleanly | `pending > 200` for >5m or `failed > 0` | SMTP relay outage, credential error (`535`), or hard bounce spike |
 | **AI Gateway** | `ai.inFlight`, `ai.expiredInFlight`, `ai.failed`, `ai.timeout`, `ai.budgetExceeded`, `ai.totalTokens`, `ai.estimatedCostMicros` | `expiredInFlight = 0` | `expiredInFlight > 0` or sudden spike in `timeout` / `failed` / `budgetExceeded` | Upstream LiteLLM/local LLM latency, outage, crashed in-flight request, or exhausted workspace monthly cap |
 
-### 8.2 Fault Isolation Guarantees (Zero Core Business Downtime)
+### 7.2 Fault Isolation Guarantees (Zero Core Business Downtime)
 
 During any combination of Draflow, SMTP, AI Gateway, or Retraced outages:
 - Core task CRUD, status transitions, comments, approvals, Nobita note CRUD, full-text search, MCP reads/writes, and SSE realtime **continue operating at 100% availability** because all external calls happen outside DB transactions.
 - Failed or throttled AI calls return deterministic `503 SERVICE_UNAVAILABLE` / `429 BUDGET_EXCEEDED` / `429 RATE_LIMITED` responses and never mutate source tasks, source notes, or `automation_rules`.
 
-### 8.3 Subsystem Fault Recovery Playbooks
+### 7.3 Subsystem Fault Recovery Playbooks
 
 1. **Draflow Outage / Callback Replay / Publication Drift**:
    - Pending `automation_deliveries` retry automatically once Draflow recovers; `(event_id, rule_id)` and `automation_receipts` enforce exactly-once side-effect application on callback replay.

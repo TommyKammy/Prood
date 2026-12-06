@@ -1,6 +1,7 @@
 export interface AutomationViewOptions {
   projectId: string;
   currentUserId: string | null;
+  locale?: string;
   t: (key: string, params?: Record<string, string | number>) => string;
 }
 
@@ -20,14 +21,23 @@ let featureModule: AutomationFeatureModule | null = null;
 let featurePromise: Promise<AutomationFeatureModule> | null = null;
 let controller: AutomationViewController | null = null;
 let controllerProjectId: string | null = null;
-let controllerObserver: MutationObserver | null = null;
+let controllerUserId: string | null = null;
+let controllerLocale: string | null = null;
 
 function disposeController(): void {
-  controllerObserver?.disconnect();
-  controllerObserver = null;
   controller?.destroy();
   controller = null;
   controllerProjectId = null;
+  controllerUserId = null;
+  controllerLocale = null;
+}
+
+/**
+ * Disposes the active Automation Studio controller explicitly (called on view
+ * switch, shell detach, and session reset).
+ */
+export function disposeAutomationView(): void {
+  disposeController();
 }
 
 /**
@@ -47,7 +57,8 @@ export async function ensureAutomationFeature(): Promise<void> {
 
 /**
  * Returns the retained Automation Studio element across shell re-renders
- * and disposes it automatically when removed from the document.
+ * when project, user, and locale are unchanged; recreates on changes so
+ * locale switches and session switches re-render cleanly.
  */
 export function renderAutomationView(
   options: AutomationViewOptions,
@@ -55,26 +66,19 @@ export function renderAutomationView(
   if (!featureModule) {
     throw new Error("Automation feature must be loaded before rendering");
   }
-  if (!controller || controllerProjectId !== options.projectId) {
+  const nextLocale = options.locale ?? options.t("automation.title");
+  if (
+    !controller ||
+    controllerProjectId !== options.projectId ||
+    controllerUserId !== options.currentUserId ||
+    controllerLocale !== nextLocale
+  ) {
     disposeController();
     controller = featureModule.createAutomationStudioView(options);
     controllerProjectId = options.projectId;
-    const element = controller.element;
-    if (document.body) {
-      controllerObserver = new MutationObserver(() => {
-        if (element.isConnected) return;
-        queueMicrotask(() => {
-          if (!element.isConnected && controller?.element === element) {
-            disposeController();
-          }
-        });
-      });
-      controllerObserver.observe(document.body, {
-        childList: true,
-        subtree: true,
-      });
-    }
-    return element;
+    controllerUserId = options.currentUserId;
+    controllerLocale = nextLocale;
+    return controller.element;
   }
   return controller.element;
 }

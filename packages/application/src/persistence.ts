@@ -2345,6 +2345,10 @@ export interface NotificationRepository {
     workspaceId: WorkspaceId,
     userId: UserId,
   ): Promise<UserNotificationPreferencesRecord | null>;
+  findPreferencesForUpdate?(
+    workspaceId: WorkspaceId,
+    userId: UserId,
+  ): Promise<UserNotificationPreferencesRecord | null>;
   upsertPreferences(
     input: UpsertNotificationPreferencesInput,
   ): Promise<UserNotificationPreferencesRecord>;
@@ -2398,6 +2402,10 @@ export interface NotificationRepository {
     nextAttemptAt: string;
     updatedAt: string;
   }): Promise<number>;
+  listDigestPendingUsersByWorkspace?(
+    workspaceId: WorkspaceId,
+    nowIso: string,
+  ): Promise<UserId[]>;
   deferLeasedToDigest(input: {
     ids: readonly EmailNotificationId[];
     leaseToken: string;

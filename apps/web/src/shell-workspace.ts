@@ -41,7 +41,10 @@ import {
   type TaskFilterState,
 } from "./api.js";
 import type { AuditViewerController } from "./audit-viewer.js";
-import type { renderAutomationView } from "./automation-view.js";
+import type {
+  disposeAutomationView,
+  renderAutomationView,
+} from "./automation-view.js";
 import type { renderDashboardView } from "./dashboard-view.js";
 import { alertBanner, el } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
@@ -359,6 +362,7 @@ export class ShellWorkspaceRuntime {
   private renderBoardFn: typeof renderBoardView | null = null;
   private renderDashboardFn: typeof renderDashboardView | null = null;
   private renderAutomationFn: typeof renderAutomationView | null = null;
+  private disposeAutomationFn: typeof disposeAutomationView | null = null;
   private renderKnowledgeFn: typeof import("./knowledge-view.js")["renderKnowledgeView"] | null =
     null;
   private renderTimelineFn: typeof renderTimelineView | null = null;
@@ -413,22 +417,22 @@ export class ShellWorkspaceRuntime {
     window.addEventListener(
       "popstate",
       () => this.applyRouteFromLocation(),
-      { signal },
+      { signal: controller.signal },
     );
     window.addEventListener(
       "keydown",
       (event) => this.handleGlobalKeydown(event as KeyboardEvent),
-      { signal },
+      { signal: controller.signal },
     );
     window.addEventListener(
       "prood:view-tabs-refresh",
       () => void this.reloadViewTabs(true),
-      { signal },
+      { signal: controller.signal },
     );
     window.addEventListener(
       "prood:preferences-refresh",
       () => void this.refreshUiPreferences(),
-      { signal },
+      { signal: controller.signal },
     );
     // The host-provided signal owns the element lifecycle; the local controller
     // only lets detach() release listeners when the element is disconnected.
@@ -443,6 +447,7 @@ export class ShellWorkspaceRuntime {
     this.listenersController = null;
     this.realtime?.close();
     this.disposeTaskPane();
+    this.disposeAutomationFn?.();
     this.searchPalette?.destroy();
     this.searchPalette = null;
     this.auditViewer?.destroy();
@@ -520,6 +525,7 @@ export class ShellWorkspaceRuntime {
     this.activeView = "list";
     this.clearWorkspaceScopedData();
     this.wbMod?.destroyWorkbenchView();
+    this.disposeAutomationFn?.();
     this.searchPalette?.destroy();
     this.searchPalette = null;
     this.auditViewer?.destroy();
@@ -920,6 +926,7 @@ export class ShellWorkspaceRuntime {
           main.appendChild(loadingEl(t));
           void this.ensureEmptyWorkspaceView();
         }
+        this.disposeAutomationFn?.();
         root.append(header, main);
         return;
       }
@@ -928,6 +935,9 @@ export class ShellWorkspaceRuntime {
       const activeProject =
         this.projects.find((project) => project.id === this.activeProjectId) ??
         null;
+      if (this.activeView !== "automation" || !activeProject) {
+        this.disposeAutomationFn?.();
+      }
 
       if (
         activeProject &&
@@ -1089,10 +1099,13 @@ export class ShellWorkspaceRuntime {
             this.renderAutomationFn({
               projectId: activeProject.id,
               currentUserId: user.id,
+              locale: this.host.i18n.getLocale(),
               t: (key, params) =>
                 this.host.i18n.t(key as MessageKey, params),
             }),
           );
+        } else {
+          this.disposeAutomationFn?.();
         }
       } else if (this.activeView === "dashboard") {
         if (activeProject && !this.renderDashboardFn) {
@@ -1672,6 +1685,7 @@ export class ShellWorkspaceRuntime {
       ]);
       await mod.ensureAutomationFeature();
       this.renderAutomationFn = mod.renderAutomationView;
+      this.disposeAutomationFn = mod.disposeAutomationView;
     });
   }
 

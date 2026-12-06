@@ -32,6 +32,8 @@ import {
   type EmailNotificationKind,
   type EmailSuppressionReason,
   type ProjectId,
+  type TaskApprovalId,
+  type TaskCommentId,
   type TaskPublicId,
   type UserId,
   type WorkspaceId,
@@ -170,7 +172,9 @@ function toDeliveryDto(
 }
 
 const SMTP_AUTH_FAILURE_CODES = new Set([530, 534, 535]);
-const SMTP_RECIPIENT_BOUNCE_CODES = new Set([550, 551, 553, 554]);
+const SMTP_RECIPIENT_BOUNCE_CODES = new Set([551, 553]);
+const SMTP_RECIPIENT_BOUNCE_MESSAGE_PATTERN =
+  /\b5\.1\.[1236]\b|user unknown|no such user|mailbox (?:unavailable|not found|does not exist)|recipient.*(?:rejected|unknown|invalid|not found)|does not exist/i;
 
 function classifySendError(error: unknown): {
   permanent: boolean;
@@ -226,7 +230,9 @@ function classifySendError(error: unknown): {
         Array.isArray(rec.rejected) && rec.rejected.length > 0;
       const isRecipientBounce =
         hasRejectedRecipients ||
-        SMTP_RECIPIENT_BOUNCE_CODES.has(rec.responseCode);
+        SMTP_RECIPIENT_BOUNCE_CODES.has(rec.responseCode) ||
+        (rec.responseCode === 550 &&
+          SMTP_RECIPIENT_BOUNCE_MESSAGE_PATTERN.test(message));
       return { permanent: true, recipientBounce: isRecipientBounce, message };
     }
     if (rec.permanent === true) {
@@ -408,6 +414,24 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
       if (!canReadProject(role)) {
         return { ok: false, reason: "project_hidden" };
       }
+      // Verify due_reminder freshness (suppress if task completed or dueOn moved)
+      if (item.kind === "due_reminder") {
+        if (task.completedAt !== null) {
+          return { ok: false, reason: "task_deleted" };
+        }
+        if (task.statusId !== null) {
+          const st = await repos.statuses.findById(task.statusId);
+          if (st?.category === "done") {
+            return { ok: false, reason: "task_deleted" };
+          }
+        }
+        if (
+          typeof payloadObj.dueOn === "string" &&
+          task.dueOn !== payloadObj.dueOn
+        ) {
+          return { ok: false, reason: "task_deleted" };
+        }
+      }
       taskTitle = task.title;
       const keyRow = await repos.issueKeys.findByTaskId(task.id);
       if (keyRow) {
@@ -425,6 +449,32 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
       );
       if (!canReadProject(role)) {
         return { ok: false, reason: "project_hidden" };
+      }
+    }
+
+    // Verify comment/approval freshness before sending delayed or digest emails
+    if (
+      (item.kind === "comment" || item.kind === "mention") &&
+      item.commentId &&
+      isValidEntityId("cmt", item.commentId)
+    ) {
+      const comment = await repos.taskComments.findById(
+        item.commentId as TaskCommentId,
+      );
+      if (!comment || comment.deletedAt !== null) {
+        return { ok: false, reason: "task_deleted" };
+      }
+    }
+    if (
+      item.kind === "approval_requested" &&
+      item.approvalId &&
+      isValidEntityId("apr", item.approvalId)
+    ) {
+      const approval = await repos.taskApprovals.findById(
+        item.approvalId as TaskApprovalId,
+      );
+      if (!approval || approval.status !== "pending") {
+        return { ok: false, reason: "task_deleted" };
       }
     }
 
@@ -472,7 +522,8 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
         return fail(401, "UNAUTHORIZED", "error.unauthorized");
       }
       const userId = actor.userId;
-      return trackedUow.run(async (repos) => {
+      const runRead = trackedUow.runReadOnly ?? trackedUow.run;
+      return runRead(async (repos) => {
         const membership = await repos.memberships.findByWorkspaceAndUser(
           workspaceId,
           userId,
@@ -564,10 +615,12 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const nowIso = deps.clock.now().toISOString();
-        const existing = await repos.notifications.findPreferences(
-          workspaceId,
-          userId,
-        );
+        const existing = repos.notifications.findPreferencesForUpdate
+          ? await repos.notifications.findPreferencesForUpdate(
+              workspaceId,
+              userId,
+            )
+          : await repos.notifications.findPreferences(workspaceId, userId);
         const base = existing
           ? toPreferencesDto(existing)
           : defaultPreferences(workspaceId, userId, nowIso);
@@ -611,7 +664,8 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
           updatedAt: nowIso,
         });
 
-        // Reconcile unleased queued notifications when deliveryMode or digestHour changes
+        // Reconcile unleased/expired-lease queued notifications regardless of
+        // intermediate transitions (e.g. digest -> off -> immediate/digest).
         if (saved.deliveryMode === "digest") {
           const wsSettings = await repos.workspaceSettings.findByWorkspaceId(
             workspaceId,
@@ -630,7 +684,10 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
             nextAttemptAt: nextDigestIso,
             updatedAt: nowIso,
           });
-          if (base.deliveryMode === "digest" && saved.digestHour !== base.digestHour) {
+          if (
+            saved.digestHour !== base.digestHour ||
+            base.deliveryMode !== "digest"
+          ) {
             await repos.notifications.reschedulePendingForUser({
               workspaceId,
               userId,
@@ -640,10 +697,7 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
               updatedAt: nowIso,
             });
           }
-        } else if (
-          saved.deliveryMode === "immediate" &&
-          base.deliveryMode === "digest"
-        ) {
+        } else if (saved.deliveryMode === "immediate") {
           await repos.notifications.reschedulePendingForUser({
             workspaceId,
             userId,
@@ -692,7 +746,8 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
         return fail(401, "UNAUTHORIZED", "error.unauthorized");
       }
       const userId = actor.userId;
-      return trackedUow.run(async (repos) => {
+      const runRead = trackedUow.runReadOnly ?? trackedUow.run;
+      return runRead(async (repos) => {
         const membership = await repos.memberships.findByWorkspaceAndUser(
           workspaceId,
           userId,
