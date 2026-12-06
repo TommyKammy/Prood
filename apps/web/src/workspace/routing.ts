@@ -39,6 +39,28 @@ export const PROJECT_VIEW_SET = new Set<ShellView>([
   "automation",
 ]);
 
+export const HEADER_NAV_VIEWS: readonly ShellView[] = [
+  "list",
+  "board",
+  "timeline",
+  "calendar",
+  "dashboard",
+  "notes",
+  "automation",
+];
+
+export const SIDEBAR_WORKBENCH_VIEWS: readonly ShellView[] = [
+  "home",
+  "my-tasks",
+  "inbox",
+  "trash",
+];
+
+export const SIDEBAR_UTILITY_VIEWS: readonly ShellView[] = [
+  "audit",
+  "settings",
+];
+
 export const isWorkbenchView = (
   view: ShellView,
 ): view is "home" | "my-tasks" | "inbox" | "trash" =>

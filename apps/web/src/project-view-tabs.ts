@@ -468,7 +468,7 @@ export function renderProjectViewTabs(
           "form",
           {
             id: "prood-view-tab-form",
-            cls: "prood-view-tab-form",
+            cls: "prood-view-tab-form prood-view-tab-popover",
             attrs: { "data-view-tab-form": true },
             on: {
               submit: (event) => {

@@ -24,6 +24,30 @@ export interface SearchPaletteCallbacks {
 
 type SearchEntityFilter = "all" | WorkspaceSearchEntityType;
 
+const MATCH_FIELD_RANK: Record<WorkspaceSearchMatchField, number> = {
+  exact_id: 0,
+  exact_key: 1,
+  title_exact: 2,
+  title_prefix: 3,
+  title_match: 4,
+  body_match: 5,
+};
+
+/**
+ * Sorts search matches so exact ID / exact issue-key hits always appear first
+ * while preserving the server's secondary ordering within each tier.
+ */
+export function sortSearchItems(
+  items: readonly WorkspaceSearchItemDto[],
+): WorkspaceSearchItemDto[] {
+  return [...items].sort((a, b) => {
+    const rankDiff =
+      (MATCH_FIELD_RANK[a.matchField] ?? 99) -
+      (MATCH_FIELD_RANK[b.matchField] ?? 99);
+    return rankDiff;
+  });
+}
+
 /**
  * Native modal cross-entity search palette triggered via button click or
  * Cmd/Ctrl+K. Searches tasks and knowledge notes through
@@ -368,9 +392,16 @@ export class SearchPaletteController {
       ...(projectId ? { projectId } : {}),
       limit: 20,
     });
-    if (seq !== this.searchSeq) return;
+    const latestCtx = this.callbacks.getContext();
+    if (
+      seq !== this.searchSeq ||
+      latestCtx.workspaceId !== workspaceId ||
+      (projectId !== undefined && latestCtx.activeProjectId !== projectId)
+    ) {
+      return;
+    }
     if (res.ok) {
-      this.items = res.data.items;
+      this.items = sortSearchItems(res.data.items);
       this.activeIndex = this.items.length > 0 ? 0 : -1;
       this.statusEl.textContent =
         this.items.length === 0 ? t("search.noResults") : "";
@@ -390,9 +421,19 @@ export class SearchPaletteController {
         ...(projectId ? { projectId } : {}),
         limit: 20,
       });
-      if (seq !== this.searchSeq) return;
+      const latestLegacyCtx = this.callbacks.getContext();
+      if (
+        seq !== this.searchSeq ||
+        latestLegacyCtx.workspaceId !== workspaceId ||
+        (projectId !== undefined &&
+          latestLegacyCtx.activeProjectId !== projectId)
+      ) {
+        return;
+      }
       if (legacy.ok) {
-        this.items = legacy.data.items.map((item) => this.toCrossItem(item));
+        this.items = sortSearchItems(
+          legacy.data.items.map((item) => this.toCrossItem(item)),
+        );
         this.activeIndex = this.items.length > 0 ? 0 : -1;
         this.statusEl.textContent =
           this.items.length === 0 ? t("search.noResults") : "";

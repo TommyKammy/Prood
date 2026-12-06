@@ -355,6 +355,7 @@ test("Stage 3 exit journey: IME-safe search, Nobita conflict/history, attachment
   await expect(
     tab2.locator(`[data-knowledge-note-id="${sharedNoteId}"]`),
   ).toBeVisible();
+  await expect(tab2.locator("[data-knowledge-save]")).toBeEnabled();
 
   const editorIme = await tab1.evaluate(() => {
     const editor = document.querySelector("nobita-editor") as unknown as {
@@ -411,6 +412,8 @@ test("Stage 3 exit journey: IME-safe search, Nobita conflict/history, attachment
   });
   await tab1.click("[data-knowledge-save]");
   await expect(tab1.locator("[data-knowledge-save-status]")).toContainText("v2");
+  await expect(tab2.locator("[data-knowledge-save-status]")).toContainText("v2");
+  await expect(tab2.locator("[data-knowledge-save]")).toBeEnabled();
 
   // Tab 2 holds stale v2 while the server advances to v3, then saves -> 409.
   await tab2.route(`**/api/v1/notes/${sharedNoteId}`, async (route) => {

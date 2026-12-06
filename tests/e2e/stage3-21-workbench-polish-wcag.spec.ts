@@ -835,6 +835,9 @@ test("Stage 3 PR 21: custom view tabs add/rename/reorder/default and viewer read
     await adminPage.reload();
     await expect(adminPage.locator("[data-project-view-tabs]")).toBeVisible();
     await expect(
+      adminPage.locator(`button[data-active-custom-tab="${secondId}"]`),
+    ).toBeVisible();
+    await expect(
       adminPage.locator("[data-nav-view='timeline']"),
     ).toHaveAttribute("aria-current", "page");
     expect(
