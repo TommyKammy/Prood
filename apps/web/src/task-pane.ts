@@ -992,6 +992,7 @@ export class TaskPaneController {
       cls: "prood-select",
       disabled: fieldsLocked,
       attrs: { "data-task-pane-section": true },
+      on: { focus: () => this.ensureSectionsLoaded() },
     });
     this.populateSectionSelect(section, task.sectionId);
     const status = el(

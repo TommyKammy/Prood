@@ -439,9 +439,13 @@ describe("Stage 4.5 PR 32: Task Detail overhaul", () => {
     });
     const remoteSec2 = "sec_00000000000000000000000010" as SectionId;
     const sectionsCache = new Map<ProjectId, ProjectSectionDto[]>();
+    let failSectionsLoad = true;
     let includeSecondSection = false;
     const loadSections = vi.fn(async (pid: ProjectId) => {
       if (pid !== otherPrjId) return [];
+      if (failSectionsLoad) {
+        throw new Error("Transient section fetch failure");
+      }
       const list: ProjectSectionDto[] = [
         {
           id: remoteSec,
@@ -578,7 +582,23 @@ describe("Stage 4.5 PR 32: Task Detail overhaul", () => {
       const sel = pane.element.querySelector<HTMLSelectElement>(
         "[data-task-pane-section]",
       );
+      expect(loadSections).toHaveBeenCalledTimes(1);
       expect(loadSections).toHaveBeenCalledWith(otherPrjId, false);
+      expect(sel?.options.length).toBe(2);
+      expect(sel?.options[1]?.textContent).toBe(remoteSec);
+    });
+
+    // Recovering from the failure lets focusing the selector retry without reopening.
+    failSectionsLoad = false;
+    pane.element
+      .querySelector<HTMLSelectElement>("[data-task-pane-section]")!
+      .dispatchEvent(new win.Event("focus") as unknown as Event);
+    await vi.waitFor(() => {
+      const sel = pane.element.querySelector<HTMLSelectElement>(
+        "[data-task-pane-section]",
+      );
+      expect(loadSections).toHaveBeenCalledTimes(2);
+      expect(loadSections).toHaveBeenLastCalledWith(otherPrjId, false);
       expect(sel?.options.length).toBe(2);
       expect(sel?.options[1]?.textContent).toBe("Remote Sprint");
       expect(sel?.value).toBe(remoteSec);

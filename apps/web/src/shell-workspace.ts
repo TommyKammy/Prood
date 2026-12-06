@@ -1775,16 +1775,19 @@ export class ShellWorkspaceRuntime {
         }
         const wsId = this.activeWorkspaceId;
         if (!wsId || !this.projects.some((item) => item.id === pid)) {
-          return [];
+          throw new Error("Project sections unavailable");
         }
         const res = await listProjectSections(pid);
         if (
           this.activeWorkspaceId !== wsId ||
-          !this.projects.some((item) => item.id === pid) ||
-          !res.ok ||
-          !Array.isArray(res.data?.sections)
+          !this.projects.some((item) => item.id === pid)
         ) {
-          return [];
+          throw new Error("Project context changed");
+        }
+        if (!res.ok || !Array.isArray(res.data?.sections)) {
+          throw new Error(
+            res.ok ? "Invalid sections response" : res.messageKey,
+          );
         }
         const sorted = [...res.data.sections].sort((a, b) =>
           a.sortOrder !== b.sortOrder
