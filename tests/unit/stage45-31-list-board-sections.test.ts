@@ -1,0 +1,533 @@
+import { Window } from "happy-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  ProjectDto,
+  ProjectSectionDto,
+  TaskDto,
+} from "@prood/contracts";
+import type {
+  ProjectId,
+  SectionId,
+  StatusId,
+  TaskPublicId,
+  UserId,
+  WorkspaceId,
+} from "@prood/domain";
+import { createI18n } from "../../apps/web/src/i18n/messages.js";
+import { shellEnMessages } from "../../apps/web/src/i18n/shell-en.js";
+import { shellJaMessages } from "../../apps/web/src/i18n/shell-ja.js";
+import { viewsEnMessages } from "../../apps/web/src/i18n/views-en.js";
+import { viewsJaMessages } from "../../apps/web/src/i18n/views-ja.js";
+import { renderBoardView } from "../../apps/web/src/task-board.js";
+import { renderTaskListView } from "../../apps/web/src/task-list.js";
+import {
+  handleWorkspaceKeydown,
+  type WorkspaceShortcutContext,
+} from "../../apps/web/src/workspace/shortcuts.js";
+import {
+  computeListDropNeighbors,
+  computeSectionReorderNeighbors,
+  groupTasksForView,
+  normalizeViewLayout,
+  sortTasksForView,
+} from "../../apps/web/src/workspace/task-view-model.js";
+
+const WS_ID = "wks_00000000000000000000000001" as WorkspaceId;
+const PRJ_ID = "prj_00000000000000000000000001" as ProjectId;
+const STS_TODO = "sts_00000000000000000000000001" as StatusId;
+const STS_DONE = "sts_00000000000000000000000002" as StatusId;
+const SEC_1 = "sec_00000000000000000000000001" as SectionId;
+const SEC_2 = "sec_00000000000000000000000002" as SectionId;
+const USR_1 = "usr_00000000000000000000000001" as UserId;
+const USR_2 = "usr_00000000000000000000000002" as UserId;
+
+function makeProject(myRole: ProjectDto["myRole"] = "member"): ProjectDto {
+  return {
+    id: PRJ_ID,
+    workspaceId: WS_ID,
+    kind: "general",
+    visibility: "workspace",
+    name: "Inbox Redesign",
+    description: "",
+    statuses: [
+      { id: STS_TODO, projectId: PRJ_ID, name: "Todo", category: "todo", position: 10 },
+      { id: STS_DONE, projectId: PRJ_ID, name: "Done", category: "done", position: 20 },
+    ],
+    devSettings: null,
+    myRole,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+  };
+}
+
+function makeSections(): ProjectSectionDto[] {
+  return [
+    {
+      id: SEC_1,
+      workspaceId: WS_ID,
+      projectId: PRJ_ID,
+      name: "Backlog",
+      sortOrder: "a0",
+      version: 1,
+      createdBy: USR_1,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    },
+    {
+      id: SEC_2,
+      workspaceId: WS_ID,
+      projectId: PRJ_ID,
+      name: "In Flight",
+      sortOrder: "a1",
+      version: 1,
+      createdBy: USR_1,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    },
+  ];
+}
+
+function makeTask(overrides: Partial<TaskDto> & { id: string; title: string }): TaskDto {
+  return {
+    workspaceId: WS_ID,
+    projectId: PRJ_ID,
+    effectiveProjectId: PRJ_ID,
+    parentTaskId: null,
+    statusId: STS_TODO,
+    sectionId: SEC_1,
+    issueKey: null,
+    branchName: null,
+    description: "",
+    assigneeId: USR_1,
+    assigneeDisplayName: "Alice",
+    createdBy: USR_1,
+    startOn: null,
+    dueOn: null,
+    completedAt: null,
+    position: 10,
+    sortOrder: "a0",
+    approvalStatus: null,
+    version: 1,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    ...overrides,
+    id: overrides.id as TaskPublicId,
+  };
+}
+
+function makeI18n(locale: "en" | "ja" = "en") {
+  return createI18n({
+    locale,
+    catalogs: {
+      en: { ...shellEnMessages, ...viewsEnMessages },
+      ja: { ...shellJaMessages, ...viewsJaMessages },
+    },
+  });
+}
+
+function setupDom() {
+  const win = new Window({ url: "http://127.0.0.1/" });
+  vi.stubGlobal("window", win);
+  vi.stubGlobal("document", win.document);
+  vi.stubGlobal("HTMLElement", win.HTMLElement);
+  vi.stubGlobal("Event", win.Event);
+  vi.stubGlobal("KeyboardEvent", win.KeyboardEvent);
+  return win;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("Stage 4.5 PR 31: task-view-model", () => {
+  it("normalizes view layouts and sorts/groups tasks across all axes", () => {
+    const project = makeProject();
+    const sections = makeSections();
+    const i18n = makeI18n("en");
+    const t1 = makeTask({
+      id: "tsk_00000000000000000000000001",
+      title: "Zeta",
+      sectionId: SEC_1,
+      statusId: STS_TODO,
+      assigneeId: USR_2,
+      assigneeDisplayName: "Bob",
+      dueOn: "2026-12-10",
+      sortOrder: "a0",
+    });
+    const t2 = makeTask({
+      id: "tsk_00000000000000000000000002",
+      title: "Alpha",
+      sectionId: SEC_2,
+      statusId: STS_DONE,
+      assigneeId: null,
+      assigneeDisplayName: null,
+      dueOn: "2026-12-07",
+      sortOrder: "a1",
+    });
+
+    expect(normalizeViewLayout(undefined, "section").groupBy).toBe("section");
+    expect(
+      sortTasksForView([t1, t2], project, "title", "asc").map((t) => t.title),
+    ).toEqual(["Alpha", "Zeta"]);
+    expect(
+      sortTasksForView([t1, t2], project, "due", "asc").map((t) => t.id),
+    ).toEqual([t2.id, t1.id]);
+
+    expect(
+      groupTasksForView([t1, t2], project, sections, normalizeViewLayout({ groupBy: "section" }), i18n)
+        .map((g) => [g.key, g.tasks.length]),
+    ).toEqual([
+      [SEC_1, 1],
+      [SEC_2, 1],
+      ["none", 0],
+    ]);
+
+    expect(
+      groupTasksForView([t1, t2], project, sections, normalizeViewLayout({ groupBy: "status" }), i18n)
+        .map((g) => [g.key, g.tasks.length]),
+    ).toEqual([
+      [STS_TODO, 1],
+      [STS_DONE, 1],
+    ]);
+
+    expect(
+      groupTasksForView([t1, t2], project, sections, normalizeViewLayout({ groupBy: "assignee" }), i18n)
+        .map((g) => g.label),
+    ).toContain("Bob");
+
+    expect(
+      groupTasksForView(
+        [t1, t2],
+        project,
+        sections,
+        normalizeViewLayout({ groupBy: "due", showEmptyGroups: false }),
+        i18n,
+        "2026-12-07",
+      ).map((g) => [g.key, g.tasks.length]),
+    ).toEqual([
+      ["today", 1],
+      ["next_7_days", 1],
+    ]);
+
+    expect(
+      groupTasksForView([t1, t2], project, sections, normalizeViewLayout({ groupBy: "none" }), i18n)
+        .map((g) => g.tasks.length),
+    ).toEqual([2]);
+
+    expect(
+      computeListDropNeighbors([t1, t2], t2.id, t1.id, "before"),
+    ).toEqual({ beforeTaskId: null, afterTaskId: t1.id });
+    expect(computeSectionReorderNeighbors(sections, SEC_2, "up")).toEqual({
+      beforeSectionId: null,
+      afterSectionId: SEC_1,
+    });
+  });
+});
+
+describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
+  it("preserves exact rest-state title and assignee text while supporting sections, inline edits, subtasks, D&D, and bulk actions", async () => {
+    const win = setupDom();
+    const project = makeProject("member");
+    const sections = makeSections();
+    const parent = makeTask({
+      id: "tsk_00000000000000000000000001",
+      title: "General task alpha",
+      sectionId: SEC_1,
+      assigneeId: USR_1,
+      assigneeDisplayName: "Alice",
+      sortOrder: "a0",
+    });
+    const second = makeTask({
+      id: "tsk_00000000000000000000000002",
+      title: "General task beta",
+      sectionId: SEC_2,
+      assigneeId: null,
+      assigneeDisplayName: null,
+      sortOrder: "a1",
+    });
+    const subtask = makeTask({
+      id: "tsk_00000000000000000000000003",
+      title: "Child item",
+      parentTaskId: parent.id,
+      sectionId: SEC_1,
+      sortOrder: "a2",
+    });
+
+    const requests: Array<{ url: string; method: string; body: unknown }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        requests.push({ url, method, body });
+        if (url.includes("/members")) {
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              projectId: PRJ_ID,
+              members: [
+                {
+                  userId: USR_1,
+                  displayName: "Alice",
+                  email: "alice@example.com",
+                  projectRole: "member",
+                  workspaceRole: "member",
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.includes("/tasks/bulk")) {
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              tasks: [{ ...parent, sectionId: SEC_2, version: 2 }],
+              deletedTaskIds: [],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/reorder")) {
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              task: { ...parent, sectionId: SEC_2, version: 2 },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.includes("/sections") && method === "POST") {
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              section: {
+                id: "sec_00000000000000000000000003",
+                workspaceId: WS_ID,
+                projectId: PRJ_ID,
+                name: "Review",
+                sortOrder: "a2",
+                version: 1,
+                createdBy: USR_1,
+                createdAt: "2026-12-01T00:00:00.000Z",
+                updatedAt: "2026-12-01T00:00:00.000Z",
+              },
+            }),
+            { status: 201, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.includes(`/tasks/${parent.id}`) && method === "PATCH") {
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              task: { ...parent, completedAt: "2026-12-07T00:00:00.000Z", version: 2 },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ contractVersion: 1, task: subtask }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+
+    const onRefresh = vi.fn();
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+
+    const view = renderTaskListView({
+      project,
+      tasks: [parent, second, subtask],
+      sections,
+      i18n: makeI18n("en"),
+      draftTitle: "",
+      draftStatusId: STS_TODO,
+      creating: false,
+      createError: "",
+      createNotice: "",
+      loadError: "",
+      highlightedTaskId: null,
+      selectedTaskId: null,
+      onRefresh,
+      onDraftChange: () => {},
+      onSubmitCreate: () => {},
+    });
+    mount.replaceChildren(view);
+
+    // Contract check: [data-task-row] th text & [data-task-assignee] text are clean at rest
+    expect(
+      mount.querySelector(`[data-task-row="${parent.id}"] th`)?.textContent?.trim(),
+    ).toBe("General task alpha");
+    expect(
+      mount.querySelector(`[data-task-row="${parent.id}"] [data-task-assignee]`)?.textContent?.trim(),
+    ).toBe("Alice");
+    expect(
+      mount.querySelector(`[data-task-row="${second.id}"] [data-task-assignee]`)?.textContent?.trim(),
+    ).toBe("—");
+    expect(mount.querySelectorAll("[data-section-header]").length).toBe(3);
+
+    // Inline completion toggle sends PATCH
+    const completeBtn = mount.querySelector<HTMLButtonElement>(
+      `[data-task-complete-toggle="${parent.id}"]`,
+    );
+    completeBtn?.click();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(
+      requests.some(
+        (r) => r.method === "PATCH" && r.url.endsWith(`/tasks/${parent.id}`),
+      ),
+    ).toBe(true);
+
+    // Select checkbox shows bulk action bar & triggers bulk edit
+    const cb = mount.querySelector<HTMLInputElement>(
+      `[data-task-select="${parent.id}"]`,
+    );
+    expect(cb).not.toBeNull();
+    cb!.checked = true;
+    cb!.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(mount.querySelector("[data-bulk-bar]")).not.toBeNull();
+
+    const bulkComplete = mount.querySelector<HTMLButtonElement>("[data-bulk-complete]");
+    bulkComplete?.click();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(
+      requests.some((r) => r.method === "POST" && r.url.endsWith("/tasks/bulk")),
+    ).toBe(true);
+
+    // Row drag/drop across section groups calls atomic reorder with target sectionId
+    const srcRow = mount.querySelector<HTMLElement>(`[data-task-row="${parent.id}"]`);
+    const dstSection = mount.querySelector<HTMLElement>(`[data-section-header="${SEC_2}"]`);
+    expect(srcRow?.getAttribute("draggable")).toBe("true");
+    srcRow?.dispatchEvent(new Event("dragstart", { bubbles: true }));
+    dstSection?.dispatchEvent(new Event("dragover", { bubbles: true, cancelable: true }));
+    dstSection?.dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    const reorderCall = requests.find(
+      (r) => r.method === "POST" && r.url.endsWith(`/tasks/${parent.id}/reorder`),
+    );
+    expect(reorderCall?.body).toMatchObject({ sectionId: SEC_2 });
+
+    // UI-01 authority clearing: re-rendering as viewer hides write controls & clears bulk selection
+    const viewerView = renderTaskListView({
+      project: makeProject("viewer"),
+      tasks: [parent, second],
+      sections,
+      i18n: makeI18n("en"),
+      draftTitle: "",
+      draftStatusId: STS_TODO,
+      creating: false,
+      createError: "",
+      createNotice: "",
+      loadError: "",
+      highlightedTaskId: null,
+      selectedTaskId: null,
+      onRefresh,
+      onDraftChange: () => {},
+      onSubmitCreate: () => {},
+    });
+    expect(viewerView.querySelector("[data-bulk-bar]")).toBeNull();
+    expect(viewerView.querySelector("[data-task-select]")).toBeNull();
+    expect(viewerView.querySelector("[data-add-section-btn]")).toBeNull();
+    expect(viewerView.querySelector("[data-readonly-notice]")).not.toBeNull();
+  });
+
+  it("defaults Board view to section columns when sections exist and falls back to status columns otherwise", () => {
+    setupDom();
+    const sections = makeSections();
+    const t1 = makeTask({
+      id: "tsk_00000000000000000000000001",
+      title: "Board task",
+      sectionId: SEC_1,
+      statusId: STS_TODO,
+    });
+
+    const secBoard = renderBoardView({
+      project: makeProject("member"),
+      tasks: [t1],
+      sections,
+      i18n: makeI18n("en"),
+      selectedTaskId: null,
+      onSelectTask: () => {},
+      onRefresh: () => {},
+    });
+    expect(
+      secBoard.querySelector(`[data-board-column="${SEC_1}"]`),
+    ).not.toBeNull();
+    expect(
+      secBoard.querySelector(`[data-board-column="${STS_TODO}"]`),
+    ).toBeNull();
+
+    const statusBoard = renderBoardView({
+      project: makeProject("member"),
+      tasks: [t1],
+      sections: [],
+      i18n: makeI18n("en"),
+      selectedTaskId: null,
+      onSelectTask: () => {},
+      onRefresh: () => {},
+    });
+    expect(
+      statusBoard.querySelector(`[data-board-column="${STS_TODO}"]`),
+    ).not.toBeNull();
+  });
+});
+
+describe("Stage 4.5 PR 31: Shortcuts & i18n parity", () => {
+  it("opens shortcuts on '?' while ignoring editable inputs and IME composition", () => {
+    const win = setupDom();
+    const openShortcuts = vi.fn();
+    const ctx: WorkspaceShortcutContext = {
+      isAuthenticated: true,
+      isSpecialRoute: false,
+      hasActiveWorkspace: true,
+      hasVisibleTaskPane: false,
+      hasTaskPane: false,
+      activeTaskId: null,
+      getNavigableTasks: () => [],
+      openSearch: vi.fn(),
+      openShortcuts,
+      closeTaskPane: vi.fn(),
+      switchView: vi.fn(),
+      moveTaskSelection: vi.fn(),
+      openTaskPane: vi.fn(),
+    };
+
+    const keyEv = new win.KeyboardEvent("keydown", { key: "?" });
+    handleWorkspaceKeydown(keyEv as unknown as KeyboardEvent, ctx);
+    expect(openShortcuts).toHaveBeenCalledTimes(1);
+
+    const imeEv = new win.KeyboardEvent("keydown", { key: "?", isComposing: true });
+    handleWorkspaceKeydown(imeEv as unknown as KeyboardEvent, ctx);
+    expect(openShortcuts).toHaveBeenCalledTimes(1);
+  });
+
+  it("provides distinct non-empty JA translations for all PR 31 keys and aligned view catalogs", () => {
+    expect(Object.keys(viewsJaMessages).sort()).toEqual(
+      Object.keys(viewsEnMessages).sort(),
+    );
+    const pr31Prefixes = [
+      "sections.",
+      "list.",
+      "bulk.",
+      "shortcuts.",
+      "filter.section",
+      "filter.excludeSubtasksChip",
+      "board.groupByLabel",
+      "board.column.add",
+      "board.column.rename",
+      "board.column.delete",
+      "board.card.moveSection",
+      "taskPane.subtaskPlaceholder",
+      "taskPane.addSubtaskSubmit",
+    ];
+    for (const key of Object.keys(viewsEnMessages) as Array<keyof typeof viewsEnMessages>) {
+      expect(viewsJaMessages[key]).toBeTruthy();
+      if (pr31Prefixes.some((prefix) => key.startsWith(prefix))) {
+        expect(viewsJaMessages[key]).not.toBe(viewsEnMessages[key]);
+      }
+    }
+  });
+});

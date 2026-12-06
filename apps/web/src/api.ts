@@ -34,7 +34,9 @@ export type ApiCallResult<T> =
  */
 export interface TaskFilterState {
   status: string;
+  section?: string;
   assignee: string;
+  createdBy?: string;
   dueBucket: string;
   completion: "all" | "incomplete" | "completed";
   includeSubtasks: boolean;
@@ -92,7 +94,9 @@ export const listProjectTasks = (
   const q = new URLSearchParams();
   if (filter) {
     if (filter.status !== "") q.set("status", filter.status);
+    if (filter.section) q.set("section", filter.section);
     if (filter.assignee !== "") q.set("assignee", filter.assignee);
+    if (filter.createdBy) q.set("createdBy", filter.createdBy);
     if (filter.dueBucket !== "") q.set("dueBucket", filter.dueBucket);
     if (filter.completion !== "all") q.set("completion", filter.completion);
     if (!filter.includeSubtasks) q.set("includeSubtasks", "false");

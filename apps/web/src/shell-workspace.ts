@@ -2,6 +2,8 @@ import type {
   MeResponse,
   ProjectDevSettingsResponse,
   ProjectDto,
+  ProjectSectionDto,
+  ProjectViewLayoutDto,
   ProjectViewTabDto,
   TaskDto,
   UpdateUserUiPreferencesRequest,
@@ -19,6 +21,7 @@ import {
   type ProjectViewKind,
   type ProjectViewTabId,
   type ProjectVisibility,
+  type SectionId,
   type StatusId,
   type SupportedUiLocale,
   type TaskPublicId,
@@ -77,6 +80,7 @@ import type { ShellView } from "./shell-views.js";
 import type { ProodShellElement } from "./shell.js";
 import type { renderBoardView } from "./task-board.js";
 import type { renderTaskListView } from "./task-list.js";
+import { listProjectSections } from "./task-api.js";
 import type { TaskPaneController } from "./task-pane.js";
 import { DEFAULT_THEME, getTheme, setTheme, toggleTheme } from "./theme.js";
 import type { renderTimelineView } from "./timeline-view.js";
@@ -155,6 +159,10 @@ export class ShellWorkspaceRuntime {
   private projects: ProjectDto[] = [];
   private workspaceSettings: WorkspaceSettingsDto | null = null;
   private tasks: TaskDto[] = [];
+  private sections: ProjectSectionDto[] = [];
+  private activeViewLayout: ProjectViewLayoutDto = {};
+  private shortcutsDialogEl: HTMLDialogElement | null = null;
+  private shortcutsBackdropPointerDown = false;
   private activeDevSettings: ProjectDevSettingsResponse | null = null;
   private loadingWorkspace = false;
   private workspaceLoadError = "";
@@ -260,7 +268,9 @@ export class ShellWorkspaceRuntime {
       onTaskChange: (event) => {
         this.taskPane?.handleRealtimeEvent(event);
         if (
-          event.eventType.indexOf("task.approval.") === 0 &&
+          (event.eventType.indexOf("task.approval.") === 0 ||
+            event.eventType.indexOf("project.section.") === 0 ||
+            event.eventType.indexOf("section.") === 0) &&
           this.activeProjectId &&
           (this.activeView === "list" || this.activeView === "board")
         ) {
@@ -936,6 +946,12 @@ export class ShellWorkspaceRuntime {
               i18n: this.host.i18n,
               loadError: this.taskLoadError,
               selectedTaskId: this.activeTaskId,
+              sections: this.sections,
+              layout: this.activeViewLayout,
+              onLayoutChange: (layout) => void this.handleViewLayoutChange(layout),
+              onQuickAddTask: (title, statusId, sectionId) =>
+                void this.handleCreateTask(title, statusId, sectionId),
+              onOpenShortcuts: () => this.openShortcutsDialog(),
               onSelectTask: (taskId) => void this.openTaskPane(taskId),
               onRefresh: () => {
                 if (this.activeProjectId) {
@@ -1050,6 +1066,17 @@ export class ShellWorkspaceRuntime {
               highlightedTaskId: this.highlightedTaskId,
               filters: this.taskFilters,
               selectedTaskId: this.activeTaskId,
+              sections: this.sections,
+              layout: this.activeViewLayout,
+              onLayoutChange: (layout) => void this.handleViewLayoutChange(layout),
+              onRefresh: () => {
+                if (this.activeProjectId) {
+                  void this.loadProjectData(this.activeProjectId);
+                }
+              },
+              onSubmitCreateInSection: (title, statusId, sectionId) =>
+                void this.handleCreateTask(title, statusId, sectionId),
+              onOpenShortcuts: () => this.openShortcutsDialog(),
               onFiltersChange: (filters) => this.setTaskFilters(filters),
               onResetFilters: () =>
                 this.setTaskFilters({ ...DEFAULT_TASK_FILTERS }),
@@ -1381,6 +1408,7 @@ export class ShellWorkspaceRuntime {
       activeTaskId: this.activeTaskId,
       getNavigableTasks: () => this.getNavigableTasks(),
       openSearch: () => void this.openSearch(),
+      openShortcuts: () => this.openShortcutsDialog(),
       closeTaskPane: () => this.closeTaskPane(),
       switchView: (view) => this.switchView(view),
       moveTaskSelection: (delta) => this.moveTaskSelection(delta),
@@ -2087,6 +2115,8 @@ export class ShellWorkspaceRuntime {
     this.viewTabMakeDefault = false;
     this.renamingViewTabId = null;
     this.renameViewTabDraft = "";
+    this.sections = [];
+    this.activeViewLayout = {};
   }
 
   private buildAuthoritySnapshot(): AuthoritySnapshot | null {
@@ -2130,6 +2160,7 @@ export class ShellWorkspaceRuntime {
     this.viewTabSubmitting = false;
     this.searchPalette?.reset();
     this.inviteDialog?.reset();
+    this.closeShortcutsDialog();
     this.disposeTaskPane();
   }
 
@@ -2194,6 +2225,8 @@ export class ShellWorkspaceRuntime {
     this.projects = [];
     this.workspaceSettings = null;
     this.tasks = [];
+    this.sections = [];
+    this.activeViewLayout = {};
     this.activeDevSettings = null;
     this.loadingWorkspace = false;
     this.workspaceLoadError = "";
@@ -2227,6 +2260,9 @@ export class ShellWorkspaceRuntime {
     this.searchPalette = null;
     this.inviteDialog?.destroy();
     this.inviteDialog = null;
+    this.closeShortcutsDialog();
+    this.shortcutsDialogEl?.remove();
+    this.shortcutsDialogEl = null;
   }
 
   private applyRouteFromLocation(): void {
@@ -2453,18 +2489,35 @@ export class ShellWorkspaceRuntime {
       this.viewTabsError = "";
     }
 
-    const [tasksRes, devRes, tabsRes] = await Promise.all([
+    const [tasksRes, devRes, tabsRes, sectionsRes] = await Promise.all([
       listProjectTasks(projectId, useFilter ? this.taskFilters : undefined),
       getProjectDevSettings(projectId),
       needsViewTabs
         ? listProjectViewTabs(projectId)
         : Promise.resolve(null),
+      listProjectSections(projectId),
     ]);
     if (
       !this.guard.isCurrent(token) ||
       this.activeProjectId !== projectId
     ) {
       return;
+    }
+
+    if (sectionsRes.ok && Array.isArray(sectionsRes.data?.sections)) {
+      this.sections = [...sectionsRes.data.sections].sort((a, b) =>
+        a.sortOrder !== b.sortOrder
+          ? a.sortOrder < b.sortOrder
+            ? -1
+            : 1
+          : a.id < b.id
+            ? -1
+            : a.id > b.id
+              ? 1
+              : 0,
+      );
+    } else {
+      this.sections = [];
     }
 
     let shouldReload = false;
@@ -2495,6 +2548,7 @@ export class ShellWorkspaceRuntime {
           }
         } else {
           const nextFilters = viewTabFiltersToTaskFilters(matchedTab.filters);
+          this.activeViewLayout = matchedTab.layout ? { ...matchedTab.layout } : {};
           if (
             this.activeView !== matchedTab.viewKind ||
             !sameTaskFilters(this.taskFilters, nextFilters)
@@ -2574,6 +2628,7 @@ export class ShellWorkspaceRuntime {
         this.defaultAppliedForProject = projectId;
         this.activeView = defaultTab.viewKind;
         this.taskFilters = viewTabFiltersToTaskFilters(defaultTab.filters);
+        this.activeViewLayout = defaultTab.layout ? { ...defaultTab.layout } : {};
         this.activeCustomViewTabId = defaultTab.id;
         this.syncUrlState();
         this.render();
@@ -2676,6 +2731,7 @@ export class ShellWorkspaceRuntime {
     this.guard.bumpOp("noteNavigation");
     this.activeView = view;
     this.activeCustomViewTabId = null;
+    this.activeViewLayout = {};
     this.allowDefaultViewTab = false;
     this.clearFeedback();
     this.syncUrlState();
@@ -2709,6 +2765,7 @@ export class ShellWorkspaceRuntime {
     this.guard.bumpOp("noteNavigation");
     this.activeView = kind;
     this.activeCustomViewTabId = null;
+    this.activeViewLayout = {};
     this.allowDefaultViewTab = false;
     this.clearFeedback();
     this.syncUrlState();
@@ -2724,6 +2781,7 @@ export class ShellWorkspaceRuntime {
     this.guard.bumpOp("noteNavigation");
     this.activeView = tab.viewKind;
     this.taskFilters = viewTabFiltersToTaskFilters(tab.filters);
+    this.activeViewLayout = tab.layout ? { ...tab.layout } : {};
     this.activeCustomViewTabId = tab.id;
     this.allowDefaultViewTab = false;
     this.routeExplicitView = true;
@@ -2755,6 +2813,11 @@ export class ShellWorkspaceRuntime {
       ...(this.viewTabSaveFilters &&
       viewKindSupportsFilters(this.viewTabKindDraft)
         ? { filters: taskFiltersToViewTabFilters(this.taskFilters) }
+        : {}),
+      ...((this.viewTabKindDraft === "list" ||
+        this.viewTabKindDraft === "board") &&
+      Object.keys(this.activeViewLayout).length > 0
+        ? { layout: this.activeViewLayout }
         : {}),
       isDefault: this.viewTabMakeDefault,
       idempotencyKey,
@@ -2951,6 +3014,7 @@ export class ShellWorkspaceRuntime {
           }
         } else {
           const nextFilters = viewTabFiltersToTaskFilters(activeTab.filters);
+          this.activeViewLayout = activeTab.layout ? { ...activeTab.layout } : {};
           if (
             this.activeView !== activeTab.viewKind ||
             !sameTaskFilters(this.taskFilters, nextFilters)
@@ -3100,6 +3164,7 @@ export class ShellWorkspaceRuntime {
   private async handleCreateTask(
     title: string,
     statusId: StatusId | null,
+    sectionId?: SectionId | null,
   ): Promise<void> {
     const workspaceId = this.activeWorkspaceId;
     const projectId = this.activeProjectId;
@@ -3114,6 +3179,7 @@ export class ShellWorkspaceRuntime {
     const res = await createTask(projectId, {
       title: title.trim(),
       ...(statusId ? { statusId } : {}),
+      ...(sectionId ? { sectionId } : {}),
     });
     if (
       !this.guard.isCurrent(token) ||
@@ -3232,6 +3298,119 @@ export class ShellWorkspaceRuntime {
           })
         : this.host.i18n.t("settings.saved");
     await this.loadWorkspaceData(workspaceId);
+  }
+
+  private async handleViewLayoutChange(
+    nextLayout: ProjectViewLayoutDto,
+  ): Promise<void> {
+    this.activeViewLayout = nextLayout;
+    this.render();
+    const workspaceId = this.activeWorkspaceId;
+    const projectId = this.activeProjectId;
+    const tabId = this.activeCustomViewTabId;
+    if (!workspaceId || !projectId || !tabId) return;
+    const project = this.projects.find((item) => item.id === projectId);
+    if (!project || project.myRole === "viewer") return;
+    const tab = this.viewTabs.find((item) => item.id === tabId);
+    if (!tab) return;
+    const token = this.guard.begin("viewTabMutation", "authority");
+    const res = await updateProjectViewTab(projectId, tab.id, {
+      layout: nextLayout,
+      expectedVersion: tab.version,
+    });
+    if (
+      !this.guard.isCurrent(token) ||
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeProjectId !== projectId
+    ) {
+      return;
+    }
+    if (res.ok) {
+      this.viewTabs = sortViewTabs(
+        this.viewTabs.map((item) =>
+          item.id === res.data.tab.id ? res.data.tab : item,
+        ),
+      );
+    } else if (res.status === 409) {
+      await this.reloadViewTabs(true);
+    }
+  }
+
+  private closeShortcutsDialog(): void {
+    if (this.shortcutsDialogEl?.open) {
+      this.shortcutsDialogEl.close();
+    }
+  }
+
+  private openShortcutsDialog(): void {
+    if (
+      typeof document === "undefined" ||
+      this.host.authState !== "authenticated" ||
+      this.isSpecialRoute() ||
+      !this.activeWorkspaceId
+    ) {
+      return;
+    }
+    const t = this.host.i18n.t;
+    if (!this.shortcutsDialogEl) {
+      const dialog = document.createElement("dialog");
+      dialog.className = "prood-shortcuts-dialog";
+      dialog.setAttribute("closedby", "any");
+      dialog.setAttribute("data-shortcuts-dialog", "true");
+      dialog.addEventListener("pointerdown", (event) => {
+        this.shortcutsBackdropPointerDown = event.target === dialog;
+      });
+      dialog.addEventListener("click", (event) => {
+        if (this.shortcutsBackdropPointerDown && event.target === dialog) {
+          dialog.close();
+        }
+        this.shortcutsBackdropPointerDown = false;
+      });
+      this.shortcutsDialogEl = dialog;
+      this.host.appendChild(dialog);
+    }
+    const dialog = this.shortcutsDialogEl;
+    if (dialog.parentNode !== this.host) {
+      this.host.appendChild(dialog);
+    }
+    dialog.setAttribute("aria-label", t("shortcuts.title"));
+    const rows: Array<[string, MessageKey]> = [
+      ["/ / ⌘K", "shortcuts.search"],
+      ["L", "shortcuts.list"],
+      ["B", "shortcuts.board"],
+      ["D", "shortcuts.dashboard"],
+      ["J / K", "shortcuts.moveSelection"],
+      ["Enter", "shortcuts.openTask"],
+      ["Esc", "shortcuts.closePane"],
+      ["?", "shortcuts.help"],
+    ];
+    dialog.replaceChildren(
+      el(
+        "header",
+        { cls: "prood-shortcuts-head" },
+        el("h2", { cls: "prood-view-subtitle", text: t("shortcuts.title") }),
+        el("button", {
+          type: "button",
+          cls: "prood-btn-secondary prood-btn-compact",
+          attrs: { "data-shortcuts-close": true },
+          text: t("shortcuts.close"),
+          on: { click: () => dialog.close() },
+        }),
+      ),
+      el(
+        "dl",
+        { cls: "prood-shortcuts-list" },
+        ...rows.flatMap(([kbd, labelKey]) => [
+          el("dt", {}, el("kbd", { cls: "prood-kbd", text: kbd })),
+          el("dd", { text: t(labelKey) }),
+        ]),
+      ),
+    );
+    dialog.returnValue = "";
+    if (!dialog.open) {
+      if (typeof dialog.showModal === "function") dialog.showModal();
+      else dialog.setAttribute("open", "");
+    }
   }
 
   private routeKind(): "consent" | "invite" | "" {

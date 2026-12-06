@@ -1,11 +1,16 @@
 import type {
   ApiErrorResponse,
+  BulkTaskEditRequest,
+  BulkTaskEditResponse,
   CopyTaskRequest,
   CreateDueChangeRequestBody,
+  CreateProjectSectionRequest,
   CreateTaskCommentRequest,
   CreateTaskDependencyRequest,
   DecideTaskApprovalRequest,
   DeleteAttachmentResponse,
+  DeleteProjectSectionRequest,
+  DeleteProjectSectionResponse,
   DeleteTaskDependencyResponse,
   DeleteTaskResponse,
   DueChangeRequestResponse,
@@ -14,6 +19,9 @@ import type {
   MoveTaskRequest,
   ProjectMemberDto,
   ProjectMemberListResponse,
+  ProjectSectionListResponse,
+  ProjectSectionResponse,
+  ReorderProjectSectionRequest,
   ReorderTaskRequest,
   RequestTaskApprovalRequest,
   TaskActivityResponse,
@@ -24,6 +32,7 @@ import type {
   TaskDependenciesResponse,
   TaskDependencyResponse,
   TaskResponse,
+  UpdateProjectSectionRequest,
   UpdateTaskCommentRequest,
   UpdateTaskRequest,
   UploadAttachmentResponse,
@@ -33,6 +42,7 @@ import type {
   AttachmentId,
   AttachmentOwnerType,
   ProjectId,
+  SectionId,
   TaskApprovalId,
   TaskCommentId,
   TaskDependencyId,
@@ -66,6 +76,64 @@ export const copyTask = (taskId: TaskPublicId, body: CopyTaskRequest = {}) =>
 
 export const deleteTask = (taskId: TaskPublicId) =>
   apiRequest<DeleteTaskResponse>(taskPath(taskId), "DELETE");
+
+export const listProjectSections = (projectId: ProjectId) =>
+  apiRequest<ProjectSectionListResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/sections`,
+  );
+
+export const createProjectSection = (
+  projectId: ProjectId,
+  body: CreateProjectSectionRequest,
+) =>
+  apiRequest<ProjectSectionResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/sections`,
+    "POST",
+    body,
+  );
+
+export const updateProjectSection = (
+  projectId: ProjectId,
+  sectionId: SectionId,
+  body: UpdateProjectSectionRequest,
+) =>
+  apiRequest<ProjectSectionResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/sections/${encodeURIComponent(sectionId)}`,
+    "PATCH",
+    body,
+  );
+
+export const reorderProjectSection = (
+  projectId: ProjectId,
+  sectionId: SectionId,
+  body: ReorderProjectSectionRequest,
+) =>
+  apiRequest<ProjectSectionResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/sections/${encodeURIComponent(sectionId)}/reorder`,
+    "POST",
+    body,
+  );
+
+export const deleteProjectSection = (
+  projectId: ProjectId,
+  sectionId: SectionId,
+  body?: DeleteProjectSectionRequest,
+) =>
+  apiRequest<DeleteProjectSectionResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/sections/${encodeURIComponent(sectionId)}`,
+    "DELETE",
+    body,
+  );
+
+export const bulkEditProjectTasks = (
+  projectId: ProjectId,
+  body: BulkTaskEditRequest,
+) =>
+  apiRequest<BulkTaskEditResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/tasks/bulk`,
+    "POST",
+    body,
+  );
 
 export const listTaskComments = (taskId: TaskPublicId) =>
   apiRequest<TaskCommentListResponse>(`${taskPath(taskId)}/comments`);

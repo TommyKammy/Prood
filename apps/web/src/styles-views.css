@@ -2713,3 +2713,271 @@ dialog.prood-invite-dialog::backdrop {
   border-radius: var(--prood-radius-md);
   background: var(--prood-success-bg);
 }
+
+/* PR 31: Section-aware List & Board Overhaul + Shortcuts Dialog */
+.prood-list-toolbar,
+.prood-board-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin-block: 0.5rem 0.75rem;
+}
+
+.prood-toolbar-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.prood-columns-popover-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.prood-columns-popover {
+  position: absolute;
+  top: calc(100% + 0.25rem);
+  inset-inline-start: 0;
+  z-index: 20;
+  min-width: 11rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--prood-border-strong);
+  border-radius: var(--prood-radius-md);
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  box-shadow: 0 8px 24px var(--prood-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.prood-columns-popover[hidden] {
+  display: none;
+}
+
+.prood-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  color: var(--prood-fg);
+  cursor: pointer;
+}
+
+.prood-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-block: 0.4rem 0.6rem;
+}
+
+.prood-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--prood-border-strong);
+  border-radius: 999px;
+  background: var(--prood-surface-subtle);
+  color: var(--prood-fg);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.prood-filter-chip:hover {
+  background: var(--prood-surface-hover);
+}
+
+.prood-bulk-bar {
+  position: sticky;
+  bottom: 0.75rem;
+  z-index: 15;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6rem 0.85rem;
+  margin-block-start: 0.75rem;
+  border: 1px solid var(--prood-border-strong);
+  border-radius: var(--prood-radius-lg);
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  box-shadow: 0 12px 30px var(--prood-shadow);
+}
+
+.prood-bulk-count {
+  font-weight: 600;
+  font-size: 0.875rem;
+  margin-inline-end: 0.25rem;
+}
+
+.prood-list-section-row th,
+.prood-list-section-row td {
+  background: var(--prood-surface-subtle);
+  border-top: 1px solid var(--prood-border);
+  border-bottom: 1px solid var(--prood-border);
+  padding-block: 0.45rem;
+}
+
+.prood-section-header-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.prood-section-header-left,
+.prood-section-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.prood-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.15rem 0.3rem;
+  border: 0;
+  border-radius: var(--prood-radius-sm);
+  background: transparent;
+  color: var(--prood-fg);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.prood-section-toggle:hover {
+  background: var(--prood-surface-hover);
+}
+
+.prood-list-leading-cell {
+  width: 6.5rem;
+  white-space: nowrap;
+}
+
+.prood-leading-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+
+.prood-leading-controls svg,
+.prood-section-toggle svg {
+  width: 0.9rem;
+  height: 0.9rem;
+  display: block;
+}
+
+.prood-subtask-row th {
+  padding-inline-start: 1.5rem;
+}
+
+.prood-row-title-completed {
+  text-decoration: line-through;
+  color: var(--prood-muted);
+}
+
+.prood-inline-cell {
+  cursor: pointer;
+}
+
+.prood-inline-cell:hover {
+  background: var(--prood-surface-hover);
+}
+
+.prood-subtask-quick-row td,
+.prood-section-quick-row td {
+  background: var(--prood-surface);
+  padding-block: 0.35rem;
+}
+
+.prood-add-section-bar {
+  margin-block-start: 0.65rem;
+}
+
+.prood-board-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  margin-inline-start: auto;
+}
+
+.prood-board-quick-add {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-block-start: 0.5rem;
+}
+
+.prood-board-quick-add .prood-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.prood-board-add-section {
+  flex: 0 0 15rem;
+  display: flex;
+  align-items: flex-start;
+  padding-top: 0.25rem;
+}
+
+dialog.prood-shortcuts-dialog {
+  width: min(440px, 92vw);
+  margin: auto;
+  padding: 1.15rem;
+  border: 1px solid var(--prood-border-strong);
+  border-radius: var(--prood-radius-lg);
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  box-shadow: 0 18px 40px var(--prood-shadow);
+}
+
+dialog.prood-shortcuts-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+dialog.prood-shortcuts-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.prood-shortcuts-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: var(--prood-overlay);
+}
+
+.prood-shortcuts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.prood-shortcuts-list {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.5rem 1rem;
+  align-items: center;
+  margin: 0;
+}
+
+.prood-shortcuts-list dd {
+  margin: 0;
+  color: var(--prood-fg-secondary);
+}
+
+.prood-kbd {
+  display: inline-block;
+  padding: 0.12rem 0.4rem;
+  border: 1px solid var(--prood-border-strong);
+  border-radius: var(--prood-radius-sm);
+  background: var(--prood-surface-subtle);
+  color: var(--prood-fg);
+  font-family: var(--prood-mono);
+  font-size: 0.8rem;
+}

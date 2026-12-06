@@ -1,9 +1,23 @@
-import type { ProjectDto, TaskDto } from "@prood/contracts";
-import type { StatusId, TaskPublicId } from "@prood/domain";
+import type {
+  ProjectDto,
+  ProjectSectionDto,
+  ProjectViewLayoutDto,
+  TaskDto,
+} from "@prood/contracts";
+import type { SectionId, StatusId, TaskPublicId } from "@prood/domain";
+import { createTask } from "./api.js";
 import { el } from "./dom.js";
-import type { I18nInstance } from "./i18n/messages.js";
+import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 import { isImeComposing } from "./ime.js";
-import { getTask, reorderTask, updateTask } from "./task-api.js";
+import {
+  createProjectSection,
+  deleteProjectSection,
+  getTask,
+  reorderTask,
+  updateProjectSection,
+  updateTask,
+} from "./task-api.js";
+import { groupTasksForView, normalizeViewLayout } from "./workspace/task-view-model.js";
 
 export interface BoardViewOptions {
   project: ProjectDto;
@@ -11,6 +25,15 @@ export interface BoardViewOptions {
   i18n: I18nInstance;
   loadError?: string;
   selectedTaskId: TaskPublicId | null;
+  sections?: ProjectSectionDto[];
+  layout?: ProjectViewLayoutDto;
+  onLayoutChange?: (layout: ProjectViewLayoutDto) => void;
+  onQuickAddTask?: (
+    title: string,
+    statusId: StatusId | null,
+    sectionId: SectionId | null,
+  ) => void;
+  onOpenShortcuts?: () => void;
   onSelectTask: (taskId: TaskPublicId) => void;
   onRefresh: () => void;
 }
@@ -56,7 +79,7 @@ export function groupBoardColumns(
 
 /**
  * Computes the reorder neighbors for an accessible up/down move inside one
- * status column. `beforeTaskId` is the preceding sibling and `afterTaskId` the
+ * column. `beforeTaskId` is the preceding sibling and `afterTaskId` the
  * following sibling in shared `sort_order` space.
  */
 export function computeBoardReorder(
@@ -126,14 +149,32 @@ function approvalBadge(
   });
 }
 
+function compareSections(a: ProjectSectionDto, b: ProjectSectionDto): number {
+  if (a.sortOrder !== b.sortOrder) {
+    return a.sortOrder < b.sortOrder ? -1 : 1;
+  }
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
 export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   const { project, i18n } = opts;
   const { t, formatTaskCount } = i18n;
   const canWrite = project.myRole !== "viewer";
+  let sections = [...(opts.sections ?? [])].sort(compareSections);
+  const defaultGroupBy: "section" | "status" =
+    sections.length > 0 ? "section" : "status";
+  let activeGroupBy: "section" | "status" =
+    opts.layout?.groupBy === "section" || opts.layout?.groupBy === "status"
+      ? opts.layout.groupBy
+      : defaultGroupBy;
+
   let boardTasks = opts.tasks
     .filter((task) => task.parentTaskId === null)
     .sort(compareBoardTasks);
   let dragTaskId: TaskPublicId | null = null;
+  let renamingSectionId: SectionId | null = null;
+  let confirmingDeleteSectionId: SectionId | null = null;
+  let addSectionOpen = false;
   let busy = false;
 
   const conflictText = el("span");
@@ -178,7 +219,8 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   async function runMutation(
     taskId: TaskPublicId,
     action: () => Promise<
-      { ok: true; data: { task: TaskDto } } | { ok: false; code: string; messageKey: string; currentVersion?: number }
+      | { ok: true; data: { task: TaskDto } }
+      | { ok: false; code: string; messageKey: string; currentVersion?: number }
     >,
   ): Promise<void> {
     if (busy || !canWrite) return;
@@ -203,7 +245,36 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     }
   }
 
-  function columnTasksFor(statusId: StatusId | null): TaskDto[] {
+  async function runSectionAction<T>(
+    action: () => Promise<
+      | { ok: true; data: T }
+      | { ok: false; code: string; messageKey: string }
+    >,
+    onSuccess: (data: T) => void,
+  ): Promise<void> {
+    if (busy || !canWrite) return;
+    busy = true;
+    try {
+      const res = await action();
+      if (res.ok) {
+        error.hidden = true;
+        conflict.hidden = true;
+        onSuccess(res.data);
+        renderColumns();
+        opts.onRefresh();
+      } else if (res.code === "VERSION_CONFLICT") {
+        conflictText.textContent = t("board.conflict");
+        conflict.hidden = false;
+      } else {
+        const msg = t((res.messageKey as MessageKey | undefined) ?? "error.generic");
+        showError(msg === res.messageKey ? t("error.generic") : msg);
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  function statusColumnTasksFor(statusId: StatusId | null): TaskDto[] {
     const statusIds = new Set<string>(project.statuses.map((s) => s.id));
     return boardTasks
       .filter((task) =>
@@ -214,21 +285,35 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       .sort(compareBoardTasks);
   }
 
+  function sectionColumnTasksFor(sectionId: SectionId | null): TaskDto[] {
+    const sectionIds = new Set<string>(sections.map((s) => s.id));
+    return boardTasks
+      .filter((task) =>
+        sectionId === null
+          ? task.sectionId === null || !sectionIds.has(task.sectionId)
+          : task.sectionId === sectionId,
+      )
+      .sort(compareBoardTasks);
+  }
+
   function moveWithinColumn(
-    taskId: TaskPublicId,
-    statusId: StatusId | null,
+    task: TaskDto,
     direction: "up" | "down",
+    groupSectionId: SectionId | null,
   ): void {
-    const neighbors = computeBoardReorder(
-      columnTasksFor(statusId),
-      taskId,
-      direction,
-    );
+    const colTasks =
+      activeGroupBy === "section"
+        ? sectionColumnTasksFor(groupSectionId)
+        : statusColumnTasksFor(task.statusId);
+    const neighbors = computeBoardReorder(colTasks, task.id, direction);
     if (!neighbors) return;
-    void runMutation(taskId, () =>
-      reorderTask(taskId, {
+    void runMutation(task.id, () =>
+      reorderTask(task.id, {
         beforeTaskId: neighbors.beforeTaskId,
         afterTaskId: neighbors.afterTaskId,
+        ...(activeGroupBy === "section"
+          ? { sectionId: groupSectionId }
+          : {}),
       }),
     );
   }
@@ -255,7 +340,75 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     });
   }
 
-  function card(task: TaskDto, columnTasks: TaskDto[]): HTMLElement {
+  function moveToSection(
+    task: TaskDto,
+    sectionId: SectionId | null,
+    dropIndex: BoardNeighbors | null,
+  ): void {
+    void runMutation(task.id, () =>
+      reorderTask(task.id, {
+        beforeTaskId: dropIndex?.beforeTaskId ?? null,
+        afterTaskId: dropIndex?.afterTaskId ?? null,
+        sectionId,
+      }),
+    );
+  }
+
+  function quickAddForm(
+    columnKey: string,
+    statusId: StatusId | null,
+    sectionId: SectionId | null,
+  ): HTMLElement {
+    const input = el("input", {
+      type: "text",
+      cls: "prood-input prood-input-compact",
+      attrs: {
+        placeholder: t("sections.quickAddPlaceholder"),
+        "aria-label": t("sections.quickAddPlaceholder"),
+        "data-board-quick-add-input": columnKey,
+      },
+    });
+    return el(
+      "form",
+      {
+        cls: "prood-board-quick-add",
+        attrs: { "data-board-quick-add": columnKey },
+        on: {
+          submit: (event) => {
+            event.preventDefault();
+            const title = input.value.trim();
+            if (!title) return;
+            input.value = "";
+            if (opts.onQuickAddTask) {
+              opts.onQuickAddTask(title, statusId, sectionId);
+              return;
+            }
+            void runMutation(
+              "" as TaskPublicId,
+              () =>
+                createTask(project.id, {
+                  title,
+                  ...(statusId ? { statusId } : {}),
+                  ...(sectionId ? { sectionId } : {}),
+                }),
+            );
+          },
+        },
+      },
+      input,
+      el("button", {
+        type: "submit",
+        cls: "prood-btn-secondary prood-btn-compact",
+        text: t("sections.quickAddSubmit"),
+      }),
+    );
+  }
+
+  function card(
+    task: TaskDto,
+    columnTasks: TaskDto[],
+    groupSectionId: SectionId | null,
+  ): HTMLElement {
     const index = columnTasks.findIndex((item) => item.id === task.id);
     const cardEl = el(
       "article",
@@ -302,7 +455,9 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
               },
               disabled: index <= 0,
               text: "↑",
-              on: { click: () => moveWithinColumn(task.id, task.statusId, "up") },
+              on: {
+                click: () => moveWithinColumn(task, "up", groupSectionId),
+              },
             }),
             el("button", {
               cls: "prood-btn-secondary prood-btn-compact",
@@ -312,7 +467,9 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
               },
               disabled: index < 0 || index >= columnTasks.length - 1,
               text: "↓",
-              on: { click: () => moveWithinColumn(task.id, task.statusId, "down") },
+              on: {
+                click: () => moveWithinColumn(task, "down", groupSectionId),
+              },
             }),
             el(
               "select",
@@ -346,6 +503,40 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                 }),
               ),
             ),
+            sections.length > 0
+              ? el(
+                  "select",
+                  {
+                    cls: "prood-select prood-select-compact",
+                    attrs: {
+                      "data-board-move-section": task.id,
+                      "aria-label": t("board.card.moveSection"),
+                    },
+                    on: {
+                      change: (event) => {
+                        const value = (event.target as HTMLSelectElement).value;
+                        moveToSection(
+                          task,
+                          value === "none" ? null : (value as SectionId),
+                          null,
+                        );
+                      },
+                    },
+                  },
+                  el("option", {
+                    val: "none",
+                    text: t("sections.noSection"),
+                    selected: task.sectionId === null,
+                  }),
+                  ...sections.map((sec) =>
+                    el("option", {
+                      val: sec.id,
+                      text: sec.name,
+                      selected: task.sectionId === sec.id,
+                    }),
+                  ),
+                )
+              : null,
           )
         : null,
     );
@@ -377,97 +568,363 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     return cardEl;
   }
 
-  function renderColumns(): void {
-    const columns = groupBoardColumns(project, boardTasks);
-    const next = columns.map((column) => {
-      const columnTasks = column.tasks;
-      const statusName =
-        column.statusId === null
-          ? t("board.column.noStatus")
-          : (project.statuses.find((status) => status.id === column.statusId)?.name ??
-            t("board.column.noStatus"));
-      const cardsWrap = el("div", { cls: "prood-board-cards" });
-      if (columnTasks.length === 0) {
-        cardsWrap.appendChild(el("p", { cls: "prood-count", text: t("board.empty") }));
-      } else {
-        for (const task of columnTasks) {
-          cardsWrap.appendChild(card(task, columnTasks));
-        }
-      }
-      const columnEl = el(
-        "section",
-        {
-          cls: "prood-board-column",
-          attrs: { "data-board-column": column.statusId ?? "none" },
-        },
-        el(
-          "header",
-          { cls: "prood-board-column-head" },
-          el("h2", { cls: "prood-view-subtitle", text: statusName }),
-          el("span", {
-            cls: "prood-badge",
-            text: formatTaskCount(columnTasks.length),
-          }),
-        ),
-        cardsWrap,
-      );
-      if (canWrite) {
-        columnEl.addEventListener("dragover", (event) => {
-          if (!dragTaskId) return;
-          event.preventDefault();
-          if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-          columnEl.classList.add("is-drop-target");
-        });
-        columnEl.addEventListener("dragleave", (event) => {
-          if (event.target === columnEl) {
-            columnEl.classList.remove("is-drop-target");
-          }
-        });
-        columnEl.addEventListener("drop", (event) => {
-          event.preventDefault();
-          columnEl.classList.remove("is-drop-target");
-          const draggedId =
-            dragTaskId ?? (event.dataTransfer?.getData("text/plain") as TaskPublicId);
-          dragTaskId = null;
-          const dragged = boardTasks.find((item) => item.id === draggedId);
-          if (!dragged) return;
-          const targetCard = (event.target as Element | null)?.closest(
-            "[data-board-card]",
-          );
-          const targetId =
-            targetCard instanceof HTMLElement
-              ? (targetCard.getAttribute("data-board-card") as TaskPublicId)
-              : null;
-          const rect = targetCard?.getBoundingClientRect();
-          const position =
-            targetId === null || !rect
-              ? "end"
-              : event.clientY < rect.top + rect.height / 2
-                ? "before"
-                : "after";
-          if (targetId === dragged.id) return;
-          const neighbors = computeBoardDropNeighbors(
-            columnTasks,
-            dragged.id,
-            targetId,
-            position,
-          );
-          if (!neighbors) return;
-          if (dragged.statusId === column.statusId) {
-            if (
-              neighbors.beforeTaskId === null &&
-              neighbors.afterTaskId === null
-            ) {
-              return;
-            }
-            void runMutation(dragged.id, () => reorderTask(dragged.id, neighbors));
-          } else {
-            moveToStatus(dragged, column.statusId, neighbors);
-          }
-        });
-      }
-      return columnEl;
+  function bindColumnDrop(
+    columnEl: HTMLElement,
+    columnTasks: TaskDto[],
+    targetStatusId: StatusId | null,
+    targetSectionId: SectionId | null,
+  ): void {
+    if (!canWrite) return;
+    columnEl.addEventListener("dragover", (event) => {
+      if (!dragTaskId) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      columnEl.classList.add("is-drop-target");
     });
+    columnEl.addEventListener("dragleave", (event) => {
+      if (event.target === columnEl) {
+        columnEl.classList.remove("is-drop-target");
+      }
+    });
+    columnEl.addEventListener("drop", (event) => {
+      event.preventDefault();
+      columnEl.classList.remove("is-drop-target");
+      const draggedId =
+        dragTaskId ?? (event.dataTransfer?.getData("text/plain") as TaskPublicId);
+      dragTaskId = null;
+      const dragged = boardTasks.find((item) => item.id === draggedId);
+      if (!dragged) return;
+      const targetCard = (event.target as Element | null)?.closest(
+        "[data-board-card]",
+      );
+      const targetId =
+        targetCard instanceof HTMLElement
+          ? (targetCard.getAttribute("data-board-card") as TaskPublicId)
+          : null;
+      const rect = targetCard?.getBoundingClientRect();
+      const position =
+        targetId === null || !rect
+          ? "end"
+          : event.clientY < rect.top + rect.height / 2
+            ? "before"
+            : "after";
+      if (targetId === dragged.id) return;
+      const neighbors = computeBoardDropNeighbors(
+        columnTasks,
+        dragged.id,
+        targetId,
+        position,
+      );
+      if (!neighbors) return;
+
+      if (activeGroupBy === "section") {
+        if (
+          dragged.sectionId === targetSectionId &&
+          neighbors.beforeTaskId === null &&
+          neighbors.afterTaskId === null
+        ) {
+          return;
+        }
+        moveToSection(dragged, targetSectionId, neighbors);
+      } else if (dragged.statusId === targetStatusId) {
+        if (
+          neighbors.beforeTaskId === null &&
+          neighbors.afterTaskId === null
+        ) {
+          return;
+        }
+        void runMutation(dragged.id, () => reorderTask(dragged.id, neighbors));
+      } else {
+        moveToStatus(dragged, targetStatusId, neighbors);
+      }
+    });
+  }
+
+  function renderColumns(): void {
+    const next: HTMLElement[] = [];
+
+    if (activeGroupBy === "section") {
+      const groups = groupTasksForView(
+        boardTasks,
+        project,
+        sections,
+        normalizeViewLayout(
+          { ...(opts.layout ?? {}), groupBy: "section", sortBy: "manual", sortDir: "asc" },
+          "section",
+        ),
+        i18n,
+      );
+      for (const group of groups) {
+        const sec = group.section;
+        const columnTasks = group.tasks;
+        const cardsWrap = el("div", { cls: "prood-board-cards" });
+        if (columnTasks.length === 0) {
+          cardsWrap.appendChild(
+            el("p", { cls: "prood-count", text: t("board.empty") }),
+          );
+        } else {
+          for (const task of columnTasks) {
+            cardsWrap.appendChild(card(task, columnTasks, group.sectionId));
+          }
+        }
+
+        let headTitle: HTMLElement;
+        if (canWrite && sec && renamingSectionId === sec.id) {
+          const renameInput = el("input", {
+            type: "text",
+            val: sec.name,
+            cls: "prood-input prood-input-compact",
+            attrs: {
+              "aria-label": t("board.column.rename"),
+              "data-board-rename-input": sec.id,
+            },
+          });
+          headTitle = el(
+            "form",
+            {
+              cls: "prood-inline-form",
+              attrs: { "data-board-rename-form": sec.id },
+              on: {
+                submit: (event) => {
+                  event.preventDefault();
+                  const name = renameInput.value.trim();
+                  if (!name) return;
+                  renamingSectionId = null;
+                  void runSectionAction(
+                    () =>
+                      updateProjectSection(project.id, sec.id, {
+                        name,
+                        expectedVersion: sec.version,
+                      }),
+                    (data) => {
+                      sections = sections.map((item) =>
+                        item.id === sec.id ? data.section : item,
+                      );
+                    },
+                  );
+                },
+              },
+            },
+            renameInput,
+            el("button", {
+              type: "submit",
+              cls: "prood-btn-primary prood-btn-compact",
+              text: t("viewTabs.renameSave"),
+            }),
+            el("button", {
+              type: "button",
+              cls: "prood-btn-secondary prood-btn-compact",
+              text: t("action.cancel"),
+              on: {
+                click: () => {
+                  renamingSectionId = null;
+                  renderColumns();
+                },
+              },
+            }),
+          );
+        } else {
+          headTitle = el("h2", { cls: "prood-view-subtitle", text: group.label });
+        }
+
+        const secControls =
+          canWrite && sec && renamingSectionId !== sec.id
+            ? el(
+                "div",
+                { cls: "prood-board-section-actions" },
+                el("button", {
+                  type: "button",
+                  cls: "prood-icon-btn",
+                  attrs: {
+                    "data-board-rename-section": sec.id,
+                    "aria-label": `${t("board.column.rename")}: ${sec.name}`,
+                    title: t("board.column.rename"),
+                  },
+                  text: "✎",
+                  on: {
+                    click: () => {
+                      renamingSectionId = sec.id;
+                      confirmingDeleteSectionId = null;
+                      renderColumns();
+                    },
+                  },
+                }),
+                confirmingDeleteSectionId === sec.id
+                  ? el("button", {
+                      type: "button",
+                      cls: "prood-btn-danger prood-btn-compact",
+                      attrs: { "data-board-confirm-delete-section": sec.id },
+                      text: t("sections.confirmDelete"),
+                      on: {
+                        click: () => {
+                          confirmingDeleteSectionId = null;
+                          void runSectionAction(
+                            () => deleteProjectSection(project.id, sec.id),
+                            () => {
+                              sections = sections.filter(
+                                (item) => item.id !== sec.id,
+                              );
+                            },
+                          );
+                        },
+                      },
+                    })
+                  : el("button", {
+                      type: "button",
+                      cls: "prood-icon-btn prood-icon-btn-danger",
+                      attrs: {
+                        "data-board-delete-section": sec.id,
+                        "aria-label": `${t("board.column.delete")}: ${sec.name}`,
+                        title: t("board.column.delete"),
+                      },
+                      text: "×",
+                      on: {
+                        click: () => {
+                          confirmingDeleteSectionId = sec.id;
+                          renderColumns();
+                        },
+                      },
+                    }),
+              )
+            : null;
+
+        const columnEl = el(
+          "section",
+          {
+            cls: "prood-board-column",
+            attrs: { "data-board-column": group.sectionId ?? "none" },
+          },
+          el(
+            "header",
+            { cls: "prood-board-column-head" },
+            headTitle,
+            el("span", {
+              cls: "prood-badge",
+              text: formatTaskCount(columnTasks.length),
+            }),
+            secControls,
+          ),
+          cardsWrap,
+          canWrite ? quickAddForm(group.key, null, group.sectionId) : null,
+        );
+        bindColumnDrop(columnEl, columnTasks, null, group.sectionId);
+        next.push(columnEl);
+      }
+
+      if (canWrite) {
+        const addCol = el("div", { cls: "prood-board-add-section" });
+        if (!addSectionOpen) {
+          addCol.appendChild(
+            el("button", {
+              type: "button",
+              cls: "prood-btn-secondary prood-btn-compact",
+              attrs: { "data-board-add-section": true },
+              text: t("board.column.add"),
+              on: {
+                click: () => {
+                  addSectionOpen = true;
+                  renderColumns();
+                },
+              },
+            }),
+          );
+        } else {
+          const addInput = el("input", {
+            type: "text",
+            cls: "prood-input prood-input-compact",
+            attrs: {
+              placeholder: t("sections.namePlaceholder"),
+              "aria-label": t("sections.namePlaceholder"),
+              "data-board-add-section-input": true,
+            },
+          });
+          addCol.appendChild(
+            el(
+              "form",
+              {
+                cls: "prood-inline-form",
+                on: {
+                  submit: (event) => {
+                    event.preventDefault();
+                    const name = addInput.value.trim();
+                    if (!name) return;
+                    addSectionOpen = false;
+                    void runSectionAction(
+                      () => createProjectSection(project.id, { name }),
+                      (data) => {
+                        sections = [...sections, data.section].sort(
+                          compareSections,
+                        );
+                      },
+                    );
+                  },
+                },
+              },
+              addInput,
+              el("button", {
+                type: "submit",
+                cls: "prood-btn-primary prood-btn-compact",
+                text: t("sections.create"),
+              }),
+              el("button", {
+                type: "button",
+                cls: "prood-btn-secondary prood-btn-compact",
+                text: t("action.cancel"),
+                on: {
+                  click: () => {
+                    addSectionOpen = false;
+                    renderColumns();
+                  },
+                },
+              }),
+            ),
+          );
+        }
+        next.push(addCol);
+      }
+    } else {
+      const columns = groupBoardColumns(project, boardTasks);
+      for (const column of columns) {
+        const columnTasks = column.tasks;
+        const statusName =
+          column.statusId === null
+            ? t("board.column.noStatus")
+            : (project.statuses.find((status) => status.id === column.statusId)
+                ?.name ?? t("board.column.noStatus"));
+        const cardsWrap = el("div", { cls: "prood-board-cards" });
+        if (columnTasks.length === 0) {
+          cardsWrap.appendChild(
+            el("p", { cls: "prood-count", text: t("board.empty") }),
+          );
+        } else {
+          for (const task of columnTasks) {
+            cardsWrap.appendChild(card(task, columnTasks, null));
+          }
+        }
+        const columnKey = `status:${column.statusId ?? "none"}`;
+        const columnEl = el(
+          "section",
+          {
+            cls: "prood-board-column",
+            attrs: { "data-board-column": column.statusId ?? "none" },
+          },
+          el(
+            "header",
+            { cls: "prood-board-column-head" },
+            el("h2", { cls: "prood-view-subtitle", text: statusName }),
+            el("span", {
+              cls: "prood-badge",
+              text: formatTaskCount(columnTasks.length),
+            }),
+          ),
+          cardsWrap,
+          canWrite ? quickAddForm(columnKey, column.statusId, null) : null,
+        );
+        bindColumnDrop(columnEl, columnTasks, column.statusId, null);
+        next.push(columnEl);
+      }
+    }
+
     columnsWrap.replaceChildren(...next);
   }
 
@@ -499,6 +956,59 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     );
   }
 
+  const groupSelect = el(
+    "select",
+    {
+      cls: "prood-select prood-select-compact",
+      attrs: {
+        "data-board-group-by": true,
+        "aria-label": t("board.groupByLabel"),
+      },
+      on: {
+        change: () => {
+          const value = groupSelect.value === "section" ? "section" : "status";
+          activeGroupBy = value;
+          opts.onLayoutChange?.({ ...(opts.layout ?? {}), groupBy: value });
+          renderColumns();
+        },
+      },
+    },
+    el("option", {
+      val: "section",
+      selected: activeGroupBy === "section",
+      text: t("list.groupBy.section"),
+    }),
+    el("option", {
+      val: "status",
+      selected: activeGroupBy === "status",
+      text: t("list.groupBy.status"),
+    }),
+  );
+
+  const boardToolbar = el(
+    "div",
+    { cls: "prood-board-toolbar", attrs: { "data-board-toolbar": true } },
+    el(
+      "label",
+      { cls: "prood-toolbar-item" },
+      el("span", { cls: "prood-label", text: t("board.groupByLabel") }),
+      groupSelect,
+    ),
+    opts.onOpenShortcuts
+      ? el("button", {
+          type: "button",
+          cls: "prood-icon-btn",
+          attrs: {
+            "data-shortcuts-trigger": true,
+            "aria-label": t("shortcuts.open"),
+            title: t("shortcuts.open"),
+          },
+          text: "?",
+          on: { click: () => opts.onOpenShortcuts?.() },
+        })
+      : null,
+  );
+
   renderColumns();
 
   return el(
@@ -513,6 +1023,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         attrs: { "data-task-count": String(boardTasks.length) },
         text: formatTaskCount(boardTasks.length),
       }),
+      boardToolbar,
     ),
     el("p", {
       cls: "prood-notice",
