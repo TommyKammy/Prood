@@ -219,6 +219,19 @@ export interface ProjectViewTabTable {
   updated_at: string;
 }
 
+export interface ProjectSectionTable {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  name: string;
+  sort_order: string;
+  version: import("kysely").Generated<number>;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: import("kysely").Generated<string | null>;
+}
+
 export interface TaskTable {
   version: import("kysely").Generated<number>;
   subject_content_version: import("kysely").Generated<number>;
@@ -227,6 +240,7 @@ export interface TaskTable {
   project_id: string | null;
   parent_task_id: string | null;
   status_id: string | null;
+  section_id: import("kysely").Generated<string | null>;
   title: string;
   description: string;
   assignee_id: string | null;
@@ -934,6 +948,7 @@ export interface ProodDatabase {
   project_memberships: ProjectMembershipTable;
   project_statuses: ProjectStatusTable;
   project_view_tabs: ProjectViewTabTable;
+  project_sections: ProjectSectionTable;
   tasks: TaskTable;
   task_dependencies: TaskDependencyTable;
   task_comments: TaskCommentTable;

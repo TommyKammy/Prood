@@ -44,6 +44,7 @@ function task(overrides: Partial<TaskDto> = {}): TaskDto {
     effectiveProjectId: prjId,
     parentTaskId: null,
     statusId: stsId,
+    sectionId: null,
     issueKey: "PRD-1",
     branchName: null,
     title: "Ship collaboration",

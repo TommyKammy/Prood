@@ -46,6 +46,7 @@ function task(
     effectiveProjectId: "prj_00000000000000000000000000" as never,
     parentTaskId: null,
     statusId: "sts_00000000000000000000000000" as StatusId,
+    sectionId: null,
     issueKey: null,
     branchName: null,
     title: id,

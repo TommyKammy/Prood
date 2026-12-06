@@ -440,6 +440,7 @@ function makeTask(
     title,
     description: "",
     statusId,
+    sectionId: null,
     issueKey: null,
     branchName: null,
     parentTaskId: null,

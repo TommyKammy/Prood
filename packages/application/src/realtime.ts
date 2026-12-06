@@ -64,6 +64,10 @@ export const REALTIME_EVENT_TYPES = new Set<string>([
   "project.view_tab.updated",
   "project.view_tab.reordered",
   "project.view_tab.deleted",
+  "project.section.created",
+  "project.section.updated",
+  "project.section.reordered",
+  "project.section.deleted",
   "workspace.member.updated",
   "workspace.settings.updated",
   "note.created",
@@ -672,7 +676,11 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             ev.eventType === "project.view_tab.created" ||
             ev.eventType === "project.view_tab.updated" ||
             ev.eventType === "project.view_tab.reordered" ||
-            ev.eventType === "project.view_tab.deleted"
+            ev.eventType === "project.view_tab.deleted" ||
+            ev.eventType === "project.section.created" ||
+            ev.eventType === "project.section.updated" ||
+            ev.eventType === "project.section.reordered" ||
+            ev.eventType === "project.section.deleted"
           ) {
             const access = await getProjectAccess(ev.projectId);
             if (!access.readable || !access.project) {
@@ -705,7 +713,9 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             const tabVersion =
               typeof ev.payload.tabVersion === "number"
                 ? ev.payload.tabVersion
-                : undefined;
+                : typeof ev.payload.sectionVersion === "number"
+                  ? ev.payload.sectionVersion
+                  : undefined;
             emitItem(
               {
                 contractVersion: CONTRACT_VERSION,

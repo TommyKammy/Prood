@@ -8,6 +8,7 @@ import {
 } from "./work/issue-keys-use-cases.js";
 import { createNotificationUseCases } from "./work/notification-use-cases.js";
 import { createProjectUseCases } from "./work/projects-use-cases.js";
+import { createSectionUseCases } from "./work/sections-use-cases.js";
 import { createScheduleUseCases } from "./work/schedule-use-cases.js";
 import { createSearchUseCases } from "./work/search-use-cases.js";
 import {
@@ -50,6 +51,7 @@ export function createWorkUseCases(deps: WorkUseCaseDeps) {
     ...createNotificationUseCases(runtime),
     ...createAdminUseCases(runtime),
     ...createProjectUseCases(runtime),
+    ...createSectionUseCases(runtime),
     ...createSearchUseCases(runtime),
     ...createTaskUseCases(runtime, issueKeyHelpers),
     ...createTaskDependencyUseCases(runtime),

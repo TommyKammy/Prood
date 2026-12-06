@@ -3,14 +3,18 @@ import type { createWorkUseCases } from "@prood/application";
 import type {
   CopyTaskRequest,
   CreateProjectRequest,
+  CreateProjectSectionRequest,
   CreateTaskDependencyRequest,
   CreateTaskRequest,
+  DeleteProjectSectionRequest,
   DeleteProjectStatusRequest,
   EnableDevProjectRequest,
   MoveTaskRequest,
+  ReorderProjectSectionRequest,
   ReorderTaskRequest,
   StartTaskRequest,
   UpdateDevProjectSettingsRequest,
+  UpdateProjectSectionRequest,
   UpdateProjectStatusRequest,
   UpdateTaskRequest,
   UpdateWorkspaceSettingsRequest,
@@ -48,6 +52,7 @@ export function registerWorkRoutes(
     const status = c.req.queries("status");
     const assignee = c.req.queries("assignee");
     const dueBucket = c.req.queries("dueBucket");
+    const section = c.req.queries("section");
     const asOfDate = c.req.queries("asOfDate");
     const completion = c.req.queries("completion");
     const includeSubtasks = c.req.queries("includeSubtasks");
@@ -55,6 +60,7 @@ export function registerWorkRoutes(
       ...(status !== undefined ? { status } : {}),
       ...(assignee !== undefined ? { assignee } : {}),
       ...(dueBucket !== undefined ? { dueBucket } : {}),
+      ...(section !== undefined ? { section } : {}),
       ...(asOfDate !== undefined ? { asOfDate } : {}),
       ...(completion !== undefined ? { completion } : {}),
       ...(includeSubtasks !== undefined ? { includeSubtasks } : {}),
@@ -818,6 +824,175 @@ export function registerWorkRoutes(
           ...(parsedWs.workspaceId ? { workspaceId: parsedWs.workspaceId } : {}),
           ...(idempotencyKey !== null ? { idempotencyKey } : {}),
         },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.get(
+    "/api/v1/projects/:projectId/sections",
+    requireSessionWithCore,
+    async (c) => {
+      const projectId = c.req.param("projectId");
+      if (!isValidEntityId("prj", projectId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.listProjectSections(
+        actorResult.actor,
+        projectId,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/projects/:projectId/sections",
+    requireSessionWithCore,
+    async (c) => {
+      const projectId = c.req.param("projectId");
+      if (!isValidEntityId("prj", projectId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseJsonBody<
+        CreateProjectSectionRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const headerIdempotencyKey = c.req.header("idempotency-key");
+      if (headerIdempotencyKey !== undefined) {
+        if (
+          body.idempotencyKey !== undefined &&
+          (typeof body.idempotencyKey !== "string" ||
+            body.idempotencyKey.trim() !== headerIdempotencyKey.trim())
+        ) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        body.idempotencyKey = headerIdempotencyKey;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.createProjectSection(
+        actorResult.actor,
+        projectId,
+        body,
+      );
+      const status = result.ok && result.data.idempotentReplay ? 200 : 201;
+      return sendWorkResult(c, result, status);
+    },
+  );
+
+  app.patch(
+    "/api/v1/projects/:projectId/sections/:sectionId",
+    requireSessionWithCore,
+    async (c) => {
+      const projectId = c.req.param("projectId");
+      const sectionId = c.req.param("sectionId");
+      if (
+        !isValidEntityId("prj", projectId) ||
+        !isValidEntityId("sec", sectionId)
+      ) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseJsonBody<
+        UpdateProjectSectionRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.updateProjectSection(
+        actorResult.actor,
+        projectId,
+        sectionId,
+        body,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/projects/:projectId/sections/:sectionId/reorder",
+    requireSessionWithCore,
+    async (c) => {
+      const projectId = c.req.param("projectId");
+      const sectionId = c.req.param("sectionId");
+      if (
+        !isValidEntityId("prj", projectId) ||
+        !isValidEntityId("sec", sectionId)
+      ) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseJsonBody<
+        ReorderProjectSectionRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.reorderProjectSection(
+        actorResult.actor,
+        projectId,
+        sectionId,
+        body,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.delete(
+    "/api/v1/projects/:projectId/sections/:sectionId",
+    requireSessionWithCore,
+    async (c) => {
+      const projectId = c.req.param("projectId");
+      const sectionId = c.req.param("sectionId");
+      if (
+        !isValidEntityId("prj", projectId) ||
+        !isValidEntityId("sec", sectionId)
+      ) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseOptionalJsonBody<
+        DeleteProjectSectionRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const queryVersion = c.req.query("expectedVersion");
+      if (queryVersion !== undefined && queryVersion !== "") {
+        const parsedVersion = Number(queryVersion);
+        if (!Number.isSafeInteger(parsedVersion) || parsedVersion < 1) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        if (
+          body.expectedVersion !== undefined &&
+          body.expectedVersion !== parsedVersion
+        ) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        body.expectedVersion = parsedVersion;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.deleteProjectSection(
+        actorResult.actor,
+        projectId,
+        sectionId,
+        body,
       );
       return sendWorkResult(c, result);
     },

@@ -2,16 +2,20 @@ import { type KyselyRepoContext, runQuery } from "./shared.js";
 import { sql } from "kysely";
 import type {
   CreateProjectInput,
+  CreateProjectSectionInput,
   CreateProjectStatusInput,
   CreateProjectViewTabInput,
   DeleteProjectViewTabResult,
   ProjectMembershipRecord,
   ProjectRecord,
   ProjectRepository,
+  ProjectSectionRecord,
+  ProjectSectionRepository,
   ProjectStatusRecord,
   ProjectStatusRepository,
   ProjectViewTabRecord,
   ProjectViewTabRepository,
+  UpdateProjectSectionInput,
   UpdateProjectStatusInput,
   UpdateProjectViewTabInput,
   UpdateProjectViewTabResult,
@@ -28,6 +32,7 @@ import {
   type ProjectRole,
   type ProjectViewTabId,
   type ProjectVisibility,
+  type SectionId,
   type StatusCategory,
   type StatusId,
   type TaskCompletionFilter,
@@ -37,6 +42,7 @@ import {
 } from "@prood/domain";
 import type {
   ProjectMembershipTable,
+  ProjectSectionTable,
   ProjectStatusTable,
   ProjectTable,
   ProjectViewTabTable,
@@ -79,6 +85,23 @@ function toProjectStatusRecord(row: ProjectStatusTable): ProjectStatusRecord {
     position: Number(row.position),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function toProjectSectionRecord(
+  row: import("kysely").Selectable<ProjectSectionTable>,
+): ProjectSectionRecord {
+  return {
+    id: row.id as SectionId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    projectId: row.project_id as ProjectId,
+    name: row.name,
+    sortOrder: row.sort_order,
+    version: Number(row.version),
+    createdBy: (row.created_by as UserId | null) ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    deletedAt: row.deleted_at ?? null,
   };
 }
 
@@ -668,9 +691,176 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
     },
   };
 
+  const sections: ProjectSectionRepository = {
+    async listByProject(projectId: ProjectId): Promise<ProjectSectionRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("project_sections")
+            .selectAll()
+            .where("project_id", "=", projectId)
+            .where("deleted_at", "is", null)
+            .orderBy("sort_order", "asc")
+            .orderBy("id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toProjectSectionRecord);
+    },
+
+    async findById(id: SectionId): Promise<ProjectSectionRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("project_sections")
+            .selectAll()
+            .where("id", "=", id)
+            .where("deleted_at", "is", null)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toProjectSectionRecord(row) : null;
+    },
+
+    async countActiveByProject(projectId: ProjectId): Promise<number> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("project_sections")
+            .select(sql<number>`count(*)`.as("cnt"))
+            .where("project_id", "=", projectId)
+            .where("deleted_at", "is", null)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(row?.cnt ?? 0);
+    },
+
+    async create(input: CreateProjectSectionInput): Promise<ProjectSectionRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("project_sections")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              project_id: input.projectId,
+              name: input.name,
+              sort_order: input.sortOrder,
+              created_by: input.createdBy,
+              created_at: input.createdAt,
+              updated_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toProjectSectionRecord(row);
+    },
+
+    async update(
+      id: SectionId,
+      input: UpdateProjectSectionInput,
+    ): Promise<ProjectSectionRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("project_sections")
+            .set({
+              name: input.name,
+              updated_at: input.updatedAt,
+              version: sql<number>`version + 1`,
+            })
+            .where("id", "=", id)
+            .where("deleted_at", "is", null)
+            .where("version", "=", input.expectedVersion)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toProjectSectionRecord(row) : null;
+    },
+
+    async updateSortOrder(
+      id: SectionId,
+      sortOrder: string,
+      updatedAt: string,
+      expectedVersion?: number,
+    ): Promise<ProjectSectionRecord | null> {
+      let qb = executor
+        .updateTable("project_sections")
+        .set({
+          sort_order: sortOrder,
+          updated_at: updatedAt,
+          version: sql<number>`version + 1`,
+        })
+        .where("id", "=", id)
+        .where("deleted_at", "is", null);
+      if (expectedVersion !== undefined) {
+        qb = qb.where("version", "=", expectedVersion);
+      }
+      const row = await runQuery(
+        () => qb.returningAll().executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toProjectSectionRecord(row) : null;
+    },
+
+    async bulkUpdateSortOrders(
+      entries: ReadonlyArray<{ id: SectionId; sortOrder: string }>,
+      updatedAt: string,
+    ): Promise<void> {
+      for (const entry of entries) {
+        await runQuery(
+          () =>
+            executor
+              .updateTable("project_sections")
+              .set({ sort_order: entry.sortOrder, updated_at: updatedAt })
+              .where("id", "=", entry.id)
+              .where("deleted_at", "is", null)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+      }
+    },
+
+    async softDelete(
+      id: SectionId,
+      updatedAt: string,
+      expectedVersion?: number,
+    ): Promise<boolean> {
+      let qb = executor
+        .updateTable("project_sections")
+        .set({
+          deleted_at: updatedAt,
+          updated_at: updatedAt,
+          version: sql<number>`version + 1`,
+        })
+        .where("id", "=", id)
+        .where("deleted_at", "is", null);
+      if (expectedVersion !== undefined) {
+        qb = qb.where("version", "=", expectedVersion);
+      }
+      const result = await runQuery(
+        () => qb.executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numUpdatedRows) > 0;
+    },
+  };
+
   return {
     projects,
     statuses,
+    sections,
     projectViewTabs,
   };
 }

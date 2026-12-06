@@ -139,6 +139,25 @@ export function buildTaskFilterCondition(
     }
   }
 
+  if (filter.section !== null) {
+    const sectionParts: RawBuilder<unknown>[] = [];
+    if (filter.section.sectionIds.length > 0) {
+      sectionParts.push(
+        sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.section_id`)} IN ${bindList(
+          filter.section.sectionIds,
+        )}`,
+      );
+    }
+    if (filter.section.includeNoSection) {
+      sectionParts.push(
+        sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.section_id`)} IS NULL`,
+      );
+    }
+    if (sectionParts.length > 0) {
+      conditions.push(joinOr(sectionParts));
+    }
+  }
+
   if (filter.assignee !== null) {
     const assigneeParts: RawBuilder<unknown>[] = [];
     if (filter.assignee.assigneeIds.length > 0) {

@@ -1,0 +1,803 @@
+import {
+  CONTRACT_VERSION,
+  type CreateProjectSectionRequest,
+  type DeleteProjectSectionRequest,
+  type DeleteProjectSectionResponse,
+  type ProjectSectionDto,
+  type ProjectSectionListResponse,
+  type ProjectSectionResponse,
+  type ReorderProjectSectionRequest,
+  type UpdateProjectSectionRequest,
+} from "@prood/contracts";
+import {
+  canReadProject,
+  canWriteProjectTasks,
+  canonicalizeIdempotencyPayload,
+  compareSortOrder,
+  generateInitialSortOrders,
+  generateSortOrderBetween,
+  isValidEntityId,
+  MAX_PROJECT_SECTIONS,
+  needsRebalance,
+  normalizeIdempotencyKey,
+  normalizeProjectSectionName,
+  type AuditActorContext,
+  type ProjectId,
+  type SectionId,
+} from "@prood/domain";
+import type {
+  ProjectRecord,
+  ProjectSectionRecord,
+  TransactionRepositories,
+} from "../persistence.js";
+import { resolveActorProjectRole } from "../work-helpers.js";
+import {
+  fail,
+  IdempotencyRaceRollbackError,
+  isPlainObject,
+  MAX_IDEMPOTENCY_RACE_RETRIES,
+  type WorkRuntime,
+  type WorkUseCaseResult,
+} from "./shared.js";
+
+const PROJECT_SECTION_CREATE_OPERATION = "project.section.create" as const;
+
+function hasUnexpectedKeys(
+  obj: Record<string, unknown>,
+  allowedKeys: ReadonlySet<string>,
+): boolean {
+  return Object.keys(obj).some((key) => !allowedKeys.has(key));
+}
+
+function toProjectSectionDto(record: ProjectSectionRecord): ProjectSectionDto {
+  return {
+    id: record.id,
+    workspaceId: record.workspaceId,
+    projectId: record.projectId,
+    name: record.name,
+    sortOrder: record.sortOrder,
+    version: record.version,
+    createdBy: record.createdBy,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+/**
+ * Creates use cases for managing project sections (`sec_*`).
+ */
+export function createSectionUseCases(runtime: WorkRuntime) {
+  const { deps, trackedUow, appendOutbox } = runtime;
+
+  function runRead<T>(
+    fn: (repos: TransactionRepositories) => Promise<T>,
+  ): Promise<T> {
+    return deps.uow.runReadOnly
+      ? deps.uow.runReadOnly(fn)
+      : deps.uow.run(fn);
+  }
+
+  async function loadLockedWritableProject<T>(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    projectId: ProjectId,
+    deniedAction: string,
+    deniedEventType: string,
+    targetType: "project" | "project_section",
+    targetId: string,
+  ): Promise<
+    { ok: true; project: ProjectRecord } | { ok: false; result: WorkUseCaseResult<T> }
+  > {
+    const project = await repos.projects.findByIdForUpdate(projectId);
+    if (!project) {
+      return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+    }
+    const role = await resolveActorProjectRole(repos, actor.userId, project);
+    if (!canReadProject(role) || role === null) {
+      await appendOutbox(repos, {
+        workspaceId: project.workspaceId,
+        projectId: project.id,
+        eventType: deniedEventType,
+        action: deniedAction,
+        outcome: "denied",
+        actor,
+        targetType,
+        targetId,
+        reasonCode: "FORBIDDEN",
+        payload: { projectId: project.id },
+      });
+      return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+    }
+    if (!canWriteProjectTasks(role)) {
+      await appendOutbox(repos, {
+        workspaceId: project.workspaceId,
+        projectId: project.id,
+        eventType: deniedEventType,
+        action: deniedAction,
+        outcome: "denied",
+        actor,
+        targetType,
+        targetId,
+        reasonCode: "FORBIDDEN",
+        payload: { projectId: project.id },
+      });
+      return { ok: false, result: fail(403, "FORBIDDEN", "error.forbidden") };
+    }
+    return { ok: true, project };
+  }
+
+  return {
+    async listProjectSections(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+    ): Promise<WorkUseCaseResult<ProjectSectionListResponse>> {
+      if (!isValidEntityId("prj", projectId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      return runRead(async (repos) => {
+        const project = await repos.projects.findById(projectId);
+        if (!project) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        if (!canReadProject(role)) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const sections = await repos.sections.listByProject(projectId);
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            projectId,
+            sections: sections.map(toProjectSectionDto),
+          },
+        };
+      });
+    },
+
+    async createProjectSection(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      input: CreateProjectSectionRequest & Record<string, unknown>,
+    ): Promise<WorkUseCaseResult<ProjectSectionResponse>> {
+      if (actor.channel === "automation") {
+        return fail(403, "FORBIDDEN", "error.forbidden");
+      }
+      if (!isValidEntityId("prj", projectId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        !isPlainObject(input) ||
+        hasUnexpectedKeys(input, new Set(["name", "idempotencyKey"]))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const name = normalizeProjectSectionName(input.name);
+      if (name === null) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      let idempotencyKey: string | null = null;
+      if (input.idempotencyKey !== undefined) {
+        idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+        if (idempotencyKey === null) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+      const fingerprint =
+        idempotencyKey !== null
+          ? canonicalizeIdempotencyPayload({ projectId, name })
+          : null;
+
+      for (
+        let attempt = 0;
+        attempt < MAX_IDEMPOTENCY_RACE_RETRIES + 2;
+        attempt += 1
+      ) {
+        try {
+          return await trackedUow.run(async (repos) => {
+            const locked =
+              await loadLockedWritableProject<ProjectSectionResponse>(
+                repos,
+                actor,
+                projectId,
+                "project.section.create",
+                "project.section.create.denied",
+                "project",
+                projectId,
+              );
+            if (!locked.ok) {
+              return locked.result;
+            }
+            const project = locked.project;
+
+            if (
+              idempotencyKey !== null &&
+              actor.userId !== null &&
+              fingerprint !== null
+            ) {
+              const existing = await repos.idempotency.findByKey(
+                actor.userId,
+                PROJECT_SECTION_CREATE_OPERATION,
+                idempotencyKey,
+              );
+              if (existing) {
+                if (existing.requestFingerprint !== fingerprint) {
+                  return fail(409, "CONFLICT", "error.idempotencyConflict");
+                }
+                if (!isValidEntityId("sec", existing.targetId)) {
+                  return fail(404, "NOT_FOUND", "error.notFound");
+                }
+                const replay = await repos.sections.findById(
+                  existing.targetId as SectionId,
+                );
+                if (!replay || replay.projectId !== projectId) {
+                  return fail(404, "NOT_FOUND", "error.notFound");
+                }
+                return {
+                  ok: true,
+                  data: {
+                    contractVersion: CONTRACT_VERSION,
+                    section: toProjectSectionDto(replay),
+                    idempotentReplay: true,
+                  },
+                };
+              }
+            }
+
+            const existingSections = await repos.sections.listByProject(projectId);
+            if (existingSections.length >= MAX_PROJECT_SECTIONS) {
+              return fail(409, "CONFLICT", "error.conflict");
+            }
+
+            const nowIso = deps.clock.now().toISOString();
+            const last = existingSections[existingSections.length - 1];
+            let sortOrder = generateSortOrderBetween(
+              last?.sortOrder ?? null,
+              null,
+            );
+            let rebalanced = false;
+            if (sortOrder === null || needsRebalance(sortOrder)) {
+              const freshKeys = generateInitialSortOrders(existingSections.length);
+              await repos.sections.bulkUpdateSortOrders(
+                existingSections.map((section, idx) => ({
+                  id: section.id,
+                  sortOrder: freshKeys[idx]!,
+                })),
+                nowIso,
+              );
+              sortOrder = generateSortOrderBetween(
+                freshKeys[freshKeys.length - 1] ?? null,
+                null,
+              );
+              if (sortOrder === null) {
+                return fail(409, "CONFLICT", "error.conflict");
+              }
+              rebalanced = true;
+            }
+
+            const section = await repos.sections.create({
+              id: deps.idGenerator.next("sec"),
+              workspaceId: project.workspaceId,
+              projectId,
+              name,
+              sortOrder,
+              createdBy: actor.userId,
+              createdAt: nowIso,
+            });
+
+            const response: ProjectSectionResponse = {
+              contractVersion: CONTRACT_VERSION,
+              section: toProjectSectionDto(section),
+              ...(idempotencyKey !== null ? { idempotentReplay: false } : {}),
+            };
+
+            if (
+              idempotencyKey !== null &&
+              actor.userId !== null &&
+              fingerprint !== null
+            ) {
+              const inserted = await repos.idempotency.createIfAbsent({
+                actorUserId: actor.userId,
+                operation: PROJECT_SECTION_CREATE_OPERATION,
+                idempotencyKey,
+                requestFingerprint: fingerprint,
+                workspaceId: project.workspaceId,
+                projectId,
+                targetType: "project_section",
+                targetId: section.id,
+                responseJson: JSON.stringify(response),
+                createdAt: nowIso,
+              });
+              if (!inserted) {
+                throw new IdempotencyRaceRollbackError();
+              }
+            }
+
+            await appendOutbox(repos, {
+              workspaceId: project.workspaceId,
+              projectId,
+              eventType: "project.section.created",
+              action: "project.section.create",
+              outcome: "succeeded",
+              actor,
+              targetType: "project_section",
+              targetId: section.id,
+              reasonCode: null,
+              payload: {
+                projectId,
+                sectionId: section.id,
+                name: section.name,
+                sortOrder: section.sortOrder,
+                sectionVersion: section.version,
+                ...(rebalanced ? { rebalanced: true } : {}),
+              },
+            });
+
+            return { ok: true, data: response };
+          });
+        } catch (error) {
+          if (error instanceof IdempotencyRaceRollbackError) {
+            continue;
+          }
+          throw error;
+        }
+      }
+
+      throw new Error("Idempotency race retry budget exceeded");
+    },
+
+    async updateProjectSection(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      sectionId: string,
+      input: UpdateProjectSectionRequest & Record<string, unknown>,
+    ): Promise<WorkUseCaseResult<ProjectSectionResponse>> {
+      if (actor.channel === "automation") {
+        return fail(403, "FORBIDDEN", "error.forbidden");
+      }
+      if (!isValidEntityId("prj", projectId) || !isValidEntityId("sec", sectionId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        !isPlainObject(input) ||
+        hasUnexpectedKeys(input, new Set(["name", "expectedVersion"]))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        typeof input.expectedVersion !== "number" ||
+        !Number.isSafeInteger(input.expectedVersion) ||
+        input.expectedVersion < 1
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const name = normalizeProjectSectionName(input.name);
+      if (name === null) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      return trackedUow.run(async (repos) => {
+        const locked = await loadLockedWritableProject<ProjectSectionResponse>(
+          repos,
+          actor,
+          projectId,
+          "project.section.update",
+          "project.section.update.denied",
+          "project_section",
+          sectionId,
+        );
+        if (!locked.ok) {
+          return locked.result;
+        }
+        const project = locked.project;
+
+        const existing = await repos.sections.findById(sectionId as SectionId);
+        if (!existing || existing.projectId !== projectId) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (existing.version !== input.expectedVersion) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+            currentVersion: existing.version,
+          });
+        }
+
+        const nowIso = deps.clock.now().toISOString();
+        const updated = await repos.sections.update(existing.id, {
+          name,
+          expectedVersion: input.expectedVersion,
+          updatedAt: nowIso,
+        });
+        if (!updated) {
+          const current = await repos.sections.findById(existing.id);
+          if (current && current.projectId === projectId) {
+            return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+              currentVersion: current.version,
+            });
+          }
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: project.workspaceId,
+          projectId,
+          eventType: "project.section.updated",
+          action: "project.section.update",
+          outcome: "succeeded",
+          actor,
+          targetType: "project_section",
+          targetId: updated.id,
+          reasonCode: null,
+          payload: {
+            projectId,
+            sectionId: updated.id,
+            name: updated.name,
+            sortOrder: updated.sortOrder,
+            sectionVersion: updated.version,
+          },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            section: toProjectSectionDto(updated),
+          },
+        };
+      });
+    },
+
+    async reorderProjectSection(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      sectionId: string,
+      input: ReorderProjectSectionRequest & Record<string, unknown>,
+    ): Promise<WorkUseCaseResult<ProjectSectionResponse>> {
+      if (actor.channel === "automation") {
+        return fail(403, "FORBIDDEN", "error.forbidden");
+      }
+      if (!isValidEntityId("prj", projectId) || !isValidEntityId("sec", sectionId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        !isPlainObject(input) ||
+        hasUnexpectedKeys(
+          input,
+          new Set(["beforeSectionId", "afterSectionId", "expectedVersion"]),
+        )
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const beforeSectionId = input.beforeSectionId ?? null;
+      const afterSectionId = input.afterSectionId ?? null;
+      if (
+        beforeSectionId !== null &&
+        (typeof beforeSectionId !== "string" || !isValidEntityId("sec", beforeSectionId))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        afterSectionId !== null &&
+        (typeof afterSectionId !== "string" || !isValidEntityId("sec", afterSectionId))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (beforeSectionId === null && afterSectionId === null) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        beforeSectionId !== null &&
+        afterSectionId !== null &&
+        beforeSectionId === afterSectionId
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (beforeSectionId === sectionId || afterSectionId === sectionId) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        input.expectedVersion !== undefined &&
+        (typeof input.expectedVersion !== "number" ||
+          !Number.isSafeInteger(input.expectedVersion) ||
+          input.expectedVersion < 1)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      return trackedUow.run(async (repos) => {
+        const locked = await loadLockedWritableProject<ProjectSectionResponse>(
+          repos,
+          actor,
+          projectId,
+          "project.section.reorder",
+          "project.section.reorder.denied",
+          "project_section",
+          sectionId,
+        );
+        if (!locked.ok) {
+          return locked.result;
+        }
+        const project = locked.project;
+
+        const allSections = await repos.sections.listByProject(projectId);
+        const byId = new Map(allSections.map((s) => [s.id, s]));
+        const existing = byId.get(sectionId as SectionId);
+        if (!existing) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (
+          input.expectedVersion !== undefined &&
+          existing.version !== input.expectedVersion
+        ) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+            currentVersion: existing.version,
+          });
+        }
+
+        const beforeSection =
+          beforeSectionId !== null
+            ? (byId.get(beforeSectionId as SectionId) ?? null)
+            : null;
+        const afterSection =
+          afterSectionId !== null
+            ? (byId.get(afterSectionId as SectionId) ?? null)
+            : null;
+        if (
+          (beforeSectionId !== null && !beforeSection) ||
+          (afterSectionId !== null && !afterSection)
+        ) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+
+        const others = allSections.filter((s) => s.id !== existing.id);
+        const beforeIdx = beforeSection
+          ? others.findIndex((s) => s.id === beforeSection.id)
+          : -1;
+        const afterIdx = afterSection
+          ? others.findIndex((s) => s.id === afterSection.id)
+          : -1;
+        if (beforeSection && afterSection) {
+          const cmp = compareSortOrder(
+            beforeSection.sortOrder,
+            afterSection.sortOrder,
+          );
+          if (cmp > 0 || beforeIdx >= afterIdx) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+        }
+
+        const nowIso = deps.clock.now().toISOString();
+        let nextSortOrder = generateSortOrderBetween(
+          beforeSection?.sortOrder ?? null,
+          afterSection?.sortOrder ?? null,
+        );
+        let rebalanced = false;
+        let updated: ProjectSectionRecord | null = null;
+
+        if (
+          (beforeSection &&
+            afterSection &&
+            compareSortOrder(
+              beforeSection.sortOrder,
+              afterSection.sortOrder,
+            ) === 0) ||
+          nextSortOrder === null ||
+          needsRebalance(nextSortOrder)
+        ) {
+          rebalanced = true;
+          let insertAt: number;
+          if (beforeSection) {
+            insertAt = beforeIdx + 1;
+          } else {
+            insertAt = afterIdx;
+          }
+          const reordered = [
+            ...others.slice(0, insertAt),
+            existing,
+            ...others.slice(insertAt),
+          ];
+          const freshKeys = generateInitialSortOrders(reordered.length);
+          const otherUpdates: Array<{ id: SectionId; sortOrder: string }> = [];
+          let targetKey = existing.sortOrder;
+          for (let idx = 0; idx < reordered.length; idx += 1) {
+            const item = reordered[idx]!;
+            const key = freshKeys[idx]!;
+            if (item.id === existing.id) {
+              targetKey = key;
+            } else {
+              otherUpdates.push({ id: item.id, sortOrder: key });
+            }
+          }
+          if (otherUpdates.length > 0) {
+            await repos.sections.bulkUpdateSortOrders(otherUpdates, nowIso);
+          }
+          updated = await repos.sections.updateSortOrder(
+            existing.id,
+            targetKey,
+            nowIso,
+            input.expectedVersion,
+          );
+        } else {
+          updated = await repos.sections.updateSortOrder(
+            existing.id,
+            nextSortOrder,
+            nowIso,
+            input.expectedVersion,
+          );
+        }
+
+        if (!updated) {
+          const current = await repos.sections.findById(existing.id);
+          if (current && current.projectId === projectId) {
+            return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+              currentVersion: current.version,
+            });
+          }
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: project.workspaceId,
+          projectId,
+          eventType: "project.section.reordered",
+          action: "project.section.reorder",
+          outcome: "succeeded",
+          actor,
+          targetType: "project_section",
+          targetId: updated.id,
+          reasonCode: null,
+          payload: {
+            projectId,
+            sectionId: updated.id,
+            sortOrder: updated.sortOrder,
+            sectionVersion: updated.version,
+            ...(rebalanced ? { rebalanced: true } : {}),
+          },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            section: toProjectSectionDto(updated),
+          },
+        };
+      });
+    },
+
+    async deleteProjectSection(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      sectionId: string,
+      input: DeleteProjectSectionRequest & Record<string, unknown> = {},
+    ): Promise<WorkUseCaseResult<DeleteProjectSectionResponse>> {
+      if (actor.channel === "automation") {
+        return fail(403, "FORBIDDEN", "error.forbidden");
+      }
+      if (!isValidEntityId("prj", projectId) || !isValidEntityId("sec", sectionId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        !isPlainObject(input) ||
+        hasUnexpectedKeys(input, new Set(["fallbackSectionId", "expectedVersion"]))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        input.fallbackSectionId !== undefined &&
+        input.fallbackSectionId !== null &&
+        (typeof input.fallbackSectionId !== "string" ||
+          !isValidEntityId("sec", input.fallbackSectionId) ||
+          input.fallbackSectionId === sectionId)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        input.expectedVersion !== undefined &&
+        (typeof input.expectedVersion !== "number" ||
+          !Number.isSafeInteger(input.expectedVersion) ||
+          input.expectedVersion < 1)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      return trackedUow.run(async (repos) => {
+        const locked =
+          await loadLockedWritableProject<DeleteProjectSectionResponse>(
+            repos,
+            actor,
+            projectId,
+            "project.section.delete",
+            "project.section.delete.denied",
+            "project_section",
+            sectionId,
+          );
+        if (!locked.ok) {
+          return locked.result;
+        }
+        const project = locked.project;
+
+        const existing = await repos.sections.findById(sectionId as SectionId);
+        if (!existing || existing.projectId !== projectId) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (
+          input.expectedVersion !== undefined &&
+          existing.version !== input.expectedVersion
+        ) {
+          return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+            currentVersion: existing.version,
+          });
+        }
+
+        let fallbackSectionId: SectionId | null = null;
+        if (
+          input.fallbackSectionId !== undefined &&
+          input.fallbackSectionId !== null
+        ) {
+          const fallback = await repos.sections.findById(
+            input.fallbackSectionId as SectionId,
+          );
+          if (
+            !fallback ||
+            fallback.projectId !== projectId ||
+            fallback.id === existing.id
+          ) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          fallbackSectionId = fallback.id;
+        }
+
+        const nowIso = deps.clock.now().toISOString();
+        const reassignedTaskCount =
+          await repos.tasks.reassignSectionForProject(
+            projectId,
+            existing.id,
+            fallbackSectionId,
+            nowIso,
+          );
+        const deleted = await repos.sections.softDelete(
+          existing.id,
+          nowIso,
+          input.expectedVersion,
+        );
+        if (!deleted) {
+          const current = await repos.sections.findById(existing.id);
+          if (current && current.projectId === projectId) {
+            return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+              currentVersion: current.version,
+            });
+          }
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: project.workspaceId,
+          projectId,
+          eventType: "project.section.deleted",
+          action: "project.section.delete",
+          outcome: "succeeded",
+          actor,
+          targetType: "project_section",
+          targetId: existing.id,
+          reasonCode: null,
+          payload: {
+            projectId,
+            sectionId: existing.id,
+            fallbackSectionId,
+            reassignedTaskCount,
+            sectionVersion: existing.version + 1,
+          },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            deletedSectionId: existing.id,
+            fallbackSectionId,
+          },
+        };
+      });
+    },
+  };
+}

@@ -265,6 +265,18 @@ describe("@prood/server Web-Standard app", () => {
             update: async () => null,
             deleteById: async () => false,
           },
+          sections: {
+            listByProject: async () => [],
+            findById: async () => null,
+            countActiveByProject: async () => 0,
+            create: async () => {
+              throw new Error("not implemented");
+            },
+            update: async () => null,
+            updateSortOrder: async () => null,
+            bulkUpdateSortOrders: async () => {},
+            softDelete: async () => false,
+          },
           projectViewTabs: {
             listByProject: async () => [],
             findById: async () => null,
@@ -293,6 +305,8 @@ describe("@prood/server Web-Standard app", () => {
             updateSortOrder: async () => null,
             bulkUpdateSortOrders: async () => {},
             clearParentTaskIds: async () => {},
+            clearSectionIds: async () => {},
+            reassignSectionForProject: async () => 0,
             updateStatusForTaskIds: async () => {},
             replaceStatusInProject: async () => {},
             softDeleteSubtree: async () => 0,

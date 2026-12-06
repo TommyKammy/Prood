@@ -15,6 +15,7 @@ import type {
   ProjectKind,
   ProjectRole,
   ProjectVisibility,
+  SectionId,
   SignupMode,
   StatusCategory,
   StatusId,
@@ -487,6 +488,7 @@ export interface TaskDto {
   effectiveProjectId: ProjectId;
   parentTaskId: TaskPublicId | null;
   statusId: StatusId | null;
+  sectionId: SectionId | null;
   issueKey: string | null;
   branchName: string | null;
   title: string;
@@ -509,6 +511,7 @@ export interface CopyTaskRequest {
   projectId?: ProjectId;
   parentTaskId?: TaskPublicId | null;
   inheritParentProject?: boolean;
+  sectionId?: SectionId | null;
 }
 
 export interface DeleteTaskResponse {
@@ -520,12 +523,14 @@ export interface DeleteTaskResponse {
 export interface MoveTaskRequest {
   projectId: ProjectId;
   statusId?: StatusId | null;
+  sectionId?: SectionId | null;
   expectedVersion?: number;
 }
 
 export interface ReorderTaskRequest {
   beforeTaskId?: TaskPublicId | null;
   afterTaskId?: TaskPublicId | null;
+  sectionId?: SectionId | null;
 }
 
 export type TaskSearchMatchKind = "exact_id" | "exact_key" | "text";
@@ -559,6 +564,7 @@ export interface TaskListResponse {
  */
 export interface TaskFilterQuery {
   status?: string | string[];
+  section?: string | string[];
   assignee?: string | string[];
   dueBucket?: string | string[];
   asOfDate?: string | string[];
@@ -574,6 +580,7 @@ export interface AppliedTaskFilterDto {
   asOfDate: string;
   timezone: string;
   status: string[];
+  section?: string[];
   assignee: string[];
   dueBucket: TaskDueBucket[];
   completion: TaskCompletionFilter;
@@ -587,6 +594,7 @@ export interface CreateTaskRequest {
   parentTaskRef?: string | null;
   inheritParentProject?: boolean;
   statusId?: StatusId | null;
+  sectionId?: SectionId | null;
   assigneeId?: UserId | null;
   startOn?: string | null;
   dueOn?: string | null;
@@ -598,6 +606,7 @@ export interface UpdateTaskRequest {
   description?: string;
   projectId?: ProjectId;
   statusId?: StatusId | null;
+  sectionId?: SectionId | null;
   assigneeId?: UserId | null;
   startOn?: string | null;
   dueOn?: string | null;
@@ -637,6 +646,59 @@ export interface DeleteProjectStatusResponse {
   startStatusId: StatusId | null;
 }
 
+export interface ProjectSectionDto {
+  id: SectionId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  name: string;
+  sortOrder: string;
+  version: number;
+  createdBy: UserId | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectSectionListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  projectId: ProjectId;
+  sections: ProjectSectionDto[];
+}
+
+export interface ProjectSectionResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  section: ProjectSectionDto;
+  idempotentReplay?: boolean;
+}
+
+export interface CreateProjectSectionRequest {
+  name: string;
+  beforeSectionId?: SectionId | null;
+  afterSectionId?: SectionId | null;
+  idempotencyKey?: string;
+}
+
+export interface UpdateProjectSectionRequest {
+  name: string;
+  expectedVersion: number;
+}
+
+export interface ReorderProjectSectionRequest {
+  beforeSectionId?: SectionId | null;
+  afterSectionId?: SectionId | null;
+  expectedVersion?: number;
+}
+
+export interface DeleteProjectSectionRequest {
+  fallbackSectionId?: SectionId | null;
+  expectedVersion?: number;
+}
+
+export interface DeleteProjectSectionResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  deletedSectionId: SectionId;
+  fallbackSectionId: SectionId | null;
+}
+
 export interface OutboxEventDto {
   id: OutboxId;
   eventId: EventId;
@@ -670,6 +732,10 @@ export type RealtimeChangeKind =
   | "project.status.created"
   | "project.status.updated"
   | "project.status.deleted"
+  | "project.section.created"
+  | "project.section.updated"
+  | "project.section.reordered"
+  | "project.section.deleted"
   | "project.member.updated"
   | "project.view_tab.created"
   | "project.view_tab.updated"

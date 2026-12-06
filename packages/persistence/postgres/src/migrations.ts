@@ -1338,4 +1338,25 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS approval_delegations_lookup_idx ON approval_delegations (workspace_id, from_user_id, to_user_id, starts_at_ms, ends_at_ms)`,
     ],
   },
+  {
+    version: 33,
+    name: "stage45_project_sections",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS project_sections (
+        id TEXT NOT NULL PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        sort_order TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+        created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT
+      )`,
+      `CREATE INDEX IF NOT EXISTS project_sections_project_order_idx ON project_sections (project_id, deleted_at, sort_order, id)`,
+      `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS section_id TEXT REFERENCES project_sections(id) ON DELETE SET NULL`,
+      `CREATE INDEX IF NOT EXISTS tasks_project_section_order_idx ON tasks (project_id, section_id, sort_order, id)`,
+    ],
+  },
 ];

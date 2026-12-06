@@ -28,6 +28,7 @@ import {
   type AuditActorContext,
   type LocaleCode,
   type ProjectId,
+  type SectionId,
   type StatusCategory,
   type StatusId,
   type TaskPublicId,
@@ -208,6 +209,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       storedProjectId: ProjectId | null;
       parentTaskId: TaskPublicId | null;
       statusId: StatusId | null;
+      sectionId?: SectionId | null;
       title: string;
       description: string;
       assigneeId: UserId | null;
@@ -252,6 +254,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       projectId: params.storedProjectId,
       parentTaskId: params.parentTaskId,
       statusId: params.statusId,
+      ...(params.sectionId !== undefined ? { sectionId: params.sectionId } : {}),
       title: params.title,
       description: params.description,
       assigneeId: params.assigneeId,
@@ -314,6 +317,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
           issueKey: formattedKey,
           title: task.title,
           statusId: task.statusId,
+          sectionId: task.sectionId,
           assigneeId: task.assigneeId,
           ...(params.extraPayload ?? {}),
         },

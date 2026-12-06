@@ -4,6 +4,7 @@ import {
   formatIssueKey,
   resolveEffectiveProjectRole,
   TASK_ASSIGNEE_UNASSIGNED_TOKEN,
+  TASK_SECTION_NONE_TOKEN,
   TASK_STATUS_NONE_TOKEN,
   type ProjectId,
   type ProjectRole,
@@ -104,6 +105,7 @@ export function toTaskDto(
     effectiveProjectId,
     parentTaskId: task.parentTaskId,
     statusId: task.statusId,
+    sectionId: task.sectionId,
     issueKey: visibleKey
       ? formatIssueKey(visibleKey.currentPrefix, visibleKey.issueNumber)
       : null,
@@ -146,6 +148,16 @@ export function toAppliedTaskFilterDto(
         : []),
     ],
     dueBucket: [...filter.dueBuckets],
+    ...(filter.section
+      ? {
+          section: [
+            ...filter.section.sectionIds,
+            ...(filter.section.includeNoSection
+              ? [TASK_SECTION_NONE_TOKEN]
+              : []),
+          ],
+        }
+      : {}),
     completion: filter.completion,
     includeSubtasks: filter.includeSubtasks,
   };

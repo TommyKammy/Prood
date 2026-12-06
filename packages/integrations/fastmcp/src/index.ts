@@ -41,6 +41,7 @@ import {
   type ProjectId,
   type ProjectViewKind,
   type ProjectViewTabId,
+  type SectionId,
   type StatusId,
   type UserId,
   type WorkspaceId,
@@ -660,12 +661,202 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
   });
 
   server.addTool({
+    name: "list_project_sections",
+    description: "List ordered sections for a readable project.",
+    parameters: z.object({
+      projectId: z.string().min(1),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "List project sections",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      if (!isValidEntityId("prj", args.projectId)) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const result = await workUseCases.listProjectSections(
+        actor,
+        args.projectId as ProjectId,
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "create_project_section",
+    description: "Create a project section with an optional idempotencyKey.",
+    parameters: z
+      .object({
+        projectId: z.string().min(1),
+        name: z.string().min(1).max(80),
+        idempotencyKey: z.string().min(1).max(128).optional(),
+      })
+      .strict(),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      idempotentHint: true,
+      title: "Create project section",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      if (!isValidEntityId("prj", args.projectId)) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const result = await workUseCases.createProjectSection(
+        actor,
+        args.projectId as ProjectId,
+        {
+          name: args.name,
+          ...(args.idempotencyKey !== undefined
+            ? { idempotencyKey: args.idempotencyKey }
+            : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "update_project_section",
+    description:
+      "Rename a project section using optimistic concurrency (expectedVersion).",
+    parameters: z
+      .object({
+        projectId: z.string().min(1),
+        sectionId: z.string().min(1),
+        name: z.string().min(1).max(80),
+        expectedVersion: z.number().int().positive(),
+      })
+      .strict(),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Update project section",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      if (
+        !isValidEntityId("prj", args.projectId) ||
+        !isValidEntityId("sec", args.sectionId)
+      ) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const result = await workUseCases.updateProjectSection(
+        actor,
+        args.projectId as ProjectId,
+        args.sectionId,
+        {
+          name: args.name,
+          expectedVersion: args.expectedVersion,
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "reorder_project_section",
+    description:
+      "Reorder a project section relative to neighboring sections in the same project.",
+    parameters: z
+      .object({
+        projectId: z.string().min(1),
+        sectionId: z.string().min(1),
+        beforeSectionId: z.string().min(1).nullable().optional(),
+        afterSectionId: z.string().min(1).nullable().optional(),
+        expectedVersion: z.number().int().positive().optional(),
+      })
+      .strict(),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      idempotentHint: true,
+      title: "Reorder project section",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      if (
+        !isValidEntityId("prj", args.projectId) ||
+        !isValidEntityId("sec", args.sectionId)
+      ) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const result = await workUseCases.reorderProjectSection(
+        actor,
+        args.projectId as ProjectId,
+        args.sectionId,
+        {
+          ...(args.beforeSectionId !== undefined
+            ? { beforeSectionId: args.beforeSectionId as SectionId | null }
+            : {}),
+          ...(args.afterSectionId !== undefined
+            ? { afterSectionId: args.afterSectionId as SectionId | null }
+            : {}),
+          ...(args.expectedVersion !== undefined
+            ? { expectedVersion: args.expectedVersion }
+            : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "delete_project_section",
+    description:
+      "Delete a project section, optionally reassigning tasks to fallbackSectionId or unsectioned (null).",
+    parameters: z
+      .object({
+        projectId: z.string().min(1),
+        sectionId: z.string().min(1),
+        fallbackSectionId: z.string().min(1).nullable().optional(),
+        expectedVersion: z.number().int().positive().optional(),
+      })
+      .strict(),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Delete project section",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      if (
+        !isValidEntityId("prj", args.projectId) ||
+        !isValidEntityId("sec", args.sectionId)
+      ) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const result = await workUseCases.deleteProjectSection(
+        actor,
+        args.projectId as ProjectId,
+        args.sectionId,
+        {
+          ...(args.fallbackSectionId !== undefined
+            ? {
+                fallbackSectionId:
+                  args.fallbackSectionId as SectionId | null,
+              }
+            : {}),
+          ...(args.expectedVersion !== undefined
+            ? { expectedVersion: args.expectedVersion }
+            : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
     name: "list_tasks",
     description:
-      "List tasks in a project (including inherited subtasks) by project ID or issue key prefix.",
+      "List tasks in a project (including inherited subtasks) by project ID or issue key prefix, with optional section filter.",
     parameters: z.object({
       projectRef: z.string().min(1),
       workspaceId: z.string().optional(),
+      section: z.union([z.string(), z.array(z.string())]).optional(),
     }),
     scopes: [MCP_READ_SCOPE],
     annotations: {
@@ -680,6 +871,9 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
         {
           ...(args.workspaceId !== undefined
             ? { workspaceId: args.workspaceId as WorkspaceId }
+            : {}),
+          ...(args.section !== undefined
+            ? { filter: { section: args.section } }
             : {}),
         },
       );
@@ -821,6 +1015,7 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
       parentTaskRef: z.string().min(1).nullable().optional(),
       inheritParentProject: z.boolean().optional(),
       statusId: z.string().nullable().optional(),
+      sectionId: z.string().nullable().optional(),
       assigneeId: z.string().nullable().optional(),
       startOn: z.string().nullable().optional(),
       dueOn: z.string().nullable().optional(),
@@ -843,6 +1038,9 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
           parentTaskRef: args.parentTaskRef,
           inheritParentProject: args.inheritParentProject,
           statusId: args.statusId as StatusId | null | undefined,
+          ...(args.sectionId !== undefined
+            ? { sectionId: args.sectionId as SectionId | null }
+            : {}),
           assigneeId: args.assigneeId as UserId | null | undefined,
           startOn: args.startOn,
           dueOn: args.dueOn,
@@ -859,11 +1057,13 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
 
   server.addTool({
     name: "update_task",
-    description: "Update a task's status, assignee, start date, or due date.",
+    description:
+      "Update a task's status, section, assignee, start date, or due date.",
     parameters: z
       .object({
         taskId: z.string().min(1),
         statusId: z.string().nullable().optional(),
+        sectionId: z.string().nullable().optional(),
         assigneeId: z.string().nullable().optional(),
         startOn: z.string().nullable().optional(),
         dueOn: z.string().nullable().optional(),
@@ -880,6 +1080,7 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
       if (
         !isValidEntityId("tsk", args.taskId) ||
         (args.statusId === undefined &&
+          args.sectionId === undefined &&
           args.assigneeId === undefined &&
           args.startOn === undefined &&
           args.dueOn === undefined)
@@ -889,6 +1090,9 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
       const result = await workUseCases.updateTask(actor, args.taskId, {
         ...(args.statusId !== undefined
           ? { statusId: args.statusId as StatusId | null }
+          : {}),
+        ...(args.sectionId !== undefined
+          ? { sectionId: args.sectionId as SectionId | null }
           : {}),
         ...(args.assigneeId !== undefined
           ? { assigneeId: args.assigneeId as UserId | null }
@@ -1376,6 +1580,7 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
       taskId: z.string().min(1).optional(),
       projectId: z.string().min(1),
       statusId: z.string().nullable().optional(),
+      sectionId: z.string().nullable().optional(),
       expectedVersion: z.number().int().positive().optional(),
       workspaceId: z.string().optional(),
     }),
@@ -1401,6 +1606,9 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
           projectId: args.projectId as ProjectId,
           ...(args.statusId !== undefined
             ? { statusId: args.statusId as StatusId | null }
+            : {}),
+          ...(args.sectionId !== undefined
+            ? { sectionId: args.sectionId as SectionId | null }
             : {}),
           ...(args.expectedVersion !== undefined
             ? { expectedVersion: args.expectedVersion }
