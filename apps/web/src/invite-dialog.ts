@@ -94,9 +94,6 @@ export class InviteModalController {
         on: {
           close: () => {
             dialog.returnValue = "";
-            if (dialog.open) return;
-            this.requestSeq += 1;
-            this.submitting = false;
             this.syncSubmitState();
           },
         },
@@ -205,15 +202,13 @@ export class InviteModalController {
   }
 
   close(): void {
-    this.requestSeq += 1;
-    this.submitting = false;
-    this.syncSubmitState();
     if (typeof this.element.close === "function") {
       this.element.close();
     } else {
       this.element.removeAttribute("open");
       this.element.returnValue = "";
     }
+    this.syncSubmitState();
   }
 
   reset(): void {

@@ -312,10 +312,14 @@ describe("Stage 4.5 PR 30: Concept A Quiet Precision Shell & Tokens", () => {
     )!;
     emailInput.value = "bob@example.com";
     emailInput.dispatchEvent(new win.Event("input") as unknown as Event);
-    await modal.submit();
+    const pendingFirst = modal.submit();
+    // Dismissing dialog mid-flight in the same workspace preserves the result on reopen
+    modal.close();
+    await pendingFirst;
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(onInvitationCreated).toHaveBeenCalledTimes(1);
+    modal.open();
     const result = modal.element.querySelector<HTMLElement>(
       "[data-invite-result]",
     )!;
