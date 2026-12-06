@@ -3439,12 +3439,40 @@ export class ShellWorkspaceRuntime {
             ),
           );
           this.inFlightLayoutSave = null;
+          if (this.viewTabsError !== "") {
+            this.viewTabsError = "";
+            this.render();
+          }
         } else if (res.status === 409) {
           this.inFlightLayoutSave = null;
           this.pendingLayoutSaves.delete(nextTabId);
           await this.reloadViewTabs(true);
+          if (
+            this.activeWorkspaceId === workspaceId &&
+            this.activeProjectId === projectId &&
+            this.guard.isCurrent(layoutToken)
+          ) {
+            this.viewTabsError = this.host.i18n.t("viewTabs.conflict");
+            this.render();
+          }
         } else {
           this.inFlightLayoutSave = null;
+          this.viewTabsError = translateApiError(
+            this.host.i18n,
+            res.messageKey,
+          );
+          if (
+            this.activeCustomViewTabId === nextTabId &&
+            !this.pendingLayoutSaves.has(nextTabId)
+          ) {
+            const persisted = this.viewTabs.find(
+              (item) => item.id === nextTabId,
+            );
+            this.activeViewLayout = persisted?.layout
+              ? { ...persisted.layout }
+              : {};
+          }
+          this.render();
         }
       }
     } finally {

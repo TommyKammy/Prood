@@ -1154,6 +1154,104 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     expect(patchRequests[1]?.statusId).toBe(STS_DONE);
   });
 
+  it("snapshots bulk-action targets before queueing consecutive bulk actions", async () => {
+    setupDom();
+    const project = makeProject("member");
+    const sections = makeSections();
+    const t1 = makeTask({
+      id: "tsk_00000000000000000000000001",
+      title: "Bulk snap 1",
+      sectionId: SEC_1,
+      sortOrder: "a0",
+    });
+    const t2 = makeTask({
+      id: "tsk_00000000000000000000000002",
+      title: "Bulk snap 2",
+      sectionId: SEC_1,
+      sortOrder: "a1",
+    });
+
+    let releaseFirstBulk!: () => void;
+    const firstBulkGate = new Promise<void>((resolve) => {
+      releaseFirstBulk = resolve;
+    });
+    const bulkCalls: Array<{ action: string; taskIds: string[] }> = [];
+    let callCount = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        if (body.action) {
+          callCount += 1;
+          bulkCalls.push({ action: body.action, taskIds: body.taskIds });
+          if (callCount === 1) {
+            await firstBulkGate;
+          }
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              operationId: `bop_${callCount}`,
+              projectId: PRJ_ID,
+              action: body.action,
+              affectedCount: body.taskIds.length,
+              tasks: [],
+              deletedTaskIds: [],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ contractVersion: 1, projectId: PRJ_ID, members: [] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+    mount.replaceChildren(
+      renderTaskListView({
+        project,
+        tasks: [t1, t2],
+        sections,
+        i18n: makeI18n("en"),
+        draftTitle: "",
+        draftStatusId: STS_TODO,
+        creating: false,
+        createError: "",
+        createNotice: "",
+        loadError: "",
+        highlightedTaskId: null,
+        selectedTaskId: null,
+        onRefresh: () => {},
+        onDraftChange: () => {},
+        onSubmitCreate: () => {},
+      }),
+    );
+
+    const selectAll = mount.querySelector<HTMLInputElement>("[data-task-select-all]");
+    selectAll!.checked = true;
+    selectAll!.dispatchEvent(new Event("change", { bubbles: true }));
+
+    const bulkStatus = mount.querySelector<HTMLSelectElement>("[data-bulk-status]");
+    bulkStatus!.value = STS_DONE;
+    bulkStatus!.dispatchEvent(new Event("change", { bubbles: true }));
+
+    const bulkSection = mount.querySelector<HTMLSelectElement>("[data-bulk-section]");
+    bulkSection!.value = SEC_2;
+    bulkSection!.dispatchEvent(new Event("change", { bubbles: true }));
+
+    await Promise.resolve();
+    releaseFirstBulk();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(bulkCalls).toEqual([
+      { action: "setStatus", taskIds: [t1.id, t2.id] },
+      { action: "setSection", taskIds: [t1.id, t2.id] },
+    ]);
+  });
+
   it("defaults Board view to section columns, preserves failed quick-add drafts, and surfaces createError", async () => {
     setupDom();
     const sections = makeSections();
@@ -2117,5 +2215,77 @@ describe("Stage 4.5 PR 31: Shortcuts & i18n parity", () => {
       { layout: { groupBy: "due" }, expectedVersion: 2 },
     ]);
     expect(internals.activeViewLayout).toEqual({ groupBy: "due" });
+  });
+
+  it("surfaces viewTabsError and restores persisted layout on non-409 layout save failure", async () => {
+    setupDom();
+    const project = makeProject("member");
+    const tabId = "vtb_00000000000000000000000003" as ProjectViewTabId;
+    const baseTab: ProjectViewTabDto = {
+      id: tabId,
+      workspaceId: WS_ID,
+      projectId: PRJ_ID,
+      name: "Persisted Layout Tab",
+      icon: null,
+      viewKind: "list",
+      filters: {},
+      layout: { groupBy: "section" },
+      position: 1,
+      isDefault: false,
+      version: 1,
+      createdBy: USR_1,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if ((init?.method ?? "GET") === "PATCH" && url.includes(`/views/${tabId}`)) {
+          return new Response(
+            JSON.stringify({
+              error: { code: "INTERNAL_ERROR", message: "Layout save failed" },
+            }),
+            { status: 500, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({}), { status: 404 });
+      }),
+    );
+
+    const runtime = new ShellWorkspaceRuntime({
+      isConnected: false,
+      authState: "authenticated",
+      i18n: makeI18n("en"),
+      sessionProfile: null,
+      refreshSession: vi.fn(),
+      ensureViewMessages: async () => {},
+      ensureMountNodes: () => null,
+    } as unknown as ConstructorParameters<typeof ShellWorkspaceRuntime>[0]);
+
+    const internals = runtime as unknown as {
+      activeWorkspaceId: WorkspaceId | null;
+      activeProjectId: ProjectId | null;
+      activeCustomViewTabId: ProjectViewTabId | null;
+      projects: ProjectDto[];
+      viewTabs: ProjectViewTabDto[];
+      activeView: string;
+      activeViewLayout: ProjectViewLayoutDto;
+      viewTabsError: string;
+      handleViewLayoutChange: (nextLayout: ProjectViewLayoutDto) => Promise<void>;
+    };
+
+    internals.activeWorkspaceId = WS_ID;
+    internals.activeProjectId = PRJ_ID;
+    internals.activeCustomViewTabId = tabId;
+    internals.projects = [project];
+    internals.viewTabs = [baseTab];
+    internals.activeView = "list";
+    internals.activeViewLayout = { groupBy: "section" };
+
+    await internals.handleViewLayoutChange({ groupBy: "status" });
+    expect(internals.viewTabsError).not.toBe("");
+    expect(internals.activeViewLayout).toEqual({ groupBy: "section" });
   });
 });

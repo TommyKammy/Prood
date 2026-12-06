@@ -1125,11 +1125,17 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       actionName: BulkTaskEditRequest["action"],
       buildBody: (chunkIds: TaskPublicId[]) => BulkTaskEditRequest,
     ): void => {
+      const selectedSnapshot = [...state.selectedTaskIds];
+      const targetIds =
+        actionName === "delete"
+          ? filterTopLevelDeleteTargets(selectedSnapshot)
+          : selectedSnapshot;
+      if (targetIds.length === 0) return;
+      if (actionName === "delete") {
+        state.bulkConfirmDelete = false;
+      }
       void runMutation(async () => {
-        let remaining =
-          actionName === "delete"
-            ? filterTopLevelDeleteTargets([...state.selectedTaskIds])
-            : [...state.selectedTaskIds];
+        let remaining = [...targetIds];
         let lastRes: Awaited<ReturnType<typeof bulkEditProjectTasks>> | null =
           null;
         let anySucceeded = false;
@@ -1138,6 +1144,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           const res = await bulkEditProjectTasks(project.id, buildBody(chunk));
           lastRes = res;
           if (!res.ok) {
+            for (const id of [...chunk, ...remaining]) {
+              state.selectedTaskIds.add(id);
+            }
             if (anySucceeded) {
               opts.onRefresh?.();
             }
@@ -1157,7 +1166,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           }
         }
         if (actionName === "delete") {
-          state.selectedTaskIds.clear();
+          for (const id of selectedSnapshot) {
+            state.selectedTaskIds.delete(id);
+          }
         }
         state.bulkConfirmDelete = false;
         return (
