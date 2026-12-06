@@ -1659,22 +1659,14 @@ export function createAutomationUseCases(
                 eventType: "task.manual",
                 payload: { rule, ...fields, taskVersion: task.version },
               }
-            : def.when === "task.created"
-              ? (
-                  await repos.automation.events(
-                    projectId,
-                    id,
-                    undefined,
-                    "task.created",
-                  )
-                )[0]
-              : (
-                  await repos.automation.events(projectId, id, undefined, undefined)
-                ).find(
-                  (e) =>
-                    e.eventType === "task.updated" ||
-                    e.eventType === "task.started",
-                );
+            : (
+                await repos.automation.events(
+                  projectId,
+                  id,
+                  undefined,
+                  def.when === "task.created" ? "task.created" : "task.updated",
+                )
+              )[0];
         if (!sample || !matchesTrigger(def, rule, sample.eventType, sample.payload))
           return {
             ok: true as const,

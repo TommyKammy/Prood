@@ -369,6 +369,15 @@ describe(`Stage 4 Hardening Part 2 Contracts [${targetDb}]`, () => {
     expect(badHours.ok).toBe(false);
     if (!badHours.ok) expect(badHours.status).toBe(400);
 
+    // Omitting notifyHour with early cutoffHour (e.g. 8) MUST remain valid (matches evaluateDueReminderTriggers)
+    const earlyCutoff = await work.createScheduledJob(f.adminActor, f.projectId, {
+      name: "early-cutoff-ok",
+      kind: "due_reminder",
+      cronExpr: "0 7 * * *",
+      config: { triggerKinds: ["due_before_1h"], cutoffHour: 8 },
+    });
+    expect(earlyCutoff.ok).toBe(true);
+
     // Unreachable cron (Feb 31) MUST fail even when enabled=false
     const unreachable = await work.createScheduledJob(f.adminActor, f.projectId, {
       name: "feb-31",

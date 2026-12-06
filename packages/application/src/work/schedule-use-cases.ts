@@ -248,9 +248,8 @@ async function parseAndValidateConfig(
       }
       notifyHour = rawConfig.notifyHour;
     }
-    const effectiveNotifyHour = notifyHour ?? 9;
     const effectiveCutoffHour = cutoffHour ?? 24;
-    if (effectiveNotifyHour >= effectiveCutoffHour) {
+    if (notifyHour !== undefined && notifyHour >= effectiveCutoffHour) {
       return null;
     }
     return {
