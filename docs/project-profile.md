@@ -1,0 +1,133 @@
+# Project Profile — Prood (Composable Architecture Standard v0.1)
+
+- **Project / Owner**: `Prood` (`TommyKammy/Prood`) / Product Owner
+- **Standard Reference**: `Composable Architecture Standard v0.1` (2026-12-05 JST)
+- **Baseline Commit / Date**: `main @ 1bfe7c7` / Schema `v32` / `2026-12-06`
+- **Product Scope / User Groups / Data Classifications**: General & Development project and task management, Nobita Knowledge, Draflow Automation, Task/Due-Change Approvals (incl. H2-P1 send-back/reassignment/delegation), Retraced Audit Viewer, and optional AI assist for human users (Web) and AI agents (MCP). Data spans workspace-scoped and private-project-scoped business records, encrypted AI provider API keys (`workspaceId`-bound AAD v2), attachment objects, and immutable audit outbox events.
+- **Development Status**:
+  - **Verified (Stage 0–4 + H2-P1, SQLite & PostgreSQL dual-DB CI/E2E)**: Better Auth email/password sessions, MCP OAuth 2.1 (`fastmcp` + `@better-auth/oauth-provider` + `jose`), General & Development projects with immutable `tsk_*` public IDs and issue keys (`PRD-42`), tasks/subtasks/dependencies/attachments/comments (`@timelinekit/core` & `@timelinekit/element`), task & H2-P1 due-change approvals, Nobita Knowledge, Timeline/Calendar views, GridStack + ECharts dashboard, Draflow Automation Studio, Retraced audit delivery & viewer, SMTP/Mailpit notifications, LiteLLM/OpenAI-compatible AI assist, encrypted full-table backup & `prood restore finalize`.
+  - **Planned (Stage 4.5)**: Repository internal modularization (`Refactor-1`), independent `ProjectSection` (`PR 28`, Schema `v33`), view tab layout persistence (`PR 29a`), bulk task API (`PR 29b`), shell modularization & UI generation guard (`Refactor-2`), Concept A "Quiet Precision" UI overhaul (`PR 30–31`), task-pane split (`Refactor-3`), Task Detail refresh & dual-DB Stage 4.5 exit verification (`PR 32`).
+  - **Planned / Demand-Driven (Stage 5)**: Progress % & milestones, project lifecycle metadata (edit/appearance/clone/archive/delete/health/favorites/recents), templates, task recurrence, CSV import/export, AccessKit integration (`I3-02` Shadow → Dual Enforcement), custom fields, portfolios & capacity, Triage/Cycles/GitHub auto-transitions, OpenTelemetry (`OBS-03`), Enterprise central IdP separation (`SEC-05`), Retraced capacity-stop policy & S3 Object Lock archive (`OBS-02`), reactions, lazy Markdown rendering, opt-in public read-only links, intake forms/messages.
+  - **Explicitly Not Adopted**: Multi-project M:N task membership (conflicts with Prood's single `effectiveProjectId` private-inheritance, issue-key namespace, and zero-leakage search invariants; replaced by dependencies and Stage 5B portfolios).
+  - **Unverified / Not Certified**: Cloudflare Workers runtime (Node.js `>=22` is the sole supported runtime per [`adr-0001-cloudflare-workers-portability.md`](./adr-0001-cloudflare-workers-portability.md)), Safari real-device screen-reader assistive technology, SAML/SCIM Enterprise central IdP, migration from `fastmcp` to `@modelcontextprotocol/sdk` server transport, OpenTelemetry collector production SLOs, S3 Object Lock immutable audit archive.
+
+---
+
+## 1. Deployment Profiles
+
+| Profile | Applicable Features / Target Environment | Runtime / DB / Driver / External Services | Verified / Unverified Scope |
+| --- | --- | --- | --- |
+| **Enterprise OLTP** | Multi-user Web + MCP + SSE + separate background worker + Dashboard + Knowledge + Automation + AI | Node.js `>=22.0.0` (`pnpm@10.34.9`), PostgreSQL `16` / `18` (`pg ^8.23.1`), separate `apps/worker` process, external Retraced, SMTP (`nodemailer ^6.10.1`), optional LiteLLM / OpenAI-compatible gateway, S3-compatible attachment storage | **Verified**: Dual-DB contracts, SLA (`db-sla` 50-conn SSE write p95 ~8.95 ms), live Stage 4 exit integration, Playwright E2E, encrypted backup/restore. **Unverified**: Central Enterprise IdP (Okta/SAML/SCIM), OTel Collector SLOs, S3 Object Lock archive |
+| **Standalone Single-Host** | Self-contained Web + MCP + SSE + embedded worker on persistent volume | Node.js `>=22.0.0`, SQLite WAL (`better-sqlite3 ^13.2.0` with per-conn `foreign_keys = ON`), embedded worker, local filesystem encrypted backup & attachment storage | **Verified**: Dual-DB contracts, live integration, Playwright E2E, single-writer contention retries & recovery. Bounded by SQLite single-writer lock semantics recorded in [`benchmarks.md`](./benchmarks.md) |
+| **Edge / Cloudflare Workers** | — | — | **Not Supported** (per [`adr-0001-cloudflare-workers-portability.md`](./adr-0001-cloudflare-workers-portability.md); pure `packages/domain` remains portable with zero runtime deps) |
+| **Analytics Data Plane** | — | — | **N/A** (Prood is an OLTP operational host; project dashboards query authorized OLTP read repositories) |
+
+---
+
+## 2. 責務・正本・信頼境界 (Ownership, Sources of Truth & Trust Boundaries)
+
+| Data / Operation Domain | Source of Truth & Owner | AuthZ Enforcement Point & Commit Point | Derived / Public Contracts |
+| --- | --- | --- | --- |
+| **Users & Auth Identities** | Prood `users` (`usr_*`) & `auth_identities` (`(auth_provider, auth_subject) -> user_id`); Better Auth owns `auth_user`, `auth_session`, `auth_account`, `auth_verification` | Session/OAuth middleware + Better Auth adapter (`@prood/integration-better-auth`); unverified email auto-linking blocked (`PR 05`) | `@prood/contracts` `MeResponse`; HTTP `/api/v1/me` |
+| **Workspaces, Projects, Memberships, ACL** | Prood DB (`workspaces`, `projects`, `workspace_memberships`, `project_memberships`, `workspace_settings`, `project_dev_settings`) | `@prood/application` use cases + SQL `WHERE` / `JOIN` project-visibility & role checks before `COUNT`/`LIMIT`/projection | REST `/api/v1/workspaces/*`, `/api/v1/projects/*`; SSE scoped notifications |
+| **Tasks, Subtasks, Dependencies, Issue Keys, Attachments** | Prood DB (`tasks`, `project_statuses`, `issue_key_namespaces`, `issue_key_prefixes`, `issue_key_counters`, `task_issue_keys`, `task_dependencies`, `attachments`) | Single transactional `UnitOfWork.run` in `@prood/application/work/*` enforcing workspace/project/parent-inherited role, optimistic locking (`expectedVersion`), idempotency, atomic outbox enqueue | Immutable `tsk_*` ID + resolved `issueKey`; REST `/api/v1/tasks/*`, FastMCP tools, SSE events, S3/local storage adapter |
+| **Comments & Activity Timeline** | Prood DB (`task_comments`, `task_timeline_*` per [`adr-0005-stage35-timelinekit-task-timeline.md`](./adr-0005-stage35-timelinekit-task-timeline.md)) | Host `@prood/application` enforces task read/write access, `audience` filtering, idempotent `submissionId`; `@timelinekit/element` handles UI DTO/pagination rendering only | TimelineKit browser/host contract; `getSubmissionStatus` returns `{ status: 'unknown' }` for unrecorded IDs |
+| **Knowledge Notes** | Prood DB (`notes`, note revisions) storing Nobita document payloads per [`adr-0004-stage3-nobita-csp-and-attachments.md`](./adr-0004-stage3-nobita-csp-and-attachments.md) | Host enforces note/project visibility, version conflict checks, and CSP/sanitized attachment upload rules; AI proposals saved separately without overwriting source notes | REST `/api/v1/notes/*`; cross-entity search (`tasks_fts` / `notes_fts`, `pg_trgm`) |
+| **Workflow Rules, Runs & Approvals** | Prood DB (`automation_rules`, `automation_runs`, `task_approvals`, `approval_policies`, `approval_operations`, `approval_delegations`, `approval_receipts`) | `@prood/application` owns entity permissions, `start_task`/approval state transitions, delegation bounds, and operation idempotency; `@draflow/rules` evaluates graph order/rules per [`adr-0006-stage4-draflow-phase9-10-and-schema.md`](./adr-0006-stage4-draflow-phase9-10-and-schema.md) | REST `/api/v1/rules/*`, `/api/v1/approvals/*`, Draflow Host Conformance `0.5.0` |
+| **Audit Events** | Prood DB `outbox_events` (atomic source commit) → Retraced (delivered searchable store) per [`adr-0003-retraced-delivery-and-scope.md`](./adr-0003-retraced-delivery-and-scope.md) | Host writes allowed & denied audit records inside/at enforcement boundary; host issues project-scoped Retraced viewer tokens after live permission re-check | Retraced Viewer UI & export API; recovery reconciliation in [`deployment-and-recovery.md`](./deployment-and-recovery.md) |
+| **AI Assist & Provider Credentials** | Prood DB (`ai_provider_configs` encrypted with `workspaceId`-bound AAD v2, AI logs/results) | Host restricts transmitted scope by caller authorization; provider calls happen strictly outside DB transactions; AI failures never block manual task CRUD | LiteLLM / OpenAI-compatible HTTP adapter (`@prood/integration-llm`) |
+
+- **Identity / OAuth Issuer & Revocation SLA**: Currently operates in the **Standalone** profile (`better-auth` + `@better-auth/oauth-provider` + `jwt()` / `jose` JWKS verification of `issuer`, `audience`, `resource`, `exp`, and per-tool scopes per [`mcp-oauth-interop.md`](./mcp-oauth-interop.md)). Enterprise central IdP separation (`SEC-05` / SAML / SCIM) is planned for Stage 5C.
+- **Entry Points**: `HTTP / Hono` (`apps/server`), `MCP / FastMCP` (`/mcp`), `Draflow Automation Adapter` (`apps/worker` & server), `Worker / Schedules` (`apps/worker`), `SSE Realtime` (`/api/v1/realtime`), and `CLI` (`admin`, `backup`, `restore` in `apps/server/src/index.ts`). All business mutations and queries route through `@prood/application` with no direct shortcut from transport routes to DB drivers.
+- **DB Transaction / Outbox / Recovery Boundaries**: Core parent tables (`workspaces`, `projects`, `users`, `tasks`) are protected against `DROP`/`RENAME` by `assertSafeMigrationSql` in [`packages/persistence/common/src/migrations.ts`](../packages/persistence/common/src/migrations.ts) and may only expand via `ALTER TABLE ... ADD COLUMN`. Full-table encrypted backup & restore requires `prood restore finalize` before serving traffic and triggers SSE `resync`.
+- **Audit / Timeline / Telemetry Separation**: Retraced holds audit trails (`OBS-01`); TimelineKit displays user-facing comments/activity (never used as audit SoT); OpenTelemetry (`OBS-03`) is planned for Stage 5B.
+- **Failure Isolation & Degraded Operation**: External HTTP, SMTP, LLM, and Retraced calls execute outside DB transactions. If Retraced is unreachable, durable `outbox_events` queue for worker redelivery while core task CRUD remains 100% available (capacity-exhaustion hard-stop & immutable S3 Object Lock archive planned for Stage 5C). If AI/LLM is offline or disabled, manual task/note workflows continue unaffected. Benchmarks and SLAs are tracked in [`benchmarks.md`](./benchmarks.md).
+
+---
+
+## 3. OSS 採用と保守 (Adopted OSS & Reusable Kits)
+
+Package manager: `pnpm@10.34.9` with committed `pnpm-lock.yaml`, Node.js `>=22.0.0`, `pnpm.onlyBuiltDependencies: ["better-sqlite3", "esbuild"]`. Dependency isolation is enforced statically by [`scripts/check-boundaries.mjs`](../scripts/check-boundaries.mjs), and eager shell transfer size (`5,793 B` gzip vs `<= 12,288 B` gzip target) is gated by [`scripts/measure-shell.mjs`](../scripts/measure-shell.mjs).
+
+| OSS / Component | Adopted Version Spec | Role / Boundary | Notes / Upgrade / Exit Strategy |
+| --- | --- | --- | --- |
+| `hono` / `@hono/node-server` | `^4.13.23` / `^2.1.11` | HTTP routing & Node server adapter (`apps/server`) | Thin transport adapter; Node startup isolated to `apps/server/src/index.ts` |
+| `kysely` | `^0.29.9` | Typed query builder inside `@prood/persistence-common` | Isolated from `@prood/domain`, `@prood/contracts`, `@prood/application` |
+| `pg` / `better-sqlite3` | `^8.23.1` / `^13.2.0` | PostgreSQL & SQLite drivers (`@prood/persistence-{postgres,sqlite}`) | Tested separately on real PG 16/18 and real SQLite WAL files |
+| `better-auth` / `@better-auth/oauth-provider` | `^1.7.28` / `^1.7.28` | Auth sessions & Standalone OAuth 2.1 / OIDC issuer (`@prood/integration-better-auth`) | Enterprise central IdP facade planned in Stage 5C (`SEC-05`) |
+| `jose` | `^6.0.0` | JWT / JWKS verification | Standard Web Crypto verification |
+| `fastmcp` | `^4.30.0` | `/mcp` transport adapter (`@prood/integration-fastmcp`) | `@modelcontextprotocol/sdk ^1.32.2` used in dev test suite; official SDK migration evaluation planned in Stage 5C |
+| `zod` | `^4.1.13` | Boundary schema validation | Transport/integration schema validation |
+| `nodemailer` | `^6.10.1` | SMTP notification adapter (`@prood/integration-email`) | External I/O strictly outside DB TX; verified against live Mailpit |
+| `gridstack` / `echarts` | `^14.1.1` / `^6.1.0` | Lazy-loaded Project Dashboard layout & charts | Excluded from eager shell bundle |
+| `@nobita/core`, `@nobita/element` | vendored `0.1.0` | Lazy-loaded Knowledge editor & document format | Host owns permissions, versions, conflicts, and AI proposal separation |
+| `@draflow/rules`, `@draflow/host-conformance` | vendored `0.1.0` / `0.5.0` | Automation graph rules & conformance suite (66/66 pass) | Host owns business commits, approvals, and idempotency |
+| `@timelinekit/core`, `@timelinekit/element` | vendored `0.0.0` | Lazy-loaded task timeline/comments UI | Host owns ACL, `audience`, `submissionId` receipts |
+| External services | Retraced, LiteLLM, SMTP, S3-compatible | Optional/external audit store, LLM gateway, mail, object storage | Isolated behind `@prood/integration-*` packages; verified in `stage4-exit-integration` |
+
+---
+
+## 4. Fit & Gap (`01_Standard.md` 全規範照合)
+
+| Standard ID | Current Evidence | Verdict | Acceptance ID / Issue / Stage |
+| --- | --- | --- | --- |
+| `ARC-01` | Module boundaries & ownership documented in [`architecture-decisions.md`](./architecture-decisions.md) & this profile; vendored kits accessed via public exports | **Already Satisfied** | `AC-01`, `S0` |
+| `ARC-02` | Node.js modular monolith (`apps/server`, `apps/worker`) + explicit ADRs ([`adr-0001`](./adr-0001-cloudflare-workers-portability.md), [`adr-0002`](./adr-0002-worker-and-draflow-boundary.md)) | **Already Satisfied** | `AC-02` |
+| `ARC-03` | `packages/domain` has zero runtime dependencies; `check-boundaries.mjs` enforces zero reverse/node/driver imports | **Already Satisfied** | `AC-03` |
+| `ARC-04` | No direct cross-app DB reads/writes; integration strictly via HTTP, MCP, Outbox/Retraced, and package ports | **Already Satisfied** | `AC-01` |
+| `ARC-05` | Reuses Hono, Kysely, Better Auth, GridStack, ECharts, Nobita, Draflow, TimelineKit; TanStack Table to be evaluated for Stage 5B custom fields | **Already Satisfied** | `AC-02`, Stage 5B `PR 38` |
+| `ARC-06` | Decisions governed by dual-DB contract suites and conformance gates (`benchmarks.md`), not completion claims alone | **Already Satisfied** | `AC-02`, `PR 28–32` |
+| `ARC-07` | No universal runtime framework; thin domain-focused packages and recipes only | **Already Satisfied** | `AC-02` |
+| `ARC-08` | Verified vs planned vs unverified scopes explicitly declared in this Profile (`v32`) and maintained per release | **Already Satisfied** | `AC-03`, `S0`, `PR 32` |
+| `SEC-01` | HTTP, MCP, Automation/Draflow, and Worker routes invoke shared `@prood/application` use cases with unified AuthZ | **Already Satisfied** | `AC-04`, `PR 28`, `PR 29b` |
+| `SEC-02` | Default-deny, fail-closed checks, cross-workspace/private-project isolation tested across contracts (`PR 05–27H-3`); AccessKit `I3-02` dual check planned | **Already Satisfied** (Shadow→Dual planned) | `AC-05`, Stage 5B `PR 37` |
+| `SEC-03` | `(auth_provider, auth_subject)` mapped to internal `usr_*`; unverified email linking blocked; client/LLM claims untrusted | **Already Satisfied** | `AC-05`, `AC-06` |
+| `SEC-04` | OAuth JWT/scope/audience/resource verified; H2-P1 human delegation bounded; MCP high-risk bulk delete withheld pending ADR-036 AI delegation contract | **Already Satisfied** | `AC-07`, `AC-08`, `PR 28`, `PR 29b` |
+| `SEC-05` | Standalone Better Auth active today; Enterprise central IdP (Okta/SAML/SCIM) separation scoped to Stage 5C | **Needs Validation** (Enterprise profile) | `AC-06`, `AC-07`, Stage 5C |
+| `SEC-06` | SQL pre-filter authorization before `COUNT`/`LIMIT`/search (`stage3-22-search-fts`, dashboard parity); must be extended to `ProjectSection`, view filters, custom fields | **Already Satisfied** (ongoing per feature) | `AC-09`, `AC-10`, `PR 28`, `PR 29a`, `PR 38` |
+| `SEC-07` | Explicit DTO mapping, private-project zero-leakage errors (`404` uniformity), `workspaceId`-bound attachment/link checks; maintain for bulk/CSV/custom fields | **Already Satisfied** (ongoing per feature) | `AC-10`, `AC-11`, `PR 29a/b`, `PR 36`, `PR 38` |
+| `SEC-08` | Optimistic locking (`expectedVersion`), SSE live re-auth, atomic TX re-checks; must enforce full-set re-auth on `bulk` (`PR 29b`) & CSV (`PR 36`) and generation checks in UI | **Minor Adjustment** | `AC-12`, `AC-13`, `PR 29b`, `Refactor-2`, `PR 36` |
+| `SEC-09` | Published automation rule & approval policy revisions bound to executions (`adr-0006`, `adr-0007`); AccessKit compiled policy revisioning planned in `I3-02` | **Already Satisfied** | `AC-14`, Stage 5B `PR 37` |
+| `SEC-10` | AuthZ operates independently of Retraced, LiteLLM, SMTP outages; fail-closed on DB errors | **Already Satisfied** | `AC-15`, `AC-16` |
+| `SEC-11` | AI prompts/search built after DB visibility filtering, never relying on post-generation DLP masking alone | **Already Satisfied** | `AC-17` |
+| `SEC-12` | Bounded request/file/upload limits, MIME/SVG validation (`attachment.ts`), closed DTO schemas for Stage 4.5 (`PR 28`, `PR 29a/b`) | **Minor Adjustment** | `AC-18`, `PR 28`, `PR 29a/b`, `PR 36` |
+| `SEC-13` | `workspaceId` AAD v2 AES encryption for AI keys, hashed/scoped tokens, secret hygiene | **Already Satisfied** | `AC-07`, `AC-19` |
+| `SEC-14` | All external integrations isolated behind `@prood/integration-*`; LLM SSRF/DNS protections (`PR 27H-1/3`) | **Already Satisfied** | `AC-19` |
+| `DAT-01` | Enterprise PG + Standalone SQLite dual support maintained with separate independent CI & benchmarks | **Already Satisfied** | `AC-20` |
+| `DAT-02` | `assertSafeMigrationSql` parent guards, PG `FOR UPDATE`/lock ordering, SQLite `BEGIN IMMEDIATE` + bounded retry, dual-DB migration tests | **Already Satisfied** | `AC-20`, `PR 28`, `PR 29a` |
+| `DAT-03` | Atomic `UnitOfWork.run` persisting domain changes + `outbox_events` + `idempotency_records`, plus entry-point denial audit writes | **Already Satisfied** | `AC-22`, `PR 28`, `PR 29b` |
+| `DAT-04` | Logical `operationId` / `Idempotency-Key`, conflict detection (`409`), leased worker backoff/reclaim, out-of-order SSE cursor resync | **Already Satisfied** | `AC-23`, `AC-24`, `PR 28`, `PR 29b` |
+| `DAT-05` | Encrypted full-table backup, `prood restore finalize`, SSE `resync`, attachment/outbox reconciliation runbooks (`deployment-and-recovery.md`); extend to `project_sections` | **Already Satisfied** (extend in PR 28) | `AC-25`, `PR 28`, `PR 38` |
+| `DAT-06` | Proven existing leased transactional Outbox (`apps/worker`) on both PG and SQLite | **Already Satisfied** (equivalent) | `AC-24` |
+| `OBS-01` | Distinct storage & semantics for Retraced audit log vs TimelineKit comments/activity | **Already Satisfied** | `AC-26` |
+| `OBS-02` | Durable outbox delivery & duplicate protection verified; backlog capacity hard-stop policy & S3 Object Lock immutable archive tracked for Stage 5C | **Needs Validation** | `AC-27`, `AC-42`, Stage 5C |
+| `OBS-03` | OpenTelemetry SDK/Collector telemetry & redacted correlation IDs not yet integrated | **Architectural Change** (planned) | `AC-28`, `AC-29`, Stage 5B `PR 41` |
+| `OPS-01` | Timeouts, rate limits (`PR 27H-3`), LLM/Retraced outage isolation, backpressure | **Already Satisfied** | `AC-29`, `AC-42` |
+| `OPS-02` | Deployment profiles, recovery runbooks (`deployment-and-recovery.md`), and performance baselines (`benchmarks.md`) documented | **Already Satisfied** | `AC-29` |
+| `AI-01` | Per-workspace AI config, model routing, key encryption, rate limits; strict local/no-egress boundary enforced when external AI disabled | **Already Satisfied** | `AC-30` |
+| `AI-02` | Visibility pre-filtering & cross-project zero-leakage verified in AI search assist (`PR 27H-3`); Onyx CE not adopted | **Already Satisfied** | `AC-17`, `AC-31` |
+| `AI-03` | AI outages preserve 100% manual task/note workflows; AI suggestions never auto-commit business mutations | **Already Satisfied** | `AC-32` |
+| `ANA-01` / `ANA-02` | Shirokuma/Trino/Polaris Data Plane not applicable to Prood | **N/A** | — |
+| `UI-01` | Server-authoritative AuthZ; common generation discard guard (`UI-01`) to be centralized in `Refactor-2` and tested across `PR 30–32` | **Minor Adjustment** | `AC-34`, `Refactor-2`, `PR 30–32` |
+| `UI-02` | Standard DOM / Web Components (`Nobita`, `TimelineKit`), `en`/`ja` i18n, IME guards, Playwright Chromium a11y; Safari real-device screen reader unverified | **Already Satisfied** | `AC-35`, `PR 30–32` |
+| `ENG-01` | `1 PR = 1 delta` enforced via roadmap split (`S0`, `Refactor-1..3`, `PR 28`, `PR 29a`, `PR 29b`, `PR 30–32`) + Codex/independent review gates | **Already Satisfied** | `AC-38` |
+| `ENG-02` | Pinned `pnpm-lock.yaml`, minimal runtime deps, zero external runtime deps in core; formal CycloneDX SBOM & automated advisory SLA tracked | **Minor Adjustment** | `AC-39`, `PR 32+` |
+| `ENG-03` | Versioned contracts (`CONTRACT_VERSION`), additive expand-only parent schema migrations (`assertSafeMigrationSql`), consumer & migration upgrade tests | **Already Satisfied** | `AC-40`, `PR 28`, `PR 29a` |
+| `ENG-04` | Separate SQLite & PostgreSQL unit/contract/SLA/integration/E2E evidence & explicit benchmark conditions in `benchmarks.md` | **Already Satisfied** | `AC-41` |
+| `ENG-05` | TypeScript ESM, `pnpm`, Vitest, Playwright, `tsc -b`, `check-boundaries.mjs` active | **Already Satisfied** | `AC-41` |
+
+---
+
+## 5. 例外・移行計画 (Exceptions & Transition Plan)
+
+| Standard ID / Profile | Reason for Difference / Equivalent Guarantee | Residual Risk | Record / Owner / Re-evaluation Trigger |
+| --- | --- | --- | --- |
+| `DAT-01` (Dual SQLite + PostgreSQL Official Support) | Product Philosophy mandates parity on both embedded single-host SQLite WAL and multi-process PostgreSQL; both run full independent CI & migration suites | Higher migration & locking test surface across two SQL dialects | Recorded in [`architecture-decisions.md`](./architecture-decisions.md); owner: PO; re-evaluate only if standalone SQLite profile is retired |
+| `DAT-06` (Existing Outbox vs `pg-boss`) | Prood already operates a verified, benchmarked transactional `outbox_events` + leased `apps/worker` implementation on both DBs (`05_Data_Async_Audit_Observability.md §3` permits retaining safe existing outboxes) | Custom worker lease/retry code maintained in-repo instead of upstream `pg-boss` | [`adr-0002`](./adr-0002-worker-and-draflow-boundary.md), [`adr-0003`](./adr-0003-retraced-delivery-and-scope.md); re-evaluate if PG job fan-out exceeds current worker capacity |
+| `SEC-05` (Standalone Better Auth OAuth Issuer) | Standalone self-contained auth is required for initial single-host and independent deployments | Must build and verify Enterprise IdP (Okta/SAML/SCIM) separation before Enterprise SSO production launch | [`architecture-decisions.md`](./architecture-decisions.md), Stage 5C; owner: PO |
+| `ARC-05` (Vanilla DOM List/Board in Stage 4.5) | Stage 4.5 preserves Eager Shell `<= 12,288 B` gzip (`5,793 B` current) and existing `TaskList`/`TaskBoard` architecture; TanStack Table headless adds unnecessary transfer/churn before custom fields exist | Revisit grid virtualization/column engine when custom fields multiply dynamic columns | Stage 5B `PR 38` (`Custom Fields`); owner: PO |
+
+- **Existing Assets Stabilized**: Stage 0–4 core (`1bfe7c7`), H2-P1 approvals, `check-boundaries.mjs`, dual-DB contract/SLA/E2E harness, `measure-shell.mjs`.
+- **Sequential Delivery Path**: `S0 (docs/project-profile.md)` → `Refactor-1 (repositories.ts internal split)` → `PR 28 (ProjectSection + atomic reorderTask sectionId)` → `PR 29a (View layout persistence)` → `PR 29b (Bulk task API)` → `Refactor-2 (shell-workspace.ts + UI-01 guard)` → `PR 30–31 (Concept A Shell, Section List/Board)` → `Refactor-3 (task-pane.ts split)` → `PR 32 (Task Detail + Stage 4.5 Exit Evidence)`.
+- **Closed Until Mandatory Guarantees Met**: AI delegated mutations remain disabled until ADR-036 delegation contract (`SEC-04`); anonymous read-only public share links remain unimplemented until Stage 5C opt-in ADR & token/masking audit; multi-project M:N task membership is permanently rejected.
+- **Next Gate**: Design Gate (`S0` review) → Implementation Gate for `Refactor-1` (`repositories.ts` split).
