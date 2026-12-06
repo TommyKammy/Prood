@@ -2129,19 +2129,70 @@ describe(`R2-P1 rule publication: D-R2-4 legacy rules, audit outbox, disabled ad
     );
     if (created.status !== "created") throw new Error("expected created");
 
-    const moved = await workflowApprovals.reassignApproval({
-      workspaceId: wsId,
-      actorUserId: adminId,
-      requestId: created.requestId,
-      fromUserId: approver1Id,
-      toUserId: approver2Id,
-      reason: "OOO coverage",
-      requestKey: "h2-reassign-1",
-    });
-    expect(moved).toEqual({ status: "moved", replayed: false });
+    const [moveA, moveB] = await Promise.all([
+      workflowApprovals.reassignApproval({
+        workspaceId: wsId,
+        actorUserId: adminId,
+        requestId: created.requestId,
+        fromUserId: approver1Id,
+        toUserId: approver2Id,
+        reason: "OOO coverage",
+        requestKey: "h2-reassign-1",
+      }),
+      workflowApprovals.reassignApproval({
+        workspaceId: wsId,
+        actorUserId: adminId,
+        requestId: created.requestId,
+        fromUserId: approver1Id,
+        toUserId: approver2Id,
+        reason: "OOO coverage",
+        requestKey: "h2-reassign-1",
+      }),
+    ]);
+    expect(
+      [moveA, moveB].sort((a, b) =>
+        Number("replayed" in a && a.replayed) -
+        Number("replayed" in b && b.replayed),
+      ),
+    ).toEqual([
+      { status: "moved", replayed: false },
+      { status: "moved", replayed: true },
+    ]);
+
+    // Replacement assignee receives an approval_requested inbox item
+    const approver2Inbox = await work.listInbox(
+      { userId: approver2Id, actorType: "user", channel: "web" },
+      wsId,
+    );
+    expect(approver2Inbox.ok).toBe(true);
+    if (approver2Inbox.ok) {
+      expect(
+        approver2Inbox.data.items.some(
+          (item) =>
+            item.kind === "approval_requested" &&
+            item.approvalId === created.requestId,
+        ),
+      ).toBe(true);
+    }
 
     // Reassignment must NOT produce decision events or workflow deliveries
     expect(await workflowApprovals.listDecisionEvents(wsId)).toEqual([]);
+
+    const delegateActor: AuditActorContext = {
+      userId: delegateId,
+      actorType: "user",
+      channel: "web",
+    };
+    // Before delegation is created, delegate cannot inspect the approval detail
+    const detailBefore = await workflowApprovals.getApprovalRequestDetail(
+      delegateActor,
+      wsId,
+      created.requestId,
+    );
+    expect(detailBefore.ok).toBe(false);
+    if (!detailBefore.ok) {
+      expect(detailBefore.status).toBe(403);
+    }
 
     const delegated = await workflowApprovals.delegateApproval({
       workspaceId: wsId,
@@ -2153,6 +2204,17 @@ describe(`R2-P1 rule publication: D-R2-4 legacy rules, audit outbox, disabled ad
     });
     expect(delegated.status).toBe("delegated");
     if (delegated.status !== "delegated") throw new Error("expected delegated");
+
+    // While delegation is active, delegate can read the approval request detail
+    const detailActive = await workflowApprovals.getApprovalRequestDetail(
+      delegateActor,
+      wsId,
+      created.requestId,
+    );
+    expect(detailActive.ok).toBe(true);
+    if (detailActive.ok) {
+      expect(detailActive.data.approval.requestId).toBe(created.requestId);
+    }
 
     const answered = await workflowApprovals.answerApproval({
       workspaceId: wsId,
@@ -2174,6 +2236,17 @@ describe(`R2-P1 rule publication: D-R2-4 legacy rules, audit outbox, disabled ad
       delegationId: delegated.delegationId,
     });
     expect(revoked).toEqual({ status: "revoked", replayed: false });
+
+    // Once delegation is revoked, delegate is denied access to the approval detail again
+    const detailAfterRevoke = await workflowApprovals.getApprovalRequestDetail(
+      delegateActor,
+      wsId,
+      created.requestId,
+    );
+    expect(detailAfterRevoke.ok).toBe(false);
+    if (!detailAfterRevoke.ok) {
+      expect(detailAfterRevoke.status).toBe(403);
+    }
 
     const outboxTypes = (
       await db.kysely

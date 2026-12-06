@@ -650,6 +650,30 @@ export function createWorkflowApprovalUseCases(
     return repos.memberships.findByWorkspaceAndUser(workspaceId, userId);
   }
 
+  async function isActiveDelegateForAnyAssignee(
+    repos: TransactionRepositories,
+    workspaceId: WorkspaceId,
+    actorUserId: UserId,
+    assignees: readonly UserId[],
+    nowMs: number,
+  ): Promise<boolean> {
+    for (const assigneeId of assignees) {
+      if (assigneeId === actorUserId) {
+        continue;
+      }
+      const hasDelegation = await repos.workflowApprovals.hasActiveDelegation({
+        workspaceId,
+        fromUserId: assigneeId,
+        toUserId: actorUserId,
+        nowMs,
+      });
+      if (hasDelegation) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   async function isUserActiveForTask(
     repos: TransactionRepositories,
     workspaceId: WorkspaceId,
@@ -1908,10 +1932,33 @@ export function createWorkflowApprovalUseCases(
         return { status: "refused", reason: "invalid_input" };
       }
 
+      const checkExistingReassignmentKey = async (
+        repos: TransactionRepositories,
+      ): Promise<WorkflowReassignOutcome | null> => {
+        const existingByKey =
+          await repos.workflowApprovals.findReassignmentByKey(
+            input.workspaceId,
+            input.requestKey,
+          );
+        if (!existingByKey) {
+          return null;
+        }
+        if (
+          existingByKey.approvalId === input.requestId &&
+          existingByKey.actorUserId === input.actorUserId &&
+          existingByKey.fromUserId === input.fromUserId &&
+          existingByKey.toUserId === input.toUserId &&
+          existingByKey.reason === input.reason
+        ) {
+          return { status: "moved" as const, replayed: true };
+        }
+        return { status: "conflict" as const };
+      };
+
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
           return await runMutatingTx<WorkflowReassignOutcome>(
-            async (repos) => {
+            async (repos, notifyWorkspace) => {
               const actorMembership = await findActiveWorkspaceMembership(
                 repos,
                 input.workspaceId,
@@ -1924,28 +1971,9 @@ export function createWorkflowApprovalUseCases(
                 };
               }
 
-              const existingByKey =
-                await repos.workflowApprovals.findReassignmentByKey(
-                  input.workspaceId,
-                  input.requestKey,
-                );
-              if (existingByKey) {
-                if (
-                  existingByKey.approvalId === input.requestId &&
-                  existingByKey.actorUserId === input.actorUserId &&
-                  existingByKey.fromUserId === input.fromUserId &&
-                  existingByKey.toUserId === input.toUserId &&
-                  existingByKey.reason === input.reason
-                ) {
-                  return {
-                    result: { status: "moved" as const, replayed: true },
-                    mutated: false,
-                  };
-                }
-                return {
-                  result: { status: "conflict" as const },
-                  mutated: false,
-                };
+              const preLockReplay = await checkExistingReassignmentKey(repos);
+              if (preLockReplay) {
+                return { result: preLockReplay, mutated: false };
               }
 
               const approval =
@@ -1958,6 +1986,14 @@ export function createWorkflowApprovalUseCases(
                   result: { status: "refused" as const, reason: "not_found" },
                   mutated: false,
                 };
+              }
+
+              // Recheck idempotency after acquiring the approval row lock so
+              // concurrent identical-key requests under PG READ COMMITTED
+              // observe a committed move as a replay instead of `not_assigned`/`closed`.
+              const postLockReplay = await checkExistingReassignmentKey(repos);
+              if (postLockReplay) {
+                return { result: postLockReplay, mutated: false };
               }
 
               const nowMs = deps.clock.now().getTime();
@@ -2090,14 +2126,15 @@ export function createWorkflowApprovalUseCases(
                 createdAt: nowIso,
               });
 
-              const { projectId } = await resolveTaskProjectId(
+              const { projectId, taskTitle } = await resolveTaskProjectId(
                 repos,
                 approval.workspaceId,
                 approval.taskId,
               );
+              const outboxEventId = deps.idGenerator.next("evt");
               await repos.outbox.append({
                 id: deps.idGenerator.next("out"),
-                eventId: deps.idGenerator.next("evt"),
+                eventId: outboxEventId,
                 schemaVersion: 1,
                 workspaceId: approval.workspaceId,
                 projectId,
@@ -2118,6 +2155,69 @@ export function createWorkflowApprovalUseCases(
                   actor: input.actorUserId,
                   reason: input.reason,
                   at: nowMs,
+                },
+                occurredAt: nowIso,
+              });
+
+              const isChangeSet =
+                linkedOperation?.operationType ===
+                WORKFLOW_OPERATION_TYPES.changeSet;
+              const changeSetCount =
+                isChangeSet && linkedOperation
+                  ? (
+                      await repos.approvalOperations.listChangesByOperation(
+                        approval.workspaceId,
+                        linkedOperation.id,
+                      )
+                    ).length
+                  : 0;
+              const inboxTaskId = isChangeSet ? null : approval.taskId;
+              const inboxTitle = isChangeSet
+                ? `Approval requested: Agent change set (${changeSetCount} tasks)`
+                : `Approval requested: ${taskTitle}`;
+              const inboxPreview =
+                linkedOperation?.reason ||
+                approval.requestNote ||
+                (isChangeSet
+                  ? linkedOperation?.agentId
+                    ? `Agent: ${linkedOperation.agentId}`
+                    : "Agent change set"
+                  : taskTitle);
+              const inboxItemId = deps.idGenerator.next("ibx");
+              await repos.inboxItems.create({
+                id: inboxItemId,
+                workspaceId: approval.workspaceId,
+                recipientUserId: input.toUserId,
+                kind: "approval_requested",
+                actorUserId: input.actorUserId,
+                projectId,
+                taskId: inboxTaskId,
+                commentId: null,
+                approvalId: approval.id,
+                title: inboxTitle,
+                bodyPreview: inboxPreview,
+                createdAt: nowIso,
+              });
+              await enqueueEmailNotificationInTx(repos, deps, {
+                workspaceId: approval.workspaceId,
+                projectId,
+                recipientUserId: input.toUserId,
+                kind: "approval_requested",
+                sourceEventId: outboxEventId,
+                taskId: inboxTaskId,
+                approvalId: approval.id,
+              });
+              await appendRealtimeInTx(repos, notifyWorkspace, {
+                workspaceId: approval.workspaceId,
+                projectId,
+                eventType: "inbox.created",
+                targetType: "inbox_item",
+                targetId: inboxItemId,
+                payload: {
+                  recipientUserId: input.toUserId,
+                  kind: "approval_requested",
+                  taskId: inboxTaskId,
+                  approvalId: approval.id,
                 },
                 occurredAt: nowIso,
               });
@@ -5817,10 +5917,27 @@ export function createWorkflowApprovalUseCases(
           return fail(404, "NOT_FOUND", "error.notFound");
         }
 
+        const nowDate = deps.clock.now();
         const isAssignee = assignees.includes(actorUserId);
         const isRequester = approval.requestedBy === actorUserId;
         const isWorkspaceAdmin = membership.role === "admin";
-        if (!isAssignee && !isRequester && !isWorkspaceAdmin) {
+        const isAuthorizedDelegate =
+          !isAssignee &&
+          !isRequester &&
+          !isWorkspaceAdmin &&
+          (await isActiveDelegateForAnyAssignee(
+            repos,
+            workspaceId,
+            actorUserId,
+            assignees,
+            nowDate.getTime(),
+          ));
+        if (
+          !isAssignee &&
+          !isRequester &&
+          !isWorkspaceAdmin &&
+          !isAuthorizedDelegate
+        ) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const active = await isUserActiveForOperation(
@@ -5834,7 +5951,6 @@ export function createWorkflowApprovalUseCases(
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
-        const nowDate = deps.clock.now();
         const wsSettings =
           await repos.workspaceSettings.findByWorkspaceId(workspaceId);
         const timeZone = wsSettings?.timezone ?? "UTC";
@@ -5953,12 +6069,27 @@ export function createWorkflowApprovalUseCases(
         const assigneeLists = await Promise.all(
           approvals.map((a) => repos.workflowApprovals.listAssignees(a.id)),
         );
-        const isAssignee = assigneeLists.some((list) =>
-          list.includes(actorUserId),
-        );
+        const allAssignees = Array.from(new Set(assigneeLists.flat()));
+        const isAssignee = allAssignees.includes(actorUserId);
         const isRequester = parsed.payload.requesterUserId === actorUserId;
         const isWorkspaceAdmin = membership.role === "admin";
-        if (!isAssignee && !isRequester && !isWorkspaceAdmin) {
+        const isAuthorizedDelegate =
+          !isAssignee &&
+          !isRequester &&
+          !isWorkspaceAdmin &&
+          (await isActiveDelegateForAnyAssignee(
+            repos,
+            workspaceId,
+            actorUserId,
+            allAssignees,
+            deps.clock.now().getTime(),
+          ));
+        if (
+          !isAssignee &&
+          !isRequester &&
+          !isWorkspaceAdmin &&
+          !isAuthorizedDelegate
+        ) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const active = operation
