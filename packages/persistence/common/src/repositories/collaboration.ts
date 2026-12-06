@@ -1,0 +1,1548 @@
+import { type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, buildSqliteFtsMatch, computeTextMatchRank, escapeSqlLikePattern, escapeSqlPrefixPattern, runQuery } from "./shared.js";
+import { sql } from "kysely";
+import type {
+  AttachmentRecord,
+  AttachmentRepository,
+  CreateInboxItemInput,
+  CreateNoteRecordInput,
+  CreateNoteRevisionInput,
+  CreateTaskCommentInput,
+  CreateUploadingAttachmentInput,
+  InboxItemRecord,
+  InboxItemRepository,
+  NoteRecord,
+  NoteRepository,
+  NoteRevisionRecord,
+  SoftDeleteAttachmentResult,
+  SoftDeleteNoteResult,
+  TaskCommentRecord,
+  TaskCommentRepository,
+  TaskTimelineRepository,
+  TimelineCommentSubmissionRecord,
+  TimelineCursorRecord,
+  UpdateNoteRecordInput,
+  UpdateNoteRecordResult,
+  UpdateTaskCommentResult,
+} from "@prood/application";
+import {
+  normalizeSearchText,
+  type AttachmentId,
+  type AttachmentOwnerType,
+  type AttachmentUploadStatus,
+  type InboxItemId,
+  type InboxItemKind,
+  type NoteId,
+  type NoteRevisionId,
+  type ProjectId,
+  type TaskApprovalId,
+  type TaskCommentId,
+  type TaskPublicId,
+  type UserId,
+  type WorkspaceId,
+} from "@prood/domain";
+import type {
+  InboxItemTable,
+  NoteRevisionTable,
+  NoteTable,
+  TaskCommentTable,
+} from "../schema.js";
+
+function parseMentionedUserIds(raw: string): UserId[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter((entry): entry is UserId => typeof entry === "string");
+  } catch {
+    return [];
+  }
+}
+
+function toTaskCommentRecord(
+  row: import("kysely").Selectable<TaskCommentTable>,
+): TaskCommentRecord {
+  return {
+    id: row.id as TaskCommentId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    taskId: row.task_id as TaskPublicId,
+    authorUserId: row.author_user_id as UserId,
+    body: row.body,
+    mentionedUserIds: parseMentionedUserIds(row.mentioned_user_ids_json),
+    version: Number(row.version),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    deletedAt: row.deleted_at ?? null,
+  };
+}
+
+function toInboxItemRecord(
+  row: import("kysely").Selectable<InboxItemTable>,
+): InboxItemRecord {
+  return {
+    id: row.id as InboxItemId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    recipientUserId: row.recipient_user_id as UserId,
+    kind: row.kind as InboxItemKind,
+    actorUserId: (row.actor_user_id as UserId | null) ?? null,
+    projectId: (row.project_id as ProjectId | null) ?? null,
+    taskId: (row.task_id as TaskPublicId | null) ?? null,
+    commentId: (row.comment_id as TaskCommentId | null) ?? null,
+    approvalId: (row.approval_id as TaskApprovalId | null) ?? null,
+    title: row.title,
+    bodyPreview: row.body_preview,
+    readAt: row.read_at ?? null,
+    createdAt: row.created_at,
+  };
+}
+
+export function createCollaborationRepositories(ctx: KyselyRepoContext) {
+  const { executor, mapError, assertActive, driver } = ctx;
+  function toAttachmentRecord(row: {
+    id: string;
+    workspace_id: string;
+    project_id: string | null;
+    owner_type: string;
+    owner_id: string;
+    storage_key: string;
+    filename: string;
+    declared_mime: string | null;
+    verified_mime: string;
+    is_inline_image: number;
+    size_bytes: number | string;
+    sha256: string;
+    upload_status: string;
+    version: number;
+    uploaded_by: string | null;
+    idempotency_actor_id: string | null;
+    idempotency_key: string | null;
+    created_at: string;
+    updated_at: string;
+    deleted_at: string | null;
+  }): AttachmentRecord {
+    return {
+      id: row.id as AttachmentId,
+      workspaceId: row.workspace_id as WorkspaceId,
+      projectId: row.project_id as ProjectId | null,
+      ownerType: row.owner_type as AttachmentOwnerType,
+      ownerId: row.owner_id,
+      storageKey: row.storage_key,
+      filename: row.filename,
+      declaredMime: row.declared_mime,
+      verifiedMime: row.verified_mime,
+      isInlineImage: Number(row.is_inline_image) === 1,
+      sizeBytes: Number(row.size_bytes),
+      sha256: row.sha256,
+      uploadStatus: row.upload_status as AttachmentUploadStatus,
+      version: Number(row.version),
+      uploadedBy: row.uploaded_by as UserId | null,
+      idempotencyActorId: row.idempotency_actor_id as UserId | null,
+      idempotencyKey: row.idempotency_key,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      deletedAt: row.deleted_at,
+    };
+  }
+
+  const attachments: AttachmentRepository = {
+    async createUploading(
+      input: CreateUploadingAttachmentInput,
+    ): Promise<AttachmentRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("attachments")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              project_id: input.projectId,
+              owner_type: input.ownerType,
+              owner_id: input.ownerId,
+              storage_key: input.storageKey,
+              filename: input.filename,
+              declared_mime: input.declaredMime,
+              verified_mime: input.verifiedMime,
+              is_inline_image: input.isInlineImage ? 1 : 0,
+              size_bytes: input.sizeBytes,
+              sha256: input.sha256,
+              upload_status: "uploading",
+              version: 1,
+              uploaded_by: input.uploadedBy,
+              idempotency_actor_id: input.idempotencyActorId,
+              idempotency_key: input.idempotencyKey,
+              created_at: input.createdAt,
+              updated_at: input.createdAt,
+              deleted_at: null,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toAttachmentRecord(row);
+    },
+
+    async findById(id: AttachmentId): Promise<AttachmentRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("attachments")
+            .selectAll()
+            .where("id", "=", id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toAttachmentRecord(row) : null;
+    },
+
+    async findByStorageKey(storageKey: string): Promise<AttachmentRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("attachments")
+            .selectAll()
+            .where("storage_key", "=", storageKey)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toAttachmentRecord(row) : null;
+    },
+
+    async listReadyByOwner(
+      ownerType: AttachmentOwnerType,
+      ownerId: string,
+    ): Promise<AttachmentRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("attachments")
+            .selectAll()
+            .where("owner_type", "=", ownerType)
+            .where("owner_id", "=", ownerId)
+            .where("upload_status", "=", "ready")
+            .where("deleted_at", "is", null)
+            .orderBy("created_at", "asc")
+            .orderBy("id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toAttachmentRecord);
+    },
+
+    async markReadyFromUploading(
+      id: AttachmentId,
+      updatedAt: string,
+    ): Promise<AttachmentRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("attachments")
+            .set({
+              upload_status: "ready",
+              updated_at: updatedAt,
+            })
+            .where("id", "=", id)
+            .where("upload_status", "=", "uploading")
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toAttachmentRecord(row) : null;
+    },
+
+    async markDeletingFromUploading(
+      id: AttachmentId,
+      updatedAt: string,
+      options?: { createdBeforeIso?: string },
+    ): Promise<AttachmentRecord | null> {
+      const row = await runQuery(
+        () => {
+          let query = executor
+            .updateTable("attachments")
+            .set({
+              upload_status: "deleting",
+              updated_at: updatedAt,
+            })
+            .where("id", "=", id)
+            .where("upload_status", "=", "uploading");
+          if (options?.createdBeforeIso !== undefined) {
+            query = query.where("created_at", "<", options.createdBeforeIso);
+          }
+          return query.returningAll().executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? toAttachmentRecord(row) : null;
+    },
+
+    async markDeletingFromDeletedReady(
+      id: AttachmentId,
+      deletedBeforeIso: string,
+      updatedAt: string,
+    ): Promise<AttachmentRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("attachments")
+            .set({
+              upload_status: "deleting",
+              updated_at: updatedAt,
+            })
+            .where("id", "=", id)
+            .where("upload_status", "=", "ready")
+            .where("deleted_at", "is not", null)
+            .where("deleted_at", "<", deletedBeforeIso)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toAttachmentRecord(row) : null;
+    },
+
+    async softDelete(input: {
+      id: AttachmentId;
+      expectedVersion?: number;
+      deletedAt: string;
+    }): Promise<SoftDeleteAttachmentResult> {
+      const row = await runQuery(
+        () => {
+          let query = executor
+            .updateTable("attachments")
+            .set({
+              deleted_at: input.deletedAt,
+              updated_at: input.deletedAt,
+              version: sql`version + 1`,
+            })
+            .where("id", "=", input.id)
+            .where("upload_status", "=", "ready")
+            .where("deleted_at", "is", null);
+          if (input.expectedVersion !== undefined) {
+            query = query.where("version", "=", input.expectedVersion);
+          }
+          return query.returningAll().executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      if (row) {
+        return { ok: true, record: toAttachmentRecord(row) };
+      }
+      if (input.expectedVersion !== undefined) {
+        const current = await runQuery(
+          () =>
+            executor
+              .selectFrom("attachments")
+              .select(["version", "upload_status", "deleted_at"])
+              .where("id", "=", input.id)
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+        if (
+          current &&
+          current.upload_status === "ready" &&
+          current.deleted_at === null
+        ) {
+          return {
+            ok: false,
+            reason: "VERSION_CONFLICT",
+            currentVersion: Number(current.version),
+          };
+        }
+      }
+      return { ok: false, reason: "NOT_FOUND" };
+    },
+
+    async markDeletingByOwners(
+      ownerType: AttachmentOwnerType,
+      ownerIds: readonly string[],
+      deletedAt: string,
+    ): Promise<number> {
+      const uniqueIds = Array.from(new Set(ownerIds));
+      if (uniqueIds.length === 0) {
+        return 0;
+      }
+      let total = 0;
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .updateTable("attachments")
+              .set({
+                upload_status: "deleting",
+                deleted_at: sql<string>`COALESCE(deleted_at, ${deletedAt})`,
+                updated_at: deletedAt,
+              })
+              .where("owner_type", "=", ownerType)
+              .where("owner_id", "in", chunk)
+              .where("upload_status", "!=", "deleting")
+              .returning("id")
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        total += rows.length;
+      }
+      return total;
+    },
+
+    async listExpiredUploading(
+      createdBeforeIso: string,
+      limit = 100,
+    ): Promise<AttachmentRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("attachments")
+            .selectAll()
+            .where("upload_status", "=", "uploading")
+            .where("created_at", "<", createdBeforeIso)
+            .orderBy("created_at", "asc")
+            .orderBy("id", "asc")
+            .limit(limit)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toAttachmentRecord);
+    },
+
+    async listExpiredDeletedReady(
+      deletedBeforeIso: string,
+      limit = 100,
+    ): Promise<AttachmentRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("attachments")
+            .selectAll()
+            .where("upload_status", "=", "ready")
+            .where("deleted_at", "is not", null)
+            .where("deleted_at", "<", deletedBeforeIso)
+            .orderBy("deleted_at", "asc")
+            .orderBy("id", "asc")
+            .limit(limit)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toAttachmentRecord);
+    },
+
+    async listDeleting(limit = 100): Promise<AttachmentRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("attachments")
+            .selectAll()
+            .where("upload_status", "=", "deleting")
+            .orderBy("updated_at", "asc")
+            .orderBy("id", "asc")
+            .limit(limit)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toAttachmentRecord);
+    },
+
+    async deleteDeletingRow(id: AttachmentId): Promise<boolean> {
+      const result = await runQuery(
+        () =>
+          executor
+            .deleteFrom("attachments")
+            .where("id", "=", id)
+            .where("upload_status", "=", "deleting")
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numDeletedRows) > 0;
+    },
+  };
+
+  function toNoteRecord(
+    row: import("kysely").Selectable<NoteTable>,
+  ): NoteRecord {
+    return {
+      id: row.id as NoteId,
+      workspaceId: row.workspace_id as WorkspaceId,
+      projectId: row.project_id ? (row.project_id as ProjectId) : null,
+      title: row.title,
+      icon: row.icon ?? null,
+      docJson: row.doc_json,
+      searchText: row.search_text,
+      version: Number(row.version),
+      createdBy: row.created_by ? (row.created_by as UserId) : null,
+      updatedBy: row.updated_by ? (row.updated_by as UserId) : null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      deletedAt: row.deleted_at ?? null,
+    };
+  }
+
+  function toNoteRevisionRecord(row: NoteRevisionTable): NoteRevisionRecord {
+    return {
+      id: row.id as NoteRevisionId,
+      noteId: row.note_id as NoteId,
+      workspaceId: row.workspace_id as WorkspaceId,
+      version: Number(row.version),
+      title: row.title,
+      docJson: row.doc_json,
+      createdBy: row.created_by ? (row.created_by as UserId) : null,
+      createdAt: row.created_at,
+    };
+  }
+
+  const notes: NoteRepository = {
+    async create(input: CreateNoteRecordInput): Promise<NoteRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("notes")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              project_id: input.projectId,
+              title: input.title,
+              icon: input.icon,
+              doc_json: input.docJson,
+              search_text: input.searchText,
+              search_title_norm: normalizeSearchText(input.title),
+              search_body_norm: normalizeSearchText(input.searchText),
+              version: 1,
+              created_by: input.createdBy,
+              updated_by: input.createdBy,
+              created_at: input.createdAt,
+              updated_at: input.createdAt,
+              deleted_at: null,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toNoteRecord(row);
+    },
+
+    async findById(id: NoteId): Promise<NoteRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("notes")
+            .selectAll()
+            .where("id", "=", id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toNoteRecord(row) : null;
+    },
+
+    async findByIds(ids: readonly NoteId[]): Promise<NoteRecord[]> {
+      const uniqueIds = Array.from(new Set(ids));
+      if (uniqueIds.length === 0) return [];
+      const results: NoteRecord[] = [];
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .selectFrom("notes")
+              .selectAll()
+              .where("id", "in", chunk)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        results.push(...rows.map(toNoteRecord));
+      }
+      return results;
+    },
+
+    async listVisible(input: {
+      workspaceId: WorkspaceId;
+      allowedProjectIds: readonly ProjectId[];
+      projectId?: ProjectId | null;
+      includeDeleted?: boolean;
+      limit?: number;
+    }): Promise<NoteRecord[]> {
+      const limit = input.limit ?? 200;
+      if (limit <= 0) return [];
+      const uniqueAllowed = Array.from(new Set(input.allowedProjectIds));
+
+      if (input.projectId !== undefined && input.projectId !== null) {
+        if (!uniqueAllowed.includes(input.projectId)) {
+          return [];
+        }
+        const rows = await runQuery(
+          () => {
+            let qb = executor
+              .selectFrom("notes")
+              .selectAll()
+              .where("workspace_id", "=", input.workspaceId)
+              .where("project_id", "=", input.projectId!);
+            if (!input.includeDeleted) {
+              qb = qb.where("deleted_at", "is", null);
+            }
+            return qb
+              .orderBy("updated_at", "desc")
+              .orderBy("id", "desc")
+              .limit(limit)
+              .execute();
+          },
+          mapError,
+          assertActive,
+        );
+        return rows.map(toNoteRecord);
+      }
+
+      if (input.projectId === null) {
+        const rows = await runQuery(
+          () => {
+            let qb = executor
+              .selectFrom("notes")
+              .selectAll()
+              .where("workspace_id", "=", input.workspaceId)
+              .where("project_id", "is", null);
+            if (!input.includeDeleted) {
+              qb = qb.where("deleted_at", "is", null);
+            }
+            return qb
+              .orderBy("updated_at", "desc")
+              .orderBy("id", "desc")
+              .limit(limit)
+              .execute();
+          },
+          mapError,
+          assertActive,
+        );
+        return rows.map(toNoteRecord);
+      }
+
+      const byId = new Map<NoteId, NoteRecord>();
+      const chunks: Array<ProjectId[]> = [];
+      for (let i = 0; i < uniqueAllowed.length; i += IN_CLAUSE_BATCH_SIZE) {
+        chunks.push(uniqueAllowed.slice(i, i + IN_CLAUSE_BATCH_SIZE));
+      }
+      if (chunks.length === 0) {
+        chunks.push([]);
+      }
+      for (let c = 0; c < chunks.length; c += 1) {
+        const chunk = chunks[c]!;
+        const includeWorkspaceRoot = c === 0;
+        const rows = await runQuery(
+          () => {
+            let qb = executor
+              .selectFrom("notes")
+              .selectAll()
+              .where("workspace_id", "=", input.workspaceId);
+            if (!input.includeDeleted) {
+              qb = qb.where("deleted_at", "is", null);
+            }
+            if (chunk.length > 0 && includeWorkspaceRoot) {
+              qb = qb.where((eb) =>
+                eb.or([
+                  eb("project_id", "in", chunk),
+                  eb("project_id", "is", null),
+                ]),
+              );
+            } else if (chunk.length > 0) {
+              qb = qb.where("project_id", "in", chunk);
+            } else {
+              qb = qb.where("project_id", "is", null);
+            }
+            return qb
+              .orderBy("updated_at", "desc")
+              .orderBy("id", "desc")
+              .limit(limit)
+              .execute();
+          },
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          const rec = toNoteRecord(row);
+          byId.set(rec.id, rec);
+        }
+      }
+      return Array.from(byId.values())
+        .sort((a, b) =>
+          b.updatedAt !== a.updatedAt
+            ? b.updatedAt.localeCompare(a.updatedAt)
+            : b.id.localeCompare(a.id),
+        )
+        .slice(0, limit);
+    },
+
+    async searchVisible(input: {
+      workspaceId: WorkspaceId;
+      allowedProjectIds: readonly ProjectId[];
+      projectId?: ProjectId | null;
+      query: string;
+      limit?: number;
+      orderByMatchRank?: boolean;
+    }): Promise<NoteRecord[]> {
+      const rawLimit = input.limit ?? 50;
+      const limit = Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 0;
+      const trimmed = input.query.trim();
+      if (limit <= 0 || !trimmed) return [];
+      const uniqueAllowed = Array.from(new Set(input.allowedProjectIds));
+      const normQuery = normalizeSearchText(trimmed);
+      const prefixPattern = escapeSqlPrefixPattern(normQuery);
+      const likePattern = escapeSqlLikePattern(normQuery);
+      const ftsMatch =
+        driver === "sqlite" && Array.from(normQuery).length >= 3
+          ? buildSqliteFtsMatch(normQuery, false)
+          : null;
+      const rankByMatch = input.orderByMatchRank === true;
+
+      const queryWithScope = async (
+        projectChunk: ProjectId[] | null,
+        includeWorkspaceRoot: boolean,
+      ): Promise<NoteRecord[]> => {
+        const rows = await runQuery(
+          () => {
+            let qb = executor
+              .selectFrom("notes")
+              .selectAll()
+              .where("workspace_id", "=", input.workspaceId)
+              .where("deleted_at", "is", null);
+            if (projectChunk && projectChunk.length > 0 && includeWorkspaceRoot) {
+              qb = qb.where((eb) =>
+                eb.or([
+                  eb("project_id", "in", projectChunk),
+                  eb("project_id", "is", null),
+                ]),
+              );
+            } else if (projectChunk && projectChunk.length > 0) {
+              qb = qb.where("project_id", "in", projectChunk);
+            } else {
+              qb = qb.where("project_id", "is", null);
+            }
+            if (ftsMatch !== null) {
+              qb = qb.where(
+                sql<boolean>`notes.rowid IN (SELECT rowid FROM notes_fts WHERE notes_fts MATCH ${ftsMatch})`,
+              );
+            }
+            qb = qb.where((eb) =>
+              eb.or([
+                sql<boolean>`${eb.ref("search_title_norm")} LIKE ${likePattern} ESCAPE '\\'`,
+                sql<boolean>`${eb.ref("search_body_norm")} LIKE ${likePattern} ESCAPE '\\'`,
+              ]),
+            );
+            if (rankByMatch) {
+              const rankExpr = sql<number>`CASE
+                WHEN ${sql.ref("search_title_norm")} = ${normQuery} THEN 0
+                WHEN ${sql.ref("search_title_norm")} LIKE ${prefixPattern} ESCAPE '\\' THEN 1
+                WHEN ${sql.ref("search_title_norm")} LIKE ${likePattern} ESCAPE '\\' THEN 2
+                ELSE 3
+              END`;
+              qb = qb.orderBy(rankExpr, "asc");
+            }
+            return qb
+              .orderBy("updated_at", "desc")
+              .orderBy("id", "desc")
+              .limit(limit)
+              .execute();
+          },
+          mapError,
+          assertActive,
+        );
+        return rows.map(toNoteRecord);
+      };
+
+      if (input.projectId !== undefined && input.projectId !== null) {
+        if (!uniqueAllowed.includes(input.projectId)) return [];
+        return (await queryWithScope([input.projectId], false)).slice(0, limit);
+      }
+      if (input.projectId === null) {
+        return (await queryWithScope(null, true)).slice(0, limit);
+      }
+
+      const byId = new Map<NoteId, NoteRecord>();
+      const chunks: Array<ProjectId[]> = [];
+      for (let i = 0; i < uniqueAllowed.length; i += IN_CLAUSE_BATCH_SIZE) {
+        chunks.push(uniqueAllowed.slice(i, i + IN_CLAUSE_BATCH_SIZE));
+      }
+      if (chunks.length === 0) chunks.push([]);
+      for (let c = 0; c < chunks.length; c += 1) {
+        const hits = await queryWithScope(chunks[c]!, c === 0);
+        for (const hit of hits) {
+          byId.set(hit.id, hit);
+        }
+      }
+      return Array.from(byId.values())
+        .sort((a, b) => {
+          if (rankByMatch) {
+            const rankDiff =
+              computeTextMatchRank(normalizeSearchText(a.title), normQuery) -
+              computeTextMatchRank(normalizeSearchText(b.title), normQuery);
+            if (rankDiff !== 0) return rankDiff;
+          }
+          return b.updatedAt !== a.updatedAt
+            ? b.updatedAt.localeCompare(a.updatedAt)
+            : b.id.localeCompare(a.id);
+        })
+        .slice(0, limit);
+    },
+
+    async updateWithVersion(
+      input: UpdateNoteRecordInput,
+    ): Promise<UpdateNoteRecordResult> {
+      const updated = await runQuery(
+        () =>
+          executor
+            .updateTable("notes")
+            .set({
+              title: input.title,
+              icon: input.icon,
+              doc_json: input.docJson,
+              search_text: input.searchText,
+              search_title_norm: normalizeSearchText(input.title),
+              search_body_norm: normalizeSearchText(input.searchText),
+              version: sql<number>`version + 1`,
+              updated_by: input.updatedBy,
+              updated_at: input.updatedAt,
+            })
+            .where("id", "=", input.id)
+            .where("deleted_at", "is", null)
+            .where("version", "=", input.expectedVersion)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (updated) {
+        return { ok: true, record: toNoteRecord(updated) };
+      }
+      const current = await runQuery(
+        () =>
+          executor
+            .selectFrom("notes")
+            .select(["version", "deleted_at"])
+            .where("id", "=", input.id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (current && current.deleted_at === null) {
+        return {
+          ok: false,
+          reason: "VERSION_CONFLICT",
+          currentVersion: Number(current.version),
+        };
+      }
+      return { ok: false, reason: "NOT_FOUND" };
+    },
+
+    async softDelete(input: {
+      id: NoteId;
+      expectedVersion?: number;
+      updatedBy: UserId | null;
+      deletedAt: string;
+    }): Promise<SoftDeleteNoteResult> {
+      let qb = executor
+        .updateTable("notes")
+        .set({
+          deleted_at: input.deletedAt,
+          updated_by: input.updatedBy,
+          updated_at: input.deletedAt,
+          version: sql<number>`version + 1`,
+        })
+        .where("id", "=", input.id)
+        .where("deleted_at", "is", null);
+      if (input.expectedVersion !== undefined) {
+        qb = qb.where("version", "=", input.expectedVersion);
+      }
+      const updated = await runQuery(
+        () => qb.returningAll().executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (updated) {
+        return { ok: true, record: toNoteRecord(updated) };
+      }
+      if (input.expectedVersion !== undefined) {
+        const current = await runQuery(
+          () =>
+            executor
+              .selectFrom("notes")
+              .select(["version", "deleted_at"])
+              .where("id", "=", input.id)
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+        if (current && current.deleted_at === null) {
+          return {
+            ok: false,
+            reason: "VERSION_CONFLICT",
+            currentVersion: Number(current.version),
+          };
+        }
+      }
+      return { ok: false, reason: "NOT_FOUND" };
+    },
+
+    async createRevision(
+      input: CreateNoteRevisionInput,
+    ): Promise<NoteRevisionRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("note_revisions")
+            .values({
+              id: input.id,
+              note_id: input.noteId,
+              workspace_id: input.workspaceId,
+              version: input.version,
+              title: input.title,
+              doc_json: input.docJson,
+              created_by: input.createdBy,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toNoteRevisionRecord(row);
+    },
+
+    async listRevisions(
+      noteId: NoteId,
+      limit = 50,
+    ): Promise<NoteRevisionRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("note_revisions")
+            .selectAll()
+            .where("note_id", "=", noteId)
+            .orderBy("version", "desc")
+            .limit(limit)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toNoteRevisionRecord);
+    },
+
+    async findRevisionById(
+      noteId: NoteId,
+      revisionId: NoteRevisionId,
+    ): Promise<NoteRevisionRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("note_revisions")
+            .selectAll()
+            .where("note_id", "=", noteId)
+            .where("id", "=", revisionId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toNoteRevisionRecord(row) : null;
+    },
+
+    async listDeletedByWorkspace(workspaceId: WorkspaceId): Promise<NoteRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("notes")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("deleted_at", "is not", null)
+            .orderBy("deleted_at", "desc")
+            .orderBy("id", "desc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toNoteRecord);
+    },
+
+    async restoreById(id: NoteId, restoredAt: string): Promise<NoteRecord | null> {
+      const existing = await runQuery(
+        () =>
+          executor
+            .selectFrom("notes")
+            .select(["title", "search_text"])
+            .where("id", "=", id)
+            .where("deleted_at", "is not", null)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (!existing) {
+        return null;
+      }
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("notes")
+            .set({
+              deleted_at: null,
+              updated_at: restoredAt,
+              version: sql<number>`version + 1`,
+              search_title_norm: normalizeSearchText(existing.title),
+              search_body_norm: normalizeSearchText(existing.search_text),
+            })
+            .where("id", "=", id)
+            .where("deleted_at", "is not", null)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toNoteRecord(row) : null;
+    },
+
+    async purgeById(id: NoteId): Promise<boolean> {
+      const row = await runQuery(
+        () =>
+          executor
+            .deleteFrom("notes")
+            .where("id", "=", id)
+            .where("deleted_at", "is not", null)
+            .returning("id")
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row !== undefined;
+    },
+  };
+
+  const taskComments: TaskCommentRepository = {
+    async create(input: CreateTaskCommentInput): Promise<TaskCommentRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("task_comments")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              task_id: input.taskId,
+              author_user_id: input.authorUserId,
+              body: input.body,
+              mentioned_user_ids_json: JSON.stringify(input.mentionedUserIds),
+              version: 1,
+              created_at: input.createdAt,
+              updated_at: input.createdAt,
+              deleted_at: null,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toTaskCommentRecord(row);
+    },
+
+    async findById(id: TaskCommentId): Promise<TaskCommentRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_comments")
+            .selectAll()
+            .where("id", "=", id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toTaskCommentRecord(row) : null;
+    },
+
+    async listByTask(
+      taskId: TaskPublicId,
+      options?: { includeDeleted?: boolean; limit?: number },
+    ): Promise<TaskCommentRecord[]> {
+      const explicitLimit =
+        options?.limit !== undefined
+          ? Math.max(1, Math.min(options.limit, 500))
+          : null;
+      const rows = await runQuery(
+        () => {
+          let qb = executor
+            .selectFrom("task_comments")
+            .selectAll()
+            .where("task_id", "=", taskId);
+          if (!options?.includeDeleted) {
+            qb = qb.where("deleted_at", "is", null);
+          }
+          if (explicitLimit !== null) {
+            return qb
+              .orderBy("created_at", "desc")
+              .orderBy("id", "desc")
+              .limit(explicitLimit)
+              .execute();
+          }
+          return qb
+            .orderBy("created_at", "asc")
+            .orderBy("id", "asc")
+            .execute();
+        },
+        mapError,
+        assertActive,
+      );
+      const records = rows.map(toTaskCommentRecord);
+      return explicitLimit !== null ? records.reverse() : records;
+    },
+
+    async updateWithVersion(input: {
+      id: TaskCommentId;
+      body: string;
+      mentionedUserIds: readonly UserId[];
+      expectedVersion: number;
+      updatedAt: string;
+    }): Promise<UpdateTaskCommentResult> {
+      const updated = await runQuery(
+        () =>
+          executor
+            .updateTable("task_comments")
+            .set({
+              body: input.body,
+              mentioned_user_ids_json: JSON.stringify(input.mentionedUserIds),
+              version: sql<number>`version + 1`,
+              updated_at: input.updatedAt,
+            })
+            .where("id", "=", input.id)
+            .where("deleted_at", "is", null)
+            .where("version", "=", input.expectedVersion)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (updated) {
+        return { ok: true, record: toTaskCommentRecord(updated) };
+      }
+      const current = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_comments")
+            .select(["version", "deleted_at"])
+            .where("id", "=", input.id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (current && current.deleted_at === null) {
+        return {
+          ok: false,
+          reason: "VERSION_CONFLICT",
+          currentVersion: Number(current.version),
+        };
+      }
+      return { ok: false, reason: "NOT_FOUND" };
+    },
+
+    async softDelete(input: {
+      id: TaskCommentId;
+      expectedVersion?: number;
+      deletedAt: string;
+    }): Promise<UpdateTaskCommentResult> {
+      let qb = executor
+        .updateTable("task_comments")
+        .set({
+          deleted_at: input.deletedAt,
+          updated_at: input.deletedAt,
+          version: sql<number>`version + 1`,
+        })
+        .where("id", "=", input.id)
+        .where("deleted_at", "is", null);
+      if (input.expectedVersion !== undefined) {
+        qb = qb.where("version", "=", input.expectedVersion);
+      }
+      const updated = await runQuery(
+        () => qb.returningAll().executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (updated) {
+        return { ok: true, record: toTaskCommentRecord(updated) };
+      }
+      const current = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_comments")
+            .select(["version", "deleted_at"])
+            .where("id", "=", input.id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (current && current.deleted_at === null) {
+        return {
+          ok: false,
+          reason: "VERSION_CONFLICT",
+          currentVersion: Number(current.version),
+        };
+      }
+      return { ok: false, reason: "NOT_FOUND" };
+    },
+  };
+
+  const inboxItems: InboxItemRepository = {
+    async create(input: CreateInboxItemInput): Promise<InboxItemRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("inbox_items")
+            .values({
+              id: input.id,
+              workspace_id: input.workspaceId,
+              recipient_user_id: input.recipientUserId,
+              kind: input.kind,
+              actor_user_id: input.actorUserId,
+              project_id: input.projectId,
+              task_id: input.taskId,
+              comment_id: input.commentId,
+              approval_id: input.approvalId,
+              title: input.title,
+              body_preview: input.bodyPreview,
+              read_at: null,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toInboxItemRecord(row);
+    },
+
+    async findById(id: InboxItemId): Promise<InboxItemRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("inbox_items")
+            .selectAll()
+            .where("id", "=", id)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toInboxItemRecord(row) : null;
+    },
+
+    async listByRecipient(input: {
+      workspaceId: WorkspaceId;
+      recipientUserId: UserId;
+      cursor?: {
+        createdAt: string;
+        id: InboxItemId;
+      };
+      limit?: number;
+    }): Promise<InboxItemRecord[]> {
+      const limit = Math.max(1, Math.min(input.limit ?? 200, 500));
+      const rows = await runQuery(
+        () => {
+          let qb = executor
+            .selectFrom("inbox_items")
+            .selectAll()
+            .where("workspace_id", "=", input.workspaceId)
+            .where("recipient_user_id", "=", input.recipientUserId);
+          if (input.cursor !== undefined) {
+            const cursorCreatedAt = input.cursor.createdAt;
+            const cursorId = input.cursor.id;
+            qb = qb.where((eb) =>
+              eb.or([
+                eb("created_at", "<", cursorCreatedAt),
+                eb.and([
+                  eb("created_at", "=", cursorCreatedAt),
+                  eb("id", "<", cursorId),
+                ]),
+              ]),
+            );
+          }
+          return qb
+            .orderBy("created_at", "desc")
+            .orderBy("id", "desc")
+            .limit(limit)
+            .execute();
+        },
+        mapError,
+        assertActive,
+      );
+      return rows.map(toInboxItemRecord);
+    },
+
+    async countUnread(
+      workspaceId: WorkspaceId,
+      recipientUserId: UserId,
+    ): Promise<number> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("inbox_items")
+            .select((eb) => eb.fn.countAll<number | string>().as("count"))
+            .where("workspace_id", "=", workspaceId)
+            .where("recipient_user_id", "=", recipientUserId)
+            .where("read_at", "is", null)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(row?.count ?? 0);
+    },
+
+    async markRead(input: {
+      id: InboxItemId;
+      recipientUserId: UserId;
+      readAt: string;
+    }): Promise<InboxItemRecord | null> {
+      const updated = await runQuery(
+        () =>
+          executor
+            .updateTable("inbox_items")
+            .set({ read_at: input.readAt })
+            .where("id", "=", input.id)
+            .where("recipient_user_id", "=", input.recipientUserId)
+            .where("read_at", "is", null)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (updated) {
+        return toInboxItemRecord(updated);
+      }
+      const existing = await runQuery(
+        () =>
+          executor
+            .selectFrom("inbox_items")
+            .selectAll()
+            .where("id", "=", input.id)
+            .where("recipient_user_id", "=", input.recipientUserId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return existing ? toInboxItemRecord(existing) : null;
+    },
+
+    async markAllRead(input: {
+      workspaceId: WorkspaceId;
+      recipientUserId: UserId;
+      readAt: string;
+    }): Promise<number> {
+      const result = await runQuery(
+        () =>
+          executor
+            .updateTable("inbox_items")
+            .set({ read_at: input.readAt })
+            .where("workspace_id", "=", input.workspaceId)
+            .where("recipient_user_id", "=", input.recipientUserId)
+            .where("read_at", "is", null)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numUpdatedRows ?? 0);
+    },
+
+    async markReadByIds(input: {
+      workspaceId: WorkspaceId;
+      recipientUserId: UserId;
+      ids: readonly InboxItemId[];
+      readAt: string;
+    }): Promise<number> {
+      const uniqueIds = Array.from(new Set(input.ids));
+      if (uniqueIds.length === 0) {
+        return 0;
+      }
+      let totalUpdated = 0;
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const result = await runQuery(
+          () =>
+            executor
+              .updateTable("inbox_items")
+              .set({ read_at: input.readAt })
+              .where("workspace_id", "=", input.workspaceId)
+              .where("recipient_user_id", "=", input.recipientUserId)
+              .where("id", "in", chunk)
+              .where("read_at", "is", null)
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+        totalUpdated += Number(result.numUpdatedRows ?? 0);
+      }
+      return totalUpdated;
+    },
+  };
+
+  const taskTimeline: TaskTimelineRepository = {
+    async createCursor(
+      input: TimelineCursorRecord,
+    ): Promise<TimelineCursorRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("timeline_cursors")
+            .values({
+              token: input.token,
+              workspace_id: input.workspaceId,
+              task_id: input.taskId,
+              viewer_user_id: input.viewerUserId,
+              view_id: input.viewId,
+              access_version: input.accessVersion,
+              filter_json: input.filterJson,
+              upper_sort_key: input.upperSortKey,
+              last_sort_key: input.lastSortKey,
+              expires_at: input.expiresAt,
+              created_at: input.createdAt,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return {
+        token: row.token,
+        workspaceId: row.workspace_id as WorkspaceId,
+        taskId: row.task_id as TaskPublicId,
+        viewerUserId: row.viewer_user_id as UserId,
+        viewId: row.view_id,
+        accessVersion: row.access_version,
+        filterJson: row.filter_json,
+        upperSortKey: row.upper_sort_key,
+        lastSortKey: row.last_sort_key,
+        expiresAt: row.expires_at,
+        createdAt: row.created_at,
+      };
+    },
+
+    async findCursorByToken(
+      token: string,
+    ): Promise<TimelineCursorRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("timeline_cursors")
+            .selectAll()
+            .where("token", "=", token)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (!row) return null;
+      return {
+        token: row.token,
+        workspaceId: row.workspace_id as WorkspaceId,
+        taskId: row.task_id as TaskPublicId,
+        viewerUserId: row.viewer_user_id as UserId,
+        viewId: row.view_id,
+        accessVersion: row.access_version,
+        filterJson: row.filter_json,
+        upperSortKey: row.upper_sort_key,
+        lastSortKey: row.last_sort_key,
+        expiresAt: row.expires_at,
+        createdAt: row.created_at,
+      };
+    },
+
+    async deleteExpiredCursors(nowIso: string): Promise<number> {
+      const res = await runQuery(
+        () =>
+          executor
+            .deleteFrom("timeline_cursors")
+            .where("expires_at", "<=", nowIso)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(res.numDeletedRows ?? 0);
+    },
+
+    async findSubmission(
+      workspaceId: WorkspaceId,
+      actorUserId: UserId,
+      submissionId: string,
+    ): Promise<TimelineCommentSubmissionRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("timeline_comment_submissions")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("actor_user_id", "=", actorUserId)
+            .where("submission_id", "=", submissionId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (!row) return null;
+      return {
+        workspaceId: row.workspace_id as WorkspaceId,
+        actorUserId: row.actor_user_id as UserId,
+        submissionId: row.submission_id,
+        taskId: row.task_id as TaskPublicId,
+        audience: row.audience,
+        bodyFormat: row.body_format,
+        requestFingerprint: row.request_fingerprint,
+        status: row.status,
+        commentId: row.comment_id as TaskCommentId | null,
+        committedAt: row.committed_at,
+        rejectedCode: row.rejected_code,
+        rejectedMessage: row.rejected_message,
+        createdAt: row.created_at,
+      };
+    },
+
+    async createSubmissionIfAbsent(
+      input: TimelineCommentSubmissionRecord,
+    ): Promise<boolean> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("timeline_comment_submissions")
+            .values({
+              workspace_id: input.workspaceId,
+              actor_user_id: input.actorUserId,
+              submission_id: input.submissionId,
+              task_id: input.taskId,
+              audience: input.audience,
+              body_format: input.bodyFormat,
+              request_fingerprint: input.requestFingerprint,
+              status: input.status,
+              comment_id: input.commentId,
+              committed_at: input.committedAt,
+              rejected_code: input.rejectedCode,
+              rejected_message: input.rejectedMessage,
+              created_at: input.createdAt,
+            })
+            .onConflict((oc) =>
+              oc
+                .columns(["workspace_id", "actor_user_id", "submission_id"])
+                .doNothing(),
+            )
+            .returning(["submission_id"])
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row !== undefined;
+    },
+  };
+
+  return {
+    attachments,
+    notes,
+    taskComments,
+    taskTimeline,
+    inboxItems,
+  };
+}
