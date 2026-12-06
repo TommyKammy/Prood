@@ -40,18 +40,51 @@ export interface BoardViewOptions {
   onRefresh: () => void;
 }
 
-const boardQuickDraftsByProject = {
+const boardViewState = {
   projectId: "" as string,
   drafts: new Map<string, string>(),
+  renamingSectionId: null as SectionId | null,
+  sectionRenameDrafts: new Map<SectionId, string>(),
+  confirmingDeleteSectionId: null as SectionId | null,
+  addSectionOpen: false,
+  addSectionDraft: "",
   latestBoardElement: null as HTMLElement | null,
+  rerenderLatest: null as (() => void) | null,
 };
 
-function getBoardQuickDrafts(projectId: string, canWrite: boolean): Map<string, string> {
-  if (!canWrite || boardQuickDraftsByProject.projectId !== projectId) {
-    boardQuickDraftsByProject.projectId = projectId;
-    boardQuickDraftsByProject.drafts = new Map();
+function getBoardState(
+  projectId: string,
+  canWrite: boolean,
+  sections: readonly ProjectSectionDto[],
+) {
+  if (!canWrite || boardViewState.projectId !== projectId) {
+    boardViewState.projectId = projectId;
+    boardViewState.drafts = new Map();
+    boardViewState.renamingSectionId = null;
+    boardViewState.sectionRenameDrafts = new Map();
+    boardViewState.confirmingDeleteSectionId = null;
+    boardViewState.addSectionOpen = false;
+    boardViewState.addSectionDraft = "";
   }
-  return boardQuickDraftsByProject.drafts;
+  const sectionIds = new Set(sections.map((s) => s.id));
+  if (
+    boardViewState.renamingSectionId &&
+    !sectionIds.has(boardViewState.renamingSectionId)
+  ) {
+    boardViewState.renamingSectionId = null;
+  }
+  if (
+    boardViewState.confirmingDeleteSectionId &&
+    !sectionIds.has(boardViewState.confirmingDeleteSectionId)
+  ) {
+    boardViewState.confirmingDeleteSectionId = null;
+  }
+  for (const id of [...boardViewState.sectionRenameDrafts.keys()]) {
+    if (!sectionIds.has(id)) {
+      boardViewState.sectionRenameDrafts.delete(id);
+    }
+  }
+  return boardViewState;
 }
 
 export interface BoardColumn {
@@ -188,10 +221,8 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     .filter((task) => task.parentTaskId === null)
     .sort(compareBoardTasks);
   let dragTaskId: TaskPublicId | null = null;
-  let renamingSectionId: SectionId | null = null;
-  let confirmingDeleteSectionId: SectionId | null = null;
-  let addSectionOpen = false;
   let busy = false;
+  let boardEl: HTMLElement | null = null;
 
   const conflictText = el("span");
   const conflict = el(
@@ -209,7 +240,8 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     text: opts.createError ?? "",
   });
   error.hidden = !opts.createError;
-  const quickDrafts = getBoardQuickDrafts(project.id, canWrite);
+  const boardState = getBoardState(project.id, canWrite, sections);
+  const quickDrafts = boardState.drafts;
 
   const columnsWrap = el("div", { cls: "prood-board-columns" });
 
@@ -224,6 +256,14 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   const showError = (message: string) => {
     error.textContent = message;
     error.hidden = false;
+    const liveBoard = boardState.latestBoardElement;
+    if (liveBoard && liveBoard !== boardEl) {
+      const liveError = liveBoard.querySelector<HTMLElement>("[data-board-error]");
+      if (liveError) {
+        liveError.textContent = message;
+        liveError.hidden = false;
+      }
+    }
   };
 
   async function refreshConflictCard(taskId: TaskPublicId): Promise<void> {
@@ -279,10 +319,22 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         conflict.hidden = true;
         onSuccess(res.data);
         renderColumns();
+        if (boardState.rerenderLatest && boardState.rerenderLatest !== renderColumns) {
+          boardState.rerenderLatest();
+        }
         opts.onRefresh();
       } else if (res.code === "VERSION_CONFLICT") {
         conflictText.textContent = t("board.conflict");
         conflict.hidden = false;
+        const liveBoard = boardState.latestBoardElement;
+        if (liveBoard && liveBoard !== boardEl) {
+          const liveConflict = liveBoard.querySelector<HTMLElement>("[data-board-conflict]");
+          const liveSpan = liveConflict?.querySelector("span");
+          if (liveConflict && liveSpan) {
+            liveSpan.textContent = t("board.conflict");
+            liveConflict.hidden = false;
+          }
+        }
       } else {
         const msg = t((res.messageKey as MessageKey | undefined) ?? "error.generic");
         showError(msg === res.messageKey ? t("error.generic") : msg);
@@ -413,7 +465,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                     if (input.value.trim() === title) {
                       input.value = "";
                     }
-                    const liveBoard = boardQuickDraftsByProject.latestBoardElement;
+                    const liveBoard = boardState.latestBoardElement;
                     if (liveBoard) {
                       for (const mountedInput of liveBoard.querySelectorAll<HTMLInputElement>(
                         "[data-board-quick-add-input]",
@@ -728,14 +780,19 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         }
 
         let headTitle: HTMLElement;
-        if (canWrite && sec && renamingSectionId === sec.id) {
+        if (canWrite && sec && boardState.renamingSectionId === sec.id) {
           const renameInput = el("input", {
             type: "text",
-            val: sec.name,
+            val: boardState.sectionRenameDrafts.get(sec.id) ?? sec.name,
             cls: "prood-input prood-input-compact",
             attrs: {
               "aria-label": t("board.column.rename"),
               "data-board-rename-input": sec.id,
+            },
+            on: {
+              input: () => {
+                boardState.sectionRenameDrafts.set(sec.id, renameInput.value);
+              },
             },
           });
           headTitle = el(
@@ -748,7 +805,12 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                   event.preventDefault();
                   const name = renameInput.value.trim();
                   if (!name) return;
-                  renamingSectionId = null;
+                  if (name === sec.name) {
+                    boardState.sectionRenameDrafts.delete(sec.id);
+                    boardState.renamingSectionId = null;
+                    renderColumns();
+                    return;
+                  }
                   void runSectionAction(
                     () =>
                       updateProjectSection(project.id, sec.id, {
@@ -756,6 +818,10 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                         expectedVersion: sec.version,
                       }),
                     (data) => {
+                      boardState.sectionRenameDrafts.delete(sec.id);
+                      if (boardState.renamingSectionId === sec.id) {
+                        boardState.renamingSectionId = null;
+                      }
                       sections = sections.map((item) =>
                         item.id === sec.id ? data.section : item,
                       );
@@ -776,7 +842,8 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
               text: t("action.cancel"),
               on: {
                 click: () => {
-                  renamingSectionId = null;
+                  boardState.sectionRenameDrafts.delete(sec.id);
+                  boardState.renamingSectionId = null;
                   renderColumns();
                 },
               },
@@ -787,7 +854,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         }
 
         const secControls =
-          canWrite && sec && renamingSectionId !== sec.id
+          canWrite && sec && boardState.renamingSectionId !== sec.id
             ? el(
                 "div",
                 { cls: "prood-board-section-actions" },
@@ -802,13 +869,13 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                   text: "✎",
                   on: {
                     click: () => {
-                      renamingSectionId = sec.id;
-                      confirmingDeleteSectionId = null;
+                      boardState.renamingSectionId = sec.id;
+                      boardState.confirmingDeleteSectionId = null;
                       renderColumns();
                     },
                   },
                 }),
-                confirmingDeleteSectionId === sec.id
+                boardState.confirmingDeleteSectionId === sec.id
                   ? el("button", {
                       type: "button",
                       cls: "prood-btn-danger prood-btn-compact",
@@ -816,7 +883,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                       text: t("sections.confirmDelete"),
                       on: {
                         click: () => {
-                          confirmingDeleteSectionId = null;
+                          boardState.confirmingDeleteSectionId = null;
                           void runSectionAction(
                             () => deleteProjectSection(project.id, sec.id),
                             () => {
@@ -839,7 +906,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                       text: "×",
                       on: {
                         click: () => {
-                          confirmingDeleteSectionId = sec.id;
+                          boardState.confirmingDeleteSectionId = sec.id;
                           renderColumns();
                         },
                       },
@@ -872,7 +939,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
 
       if (canWrite) {
         const addCol = el("div", { cls: "prood-board-add-section" });
-        if (!addSectionOpen) {
+        if (!boardState.addSectionOpen) {
           addCol.appendChild(
             el("button", {
               type: "button",
@@ -881,7 +948,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
               text: t("board.column.add"),
               on: {
                 click: () => {
-                  addSectionOpen = true;
+                  boardState.addSectionOpen = true;
                   renderColumns();
                 },
               },
@@ -890,11 +957,17 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         } else {
           const addInput = el("input", {
             type: "text",
+            val: boardState.addSectionDraft,
             cls: "prood-input prood-input-compact",
             attrs: {
               placeholder: t("sections.namePlaceholder"),
               "aria-label": t("sections.namePlaceholder"),
               "data-board-add-section-input": true,
+            },
+            on: {
+              input: () => {
+                boardState.addSectionDraft = addInput.value;
+              },
             },
           });
           addCol.appendChild(
@@ -902,15 +975,17 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
               "form",
               {
                 cls: "prood-inline-form",
+                attrs: { "data-board-add-section-form": true },
                 on: {
                   submit: (event) => {
                     event.preventDefault();
                     const name = addInput.value.trim();
                     if (!name) return;
-                    addSectionOpen = false;
                     void runSectionAction(
                       () => createProjectSection(project.id, { name }),
                       (data) => {
+                        boardState.addSectionDraft = "";
+                        boardState.addSectionOpen = false;
                         sections = [...sections, data.section].sort(
                           compareSections,
                         );
@@ -931,7 +1006,8 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                 text: t("action.cancel"),
                 on: {
                   click: () => {
-                    addSectionOpen = false;
+                    boardState.addSectionDraft = "";
+                    boardState.addSectionOpen = false;
                     renderColumns();
                   },
                 },
@@ -1073,7 +1149,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
 
   renderColumns();
 
-  const boardEl = el(
+  boardEl = el(
     "section",
     { cls: "prood-panel prood-board", attrs: { "aria-label": project.name } },
     el(
@@ -1095,6 +1171,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     error,
     columnsWrap,
   );
-  boardQuickDraftsByProject.latestBoardElement = boardEl;
+  boardState.latestBoardElement = boardEl;
+  boardState.rerenderLatest = renderColumns;
   return boardEl;
 }

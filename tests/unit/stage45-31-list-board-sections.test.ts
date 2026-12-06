@@ -998,6 +998,154 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     ).not.toBeNull();
   });
 
+  it("preserves board section rename and add drafts across shell rerenders and failed submits", async () => {
+    setupDom();
+    const project = makeProject("member");
+    const sections = makeSections();
+    const t1 = makeTask({
+      id: "tsk_00000000000000000000000001",
+      title: "Board task",
+      sectionId: SEC_1,
+      statusId: STS_TODO,
+    });
+    let renameFail = true;
+    let createFail = true;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (method === "PATCH" && url.includes(`/sections/${SEC_1}`)) {
+          if (renameFail) {
+            return new Response(
+              JSON.stringify({
+                error: { code: "INTERNAL_ERROR", message: "Rename failed" },
+              }),
+              { status: 500, headers: { "content-type": "application/json" } },
+            );
+          }
+          const body = JSON.parse(String(init?.body)) as { name: string };
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              section: { ...sections[0]!, name: body.name, version: 2 },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (method === "POST" && url.endsWith(`/projects/${PRJ_ID}/sections`)) {
+          if (createFail) {
+            return new Response(
+              JSON.stringify({
+                error: { code: "INTERNAL_ERROR", message: "Create section failed" },
+              }),
+              { status: 500, headers: { "content-type": "application/json" } },
+            );
+          }
+          const body = JSON.parse(String(init?.body)) as { name: string };
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              section: {
+                id: "sec_00000000000000000000000003" as SectionId,
+                workspaceId: WS_ID,
+                projectId: PRJ_ID,
+                name: body.name,
+                sortOrder: "a2",
+                version: 1,
+                createdBy: USR_1,
+                createdAt: "2026-12-01T00:00:00.000Z",
+                updatedAt: "2026-12-01T00:00:00.000Z",
+              },
+            }),
+            { status: 201, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({}), { status: 404 });
+      }),
+    );
+
+    const onRefresh = vi.fn();
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+    const renderBoardWith = (taskList = [t1]) =>
+      renderBoardView({
+        project,
+        tasks: taskList,
+        sections,
+        i18n: makeI18n("en"),
+        selectedTaskId: null,
+        onSelectTask: () => {},
+        onRefresh,
+      });
+
+    mount.replaceChildren(renderBoardWith([t1]));
+
+    mount.querySelector<HTMLButtonElement>(`[data-board-rename-section="${SEC_1}"]`)?.click();
+    const renameInput = mount.querySelector<HTMLInputElement>(
+      `[data-board-rename-input="${SEC_1}"]`,
+    );
+    expect(renameInput).not.toBeNull();
+    renameInput!.value = "Backlog v2";
+    renameInput!.dispatchEvent(new Event("input", { bubbles: true }));
+
+    mount.querySelector<HTMLButtonElement>("[data-board-add-section]")?.click();
+    const addInput = mount.querySelector<HTMLInputElement>(
+      "[data-board-add-section-input]",
+    );
+    expect(addInput).not.toBeNull();
+    addInput!.value = "QA Queue";
+    addInput!.dispatchEvent(new Event("input", { bubbles: true }));
+
+    // Simulate shell/SSE rerender while both board section editors have unsaved drafts
+    mount.replaceChildren(renderBoardWith([{ ...t1, title: "Updated via SSE" }]));
+    expect(
+      mount.querySelector<HTMLInputElement>(`[data-board-rename-input="${SEC_1}"]`)?.value,
+    ).toBe("Backlog v2");
+    expect(
+      mount.querySelector<HTMLInputElement>("[data-board-add-section-input]")?.value,
+    ).toBe("QA Queue");
+
+    // Failing rename submit keeps form + draft open and displays error
+    mount
+      .querySelector<HTMLFormElement>(`[data-board-rename-form="${SEC_1}"]`)
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    expect(mount.querySelector<HTMLElement>("[data-board-error]")?.hidden).toBe(false);
+    expect(
+      mount.querySelector<HTMLInputElement>(`[data-board-rename-input="${SEC_1}"]`)?.value,
+    ).toBe("Backlog v2");
+
+    // Succeeding rename closes form & clears draft
+    renameFail = false;
+    mount
+      .querySelector<HTMLFormElement>(`[data-board-rename-form="${SEC_1}"]`)
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    expect(
+      mount.querySelector<HTMLInputElement>(`[data-board-rename-input="${SEC_1}"]`),
+    ).toBeNull();
+
+    // Failing add-section keeps form + draft open, succeeding clears & closes
+    mount
+      .querySelector<HTMLFormElement>("[data-board-add-section-form]")
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    expect(mount.querySelector<HTMLElement>("[data-board-error]")?.hidden).toBe(false);
+    expect(
+      mount.querySelector<HTMLInputElement>("[data-board-add-section-input]")?.value,
+    ).toBe("QA Queue");
+
+    createFail = false;
+    mount
+      .querySelector<HTMLFormElement>("[data-board-add-section-form]")
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    expect(mount.querySelector("[data-board-add-section-input]")).toBeNull();
+    expect(onRefresh).toHaveBeenCalledTimes(2);
+  });
+
   it("uses shared completion definition on row toggle, anchors columns popover, and populates async assignee select", async () => {
     setupDom();
     const freshPrjId = "prj_00000000000000000000000099" as ProjectId;
