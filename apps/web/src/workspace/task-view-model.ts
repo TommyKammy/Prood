@@ -1,0 +1,362 @@
+import type {
+  ProjectDto,
+  ProjectSectionDto,
+  ProjectViewLayoutDto,
+  TaskDto,
+} from "@prood/contracts";
+import type {
+  ProjectViewColumnId,
+  ProjectViewGroupBy,
+  ProjectViewSortBy,
+  ProjectViewSortDir,
+  SectionId,
+  StatusId,
+  TaskPublicId,
+} from "@prood/domain";
+import type { I18nInstance } from "../i18n/messages.js";
+
+export interface NormalizedViewLayout {
+  groupBy: ProjectViewGroupBy;
+  sortBy: ProjectViewSortBy;
+  sortDir: ProjectViewSortDir;
+  hiddenColumns: ProjectViewColumnId[];
+  subtasksExpanded: boolean;
+  showEmptyGroups: boolean;
+}
+
+export interface TaskViewGroup {
+  key: string;
+  sectionId: SectionId | null;
+  statusId: StatusId | null;
+  section: ProjectSectionDto | null;
+  label: string;
+  tasks: TaskDto[];
+}
+
+export function normalizeViewLayout(
+  layout?: ProjectViewLayoutDto,
+  defaultGroupBy: ProjectViewGroupBy = "section",
+): NormalizedViewLayout {
+  return {
+    groupBy: layout?.groupBy ?? defaultGroupBy,
+    sortBy: layout?.sortBy ?? "manual",
+    sortDir: layout?.sortDir ?? "asc",
+    hiddenColumns: layout?.hiddenColumns ? [...layout.hiddenColumns] : [],
+    subtasksExpanded: layout?.subtasksExpanded !== false,
+    showEmptyGroups: layout?.showEmptyGroups !== false,
+  };
+}
+
+function compareManual(a: TaskDto, b: TaskDto): number {
+  if (a.sortOrder !== b.sortOrder) {
+    return a.sortOrder < b.sortOrder ? -1 : 1;
+  }
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+function compareNullableStrings(
+  a: string | null,
+  b: string | null,
+  dir: ProjectViewSortDir,
+): number {
+  if (a === b) return 0;
+  if (a === null || a === "") return 1;
+  if (b === null || b === "") return -1;
+  const cmp = a.localeCompare(b);
+  return dir === "desc" ? -cmp : cmp;
+}
+
+export function sortTasksForView(
+  tasks: readonly TaskDto[],
+  project: ProjectDto,
+  sortBy: ProjectViewSortBy,
+  sortDir: ProjectViewSortDir,
+): TaskDto[] {
+  if (sortBy === "manual") {
+    return [...tasks].sort(compareManual);
+  }
+  const statusPos = new Map(project.statuses.map((s) => [s.id, s.position]));
+  return [...tasks].sort((a, b) => {
+    let cmp = 0;
+    if (sortBy === "due") {
+      cmp = compareNullableStrings(a.dueOn, b.dueOn, sortDir);
+    } else if (sortBy === "start") {
+      cmp = compareNullableStrings(a.startOn, b.startOn, sortDir);
+    } else if (sortBy === "assignee") {
+      const aName = a.assigneeDisplayName ?? a.assigneeId ?? null;
+      const bName = b.assigneeDisplayName ?? b.assigneeId ?? null;
+      cmp = compareNullableStrings(aName, bName, sortDir);
+    } else if (sortBy === "status") {
+      const aPos = a.statusId !== null ? (statusPos.get(a.statusId) ?? 9999) : 9999;
+      const bPos = b.statusId !== null ? (statusPos.get(b.statusId) ?? 9999) : 9999;
+      cmp = aPos - bPos;
+      if (sortDir === "desc") cmp = -cmp;
+    } else if (sortBy === "title") {
+      cmp = a.title.localeCompare(b.title);
+      if (sortDir === "desc") cmp = -cmp;
+    } else if (sortBy === "createdAt") {
+      cmp = compareNullableStrings(a.createdAt, b.createdAt, sortDir);
+    } else if (sortBy === "updatedAt") {
+      cmp = compareNullableStrings(a.updatedAt, b.updatedAt, sortDir);
+    } else if (sortBy === "completedAt") {
+      cmp = compareNullableStrings(a.completedAt, b.completedAt, sortDir);
+    }
+    return cmp !== 0 ? cmp : compareManual(a, b);
+  });
+}
+
+function classifyDueBucket(
+  dueOn: string | null,
+  todayIso: string,
+  weekEndIso: string,
+): "overdue" | "today" | "next_7_days" | "later" | "none" {
+  if (!dueOn) return "none";
+  if (dueOn < todayIso) return "overdue";
+  if (dueOn === todayIso) return "today";
+  if (dueOn <= weekEndIso) return "next_7_days";
+  return "later";
+}
+
+function addIsoDays(iso: string, days: number): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(Date.UTC(y!, m! - 1, d!));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+
+/**
+ * Groups tasks for List or Board display according to `layout.groupBy` and
+ * `layout.sortBy`. Preserves manual `(sortOrder, id)` parity across views.
+ */
+export function resolveWorkspaceTodayIso(timezone?: string | null): string {
+  const now = new Date();
+  if (timezone && timezone.trim() !== "") {
+    try {
+      const formatted = new Intl.DateTimeFormat("en-CA", {
+        timeZone: timezone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(now);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(formatted)) {
+        return formatted;
+      }
+    } catch {
+      // Fall back to UTC YYYY-MM-DD if an unknown timezone string is supplied.
+    }
+  }
+  return now.toISOString().slice(0, 10);
+}
+
+export function groupTasksForView(
+  tasks: readonly TaskDto[],
+  project: ProjectDto,
+  sections: readonly ProjectSectionDto[],
+  layout: NormalizedViewLayout,
+  i18n: I18nInstance,
+  asOfDate?: string,
+  workspaceTimezone?: string | null,
+): TaskViewGroup[] {
+  const { t } = i18n;
+  const sorted = sortTasksForView(tasks, project, layout.sortBy, layout.sortDir);
+
+  if (layout.groupBy === "none") {
+    return [
+      {
+        key: "all",
+        sectionId: null,
+        statusId: null,
+        section: null,
+        label: project.name,
+        tasks: sorted,
+      },
+    ];
+  }
+
+  if (layout.groupBy === "section") {
+    const orderedSections = [...sections].sort((a, b) =>
+      a.sortOrder !== b.sortOrder
+        ? a.sortOrder < b.sortOrder
+          ? -1
+          : 1
+        : a.id.localeCompare(b.id),
+    );
+    const knownSectionIds = new Set<string>(orderedSections.map((s) => s.id));
+    const groups: TaskViewGroup[] = orderedSections.map((sec) => ({
+      key: sec.id,
+      sectionId: sec.id,
+      statusId: null,
+      section: sec,
+      label: sec.name,
+      tasks: sorted.filter((task) => task.sectionId === sec.id),
+    }));
+    const unsectioned = sorted.filter(
+      (task) => task.sectionId === null || !knownSectionIds.has(task.sectionId),
+    );
+    if (
+      unsectioned.length > 0 ||
+      orderedSections.length === 0 ||
+      layout.showEmptyGroups
+    ) {
+      groups.push({
+        key: "none",
+        sectionId: null,
+        statusId: null,
+        section: null,
+        label: t("sections.noSection"),
+        tasks: unsectioned,
+      });
+    }
+    return layout.showEmptyGroups || groups.length === 0
+      ? groups
+      : groups.filter((g) => g.tasks.length > 0);
+  }
+
+  if (layout.groupBy === "status") {
+    const knownStatusIds = new Set<string>(project.statuses.map((s) => s.id));
+    const orderedStatuses = [...project.statuses].sort(
+      (a, b) => a.position - b.position,
+    );
+    const groups: TaskViewGroup[] = orderedStatuses.map((status) => ({
+      key: status.id,
+      sectionId: null,
+      statusId: status.id,
+      section: null,
+      label: status.name,
+      tasks: sorted.filter((task) => task.statusId === status.id),
+    }));
+    const orphaned = sorted.filter(
+      (task) => task.statusId === null || !knownStatusIds.has(task.statusId),
+    );
+    if (orphaned.length > 0) {
+      groups.push({
+        key: "none",
+        sectionId: null,
+        statusId: null,
+        section: null,
+        label: t("board.column.noStatus"),
+        tasks: orphaned,
+      });
+    }
+    return layout.showEmptyGroups
+      ? groups
+      : groups.filter((g) => g.tasks.length > 0);
+  }
+
+  if (layout.groupBy === "assignee") {
+    const buckets = new Map<string, { label: string; tasks: TaskDto[] }>();
+    for (const task of sorted) {
+      const key = task.assigneeId ?? "unassigned";
+      const existing = buckets.get(key);
+      if (existing) {
+        existing.tasks.push(task);
+      } else {
+        buckets.set(key, {
+          label: task.assigneeId
+            ? (task.assigneeDisplayName ?? task.assigneeId)
+            : t("taskPane.unassigned"),
+          tasks: [task],
+        });
+      }
+    }
+    return [...buckets.entries()]
+      .sort(([ak, av], [bk, bv]) => {
+        if (ak === "unassigned") return 1;
+        if (bk === "unassigned") return -1;
+        return av.label.localeCompare(bv.label);
+      })
+      .map(([key, bucket]) => ({
+        key,
+        sectionId: null,
+        statusId: null,
+        section: null,
+        label: bucket.label,
+        tasks: bucket.tasks,
+      }));
+  }
+
+  // groupBy === "due"
+  const todayIso =
+    asOfDate && /^\d{4}-\d{2}-\d{2}$/.test(asOfDate)
+      ? asOfDate
+      : resolveWorkspaceTodayIso(workspaceTimezone);
+  const weekEndIso = addIsoDays(todayIso, 7);
+  const bucketOrder: Array<{
+    key: "overdue" | "today" | "next_7_days" | "later" | "none";
+    label: string;
+  }> = [
+    { key: "overdue", label: t("filter.due.overdue") },
+    { key: "today", label: t("filter.due.today") },
+    { key: "next_7_days", label: t("filter.due.next_7_days") },
+    { key: "later", label: t("filter.due.later") },
+    { key: "none", label: t("filter.due.none") },
+  ];
+  const groups = bucketOrder.map((b) => ({
+    key: b.key,
+    sectionId: null,
+    statusId: null,
+    section: null,
+    label: b.label,
+    tasks: sorted.filter(
+      (task) => classifyDueBucket(task.dueOn, todayIso, weekEndIso) === b.key,
+    ),
+  }));
+  return layout.showEmptyGroups
+    ? groups
+    : groups.filter((g) => g.tasks.length > 0);
+}
+
+/**
+ * Computes `beforeTaskId` / `afterTaskId` neighbors when dropping a task into a
+ * section or list group, matching `computeBoardDropNeighbors`.
+ */
+export function computeListDropNeighbors(
+  groupTasks: readonly TaskDto[],
+  draggedTaskId: TaskPublicId,
+  targetTaskId: TaskPublicId | null,
+  position: "before" | "after" | "end",
+): { beforeTaskId: TaskPublicId | null; afterTaskId: TaskPublicId | null } | null {
+  const siblings = groupTasks.filter((task) => task.id !== draggedTaskId);
+  let insertAt = siblings.length;
+  if (position !== "end") {
+    const targetIndex = siblings.findIndex((task) => task.id === targetTaskId);
+    if (targetIndex < 0) return null;
+    insertAt = position === "before" ? targetIndex : targetIndex + 1;
+  }
+  return {
+    beforeTaskId: insertAt > 0 ? siblings[insertAt - 1]!.id : null,
+    afterTaskId: insertAt < siblings.length ? siblings[insertAt]!.id : null,
+  };
+}
+
+/**
+ * Computes `beforeSectionId` / `afterSectionId` neighbors when moving a section
+ * one slot up/left or down/right.
+ */
+export function computeSectionReorderNeighbors(
+  sections: readonly ProjectSectionDto[],
+  sectionId: SectionId,
+  direction: "up" | "down",
+): { beforeSectionId: SectionId | null; afterSectionId: SectionId | null } | null {
+  const ordered = [...sections].sort((a, b) =>
+    a.sortOrder !== b.sortOrder
+      ? a.sortOrder < b.sortOrder
+        ? -1
+        : 1
+      : a.id.localeCompare(b.id),
+  );
+  const index = ordered.findIndex((sec) => sec.id === sectionId);
+  if (index < 0) return null;
+  if (direction === "up") {
+    if (index === 0) return null;
+    return {
+      beforeSectionId: index > 1 ? ordered[index - 2]!.id : null,
+      afterSectionId: ordered[index - 1]!.id,
+    };
+  }
+  if (index >= ordered.length - 1) return null;
+  return {
+    beforeSectionId: ordered[index + 1]!.id,
+    afterSectionId: index + 2 < ordered.length ? ordered[index + 2]!.id : null,
+  };
+}

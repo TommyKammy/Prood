@@ -122,12 +122,23 @@ export function parseMultiTokenParam(
 export function parseTaskFilters(params: URLSearchParams): TaskFilterState {
   const completion = params.get("completion") ?? "";
   const asOfDate = params.get("asOfDate") ?? "";
+  const section = parseMultiTokenParam(
+    params,
+    "section",
+    (token) => token === "none" || isValidEntityId("sec", token),
+  );
+  const createdBy = parseMultiTokenParam(
+    params,
+    "createdBy",
+    (token) => token === "me" || isValidEntityId("usr", token),
+  );
   return {
     status: parseMultiTokenParam(
       params,
       "status",
       (token) => token === "none" || isValidEntityId("sts", token),
     ),
+    ...(section ? { section } : {}),
     assignee: parseMultiTokenParam(
       params,
       "assignee",
@@ -136,6 +147,7 @@ export function parseTaskFilters(params: URLSearchParams): TaskFilterState {
         token === "unassigned" ||
         isValidEntityId("usr", token),
     ),
+    ...(createdBy ? { createdBy } : {}),
     dueBucket: parseMultiTokenParam(params, "dueBucket", (token) =>
       DUE_BUCKETS.has(token),
     ),
@@ -151,7 +163,9 @@ export function parseTaskFilters(params: URLSearchParams): TaskFilterState {
 export function hasActiveTaskFilters(filters: TaskFilterState): boolean {
   return (
     filters.status !== "" ||
+    (filters.section ?? "") !== "" ||
     filters.assignee !== "" ||
+    (filters.createdBy ?? "") !== "" ||
     filters.dueBucket !== "" ||
     filters.completion !== "all" ||
     !filters.includeSubtasks ||
@@ -162,7 +176,9 @@ export function hasActiveTaskFilters(filters: TaskFilterState): boolean {
 export function sameTaskFilters(a: TaskFilterState, b: TaskFilterState): boolean {
   return (
     a.status === b.status &&
+    (a.section ?? "") === (b.section ?? "") &&
     a.assignee === b.assignee &&
+    (a.createdBy ?? "") === (b.createdBy ?? "") &&
     a.dueBucket === b.dueBucket &&
     a.completion === b.completion &&
     a.includeSubtasks === b.includeSubtasks &&
@@ -255,7 +271,9 @@ export function buildSyncedUrlHref(
     else params.set(key, value);
   };
   setOrDelete("status", filters.status);
+  setOrDelete("section", filters.section ?? "");
   setOrDelete("assignee", filters.assignee);
+  setOrDelete("createdBy", filters.createdBy ?? "");
   setOrDelete("dueBucket", filters.dueBucket);
   setOrDelete(
     "completion",
