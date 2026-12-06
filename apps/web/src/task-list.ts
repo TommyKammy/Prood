@@ -1911,6 +1911,14 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       });
       row.addEventListener("dragover", (event) => {
         if (!dragTaskId || dragTaskId === task.id) return;
+        const dragged = tasks.find((item) => item.id === dragTaskId);
+        if (
+          layout.groupBy !== "section" &&
+          layout.groupBy !== "none" &&
+          (!dragged || !group.tasks.some((item) => item.id === dragged.id))
+        ) {
+          return;
+        }
         event.preventDefault();
         if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
       });
@@ -1923,6 +1931,13 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         if (!draggedId || draggedId === task.id) return;
         const draggedTask = tasks.find((item) => item.id === draggedId);
         if (!draggedTask) return;
+        if (
+          layout.groupBy !== "section" &&
+          layout.groupBy !== "none" &&
+          !group.tasks.some((item) => item.id === draggedTask.id)
+        ) {
+          return;
+        }
         const rect = row.getBoundingClientRect();
         const position =
           rect.height > 0 && event.clientY < rect.top + rect.height / 2
@@ -2315,15 +2330,24 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                         event.preventDefault();
                         const title = subInput.value.trim();
                         if (!title) return;
-                        state.subtaskDrafts.delete(task.id);
-                        state.addingSubtaskFor = null;
+                        state.subtaskDrafts.set(task.id, title);
                         void runMutation(() =>
                           createTask(project.id, {
                             title,
                             parentTaskId: task.id,
                             ...(task.sectionId ? { sectionId: task.sectionId } : {}),
                           }),
-                        );
+                        ).then((created) => {
+                          if (created) {
+                            if (state.subtaskDrafts.get(task.id) === title) {
+                              state.subtaskDrafts.delete(task.id);
+                            }
+                            if (state.addingSubtaskFor === task.id) {
+                              state.addingSubtaskFor = null;
+                            }
+                            state.rerenderLatest?.();
+                          }
+                        });
                       },
                     },
                   },

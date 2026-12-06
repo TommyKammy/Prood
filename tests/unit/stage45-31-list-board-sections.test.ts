@@ -934,6 +934,61 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
       ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await new Promise((r) => setTimeout(r, 15));
     expect(quickArgs).toEqual([{ statusId: null, sectionId: undefined }]);
+
+    // Cross-group drop is rejected when grouped by status
+    const todoTask = makeTask({
+      id: "tsk_00000000000000000000000014",
+      projectId: freshPrjId,
+      effectiveProjectId: freshPrjId,
+      title: "Todo row",
+      statusId: STS_TODO,
+    });
+    const doneRowTask = makeTask({
+      id: "tsk_00000000000000000000000015",
+      projectId: freshPrjId,
+      effectiveProjectId: freshPrjId,
+      title: "Done row",
+      statusId: STS_DONE,
+    });
+    const crossReorders: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        crossReorders.push(String(input));
+        return new Response(
+          JSON.stringify({ contractVersion: 1, projectId: freshPrjId, members: [] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+    mount.replaceChildren(
+      renderTaskListView({
+        project,
+        tasks: [todoTask, doneRowTask],
+        sections: [],
+        layout: { groupBy: "status" },
+        i18n: makeI18n("en"),
+        draftTitle: "",
+        draftStatusId: STS_TODO,
+        creating: false,
+        createError: "",
+        createNotice: "",
+        loadError: "",
+        highlightedTaskId: null,
+        selectedTaskId: null,
+        onRefresh: () => {},
+        onDraftChange: () => {},
+        onSubmitCreate: () => {},
+      }),
+    );
+    mount
+      .querySelector<HTMLElement>(`[data-task-row="${todoTask.id}"]`)
+      ?.dispatchEvent(new Event("dragstart", { bubbles: true }));
+    mount
+      .querySelector<HTMLElement>(`[data-task-row="${doneRowTask.id}"]`)
+      ?.dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(crossReorders.some((u) => u.includes("/reorder"))).toBe(false);
   });
 });
 
