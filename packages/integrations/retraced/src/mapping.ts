@@ -257,6 +257,41 @@ const AUTOMATION_FIELD_MAPPINGS = [
   ["automation.reviewDigest", "reviewDigest"],
   ["automation.grantStatus", "grantStatus"],
   ["automation.driftKind", "driftKind"],
+  ["automation.operationKey", "operationKey"],
+  ["automation.httpMethod", "method"],
+  ["automation.httpUrl", "url"],
+  ["automation.credentialRef", "credentialRef"],
+  ["automation.httpStatus", "httpStatus"],
+] as const;
+
+const SCHEDULE_FIELD_MAPPINGS = [
+  ["schedule.jobId", "jobId"],
+  ["schedule.kind", "kind"],
+  ["schedule.cronExpr", "cronExpr"],
+  ["schedule.slotKey", "slotKey"],
+  ["schedule.scheduledFor", "scheduledFor"],
+  ["schedule.timeZone", "timeZone"],
+  ["schedule.triggerKind", "triggerKind"],
+  ["schedule.inactiveDays", "inactiveDays"],
+] as const;
+
+const NOTIFICATION_FIELD_MAPPINGS = [
+  ["notification.recipientUserId", "recipientUserId"],
+  ["notification.kind", "kind"],
+  ["notification.digest", "digest"],
+  ["notification.itemCount", "itemCount"],
+  ["notification.contentPolicy", "contentPolicy"],
+  ["notification.messageId", "messageId"],
+  ["notification.bounceCount", "bounceCount"],
+  ["notification.deliveryStopped", "deliveryStopped"],
+] as const;
+
+const RULE_PUBLICATION_FIELD_MAPPINGS = [
+  ["rule.ruleId", "ruleId"],
+  ["rule.revision", "revision"],
+  ["rule.schemaKind", "schemaKind"],
+  ["rule.contentDigest", "contentDigest"],
+  ["rule.publishedBy", "publishedBy"],
 ] as const;
 
 const AI_FIELD_MAPPINGS = [
@@ -332,6 +367,35 @@ function buildAuditFields(
   if (event.eventType === "auth.failed" || event.eventType.startsWith("auth.")) {
     assignIfPresent(fields, "auth.path", payload.path);
     assignIfPresent(fields, "auth.detail", payload.detail);
+  }
+
+  const isScheduleEvent =
+    event.eventType.startsWith("schedule.") ||
+    event.eventType.startsWith("task.due.") ||
+    event.eventType === "task.stalled.detected" ||
+    event.action.startsWith("schedule.");
+  if (isScheduleEvent) {
+    for (const [fieldKey, payloadKey] of SCHEDULE_FIELD_MAPPINGS) {
+      assignIfPresent(fields, fieldKey, payload[payloadKey]);
+    }
+  }
+
+  const isNotificationEvent =
+    event.eventType.startsWith("notification.") ||
+    event.action.startsWith("notification.");
+  if (isNotificationEvent) {
+    for (const [fieldKey, payloadKey] of NOTIFICATION_FIELD_MAPPINGS) {
+      assignIfPresent(fields, fieldKey, payload[payloadKey]);
+    }
+  }
+
+  const isRulePublicationEvent =
+    event.eventType.startsWith("rule.definition.") ||
+    event.action.startsWith("rule.definition.");
+  if (isRulePublicationEvent) {
+    for (const [fieldKey, payloadKey] of RULE_PUBLICATION_FIELD_MAPPINGS) {
+      assignIfPresent(fields, fieldKey, payload[payloadKey]);
+    }
   }
 
   const isAiEvent =

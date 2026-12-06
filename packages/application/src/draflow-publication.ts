@@ -163,6 +163,23 @@ export function collectBlockingGrantIssues(
     });
   };
 
+  const asPublicationEffect = (
+    raw: unknown,
+  ): DraflowPublicationEffect | null => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return null;
+    }
+    const candidate = raw as Record<string, unknown>;
+    if (
+      typeof candidate.workflowId === "string" &&
+      typeof candidate.nodeId === "string" &&
+      typeof candidate.grantStatus === "string"
+    ) {
+      return candidate as unknown as DraflowPublicationEffect;
+    }
+    return null;
+  };
+
   for (const trigger of report.triggers ?? []) {
     for (const effect of trigger.effects ?? []) {
       inspectEffect(effect);
@@ -171,6 +188,24 @@ export function collectBlockingGrantIssues(
   for (const change of report.changes ?? []) {
     for (const effect of change.added ?? []) {
       inspectEffect(effect);
+    }
+    for (const changedEntry of change.changed ?? []) {
+      // Draflow compareHttpGrants may represent a modified effect directly or
+      // under `{ after }` / `{ next }` / `{ current }` / `{ effect }`.
+      const direct = asPublicationEffect(changedEntry);
+      if (direct) {
+        inspectEffect(direct);
+        continue;
+      }
+      if (changedEntry && typeof changedEntry === "object") {
+        const rec = changedEntry as Record<string, unknown>;
+        for (const key of ["after", "next", "current", "effect", "to"] as const) {
+          const nested = asPublicationEffect(rec[key]);
+          if (nested) {
+            inspectEffect(nested);
+          }
+        }
+      }
     }
   }
 

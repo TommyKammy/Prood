@@ -884,7 +884,23 @@ export function createAutomationUseCases(
               },
             });
           }
-          const requireHttpGrants = command.requireHttpGrants !== false;
+          if (hasHttpRequest && command.requireHttpGrants === false) {
+            await recordPublishDenial(workspaceId, "http_grant_drift", {
+              revision: expected,
+              workflowId: workflow.id,
+              reviewDigest: command.review,
+              driftKind: "http_grants_required",
+              grantStatus: "blocked",
+            });
+            return fail(400, "VALIDATION_ERROR", "error.validation", {
+              details: {
+                workflowId: workflow.id,
+                driftKind: "http_grants_required",
+              },
+            });
+          }
+          const requireHttpGrants =
+            hasHttpRequest || command.requireHttpGrants !== false;
           const idempotencyKey = `prood_${deps.idGenerator.next("out")}`;
           try {
             const release = await draflowPort.releaseWorkflow({
@@ -901,6 +917,7 @@ export function createAutomationUseCases(
               httpGrantCheckedAt = deps.clock.now().toISOString();
               grantStatusAudit = "matched";
             } else {
+              httpGrantCheckedAt = null;
               grantStatusAudit = "skipped";
             }
           } catch (error) {
@@ -1710,16 +1727,26 @@ export function createAutomationUseCases(
             });
           }
         }
+        const httpExecutorMissing = Boolean(
+          def.httpRequest && !deps.automationHttpExecutor,
+        );
         if (def.httpRequest) {
           actions.push({
             type: "http_request",
-            status: isPrepared ? "would_apply" : "would_skip",
+            status: !isPrepared
+              ? "would_skip"
+              : httpExecutorMissing
+                ? "denied"
+                : "would_apply",
             summary: `${def.httpRequest.method} ${def.httpRequest.url}`,
             details: {
               method: def.httpRequest.method,
               url: def.httpRequest.url,
               ...(def.httpRequest.credentialRef
                 ? { credentialRef: def.httpRequest.credentialRef }
+                : {}),
+              ...(httpExecutorMissing
+                ? { reasonCode: "http_executor_unconfigured" }
                 : {}),
             },
           });
@@ -1729,11 +1756,13 @@ export function createAutomationUseCases(
           (def.extraActions && def.extraActions.length > 0) || def.httpRequest,
         );
         const overallStatus =
-          result.status === "prepared" && !primaryChanges && !hasCompoundOrHttp
-            ? "skipped"
-            : result.status === "prepared" && !hasAnyApplicableAction
+          isPrepared && httpExecutorMissing
+            ? "denied"
+            : result.status === "prepared" && !primaryChanges && !hasCompoundOrHttp
               ? "skipped"
-              : result.status;
+              : result.status === "prepared" && !hasAnyApplicableAction
+                ? "skipped"
+                : result.status;
         return {
           ok: true as const,
           data: {
@@ -1741,14 +1770,16 @@ export function createAutomationUseCases(
             task: task.title,
             field,
             before,
-            after: isPrepared ? after : before,
+            after: isPrepared && !httpExecutorMissing ? after : before,
             status: overallStatus,
             reason:
-              result.status === "skipped"
-                ? "stale-or-condition"
-                : overallStatus === "skipped"
-                  ? "unchanged"
-                  : "eligible",
+              isPrepared && httpExecutorMissing
+                ? "http_executor_unconfigured"
+                : result.status === "skipped"
+                  ? "stale-or-condition"
+                  : overallStatus === "skipped"
+                    ? "unchanged"
+                    : "eligible",
             actions,
           },
         };

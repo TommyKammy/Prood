@@ -1608,6 +1608,10 @@ describe(`Stage 2 PR 13a retention windows (${targetDb})`, () => {
         deletedDeliveries: 1,
       },
       realtimeEventsPurged: 2,
+      emailNotificationsPurged: 0,
+      scheduledJobRunsPurged: 0,
+      aiExecutionLogsPurged: 0,
+      aiProposalsPurged: 0,
     });
 
     const remainingOutbox = await db.kysely

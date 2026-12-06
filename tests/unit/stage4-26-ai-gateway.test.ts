@@ -229,7 +229,9 @@ describe("Stage 4 PR 26: AI domain helpers, cipher, HTTP client & Retraced mappi
       );
     });
 
-    const client = createOpenAiCompatibleLlmClient();
+    const client = createOpenAiCompatibleLlmClient({
+      allowedHosts: ["127.0.0.1"],
+    });
     const ok = await client.completeChat({
       providerKind: "litellm",
       baseUrl,

@@ -85,6 +85,7 @@ export interface ProodWorkerOptions {
   leaseMs?: number;
   pollIntervalMs?: number;
   outboxBatchSize?: number;
+  automationBatchSize?: number;
   maxOutboxAttempts?: number;
   retryBaseDelayMs?: number;
   maxRetryDelayMs?: number;
@@ -153,6 +154,7 @@ export interface ProodWorker {
 const DEFAULT_LEASE_MS = 30_000;
 const DEFAULT_POLL_INTERVAL_MS = 250;
 const DEFAULT_OUTBOX_BATCH_SIZE = 20;
+const DEFAULT_AUTOMATION_BATCH_SIZE = 10;
 /**
  * Default retry budget tolerates ~83 minutes of transient Retraced outage
  * (1s, 2s, 4s, ..., capped at 300s across 25 attempts) before dead-lettering.
@@ -253,6 +255,10 @@ function emptyRetentionResult(nowIso: string): RetentionPurgeResult {
       deletedDeliveries: 0,
     },
     realtimeEventsPurged: 0,
+    emailNotificationsPurged: 0,
+    scheduledJobRunsPurged: 0,
+    aiExecutionLogsPurged: 0,
+    aiProposalsPurged: 0,
   };
 }
 
@@ -277,6 +283,14 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       options.outboxBatchSize,
       DEFAULT_OUTBOX_BATCH_SIZE,
       "outboxBatchSize",
+    ),
+  );
+  const automationBatchSize = Math.min(
+    100,
+    positiveInt(
+      options.automationBatchSize,
+      DEFAULT_AUTOMATION_BATCH_SIZE,
+      "automationBatchSize",
     ),
   );
   const maxOutboxAttempts = positiveInt(
@@ -528,9 +542,16 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
   }
 
   async function runAutomationOnce(): Promise<boolean> {
+    const outcome = await runAutomationAttempt();
+    return outcome === "confirmed";
+  }
+
+  async function runAutomationAttempt(): Promise<
+    "empty" | "confirmed" | "failed"
+  > {
     const dispatcher = options.automationDispatcher;
     if (!dispatcher) {
-      return false;
+      return "empty";
     }
     const token = idGenerator.next("out");
     const claimedAt = clock.now();
@@ -545,7 +566,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       );
     });
     if (!delivery) {
-      return false;
+      return "empty";
     }
     counters.automationClaimed += 1;
 
@@ -561,10 +582,10 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       );
       if (confirmed) {
         counters.automationConfirmed += 1;
-        return true;
+        return "confirmed";
       }
       counters.automationConfirmLost += 1;
-      return false;
+      return "failed";
     } catch (error) {
       counters.automationFailed += 1;
       const terminal =
@@ -588,8 +609,25 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
         reportError(releaseError, "automation");
       }
       reportError(error, "automation");
-      return false;
+      return "failed";
     }
+  }
+
+  async function runAutomationBatchOnce(): Promise<number> {
+    if (!options.automationDispatcher) {
+      return 0;
+    }
+    let confirmed = 0;
+    for (let i = 0; i < automationBatchSize; i += 1) {
+      const outcome = await runAutomationAttempt();
+      if (outcome === "empty") {
+        break;
+      }
+      if (outcome === "confirmed") {
+        confirmed += 1;
+      }
+    }
+    return confirmed;
   }
 
   async function runAttachmentGcOnce(): Promise<AttachmentGcResult | null> {
@@ -642,7 +680,9 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       } catch (error) {
         counters.scheduleJobsFailed += 1;
         reportError(error, "schedule");
-        break;
+        // Continue to remaining due jobs so a single poison-pill job (which
+        // has already been deferred with backoff) cannot starve other jobs.
+        continue;
       }
     }
     return processed;
@@ -746,13 +786,21 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       }
       const tick = (async () => {
         try {
-          await runApprovalExpiryOnce();
-          await runSchedulesOnce();
-          await runEmailNotificationsOnce();
-          await runOutboxBatchOnce();
-          await runAutomationOnce();
-        } catch (error) {
-          reportError(error, "poll");
+          const runPhase = async (
+            phase: WorkerPhase,
+            fn: () => Promise<unknown>,
+          ): Promise<void> => {
+            try {
+              await fn();
+            } catch (error) {
+              reportError(error, phase);
+            }
+          };
+          await runPhase("approval_expiry", () => runApprovalExpiryOnce());
+          await runPhase("schedule", () => runSchedulesOnce());
+          await runPhase("email", () => runEmailNotificationsOnce());
+          await runPhase("outbox", () => runOutboxBatchOnce());
+          await runPhase("automation", () => runAutomationBatchOnce());
         } finally {
           if (running) {
             schedulePoll(pollIntervalMs);

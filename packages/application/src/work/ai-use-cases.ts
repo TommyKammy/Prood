@@ -400,7 +400,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
       eventType: input.eventType,
       action: input.action,
       outcome: input.outcome,
-      channel: "api",
+      channel: input.actor.channel,
       actorType: input.actor.actorType,
       actorUserId: input.actor.userId,
       targetType: input.targetType,
@@ -809,7 +809,11 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
       const code = extractLlmErrorCode(error);
       const usage = extractLlmErrorUsage(error);
       const outcome: Exclude<AiExecutionOutcome, "succeeded" | "in_progress"> =
-        code === "timeout" ? "timeout" : "failed";
+        code === "timeout"
+          ? "timeout"
+          : code === "egress_blocked"
+            ? "denied"
+            : "failed";
       const errorCode =
         code === "timeout"
           ? "AI_TIMEOUT"
@@ -817,7 +821,9 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             ? "AI_RATE_LIMITED"
             : code === "auth_failed"
               ? "AI_AUTH_FAILED"
-              : "AI_PROVIDER_ERROR";
+              : code === "egress_blocked"
+                ? "AI_EGRESS_BLOCKED"
+                : "AI_PROVIDER_ERROR";
       await recordFailedExecution({
         executionId: input.prepared.executionId,
         workspaceId: input.workspaceId,
@@ -1196,7 +1202,15 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         return fail(403, "FORBIDDEN", "error.forbidden");
       }
 
-      // Phase 2: encrypt new API key strictly outside DB transaction.
+      // Phase 2: validate egress policy & encrypt new API key strictly outside DB transaction.
+      if (typeof baseUrlInput === "string" && deps.llmGateway?.validateBaseUrl) {
+        try {
+          await deps.llmGateway.validateBaseUrl(baseUrlInput);
+        } catch {
+          return fail(400, "VALIDATION_ERROR", "error.ai.baseUrlBlocked");
+        }
+      }
+
       let encryptedApiKeyToStore: string | null | undefined;
       let apiKeyLast4ToStore: string | null | undefined;
       if (clearApiKey || rawApiKey === null) {
@@ -1237,6 +1251,23 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             : (existing?.baseUrl ?? null);
         if (nextEnabled && !nextBaseUrl) {
           return fail(400, "VALIDATION_ERROR", "error.ai.baseUrlRequired");
+        }
+        if (
+          existing?.apiKeyEncrypted &&
+          existing.baseUrl &&
+          nextBaseUrl &&
+          rawApiKey === undefined &&
+          !clearApiKey
+        ) {
+          const prevOrigin = new URL(existing.baseUrl).origin;
+          const nextOrigin = new URL(nextBaseUrl).origin;
+          if (nextOrigin !== prevOrigin) {
+            return fail(
+              400,
+              "VALIDATION_ERROR",
+              "error.ai.apiKeyRequiredOnOriginChange",
+            );
+          }
         }
 
         const nextModels: Partial<Record<AiPurpose, string>> = {
@@ -1623,6 +1654,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         contentObject: {
           taskId,
           summary: summaryText,
+          sourceProjectIds: [prep.projectId],
         },
         llmResult: llmCall.llmResult,
         createdNote,
@@ -2470,13 +2502,22 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
       let candidateDefinition: unknown = null;
       if (isPlainObject(parsedJson)) {
         if (typeof parsedJson.name === "string" && parsedJson.name.trim()) {
-          draftName = sanitizeAiText(parsedJson.name, 120);
+          const cleanedName = sanitizeAiText(parsedJson.name, 120);
+          if (cleanedName) {
+            draftName = cleanedName;
+          }
         }
         candidateDefinition =
           parsedJson.definition !== undefined ? parsedJson.definition : parsedJson;
       }
 
-      const validatedRule = parseRule(candidateDefinition);
+      const rawValidatedRule = parseRule(candidateDefinition);
+      // Disallow unprompted external HTTP actions in AI-generated rule drafts
+      // and always force `apply: false` (human review & explicit publish required).
+      const validatedRule: RuleDefinition | null =
+        rawValidatedRule && rawValidatedRule.httpRequest === undefined
+          ? { ...rawValidatedRule, apply: false }
+          : null;
       const validStatusIds = new Set<StatusId>(prep.statuses.map((s) => s.id));
       let referencesValid = validatedRule !== null;
 
@@ -2490,9 +2531,19 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
       }
 
       if (validatedRule && referencesValid) {
+        const approvalUserIds = new Set<string>();
+        for (const extra of validatedRule.extraActions ?? []) {
+          if (extra.type === "request_approval") {
+            if (extra.approverUserId === actorUserId) {
+              referencesValid = false;
+              break;
+            }
+            approvalUserIds.add(extra.approverUserId);
+          }
+        }
         const referencedUserIds = collectRuleUserIds(validatedRule);
-        if (referencedUserIds.length > 0) {
-          const usersReadable = await runRead(async (repos) => {
+        if (referencesValid && referencedUserIds.length > 0) {
+          const usersAuthorized = await runRead(async (repos) => {
             const project = await repos.projects.findById(projectId);
             if (!project) return false;
             for (const uid of referencedUserIds) {
@@ -2502,11 +2553,15 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
                 uid as UserId,
                 project,
               );
-              if (!canReadProject(role)) return false;
+              if (approvalUserIds.has(uid)) {
+                if (!canWriteProjectTasks(role)) return false;
+              } else if (!canReadProject(role)) {
+                return false;
+              }
             }
             return true;
           });
-          if (!usersReadable) {
+          if (!usersAuthorized) {
             referencesValid = false;
           }
         }
@@ -2580,6 +2635,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           definition: validatedRule,
           workflowPreview,
           committed: false,
+          sourceProjectIds: [projectId],
         },
         llmResult: llmCall.llmResult,
         createdNote: null,

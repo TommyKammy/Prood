@@ -13,6 +13,10 @@ export interface RetentionWindows {
   automationUnconfirmedMs?: number;
   automationReceiptsMs?: number;
   realtimeEventsMs?: number;
+  emailNotificationsMs?: number;
+  scheduledJobRunsMs?: number;
+  aiExecutionLogsMs?: number;
+  aiProposalsMs?: number;
 }
 
 export interface RetentionPurgeDeps {
@@ -28,6 +32,10 @@ export interface RetentionPurgeInput {
   automationUnconfirmedBefore?: string;
   automationReceiptsBefore?: string;
   realtimeEventsBefore?: string;
+  emailNotificationsBefore?: string;
+  scheduledJobRunsBefore?: string;
+  aiExecutionLogsBefore?: string;
+  aiProposalsBefore?: string;
   limit?: number;
 }
 
@@ -37,6 +45,10 @@ export interface RetentionPurgeResult {
   automationDeliveriesPurged: number;
   automationReceipts: AutomationReceiptPurgeResult;
   realtimeEventsPurged: number;
+  emailNotificationsPurged: number;
+  scheduledJobRunsPurged: number;
+  aiExecutionLogsPurged: number;
+  aiProposalsPurged: number;
 }
 
 const DEFAULT_WINDOWS: Required<RetentionWindows> = {
@@ -44,6 +56,12 @@ const DEFAULT_WINDOWS: Required<RetentionWindows> = {
   automationUnconfirmedMs: 30 * DAY_MS,
   automationReceiptsMs: 30 * DAY_MS,
   realtimeEventsMs: 7 * DAY_MS,
+  emailNotificationsMs: 30 * DAY_MS,
+  scheduledJobRunsMs: 30 * DAY_MS,
+  // 45 days guarantees current-month AI billing/budget usage totals across all
+  // IANA timezones (max 31 days + UTC offset margin) are never truncated.
+  aiExecutionLogsMs: 45 * DAY_MS,
+  aiProposalsMs: 30 * DAY_MS,
 };
 
 function resolveBeforeIso(
@@ -71,8 +89,10 @@ function resolveBeforeIso(
  * Time-based, tenant-independent retention purge executed in the documented
  * order: delivered outbox + expired/unconfirmed automation deliveries, then the
  * independently-windowed automation receipts/checks/deliveries, then realtime
- * events. Each step uses its own transaction so a long receipts purge never
- * holds the outbox writer lock.
+ * events, then Stage 4 operational tables (terminal email notifications,
+ * scheduled job runs, historical AI execution logs & proposals).
+ * Each step uses its own transaction so a long purge never holds locks across
+ * unrelated queues.
  */
 export function createRetentionPurgeUseCase(deps: RetentionPurgeDeps) {
   async function purge(
@@ -106,6 +126,26 @@ export function createRetentionPurgeUseCase(deps: RetentionPurgeDeps) {
       nowMs,
       input.realtimeEventsBefore,
       windows.realtimeEventsMs,
+    );
+    const emailBefore = resolveBeforeIso(
+      nowMs,
+      input.emailNotificationsBefore,
+      windows.emailNotificationsMs,
+    );
+    const scheduleRunsBefore = resolveBeforeIso(
+      nowMs,
+      input.scheduledJobRunsBefore,
+      windows.scheduledJobRunsMs,
+    );
+    const aiLogsBefore = resolveBeforeIso(
+      nowMs,
+      input.aiExecutionLogsBefore,
+      windows.aiExecutionLogsMs,
+    );
+    const aiProposalsBefore = resolveBeforeIso(
+      nowMs,
+      input.aiProposalsBefore,
+      windows.aiProposalsMs,
     );
 
     const outboxDeliveredPurged =
@@ -157,12 +197,56 @@ export function createRetentionPurgeUseCase(deps: RetentionPurgeDeps) {
             return result.deletedCount;
           });
 
+    const emailNotificationsPurged =
+      emailBefore === undefined
+        ? 0
+        : await deps.uow.run(async (repos) => {
+            if (!repos.notifications?.purgeTerminalBefore) {
+              return 0;
+            }
+            return repos.notifications.purgeTerminalBefore(emailBefore, limit);
+          });
+
+    const scheduledJobRunsPurged =
+      scheduleRunsBefore === undefined
+        ? 0
+        : await deps.uow.run(async (repos) => {
+            if (!repos.schedules?.purgeRunsBefore) {
+              return 0;
+            }
+            return repos.schedules.purgeRunsBefore(scheduleRunsBefore, limit);
+          });
+
+    const aiExecutionLogsPurged =
+      aiLogsBefore === undefined
+        ? 0
+        : await deps.uow.run(async (repos) => {
+            if (!repos.ai?.purgeExecutionLogsBefore) {
+              return 0;
+            }
+            return repos.ai.purgeExecutionLogsBefore(aiLogsBefore, limit);
+          });
+
+    const aiProposalsPurged =
+      aiProposalsBefore === undefined
+        ? 0
+        : await deps.uow.run(async (repos) => {
+            if (!repos.ai?.purgeProposalsBefore) {
+              return 0;
+            }
+            return repos.ai.purgeProposalsBefore(aiProposalsBefore, limit);
+          });
+
     return {
       nowIso,
       outboxDeliveredPurged,
       automationDeliveriesPurged,
       automationReceipts,
       realtimeEventsPurged,
+      emailNotificationsPurged,
+      scheduledJobRunsPurged,
+      aiExecutionLogsPurged,
+      aiProposalsPurged,
     };
   }
 

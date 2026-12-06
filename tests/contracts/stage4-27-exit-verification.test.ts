@@ -393,7 +393,9 @@ async function setupExitHarness(initialNow: Date): Promise<ExitHarness> {
     uow: db.uow,
     idGenerator: ids,
     realtimeHub,
-    llmGateway: createOpenAiCompatibleLlmClient(),
+    llmGateway: createOpenAiCompatibleLlmClient({
+      allowedHosts: ["127.0.0.1"],
+    }),
     aiSecretCipher: createAiSecretCipher(
       "stage4-27-exit-verification-secret-32-chars",
     ),

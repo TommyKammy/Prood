@@ -774,16 +774,32 @@ export async function importPostgresSchemaSnapshot(options: {
         }
       }
 
-      // Sync serial sequence for realtime_events.seq so subsequent writes never collide.
-      if (dataTables.includes("realtime_events")) {
-        await client.query(
-          `SELECT setval(
-             pg_get_serial_sequence($1, 'seq'),
-             COALESCE((SELECT MAX(seq) FROM ${quoteIdent(schema)}.realtime_events), 1),
-             (SELECT COUNT(*) > 0 FROM ${quoteIdent(schema)}.realtime_events)
-           )`,
-          [`${schema}.realtime_events`],
+      // Sync all serial / identity sequences across restored tables (including
+      // realtime_events.seq, workflow_deliveries.seq, approval_operation_reflections.seq,
+      // and any future serial/identity columns) so subsequent inserts never collide.
+      for (const table of dataTables) {
+        const qualifiedTable = `${quoteIdent(schema)}.${quoteIdent(table)}`;
+        const seqColumns = await client.query<{
+          column_name: string;
+          seq_name: string;
+        }>(
+          `SELECT column_name, pg_get_serial_sequence($1, column_name) AS seq_name
+           FROM information_schema.columns
+           WHERE table_schema = $2
+             AND table_name = $3
+             AND pg_get_serial_sequence($1, column_name) IS NOT NULL`,
+          [qualifiedTable, schema, table],
         );
+        for (const seqCol of seqColumns.rows) {
+          await client.query(
+            `SELECT setval(
+               $1,
+               COALESCE((SELECT MAX(${quoteIdent(seqCol.column_name)}) FROM ${qualifiedTable}), 1),
+               (SELECT COUNT(*) > 0 FROM ${qualifiedTable})
+             )`,
+            [seqCol.seq_name],
+          );
+        }
       }
 
       await client.query("COMMIT");

@@ -432,7 +432,11 @@ async function setupHarness(
     uow: db.uow,
     idGenerator: ids,
     ...(options.includeLlmGateway !== false
-      ? { llmGateway: createOpenAiCompatibleLlmClient() }
+      ? {
+          llmGateway: createOpenAiCompatibleLlmClient({
+            allowedHosts: ["127.0.0.1"],
+          }),
+        }
       : {}),
     ...(options.includeCipher !== false
       ? {

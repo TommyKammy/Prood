@@ -35,6 +35,7 @@ import { createProodMcpServer } from "@prood/integration-fastmcp";
 import {
   createAiSecretCipherFromEnv,
   createOpenAiCompatibleLlmClient,
+  resolveAiEgressPolicyFromEnv,
 } from "@prood/integration-llm";
 import {
   createRetracedAuditLogPort,
@@ -74,7 +75,10 @@ import {
 import {
   createDraflowHttpDispatcher,
   createProodWorker,
+  resolveWorkerMetricsServerConfig,
   resolveWorkerOutboxRetryOptions,
+  startWorkerMetricsServer,
+  type WorkerMetricsServerHandle,
 } from "@prood/worker";
 import { createApp } from "./app.js";
 
@@ -1547,7 +1551,9 @@ export async function startNodeServer(): Promise<void> {
       }),
   });
 
-  const llmGateway = createOpenAiCompatibleLlmClient();
+  const llmGateway = createOpenAiCompatibleLlmClient(
+    resolveAiEgressPolicyFromEnv(process.env),
+  );
   const aiSecretCipher = createAiSecretCipherFromEnv(process.env, config.secret);
 
   const apiApp = createApp({
@@ -1687,11 +1693,22 @@ export async function startNodeServer(): Promise<void> {
     throw error;
   }
 
+  let embeddedMetricsServer: WorkerMetricsServerHandle | undefined;
   if (embeddedWorker) {
     try {
       await embeddedWorker.start();
+      const metricsConfig = resolveWorkerMetricsServerConfig(process.env);
+      if (metricsConfig) {
+        embeddedMetricsServer = await startWorkerMetricsServer({
+          worker: embeddedWorker,
+          host: metricsConfig.host,
+          port: metricsConfig.port,
+        });
+      }
       console.log(
-        `[prood-worker] embedded ${embeddedWorker.workerId} started (${db.driver})`,
+        `[prood-worker] embedded ${embeddedWorker.workerId} started (${db.driver})${
+          embeddedMetricsServer ? ` metrics=${embeddedMetricsServer.url}` : ""
+        }`,
       );
     } catch (error) {
       await shutdownServerResources({
@@ -1702,6 +1719,9 @@ export async function startNodeServer(): Promise<void> {
           ? () => postgresRealtimeListener!.close()
           : undefined,
         closeWorker: async () => {
+          if (embeddedMetricsServer) {
+            await embeddedMetricsServer.close().catch(() => undefined);
+          }
           await embeddedWorker.stop();
           if (embeddedEmailConfig?.transport.close) {
             await embeddedEmailConfig.transport
@@ -1715,13 +1735,12 @@ export async function startNodeServer(): Promise<void> {
     }
   }
 
-  let shuttingDown = false;
-  const shutdown = async () => {
-    if (shuttingDown) {
-      return;
+  let shutdownPromise: Promise<void> | null = null;
+  const shutdown = (): Promise<void> => {
+    if (shutdownPromise) {
+      return shutdownPromise;
     }
-    shuttingDown = true;
-    await shutdownServerResources({
+    shutdownPromise = shutdownServerResources({
       server,
       closeMcp: mcpHandler.close,
       closeRealtime: () => realtimeShutdown.abort(),
@@ -1731,6 +1750,9 @@ export async function startNodeServer(): Promise<void> {
       ...(embeddedWorker
         ? {
             closeWorker: async () => {
+              if (embeddedMetricsServer) {
+                await embeddedMetricsServer.close().catch(() => undefined);
+              }
               await embeddedWorker.stop();
               if (embeddedEmailConfig?.transport.close) {
                 await embeddedEmailConfig.transport
@@ -1742,14 +1764,22 @@ export async function startNodeServer(): Promise<void> {
         : {}),
       closeDb: () => db.close(),
     });
+    return shutdownPromise;
   };
 
-  process.once("SIGINT", () => {
-    void shutdown().then(() => process.exit(0));
-  });
-  process.once("SIGTERM", () => {
-    void shutdown().then(() => process.exit(0));
-  });
+  const stopAndExit = (signal: string) => {
+    void shutdown()
+      .then(() => {
+        console.log(`Prood server stopped after ${signal}`);
+        process.exit(0);
+      })
+      .catch((error) => {
+        console.error("Prood server shutdown failed:", error);
+        process.exit(1);
+      });
+  };
+  process.once("SIGINT", () => stopAndExit("SIGINT"));
+  process.once("SIGTERM", () => stopAndExit("SIGTERM"));
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

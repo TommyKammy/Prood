@@ -34,6 +34,7 @@ export interface LlmChatCompletionResult {
 }
 
 export interface LlmGatewayPort {
+  validateBaseUrl?(baseUrl: string): Promise<void>;
   completeChat(
     request: LlmChatCompletionRequest,
   ): Promise<LlmChatCompletionResult>;
