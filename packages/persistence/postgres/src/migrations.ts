@@ -1347,7 +1347,7 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
         workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
         project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
         name TEXT NOT NULL,
-        sort_order TEXT NOT NULL,
+        sort_order TEXT COLLATE "C" NOT NULL,
         version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
         created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
         created_at TEXT NOT NULL,

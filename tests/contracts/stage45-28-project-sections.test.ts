@@ -1918,5 +1918,67 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
       `/api/v1/projects/${prjId}/tasks?section=${secLast}`,
     );
     expect(prjASec.data.tasks.map((t) => t.id)).not.toContain(childInA.id);
+
+    // 4. ASCII/BINARY (COLLATE "C") ordering verification: uppercase 'Z' (90) must sort before lowercase 'a' (97).
+    const secAa = (
+      await api<ProjectSectionResponse>(
+        h,
+        owner.jar,
+        "POST",
+        `/api/v1/projects/${prjId}/sections`,
+        { name: "Key aa" },
+      )
+    ).data.section.id;
+    const secAZ = (
+      await api<ProjectSectionResponse>(
+        h,
+        owner.jar,
+        "POST",
+        `/api/v1/projects/${prjId}/sections`,
+        { name: "Key aZ" },
+      )
+    ).data.section.id;
+    const secMid = (
+      await api<ProjectSectionResponse>(
+        h,
+        owner.jar,
+        "POST",
+        `/api/v1/projects/${prjId}/sections`,
+        { name: "Key Mid" },
+      )
+    ).data.section.id;
+    await h.db.uow.run(async (repos) => {
+      await repos.sections.bulkUpdateSortOrders(
+        [
+          { id: secBase, sortOrder: "a0" },
+          { id: secLast, sortOrder: "a1" },
+          { id: secAZ, sortOrder: "aZ" },
+          { id: secAa, sortOrder: "aa" },
+          { id: secMid, sortOrder: "az" },
+        ],
+        h.clock.now().toISOString(),
+      );
+    });
+    const asciiOrdered = await api<ProjectSectionListResponse>(
+      h,
+      owner.jar,
+      "GET",
+      `/api/v1/projects/${prjId}/sections`,
+    );
+    expect(asciiOrdered.data.sections.map((s) => s.id)).toEqual([
+      secBase,
+      secLast,
+      secAZ,
+      secAa,
+      secMid,
+    ]);
+    const betweenAscii = await api<ProjectSectionResponse>(
+      h,
+      owner.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/sections/${secMid}/reorder`,
+      { beforeSectionId: secAZ, afterSectionId: secAa },
+    );
+    expect(betweenAscii.status).toBe(200);
   });
 });
