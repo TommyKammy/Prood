@@ -639,8 +639,8 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
         name,
         viewKind,
         filters,
-        icon,
-        layout,
+        ...(icon !== null ? { icon } : {}),
+        ...(hasNonEmptyViewTabLayout(layout) ? { layout } : {}),
         isDefault,
       });
 

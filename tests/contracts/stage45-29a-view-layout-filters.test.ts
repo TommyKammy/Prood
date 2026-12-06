@@ -20,6 +20,7 @@ import type {
   TaskResponse,
 } from "@prood/contracts";
 import {
+  canonicalizeIdempotencyPayload,
   matchesTaskFilter,
   resolveTaskFilter,
   type ProjectId,
@@ -622,7 +623,66 @@ describe(`Stage 4.5 PR 29a view layout, icon & createdBy filter contracts (${pro
           createdBy: usrId,
           createdAt: nowIso,
         });
+        await repos.idempotency.createIfAbsent({
+          actorUserId: usrId,
+          operation: "project.view_tab.create",
+          idempotencyKey: "pre-v34-view-create",
+          requestFingerprint: canonicalizeIdempotencyPayload({
+            projectId: prjId,
+            name: "Legacy v33 Tab",
+            viewKind: "list",
+            filters: { assignee: ["unassigned"] },
+            isDefault: true,
+          }),
+          workspaceId: wsId,
+          projectId: prjId,
+          targetType: "project_view_tab",
+          targetId: legacyTabId,
+          responseJson: "{}",
+          createdAt: nowIso,
+        });
       });
+    };
+
+    const verifyPreV34IdempotencyReplay = async (
+      db: KyselyBackedDatabaseClient,
+    ) => {
+      const work = createWorkUseCases({
+        uow: db.uow,
+        idGenerator: idGen,
+        clock: { now: () => new Date(nowIso) },
+      });
+      const actor = {
+        userId: usrId,
+        actorType: "user" as const,
+        channel: "web" as const,
+      };
+      const replay = await work.createProjectViewTab(actor, prjId, {
+        name: "Legacy v33 Tab",
+        viewKind: "list",
+        filters: { assignee: ["unassigned"] },
+        isDefault: true,
+        idempotencyKey: "pre-v34-view-create",
+      });
+      expect(replay.ok).toBe(true);
+      if (!replay.ok) throw new Error("expected pre-v34 replay to succeed");
+      expect(replay.data.idempotentReplay).toBe(true);
+      expect(replay.data.tab.id).toBe(legacyTabId);
+      expect(replay.data.tab.icon).toBeNull();
+      expect(replay.data.tab.layout).toEqual({});
+
+      const conflict = await work.createProjectViewTab(actor, prjId, {
+        name: "Legacy v33 Tab",
+        viewKind: "list",
+        filters: { assignee: ["unassigned"] },
+        icon: "board",
+        isDefault: true,
+        idempotencyKey: "pre-v34-view-create",
+      });
+      expect(conflict.ok).toBe(false);
+      if (conflict.ok) throw new Error("expected conflict");
+      expect(conflict.status).toBe(409);
+      expect(conflict.code).toBe("CONFLICT");
     };
 
     const verifyRestored = async (db: KyselyBackedDatabaseClient) => {
@@ -715,6 +775,7 @@ describe(`Stage 4.5 PR 29a view layout, icon & createdBy filter contracts (${pro
         appliedVersions: [],
         currentVersion: 34,
       });
+      await verifyPreV34IdempotencyReplay(srcDb);
       await createExtendedTab(srcDb);
 
       const backup = await backupSqliteDatabase({
@@ -762,6 +823,7 @@ describe(`Stage 4.5 PR 29a view layout, icon & createdBy filter contracts (${pro
         appliedVersions: [],
         currentVersion: 34,
       });
+      await verifyPreV34IdempotencyReplay(srcDb);
       await createExtendedTab(srcDb);
 
       const pgDir = mkdtempSync(join(tmpdir(), "prood-29a-pg-bak-"));
