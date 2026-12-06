@@ -43,6 +43,7 @@ export interface BoardViewOptions {
 
 const boardViewState = {
   projectId: "" as string,
+  projectGeneration: 0,
   drafts: new Map<string, string>(),
   renamingSectionId: null as SectionId | null,
   sectionRenameDrafts: new Map<SectionId, string>(),
@@ -60,6 +61,7 @@ function getBoardState(
 ) {
   if (!canWrite || boardViewState.projectId !== projectId) {
     boardViewState.projectId = projectId;
+    boardViewState.projectGeneration += 1;
     boardViewState.drafts = new Map();
     boardViewState.renamingSectionId = null;
     boardViewState.sectionRenameDrafts = new Map();
@@ -243,6 +245,10 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   });
   error.hidden = !opts.createError;
   const boardState = getBoardState(project.id, canWrite, sections);
+  const expectedProjectGen = boardState.projectGeneration;
+  const isCurrentBoardProject = (): boolean =>
+    boardViewState.projectId === project.id &&
+    boardViewState.projectGeneration === expectedProjectGen;
   const quickDrafts = boardState.drafts;
 
   const columnsWrap = el("div", { cls: "prood-board-columns" });
@@ -258,6 +264,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   const showError = (message: string) => {
     error.textContent = message;
     error.hidden = false;
+    if (!isCurrentBoardProject()) return;
     const liveBoard = boardState.latestBoardElement;
     if (liveBoard && liveBoard !== boardEl) {
       const liveError = liveBoard.querySelector<HTMLElement>("[data-board-error]");
@@ -270,6 +277,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
 
   async function refreshConflictCard(taskId: TaskPublicId): Promise<void> {
     const res = await getTask(taskId);
+    if (!isCurrentBoardProject()) return;
     if (res.ok) {
       applyTask(res.data.task);
       renderColumns();
@@ -287,6 +295,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     busy = true;
     try {
       const res = await action();
+      if (!isCurrentBoardProject()) return;
       if (res.ok) {
         error.hidden = true;
         conflict.hidden = true;
@@ -316,6 +325,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     busy = true;
     try {
       const res = await action();
+      if (!isCurrentBoardProject()) return;
       if (res.ok) {
         error.hidden = true;
         conflict.hidden = true;
@@ -460,6 +470,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
               busy = true;
               void Promise.resolve(opts.onQuickAddTask(title, statusId, sectionId))
                 .then((created) => {
+                  if (!isCurrentBoardProject()) return;
                   if (created !== false) {
                     if (quickDrafts.get(columnKey) === title) {
                       quickDrafts.delete(columnKey);
@@ -496,6 +507,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                   ...(statusId !== undefined ? { statusId } : {}),
                   ...(sectionId !== undefined ? { sectionId } : {}),
                 });
+                if (!isCurrentBoardProject()) return res;
                 if (res.ok) {
                   quickDrafts.delete(columnKey);
                   input.value = "";

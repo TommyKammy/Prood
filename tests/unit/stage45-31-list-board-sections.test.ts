@@ -1593,6 +1593,110 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     expect(onRefresh).toHaveBeenCalledTimes(2);
   });
 
+  it("ignores async board section callbacks after switching to another project", async () => {
+    setupDom();
+    const projectA = makeProject("member");
+    const projectBId = "prj_00000000000000000000000002" as ProjectId;
+    const projectB: ProjectDto = {
+      ...projectA,
+      id: projectBId,
+      name: "Project B",
+      statuses: projectA.statuses.map((s) => ({ ...s, projectId: projectBId })),
+    };
+    const sectionsA = makeSections();
+    const sectionsB: ProjectSectionDto[] = [
+      {
+        ...sectionsA[0]!,
+        id: "sec_00000000000000000000000099" as SectionId,
+        projectId: projectBId,
+        name: "B Backlog",
+      },
+    ];
+
+    let releaseCreateA!: () => void;
+    const createAGate = new Promise<void>((resolve) => {
+      releaseCreateA = resolve;
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (method === "POST" && url.includes(`/projects/${PRJ_ID}/sections`)) {
+          await createAGate;
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              section: {
+                id: "sec_00000000000000000000000088" as SectionId,
+                workspaceId: WS_ID,
+                projectId: PRJ_ID,
+                name: "Project A Section",
+                sortOrder: "a9",
+                version: 1,
+                createdBy: USR_1,
+                createdAt: "2026-12-01T00:00:00.000Z",
+                updatedAt: "2026-12-01T00:00:00.000Z",
+              },
+            }),
+            { status: 201, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({}), { status: 404 });
+      }),
+    );
+
+    const onRefreshA = vi.fn();
+    const onRefreshB = vi.fn();
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+
+    mount.replaceChildren(
+      renderBoardView({
+        project: projectA,
+        tasks: [],
+        sections: sectionsA,
+        i18n: makeI18n("en"),
+        selectedTaskId: null,
+        onSelectTask: () => {},
+        onRefresh: onRefreshA,
+      }),
+    );
+    mount.querySelector<HTMLButtonElement>("[data-board-add-section]")?.click();
+    const inputA = mount.querySelector<HTMLInputElement>("[data-board-add-section-input]");
+    inputA!.value = "Project A Section";
+    inputA!.dispatchEvent(new Event("input", { bubbles: true }));
+    mount
+      .querySelector<HTMLFormElement>("[data-board-add-section-form]")
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    // Switch to project B before project A's section creation settles
+    mount.replaceChildren(
+      renderBoardView({
+        project: projectB,
+        tasks: [],
+        sections: sectionsB,
+        i18n: makeI18n("en"),
+        selectedTaskId: null,
+        onSelectTask: () => {},
+        onRefresh: onRefreshB,
+      }),
+    );
+    mount.querySelector<HTMLButtonElement>("[data-board-add-section]")?.click();
+    const inputB = mount.querySelector<HTMLInputElement>("[data-board-add-section-input]");
+    inputB!.value = "Project B Draft";
+    inputB!.dispatchEvent(new Event("input", { bubbles: true }));
+
+    releaseCreateA();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(
+      mount.querySelector<HTMLInputElement>("[data-board-add-section-input]")?.value,
+    ).toBe("Project B Draft");
+    expect(onRefreshA).not.toHaveBeenCalled();
+  });
+
   it("uses shared completion definition on row toggle, anchors columns popover, and populates async assignee select", async () => {
     setupDom();
     const freshPrjId = "prj_00000000000000000000000099" as ProjectId;

@@ -717,16 +717,15 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     refreshAfter = true,
   ): Promise<boolean> => {
     if (project.myRole === "viewer") return Promise.resolve(false);
-    const expectedProjectId = project.id;
     if (state.pendingMutations === 0) {
       state.errorText = "";
     }
     state.pendingMutations += 1;
     const execute = async (): Promise<boolean> => {
       try {
-        if (activeListState?.projectId !== expectedProjectId) return false;
+        if (activeListState !== state) return false;
         const res = await action();
-        if (activeListState?.projectId !== expectedProjectId) return false;
+        if (activeListState !== state) return false;
         if (!res.ok) {
           state.errorText = t(
             (res.messageKey as MessageKey | undefined) ?? "error.generic",
@@ -1258,6 +1257,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     );
     if (!peekProjectMembersCached(project.id)?.fresh) {
       void loadProjectMembersCached(project.id).then((members) => {
+        if (activeListState !== state) return;
         if (
           state.selectedTaskIds.size > 0 &&
           (members.length > 0 ||
@@ -1839,6 +1839,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                 state.editingAssigneeTaskId = task.id;
                 if (!peekProjectMembersCached(project.id)?.fresh) {
                   void loadProjectMembersCached(project.id).then((members) => {
+                    if (activeListState !== state) return;
                     if (
                       state.editingAssigneeTaskId === task.id &&
                       (members.length > 0 ||
