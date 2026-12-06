@@ -49,6 +49,48 @@ function hasUnexpectedKeys(
   return Object.keys(obj).some((key) => !allowedKeys.has(key));
 }
 
+function parseSectionAnchorIds(
+  rawBefore: unknown,
+  rawAfter: unknown,
+  excludeSectionId?: string,
+):
+  | { ok: true; beforeSectionId: SectionId | null; afterSectionId: SectionId | null }
+  | { ok: false } {
+  const beforeSectionId = rawBefore ?? null;
+  const afterSectionId = rawAfter ?? null;
+  if (
+    beforeSectionId !== null &&
+    (typeof beforeSectionId !== "string" ||
+      !isValidEntityId("sec", beforeSectionId))
+  ) {
+    return { ok: false };
+  }
+  if (
+    afterSectionId !== null &&
+    (typeof afterSectionId !== "string" || !isValidEntityId("sec", afterSectionId))
+  ) {
+    return { ok: false };
+  }
+  if (
+    beforeSectionId !== null &&
+    afterSectionId !== null &&
+    beforeSectionId === afterSectionId
+  ) {
+    return { ok: false };
+  }
+  if (
+    excludeSectionId !== undefined &&
+    (beforeSectionId === excludeSectionId || afterSectionId === excludeSectionId)
+  ) {
+    return { ok: false };
+  }
+  return {
+    ok: true,
+    beforeSectionId: beforeSectionId as SectionId | null,
+    afterSectionId: afterSectionId as SectionId | null,
+  };
+}
+
 function toProjectSectionDto(record: ProjectSectionRecord): ProjectSectionDto {
   return {
     id: record.id,
@@ -168,7 +210,10 @@ export function createSectionUseCases(runtime: WorkRuntime) {
       }
       if (
         !isPlainObject(input) ||
-        hasUnexpectedKeys(input, new Set(["name", "idempotencyKey"]))
+        hasUnexpectedKeys(
+          input,
+          new Set(["name", "beforeSectionId", "afterSectionId", "idempotencyKey"]),
+        )
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -176,6 +221,14 @@ export function createSectionUseCases(runtime: WorkRuntime) {
       if (name === null) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const anchors = parseSectionAnchorIds(
+        input.beforeSectionId,
+        input.afterSectionId,
+      );
+      if (!anchors.ok) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const { beforeSectionId, afterSectionId } = anchors;
       let idempotencyKey: string | null = null;
       if (input.idempotencyKey !== undefined) {
         idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
@@ -185,7 +238,12 @@ export function createSectionUseCases(runtime: WorkRuntime) {
       }
       const fingerprint =
         idempotencyKey !== null
-          ? canonicalizeIdempotencyPayload({ projectId, name })
+          ? canonicalizeIdempotencyPayload({
+              projectId,
+              name,
+              beforeSectionId,
+              afterSectionId,
+            })
           : null;
 
       for (
@@ -250,28 +308,65 @@ export function createSectionUseCases(runtime: WorkRuntime) {
             }
 
             const nowIso = deps.clock.now().toISOString();
-            const last = existingSections[existingSections.length - 1];
-            let sortOrder = generateSortOrderBetween(
-              last?.sortOrder ?? null,
-              null,
-            );
+            let beforeKey: string | null = null;
+            let afterKey: string | null = null;
+            let insertAt = existingSections.length;
+            let equalBoundaryKeys = false;
+
+            if (beforeSectionId === null && afterSectionId === null) {
+              const last = existingSections[existingSections.length - 1];
+              beforeKey = last?.sortOrder ?? null;
+            } else {
+              const byId = new Map(existingSections.map((s) => [s.id, s]));
+              const beforeSection =
+                beforeSectionId !== null ? (byId.get(beforeSectionId) ?? null) : null;
+              const afterSection =
+                afterSectionId !== null ? (byId.get(afterSectionId) ?? null) : null;
+              if (
+                (beforeSectionId !== null && !beforeSection) ||
+                (afterSectionId !== null && !afterSection)
+              ) {
+                return fail(400, "VALIDATION_ERROR", "error.validation");
+              }
+              const beforeIdx = beforeSection
+                ? existingSections.findIndex((s) => s.id === beforeSection.id)
+                : -1;
+              const afterIdx = afterSection
+                ? existingSections.findIndex((s) => s.id === afterSection.id)
+                : -1;
+              if (beforeSection && afterSection) {
+                const cmp = compareSortOrder(
+                  beforeSection.sortOrder,
+                  afterSection.sortOrder,
+                );
+                if (cmp > 0 || beforeIdx >= afterIdx) {
+                  return fail(400, "VALIDATION_ERROR", "error.validation");
+                }
+                equalBoundaryKeys = cmp === 0;
+              }
+              insertAt = beforeSection ? beforeIdx + 1 : afterIdx;
+              beforeKey = beforeSection?.sortOrder ?? null;
+              afterKey = afterSection?.sortOrder ?? null;
+            }
+
+            let sortOrder = equalBoundaryKeys
+              ? null
+              : generateSortOrderBetween(beforeKey, afterKey);
             let rebalanced = false;
             if (sortOrder === null || needsRebalance(sortOrder)) {
-              const freshKeys = generateInitialSortOrders(existingSections.length);
-              await repos.sections.bulkUpdateSortOrders(
-                existingSections.map((section, idx) => ({
-                  id: section.id,
-                  sortOrder: freshKeys[idx]!,
-                })),
-                nowIso,
+              const freshKeys = generateInitialSortOrders(
+                existingSections.length + 1,
               );
-              sortOrder = generateSortOrderBetween(
-                freshKeys[freshKeys.length - 1] ?? null,
-                null,
-              );
-              if (sortOrder === null) {
-                return fail(409, "CONFLICT", "error.conflict");
+              if (existingSections.length > 0) {
+                await repos.sections.bulkUpdateSortOrders(
+                  existingSections.map((section, idx) => ({
+                    id: section.id,
+                    sortOrder: freshKeys[idx < insertAt ? idx : idx + 1]!,
+                  })),
+                  nowIso,
+                );
               }
+              sortOrder = freshKeys[insertAt]!;
               rebalanced = true;
             }
 

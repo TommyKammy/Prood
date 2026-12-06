@@ -686,11 +686,14 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
 
   server.addTool({
     name: "create_project_section",
-    description: "Create a project section with an optional idempotencyKey.",
+    description:
+      "Create a project section at the end or between neighboring sections, with an optional idempotencyKey.",
     parameters: z
       .object({
         projectId: z.string().min(1),
         name: z.string().min(1).max(80),
+        beforeSectionId: z.string().min(1).nullable().optional(),
+        afterSectionId: z.string().min(1).nullable().optional(),
         idempotencyKey: z.string().min(1).max(128).optional(),
       })
       .strict(),
@@ -710,6 +713,12 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
         args.projectId as ProjectId,
         {
           name: args.name,
+          ...(args.beforeSectionId !== undefined
+            ? { beforeSectionId: args.beforeSectionId as SectionId | null }
+            : {}),
+          ...(args.afterSectionId !== undefined
+            ? { afterSectionId: args.afterSectionId as SectionId | null }
+            : {}),
           ...(args.idempotencyKey !== undefined
             ? { idempotencyKey: args.idempotencyKey }
             : {}),

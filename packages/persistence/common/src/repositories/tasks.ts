@@ -747,6 +747,8 @@ export function createTaskRepositories(
       toSectionId: SectionId | null,
       updatedAt: string,
     ): Promise<number> {
+      // Include trashed tasks too so a later restore from Trash cannot resurrect
+      // a stale reference to a soft-deleted section.
       const result = await runQuery(
         () =>
           executor
@@ -760,7 +762,6 @@ export function createTaskRepositories(
             .where((eb) =>
               eb.or([eb("project_id", "=", projectId), eb("project_id", "is", null)]),
             )
-            .where("deleted_at", "is", null)
             .executeTakeFirst(),
         mapError,
         assertActive,

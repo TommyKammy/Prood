@@ -1683,4 +1683,171 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
     );
     expect(leaked).toHaveLength(0);
   });
+
+  it("supports positioned section creation and reassigns trashed tasks cleanly when their section is deleted", async () => {
+    const h = await createHarness();
+    const owner = await signUpUser(
+      h.app,
+      "sec-pos-trash@example.com",
+      "Position & Trash Owner",
+    );
+    const wsId = await createWorkspace(h, owner, "Position & Trash WS");
+    const prjId = await createProject(h, owner.jar, wsId, "Pos Trash Project");
+
+    // 1. Positioned section creation (before/after anchors + explicit null append + invalid anchors)
+    const secBase = (
+      await api<ProjectSectionResponse>(
+        h,
+        owner.jar,
+        "POST",
+        `/api/v1/projects/${prjId}/sections`,
+        { name: "Middle" },
+      )
+    ).data.section.id;
+
+    const secFirst = (
+      await api<ProjectSectionResponse>(
+        h,
+        owner.jar,
+        "POST",
+        `/api/v1/projects/${prjId}/sections`,
+        { name: "First", beforeSectionId: null, afterSectionId: secBase },
+      )
+    ).data.section.id;
+
+    const secLast = (
+      await api<ProjectSectionResponse>(
+        h,
+        owner.jar,
+        "POST",
+        `/api/v1/projects/${prjId}/sections`,
+        { name: "Last", beforeSectionId: null, afterSectionId: null },
+      )
+    ).data.section.id;
+
+    const secBetween = (
+      await api<ProjectSectionResponse>(
+        h,
+        owner.jar,
+        "POST",
+        `/api/v1/projects/${prjId}/sections`,
+        {
+          name: "Between",
+          beforeSectionId: secFirst,
+          afterSectionId: secBase,
+        },
+      )
+    ).data.section.id;
+
+    // Reversed anchor order must be rejected (400).
+    expect(
+      (
+        await api(
+          h,
+          owner.jar,
+          "POST",
+          `/api/v1/projects/${prjId}/sections`,
+          {
+            name: "Bad Order",
+            beforeSectionId: secBase,
+            afterSectionId: secFirst,
+          },
+        )
+      ).status,
+    ).toBe(400);
+
+    const ordered = await api<ProjectSectionListResponse>(
+      h,
+      owner.jar,
+      "GET",
+      `/api/v1/projects/${prjId}/sections`,
+    );
+    expect(ordered.data.sections.map((s) => s.id)).toEqual([
+      secFirst,
+      secBetween,
+      secBase,
+      secLast,
+    ]);
+
+    // 2. Trashed tasks in a deleted section are reassigned (both fallback and null) prior to restore.
+    const tFallback = (
+      await api<TaskResponse>(
+        h,
+        owner.jar,
+        "POST",
+        `/api/v1/projects/${prjId}/tasks`,
+        { title: "Trashed Fallback", sectionId: secFirst },
+      )
+    ).data.task.id;
+    const tNull = (
+      await api<TaskResponse>(
+        h,
+        owner.jar,
+        "POST",
+        `/api/v1/projects/${prjId}/tasks`,
+        { title: "Trashed Null", sectionId: secBetween },
+      )
+    ).data.task.id;
+
+    expect(
+      (await api(h, owner.jar, "DELETE", `/api/v1/tasks/${tFallback}`)).status,
+    ).toBe(200);
+    expect(
+      (await api(h, owner.jar, "DELETE", `/api/v1/tasks/${tNull}`)).status,
+    ).toBe(200);
+
+    expect(
+      (
+        await api(
+          h,
+          owner.jar,
+          "DELETE",
+          `/api/v1/projects/${prjId}/sections/${secFirst}`,
+          { fallbackSectionId: secLast },
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await api(
+          h,
+          owner.jar,
+          "DELETE",
+          `/api/v1/projects/${prjId}/sections/${secBetween}`,
+        )
+      ).status,
+    ).toBe(200);
+
+    const restoreFallback = await api(
+      h,
+      owner.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/trash/task/${tFallback}/restore`,
+    );
+    expect(restoreFallback.status).toBe(200);
+
+    const restoreNull = await api(
+      h,
+      owner.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/trash/task/${tNull}/restore`,
+    );
+    expect(restoreNull.status).toBe(200);
+
+    const inSecLast = await api<TaskListResponse>(
+      h,
+      owner.jar,
+      "GET",
+      `/api/v1/projects/${prjId}/tasks?section=${secLast}`,
+    );
+    expect(inSecLast.data.tasks.map((t) => t.id)).toEqual([tFallback]);
+
+    const inNone = await api<TaskListResponse>(
+      h,
+      owner.jar,
+      "GET",
+      `/api/v1/projects/${prjId}/tasks?section=none`,
+    );
+    expect(inNone.data.tasks.map((t) => t.id)).toEqual([tNull]);
+  });
 });
