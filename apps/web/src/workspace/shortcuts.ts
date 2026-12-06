@@ -16,6 +16,7 @@ export interface WorkspaceShortcutContext {
   activeTaskId: TaskPublicId | null;
   getNavigableTasks: () => readonly TaskDto[];
   openSearch: () => void;
+  openShortcuts?: () => void;
   closeTaskPane: () => void;
   switchView: (view: ShellView) => void;
   moveTaskSelection: (delta: number) => void;
@@ -67,6 +68,9 @@ export function handleWorkspaceKeydown(
   if (key === "/") {
     keydown.preventDefault();
     ctx.openSearch();
+  } else if (key === "?") {
+    keydown.preventDefault();
+    ctx.openShortcuts?.();
   } else if (lower === "b") {
     keydown.preventDefault();
     ctx.switchView("board");

@@ -2,6 +2,8 @@ import type {
   MeResponse,
   ProjectDevSettingsResponse,
   ProjectDto,
+  ProjectSectionDto,
+  ProjectViewLayoutDto,
   ProjectViewTabDto,
   TaskDto,
   UpdateUserUiPreferencesRequest,
@@ -19,6 +21,7 @@ import {
   type ProjectViewKind,
   type ProjectViewTabId,
   type ProjectVisibility,
+  type SectionId,
   type StatusId,
   type SupportedUiLocale,
   type TaskPublicId,
@@ -77,6 +80,7 @@ import type { ShellView } from "./shell-views.js";
 import type { ProodShellElement } from "./shell.js";
 import type { renderBoardView } from "./task-board.js";
 import type { renderTaskListView } from "./task-list.js";
+import { listProjectSections } from "./task-api.js";
 import type { TaskPaneController } from "./task-pane.js";
 import { DEFAULT_THEME, getTheme, setTheme, toggleTheme } from "./theme.js";
 import type { renderTimelineView } from "./timeline-view.js";
@@ -104,6 +108,7 @@ import {
   sortViewTabs,
 } from "./workspace/routing.js";
 import { handleWorkspaceKeydown } from "./workspace/shortcuts.js";
+import { resolveWorkspaceTodayIso } from "./workspace/task-view-model.js";
 
 declare const __PROOD_VIEWS_CSS_PATH__: string;
 
@@ -155,6 +160,14 @@ export class ShellWorkspaceRuntime {
   private projects: ProjectDto[] = [];
   private workspaceSettings: WorkspaceSettingsDto | null = null;
   private tasks: TaskDto[] = [];
+  private lastAppliedAsOfDate = "";
+  private visibleTaskIds: TaskPublicId[] | null = null;
+  private sections: ProjectSectionDto[] = [];
+  private activeViewLayout: ProjectViewLayoutDto = {};
+  private layoutSaveInFlight = false;
+  private layoutSaveQueued = false;
+  private shortcutsDialogEl: HTMLDialogElement | null = null;
+  private shortcutsBackdropPointerDown = false;
   private activeDevSettings: ProjectDevSettingsResponse | null = null;
   private loadingWorkspace = false;
   private workspaceLoadError = "";
@@ -260,7 +273,9 @@ export class ShellWorkspaceRuntime {
       onTaskChange: (event) => {
         this.taskPane?.handleRealtimeEvent(event);
         if (
-          event.eventType.indexOf("task.approval.") === 0 &&
+          (event.eventType.indexOf("task.approval.") === 0 ||
+            event.eventType.indexOf("project.section.") === 0 ||
+            event.eventType.indexOf("section.") === 0) &&
           this.activeProjectId &&
           (this.activeView === "list" || this.activeView === "board")
         ) {
@@ -935,7 +950,17 @@ export class ShellWorkspaceRuntime {
               tasks: this.tasks,
               i18n: this.host.i18n,
               loadError: this.taskLoadError,
+              createError: this.taskCreateError,
               selectedTaskId: this.activeTaskId,
+              sections: this.sections,
+              layout: this.activeViewLayout,
+              onLayoutChange: (layout) => void this.handleViewLayoutChange(layout),
+              onVisibleTaskIdsChange: (ids) => {
+                this.visibleTaskIds = ids;
+              },
+              onQuickAddTask: (title, statusId, sectionId) =>
+                this.handleCreateTask(title, statusId, sectionId),
+              onOpenShortcuts: () => this.openShortcutsDialog(),
               onSelectTask: (taskId) => void this.openTaskPane(taskId),
               onRefresh: () => {
                 if (this.activeProjectId) {
@@ -1049,7 +1074,26 @@ export class ShellWorkspaceRuntime {
               loadError: this.taskLoadError,
               highlightedTaskId: this.highlightedTaskId,
               filters: this.taskFilters,
+              asOfDate:
+                this.taskFilters.asOfDate ||
+                this.lastAppliedAsOfDate ||
+                resolveWorkspaceTodayIso(this.workspaceSettings?.timezone),
+              workspaceTimezone: this.workspaceSettings?.timezone,
               selectedTaskId: this.activeTaskId,
+              sections: this.sections,
+              layout: this.activeViewLayout,
+              onLayoutChange: (layout) => void this.handleViewLayoutChange(layout),
+              onVisibleTaskIdsChange: (ids) => {
+                this.visibleTaskIds = ids;
+              },
+              onRefresh: () => {
+                if (this.activeProjectId) {
+                  void this.loadProjectData(this.activeProjectId);
+                }
+              },
+              onSubmitCreateInSection: (title, statusId, sectionId) =>
+                this.handleCreateTask(title, statusId, sectionId),
+              onOpenShortcuts: () => this.openShortcutsDialog(),
               onFiltersChange: (filters) => this.setTaskFilters(filters),
               onResetFilters: () =>
                 this.setTaskFilters({ ...DEFAULT_TASK_FILTERS }),
@@ -1381,6 +1425,7 @@ export class ShellWorkspaceRuntime {
       activeTaskId: this.activeTaskId,
       getNavigableTasks: () => this.getNavigableTasks(),
       openSearch: () => void this.openSearch(),
+      openShortcuts: () => this.openShortcutsDialog(),
       closeTaskPane: () => this.closeTaskPane(),
       switchView: (view) => this.switchView(view),
       moveTaskSelection: (delta) => this.moveTaskSelection(delta),
@@ -1742,6 +1787,15 @@ export class ShellWorkspaceRuntime {
   }
 
   private getNavigableTasks(): readonly TaskDto[] {
+    if (
+      (this.activeView === "list" || this.activeView === "board") &&
+      this.visibleTaskIds !== null
+    ) {
+      const byId = new Map(this.tasks.map((task) => [task.id, task]));
+      return this.visibleTaskIds
+        .map((id) => byId.get(id))
+        .filter((task): task is TaskDto => task !== undefined);
+    }
     if (this.activeView === "board") {
       const topLevel = this.tasks.filter((task) => task.parentTaskId === null);
       const project = this.projects.find(
@@ -2087,6 +2141,11 @@ export class ShellWorkspaceRuntime {
     this.viewTabMakeDefault = false;
     this.renamingViewTabId = null;
     this.renameViewTabDraft = "";
+    this.sections = [];
+    this.lastAppliedAsOfDate = "";
+    this.visibleTaskIds = null;
+    this.activeViewLayout = {};
+    this.layoutSaveQueued = false;
   }
 
   private buildAuthoritySnapshot(): AuthoritySnapshot | null {
@@ -2130,6 +2189,7 @@ export class ShellWorkspaceRuntime {
     this.viewTabSubmitting = false;
     this.searchPalette?.reset();
     this.inviteDialog?.reset();
+    this.closeShortcutsDialog();
     this.disposeTaskPane();
   }
 
@@ -2139,6 +2199,7 @@ export class ShellWorkspaceRuntime {
     this.savingProjectSettings = false;
     this.viewTabSubmitting = false;
     this.viewTabsLoading = false;
+    this.layoutSaveQueued = false;
   }
 
   private cancelPendingWorkspaceMutations(): void {
@@ -2194,6 +2255,11 @@ export class ShellWorkspaceRuntime {
     this.projects = [];
     this.workspaceSettings = null;
     this.tasks = [];
+    this.lastAppliedAsOfDate = "";
+    this.visibleTaskIds = null;
+    this.sections = [];
+    this.activeViewLayout = {};
+    this.layoutSaveQueued = false;
     this.activeDevSettings = null;
     this.loadingWorkspace = false;
     this.workspaceLoadError = "";
@@ -2227,6 +2293,9 @@ export class ShellWorkspaceRuntime {
     this.searchPalette = null;
     this.inviteDialog?.destroy();
     this.inviteDialog = null;
+    this.closeShortcutsDialog();
+    this.shortcutsDialogEl?.remove();
+    this.shortcutsDialogEl = null;
   }
 
   private applyRouteFromLocation(): void {
@@ -2453,18 +2522,35 @@ export class ShellWorkspaceRuntime {
       this.viewTabsError = "";
     }
 
-    const [tasksRes, devRes, tabsRes] = await Promise.all([
+    const [tasksRes, devRes, tabsRes, sectionsRes] = await Promise.all([
       listProjectTasks(projectId, useFilter ? this.taskFilters : undefined),
       getProjectDevSettings(projectId),
       needsViewTabs
         ? listProjectViewTabs(projectId)
         : Promise.resolve(null),
+      listProjectSections(projectId),
     ]);
     if (
       !this.guard.isCurrent(token) ||
       this.activeProjectId !== projectId
     ) {
       return;
+    }
+
+    if (sectionsRes.ok && Array.isArray(sectionsRes.data?.sections)) {
+      this.sections = [...sectionsRes.data.sections].sort((a, b) =>
+        a.sortOrder !== b.sortOrder
+          ? a.sortOrder < b.sortOrder
+            ? -1
+            : 1
+          : a.id < b.id
+            ? -1
+            : a.id > b.id
+              ? 1
+              : 0,
+      );
+    } else {
+      this.sections = [];
     }
 
     let shouldReload = false;
@@ -2495,6 +2581,7 @@ export class ShellWorkspaceRuntime {
           }
         } else {
           const nextFilters = viewTabFiltersToTaskFilters(matchedTab.filters);
+          this.activeViewLayout = matchedTab.layout ? { ...matchedTab.layout } : {};
           if (
             this.activeView !== matchedTab.viewKind ||
             !sameTaskFilters(this.taskFilters, nextFilters)
@@ -2512,6 +2599,7 @@ export class ShellWorkspaceRuntime {
     const buffered = this.realtimeBridge.consumePendingEvents();
 
     if (tasksRes.ok) {
+      this.lastAppliedAsOfDate = tasksRes.data.filter?.asOfDate ?? "";
       const replayed =
         !useFilter && buffered && buffered.length > 0
           ? this.realtimeBridge.replayOnSnapshot(
@@ -2574,6 +2662,7 @@ export class ShellWorkspaceRuntime {
         this.defaultAppliedForProject = projectId;
         this.activeView = defaultTab.viewKind;
         this.taskFilters = viewTabFiltersToTaskFilters(defaultTab.filters);
+        this.activeViewLayout = defaultTab.layout ? { ...defaultTab.layout } : {};
         this.activeCustomViewTabId = defaultTab.id;
         this.syncUrlState();
         this.render();
@@ -2640,8 +2729,12 @@ export class ShellWorkspaceRuntime {
       this.activeTaskId = null;
       this.activeCustomViewTabId = customViewTabId;
       this.defaultAppliedForProject = null;
-      if (this.taskFilters.status !== "" && !keepFilters) {
-        this.taskFilters = { ...this.taskFilters, status: "" };
+      if (
+        (this.taskFilters.status !== "" || (this.taskFilters.section ?? "") !== "") &&
+        !keepFilters
+      ) {
+        const { section: _clearedSection, ...restFilters } = this.taskFilters;
+        this.taskFilters = { ...restFilters, status: "" };
       }
       if (!preserveHighlight) this.highlightedTaskId = null;
       this.allowDefaultViewTab =
@@ -2676,6 +2769,8 @@ export class ShellWorkspaceRuntime {
     this.guard.bumpOp("noteNavigation");
     this.activeView = view;
     this.activeCustomViewTabId = null;
+    this.activeViewLayout = {};
+    this.visibleTaskIds = null;
     this.allowDefaultViewTab = false;
     this.clearFeedback();
     this.syncUrlState();
@@ -2709,6 +2804,8 @@ export class ShellWorkspaceRuntime {
     this.guard.bumpOp("noteNavigation");
     this.activeView = kind;
     this.activeCustomViewTabId = null;
+    this.activeViewLayout = {};
+    this.visibleTaskIds = null;
     this.allowDefaultViewTab = false;
     this.clearFeedback();
     this.syncUrlState();
@@ -2724,6 +2821,8 @@ export class ShellWorkspaceRuntime {
     this.guard.bumpOp("noteNavigation");
     this.activeView = tab.viewKind;
     this.taskFilters = viewTabFiltersToTaskFilters(tab.filters);
+    this.activeViewLayout = tab.layout ? { ...tab.layout } : {};
+    this.visibleTaskIds = null;
     this.activeCustomViewTabId = tab.id;
     this.allowDefaultViewTab = false;
     this.routeExplicitView = true;
@@ -2755,6 +2854,11 @@ export class ShellWorkspaceRuntime {
       ...(this.viewTabSaveFilters &&
       viewKindSupportsFilters(this.viewTabKindDraft)
         ? { filters: taskFiltersToViewTabFilters(this.taskFilters) }
+        : {}),
+      ...((this.viewTabKindDraft === "list" ||
+        this.viewTabKindDraft === "board") &&
+      Object.keys(this.activeViewLayout).length > 0
+        ? { layout: this.activeViewLayout }
         : {}),
       isDefault: this.viewTabMakeDefault,
       idempotencyKey,
@@ -2951,6 +3055,7 @@ export class ShellWorkspaceRuntime {
           }
         } else {
           const nextFilters = viewTabFiltersToTaskFilters(activeTab.filters);
+          this.activeViewLayout = activeTab.layout ? { ...activeTab.layout } : {};
           if (
             this.activeView !== activeTab.viewKind ||
             !sameTaskFilters(this.taskFilters, nextFilters)
@@ -3099,28 +3204,33 @@ export class ShellWorkspaceRuntime {
 
   private async handleCreateTask(
     title: string,
-    statusId: StatusId | null,
-  ): Promise<void> {
+    statusId?: StatusId | null,
+    sectionId?: SectionId | null,
+  ): Promise<boolean> {
     const workspaceId = this.activeWorkspaceId;
     const projectId = this.activeProjectId;
-    if (!workspaceId || !projectId || this.creatingTask) return;
+    if (!workspaceId || !projectId || this.creatingTask) return false;
+    const isListDraftCreate = sectionId === undefined && this.activeView === "list";
     const token = this.guard.begin("createTask", "authority");
     this.creatingTask = true;
-    this.taskTitleDraft = title;
+    if (isListDraftCreate) {
+      this.taskTitleDraft = title;
+    }
     this.taskCreateError = "";
     this.taskCreateNotice = "";
     this.render();
 
     const res = await createTask(projectId, {
       title: title.trim(),
-      ...(statusId ? { statusId } : {}),
+      ...(statusId !== undefined ? { statusId } : {}),
+      ...(sectionId !== undefined ? { sectionId } : {}),
     });
     if (
       !this.guard.isCurrent(token) ||
       this.activeWorkspaceId !== workspaceId ||
       this.activeProjectId !== projectId
     ) {
-      return;
+      return false;
     }
     this.creatingTask = false;
     if (!res.ok) {
@@ -3129,15 +3239,16 @@ export class ShellWorkspaceRuntime {
         res.messageKey,
       );
       this.render();
-      return;
+      return false;
     }
 
-    if (this.taskTitleDraft === title) {
+    if (isListDraftCreate && this.taskTitleDraft === title) {
       this.taskTitleDraft = "";
     }
     this.taskCreateNotice = this.host.i18n.t("task.created");
     this.highlightedTaskId = res.data.task.id;
     await this.loadProjectData(projectId);
+    return true;
   }
 
   private async handleSaveWorkspaceSettings(
@@ -3232,6 +3343,143 @@ export class ShellWorkspaceRuntime {
           })
         : this.host.i18n.t("settings.saved");
     await this.loadWorkspaceData(workspaceId);
+  }
+
+  private async handleViewLayoutChange(
+    nextLayout: ProjectViewLayoutDto,
+  ): Promise<void> {
+    this.activeViewLayout = nextLayout;
+    this.render();
+    const workspaceId = this.activeWorkspaceId;
+    const projectId = this.activeProjectId;
+    const tabId = this.activeCustomViewTabId;
+    if (!workspaceId || !projectId || !tabId) return;
+    if (this.layoutSaveInFlight) {
+      this.layoutSaveQueued = true;
+      return;
+    }
+    this.layoutSaveInFlight = true;
+    const projectSeq = this.guard.getOpSeq("projectData");
+    const authGen = this.guard.capture("projectData", "authority");
+    let requeue = false;
+    try {
+      const project = this.projects.find((item) => item.id === projectId);
+      const tab = this.viewTabs.find((item) => item.id === tabId);
+      if (!project || project.myRole === "viewer" || !tab) return;
+      const res = await updateProjectViewTab(projectId, tab.id, {
+        layout: this.activeViewLayout,
+        expectedVersion: tab.version,
+      });
+      if (
+        this.activeWorkspaceId !== workspaceId ||
+        this.activeProjectId !== projectId ||
+        this.activeCustomViewTabId !== tabId ||
+        !this.guard.isCurrent(authGen) ||
+        this.guard.getOpSeq("projectData") !== projectSeq
+      ) {
+        return;
+      }
+      if (res.ok) {
+        this.viewTabs = sortViewTabs(
+          this.viewTabs.map((item) =>
+            item.id === res.data.tab.id ? res.data.tab : item,
+          ),
+        );
+      } else if (res.status === 409) {
+        this.layoutSaveQueued = false;
+        await this.reloadViewTabs(true);
+      } else {
+        this.layoutSaveQueued = false;
+      }
+    } finally {
+      requeue =
+        this.layoutSaveQueued &&
+        Boolean(this.activeCustomViewTabId) &&
+        this.activeWorkspaceId === workspaceId &&
+        this.activeProjectId === projectId;
+      this.layoutSaveQueued = false;
+      this.layoutSaveInFlight = false;
+    }
+    if (requeue && this.activeCustomViewTabId) {
+      void this.handleViewLayoutChange(this.activeViewLayout);
+    }
+  }
+
+  private closeShortcutsDialog(): void {
+    if (this.shortcutsDialogEl?.open) {
+      this.shortcutsDialogEl.close();
+    }
+  }
+
+  private openShortcutsDialog(): void {
+    if (
+      typeof document === "undefined" ||
+      this.host.authState !== "authenticated" ||
+      this.isSpecialRoute() ||
+      !this.activeWorkspaceId
+    ) {
+      return;
+    }
+    const t = this.host.i18n.t;
+    if (!this.shortcutsDialogEl) {
+      const dialog = document.createElement("dialog");
+      dialog.className = "prood-shortcuts-dialog";
+      dialog.setAttribute("closedby", "any");
+      dialog.setAttribute("data-shortcuts-dialog", "true");
+      dialog.addEventListener("pointerdown", (event) => {
+        this.shortcutsBackdropPointerDown = event.target === dialog;
+      });
+      dialog.addEventListener("click", (event) => {
+        if (this.shortcutsBackdropPointerDown && event.target === dialog) {
+          dialog.close();
+        }
+        this.shortcutsBackdropPointerDown = false;
+      });
+      this.shortcutsDialogEl = dialog;
+      this.host.appendChild(dialog);
+    }
+    const dialog = this.shortcutsDialogEl;
+    if (dialog.parentNode !== this.host) {
+      this.host.appendChild(dialog);
+    }
+    dialog.setAttribute("aria-label", t("shortcuts.title"));
+    const rows: Array<[string, MessageKey]> = [
+      ["/ / ⌘K", "shortcuts.search"],
+      ["L", "shortcuts.list"],
+      ["B", "shortcuts.board"],
+      ["D", "shortcuts.dashboard"],
+      ["J / K", "shortcuts.moveSelection"],
+      ["Enter", "shortcuts.openTask"],
+      ["Esc", "shortcuts.closePane"],
+      ["?", "shortcuts.help"],
+    ];
+    dialog.replaceChildren(
+      el(
+        "header",
+        { cls: "prood-shortcuts-head" },
+        el("h2", { cls: "prood-view-subtitle", text: t("shortcuts.title") }),
+        el("button", {
+          type: "button",
+          cls: "prood-btn-secondary prood-btn-compact",
+          attrs: { "data-shortcuts-close": true },
+          text: t("shortcuts.close"),
+          on: { click: () => dialog.close() },
+        }),
+      ),
+      el(
+        "dl",
+        { cls: "prood-shortcuts-list" },
+        ...rows.flatMap(([kbd, labelKey]) => [
+          el("dt", {}, el("kbd", { cls: "prood-kbd", text: kbd })),
+          el("dd", { text: t(labelKey) }),
+        ]),
+      ),
+    );
+    dialog.returnValue = "";
+    if (!dialog.open) {
+      if (typeof dialog.showModal === "function") dialog.showModal();
+      else dialog.setAttribute("open", "");
+    }
   }
 
   private routeKind(): "consent" | "invite" | "" {

@@ -105,9 +105,13 @@ export function viewTabFiltersToTaskFilters(
   filters: ProjectViewTabFilterDto | undefined,
 ): TaskFilterState {
   const completion = filters?.completion;
+  const section = joinFilterTokens(filters?.section);
+  const createdBy = joinFilterTokens(filters?.createdBy);
   return {
     status: joinFilterTokens(filters?.status),
+    ...(section ? { section } : {}),
     assignee: joinFilterTokens(filters?.assignee),
+    ...(createdBy ? { createdBy } : {}),
     dueBucket: joinFilterTokens(filters?.dueBucket),
     completion:
       completion === "incomplete" || completion === "completed"
@@ -123,11 +127,15 @@ export function taskFiltersToViewTabFilters(
   filters: TaskFilterState,
 ): ProjectViewTabFilterDto {
   const statuses = splitFilterTokens(filters.status);
+  const sections = splitFilterTokens(filters.section ?? "");
   const assignees = splitFilterTokens(filters.assignee);
+  const createdBy = splitFilterTokens(filters.createdBy ?? "");
   const dueBuckets = splitFilterTokens(filters.dueBucket) as TaskDueBucket[];
   return {
     ...(statuses.length > 0 ? { status: statuses } : {}),
+    ...(sections.length > 0 ? { section: sections } : {}),
     ...(assignees.length > 0 ? { assignee: assignees } : {}),
+    ...(createdBy.length > 0 ? { createdBy } : {}),
     ...(dueBuckets.length > 0 ? { dueBucket: dueBuckets } : {}),
     completion: filters.completion,
     includeSubtasks: filters.includeSubtasks,
