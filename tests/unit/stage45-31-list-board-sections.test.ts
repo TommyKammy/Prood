@@ -1048,6 +1048,112 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     ).toBe(true);
   });
 
+  it("advances task expectedVersion across queued edits to the same task", async () => {
+    setupDom();
+    const freshPrjId = "prj_00000000000000000000000088" as ProjectId;
+    const project: ProjectDto = {
+      ...makeProject("member"),
+      id: freshPrjId,
+      statuses: [
+        { id: STS_TODO, projectId: freshPrjId, name: "Todo", category: "todo", position: 10 },
+        { id: STS_DONE, projectId: freshPrjId, name: "Done", category: "done", position: 20 },
+      ],
+    };
+    const t1 = makeTask({
+      id: "tsk_00000000000000000000000088",
+      projectId: freshPrjId,
+      effectiveProjectId: freshPrjId,
+      title: "Same-task queue",
+      version: 1,
+    });
+
+    let releaseFirstPatch!: () => void;
+    const firstPatchGate = new Promise<void>((resolve) => {
+      releaseFirstPatch = resolve;
+    });
+    const patchRequests: Array<{ expectedVersion?: number; statusId?: string | null }> = [];
+    let callIdx = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (method === "PATCH" && url.includes(`/tasks/${t1.id}`)) {
+          callIdx += 1;
+          const body = JSON.parse(String(init?.body)) as {
+            expectedVersion?: number;
+            statusId?: string | null;
+          };
+          patchRequests.push(body);
+          if (callIdx === 1) {
+            await firstPatchGate;
+            return new Response(
+              JSON.stringify({
+                contractVersion: 1,
+                task: { ...t1, completedAt: "2026-12-06T00:00:00.000Z", version: 2 },
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              task: { ...t1, statusId: STS_DONE, version: 3 },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ contractVersion: 1, projectId: freshPrjId, members: [] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+    mount.replaceChildren(
+      renderTaskListView({
+        project,
+        tasks: [t1],
+        sections: [],
+        i18n: makeI18n("en"),
+        draftTitle: "",
+        draftStatusId: STS_TODO,
+        creating: false,
+        createError: "",
+        createNotice: "",
+        loadError: "",
+        highlightedTaskId: null,
+        selectedTaskId: null,
+        onRefresh: () => {},
+        onDraftChange: () => {},
+        onSubmitCreate: () => {},
+      }),
+    );
+
+    // Queue first edit on t1 (version 1)
+    mount.querySelector<HTMLButtonElement>(`[data-task-complete-toggle="${t1.id}"]`)?.click();
+    // Open inline status edit & queue second edit on t1 BEFORE first PATCH settles
+    mount.querySelector<HTMLButtonElement>(`[data-inline-edit-status="${t1.id}"]`)?.click();
+    const statusSel = mount.querySelector<HTMLSelectElement>(
+      `[data-inline-status-select="${t1.id}"]`,
+    );
+    expect(statusSel).not.toBeNull();
+    statusSel!.value = STS_DONE;
+    statusSel!.dispatchEvent(new Event("change", { bubbles: true }));
+
+    await Promise.resolve();
+    releaseFirstPatch();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(patchRequests.length).toBe(2);
+    expect(patchRequests[0]?.expectedVersion).toBe(1);
+    expect(patchRequests[1]?.expectedVersion).toBe(2);
+    expect(patchRequests[1]?.statusId).toBe(STS_DONE);
+  });
+
   it("defaults Board view to section columns, preserves failed quick-add drafts, and surfaces createError", async () => {
     setupDom();
     const sections = makeSections();
@@ -1879,5 +1985,137 @@ describe("Stage 4.5 PR 31: Shortcuts & i18n parity", () => {
     await internals.loadProjectData(otherPrjId);
     expect(internals.sections).toEqual([]);
     expect(internals.sectionsLoadError).not.toBe("");
+  });
+
+  it("keeps layout save queue running across intervening loadProjectData refreshes", async () => {
+    setupDom();
+    const project = makeProject("member");
+    const tabId = "vtb_00000000000000000000000002" as ProjectViewTabId;
+    const baseTab: ProjectViewTabDto = {
+      id: tabId,
+      workspaceId: WS_ID,
+      projectId: PRJ_ID,
+      name: "Board View",
+      icon: null,
+      viewKind: "list",
+      filters: {},
+      layout: {},
+      position: 1,
+      isDefault: false,
+      version: 1,
+      createdBy: USR_1,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    };
+
+    let releaseFirstPatch!: () => void;
+    const firstPatchGate = new Promise<void>((resolve) => {
+      releaseFirstPatch = resolve;
+    });
+    const patchPayloads: Array<{ layout?: ProjectViewLayoutDto; expectedVersion: number }> = [];
+    let patchCount = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (method === "PATCH" && url.includes(`/views/${tabId}`)) {
+          patchCount += 1;
+          const body = JSON.parse(String(init?.body)) as {
+            layout?: ProjectViewLayoutDto;
+            expectedVersion: number;
+          };
+          patchPayloads.push(body);
+          if (patchCount === 1) {
+            await firstPatchGate;
+            return new Response(
+              JSON.stringify({
+                contractVersion: 1,
+                tab: { ...baseTab, layout: body.layout ?? {}, version: 2 },
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              contractVersion: 1,
+              tab: { ...baseTab, layout: body.layout ?? {}, version: 3 },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.includes("/tasks")) {
+          return new Response(
+            JSON.stringify({ contractVersion: 1, tasks: [] }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.includes("/sections")) {
+          return new Response(
+            JSON.stringify({ contractVersion: 1, sections: [] }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.includes("/views")) {
+          return new Response(
+            JSON.stringify({ contractVersion: 1, tabs: [baseTab] }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ error: { code: "NOT_FOUND", message: "none" } }),
+          { status: 404, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+
+    const runtime = new ShellWorkspaceRuntime({
+      isConnected: false,
+      authState: "authenticated",
+      i18n: makeI18n("en"),
+      sessionProfile: null,
+      refreshSession: vi.fn(),
+      ensureViewMessages: async () => {},
+      ensureMountNodes: () => null,
+    } as unknown as ConstructorParameters<typeof ShellWorkspaceRuntime>[0]);
+
+    const internals = runtime as unknown as {
+      activeWorkspaceId: WorkspaceId | null;
+      activeProjectId: ProjectId | null;
+      activeCustomViewTabId: ProjectViewTabId | null;
+      projects: ProjectDto[];
+      viewTabs: ProjectViewTabDto[];
+      viewTabsLoadedFor: ProjectId | null;
+      activeView: string;
+      activeViewLayout: ProjectViewLayoutDto;
+      handleViewLayoutChange: (nextLayout: ProjectViewLayoutDto) => Promise<void>;
+      loadProjectData: (projectId: ProjectId) => Promise<void>;
+    };
+
+    internals.activeWorkspaceId = WS_ID;
+    internals.activeProjectId = PRJ_ID;
+    internals.activeCustomViewTabId = tabId;
+    internals.projects = [project];
+    internals.viewTabs = [baseTab];
+    internals.viewTabsLoadedFor = PRJ_ID;
+    internals.activeView = "list";
+
+    const firstSave = internals.handleViewLayoutChange({ groupBy: "status" });
+    await Promise.resolve();
+    await internals.handleViewLayoutChange({ groupBy: "due" });
+
+    // An SSE task/section update triggers loadProjectData() while layout save #1 is in flight
+    await internals.loadProjectData(PRJ_ID);
+
+    releaseFirstPatch();
+    await firstSave;
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(patchPayloads).toEqual([
+      { layout: { groupBy: "status" }, expectedVersion: 1 },
+      { layout: { groupBy: "due" }, expectedVersion: 2 },
+    ]);
+    expect(internals.activeViewLayout).toEqual({ groupBy: "due" });
   });
 });

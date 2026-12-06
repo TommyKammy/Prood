@@ -14,6 +14,7 @@ export type WorkspaceOperationKey =
   | "projectSettingsSave"
   | "viewTabMutation"
   | "viewTabsLoad"
+  | "viewLayoutSave"
   | "taskPane"
   | "noteNavigation";
 
@@ -90,6 +91,7 @@ export class WorkspaceGenerationGuard {
     projectSettingsSave: 0,
     viewTabMutation: 0,
     viewTabsLoad: 0,
+    viewLayoutSave: 0,
     taskPane: 0,
     noteNavigation: 0,
   };
@@ -170,6 +172,7 @@ export class WorkspaceGenerationGuard {
     this.opSeqs.projectSettingsSave += 1;
     this.opSeqs.viewTabMutation += 1;
     this.opSeqs.viewTabsLoad += 1;
+    this.opSeqs.viewLayoutSave += 1;
   }
 
   invalidateWorkspaceMutations(): void {

@@ -3391,15 +3391,13 @@ export class ShellWorkspaceRuntime {
       return;
     }
     this.layoutSaveInFlight = true;
-    const projectSeq = this.guard.getOpSeq("projectData");
-    const authGen = this.guard.capture("projectData", "authority");
+    const layoutToken = this.guard.begin("viewLayoutSave", "authority");
     try {
       while (this.pendingLayoutSaves.size > 0) {
         if (
           this.activeWorkspaceId !== workspaceId ||
           this.activeProjectId !== projectId ||
-          !this.guard.isCurrent(authGen) ||
-          this.guard.getOpSeq("projectData") !== projectSeq
+          !this.guard.isCurrent(layoutToken)
         ) {
           break;
         }
@@ -3430,8 +3428,7 @@ export class ShellWorkspaceRuntime {
         if (
           this.activeWorkspaceId !== workspaceId ||
           this.activeProjectId !== projectId ||
-          !this.guard.isCurrent(authGen) ||
-          this.guard.getOpSeq("projectData") !== projectSeq
+          !this.guard.isCurrent(layoutToken)
         ) {
           break;
         }

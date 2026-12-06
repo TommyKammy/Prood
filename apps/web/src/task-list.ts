@@ -94,6 +94,8 @@ interface ListViewLocalState {
   errorText: string;
   mutationQueue: Promise<void>;
   pendingMutations: number;
+  latestTaskVersions: Map<TaskPublicId, number>;
+  latestSectionVersions: Map<SectionId, number>;
   subtaskDrafts: Map<TaskPublicId, string>;
   sectionQuickDrafts: Map<string, string>;
   titleDrafts: Map<TaskPublicId, string>;
@@ -126,6 +128,8 @@ function getListState(project: ProjectDto, tasks: readonly TaskDto[]): ListViewL
       errorText: "",
       mutationQueue: Promise.resolve(),
       pendingMutations: 0,
+      latestTaskVersions: new Map(),
+      latestSectionVersions: new Map(),
       subtaskDrafts: new Map(),
       sectionQuickDrafts: new Map(),
       titleDrafts: new Map(),
@@ -144,6 +148,17 @@ function getListState(project: ProjectDto, tasks: readonly TaskDto[]): ListViewL
     if (!taskIdSet.has(id)) {
       activeListState.titleDrafts.delete(id);
     }
+  }
+  for (const id of [...activeListState.latestTaskVersions.keys()]) {
+    if (!taskIdSet.has(id)) {
+      activeListState.latestTaskVersions.delete(id);
+    }
+  }
+  for (const task of tasks) {
+    activeListState.latestTaskVersions.set(
+      task.id,
+      Math.max(activeListState.latestTaskVersions.get(task.id) ?? 0, task.version),
+    );
   }
   if (project.myRole === "viewer") {
     activeListState.selectedTaskIds.clear();
@@ -171,6 +186,46 @@ function clearEditModes(state: ListViewLocalState): void {
   state.editingStatusTaskId = null;
   state.editingAssigneeTaskId = null;
   state.editingDueTaskId = null;
+}
+
+function advanceMutationVersions(state: ListViewLocalState, data: unknown): void {
+  if (!data || typeof data !== "object") return;
+  const payload = data as {
+    task?: { id?: TaskPublicId; version?: number };
+    tasks?: Array<{ id?: TaskPublicId; version?: number }>;
+    section?: { id?: SectionId; version?: number };
+  };
+  if (payload.task?.id && typeof payload.task.version === "number") {
+    state.latestTaskVersions.set(
+      payload.task.id,
+      Math.max(
+        state.latestTaskVersions.get(payload.task.id) ?? 0,
+        payload.task.version,
+      ),
+    );
+  }
+  if (Array.isArray(payload.tasks)) {
+    for (const item of payload.tasks) {
+      if (item?.id && typeof item.version === "number") {
+        state.latestTaskVersions.set(
+          item.id,
+          Math.max(
+            state.latestTaskVersions.get(item.id) ?? 0,
+            item.version,
+          ),
+        );
+      }
+    }
+  }
+  if (payload.section?.id && typeof payload.section.version === "number") {
+    state.latestSectionVersions.set(
+      payload.section.id,
+      Math.max(
+        state.latestSectionVersions.get(payload.section.id) ?? 0,
+        payload.section.version,
+      ),
+    );
+  }
 }
 
 function makeSvgIcon(pathD: string): SVGElement | null {
@@ -615,6 +670,22 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const canWrite = project.myRole !== "viewer";
   const sections = opts.sections ?? [];
   const state = getListState(project, tasks);
+  const sectionIdSet = new Set(sections.map((sec) => sec.id));
+  for (const id of [...state.latestSectionVersions.keys()]) {
+    if (!sectionIdSet.has(id)) {
+      state.latestSectionVersions.delete(id);
+    }
+  }
+  for (const sec of sections) {
+    state.latestSectionVersions.set(
+      sec.id,
+      Math.max(state.latestSectionVersions.get(sec.id) ?? 0, sec.version),
+    );
+  }
+  const resolveTaskVersion = (task: TaskDto): number =>
+    Math.max(task.version, state.latestTaskVersions.get(task.id) ?? 0);
+  const resolveSectionVersion = (sec: ProjectSectionDto): number =>
+    Math.max(sec.version, state.latestSectionVersions.get(sec.id) ?? 0);
   const layout = normalizeViewLayout(opts.layout, "section");
   const hiddenColumns = new Set<ProjectViewColumnId>(layout.hiddenColumns);
 
@@ -642,7 +713,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   };
 
   const runMutation = (
-    action: () => Promise<{ ok: boolean; messageKey?: string }>,
+    action: () => Promise<{ ok: boolean; messageKey?: string; data?: unknown }>,
     refreshAfter = true,
   ): Promise<boolean> => {
     if (project.myRole === "viewer") return Promise.resolve(false);
@@ -663,6 +734,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           state.rerenderLatest?.();
           return false;
         }
+        advanceMutationVersions(state, res.data);
         if (refreshAfter) {
           opts.onRefresh?.();
         }
@@ -1445,7 +1517,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                     ...(reopenStatus !== undefined
                       ? { statusId: reopenStatus }
                       : {}),
-                    expectedVersion: task.version,
+                    expectedVersion: resolveTaskVersion(task),
                   }),
                 );
               },
@@ -1561,7 +1633,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               void runMutation(() =>
                 updateTask(task.id, {
                   title: nextTitle,
-                  expectedVersion: task.version,
+                  expectedVersion: resolveTaskVersion(task),
                 }),
               ).then((ok) => {
                 if (ok) {
@@ -1628,7 +1700,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               void runMutation(() =>
                 updateTask(task.id, {
                   statusId: val,
-                  expectedVersion: task.version,
+                  expectedVersion: resolveTaskVersion(task),
                 }),
               );
             },
@@ -1710,7 +1782,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               void runMutation(() =>
                 updateTask(task.id, {
                   assigneeId: val as TaskDto["assigneeId"],
-                  expectedVersion: task.version,
+                  expectedVersion: resolveTaskVersion(task),
                 }),
               );
             },
@@ -1814,7 +1886,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             void runMutation(() =>
               updateTask(task.id, {
                 dueOn: val,
-                expectedVersion: task.version,
+                expectedVersion: resolveTaskVersion(task),
               }),
             );
           },
@@ -2128,7 +2200,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                 void runMutation(() =>
                   updateProjectSection(project.id, sec.id, {
                     name,
-                    expectedVersion: sec.version,
+                    expectedVersion: resolveSectionVersion(sec),
                   }),
                 ).then((ok) => {
                   if (ok) {
@@ -2205,7 +2277,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                     void runMutation(() =>
                       reorderProjectSection(project.id, sec.id, {
                         ...neighbors,
-                        expectedVersion: sec.version,
+                        expectedVersion: resolveSectionVersion(sec),
                       }),
                     );
                   },
@@ -2230,7 +2302,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                     void runMutation(() =>
                       reorderProjectSection(project.id, sec.id, {
                         ...neighbors,
-                        expectedVersion: sec.version,
+                        expectedVersion: resolveSectionVersion(sec),
                       }),
                     );
                   },
@@ -2310,7 +2382,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                 void runMutation(() =>
                   deleteProjectSection(project.id, sec.id, {
                     fallbackSectionId,
-                    expectedVersion: sec.version,
+                    expectedVersion: resolveSectionVersion(sec),
                   }),
                 );
               },
