@@ -816,6 +816,108 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     ).toBe("Edited title");
   });
 
+  it("renders mutation failures into the currently mounted list after an intervening rerender and restores section-delete fallback", async () => {
+    setupDom();
+    const project = makeProject("member");
+    const sections = makeSections();
+    const t1 = makeTask({
+      id: "tsk_00000000000000000000000001",
+      title: "Pending error task",
+      sectionId: SEC_1,
+      sortOrder: "a0",
+    });
+
+    let rejectMutation!: () => void;
+    const mutationGate = new Promise<void>((resolve) => {
+      rejectMutation = resolve;
+    });
+    const deleteBodies: Array<{ fallbackSectionId?: string | null; expectedVersion?: number }> = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (method === "PATCH" && url.includes(`/tasks/${t1.id}`)) {
+          await mutationGate;
+          return new Response(
+            JSON.stringify({
+              error: { code: "INTERNAL_ERROR", message: "Delayed failure" },
+            }),
+            { status: 500, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (method === "DELETE" && url.includes(`/sections/${SEC_1}`)) {
+          const body = init?.body ? JSON.parse(String(init.body)) : {};
+          deleteBodies.push(body);
+          return new Response(
+            JSON.stringify({ contractVersion: 1, deletedSectionId: SEC_1 }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ contractVersion: 1, projectId: PRJ_ID, members: [] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+
+    const renderList = (activeSections = sections) =>
+      renderTaskListView({
+        project,
+        tasks: [t1],
+        sections: activeSections,
+        i18n: makeI18n("en"),
+        draftTitle: "",
+        draftStatusId: STS_TODO,
+        creating: false,
+        createError: "",
+        createNotice: "",
+        loadError: "",
+        highlightedTaskId: null,
+        selectedTaskId: null,
+        onRefresh: () => {},
+        onDraftChange: () => {},
+        onSubmitCreate: () => {},
+      });
+
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+    mount.replaceChildren(renderList());
+
+    // Start a pending status mutation, then detach the original container via rerender
+    mount.querySelector<HTMLButtonElement>(`[data-task-complete-toggle="${t1.id}"]`)?.click();
+    mount.replaceChildren(renderList());
+    rejectMutation();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(mount.querySelector("[data-list-mutation-error]")).not.toBeNull();
+
+    // Open section deletion confirm, pick SEC_2 fallback, and verify rerender preserves it
+    mount.querySelector<HTMLButtonElement>(`[data-section-delete="${SEC_1}"]`)?.click();
+    const fallbackSelect = mount.querySelector<HTMLSelectElement>(
+      `[data-section-delete-fallback="${SEC_1}"]`,
+    );
+    expect(fallbackSelect).not.toBeNull();
+    fallbackSelect!.value = SEC_2;
+    fallbackSelect!.dispatchEvent(new Event("change", { bubbles: true }));
+
+    mount.replaceChildren(renderList(sections));
+    expect(
+      mount.querySelector<HTMLSelectElement>(`[data-section-delete-fallback="${SEC_1}"]`)?.value,
+    ).toBe(SEC_2);
+
+    // When SEC_2 disappears on rerender, fallback clamps cleanly to "" (null on confirm)
+    mount.replaceChildren(renderList([sections[0]!]));
+    expect(
+      mount.querySelector<HTMLSelectElement>(`[data-section-delete-fallback="${SEC_1}"]`)?.value,
+    ).toBe("");
+    mount.querySelector<HTMLButtonElement>(`[data-section-delete-submit="${SEC_1}"]`)?.click();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(deleteBodies).toEqual([
+      { fallbackSectionId: null, expectedVersion: 1 },
+    ]);
+  });
+
   it("defaults Board view to section columns, preserves failed quick-add drafts, and surfaces createError", async () => {
     setupDom();
     const sections = makeSections();

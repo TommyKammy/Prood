@@ -642,7 +642,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       const res = await action();
       if (!res.ok) {
         state.errorText = t((res.messageKey as MessageKey | undefined) ?? "error.generic");
-        rerenderContainer();
+        state.rerenderLatest?.();
         return false;
       }
       if (refreshAfter) {
@@ -2215,64 +2215,83 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             )
           : null;
 
-      const deleteConfirmEl =
-        canWrite && sec && state.deletingSectionId === sec.id
-          ? el(
-              "div",
-              {
-                cls: "prood-inline-form prood-section-delete-confirm",
-                attrs: { "data-section-delete-confirm": sec.id },
+      let deleteConfirmEl: HTMLElement | null = null;
+      if (canWrite && sec && state.deletingSectionId === sec.id) {
+        const fallbackSections = sections.filter((other) => other.id !== sec.id);
+        const activeFallback: SectionId | "" = fallbackSections.some(
+          (other) => other.id === state.deleteFallbackSectionId,
+        )
+          ? state.deleteFallbackSectionId
+          : "";
+        state.deleteFallbackSectionId = activeFallback;
+        const fallbackSelect = el(
+          "select",
+          {
+            cls: "prood-select prood-select-compact",
+            attrs: { "data-section-delete-fallback": sec.id },
+            on: {
+              change: () => {
+                state.deleteFallbackSectionId =
+                  fallbackSelect.value as SectionId | "";
               },
-              el(
-                "select",
-                {
-                  cls: "prood-select prood-select-compact",
-                  attrs: { "data-section-delete-fallback": sec.id },
-                  on: {
-                    change: (e) => {
-                      state.deleteFallbackSectionId = (
-                        e.target as HTMLSelectElement
-                      ).value as SectionId | "";
-                    },
-                  },
-                },
-                el("option", { val: "", text: t("sections.noSection") }),
-                ...sections
-                  .filter((other) => other.id !== sec.id)
-                  .map((other) => el("option", { val: other.id, text: other.name })),
-              ),
-              el("button", {
-                type: "button",
-                cls: "prood-btn-primary prood-btn-compact",
-                attrs: { "data-section-delete-submit": sec.id },
-                text: t("sections.confirmDelete"),
-                on: {
-                  click: () => {
-                    const fallbackSectionId =
-                      state.deleteFallbackSectionId || null;
-                    state.deletingSectionId = null;
-                    void runMutation(() =>
-                      deleteProjectSection(project.id, sec.id, {
-                        fallbackSectionId,
-                        expectedVersion: sec.version,
-                      }),
-                    );
-                  },
-                },
-              }),
-              el("button", {
-                type: "button",
-                cls: "prood-btn-secondary prood-btn-compact",
-                text: t("action.cancel"),
-                on: {
-                  click: () => {
-                    state.deletingSectionId = null;
-                    rerenderContainer();
-                  },
-                },
-              }),
-            )
-          : null;
+            },
+          },
+          el("option", {
+            val: "",
+            text: t("sections.noSection"),
+            selected: activeFallback === "",
+          }),
+          ...fallbackSections.map((other) =>
+            el("option", {
+              val: other.id,
+              text: other.name,
+              selected: activeFallback === other.id,
+            }),
+          ),
+        );
+        fallbackSelect.value = activeFallback;
+        deleteConfirmEl = el(
+          "div",
+          {
+            cls: "prood-inline-form prood-section-delete-confirm",
+            attrs: { "data-section-delete-confirm": sec.id },
+          },
+          fallbackSelect,
+          el("button", {
+            type: "button",
+            cls: "prood-btn-primary prood-btn-compact",
+            attrs: { "data-section-delete-submit": sec.id },
+            text: t("sections.confirmDelete"),
+            on: {
+              click: () => {
+                const fallbackSectionId = fallbackSelect.value
+                  ? (fallbackSelect.value as SectionId)
+                  : null;
+                state.deletingSectionId = null;
+                state.deleteFallbackSectionId = "";
+                void runMutation(() =>
+                  deleteProjectSection(project.id, sec.id, {
+                    fallbackSectionId,
+                    expectedVersion: sec.version,
+                  }),
+                );
+              },
+            },
+          }),
+          el("button", {
+            type: "button",
+            cls: "prood-btn-secondary prood-btn-compact",
+            text: t("action.cancel"),
+            on: {
+              click: () => {
+                state.deletingSectionId = null;
+                state.deleteFallbackSectionId = "";
+                rerenderContainer();
+              },
+            },
+          }),
+        );
+      }
 
       const headerRow = el(
         "tr",
