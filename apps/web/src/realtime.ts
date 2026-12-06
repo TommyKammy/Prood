@@ -422,6 +422,25 @@ function shouldRefreshWorkbench(eventType: string): boolean {
   );
 }
 
+const AUTOMATION_REFRESH_EVENTS = new Set([
+  "task.created",
+  "task.updated",
+  "task.started",
+  "task.manual",
+  "task.deleted",
+  "task.restored",
+  "task.moved",
+]);
+
+export function shouldRefreshAutomation(eventType: string): boolean {
+  return (
+    eventType.startsWith("automation.") ||
+    eventType.startsWith("project.") ||
+    eventType.startsWith("workspace.member.") ||
+    AUTOMATION_REFRESH_EVENTS.has(eventType)
+  );
+}
+
 function shouldRefreshTimelineDependencies(eventType: string): boolean {
   return (
     eventType === "task.dependency.created" ||
@@ -461,7 +480,9 @@ export function createShellRealtimeController(
         dispatchWorkbenchRefresh();
       }
       dispatchDashboardRefresh();
-      dispatchAutomationRefresh();
+      if (shouldRefreshAutomation(ev.eventType)) {
+        dispatchAutomationRefresh();
+      }
       if (shouldRefreshTimelineDependencies(ev.eventType)) {
         dispatchTimelineRefresh();
       }

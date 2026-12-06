@@ -168,6 +168,7 @@ export const viewsJaMessages = {
   "error.emailVerificationRequired": "このアカウントを連携する前にメール認証が必要です。",
   "error.notFound": "要求された項目が見つかりません。",
   "error.conflict": "この項目の更新中に競合が発生しました。",
+  "error.rateLimited": "リクエストが多すぎます。しばらく待ってから再試行してください。",
   "error.devProjectsDisabled": "このワークスペースでは開発プロジェクトが有効になっていません。",
   "error.devProjectAlreadyEnabled": "このプロジェクトは既に開発プロジェクトとして有効です。",
   "error.devProjectNotEnabled": "このプロジェクトは開発プロジェクトとして有効になっていません。",

@@ -8,6 +8,7 @@ export {
 export {
   createDraflowOperatorClient,
   createDraflowOperatorClientFromEnv,
+  MAX_OPERATOR_RESPONSE_BYTES,
   type DraflowOperatorClientConfig,
   type DraflowOperatorFetch,
 } from "./operator-client.js";

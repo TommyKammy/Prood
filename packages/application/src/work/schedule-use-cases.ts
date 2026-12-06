@@ -486,6 +486,14 @@ export function createScheduleUseCases(
         if (!actor.userId || !canManageProject(role)) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
+        const lockedProject = await repos.projects.findByIdForUpdate(projectId);
+        if (!lockedProject) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const existingJobs = await repos.schedules.listByProject(projectId);
+        if (existingJobs.length >= 50) {
+          return fail(409, "CONFLICT", "error.conflict");
+        }
         const existing = await repos.schedules.findByProjectAndName(
           projectId,
           trimmedName,

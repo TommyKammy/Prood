@@ -14,6 +14,7 @@ export interface AutomationRouteDeps {
   operatorConsole?: string;
   requireSessionWithCore: MiddlewareHandler<AppEnv>;
   resolveActorOrRespond: ReturnType<typeof createActorResolver>;
+  rateLimit?: MiddlewareHandler<AppEnv>;
 }
 
 export function registerAutomationRoutes(
@@ -21,6 +22,8 @@ export function registerAutomationRoutes(
   deps: AutomationRouteDeps,
 ): void {
   const { workUseCases, requireSessionWithCore, resolveActorOrRespond } = deps;
+  const applyRateLimit: MiddlewareHandler<AppEnv> =
+    deps.rateLimit ?? (async (_c, next) => next());
 
   app.post(
     "/api/v1/projects/:projectId/automation/:rule",
@@ -32,6 +35,7 @@ export function registerAutomationRoutes(
       return next();
     },
     requireSessionWithCore,
+    applyRateLimit,
     async (c) => {
       if (!workUseCases) {
         return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);

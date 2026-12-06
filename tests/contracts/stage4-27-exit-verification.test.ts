@@ -1396,6 +1396,7 @@ describe(`Stage 4 PR 27 Exit Verification [${targetDb}]`, () => {
     );
     const decrypted = await cipher.decrypt(
       restoredAiSettings[0]!.api_key_encrypted!,
+      restoredAiSettings[0]!.workspace_id,
     );
     expect(decrypted).toBe("sk-stage4-backup-restore-secret-9999");
   });

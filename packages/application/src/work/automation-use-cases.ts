@@ -1652,6 +1652,19 @@ export function createAutomationUseCases(
         const def = parseRule(input);
         if (!def || !(await validCandidates(repos, pr, def, actor.userId)))
           return fail(400, "VALIDATION_ERROR", "error.validation");
+        let compiledWorkflow: DraflowWorkflowDocument;
+        try {
+          compiledWorkflow = compileRuleToDraflowWorkflow({
+            workspaceId: pr.workspaceId,
+            projectId,
+            ruleId: rule,
+            definition: def,
+          });
+        } catch {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (!inspectDraflowWorkflowConstraints(compiledWorkflow).valid)
+          return fail(400, "VALIDATION_ERROR", "error.validation");
         const fields = { statusId: task.statusId, assigneeId: task.assigneeId };
         const sample =
           def.when === "manual"

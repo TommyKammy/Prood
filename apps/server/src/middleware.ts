@@ -360,6 +360,87 @@ export function parseWorkspaceQueryParam(
   return { ok: true, workspaceId: raw };
 }
 
+export interface RouteRateLimitOptions {
+  /** Maximum requests allowed per authenticated principal within windowMs. Set <= 0 to disable. */
+  maxRequests?: number;
+  /** Fixed window duration in milliseconds (default 60_000). */
+  windowMs?: number;
+  /** Maximum distinct keys retained in memory before pruning expired/oldest entries. */
+  maxEntries?: number;
+  /** Optional clock provider (milliseconds since epoch) for deterministic testing. */
+  now?: () => number;
+}
+
+const DEFAULT_RATE_LIMIT_MAX_REQUESTS = 120;
+const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
+const DEFAULT_RATE_LIMIT_MAX_ENTRIES = 10_000;
+
+export function createRouteRateLimiter(
+  scope: string,
+  options?: RouteRateLimitOptions | false,
+): MiddlewareHandler<AppEnv> {
+  if (options === false) {
+    return async (_c, next) => next();
+  }
+  const maxRequests = options?.maxRequests ?? DEFAULT_RATE_LIMIT_MAX_REQUESTS;
+  if (!Number.isFinite(maxRequests) || maxRequests <= 0) {
+    return async (_c, next) => next();
+  }
+  const windowMs =
+    options?.windowMs !== undefined &&
+    Number.isFinite(options.windowMs) &&
+    options.windowMs > 0
+      ? Math.trunc(options.windowMs)
+      : DEFAULT_RATE_LIMIT_WINDOW_MS;
+  const maxEntries =
+    options?.maxEntries !== undefined &&
+    Number.isFinite(options.maxEntries) &&
+    options.maxEntries > 0
+      ? Math.trunc(options.maxEntries)
+      : DEFAULT_RATE_LIMIT_MAX_ENTRIES;
+  const getNow = options?.now ?? (() => Date.now());
+  const buckets = new Map<string, { count: number; resetAtMs: number }>();
+
+  return async (c, next) => {
+    const session = c.get("session");
+    const principal = session?.authSubject ?? "anonymous";
+    const key = `${scope}:${principal}`;
+    const nowMs = getNow();
+    const existing = buckets.get(key);
+    if (!existing || nowMs >= existing.resetAtMs) {
+      if (existing) {
+        buckets.delete(key);
+      }
+      if (buckets.size >= maxEntries) {
+        for (const [entryKey, entryVal] of buckets) {
+          if (nowMs >= entryVal.resetAtMs) {
+            buckets.delete(entryKey);
+          }
+        }
+        if (buckets.size >= maxEntries) {
+          const oldestKey = buckets.keys().next().value;
+          if (oldestKey !== undefined) {
+            buckets.delete(oldestKey);
+          }
+        }
+      }
+      buckets.set(key, { count: 1, resetAtMs: nowMs + windowMs });
+      return next();
+    }
+    if (existing.count >= maxRequests) {
+      const retryAfterSec = Math.max(
+        1,
+        Math.ceil((existing.resetAtMs - nowMs) / 1000),
+      );
+      c.header("Retry-After", String(retryAfterSec));
+      c.header("Cache-Control", "no-store");
+      return c.json(errorBody("RATE_LIMITED", "error.rateLimited"), 429);
+    }
+    existing.count += 1;
+    return next();
+  };
+}
+
 export function sendWorkResult<T>(
   c: Context,
   result: WorkUseCaseResult<T>,

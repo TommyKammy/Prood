@@ -1048,7 +1048,8 @@ export function createOpenAiCompatibleLlmClient(
 
 // ── Server-side AES-256-GCM encryption for workspace AI API keys ──
 
-const SECRET_ENVELOPE_PREFIX = "v1:";
+const SECRET_ENVELOPE_PREFIX_V1 = "v1:";
+const SECRET_ENVELOPE_PREFIX_V2 = "v2:";
 const AES_GCM_IV_BYTES = 12;
 const HKDF_SALT = new TextEncoder().encode("prood-ai-secret-salt-v1");
 const HKDF_INFO = new TextEncoder().encode("prood-ai-api-key-aes-256-gcm-v1");
@@ -1127,24 +1128,45 @@ export function createAiSecretCipher(masterSecret: string): AiSecretCipherPort {
   };
 
   return {
-    async encrypt(plaintext: string): Promise<string> {
+    async encrypt(plaintext: string, aad?: string): Promise<string> {
       const key = await getKey();
       const iv = new Uint8Array(AES_GCM_IV_BYTES);
       globalThis.crypto.getRandomValues(iv);
       const encoded = new TextEncoder().encode(plaintext);
+      const hasAad = typeof aad === "string" && aad.length > 0;
+      const algorithm: AesGcmParams = hasAad
+        ? {
+            name: "AES-GCM",
+            iv: toArrayBuffer(iv),
+            additionalData: toArrayBuffer(new TextEncoder().encode(aad)),
+          }
+        : { name: "AES-GCM", iv: toArrayBuffer(iv) };
       const cipherBuf = await getSubtle().encrypt(
-        { name: "AES-GCM", iv: toArrayBuffer(iv) },
+        algorithm,
         key,
         toArrayBuffer(encoded),
       );
-      return `${SECRET_ENVELOPE_PREFIX}${bytesToBase64(iv)}:${bytesToBase64(new Uint8Array(cipherBuf))}`;
+      const prefix = hasAad
+        ? SECRET_ENVELOPE_PREFIX_V2
+        : SECRET_ENVELOPE_PREFIX_V1;
+      return `${prefix}${bytesToBase64(iv)}:${bytesToBase64(new Uint8Array(cipherBuf))}`;
     },
 
-    async decrypt(envelope: string): Promise<string> {
-      if (!envelope.startsWith(SECRET_ENVELOPE_PREFIX)) {
+    async decrypt(envelope: string, aad?: string): Promise<string> {
+      let version: "v1" | "v2";
+      let rest: string;
+      if (envelope.startsWith(SECRET_ENVELOPE_PREFIX_V2)) {
+        version = "v2";
+        rest = envelope.slice(SECRET_ENVELOPE_PREFIX_V2.length);
+      } else if (envelope.startsWith(SECRET_ENVELOPE_PREFIX_V1)) {
+        version = "v1";
+        rest = envelope.slice(SECRET_ENVELOPE_PREFIX_V1.length);
+      } else {
         throw new Error("Unsupported encrypted AI secret format");
       }
-      const rest = envelope.slice(SECRET_ENVELOPE_PREFIX.length);
+      if (version === "v2" && (typeof aad !== "string" || aad.length === 0)) {
+        throw new Error("Missing AAD for v2 encrypted AI secret");
+      }
       const sepIdx = rest.indexOf(":");
       if (sepIdx <= 0) {
         throw new Error("Malformed encrypted AI secret envelope");
@@ -1155,8 +1177,16 @@ export function createAiSecretCipher(masterSecret: string): AiSecretCipherPort {
         throw new Error("Malformed encrypted AI secret payload");
       }
       const key = await getKey();
+      const algorithm: AesGcmParams =
+        version === "v2"
+          ? {
+              name: "AES-GCM",
+              iv: toArrayBuffer(iv),
+              additionalData: toArrayBuffer(new TextEncoder().encode(aad!)),
+            }
+          : { name: "AES-GCM", iv: toArrayBuffer(iv) };
       const plainBuf = await getSubtle().decrypt(
-        { name: "AES-GCM", iv: toArrayBuffer(iv) },
+        algorithm,
         key,
         toArrayBuffer(ciphertext),
       );
@@ -1169,7 +1199,8 @@ export function createAiSecretCipher(masterSecret: string): AiSecretCipherPort {
  * Resolves the AI secret cipher from `PROOD_AI_ENCRYPTION_KEY`.
  * In `NODE_ENV=production`, saving/decrypting API keys requires an explicit
  * `PROOD_AI_ENCRYPTION_KEY` (>= 32 chars). Outside production, falls back to
- * `fallbackSecret` (e.g. dev `PROOD_AUTH_SECRET`) with a dedicated HKDF domain.
+ * `fallbackSecret` (e.g. dev `PROOD_AUTH_SECRET`) with a dedicated HKDF domain
+ * and emits a warning unless running under a test environment.
  */
 export function createAiSecretCipherFromEnv(
   env: NodeJS.ProcessEnv = process.env,
@@ -1188,6 +1219,11 @@ export function createAiSecretCipherFromEnv(
     return undefined;
   }
   if (fallbackSecret && fallbackSecret.trim().length >= 16) {
+    if (env.NODE_ENV !== "test" && !env.VITEST) {
+      console.warn(
+        "[prood:ai] PROOD_AI_ENCRYPTION_KEY is not configured; falling back to development secret derivation. Set PROOD_AI_ENCRYPTION_KEY (>= 32 chars) in staging/production.",
+      );
+    }
     return createAiSecretCipher(`dev-ai-key:${fallbackSecret}`);
   }
   return undefined;

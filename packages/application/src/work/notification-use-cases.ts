@@ -832,10 +832,11 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const MAX_BOUNCE_REASON_LENGTH = 500;
       const isReset = input.reset === true;
       const reason =
         typeof input.reason === "string" ? input.reason.trim() : "";
-      if (!isReset && reason.length === 0) {
+      if (!isReset && (reason.length === 0 || reason.length > MAX_BOUNCE_REASON_LENGTH)) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const targetUserId = input.userId as UserId;
