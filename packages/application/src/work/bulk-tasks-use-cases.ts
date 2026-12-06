@@ -1,0 +1,756 @@
+import {
+  CONTRACT_VERSION,
+  type BulkTaskAction,
+  type BulkTaskEditRequest,
+  type BulkTaskEditResponse,
+  type TaskDto,
+} from "@prood/contracts";
+import {
+  canReadProject,
+  canWriteProjectTasks,
+  canonicalizeIdempotencyPayload,
+  isBulkTaskAction,
+  isValidEntityId,
+  MAX_BULK_TASK_IDS,
+  normalizeIdempotencyKey,
+  type AuditActorContext,
+  type ProjectId,
+  type SectionId,
+  type StatusId,
+  type TaskPublicId,
+  type UserId,
+} from "@prood/domain";
+import type { TaskRecord, TransactionRepositories } from "../persistence.js";
+import {
+  resolveActorProjectRole,
+  resolveAssigneeDisplayNames,
+  resolveTaskEffectiveProject,
+  toTaskDto,
+} from "../work-helpers.js";
+import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
+import {
+  fail,
+  IdempotencyRaceRollbackError,
+  isPlainObject,
+  MAX_IDEMPOTENCY_RACE_RETRIES,
+  StartLockOrderRetryError,
+  type WorkRuntime,
+  type WorkUseCaseResult,
+} from "./shared.js";
+
+const TASK_BULK_EDIT_OPERATION = "task.bulk_edit" as const;
+const MAX_SUBTREE_LOCK_ROUNDS = 16;
+
+const BASE_ALLOWED_KEYS = new Set<string>([
+  "action",
+  "taskIds",
+  "idempotencyKey",
+]);
+
+function allowedKeysForAction(action: BulkTaskAction): Set<string> {
+  const keys = new Set(BASE_ALLOWED_KEYS);
+  if (action === "setSection") keys.add("sectionId");
+  else if (action === "setStatus") keys.add("statusId");
+  else if (action === "setAssignee") keys.add("assigneeId");
+  return keys;
+}
+
+function validateAndNormalizeBulkInput(
+  input: BulkTaskEditRequest & Record<string, unknown>,
+):
+  | {
+      ok: true;
+      action: BulkTaskAction;
+      taskIds: TaskPublicId[];
+      sectionId?: SectionId | null;
+      statusId?: StatusId | null;
+      assigneeId?: UserId | null;
+      idempotencyKey: string | null;
+      fingerprint: string;
+      projectIdPlaceholderNeeded?: never;
+    }
+  | { ok: false } {
+  if (!isPlainObject(input) || !isBulkTaskAction(input.action)) {
+    return { ok: false };
+  }
+  const action = input.action;
+  const allowedKeys = allowedKeysForAction(action);
+  for (const key of Object.keys(input)) {
+    if (!allowedKeys.has(key)) {
+      return { ok: false };
+    }
+  }
+
+  if (
+    !Array.isArray(input.taskIds) ||
+    input.taskIds.length === 0 ||
+    input.taskIds.length > MAX_BULK_TASK_IDS
+  ) {
+    return { ok: false };
+  }
+
+  const seen = new Set<string>();
+  const taskIds: TaskPublicId[] = [];
+  for (const entry of input.taskIds) {
+    if (typeof entry !== "string" || !isValidEntityId("tsk", entry)) {
+      return { ok: false };
+    }
+    if (seen.has(entry)) {
+      return { ok: false };
+    }
+    seen.add(entry);
+    taskIds.push(entry);
+  }
+
+  let sectionId: SectionId | null | undefined;
+  if (action === "setSection") {
+    if (!("sectionId" in input) || input.sectionId === undefined) {
+      return { ok: false };
+    }
+    if (
+      input.sectionId !== null &&
+      (typeof input.sectionId !== "string" ||
+        !isValidEntityId("sec", input.sectionId))
+    ) {
+      return { ok: false };
+    }
+    sectionId = input.sectionId;
+  }
+
+  let statusId: StatusId | null | undefined;
+  if (action === "setStatus") {
+    if (!("statusId" in input) || input.statusId === undefined) {
+      return { ok: false };
+    }
+    if (
+      input.statusId !== null &&
+      (typeof input.statusId !== "string" ||
+        !isValidEntityId("sts", input.statusId))
+    ) {
+      return { ok: false };
+    }
+    statusId = input.statusId;
+  }
+
+  let assigneeId: UserId | null | undefined;
+  if (action === "setAssignee") {
+    if (!("assigneeId" in input) || input.assigneeId === undefined) {
+      return { ok: false };
+    }
+    if (
+      input.assigneeId !== null &&
+      (typeof input.assigneeId !== "string" ||
+        !isValidEntityId("usr", input.assigneeId))
+    ) {
+      return { ok: false };
+    }
+    assigneeId = input.assigneeId;
+  }
+
+  let idempotencyKey: string | null = null;
+  if (input.idempotencyKey !== undefined) {
+    if (typeof input.idempotencyKey !== "string") {
+      return { ok: false };
+    }
+    idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    if (!idempotencyKey) {
+      return { ok: false };
+    }
+  }
+
+  return {
+    ok: true,
+    action,
+    taskIds,
+    ...(action === "setSection" ? { sectionId } : {}),
+    ...(action === "setStatus" ? { statusId } : {}),
+    ...(action === "setAssignee" ? { assigneeId } : {}),
+    idempotencyKey,
+    fingerprint: "",
+  };
+}
+
+/**
+ * Provides atomic, project-scoped bulk task mutations (`complete`, `reopen`,
+ * `setSection`, `setStatus`, `setAssignee`, `delete`) with single-TX
+ * re-authorization, idempotency replay, aggregate audit, and per-task SSE emission.
+ */
+export function createBulkTaskUseCases(runtime: WorkRuntime) {
+  const { deps, trackedUow, appendOutbox, collectAllDescendantsInTx } = runtime;
+
+  async function lockDescendantSubtreeForBulkDeleteInTx(
+    repos: TransactionRepositories,
+    sortedTaskIds: readonly TaskPublicId[],
+    initialLockedTasks: readonly TaskRecord[],
+  ): Promise<{
+    lockedSubtree: Map<TaskPublicId, TaskRecord>;
+    reachable: Set<TaskPublicId>;
+  } | null> {
+    const requestedSet = new Set<TaskPublicId>(sortedTaskIds);
+    const lockedSubtree = new Map<TaskPublicId, TaskRecord>(
+      initialLockedTasks.map((t) => [t.id, t]),
+    );
+
+    for (let round = 0; round < MAX_SUBTREE_LOCK_ROUNDS; round += 1) {
+      const discovered = await collectAllDescendantsInTx(repos, sortedTaskIds);
+      const missingIds = discovered
+        .map((d) => d.id)
+        .filter((id) => !lockedSubtree.has(id));
+      if (missingIds.length > 0) {
+        const newlyLocked = await repos.tasks.lockByIdsForUpdate(missingIds);
+        for (const row of newlyLocked) {
+          lockedSubtree.set(row.id, row);
+        }
+        continue;
+      }
+
+      const rootWorkspaceIds = new Set<string>(
+        initialLockedTasks.map((t) => t.workspaceId),
+      );
+      const childrenByParent = new Map<TaskPublicId, TaskPublicId[]>();
+      for (const row of lockedSubtree.values()) {
+        if (
+          !requestedSet.has(row.id) &&
+          row.parentTaskId !== null &&
+          rootWorkspaceIds.has(row.workspaceId)
+        ) {
+          let list = childrenByParent.get(row.parentTaskId);
+          if (!list) {
+            list = [];
+            childrenByParent.set(row.parentTaskId, list);
+          }
+          list.push(row.id);
+        }
+      }
+
+      const reachable = new Set<TaskPublicId>(sortedTaskIds);
+      const bfsQueue: TaskPublicId[] = [...sortedTaskIds];
+      while (bfsQueue.length > 0) {
+        const curId = bfsQueue.shift()!;
+        const children = childrenByParent.get(curId);
+        if (!children) {
+          continue;
+        }
+        for (const childId of children) {
+          if (!reachable.has(childId)) {
+            reachable.add(childId);
+            bfsQueue.push(childId);
+          }
+        }
+      }
+
+      return { lockedSubtree, reachable };
+    }
+
+    return null;
+  }
+
+  return {
+    async bulkEditTasks(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      input: BulkTaskEditRequest & Record<string, unknown>,
+    ): Promise<WorkUseCaseResult<BulkTaskEditResponse>> {
+      // High-risk bulk edit/delete is restricted from MCP and automation channels (SEC-04).
+      if (actor.channel === "automation" || actor.channel === "mcp") {
+        return fail(403, "FORBIDDEN", "error.forbidden");
+      }
+      if (actor.userId === null) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      if (!isValidEntityId("prj", projectId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+
+      const validated = validateAndNormalizeBulkInput(input);
+      if (!validated.ok) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      const { action, taskIds, sectionId, statusId, assigneeId, idempotencyKey } =
+        validated;
+      const auditAction =
+        action === "delete" ? "task.bulk_delete" : "task.bulk_update";
+      const fingerprint = canonicalizeIdempotencyPayload({
+        projectId,
+        action,
+        taskIds,
+        ...(action === "setSection" ? { sectionId } : {}),
+        ...(action === "setStatus" ? { statusId } : {}),
+        ...(action === "setAssignee" ? { assigneeId } : {}),
+      });
+
+      const sortedTaskIds = [...taskIds].sort((a, b) =>
+        a < b ? -1 : a > b ? 1 : 0,
+      );
+
+      for (
+        let attempt = 0;
+        attempt < MAX_IDEMPOTENCY_RACE_RETRIES + 2;
+        attempt += 1
+      ) {
+        try {
+          return await trackedUow.run(async (repos) => {
+            const preProject = await repos.projects.findById(projectId);
+            if (!preProject) {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+            const preRole = await resolveActorProjectRole(
+              repos,
+              actor.userId,
+              preProject,
+            );
+            if (!canReadProject(preRole)) {
+              await appendOutbox(repos, {
+                workspaceId: preProject.workspaceId,
+                projectId: preProject.id,
+                eventType: "task.bulk_edit.denied",
+                action: auditAction,
+                outcome: "denied",
+                actor,
+                targetType: "project",
+                targetId: preProject.id,
+                reasonCode: "FORBIDDEN",
+                payload: {
+                  projectId: preProject.id,
+                  bulkAction: action,
+                  requestedCount: taskIds.length,
+                },
+              });
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+
+            await repos.projects.lockForTaskWrite(projectId);
+            const project = await repos.projects.findById(projectId);
+            if (!project) {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+            const role = await resolveActorProjectRole(
+              repos,
+              actor.userId,
+              project,
+            );
+            if (!canReadProject(role)) {
+              await appendOutbox(repos, {
+                workspaceId: project.workspaceId,
+                projectId: project.id,
+                eventType: "task.bulk_edit.denied",
+                action: auditAction,
+                outcome: "denied",
+                actor,
+                targetType: "project",
+                targetId: project.id,
+                reasonCode: "FORBIDDEN",
+                payload: {
+                  projectId: project.id,
+                  bulkAction: action,
+                  requestedCount: taskIds.length,
+                },
+              });
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+
+            if (idempotencyKey !== null) {
+              const existing = await repos.idempotency.findByKey(
+                actor.userId!,
+                TASK_BULK_EDIT_OPERATION,
+                idempotencyKey,
+              );
+              if (existing) {
+                if (
+                  existing.projectId === project.id &&
+                  existing.requestFingerprint === fingerprint
+                ) {
+                  const replayResponse = JSON.parse(
+                    existing.responseJson,
+                  ) as BulkTaskEditResponse;
+                  return {
+                    ok: true,
+                    data: {
+                      ...replayResponse,
+                      idempotentReplay: true,
+                    },
+                  };
+                }
+                if (!canWriteProjectTasks(role)) {
+                  await appendOutbox(repos, {
+                    workspaceId: project.workspaceId,
+                    projectId: project.id,
+                    eventType: "task.bulk_edit.denied",
+                    action: auditAction,
+                    outcome: "denied",
+                    actor,
+                    targetType: "project",
+                    targetId: project.id,
+                    reasonCode: "FORBIDDEN",
+                    payload: {
+                      projectId: project.id,
+                      bulkAction: action,
+                      requestedCount: taskIds.length,
+                    },
+                  });
+                  return fail(403, "FORBIDDEN", "error.forbidden");
+                }
+                return fail(409, "CONFLICT", "error.idempotencyConflict");
+              }
+            }
+
+            if (!canWriteProjectTasks(role)) {
+              await appendOutbox(repos, {
+                workspaceId: project.workspaceId,
+                projectId: project.id,
+                eventType: "task.bulk_edit.denied",
+                action: auditAction,
+                outcome: "denied",
+                actor,
+                targetType: "project",
+                targetId: project.id,
+                reasonCode: "FORBIDDEN",
+                payload: {
+                  projectId: project.id,
+                  bulkAction: action,
+                  requestedCount: taskIds.length,
+                },
+              });
+              return fail(403, "FORBIDDEN", "error.forbidden");
+            }
+
+            const lockedTasks = await repos.tasks.lockByIdsForUpdate(
+              sortedTaskIds,
+            );
+            const lockedById = new Map<TaskPublicId, TaskRecord>(
+              lockedTasks.map((t) => [t.id, t]),
+            );
+
+            for (const id of sortedTaskIds) {
+              const task = lockedById.get(id);
+              if (!task || task.workspaceId !== project.workspaceId) {
+                await appendOutbox(repos, {
+                  workspaceId: project.workspaceId,
+                  projectId: project.id,
+                  eventType: "task.bulk_edit.denied",
+                  action: auditAction,
+                  outcome: "denied",
+                  actor,
+                  targetType: "project",
+                  targetId: project.id,
+                  reasonCode: "FORBIDDEN",
+                  payload: {
+                    projectId: project.id,
+                    bulkAction: action,
+                    requestedCount: taskIds.length,
+                  },
+                });
+                return fail(404, "NOT_FOUND", "error.notFound");
+              }
+              const effective = await resolveTaskEffectiveProject(repos, task);
+              if (!effective || effective.project.id !== project.id) {
+                await appendOutbox(repos, {
+                  workspaceId: project.workspaceId,
+                  projectId: project.id,
+                  eventType: "task.bulk_edit.denied",
+                  action: auditAction,
+                  outcome: "denied",
+                  actor,
+                  targetType: "project",
+                  targetId: project.id,
+                  reasonCode: "FORBIDDEN",
+                  payload: {
+                    projectId: project.id,
+                    bulkAction: action,
+                    requestedCount: taskIds.length,
+                  },
+                });
+                return fail(404, "NOT_FOUND", "error.notFound");
+              }
+            }
+
+            if (action === "setSection" && sectionId != null) {
+              const section = await repos.sections.findById(sectionId);
+              if (!section || section.projectId !== project.id) {
+                return fail(400, "VALIDATION_ERROR", "error.validation");
+              }
+            }
+
+            if (action === "setStatus" && statusId != null) {
+              const status = await repos.statuses.findById(statusId);
+              if (!status || status.projectId !== project.id) {
+                return fail(400, "VALIDATION_ERROR", "error.validation");
+              }
+            }
+
+            if (action === "setAssignee" && assigneeId != null) {
+              const membership = await repos.memberships.findByWorkspaceAndUser(
+                project.workspaceId,
+                assigneeId,
+              );
+              if (!membership) {
+                return fail(400, "VALIDATION_ERROR", "error.validation");
+              }
+            }
+
+            const doneStatusIds = new Set<StatusId>();
+            let fallbackOpenStatusId: StatusId | null = null;
+            if (action === "reopen") {
+              const statuses = await repos.statuses.listByProject(project.id);
+              const sortedStatuses = [...statuses].sort(
+                (a, b) => a.position - b.position,
+              );
+              for (const st of sortedStatuses) {
+                if (st.category === "done") {
+                  doneStatusIds.add(st.id);
+                } else if (fallbackOpenStatusId === null) {
+                  fallbackOpenStatusId = st.id;
+                }
+              }
+            }
+
+            const operationId = deps.idGenerator.next("opr");
+            const nowIso = deps.clock.now().toISOString();
+            let response: BulkTaskEditResponse;
+
+            if (action === "delete") {
+              const subtree = await lockDescendantSubtreeForBulkDeleteInTx(
+                repos,
+                sortedTaskIds,
+                lockedTasks,
+              );
+              if (!subtree) {
+                throw new StartLockOrderRetryError();
+              }
+
+              const requestedSet = new Set<TaskPublicId>(taskIds);
+              const deletedDescendantIds = Array.from(subtree.reachable).filter(
+                (id) => !requestedSet.has(id),
+              );
+              const allTargetIds = [...taskIds, ...deletedDescendantIds];
+              const deletedBatchId = deps.idGenerator.next("del");
+
+              const deletedCount = await repos.tasks.softDeleteSubtree(
+                allTargetIds,
+                nowIso,
+                deletedBatchId,
+              );
+              if (deletedCount !== allTargetIds.length) {
+                throw new Error(
+                  `Bulk delete affected count mismatch: expected ${allTargetIds.length}, got ${deletedCount}`,
+                );
+              }
+
+              const deletedTasks = allTargetIds.map((id) => ({
+                taskId: id,
+                taskVersion: (subtree.lockedSubtree.get(id)?.version ?? 0) + 1,
+              }));
+
+              await appendOutbox(repos, {
+                workspaceId: project.workspaceId,
+                projectId: project.id,
+                eventType: "task.bulk_deleted",
+                action: "task.bulk_delete",
+                outcome: "succeeded",
+                actor,
+                targetType: "project",
+                targetId: project.id,
+                reasonCode: null,
+                payload: {
+                  operationId,
+                  projectId: project.id,
+                  bulkAction: "delete",
+                  count: allTargetIds.length,
+                  taskIds,
+                  deletedDescendantIds,
+                  deletedBatchId,
+                  deletedTasks,
+                },
+              });
+
+              response = {
+                contractVersion: CONTRACT_VERSION,
+                operationId,
+                projectId: project.id,
+                action: "delete",
+                affectedCount: allTargetIds.length,
+                deletedTaskIds: [...taskIds],
+                deletedDescendantIds,
+                deletedBatchId,
+                ...(idempotencyKey !== null ? { idempotentReplay: false } : {}),
+              };
+            } else {
+              const updatedById = new Map<TaskPublicId, TaskRecord>();
+              const newlyAssignedIds: Array<{ id: TaskPublicId; version: number }> =
+                [];
+
+              for (const id of sortedTaskIds) {
+                const existing = lockedById.get(id)!;
+                let updateInput: Parameters<typeof repos.tasks.update>[1];
+                if (action === "complete") {
+                  updateInput = {
+                    completedAt: existing.completedAt ?? nowIso,
+                    updatedAt: nowIso,
+                  };
+                } else if (action === "reopen") {
+                  updateInput = {
+                    completedAt: null,
+                    ...(existing.statusId !== null &&
+                    doneStatusIds.has(existing.statusId)
+                      ? { statusId: fallbackOpenStatusId }
+                      : {}),
+                    updatedAt: nowIso,
+                  };
+                } else if (action === "setSection") {
+                  updateInput = {
+                    sectionId: sectionId ?? null,
+                    updatedAt: nowIso,
+                  };
+                } else if (action === "setStatus") {
+                  updateInput = {
+                    statusId: statusId ?? null,
+                    updatedAt: nowIso,
+                  };
+                } else {
+                  updateInput = {
+                    assigneeId: assigneeId ?? null,
+                    updatedAt: nowIso,
+                  };
+                }
+
+                const updated = await repos.tasks.update(existing.id, updateInput);
+                if (!updated) {
+                  throw new Error(
+                    `Bulk update failed for locked task ${existing.id}`,
+                  );
+                }
+                updatedById.set(updated.id, updated);
+                if (
+                  action === "setAssignee" &&
+                  updated.assigneeId &&
+                  updated.assigneeId !== existing.assigneeId &&
+                  updated.assigneeId !== actor.userId
+                ) {
+                  newlyAssignedIds.push({
+                    id: updated.id,
+                    version: updated.version,
+                  });
+                }
+              }
+
+              const orderedRecords = taskIds.map((id) => updatedById.get(id)!);
+              const [issueKeys, activeNamespace, assigneeNames, approvalStatuses] =
+                await Promise.all([
+                  repos.issueKeys.findByTaskIds(taskIds),
+                  repos.issueKeys.findNamespaceByProjectId(project.id),
+                  resolveAssigneeDisplayNames(repos, orderedRecords),
+                  repos.taskApprovals.latestStatusByTaskIds(
+                    project.workspaceId,
+                    taskIds,
+                  ),
+                ]);
+
+              const updatedDtos: TaskDto[] = orderedRecords.map((rec) =>
+                toTaskDto(
+                  rec,
+                  project.id,
+                  issueKeys.get(rec.id) ?? null,
+                  activeNamespace !== null,
+                  rec.assigneeId
+                    ? (assigneeNames.get(rec.assigneeId) ?? null)
+                    : undefined,
+                  approvalStatuses.get(rec.id),
+                ),
+              );
+
+              const changes: Record<string, unknown> =
+                action === "setSection"
+                  ? { sectionId: sectionId ?? null }
+                  : action === "setStatus"
+                    ? { statusId: statusId ?? null }
+                    : action === "setAssignee"
+                      ? { assigneeId: assigneeId ?? null }
+                      : action === "complete"
+                        ? { completed: true }
+                        : { completedAt: null };
+
+              const outboxEvent = await appendOutbox(repos, {
+                workspaceId: project.workspaceId,
+                projectId: project.id,
+                eventType: "task.bulk_updated",
+                action: "task.bulk_update",
+                outcome: "succeeded",
+                actor,
+                targetType: "project",
+                targetId: project.id,
+                reasonCode: null,
+                payload: {
+                  operationId,
+                  projectId: project.id,
+                  bulkAction: action,
+                  count: updatedDtos.length,
+                  taskIds,
+                  updatedTasks: updatedDtos.map((t) => ({
+                    taskId: t.id,
+                    taskVersion: t.version,
+                  })),
+                  changes,
+                },
+              });
+
+              if (action === "setAssignee" && assigneeId != null) {
+                for (const entry of newlyAssignedIds) {
+                  await enqueueEmailNotificationInTx(repos, deps, {
+                    workspaceId: project.workspaceId,
+                    projectId: project.id,
+                    recipientUserId: assigneeId,
+                    kind: "task_assigned",
+                    sourceEventId: outboxEvent.eventId,
+                    taskId: entry.id,
+                    taskVersion: entry.version,
+                  });
+                }
+              }
+
+              response = {
+                contractVersion: CONTRACT_VERSION,
+                operationId,
+                projectId: project.id,
+                action,
+                affectedCount: updatedDtos.length,
+                tasks: updatedDtos,
+                ...(idempotencyKey !== null ? { idempotentReplay: false } : {}),
+              };
+            }
+
+            if (idempotencyKey !== null) {
+              const inserted = await repos.idempotency.createIfAbsent({
+                actorUserId: actor.userId!,
+                operation: TASK_BULK_EDIT_OPERATION,
+                idempotencyKey,
+                requestFingerprint: fingerprint,
+                workspaceId: project.workspaceId,
+                projectId: project.id,
+                targetType: "bulk_task_operation",
+                targetId: operationId,
+                responseJson: JSON.stringify(response),
+                createdAt: nowIso,
+              });
+              if (!inserted) {
+                throw new IdempotencyRaceRollbackError();
+              }
+            }
+
+            return { ok: true, data: response };
+          });
+        } catch (error) {
+          if (
+            error instanceof IdempotencyRaceRollbackError ||
+            error instanceof StartLockOrderRetryError
+          ) {
+            continue;
+          }
+          throw error;
+        }
+      }
+
+      throw new Error("Bulk task edit retry budget exceeded");
+    },
+  };
+}
