@@ -364,6 +364,29 @@ function dayMatches(
   return domMatch && dowMatch;
 }
 
+function isRepeatedDstOccurrence(
+  cursorMs: number,
+  parts: ZonedDateTimeParts,
+  timeZone: string,
+): boolean {
+  for (const offsetMinutes of [60, 30]) {
+    const earlier = getZonedDateTimeParts(
+      new Date(cursorMs - offsetMinutes * MS_PER_MINUTE),
+      timeZone,
+    );
+    if (
+      earlier.year === parts.year &&
+      earlier.month === parts.month &&
+      earlier.day === parts.day &&
+      earlier.hour === parts.hour &&
+      earlier.minute === parts.minute
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Computes the next UTC `Date` strictly after `afterDate` matching `cronExpr`
  * in the given IANA `timeZone`.
@@ -411,21 +434,12 @@ export function computeNextCronFireAt(
       // expression would otherwise fire twice for the same local wall-clock
       // time (e.g. 01:30 EDT and 01:30 EST). Skip the second occurrence to
       // match `zonedWallTimeToUtc`'s "first occurrence" policy.
-      if (!parsed.hour.wildcard) {
-        const oneHourEarlier = getZonedDateTimeParts(
-          new Date(cursorMs - 60 * MS_PER_MINUTE),
-          timeZone,
-        );
-        if (
-          oneHourEarlier.year === parts.year &&
-          oneHourEarlier.month === parts.month &&
-          oneHourEarlier.day === parts.day &&
-          oneHourEarlier.hour === parts.hour &&
-          oneHourEarlier.minute === parts.minute
-        ) {
-          cursorMs += MS_PER_MINUTE;
-          continue;
-        }
+      if (
+        !parsed.hour.wildcard &&
+        isRepeatedDstOccurrence(cursorMs, parts, timeZone)
+      ) {
+        cursorMs += MS_PER_MINUTE;
+        continue;
       }
       return new Date(cursorMs);
     }
@@ -484,21 +498,12 @@ export function computeLatestCronFireAt(
       // expression would otherwise fire twice for the same local wall-clock
       // time (e.g. 01:30 EDT and 01:30 EST). Skip the second occurrence to
       // match `zonedWallTimeToUtc`'s "first occurrence" policy.
-      if (!parsed.hour.wildcard) {
-        const oneHourEarlier = getZonedDateTimeParts(
-          new Date(cursorMs - 60 * MS_PER_MINUTE),
-          timeZone,
-        );
-        if (
-          oneHourEarlier.year === parts.year &&
-          oneHourEarlier.month === parts.month &&
-          oneHourEarlier.day === parts.day &&
-          oneHourEarlier.hour === parts.hour &&
-          oneHourEarlier.minute === parts.minute
-        ) {
-          cursorMs += MS_PER_MINUTE;
-          continue;
-        }
+      if (
+        !parsed.hour.wildcard &&
+        isRepeatedDstOccurrence(cursorMs, parts, timeZone)
+      ) {
+        cursorMs -= MS_PER_MINUTE;
+        continue;
       }
       return new Date(cursorMs);
     }

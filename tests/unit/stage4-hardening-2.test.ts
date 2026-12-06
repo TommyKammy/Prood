@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { Window } from "happy-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  computeLatestCronFireAt,
   computeNextCronFireAt,
   parseCronExpression,
 } from "@prood/domain";
@@ -56,6 +57,28 @@ describe("Stage 4 Hardening Part 2 — Unit Verification", () => {
         "America/New_York",
       );
       expect(secondFire?.toISOString()).toBe("2026-11-02T06:30:00.000Z");
+
+      // Backward misfire recovery across the repeated 01:30 EST MUST skip the
+      // duplicate and return the first occurrence (05:30Z) without looping.
+      const latestAcrossFallback = computeLatestCronFireAt(
+        "30 1 * * *",
+        new Date("2026-11-01T06:35:00.000Z"),
+        new Date("2026-11-01T05:30:00.000Z"),
+        "America/New_York",
+      );
+      expect(latestAcrossFallback?.toISOString()).toBe(
+        "2026-11-01T05:30:00.000Z",
+      );
+
+      // When notBeforeDate is strictly after the first occurrence, the repeated
+      // 01:30 EST MUST NOT fire.
+      const latestAfterFirst = computeLatestCronFireAt(
+        "30 1 * * *",
+        new Date("2026-11-01T06:35:00.000Z"),
+        new Date("2026-11-01T05:31:00.000Z"),
+        "America/New_York",
+      );
+      expect(latestAfterFirst).toBeNull();
     });
 
     it("normalizes dayOfWeek 7/N Sunday-based steps identically to 0/N", () => {
