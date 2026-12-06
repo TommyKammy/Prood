@@ -1,81 +1,39 @@
 import type {
-  AttachmentDto,
-  DueChangeRequestDto,
   ProjectDto,
   RealtimeChangeEventDto,
-  TaskApprovalDto,
-  TaskDependencyDto,
-  TaskDependencyType,
   TaskDto,
 } from "@prood/contracts";
 import {
   isValidIsoTimestamp,
   type ProjectId,
   type StatusId,
-  type TaskApprovalId,
-  type TaskCommentId,
-  type TaskDependencyId,
   type TaskPublicId,
   type UserId,
 } from "@prood/domain";
-import { createTask, listProjectTasks } from "./api.js";
 import { createCopyControl } from "./clipboard.js";
 import { el, fieldGroup } from "./dom.js";
-import type { I18nInstance, MessageKey } from "./i18n/messages.js";
-import { isImeComposing } from "./ime.js";
+import type { MessageKey } from "./i18n/messages.js";
 import {
-  cancelTaskApproval,
   copyTask,
-  createDueChangeRequest,
-  createTaskDependency,
-  decideTaskApproval,
-  deleteAttachment,
   deleteTask,
-  deleteTaskComment,
-  deleteTaskDependency,
   getTask,
-  listDueChangeRequests,
-  listTaskApprovals,
-  listTaskAttachments,
-  listTaskDependencies,
   loadProjectMembersCached,
   moveTask,
-  requestTaskApproval,
   updateTask,
-  updateTaskComment,
-  uploadAttachment,
-  withdrawDueChangeRequest,
 } from "./task-api.js";
-import { getTheme } from "./theme.js";
+import { TaskPaneApprovalsSection } from "./task-pane/approvals-section.js";
+import { TaskPaneAttachmentsSection } from "./task-pane/attachments-section.js";
+import { TaskPaneCommentsSection } from "./task-pane/comments-section.js";
+import { TaskPaneDependenciesSection } from "./task-pane/dependencies-section.js";
+import { TaskPaneDueChangeSection } from "./task-pane/due-change-section.js";
+import { TaskPaneSubtasksSection } from "./task-pane/subtasks-section.js";
+import type {
+  TaskPaneOptions,
+  TaskPaneSectionHost,
+  TaskPaneState,
+} from "./task-pane/types.js";
 
-interface TaskTimelineHandle {
-  readonly element: HTMLElement;
-  refresh(): void;
-  setReadonly(readonly: boolean): void;
-  setTheme(theme: "light" | "dark"): void;
-  setLocale(locale: "en" | "ja"): void;
-  setAuthContext(next: {
-    currentUserId?: UserId | null;
-    isWorkspaceAdmin?: boolean;
-    readonly?: boolean;
-  }): void;
-  hasDraft(): boolean;
-  destroy(): void;
-}
-
-async function loadTaskTimelineFeature() {
-  return import("@prood/feature-task-timeline/browser");
-}
-
-/** Pure draft/version state used by the SSE and conflict unit tests. */
-export interface TaskPaneState {
-  task: TaskDto;
-  baseVersion: number;
-  isDirty: boolean;
-  remoteUpdate: boolean;
-  deleted: boolean;
-  conflictCurrentVersion: number | null;
-}
+export type { TaskPaneOptions, TaskPaneState } from "./task-pane/types.js";
 
 export function initialTaskPaneState(task: TaskDto): TaskPaneState {
   return {
@@ -94,12 +52,6 @@ function eventTargetsTask(
 ): boolean {
   const targetId = event.taskId ?? event.task?.id;
   return targetId !== undefined && targetId === taskId;
-}
-
-function idempotencyKey(): string | undefined {
-  return typeof globalThis.crypto?.randomUUID === "function"
-    ? globalThis.crypto.randomUUID()
-    : undefined;
 }
 
 function isNewerTaskSnapshot(candidate: TaskDto, current: TaskDto): boolean {
@@ -149,24 +101,6 @@ export function applyTaskPaneConflictState(
   return { ...state, conflictCurrentVersion: currentVersion };
 }
 
-export interface TaskPaneOptions {
-  taskId: TaskPublicId;
-  project: ProjectDto;
-  projects: ProjectDto[];
-  getProjects?: () => ProjectDto[];
-  getTasks?: () => readonly TaskDto[];
-  i18n: I18nInstance;
-  canWrite: boolean;
-  currentUserId?: UserId | null;
-  isWorkspaceAdmin?: boolean;
-  onClose: () => void;
-  onTaskSaved: (task: TaskDto, moved?: boolean) => void;
-  onTaskDeleted: (taskId: TaskPublicId) => void;
-  onOpenTask: (taskId: TaskPublicId) => void;
-  onCopyCreated: (task: TaskDto) => void;
-  onSubtaskCreated: (task: TaskDto) => void;
-}
-
 interface PaneFields {
   title: HTMLInputElement;
   description: HTMLTextAreaElement;
@@ -180,7 +114,10 @@ interface PaneFields {
 export class TaskPaneController {
   readonly element: HTMLElement;
   private readonly opts: TaskPaneOptions;
-  private readonly t: (key: MessageKey, params?: Record<string, string | number>) => string;
+  private readonly t: (
+    key: MessageKey,
+    params?: Record<string, string | number>,
+  ) => string;
   private project: ProjectDto;
   private canWrite: boolean;
   private state: TaskPaneState | null = null;
@@ -199,59 +136,15 @@ export class TaskPaneController {
   private saving = false;
   private moving = false;
   private reloading = false;
-  private subtasks: TaskDto[] = [];
-  private subtasksLoaded = false;
-  private subtasksSeq = 0;
-  private subtaskTitleDraft = "";
-  private creatingSubtask = false;
-  private attachments: AttachmentDto[] = [];
-  private attachmentsLoaded = false;
-  private attachmentsSeq = 0;
-  private uploadingAttachment = false;
-  private attachmentNotice = "";
-  private attachmentError = "";
-  private depBlockers: TaskDependencyDto[] = [];
-  private depBlocking: TaskDependencyDto[] = [];
-  private depsLoaded = false;
-  private depsSeq = 0;
-  private depError = "";
-  private addingDep = false;
-  private commentError = "";
-  private commentNotice = "";
-  private editingCommentId: TaskCommentId | null = null;
-  private editingCommentVersion: number | null = null;
-  private editingCommentOriginalBody = "";
-  private commentEditDraft = "";
-  private deletingCommentId: TaskCommentId | null = null;
-  private deletingCommentVersion: number | null = null;
-  private commentBusyId: TaskCommentId | null = null;
-  private taskTimeline: TaskTimelineHandle | null = null;
-  private taskTimelineLoading = false;
-  private taskTimelineLoadError = "";
-  private taskTimelineDraftPresent = false;
-  private themeObserver: MutationObserver | null = null;
-  private approvals: TaskApprovalDto[] = [];
-  private approvalsLoaded = false;
-  private approvalsSeq = 0;
-  private approvalError = "";
-  private approvalNotice = "";
-  private approvalApproverDraft = "";
-  private approvalNoteDraft = "";
-  private approvalDecisionNotes = new Map<TaskApprovalId, string>();
-  private approvalRequesting = false;
-  private approvalBusyId: TaskApprovalId | null = null;
-  private dueChangeRequests: DueChangeRequestDto[] = [];
-  private dueChangeLoaded = false;
-  private dueChangeSeq = 0;
-  private dueChangeFormOpen = false;
-  private dueChangeDateDraft = "";
-  private dueChangeSubmitting = false;
-  private dueChangeWithdrawingId: string | null = null;
-  private dueChangeError = "";
-  private dueChangePollTimer: ReturnType<typeof setTimeout> | null = null;
-  private dueChangeSyncedAppliedOpId: string | null = null;
   private deleteArmed = false;
   private destroyed = false;
+
+  private readonly dependenciesSection: TaskPaneDependenciesSection;
+  private readonly attachmentsSection: TaskPaneAttachmentsSection;
+  private readonly commentsSection: TaskPaneCommentsSection;
+  private readonly approvalsSection: TaskPaneApprovalsSection;
+  private readonly dueChangeSection: TaskPaneDueChangeSection;
+  private readonly subtasksSection: TaskPaneSubtasksSection;
 
   constructor(options: TaskPaneOptions) {
     this.opts = options;
@@ -265,39 +158,53 @@ export class TaskPaneController {
         "aria-label": this.t("taskPane.label"),
       },
     });
+    const host: TaskPaneSectionHost = {
+      element: this.element,
+      opts: this.opts,
+      t: this.t,
+      getProject: () => this.project,
+      getState: () => this.state,
+      canWrite: () => this.canWrite,
+      isDeleted: () => this.deleted,
+      isDestroyed: () => this.destroyed,
+      isDraftDirty: () => this.draftDirty,
+      isSaving: () => this.saving,
+      setError: (message) => {
+        this.error = message;
+      },
+      setNotice: (message) => {
+        this.notice = message;
+      },
+      renderBanners: () => this.renderBanners(),
+      refreshTimeline: () => this.commentsSection.refresh(),
+      syncFromServer: () => this.syncFromServer(),
+    };
+    this.dependenciesSection = new TaskPaneDependenciesSection(host);
+    this.attachmentsSection = new TaskPaneAttachmentsSection(host);
+    this.commentsSection = new TaskPaneCommentsSection(host);
+    this.approvalsSection = new TaskPaneApprovalsSection(host);
+    this.dueChangeSection = new TaskPaneDueChangeSection(host);
+    this.subtasksSection = new TaskPaneSubtasksSection(host);
+
     this.renderLoading();
     void this.load();
   }
 
   destroy(): void {
     this.destroyed = true;
-    this.clearDueChangePoll();
+    this.dueChangeSection.destroy();
     this.pendingRealtimeEvents = [];
     this.pendingSyncAfterLoad = false;
-    this.themeObserver?.disconnect();
-    this.themeObserver = null;
-    this.taskTimeline?.destroy();
-    this.taskTimeline = null;
+    this.commentsSection.destroy();
     this.element.remove();
   }
 
   hasUnsavedChanges(): boolean {
-    const hasCommentEdit =
-      this.editingCommentId !== null &&
-      this.commentEditDraft !== this.editingCommentOriginalBody;
-    const hasDecisionNote = Array.from(
-      this.approvalDecisionNotes.values(),
-    ).some((note) => note.trim() !== "");
     return (
       this.draftDirty ||
-      this.subtaskTitleDraft.trim() !== "" ||
-      this.creatingSubtask ||
-      this.taskTimelineDraftPresent ||
-      (this.taskTimeline?.hasDraft() ?? false) ||
-      hasCommentEdit ||
-      this.approvalNoteDraft.trim() !== "" ||
-      this.approvalApproverDraft !== "" ||
-      hasDecisionNote
+      this.subtasksSection.hasUnsavedChanges() ||
+      this.commentsSection.hasUnsavedChanges() ||
+      this.approvalsSection.hasUnsavedChanges()
     );
   }
 
@@ -337,13 +244,13 @@ export class TaskPaneController {
     }
     const subtasksTriggered = this.applyReconciledTask(res.data.task);
     if (!subtasksTriggered && !this.destroyed && !this.deleted) {
-      void this.loadSubtasks();
+      void this.subtasksSection.load();
     }
     if (!this.destroyed && !this.deleted) {
-      void this.loadDependencies();
-      void this.loadApprovals();
-      void this.loadDueChangeRequests();
-      this.refreshTimeline();
+      void this.dependenciesSection.load();
+      void this.approvalsSection.load();
+      void this.dueChangeSection.load();
+      this.commentsSection.refresh();
     }
   }
 
@@ -366,25 +273,8 @@ export class TaskPaneController {
       !this.deleted &&
       task.effectiveProjectId === this.project.id
     ) {
-      this.applySubtasksFromList(projectTasks);
+      this.subtasksSection.applyFromList(projectTasks);
     }
-  }
-
-  private applySubtasksFromList(tasks: readonly TaskDto[]): void {
-    this.subtasksSeq += 1;
-    this.subtasksLoaded = true;
-    this.subtasks = tasks
-      .filter((item) => item.parentTaskId === this.opts.taskId)
-      .sort((a, b) =>
-        a.sortOrder === b.sortOrder
-          ? a.id < b.id
-            ? -1
-            : 1
-          : a.sortOrder < b.sortOrder
-            ? -1
-            : 1,
-      );
-    this.renderSubtasks();
   }
 
   private recordObservedTask(task: TaskDto): void {
@@ -449,7 +339,7 @@ export class TaskPaneController {
     this.conflictVersion = null;
     this.renderForm();
     if (bound.changed) {
-      void this.loadSubtasks();
+      void this.subtasksSection.load();
       return true;
     }
     return false;
@@ -483,7 +373,10 @@ export class TaskPaneController {
     });
   }
 
-  private rebindProject(effectiveProjectId: ProjectId): { ok: boolean; changed: boolean } {
+  private rebindProject(effectiveProjectId: ProjectId): {
+    ok: boolean;
+    changed: boolean;
+  } {
     const target = this.getAvailableProjects().find(
       (project) => project.id === effectiveProjectId,
     );
@@ -496,13 +389,9 @@ export class TaskPaneController {
     const changed = target.id !== this.project.id;
     this.project = target;
     this.canWrite = target.myRole !== "viewer";
-    this.taskTimeline?.setAuthContext({
-      readonly: !this.canWrite || this.deleted,
-    });
+    this.commentsSection.syncAuthContext();
     if (changed) {
-      this.subtasksSeq += 1;
-      this.subtasks = [];
-      this.subtasksLoaded = false;
+      this.subtasksSection.resetForProjectChange();
     }
     return { ok: true, changed };
   }
@@ -519,11 +408,11 @@ export class TaskPaneController {
     const collaborationTaskId = event.taskId ?? event.task?.id;
     if (collaborationTaskId === this.opts.taskId) {
       if (event.eventType.startsWith("task.approval.")) {
-        void this.loadApprovals();
-        void this.loadDueChangeRequests();
+        void this.approvalsSection.load();
+        void this.dueChangeSection.load();
       }
       if (event.eventType === "task.updated") {
-        void this.loadDueChangeRequests();
+        void this.dueChangeSection.load();
       }
       if (
         event.eventType === "task.updated" ||
@@ -533,38 +422,27 @@ export class TaskPaneController {
         event.eventType.startsWith("task.comment.") ||
         event.eventType.startsWith("task.approval.")
       ) {
-        this.refreshTimeline();
+        this.commentsSection.refresh();
       }
     }
     if (
       event.eventType === "task.dependency.created" ||
       event.eventType === "task.dependency.deleted"
     ) {
-      void this.loadDependencies();
+      void this.dependenciesSection.load();
       return;
     }
     const eventTaskId = event.taskId ?? event.task?.id;
-    const hasDeps =
-      this.depBlockers.length > 0 || this.depBlocking.length > 0;
     if (
       eventTaskId !== undefined &&
       eventTaskId !== this.opts.taskId &&
-      hasDeps &&
+      this.dependenciesSection.hasDeps() &&
       (event.eventType === "task.deleted" ||
         event.eventType === "task.removed" ||
         event.eventType === "task.moved" ||
-        this.depBlockers.some(
-          (dep) =>
-            dep.blockerTaskId === eventTaskId ||
-            dep.blockedTaskId === eventTaskId,
-        ) ||
-        this.depBlocking.some(
-          (dep) =>
-            dep.blockerTaskId === eventTaskId ||
-            dep.blockedTaskId === eventTaskId,
-        ))
+        this.dependenciesSection.mentionsTask(eventTaskId))
     ) {
-      void this.loadDependencies();
+      void this.dependenciesSection.load();
     }
     if (
       event.eventType === "task.deleted" &&
@@ -591,9 +469,9 @@ export class TaskPaneController {
       eventTaskId !== this.opts.taskId &&
       (event.task?.parentTaskId === this.opts.taskId ||
         (eventTaskId !== undefined &&
-          this.subtasks.some((subtask) => subtask.id === eventTaskId)))
+          this.subtasksSection.hasSubtask(eventTaskId)))
     ) {
-      void this.loadSubtasks();
+      void this.subtasksSection.load();
     }
     if (
       event.eventType === "task.removed" &&
@@ -652,7 +530,7 @@ export class TaskPaneController {
       }
       this.renderForm();
       if (bound.changed) {
-        void this.loadSubtasks();
+        void this.subtasksSection.load();
       }
     } else {
       this.renderBanners();
@@ -665,7 +543,10 @@ export class TaskPaneController {
     if (!res.ok) {
       this.pendingRealtimeEvents = [];
       this.pendingSyncAfterLoad = false;
-      this.error = res.code === "NOT_FOUND" ? this.t("error.notFound") : this.t("taskPane.loadError");
+      this.error =
+        res.code === "NOT_FOUND"
+          ? this.t("error.notFound")
+          : this.t("taskPane.loadError");
       this.renderError();
       return;
     }
@@ -681,12 +562,12 @@ export class TaskPaneController {
     this.recordObservedTask(res.data.task);
     this.state = initialTaskPaneState(res.data.task);
     this.renderForm();
-    void this.loadSubtasks();
-    void this.loadAttachments();
-    void this.loadDependencies();
-    void this.loadApprovals();
-    void this.loadDueChangeRequests();
-    void this.mountTimeline();
+    void this.subtasksSection.load();
+    void this.attachmentsSection.load();
+    void this.dependenciesSection.load();
+    void this.approvalsSection.load();
+    void this.dueChangeSection.load();
+    void this.commentsSection.mount();
     const queued = this.pendingRealtimeEvents;
     this.pendingRealtimeEvents = [];
     for (const event of queued) {
@@ -698,22 +579,6 @@ export class TaskPaneController {
     if (needsSync && !this.destroyed && !this.deleted) {
       void this.syncFromServer();
     }
-  }
-
-  private async loadSubtasks(): Promise<void> {
-    if (!this.state) return;
-    const seq = ++this.subtasksSeq;
-    const projectId = this.project.id;
-    const res = await listProjectTasks(projectId);
-    if (
-      this.destroyed ||
-      !this.state ||
-      seq !== this.subtasksSeq ||
-      this.project.id !== projectId
-    ) {
-      return;
-    }
-    this.applySubtasksFromList(res.ok ? res.data.tasks : []);
   }
 
   private async populateAssignees(): Promise<void> {
@@ -816,7 +681,9 @@ export class TaskPaneController {
       cls: "prood-task-pane-banner",
       attrs: {
         "data-task-pane-banner": attr,
-        ...(attr === "remote" ? { "data-task-pane-remote-update": "true" } : {}),
+        ...(attr === "remote"
+          ? { "data-task-pane-remote-update": "true" }
+          : {}),
       },
       text,
     });
@@ -860,11 +727,7 @@ export class TaskPaneController {
       banners.push(this.banner("conflict-reload", "", true));
     } else if (!this.deleted && this.remoteUpdate) {
       banners.push(
-        this.banner(
-          "remote",
-          this.t("taskPane.remoteUpdate"),
-          true,
-        ),
+        this.banner("remote", this.t("taskPane.remoteUpdate"), true),
       );
     }
     if (this.notice) {
@@ -992,7 +855,15 @@ export class TaskPaneController {
       attrs: { "data-task-pane-completed-at": true },
     });
 
-    this.fields = { title, description, status, assignee, start, due, completedAt };
+    this.fields = {
+      title,
+      description,
+      status,
+      assignee,
+      start,
+      due,
+      completedAt,
+    };
     for (const control of [
       title,
       description,
@@ -1116,7 +987,7 @@ export class TaskPaneController {
     });
     const subtaskForm =
       this.canWrite && !this.deleted
-        ? this.renderSubtaskForm()
+        ? this.subtasksSection.renderForm()
         : null;
 
     const attachmentList = el("div", {
@@ -1299,1705 +1170,15 @@ export class TaskPaneController {
       ...formNodes.filter((node): node is Node => node !== null),
     );
     this.renderBanners();
-    this.renderDependencies();
-    this.renderSubtasks();
-    this.renderAttachments();
-    this.renderAttachmentUploadSlot();
-    this.renderApprovals();
-    this.renderDueChangeRequests();
-    this.renderCommentActionsHost();
-    this.attachTimelineSlot();
+    this.dependenciesSection.render();
+    this.subtasksSection.render();
+    this.attachmentsSection.render();
+    this.attachmentsSection.renderUploadSlot();
+    this.approvalsSection.render();
+    this.dueChangeSection.render();
+    this.commentsSection.renderActionsHost();
+    this.commentsSection.attachSlot();
     void this.populateAssignees();
-  }
-
-  private async loadDependencies(): Promise<void> {
-    if (this.destroyed || this.deleted) return;
-    const seq = ++this.depsSeq;
-    const res = await listTaskDependencies(this.opts.taskId);
-    if (this.destroyed || seq !== this.depsSeq) return;
-    if (!res.ok) {
-      this.depsLoaded = true;
-      this.renderDependencies();
-      return;
-    }
-    this.depsLoaded = true;
-    this.depBlockers = res.data.blockers;
-    this.depBlocking = res.data.blocking;
-    this.renderDependencies();
-  }
-
-  private renderDependencies(): void {
-    if (typeof document === "undefined") return;
-    const host = this.element.querySelector("[data-task-pane-deps]");
-    if (!host) return;
-    const nodes: Array<Node | null> = [];
-    if (this.depError) {
-      nodes.push(
-        el("p", {
-          cls: "prood-error",
-          attrs: { role: "alert", "data-task-pane-dep-error": true },
-          text: this.depError,
-        }),
-      );
-    }
-    const renderDepList = (
-      label: string,
-      items: readonly TaskDependencyDto[],
-      kind: "blocker" | "blocked",
-    ) => {
-      if (items.length === 0) return;
-      nodes.push(el("p", { cls: "prood-count", text: label }));
-      const list = el("ul", { cls: "prood-dep-list" });
-      for (const dep of items) {
-        const otherId = kind === "blocker" ? dep.blockerTaskId : dep.blockedTaskId;
-        const otherKey =
-          kind === "blocker" ? dep.blockerIssueKey : dep.blockedIssueKey;
-        const otherTitle =
-          kind === "blocker" ? dep.blockerTitle : dep.blockedTitle;
-        const text = otherKey
-          ? `${otherKey} ${otherTitle ?? otherId}`
-          : (otherTitle ?? otherId);
-        const li = el(
-          "li",
-          { cls: "prood-dep-item", attrs: { "data-task-pane-dep-id": dep.id } },
-          el("button", {
-            type: "button",
-            cls: "prood-link-btn",
-            text,
-            on: { click: () => this.opts.onOpenTask(otherId) },
-          }),
-          this.canWrite && !this.deleted
-            ? el("button", {
-                type: "button",
-                cls: "prood-btn-secondary prood-btn-compact",
-                attrs: {
-                  "data-task-pane-dep-remove": dep.id,
-                  "aria-label": this.t("taskPane.removeDependency"),
-                },
-                text: "×",
-                on: {
-                  click: () => void this.handleRemoveDependency(dep.id),
-                },
-              })
-            : null,
-        );
-        list.append(li);
-      }
-      nodes.push(list);
-    };
-
-    if (this.depsLoaded && this.depBlockers.length === 0 && this.depBlocking.length === 0) {
-      nodes.push(el("p", { cls: "prood-count", text: this.t("taskPane.noDependencies") }));
-    } else {
-      renderDepList(this.t("taskPane.blockedBy"), this.depBlockers, "blocker");
-      renderDepList(this.t("taskPane.blocks"), this.depBlocking, "blocked");
-    }
-
-    if (this.canWrite && !this.deleted) {
-      const candidates = (this.opts.getTasks?.() ?? []).filter(
-        (candidate) => candidate.id !== this.opts.taskId,
-      );
-      if (candidates.length > 0) {
-        const typeSelect = el(
-          "select",
-          {
-            cls: "prood-select",
-            attrs: { "data-task-pane-dep-type": true },
-          },
-          el("option", { val: "blocked_by", text: this.t("taskPane.blockedBy") }),
-          el("option", { val: "blocks", text: this.t("taskPane.blocks") }),
-        );
-        const targetSelect = el(
-          "select",
-          {
-            cls: "prood-select",
-            attrs: {
-              "data-task-pane-dep-target": true,
-              "aria-label": this.t("taskPane.dependencyTarget"),
-            },
-          },
-          ...candidates.map((candidate) =>
-            el("option", {
-              val: candidate.id,
-              text: candidate.issueKey
-                ? `${candidate.issueKey} ${candidate.title}`
-                : candidate.title,
-            }),
-          ),
-        );
-        const addBtn = el("button", {
-          type: "button",
-          cls: "prood-btn-secondary prood-btn-compact",
-          disabled: this.addingDep,
-          attrs: { "data-task-pane-dep-add": true },
-          text: this.t("taskPane.addDependency"),
-          on: {
-            click: () => {
-              const targetTaskId = targetSelect.value as TaskPublicId;
-              const type = typeSelect.value as TaskDependencyType;
-              if (targetTaskId) {
-                void this.handleAddDependency(targetTaskId, type);
-              }
-            },
-          },
-        });
-        nodes.push(
-          el("div", { cls: "prood-dep-add-row" }, typeSelect, targetSelect, addBtn),
-        );
-      }
-    }
-
-    host.replaceChildren(...nodes.filter((n): n is Node => n !== null));
-  }
-
-  private async handleAddDependency(
-    targetTaskId: TaskPublicId,
-    type: TaskDependencyType,
-  ): Promise<void> {
-    if (!this.canWrite || this.deleted || this.addingDep) return;
-    this.addingDep = true;
-    this.depError = "";
-    this.renderDependencies();
-    const res = await createTaskDependency(this.opts.taskId, {
-      targetTaskId,
-      type,
-    });
-    this.addingDep = false;
-    if (this.destroyed) return;
-    if (!res.ok) {
-      const translated = this.t(res.messageKey as MessageKey);
-      this.depError =
-        translated === res.messageKey ? this.t("error.generic") : translated;
-      this.renderDependencies();
-      return;
-    }
-    await this.loadDependencies();
-  }
-
-  private async handleRemoveDependency(
-    dependencyId: TaskDependencyId,
-  ): Promise<void> {
-    if (!this.canWrite || this.deleted) return;
-    this.depError = "";
-    const res = await deleteTaskDependency(this.opts.taskId, dependencyId);
-    if (this.destroyed) return;
-    if (!res.ok) {
-      this.depError = this.t("error.generic");
-      this.renderDependencies();
-      return;
-    }
-    await this.loadDependencies();
-  }
-
-  private async loadAttachments(): Promise<void> {
-    if (!this.state) return;
-    const seq = ++this.attachmentsSeq;
-    const res = await listTaskAttachments(this.opts.taskId);
-    if (this.destroyed || !this.state || seq !== this.attachmentsSeq) {
-      return;
-    }
-    if (res.ok) {
-      this.attachmentsLoaded = true;
-      this.attachments = res.data.attachments;
-    } else if (!this.attachmentsLoaded) {
-      this.attachmentsLoaded = true;
-      this.attachments = [];
-    }
-    this.renderAttachments();
-  }
-
-  private renderAttachmentUploadSlot(): void {
-    if (typeof document === "undefined") return;
-    const host = this.element.querySelector("[data-task-pane-attachment-upload]");
-    if (!host) return;
-    if (!this.canWrite || this.deleted) {
-      host.replaceChildren();
-      return;
-    }
-    const fileInput = el("input", {
-      type: "file",
-      disabled: this.uploadingAttachment || this.deleted,
-      attrs: {
-        "data-task-pane-attachment-input": true,
-        "aria-label": this.t("taskPane.uploadAttachment"),
-      },
-    });
-    fileInput.addEventListener("change", () => {
-      const file = fileInput.files?.[0];
-      if (!file) return;
-      fileInput.value = "";
-      void this.handleAttachmentUpload(file);
-    });
-    host.replaceChildren(
-      el(
-        "div",
-        { cls: "prood-attachment-upload" },
-        fileInput,
-        this.uploadingAttachment
-          ? el("span", { cls: "prood-count", text: this.t("taskPane.uploadingAttachment") })
-          : null,
-      ),
-    );
-  }
-
-  private async handleAttachmentUpload(file: File): Promise<void> {
-    if (!this.state || this.uploadingAttachment || !this.canWrite || this.deleted) {
-      return;
-    }
-    this.uploadingAttachment = true;
-    this.attachmentError = "";
-    this.attachmentNotice = "";
-    this.renderAttachments();
-    this.renderAttachmentUploadSlot();
-
-    const idempotencyKey =
-      typeof globalThis.crypto?.randomUUID === "function"
-        ? globalThis.crypto.randomUUID()
-        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-
-    const res = await uploadAttachment({
-      workspaceId: this.state.task.workspaceId,
-      ownerType: "task",
-      ownerId: this.state.task.id,
-      file,
-      idempotencyKey,
-    });
-    if (this.destroyed) return;
-    this.uploadingAttachment = false;
-    if (!res.ok) {
-      this.attachmentError =
-        res.code === "UNSUPPORTED_MEDIA_TYPE"
-          ? this.t("taskPane.attachmentUnsupported")
-          : res.code === "PAYLOAD_TOO_LARGE"
-            ? this.t("taskPane.attachmentTooLarge")
-            : this.t("taskPane.attachmentError");
-      this.renderAttachments();
-      this.renderAttachmentUploadSlot();
-      return;
-    }
-    // Invalidate any earlier in-flight initial list GET so a stale snapshot
-    // cannot overwrite the newly uploaded attachment, then reconcile with server.
-    this.attachmentsSeq += 1;
-    this.attachmentNotice = this.t("taskPane.attachmentUploaded");
-    this.attachmentsLoaded = true;
-    this.attachments = [
-      ...this.attachments.filter((item) => item.id !== res.data.attachment.id),
-      res.data.attachment,
-    ];
-    this.renderAttachments();
-    this.renderAttachmentUploadSlot();
-    void this.loadAttachments();
-  }
-
-  private async handleAttachmentDelete(attachment: AttachmentDto): Promise<void> {
-    if (!this.canWrite || this.deleted) return;
-    this.attachmentError = "";
-    this.attachmentNotice = "";
-    const idempotencyKey =
-      typeof globalThis.crypto?.randomUUID === "function"
-        ? globalThis.crypto.randomUUID()
-        : undefined;
-    const res = await deleteAttachment(
-      attachment.id,
-      attachment.version,
-      idempotencyKey,
-    );
-    if (this.destroyed) return;
-    if (!res.ok) {
-      this.attachmentError = this.t("taskPane.attachmentError");
-      this.renderAttachments();
-      return;
-    }
-    this.attachmentsSeq += 1;
-    this.attachmentNotice = this.t("taskPane.attachmentDeleted");
-    this.attachments = this.attachments.filter((item) => item.id !== attachment.id);
-    this.renderAttachments();
-    void this.loadAttachments();
-  }
-
-  private renderAttachments(): void {
-    if (typeof document === "undefined") return;
-    const host = this.element.querySelector("[data-task-pane-attachments]");
-    if (!host) return;
-    const children: Array<Node | null> = [];
-    if (this.attachmentNotice) {
-      children.push(
-        el("p", {
-          cls: "prood-notice",
-          attrs: { "data-task-pane-attachment-notice": true },
-          text: this.attachmentNotice,
-        }),
-      );
-    }
-    if (this.attachmentError) {
-      children.push(
-        el("p", {
-          cls: "prood-error",
-          attrs: { role: "alert", "data-task-pane-attachment-error": true },
-          text: this.attachmentError,
-        }),
-      );
-    }
-    if (!this.attachmentsLoaded) {
-      host.replaceChildren(...children.filter((n): n is Node => n !== null));
-      return;
-    }
-    if (this.attachments.length === 0) {
-      children.push(
-        el("p", { cls: "prood-count", text: this.t("taskPane.attachmentsEmpty") }),
-      );
-      host.replaceChildren(...children.filter((n): n is Node => n !== null));
-      return;
-    }
-    for (const attachment of this.attachments) {
-      const thumb = attachment.isInlineImage
-        ? el("img", {
-            cls: "prood-attachment-thumb",
-            attrs: {
-              src: attachment.url,
-              alt: attachment.filename,
-              loading: "lazy",
-              "data-attachment-image": attachment.id,
-            },
-          })
-        : null;
-      const downloadLink = el("a", {
-        cls: "prood-btn-secondary prood-btn-compact",
-        attrs: {
-          href: attachment.url,
-          download: attachment.filename,
-          "data-attachment-download": attachment.id,
-        },
-        text: this.t("taskPane.attachmentDownload"),
-      });
-      const removeButton =
-        this.canWrite && !this.deleted
-          ? el("button", {
-              type: "button",
-              cls: "prood-btn-danger prood-btn-compact",
-              attrs: { "data-attachment-delete": attachment.id },
-              text: this.t("taskPane.attachmentDelete"),
-              on: { click: () => void this.handleAttachmentDelete(attachment) },
-            })
-          : null;
-      children.push(
-        el(
-          "div",
-          {
-            cls: "prood-attachment-item",
-            attrs: { "data-attachment-id": attachment.id },
-          },
-          thumb,
-          el(
-            "div",
-            { cls: "prood-attachment-meta" },
-            el("span", {
-              cls: "prood-attachment-name",
-              text: attachment.filename,
-            }),
-            el(
-              "div",
-              { cls: "prood-attachment-actions" },
-              downloadLink,
-              removeButton,
-            ),
-          ),
-        ),
-      );
-    }
-    host.replaceChildren(...children.filter((n): n is Node => n !== null));
-  }
-
-  private formatDateTime(value: string): string {
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return value;
-    try {
-      return this.opts.i18n.formatDate(date, {
-        dateStyle: "medium",
-        timeStyle: "short",
-      });
-    } catch {
-      return value;
-    }
-  }
-
-  private async mountTimeline(): Promise<void> {
-    if (
-      this.destroyed ||
-      this.deleted ||
-      !this.state ||
-      this.taskTimeline !== null ||
-      this.taskTimelineLoading
-    ) {
-      return;
-    }
-    this.taskTimelineLoading = true;
-    this.taskTimelineLoadError = "";
-    this.attachTimelineSlot();
-    try {
-      const mod = await loadTaskTimelineFeature();
-      if (this.destroyed || this.deleted || !this.state) {
-        return;
-      }
-      const viewerKey = this.opts.currentUserId ?? "session";
-      this.taskTimeline = mod.createTaskTimelineView({
-        workspaceId: this.project.workspaceId,
-        taskId: this.opts.taskId,
-        viewerKey,
-        ...(this.opts.currentUserId !== undefined
-          ? { currentUserId: this.opts.currentUserId }
-          : {}),
-        ...(this.opts.isWorkspaceAdmin !== undefined
-          ? { isWorkspaceAdmin: this.opts.isWorkspaceAdmin }
-          : {}),
-        readonly: !this.canWrite || this.deleted,
-        locale: this.opts.i18n.getLocale(),
-        theme: getTheme(),
-        t: (key, params) => this.t(key as MessageKey, params),
-        onEditComment: ({ commentId, expectedVersion, body }) => {
-          this.openCommentEditPanel(commentId, expectedVersion, body);
-        },
-        onDeleteComment: ({ commentId, expectedVersion }) => {
-          this.openCommentDeletePanel(commentId, expectedVersion);
-        },
-        onDraftStateChange: ({ hasDraft, frozen }) => {
-          this.taskTimelineDraftPresent = hasDraft || frozen;
-        },
-      });
-      this.ensureThemeObserver();
-      this.attachTimelineSlot();
-    } catch {
-      if (this.destroyed) return;
-      this.taskTimelineLoadError = this.t("taskPane.timelineLoadError");
-      this.attachTimelineSlot();
-    } finally {
-      this.taskTimelineLoading = false;
-    }
-  }
-
-  private ensureThemeObserver(): void {
-    if (
-      this.themeObserver ||
-      typeof document === "undefined" ||
-      typeof MutationObserver === "undefined" ||
-      !document.documentElement
-    ) {
-      return;
-    }
-    this.themeObserver = new MutationObserver(() => {
-      if (this.destroyed) return;
-      this.taskTimeline?.setTheme(getTheme());
-      const docLang = document.documentElement.lang?.toLowerCase() ?? "";
-      this.taskTimeline?.setLocale(docLang.startsWith("ja") ? "ja" : "en");
-    });
-    this.themeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-theme", "lang"],
-    });
-  }
-
-  private refreshTimeline(): void {
-    if (this.destroyed || this.deleted) return;
-    if (this.taskTimeline) {
-      this.taskTimeline.refresh();
-    } else if (this.state && !this.taskTimelineLoading) {
-      void this.mountTimeline();
-    }
-  }
-
-  private attachTimelineSlot(): void {
-    if (typeof document === "undefined") return;
-    const slot = this.element.querySelector("[data-task-pane-timeline-slot]");
-    if (!slot) return;
-    if (this.taskTimeline) {
-      this.taskTimeline.setAuthContext({
-        readonly: !this.canWrite || this.deleted,
-      });
-      if (this.taskTimeline.element.parentNode !== slot) {
-        slot.replaceChildren(this.taskTimeline.element);
-      }
-      return;
-    }
-    if (this.taskTimelineLoadError) {
-      slot.replaceChildren(
-        el("p", {
-          cls: "prood-error",
-          attrs: { role: "alert", "data-task-pane-comments-error": true },
-          text: this.taskTimelineLoadError,
-        }),
-      );
-      return;
-    }
-    slot.replaceChildren(
-      el("p", { cls: "prood-count", text: this.t("auth.loading") }),
-    );
-  }
-
-  private openCommentEditPanel(
-    commentId: TaskCommentId,
-    expectedVersion: number,
-    body: string,
-  ): void {
-    if (!this.canWrite || this.deleted) return;
-    this.deletingCommentId = null;
-    this.deletingCommentVersion = null;
-    this.editingCommentId = commentId;
-    this.editingCommentVersion = expectedVersion;
-    this.editingCommentOriginalBody = body;
-    this.commentEditDraft = body;
-    this.commentError = "";
-    this.commentNotice = "";
-    this.renderCommentActionsHost();
-    const input = this.element.querySelector<HTMLTextAreaElement>(
-      `[data-task-pane-comment-edit-input="${commentId}"]`,
-    );
-    input?.focus();
-  }
-
-  private openCommentDeletePanel(
-    commentId: TaskCommentId,
-    expectedVersion: number,
-  ): void {
-    if (!this.canWrite || this.deleted) return;
-    this.editingCommentId = null;
-    this.editingCommentVersion = null;
-    this.editingCommentOriginalBody = "";
-    this.commentEditDraft = "";
-    this.deletingCommentId = commentId;
-    this.deletingCommentVersion = expectedVersion;
-    this.commentError = "";
-    this.commentNotice = "";
-    this.renderCommentActionsHost();
-    const confirmBtn = this.element.querySelector<HTMLButtonElement>(
-      `[data-task-pane-comment-delete-confirm="${commentId}"]`,
-    );
-    confirmBtn?.focus();
-  }
-
-  private clearCommentActionPanels(): void {
-    this.editingCommentId = null;
-    this.editingCommentVersion = null;
-    this.editingCommentOriginalBody = "";
-    this.commentEditDraft = "";
-    this.deletingCommentId = null;
-    this.deletingCommentVersion = null;
-  }
-
-  private renderCommentActionsHost(): void {
-    if (typeof document === "undefined") return;
-    const host = this.element.querySelector("[data-task-pane-comment-actions-host]");
-    if (!host) return;
-    const nodes: Array<Node | null> = [];
-    if (this.commentError) {
-      nodes.push(
-        el("p", {
-          cls: "prood-error",
-          attrs: { role: "alert", "data-task-pane-comments-error": true },
-          text: this.commentError,
-        }),
-      );
-    }
-    if (this.commentNotice) {
-      nodes.push(
-        el("p", {
-          cls: "prood-notice",
-          attrs: { role: "status", "data-task-pane-comments-notice": true },
-          text: this.commentNotice,
-        }),
-      );
-    }
-    if (this.editingCommentId !== null && this.canWrite && !this.deleted) {
-      const commentId = this.editingCommentId;
-      const busy = this.commentBusyId === commentId;
-      const editInput = el("textarea", {
-        cls: "prood-input",
-        val: this.commentEditDraft,
-        disabled: busy,
-        attrs: {
-          rows: 3,
-          "data-task-pane-comment-edit-input": commentId,
-          "aria-label": this.t("taskPane.commentEdit"),
-        },
-      });
-      editInput.value = this.commentEditDraft;
-      editInput.addEventListener("input", () => {
-        this.commentEditDraft = editInput.value;
-      });
-      editInput.addEventListener("keydown", (event) => {
-        const keyboard = event as KeyboardEvent;
-        if (keyboard.key === "Escape") {
-          event.preventDefault();
-          this.clearCommentActionPanels();
-          this.renderCommentActionsHost();
-          return;
-        }
-        if (
-          keyboard.key === "Enter" &&
-          (keyboard.metaKey || keyboard.ctrlKey) &&
-          !keyboard.altKey &&
-          !isImeComposing(keyboard)
-        ) {
-          event.preventDefault();
-          void this.saveCommentEdit(commentId);
-        }
-      });
-      nodes.push(
-        el(
-          "div",
-          {
-            cls: "prood-task-timeline-action-panel",
-            attrs: {
-              role: "region",
-              "aria-label": this.t("taskPane.commentEditTitle"),
-              "data-task-pane-comment-edit-dialog": commentId,
-            },
-          },
-          el("p", {
-            cls: "prood-task-timeline-action-title",
-            text: this.t("taskPane.commentEditTitle"),
-          }),
-          editInput,
-          el(
-            "div",
-            { cls: "prood-workbench-row" },
-            el("button", {
-              type: "button",
-              cls: "prood-btn-primary prood-btn-compact",
-              text: this.t("taskPane.commentSave"),
-              disabled: busy,
-              attrs: { "data-task-pane-comment-save": commentId },
-              on: { click: () => void this.saveCommentEdit(commentId) },
-            }),
-            el("button", {
-              type: "button",
-              cls: "prood-btn-secondary prood-btn-compact",
-              text: this.t("taskPane.commentCancel"),
-              disabled: busy,
-              attrs: { "data-task-pane-comment-cancel": commentId },
-              on: {
-                click: () => {
-                  this.clearCommentActionPanels();
-                  this.renderCommentActionsHost();
-                },
-              },
-            }),
-          ),
-        ),
-      );
-    }
-    if (this.deletingCommentId !== null && this.canWrite && !this.deleted) {
-      const commentId = this.deletingCommentId;
-      const busy = this.commentBusyId === commentId;
-      nodes.push(
-        el(
-          "div",
-          {
-            cls: "prood-task-timeline-action-panel",
-            attrs: {
-              role: "region",
-              "aria-label": this.t("taskPane.commentDeleteTitle"),
-              "data-task-pane-comment-delete-dialog": commentId,
-            },
-          },
-          el("p", {
-            cls: "prood-task-timeline-action-title",
-            text: this.t("taskPane.commentDeleteTitle"),
-          }),
-          el("p", {
-            cls: "prood-count",
-            text: this.t("taskPane.commentDeleteConfirm"),
-          }),
-          el(
-            "div",
-            { cls: "prood-workbench-row" },
-            el("button", {
-              type: "button",
-              cls: "prood-btn-danger prood-btn-compact",
-              text: this.t("taskPane.commentDeleteConfirmBtn"),
-              disabled: busy,
-              attrs: { "data-task-pane-comment-delete-confirm": commentId },
-              on: { click: () => void this.confirmCommentDelete(commentId) },
-            }),
-            el("button", {
-              type: "button",
-              cls: "prood-btn-secondary prood-btn-compact",
-              text: this.t("taskPane.commentCancel"),
-              disabled: busy,
-              attrs: { "data-task-pane-comment-delete-cancel": commentId },
-              on: {
-                click: () => {
-                  this.clearCommentActionPanels();
-                  this.renderCommentActionsHost();
-                },
-              },
-            }),
-          ),
-        ),
-      );
-    }
-    host.replaceChildren(...nodes.filter((node): node is Node => node !== null));
-  }
-
-  private async saveCommentEdit(commentId: TaskCommentId): Promise<void> {
-    if (
-      !this.canWrite ||
-      this.deleted ||
-      this.commentBusyId !== null ||
-      this.editingCommentId !== commentId ||
-      this.editingCommentVersion === null
-    ) {
-      return;
-    }
-    const input = this.element.querySelector<HTMLTextAreaElement>(
-      `[data-task-pane-comment-edit-input="${commentId}"]`,
-    );
-    const body = (input?.value ?? this.commentEditDraft).trim();
-    if (body === "") return;
-    this.commentBusyId = commentId;
-    this.commentError = "";
-    this.renderCommentActionsHost();
-    const expectedVersion = this.editingCommentVersion;
-    const res = await updateTaskComment(this.opts.taskId, commentId, {
-      body,
-      expectedVersion,
-    });
-    if (this.destroyed) return;
-    this.commentBusyId = null;
-    if (!res.ok) {
-      this.commentError =
-        res.status === 409
-          ? this.t("taskPane.commentConflict")
-          : this.t("taskPane.commentUpdateError");
-      this.renderCommentActionsHost();
-      if (res.status === 409) {
-        this.refreshTimeline();
-      }
-      return;
-    }
-    this.clearCommentActionPanels();
-    this.renderCommentActionsHost();
-    this.refreshTimeline();
-  }
-
-  private async confirmCommentDelete(commentId: TaskCommentId): Promise<void> {
-    if (
-      !this.canWrite ||
-      this.deleted ||
-      this.commentBusyId !== null ||
-      this.deletingCommentId !== commentId ||
-      this.deletingCommentVersion === null
-    ) {
-      return;
-    }
-    this.commentBusyId = commentId;
-    this.commentError = "";
-    this.renderCommentActionsHost();
-    const res = await deleteTaskComment(
-      this.opts.taskId,
-      commentId,
-      this.deletingCommentVersion,
-    );
-    if (this.destroyed) return;
-    this.commentBusyId = null;
-    if (!res.ok) {
-      this.commentError =
-        res.status === 409
-          ? this.t("taskPane.commentConflict")
-          : this.t("taskPane.commentDeleteError");
-      this.renderCommentActionsHost();
-      if (res.status === 409) {
-        this.refreshTimeline();
-      }
-      return;
-    }
-    this.clearCommentActionPanels();
-    this.renderCommentActionsHost();
-    this.refreshTimeline();
-  }
-
-  private approvalStatusLabel(approval: TaskApprovalDto): string {
-    return this.t(`approval.status.${approval.status}` as MessageKey);
-  }
-
-  private async loadApprovals(): Promise<void> {
-    if (this.destroyed || this.deleted) return;
-    const seq = ++this.approvalsSeq;
-    const res = await listTaskApprovals(this.opts.taskId);
-    if (this.destroyed || this.deleted || seq !== this.approvalsSeq) return;
-    this.approvalsLoaded = true;
-    if (res.ok) {
-      this.approvals = res.data.approvals;
-      const pendingIds = new Set(
-        this.approvals
-          .filter((approval) => approval.status === "pending")
-          .map((approval) => approval.id),
-      );
-      for (const approvalId of this.approvalDecisionNotes.keys()) {
-        if (!pendingIds.has(approvalId)) {
-          this.approvalDecisionNotes.delete(approvalId);
-        }
-      }
-    } else {
-      this.approvalError = this.t("taskPane.approvalsLoadError");
-    }
-    this.renderApprovals();
-  }
-
-  private canDecideApproval(approval: TaskApprovalDto): boolean {
-    if (!this.canWrite || this.deleted || approval.status !== "pending") {
-      return false;
-    }
-    if (
-      approval.approverUserId === null ||
-      this.opts.currentUserId === undefined
-    ) {
-      return true;
-    }
-    return (
-      approval.approverUserId === this.opts.currentUserId ||
-      this.opts.isWorkspaceAdmin === true
-    );
-  }
-
-  private canCancelApproval(approval: TaskApprovalDto): boolean {
-    if (!this.canWrite || this.deleted || approval.status !== "pending") {
-      return false;
-    }
-    return (
-      this.opts.currentUserId === undefined ||
-      approval.requestedBy === this.opts.currentUserId ||
-      this.opts.isWorkspaceAdmin === true
-    );
-  }
-
-  private renderApprovalCard(approval: TaskApprovalDto): HTMLElement {
-    const busy = this.approvalBusyId === approval.id;
-    const decide = this.canDecideApproval(approval);
-    const cancel = this.canCancelApproval(approval);
-    let decisionForm: HTMLElement | null = null;
-    if (decide) {
-      const note = el("input", {
-        cls: "prood-input",
-        type: "text",
-        val: this.approvalDecisionNotes.get(approval.id) ?? "",
-        disabled: busy,
-        placeholder: this.t("taskPane.approvalDecisionNote"),
-        attrs: {
-          "data-task-pane-approval-decision-note": approval.id,
-          "aria-label": this.t("taskPane.approvalDecisionNote"),
-        },
-      });
-      note.value = this.approvalDecisionNotes.get(approval.id) ?? "";
-      note.addEventListener("input", () => {
-        this.approvalDecisionNotes.set(approval.id, note.value);
-      });
-      decisionForm = el(
-        "div",
-        { cls: "prood-approval-decision" },
-        note,
-        el(
-          "div",
-          { cls: "prood-workbench-row" },
-          el("button", {
-            cls: "prood-btn-primary prood-btn-compact",
-            text: this.t("taskPane.approvalApprove"),
-            disabled: busy,
-            attrs: { "data-task-pane-approval-approve": approval.id },
-            on: {
-              click: () => void this.decideApproval(approval, "approved"),
-            },
-          }),
-          el("button", {
-            cls: "prood-btn-danger prood-btn-compact",
-            text: this.t("taskPane.approvalReject"),
-            disabled: busy,
-            attrs: { "data-task-pane-approval-reject": approval.id },
-            on: {
-              click: () => void this.decideApproval(approval, "rejected"),
-            },
-          }),
-        ),
-      );
-    }
-    return el(
-      "article",
-      {
-        cls: "prood-approval-item",
-        attrs: {
-          "data-task-pane-approval-id": approval.id,
-          "data-task-pane-approval-status": approval.status,
-        },
-      },
-      el(
-        "div",
-        { cls: "prood-comment-head" },
-        el("span", {
-          cls: `prood-approval-badge is-${approval.status}`,
-          text: this.approvalStatusLabel(approval),
-        }),
-        el("span", {
-          cls: "prood-count",
-          text: this.t("taskPane.approvalRequester", {
-            name:
-              approval.requestedByDisplayName ?? approval.requestedBy,
-          }),
-        }),
-      ),
-      el("p", {
-        cls: "prood-count",
-        text: approval.approverUserId
-          ? this.t("taskPane.approvalApproverLabel", {
-              name:
-                approval.approverDisplayName ?? approval.approverUserId,
-            })
-          : this.t("taskPane.approvalAnyApproverLabel"),
-      }),
-      approval.requestNote
-        ? el("p", {
-            cls: "prood-comment-body",
-            text: this.t("taskPane.approvalRequestNote", {
-              note: approval.requestNote,
-            }),
-          })
-        : null,
-      approval.decisionNote
-        ? el("p", {
-            cls: "prood-comment-body",
-            text: this.t("taskPane.approvalDecisionNoteLabel", {
-              note: approval.decisionNote,
-            }),
-          })
-        : null,
-      approval.decidedAt && approval.decidedBy
-        ? el("p", {
-            cls: "prood-count",
-            text: this.t("taskPane.approvalDecided", {
-              name:
-                approval.decidedByDisplayName ?? approval.decidedBy,
-              date: this.formatDateTime(approval.decidedAt),
-            }),
-          })
-        : null,
-      decisionForm,
-      cancel
-        ? el("button", {
-            cls: "prood-btn-secondary prood-btn-compact",
-            text: this.t("taskPane.approvalCancel"),
-            disabled: busy,
-            attrs: { "data-task-pane-approval-cancel": approval.id },
-            on: { click: () => void this.cancelApproval(approval) },
-          })
-        : null,
-    );
-  }
-
-  private renderApprovalForm(): HTMLElement {
-    const select = el("select", {
-      id: "prood-task-pane-approval-approver",
-      cls: "prood-select",
-      attrs: {
-        "data-task-pane-approval-approver": true,
-        "aria-label": this.t("taskPane.approvalApprover"),
-      },
-    });
-    select.append(
-      el("option", {
-        val: "",
-        text: this.t("taskPane.approvalAnyApprover"),
-        selected: this.approvalApproverDraft === "",
-      }),
-    );
-    select.value = this.approvalApproverDraft;
-    select.addEventListener("change", () => {
-      this.approvalApproverDraft = select.value;
-    });
-    const projectId = this.project.id;
-    void loadProjectMembersCached(projectId).then((members) => {
-      if (
-        this.destroyed ||
-        select !==
-          this.element.querySelector("[data-task-pane-approval-approver]")
-      ) {
-        return;
-      }
-      const options: HTMLOptionElement[] = [
-        el("option", {
-          val: "",
-          text: this.t("taskPane.approvalAnyApprover"),
-          selected: this.approvalApproverDraft === "",
-        }),
-      ];
-      for (const member of members) {
-        if (
-          member.effectiveRole !== "admin" &&
-          member.effectiveRole !== "member"
-        ) {
-          continue;
-        }
-        options.push(
-          el("option", {
-            val: member.userId,
-            text: `${member.displayName} (${member.email})`,
-            selected: member.userId === this.approvalApproverDraft,
-          }),
-        );
-      }
-      if (
-        this.approvalApproverDraft !== "" &&
-        !options.some((option) => option.value === this.approvalApproverDraft)
-      ) {
-        options.push(
-          el("option", {
-            val: this.approvalApproverDraft,
-            text: this.approvalApproverDraft,
-            selected: true,
-          }),
-        );
-      }
-      select.replaceChildren(...options);
-      select.value = this.approvalApproverDraft;
-    });
-    const note = el("textarea", {
-      cls: "prood-input",
-      val: this.approvalNoteDraft,
-      disabled: this.approvalRequesting,
-      placeholder: this.t("taskPane.approvalNote"),
-      attrs: {
-        rows: 2,
-        "data-task-pane-approval-note": true,
-        "aria-label": this.t("taskPane.approvalNote"),
-      },
-    });
-    note.value = this.approvalNoteDraft;
-    note.addEventListener("input", () => {
-      this.approvalNoteDraft = note.value;
-    });
-    const submit = el("button", {
-      type: "submit",
-      cls: "prood-btn-primary prood-btn-compact",
-      text: this.approvalRequesting
-        ? this.t("taskPane.approvalRequesting")
-        : this.t("taskPane.approvalRequest"),
-      disabled: this.approvalRequesting,
-      attrs: { "data-task-pane-approval-request-submit": true },
-    });
-    return el(
-      "form",
-      {
-        cls: "prood-approval-request",
-        attrs: { "data-task-pane-approval-request": true },
-        on: {
-          submit: (event) => {
-            event.preventDefault();
-            void this.submitApprovalRequest();
-          },
-        },
-      },
-      fieldGroup(
-        "prood-task-pane-approval-approver",
-        this.t("taskPane.approvalApprover"),
-        select,
-      ),
-      note,
-      submit,
-    );
-  }
-
-  private renderApprovals(): void {
-    if (typeof document === "undefined") return;
-    const host = this.element.querySelector("[data-task-pane-approvals]");
-    if (!host) return;
-    const nodes: Array<Node | null> = [];
-    if (this.approvalError) {
-      nodes.push(
-        el("p", {
-          cls: "prood-error",
-          attrs: { role: "alert", "data-task-pane-approvals-error": true },
-          text: this.approvalError,
-        }),
-      );
-    }
-    if (this.approvalNotice) {
-      nodes.push(
-        el("p", {
-          cls: "prood-notice",
-          attrs: { "data-task-pane-approvals-notice": true },
-          text: this.approvalNotice,
-        }),
-      );
-    }
-    if (!this.approvalsLoaded) {
-      nodes.push(
-        el("p", { cls: "prood-count", text: this.t("auth.loading") }),
-      );
-    } else if (this.approvals.length === 0) {
-      nodes.push(
-        el("p", { cls: "prood-count", text: this.t("taskPane.approvalsEmpty") }),
-      );
-    } else {
-      for (const approval of this.approvals) {
-        nodes.push(this.renderApprovalCard(approval));
-      }
-    }
-    if (this.canWrite && !this.deleted) {
-      nodes.push(this.renderApprovalForm());
-    }
-    host.replaceChildren(...nodes.filter((node): node is Node => node !== null));
-  }
-
-  private async submitApprovalRequest(): Promise<void> {
-    if (
-      !this.canWrite ||
-      this.deleted ||
-      this.approvalRequesting
-    ) {
-      return;
-    }
-    const approverSelect = this.element.querySelector<HTMLSelectElement>(
-      "[data-task-pane-approval-approver]",
-    );
-    const noteInput = this.element.querySelector<HTMLTextAreaElement>(
-      "[data-task-pane-approval-note]",
-    );
-    const approverDraft =
-      approverSelect?.value ?? this.approvalApproverDraft;
-    const noteDraft = noteInput?.value ?? this.approvalNoteDraft;
-    this.approvalRequesting = true;
-    this.approvalError = "";
-    this.approvalNotice = "";
-    this.renderApprovals();
-    const res = await requestTaskApproval(this.opts.taskId, {
-      approverUserId: approverDraft ? (approverDraft as UserId) : null,
-      ...(noteDraft.trim() !== "" ? { note: noteDraft.trim() } : {}),
-      ...(idempotencyKey() ? { idempotencyKey: idempotencyKey() } : {}),
-    });
-    if (this.destroyed) return;
-    this.approvalRequesting = false;
-    if (!res.ok) {
-      this.approvalError = this.t("taskPane.approvalRequestError");
-      this.renderApprovals();
-      return;
-    }
-    this.approvalApproverDraft = "";
-    this.approvalNoteDraft = "";
-    this.approvalNotice = this.t("taskPane.approvalRequested");
-    void this.loadApprovals();
-    this.refreshTimeline();
-  }
-
-  private async decideApproval(
-    approval: TaskApprovalDto,
-    decision: "approved" | "rejected",
-  ): Promise<void> {
-    if (
-      this.approvalBusyId !== null ||
-      !this.canDecideApproval(approval)
-    ) {
-      return;
-    }
-    const noteInput = this.element.querySelector<HTMLInputElement>(
-      `[data-task-pane-approval-decision-note="${approval.id}"]`,
-    );
-    const note = (
-      noteInput?.value ??
-      this.approvalDecisionNotes.get(approval.id) ??
-      ""
-    ).trim();
-    this.approvalBusyId = approval.id;
-    this.approvalError = "";
-    this.approvalNotice = "";
-    this.renderApprovals();
-    const res = await decideTaskApproval(this.opts.taskId, approval.id, {
-      decision,
-      ...(note !== "" ? { note } : {}),
-      expectedVersion: approval.version,
-    });
-    if (this.destroyed) return;
-    this.approvalBusyId = null;
-    if (!res.ok) {
-      if (res.status === 409) {
-        this.approvalError = this.t("taskPane.approvalConflict");
-        this.renderApprovals();
-        void this.loadApprovals();
-      } else {
-        this.approvalError = this.t("taskPane.approvalDecideError");
-        this.renderApprovals();
-      }
-      return;
-    }
-    this.approvalDecisionNotes.delete(approval.id);
-    void this.loadApprovals();
-    this.refreshTimeline();
-  }
-
-  private async cancelApproval(approval: TaskApprovalDto): Promise<void> {
-    if (
-      this.approvalBusyId !== null ||
-      !this.canCancelApproval(approval)
-    ) {
-      return;
-    }
-    this.approvalBusyId = approval.id;
-    this.approvalError = "";
-    this.approvalNotice = "";
-    this.renderApprovals();
-    const res = await cancelTaskApproval(
-      this.opts.taskId,
-      approval.id,
-      approval.version,
-    );
-    if (this.destroyed) return;
-    this.approvalBusyId = null;
-    if (!res.ok) {
-      this.approvalError =
-        res.status === 409
-          ? this.t("taskPane.approvalConflict")
-          : this.t("taskPane.approvalCancelError");
-      this.renderApprovals();
-      if (res.status === 409) void this.loadApprovals();
-      return;
-    }
-    this.approvalDecisionNotes.delete(approval.id);
-    void this.loadApprovals();
-    this.refreshTimeline();
-  }
-
-  private dueChangeStatusText(request: DueChangeRequestDto): string {
-    switch (request.status) {
-      case "canceled":
-        return this.t("taskPane.dueChange.status.canceled");
-      case "rejected":
-        return request.decisionReason === "returned"
-          ? this.t("taskPane.dueChange.status.returned")
-          : this.t("taskPane.dueChange.status.rejected");
-      case "expired":
-        return this.t("taskPane.dueChange.status.expired");
-      case "notApplied":
-        return this.t("taskPane.dueChange.status.notApplied");
-      case "applied":
-        return request.calendar.status === "reflected"
-          ? this.t("taskPane.dueChange.status.appliedReflected")
-          : this.t("taskPane.dueChange.status.appliedUnreflected");
-      case "approved":
-        return this.t("taskPane.dueChange.status.approved");
-      case "pending":
-        return this.t("taskPane.dueChange.status.pending");
-    }
-  }
-
-  private clearDueChangePoll(): void {
-    if (this.dueChangePollTimer !== null) {
-      clearTimeout(this.dueChangePollTimer);
-      this.dueChangePollTimer = null;
-    }
-  }
-
-  private scheduleDueChangePollIfNeeded(): void {
-    this.clearDueChangePoll();
-    if (this.destroyed || this.deleted) return;
-    const latest = this.dueChangeRequests[0];
-    if (!latest) return;
-    const needsPoll =
-      latest.status === "pending" ||
-      latest.status === "approved" ||
-      (latest.status === "applied" && latest.calendar.status !== "reflected");
-    if (!needsPoll) return;
-    this.dueChangePollTimer = setTimeout(() => {
-      this.dueChangePollTimer = null;
-      void this.loadDueChangeRequests(true);
-    }, 3_000);
-  }
-
-  private async loadDueChangeRequests(silent = false): Promise<void> {
-    if (this.destroyed || this.deleted) {
-      this.clearDueChangePoll();
-      return;
-    }
-    const workspaceId = this.state?.task.workspaceId ?? this.project.workspaceId;
-    const seq = ++this.dueChangeSeq;
-    const res = await listDueChangeRequests(this.opts.taskId, workspaceId);
-    if (this.destroyed || this.deleted || seq !== this.dueChangeSeq) return;
-    const wasLoaded = this.dueChangeLoaded;
-    const prevLatest = this.dueChangeRequests[0] ?? null;
-    const prevSnapshot = JSON.stringify(this.dueChangeRequests);
-    this.dueChangeLoaded = true;
-    if (res.ok) {
-      this.dueChangeRequests = res.data.items;
-      this.dueChangeError = "";
-    } else if (!silent) {
-      this.dueChangeError = this.t("taskPane.dueChange.loadError");
-    }
-    const nextSnapshot = JSON.stringify(this.dueChangeRequests);
-    if (!silent || !wasLoaded || nextSnapshot !== prevSnapshot) {
-      this.renderDueChangeRequests();
-    }
-    const latest = this.dueChangeRequests[0];
-    if (res.ok && latest?.status === "applied") {
-      if (!wasLoaded) {
-        // Initial pane open already fetched the authoritative task state, so
-        // do not re-fetch for an already-historical applied request.
-        this.dueChangeSyncedAppliedOpId = latest.operationId;
-      } else if (
-        this.dueChangeSyncedAppliedOpId !== latest.operationId &&
-        (prevLatest?.operationId !== latest.operationId ||
-          prevLatest.status !== "applied") &&
-        this.state &&
-        !this.draftDirty &&
-        this.state.task.dueOn !== latest.requestedDueOn
-      ) {
-        this.dueChangeSyncedAppliedOpId = latest.operationId;
-        void this.syncFromServer();
-      }
-    }
-    this.scheduleDueChangePollIfNeeded();
-  }
-
-  private renderDueChangeRequests(): void {
-    if (typeof document === "undefined") return;
-    const host = this.element.querySelector("[data-task-pane-due-change]");
-    if (!host) return;
-    const nodes: Array<Node | null> = [
-      el("h2", {
-        cls: "prood-view-subtitle",
-        text: this.t("taskPane.dueChange.region"),
-      }),
-    ];
-    if (this.dueChangeError) {
-      nodes.push(
-        el("p", {
-          cls: "prood-error",
-          attrs: { role: "alert", "data-task-pane-due-change-error": true },
-          text: this.dueChangeError,
-        }),
-      );
-    }
-    const latest = this.dueChangeRequests[0] ?? null;
-    if (!this.dueChangeLoaded) {
-      nodes.push(el("p", { cls: "prood-count", text: this.t("auth.loading") }));
-    } else if (!latest) {
-      nodes.push(
-        el("p", {
-          cls: "prood-count",
-          text: this.t("taskPane.dueChange.empty"),
-        }),
-      );
-    } else {
-      nodes.push(
-        el("p", {
-          cls: "prood-due-change-status",
-          attrs: {
-            "data-due-change-status": latest.status,
-            ...(latest.decisionReason
-              ? { "data-due-change-reason": latest.decisionReason }
-              : {}),
-          },
-          text: this.dueChangeStatusText(latest),
-        }),
-        el("p", {
-          cls: "prood-count",
-          text: this.t("taskPane.dueChange.dates", {
-            previous: latest.previousDueOn ?? "—",
-            requested: latest.requestedDueOn,
-          }),
-        }),
-      );
-      const canWithdraw =
-        !this.deleted &&
-        this.opts.currentUserId != null &&
-        this.opts.currentUserId === latest.requesterUserId &&
-        (latest.status === "pending" || latest.status === "approved");
-      if (canWithdraw) {
-        nodes.push(
-          el("div", { cls: "prood-task-pane-row" },
-            el("button", {
-              type: "button",
-              cls: "prood-btn-secondary prood-btn-compact",
-              disabled: this.dueChangeWithdrawingId !== null,
-              attrs: { "data-due-change-withdraw": latest.operationId },
-              text: this.t("taskPane.dueChange.withdraw"),
-              on: {
-                click: () => void this.submitDueChangeWithdraw(latest),
-              },
-            }),
-          ),
-        );
-      }
-    }
-
-    if (this.canWrite && !this.deleted) {
-      if (!this.dueChangeFormOpen) {
-        const isReturned =
-          latest?.status === "rejected" && latest.decisionReason === "returned";
-        nodes.push(
-          el(
-            "div",
-            { cls: "prood-task-pane-row" },
-            el("button", {
-              type: "button",
-              cls: "prood-btn-secondary prood-btn-compact",
-              attrs: {
-                "data-due-change-open": true,
-                ...(isReturned ? { "data-due-change-resubmit": true } : {}),
-              },
-              text: this.t(
-                isReturned
-                  ? "taskPane.dueChange.resubmitButton"
-                  : "taskPane.dueChange.requestButton",
-              ),
-              on: {
-                click: () => {
-                  this.dueChangeFormOpen = true;
-                  this.dueChangeError = "";
-                  if (!this.dueChangeDateDraft) {
-                    this.dueChangeDateDraft =
-                      (isReturned ? latest?.requestedDueOn : null) ??
-                      this.state?.task.dueOn ??
-                      "";
-                  }
-                  this.renderDueChangeRequests();
-                },
-              },
-            }),
-          ),
-        );
-      } else {
-        const inputId = "prood-task-pane-due-change-date";
-        const dateInput = el("input", {
-          id: inputId,
-          type: "date",
-          cls: "prood-input",
-          val: this.dueChangeDateDraft,
-          disabled: this.dueChangeSubmitting,
-          attrs: { "data-due-change-date": true, required: true },
-          on: {
-            input: (event) => {
-              this.dueChangeDateDraft = (
-                event.currentTarget as HTMLInputElement
-              ).value;
-            },
-          },
-        });
-        const form = el(
-          "form",
-          {
-            cls: "prood-due-change-form",
-            attrs: { "data-due-change-form": true },
-            on: {
-              submit: (event) => {
-                event.preventDefault();
-                void this.submitDueChangeRequest(dateInput.value);
-              },
-            },
-          },
-          fieldGroup(inputId, this.t("taskPane.dueChange.newDueDate"), dateInput),
-          el(
-            "div",
-            { cls: "prood-task-pane-row" },
-            el("button", {
-              type: "submit",
-              cls: "prood-btn-primary prood-btn-compact",
-              disabled: this.dueChangeSubmitting,
-              attrs: { "data-due-change-submit": true },
-              text: this.t("taskPane.dueChange.submit"),
-            }),
-            el("button", {
-              type: "button",
-              cls: "prood-btn-secondary prood-btn-compact",
-              disabled: this.dueChangeSubmitting,
-              attrs: { "data-due-change-cancel": true },
-              text: this.t("taskPane.dueChange.cancel"),
-              on: {
-                click: () => {
-                  this.dueChangeFormOpen = false;
-                  this.dueChangeError = "";
-                  this.renderDueChangeRequests();
-                },
-              },
-            }),
-          ),
-        );
-        nodes.push(form);
-      }
-    }
-
-    host.replaceChildren(...nodes.filter((node): node is Node => node !== null));
-  }
-
-  private async submitDueChangeRequest(requestedDueOn: string): Promise<void> {
-    if (!this.canWrite || this.deleted || this.dueChangeSubmitting) return;
-    const trimmed = requestedDueOn.trim();
-    if (!trimmed) {
-      this.dueChangeError = this.t("taskPane.dueChange.submitError");
-      this.renderDueChangeRequests();
-      return;
-    }
-    const workspaceId = this.state?.task.workspaceId ?? this.project.workspaceId;
-    this.dueChangeSubmitting = true;
-    this.dueChangeError = "";
-    this.renderDueChangeRequests();
-    const key = idempotencyKey();
-    const res = await createDueChangeRequest(this.opts.taskId, workspaceId, {
-      requestedDueOn: trimmed,
-      ...(key ? { idempotencyKey: key } : {}),
-    });
-    if (this.destroyed) return;
-    this.dueChangeSubmitting = false;
-    if (!res.ok) {
-      this.dueChangeError = this.t("taskPane.dueChange.submitError");
-      this.renderDueChangeRequests();
-      return;
-    }
-    this.dueChangeFormOpen = false;
-    this.dueChangeDateDraft = "";
-    this.dueChangeRequests = [
-      res.data.request,
-      ...this.dueChangeRequests.filter(
-        (item) => item.operationId !== res.data.request.operationId,
-      ),
-    ];
-    this.dueChangeLoaded = true;
-    this.renderDueChangeRequests();
-    void this.loadDueChangeRequests();
-  }
-
-  private async submitDueChangeWithdraw(
-    request: DueChangeRequestDto,
-  ): Promise<void> {
-    if (this.deleted || this.dueChangeWithdrawingId !== null) return;
-    const workspaceId = this.state?.task.workspaceId ?? this.project.workspaceId;
-    this.dueChangeWithdrawingId = request.operationId;
-    this.dueChangeError = "";
-    this.renderDueChangeRequests();
-    const key = idempotencyKey();
-    const res = await withdrawDueChangeRequest(request.operationId, workspaceId, {
-      ...(key ? { idempotencyKey: key } : {}),
-    });
-    if (this.destroyed) return;
-    this.dueChangeWithdrawingId = null;
-    if (!res.ok) {
-      this.dueChangeError = this.t("taskPane.dueChange.withdrawError");
-      this.renderDueChangeRequests();
-      return;
-    }
-    this.dueChangeRequests = this.dueChangeRequests.map((item) =>
-      item.operationId === res.data.request.operationId
-        ? res.data.request
-        : item,
-    );
-    this.renderDueChangeRequests();
-    void this.loadDueChangeRequests();
-  }
-
-  private renderSubtasks(): void {
-    if (typeof document === "undefined") return;
-    const host = this.element.querySelector("[data-task-pane-subtasks]");
-    if (!host) return;
-    if (!this.subtasksLoaded) {
-      host.replaceChildren();
-      return;
-    }
-    if (this.subtasks.length === 0) {
-      host.replaceChildren(
-        el("p", { cls: "prood-count", text: this.t("taskPane.subtasksEmpty") }),
-      );
-      return;
-    }
-    host.replaceChildren(
-      ...this.subtasks.map((subtask) =>
-        el(
-          "button",
-          {
-            type: "button",
-            cls: "prood-task-pane-subtask",
-            attrs: { "data-task-pane-subtask": subtask.id },
-            on: { click: () => this.opts.onOpenTask(subtask.id) },
-          },
-          subtask.issueKey
-            ? el("code", { cls: "prood-key-badge", text: subtask.issueKey })
-            : null,
-          el("span", { text: subtask.title }),
-        ),
-      ),
-    );
-  }
-
-  private renderSubtaskForm(): HTMLFormElement {
-    const input = el("input", {
-      id: "prood-task-pane-subtask-title",
-      cls: "prood-input",
-      type: "text",
-      val: this.subtaskTitleDraft,
-      disabled: this.creatingSubtask || this.saving,
-      placeholder: this.t("taskPane.subtaskTitle"),
-      attrs: { "data-task-pane-subtask-title": true },
-      on: {
-        input: () => {
-          this.subtaskTitleDraft = input.value;
-        },
-      },
-    });
-    const button = el("button", {
-      type: "submit",
-      cls: "prood-btn-secondary prood-btn-compact",
-      disabled: this.creatingSubtask || this.saving,
-      attrs: { "data-task-pane-subtask-create": true },
-      text: this.creatingSubtask
-        ? this.t("taskPane.addingSubtask")
-        : this.t("taskPane.addSubtask"),
-    });
-    return el(
-      "form",
-      {
-        cls: "prood-task-pane-row",
-        attrs: { "data-task-pane-subtask-form": true },
-        on: {
-          submit: (event) => {
-            event.preventDefault();
-            const submittedRaw = input.value;
-            const title = submittedRaw.trim();
-            if (!title || this.saving || this.creatingSubtask) return;
-            this.creatingSubtask = true;
-            input.disabled = true;
-            button.disabled = true;
-            button.textContent = this.t("taskPane.addingSubtask");
-            void createTask(this.project.id, {
-              title,
-              parentTaskId: this.opts.taskId,
-            }).then((res) => {
-              this.creatingSubtask = false;
-              if (this.destroyed) return;
-              const activeInput = this.element.querySelector<HTMLInputElement>(
-                "[data-task-pane-subtask-title]",
-              );
-              const activeButton = this.element.querySelector<HTMLButtonElement>(
-                "[data-task-pane-subtask-create]",
-              );
-              const locked = !this.canWrite || this.deleted;
-              if (activeInput) activeInput.disabled = locked;
-              if (activeButton) {
-                activeButton.disabled = locked;
-                activeButton.textContent = this.t("taskPane.addSubtask");
-              }
-              if (!res.ok) {
-                this.error = this.t("error.generic");
-                this.renderBanners();
-                return;
-              }
-              if (this.subtaskTitleDraft === submittedRaw) {
-                this.subtaskTitleDraft = "";
-                if (activeInput) activeInput.value = "";
-              }
-              this.notice = this.t("taskPane.subtaskAdded");
-              this.opts.onSubtaskCreated(res.data.task);
-              void this.loadSubtasks();
-              this.renderBanners();
-            });
-          },
-        },
-      },
-      input,
-      button,
-    );
   }
 
   private renderMoveForm(): HTMLFormElement {
@@ -3055,7 +1236,8 @@ export class TaskPaneController {
     currentVersion?: number;
   }): void {
     if (res.code === "VERSION_CONFLICT") {
-      const latestVersion = res.currentVersion ?? (this.state?.baseVersion ?? 0);
+      const latestVersion =
+        res.currentVersion ?? (this.state?.baseVersion ?? 0);
       this.conflictVersion = latestVersion;
       if (this.state) {
         this.state = applyTaskPaneConflictState(this.state, latestVersion);
@@ -3089,15 +1271,7 @@ export class TaskPaneController {
       >(selector);
       if (control) control.disabled = disabled;
     }
-    const subInput = this.element.querySelector<HTMLInputElement>(
-      "[data-task-pane-subtask-title]",
-    );
-    const subButton = this.element.querySelector<HTMLButtonElement>(
-      "[data-task-pane-subtask-create]",
-    );
-    const subDisabled = disabled || this.creatingSubtask;
-    if (subInput) subInput.disabled = subDisabled;
-    if (subButton) subButton.disabled = subDisabled;
+    this.subtasksSection.setDisabled(disabled);
   }
 
   private async handleMove(
@@ -3109,8 +1283,7 @@ export class TaskPaneController {
       this.saving ||
       this.deleted ||
       !this.canWrite ||
-      this.creatingSubtask ||
-      this.subtaskTitleDraft.trim() !== ""
+      this.subtasksSection.isBlockingMove()
     ) {
       return;
     }
@@ -3121,8 +1294,7 @@ export class TaskPaneController {
         this.destroyed ||
         !this.state ||
         this.draftDirty ||
-        this.creatingSubtask ||
-        this.subtaskTitleDraft.trim() !== ""
+        this.subtasksSection.isBlockingMove()
       ) {
         return;
       }
@@ -3140,8 +1312,9 @@ export class TaskPaneController {
     this.saving = false;
     if (this.destroyed) return;
     const activeMoveButton =
-      this.element.querySelector<HTMLButtonElement>("[data-task-pane-move-submit]") ??
-      button;
+      this.element.querySelector<HTMLButtonElement>(
+        "[data-task-pane-move-submit]",
+      ) ?? button;
     activeMoveButton.disabled = !this.canWrite || this.deleted;
     activeMoveButton.textContent = this.t("taskPane.move");
     if (!res.ok) {
@@ -3170,7 +1343,7 @@ export class TaskPaneController {
     this.remoteUpdate = false;
     this.renderForm();
     if (bound.changed) {
-      void this.loadSubtasks();
+      void this.subtasksSection.load();
     }
   }
 
@@ -3226,7 +1399,8 @@ export class TaskPaneController {
     );
     if (!res.ok) {
       if (activeSaveButton) {
-        activeSaveButton.disabled = !this.canWrite || this.deleted || this.moving;
+        activeSaveButton.disabled =
+          !this.canWrite || this.deleted || this.moving;
         activeSaveButton.textContent = this.t("taskPane.save");
       }
       this.handleFailure(res);
@@ -3262,10 +1436,13 @@ export class TaskPaneController {
     if (this.destroyed) return true;
     if (hasPostSubmitEdits) {
       if (activeSaveButton) {
-        activeSaveButton.disabled = !this.canWrite || this.deleted || this.moving;
+        activeSaveButton.disabled =
+          !this.canWrite || this.deleted || this.moving;
         activeSaveButton.textContent = this.t("taskPane.save");
       }
-      const versionBadge = this.element.querySelector("[data-task-pane-version]");
+      const versionBadge = this.element.querySelector(
+        "[data-task-pane-version]",
+      );
       if (versionBadge) {
         versionBadge.textContent = this.t("taskPane.version", {
           version: this.state.baseVersion,
@@ -3282,7 +1459,7 @@ export class TaskPaneController {
     }
     this.renderForm();
     if (bound.changed) {
-      void this.loadSubtasks();
+      void this.subtasksSection.load();
     }
     return true;
   }
@@ -3337,7 +1514,7 @@ export class TaskPaneController {
     this.opts.onTaskSaved(effectiveTask, moved);
     if (!this.destroyed) {
       this.renderForm();
-      void this.loadSubtasks();
+      void this.subtasksSection.load();
     }
   }
 
@@ -3369,9 +1546,11 @@ export class TaskPaneController {
       if (this.destroyed) return;
       if (!res.ok) {
         const activeDeleteButton =
-          this.element.querySelector<HTMLButtonElement>("[data-task-pane-delete]") ??
-          button;
-        activeDeleteButton.disabled = !this.canWrite || this.deleted || this.moving;
+          this.element.querySelector<HTMLButtonElement>(
+            "[data-task-pane-delete]",
+          ) ?? button;
+        activeDeleteButton.disabled =
+          !this.canWrite || this.deleted || this.moving;
         this.error = this.t("taskPane.deleteError");
         this.renderBanners();
         return;
@@ -3384,17 +1563,20 @@ export class TaskPaneController {
   }
 
   private disableForm(): void {
-    this.clearDueChangePoll();
+    this.dueChangeSection.clearPoll();
     for (const control of this.element.querySelectorAll<
-      HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement
+      | HTMLInputElement
+      | HTMLTextAreaElement
+      | HTMLSelectElement
+      | HTMLButtonElement
     >("input, textarea, select, button")) {
       if (control.hasAttribute("data-task-pane-close")) continue;
       if (control.hasAttribute("data-task-pane-reload-latest")) continue;
       control.disabled = true;
     }
-    this.clearCommentActionPanels();
-    this.renderCommentActionsHost();
-    this.taskTimeline?.setReadonly(true);
+    this.commentsSection.clearActionPanels();
+    this.commentsSection.renderActionsHost();
+    this.commentsSection.setReadonly(true);
     this.renderBanners();
   }
 }

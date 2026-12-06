@@ -1,0 +1,225 @@
+import type { TaskDependencyDto, TaskDependencyType } from "@prood/contracts";
+import type { TaskDependencyId, TaskPublicId } from "@prood/domain";
+import { el } from "../dom.js";
+import type { MessageKey } from "../i18n/messages.js";
+import {
+  createTaskDependency,
+  deleteTaskDependency,
+  listTaskDependencies,
+} from "../task-api.js";
+import type { TaskPaneSectionHost } from "./types.js";
+
+/** Manages task blocker / blocking dependency lists and add/remove actions. */
+export class TaskPaneDependenciesSection {
+  private depBlockers: TaskDependencyDto[] = [];
+  private depBlocking: TaskDependencyDto[] = [];
+  private depsLoaded = false;
+  private depsSeq = 0;
+  private depError = "";
+  private addingDep = false;
+
+  constructor(private readonly host: TaskPaneSectionHost) {}
+
+  hasDeps(): boolean {
+    return this.depBlockers.length > 0 || this.depBlocking.length > 0;
+  }
+
+  mentionsTask(taskId: TaskPublicId): boolean {
+    return (
+      this.depBlockers.some(
+        (dep) =>
+          dep.blockerTaskId === taskId || dep.blockedTaskId === taskId,
+      ) ||
+      this.depBlocking.some(
+        (dep) =>
+          dep.blockerTaskId === taskId || dep.blockedTaskId === taskId,
+      )
+    );
+  }
+
+  async load(): Promise<void> {
+    if (this.host.isDestroyed() || this.host.isDeleted()) return;
+    const seq = ++this.depsSeq;
+    const res = await listTaskDependencies(this.host.opts.taskId);
+    if (this.host.isDestroyed() || seq !== this.depsSeq) return;
+    if (!res.ok) {
+      this.depsLoaded = true;
+      this.render();
+      return;
+    }
+    this.depsLoaded = true;
+    this.depBlockers = res.data.blockers;
+    this.depBlocking = res.data.blocking;
+    this.render();
+  }
+
+  render(): void {
+    if (typeof document === "undefined") return;
+    const hostEl = this.host.element.querySelector("[data-task-pane-deps]");
+    if (!hostEl) return;
+    const t = this.host.t;
+    const canWrite = this.host.canWrite();
+    const deleted = this.host.isDeleted();
+    const nodes: Array<Node | null> = [];
+    if (this.depError) {
+      nodes.push(
+        el("p", {
+          cls: "prood-error",
+          attrs: { role: "alert", "data-task-pane-dep-error": true },
+          text: this.depError,
+        }),
+      );
+    }
+    const renderDepList = (
+      label: string,
+      items: readonly TaskDependencyDto[],
+      kind: "blocker" | "blocked",
+    ) => {
+      if (items.length === 0) return;
+      nodes.push(el("p", { cls: "prood-count", text: label }));
+      const list = el("ul", { cls: "prood-dep-list" });
+      for (const dep of items) {
+        const otherId = kind === "blocker" ? dep.blockerTaskId : dep.blockedTaskId;
+        const otherKey =
+          kind === "blocker" ? dep.blockerIssueKey : dep.blockedIssueKey;
+        const otherTitle =
+          kind === "blocker" ? dep.blockerTitle : dep.blockedTitle;
+        const text = otherKey
+          ? `${otherKey} ${otherTitle ?? otherId}`
+          : (otherTitle ?? otherId);
+        const li = el(
+          "li",
+          { cls: "prood-dep-item", attrs: { "data-task-pane-dep-id": dep.id } },
+          el("button", {
+            type: "button",
+            cls: "prood-link-btn",
+            text,
+            on: { click: () => this.host.opts.onOpenTask(otherId) },
+          }),
+          canWrite && !deleted
+            ? el("button", {
+                type: "button",
+                cls: "prood-btn-secondary prood-btn-compact",
+                attrs: {
+                  "data-task-pane-dep-remove": dep.id,
+                  "aria-label": t("taskPane.removeDependency"),
+                },
+                text: "×",
+                on: {
+                  click: () => void this.handleRemoveDependency(dep.id),
+                },
+              })
+            : null,
+        );
+        list.append(li);
+      }
+      nodes.push(list);
+    };
+
+    if (
+      this.depsLoaded &&
+      this.depBlockers.length === 0 &&
+      this.depBlocking.length === 0
+    ) {
+      nodes.push(el("p", { cls: "prood-count", text: t("taskPane.noDependencies") }));
+    } else {
+      renderDepList(t("taskPane.blockedBy"), this.depBlockers, "blocker");
+      renderDepList(t("taskPane.blocks"), this.depBlocking, "blocked");
+    }
+
+    if (canWrite && !deleted) {
+      const candidates = (this.host.opts.getTasks?.() ?? []).filter(
+        (candidate) => candidate.id !== this.host.opts.taskId,
+      );
+      if (candidates.length > 0) {
+        const typeSelect = el(
+          "select",
+          {
+            cls: "prood-select",
+            attrs: { "data-task-pane-dep-type": true },
+          },
+          el("option", { val: "blocked_by", text: t("taskPane.blockedBy") }),
+          el("option", { val: "blocks", text: t("taskPane.blocks") }),
+        );
+        const targetSelect = el(
+          "select",
+          {
+            cls: "prood-select",
+            attrs: {
+              "data-task-pane-dep-target": true,
+              "aria-label": t("taskPane.dependencyTarget"),
+            },
+          },
+          ...candidates.map((candidate) =>
+            el("option", {
+              val: candidate.id,
+              text: candidate.issueKey
+                ? `${candidate.issueKey} ${candidate.title}`
+                : candidate.title,
+            }),
+          ),
+        );
+        const addBtn = el("button", {
+          type: "button",
+          cls: "prood-btn-secondary prood-btn-compact",
+          disabled: this.addingDep,
+          attrs: { "data-task-pane-dep-add": true },
+          text: t("taskPane.addDependency"),
+          on: {
+            click: () => {
+              const targetTaskId = targetSelect.value as TaskPublicId;
+              const type = typeSelect.value as TaskDependencyType;
+              if (targetTaskId) {
+                void this.handleAddDependency(targetTaskId, type);
+              }
+            },
+          },
+        });
+        nodes.push(
+          el("div", { cls: "prood-dep-add-row" }, typeSelect, targetSelect, addBtn),
+        );
+      }
+    }
+
+    hostEl.replaceChildren(...nodes.filter((n): n is Node => n !== null));
+  }
+
+  private async handleAddDependency(
+    targetTaskId: TaskPublicId,
+    type: TaskDependencyType,
+  ): Promise<void> {
+    if (!this.host.canWrite() || this.host.isDeleted() || this.addingDep) return;
+    this.addingDep = true;
+    this.depError = "";
+    this.render();
+    const res = await createTaskDependency(this.host.opts.taskId, {
+      targetTaskId,
+      type,
+    });
+    this.addingDep = false;
+    if (this.host.isDestroyed()) return;
+    if (!res.ok) {
+      const translated = this.host.t(res.messageKey as MessageKey);
+      this.depError =
+        translated === res.messageKey ? this.host.t("error.generic") : translated;
+      this.render();
+      return;
+    }
+    await this.load();
+  }
+
+  private async handleRemoveDependency(
+    dependencyId: TaskDependencyId,
+  ): Promise<void> {
+    if (!this.host.canWrite() || this.host.isDeleted()) return;
+    this.depError = "";
+    const res = await deleteTaskDependency(this.host.opts.taskId, dependencyId);
+    if (this.host.isDestroyed()) return;
+    if (!res.ok) {
+      this.depError = this.host.t("error.generic");
+      this.render();
+      return;
+    }
+    await this.load();
+  }
+}
