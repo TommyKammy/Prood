@@ -7,6 +7,19 @@ import {
   renderNewProjectForm,
   type NewProjectFormOptions,
 } from "./project-form.js";
+import type { ShellView } from "./shell-views.js";
+
+export const SIDEBAR_WORKBENCH_VIEWS: readonly ShellView[] = [
+  "home",
+  "my-tasks",
+  "inbox",
+  "trash",
+];
+
+export const SIDEBAR_UTILITY_VIEWS: readonly ShellView[] = [
+  "audit",
+  "settings",
+];
 
 export interface ProjectSidebarOptions {
   i18n: I18nInstance;
@@ -26,6 +39,13 @@ export interface ProjectSidebarOptions {
   sidebarCollapsed?: boolean;
   themeToggle?: HTMLElement | null;
   localeToggle?: HTMLElement | null;
+  activeView?: ShellView;
+  userDisplayName?: string;
+  userEmail?: string;
+  signingOut?: boolean;
+  onSelectView?: (view: ShellView) => void;
+  onOpenInvite?: () => void;
+  onSignOut?: () => void;
   onToggleNewProject: () => void;
   onSelectProject: (projectId: ProjectId) => void;
   onNewProjectSubmit: () => void;
@@ -68,6 +88,40 @@ export function renderProjectSidebar(
     id: "prood-sidebar-body",
     cls: "prood-sidebar-body",
   });
+
+  if (opts.onSelectView) {
+    body.appendChild(
+      el(
+        "nav",
+        {
+          cls: "prood-sidebar-nav",
+          attrs: {
+            "data-sidebar-workbench-nav": true,
+            "aria-label": t("sidebar.workspaceNav"),
+          },
+        },
+        el("span", {
+          cls: "prood-sidebar-section-label",
+          text: t("sidebar.workspaceNav"),
+        }),
+        ...SIDEBAR_WORKBENCH_VIEWS.map((view) => {
+          const isActive = opts.activeView === view;
+          return el("button", {
+            type: "button",
+            cls: isActive
+              ? "prood-sidebar-nav-btn is-active"
+              : "prood-sidebar-nav-btn",
+            attrs: {
+              "data-nav-view": view,
+              ...(isActive ? { "aria-current": "page" } : {}),
+            },
+            text: t(`nav.${view}`),
+            on: { click: () => opts.onSelectView?.(view) },
+          });
+        }),
+      ),
+    );
+  }
 
   if (opts.newProjectOpen && opts.role && opts.role !== "viewer") {
     body.appendChild(
@@ -136,18 +190,92 @@ export function renderProjectSidebar(
     );
   }
 
-  const footer =
-    opts.themeToggle || opts.localeToggle
-      ? el(
-          "div",
-          {
-            cls: "prood-sidebar-footer",
-            attrs: { "data-sidebar-footer": true },
-          },
-          opts.themeToggle ?? null,
-          opts.localeToggle ?? null,
-        )
-      : null;
+  const hasFooterControls = Boolean(
+    opts.themeToggle ||
+      opts.localeToggle ||
+      opts.onSelectView ||
+      (opts.role === "admin" && opts.onOpenInvite) ||
+      opts.onSignOut ||
+      opts.userDisplayName ||
+      opts.userEmail,
+  );
+  const footer = hasFooterControls
+    ? el(
+        "div",
+        {
+          cls: "prood-sidebar-footer",
+          attrs: { "data-sidebar-footer": true },
+        },
+        opts.onSelectView
+          ? el(
+              "div",
+              {
+                cls: "prood-sidebar-utility-row",
+                attrs: { "aria-label": t("sidebar.utilities") },
+              },
+              ...SIDEBAR_UTILITY_VIEWS.map((view) => {
+                const isActive = opts.activeView === view;
+                return el("button", {
+                  type: "button",
+                  cls: isActive
+                    ? "prood-btn-secondary prood-btn-compact is-active"
+                    : "prood-btn-secondary prood-btn-compact",
+                  attrs: {
+                    "data-nav-view": view,
+                    ...(isActive ? { "aria-current": "page" } : {}),
+                  },
+                  text: t(`nav.${view}`),
+                  on: { click: () => opts.onSelectView?.(view) },
+                });
+              }),
+              opts.role === "admin" && opts.onOpenInvite
+                ? el("button", {
+                    type: "button",
+                    cls: "prood-btn-secondary prood-btn-compact",
+                    attrs: { "data-open-invite-modal": true },
+                    text: t("sidebar.inviteMember"),
+                    on: { click: () => opts.onOpenInvite?.() },
+                  })
+                : null,
+            )
+          : null,
+        opts.themeToggle || opts.localeToggle
+          ? el(
+              "div",
+              { cls: "prood-sidebar-utility-row" },
+              opts.themeToggle ?? null,
+              opts.localeToggle ?? null,
+            )
+          : null,
+        opts.userDisplayName || opts.userEmail || opts.onSignOut
+          ? el(
+              "div",
+              { cls: "prood-sidebar-account" },
+              opts.userDisplayName
+                ? el("strong", { text: opts.userDisplayName })
+                : null,
+              opts.userEmail
+                ? el("span", {
+                    cls: "prood-sidebar-account-email",
+                    text: opts.userEmail,
+                  })
+                : null,
+              opts.onSignOut
+                ? el("button", {
+                    type: "button",
+                    cls: "prood-btn-secondary prood-btn-compact prood-btn-full",
+                    disabled: opts.signingOut,
+                    attrs: { "data-sidebar-signout": true },
+                    text: opts.signingOut
+                      ? t("auth.signingOut")
+                      : t("auth.signOutButton"),
+                    on: { click: () => opts.onSignOut?.() },
+                  })
+                : null,
+            )
+          : null,
+      )
+    : null;
 
   const aside = el(
     "aside",

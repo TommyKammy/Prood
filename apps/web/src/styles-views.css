@@ -123,7 +123,7 @@
   padding: 0.15rem 0.45rem;
   border-radius: 4px;
   background: var(--prood-accent-tint);
-  color: var(--prood-accent);
+  color: var(--prood-accent-tint-fg);
   border: 1px solid var(--prood-border-strong);
 }
 
@@ -186,13 +186,13 @@
 
 .prood-sidebar {
   position: relative;
-  background: var(--prood-surface-subtle);
+  background: var(--prood-sidebar-bg);
   border: 1px solid var(--prood-border);
-  border-radius: 8px;
-  padding: 0.85rem;
+  border-radius: var(--prood-radius-md);
+  padding: 0.75rem;
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 0.65rem;
   min-width: 0;
 }
 
@@ -224,16 +224,87 @@
 .prood-sidebar-body {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 0.65rem;
   min-width: 0;
+}
+
+.prood-sidebar-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding-bottom: 0.55rem;
+  border-bottom: 1px solid var(--prood-border);
+}
+
+.prood-sidebar-section-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--prood-muted);
+  padding: 0.1rem 0.45rem 0.25rem;
+}
+
+.prood-sidebar-nav-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.45rem;
+  text-align: left;
+  background: transparent;
+  color: var(--prood-fg-secondary);
+  border: 1px solid transparent;
+  border-radius: var(--prood-radius-sm);
+  padding: 0.36rem 0.55rem;
+  font-size: 0.84rem;
+  cursor: pointer;
+  transition: background-color var(--prood-dur) var(--prood-ease-out),
+    color var(--prood-dur) var(--prood-ease-out);
+}
+
+.prood-sidebar-nav-btn:hover {
+  background: var(--prood-surface-hover);
+  color: var(--prood-fg);
+}
+
+.prood-sidebar-nav-btn.is-active {
+  background: var(--prood-surface-selected);
+  border-color: var(--prood-border-strong);
+  color: var(--prood-accent-tint-fg);
+  font-weight: 600;
 }
 
 .prood-sidebar-footer {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
+  flex-direction: column;
+  gap: 0.45rem;
   padding-top: 0.6rem;
   border-top: 1px solid var(--prood-border);
+}
+
+.prood-sidebar-utility-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.prood-sidebar-account {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding: 0.35rem 0.45rem;
+  border-radius: var(--prood-radius-sm);
+  background: var(--prood-surface);
+  border: 1px solid var(--prood-border);
+  font-size: 0.78rem;
+  color: var(--prood-fg);
+}
+
+.prood-sidebar-account-email {
+  font-size: 0.72rem;
+  color: var(--prood-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .prood-sidebar-resize-handle {
@@ -288,21 +359,25 @@
   gap: 0.5rem;
   text-align: left;
   background: transparent;
-  color: var(--prood-fg);
+  color: var(--prood-fg-secondary);
   border: 1px solid transparent;
-  border-radius: 6px;
-  padding: 0.45rem 0.6rem;
-  font-size: 0.875rem;
+  border-radius: var(--prood-radius-sm);
+  padding: 0.4rem 0.55rem;
+  font-size: 0.84rem;
   cursor: pointer;
+  transition: background-color var(--prood-dur) var(--prood-ease-out),
+    color var(--prood-dur) var(--prood-ease-out);
 }
 
 .prood-project-btn:hover {
-  background: var(--prood-surface);
+  background: var(--prood-surface-hover);
+  color: var(--prood-fg);
 }
 
 .prood-project-btn.is-active {
-  background: var(--prood-accent-tint);
+  background: var(--prood-surface-selected);
   border-color: var(--prood-border-strong);
+  color: var(--prood-accent-tint-fg);
   font-weight: 600;
 }
 
@@ -2025,20 +2100,21 @@ dialog.prood-search-dialog::backdrop {
 
 /* Project view tabs (built-in + persisted custom views) */
 .prood-view-tabs {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: 0.5rem;
   margin-bottom: 1rem;
-  padding-bottom: 0.55rem;
   border-bottom: 1px solid var(--prood-border);
 }
 
 .prood-view-tab-list {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 0.3rem;
+  align-items: stretch;
+  gap: 0.15rem;
   min-width: 0;
 }
 
@@ -2047,37 +2123,38 @@ dialog.prood-search-dialog::backdrop {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.15rem;
-  padding: 0.1rem;
-  border: 1px solid transparent;
-  border-radius: 8px;
+  padding: 0 0.1rem;
 }
 
 .prood-view-tab-item:has(.prood-view-tab.is-active) {
-  border-color: var(--prood-border-strong);
-  background: var(--prood-surface);
+  background: transparent;
 }
 
 .prood-view-tab {
-  border: 1px solid transparent;
-  border-radius: 6px;
-  padding: 0.3rem 0.6rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: var(--prood-radius-sm) var(--prood-radius-sm) 0 0;
+  padding: 0.48rem 0.7rem;
   background: transparent;
   color: var(--prood-muted);
   font: inherit;
-  font-size: 0.8125rem;
+  font-size: 0.825rem;
   cursor: pointer;
   white-space: nowrap;
+  transition: background-color var(--prood-dur) var(--prood-ease-out),
+    color var(--prood-dur) var(--prood-ease-out),
+    border-color var(--prood-dur) var(--prood-ease-out);
 }
 
 .prood-view-tab:hover {
-  background: var(--prood-surface);
+  background: var(--prood-surface-hover);
   color: var(--prood-fg);
 }
 
 .prood-view-tab.is-active {
-  background: var(--prood-accent-tint);
-  border-color: var(--prood-accent);
-  color: var(--prood-accent);
+  background: transparent;
+  border-bottom-color: var(--prood-accent);
+  color: var(--prood-fg);
   font-weight: 600;
 }
 
@@ -2133,11 +2210,13 @@ dialog.prood-search-dialog::backdrop {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: 0.5rem;
-  padding: 0.6rem;
-  border: 1px solid var(--prood-border);
-  border-radius: 8px;
-  background: var(--prood-surface-subtle);
+  gap: 0.55rem;
+  padding: 0.75rem;
+  margin-bottom: 0.5rem;
+  border: 1px solid var(--prood-border-strong);
+  border-radius: var(--prood-radius-md);
+  background: var(--prood-surface);
+  box-shadow: 0 10px 28px var(--prood-shadow);
 }
 
 .prood-view-tab-inline-form {
@@ -2590,4 +2669,47 @@ dialog.prood-search-dialog::backdrop {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
   gap: 0.65rem;
+}
+
+dialog.prood-invite-dialog {
+  width: min(460px, 92vw);
+  margin: auto;
+  padding: 1.15rem;
+  border: 1px solid var(--prood-border-strong);
+  border-radius: var(--prood-radius-lg);
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  box-shadow: 0 18px 40px var(--prood-shadow);
+}
+
+dialog.prood-invite-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+dialog.prood-invite-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.prood-invite-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: var(--prood-overlay);
+}
+
+.prood-invite-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.prood-invite-result {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid var(--prood-success-border);
+  border-radius: var(--prood-radius-md);
+  background: var(--prood-success-bg);
 }

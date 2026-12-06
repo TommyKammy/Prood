@@ -70,9 +70,10 @@ import {
   viewTabFiltersToTaskFilters,
   type BuiltinProjectTabView,
 } from "./project-view-tabs.js";
+import type { InviteModalController } from "./invite-dialog.js";
 import type { SearchPaletteController } from "./search-dialog.js";
 import type { renderSettingsPanel } from "./settings-panel.js";
-import { SHELL_VIEWS, type ShellView } from "./shell-views.js";
+import type { ShellView } from "./shell-views.js";
 import type { ProodShellElement } from "./shell.js";
 import type { renderBoardView } from "./task-board.js";
 import type { renderTaskListView } from "./task-list.js";
@@ -89,6 +90,7 @@ import {
   DEFAULT_TASK_FILTERS,
   getSpecialRouteKind,
   hasActiveTaskFilters,
+  HEADER_NAV_VIEWS,
   isFilterView,
   isProjectView,
   isScheduleView,
@@ -97,6 +99,8 @@ import {
   isWorkbenchView,
   parseRouteState,
   sameTaskFilters,
+  SIDEBAR_UTILITY_VIEWS,
+  SIDEBAR_WORKBENCH_VIEWS,
   sortViewTabs,
 } from "./workspace/routing.js";
 import { handleWorkspaceKeydown } from "./workspace/shortcuts.js";
@@ -185,6 +189,9 @@ export class ShellWorkspaceRuntime {
 
   private searchPalette: SearchPaletteController | null = null;
   private searchPalettePromise: Promise<SearchPaletteController | null> | null =
+    null;
+  private inviteDialog: InviteModalController | null = null;
+  private inviteDialogPromise: Promise<InviteModalController | null> | null =
     null;
   private renderSettingsFn: typeof renderSettingsPanel | null = null;
   private auditViewer: AuditViewerController | null = null;
@@ -316,6 +323,8 @@ export class ShellWorkspaceRuntime {
     this.disposeAutomationFn?.();
     this.searchPalette?.destroy();
     this.searchPalette = null;
+    this.inviteDialog?.destroy();
+    this.inviteDialog = null;
     this.auditViewer?.destroy();
     this.auditViewer = null;
     this.host.loginFormEl = null;
@@ -337,6 +346,7 @@ export class ShellWorkspaceRuntime {
 
   onTranslationsChanged(): void {
     this.searchPalette?.syncLabels();
+    this.inviteDialog?.syncLabels();
     this.syncThemeToggles();
     this.syncLocaleToggles();
   }
@@ -395,6 +405,8 @@ export class ShellWorkspaceRuntime {
     this.disposeAutomationFn?.();
     this.searchPalette?.destroy();
     this.searchPalette = null;
+    this.inviteDialog?.destroy();
+    this.inviteDialog = null;
     this.auditViewer?.destroy();
     this.auditViewer = null;
     this.viewTabs = [];
@@ -580,6 +592,10 @@ export class ShellWorkspaceRuntime {
         !hasWorkspace || !isTaskPaneView(this.activeView);
     }
 
+    if (this.inviteDialog && this.inviteDialog.element.parentNode !== this.host) {
+      this.host.appendChild(this.inviteDialog.element);
+    }
+
     root.innerHTML = "";
 
     const wsSelect = hasWorkspace
@@ -617,7 +633,7 @@ export class ShellWorkspaceRuntime {
       { cls: "prood-nav", attrs: { "aria-label": t("aria.mainNavigation") } },
       ...(hasWorkspace
         ? [
-            ...SHELL_VIEWS.map((view) =>
+            ...HEADER_NAV_VIEWS.map((view) =>
               el("button", {
                 cls:
                   this.activeView === view
@@ -653,7 +669,7 @@ export class ShellWorkspaceRuntime {
             el("kbd", { cls: "prood-kbd", text: t("nav.searchShortcut") }),
           )
         : null,
-      hasSession
+      hasSession && !hasWorkspace
         ? el("button", {
             cls: "prood-btn-secondary",
             disabled: this.host.signingOut,
@@ -1157,6 +1173,7 @@ export class ShellWorkspaceRuntime {
     const t = this.host.i18n.t;
     const themeToggle = this.createThemeToggle();
     const localeToggle = this.createLocaleToggle();
+    const user = this.host.sessionProfile?.user;
     if (!this.sidebarMod) {
       void this.ensureSidebar();
       return el(
@@ -1169,12 +1186,59 @@ export class ShellWorkspaceRuntime {
             "data-sidebar-collapsed": String(this.sidebarCollapsed),
           },
         },
-        loadingEl(t),
         el(
           "div",
-          { cls: "prood-sidebar-footer" },
-          themeToggle,
-          localeToggle,
+          { cls: "prood-sidebar-body" },
+          el(
+            "nav",
+            { cls: "prood-sidebar-nav" },
+            ...SIDEBAR_WORKBENCH_VIEWS.map((view) =>
+              el("button", {
+                type: "button",
+                cls:
+                  this.activeView === view
+                    ? "prood-sidebar-nav-btn is-active"
+                    : "prood-sidebar-nav-btn",
+                attrs: {
+                  "data-nav-view": view,
+                  ...(this.activeView === view ? { "aria-current": "page" } : {}),
+                },
+                text: t(`nav.${view}`),
+                on: { click: () => this.switchView(view) },
+              }),
+            ),
+          ),
+          loadingEl(t),
+        ),
+        el(
+          "div",
+          { cls: "prood-sidebar-footer", attrs: { "data-sidebar-footer": true } },
+          el(
+            "div",
+            { cls: "prood-sidebar-utility-row" },
+            ...SIDEBAR_UTILITY_VIEWS.map((view) =>
+              el("button", {
+                type: "button",
+                cls: "prood-btn-secondary prood-btn-compact",
+                attrs: {
+                  "data-nav-view": view,
+                  ...(this.activeView === view ? { "aria-current": "page" } : {}),
+                },
+                text: t(`nav.${view}`),
+                on: { click: () => this.switchView(view) },
+              }),
+            ),
+            wsRole === "admin"
+              ? el("button", {
+                  type: "button",
+                  cls: "prood-btn-secondary prood-btn-compact",
+                  attrs: { "data-open-invite-modal": true },
+                  text: t("sidebar.inviteMember"),
+                  on: { click: () => void this.openInviteDialog() },
+                })
+              : null,
+          ),
+          el("div", { cls: "prood-sidebar-utility-row" }, themeToggle, localeToggle),
         ),
       );
     }
@@ -1201,6 +1265,13 @@ export class ShellWorkspaceRuntime {
       sidebarCollapsed: this.sidebarCollapsed,
       themeToggle,
       localeToggle,
+      activeView: this.activeView,
+      userDisplayName: user?.displayName,
+      userEmail: user?.email,
+      signingOut: this.host.signingOut,
+      onSelectView: (view) => this.switchView(view),
+      onOpenInvite: () => void this.openInviteDialog(),
+      onSignOut: () => void this.host.signOut(),
       onToggleNewProject: () => {
         this.newProjectOpen = !this.newProjectOpen;
         this.newProjectError = "";
@@ -1315,6 +1386,65 @@ export class ShellWorkspaceRuntime {
       moveTaskSelection: (delta) => this.moveTaskSelection(delta),
       openTaskPane: (taskId) => void this.openTaskPane(taskId),
     });
+  }
+
+  async openInviteDialog(): Promise<void> {
+    if (
+      this.host.authState !== "authenticated" ||
+      this.isSpecialRoute() ||
+      !this.activeWorkspaceId
+    ) {
+      return;
+    }
+    const memberships = this.host.sessionProfile?.memberships ?? [];
+    const role =
+      memberships.find((m) => m.workspaceId === this.activeWorkspaceId)?.role ??
+      null;
+    if (role !== "admin") return;
+    this.host.ensureMountNodes();
+    const dialog = await this.ensureInviteDialog();
+    dialog?.open();
+  }
+
+  private async ensureInviteDialog(): Promise<InviteModalController | null> {
+    if (this.inviteDialog) return this.inviteDialog;
+    if (!this.inviteDialogPromise) {
+      this.inviteDialogPromise = Promise.all([
+        import("./invite-dialog.js"),
+        this.host.ensureViewMessages(),
+        this.ensureCopySupport(),
+      ])
+        .then(([mod]) => {
+          if (typeof document === "undefined") return null;
+          const dialog = new mod.InviteModalController({
+            getContext: () => {
+              const memberships = this.host.sessionProfile?.memberships ?? [];
+              const role =
+                memberships.find((m) => m.workspaceId === this.activeWorkspaceId)
+                  ?.role ?? null;
+              return {
+                workspaceId: this.activeWorkspaceId,
+                role,
+                i18n: this.host.i18n,
+              };
+            },
+          });
+          if (
+            this.host.authState !== "authenticated" ||
+            !this.activeWorkspaceId
+          ) {
+            dialog.destroy();
+            return null;
+          }
+          this.inviteDialog = dialog;
+          this.host.appendChild(dialog.element);
+          return dialog;
+        })
+        .finally(() => {
+          this.inviteDialogPromise = null;
+        });
+    }
+    return this.inviteDialogPromise;
   }
 
   async openSearch(): Promise<void> {
@@ -1977,6 +2107,8 @@ export class ShellWorkspaceRuntime {
     this.savingWorkspaceSettings = false;
     this.savingProjectSettings = false;
     this.viewTabSubmitting = false;
+    this.searchPalette?.reset();
+    this.inviteDialog?.reset();
     this.disposeTaskPane();
   }
 
@@ -2052,7 +2184,9 @@ export class ShellWorkspaceRuntime {
     this.wsDevEnabledDraft = null;
     this.resetDevSettingsDrafts();
     this.clearFeedback();
+    this.liveNotice = "";
     this.searchPalette?.reset();
+    this.inviteDialog?.reset();
   }
 
   private resetWorkspaceState(): void {
@@ -2070,6 +2204,8 @@ export class ShellWorkspaceRuntime {
     this.wbMod?.destroyWorkbenchView();
     this.searchPalette?.destroy();
     this.searchPalette = null;
+    this.inviteDialog?.destroy();
+    this.inviteDialog = null;
   }
 
   private applyRouteFromLocation(): void {
@@ -2476,6 +2612,8 @@ export class ShellWorkspaceRuntime {
       this.tasks = [];
       this.activeDevSettings = null;
       this.taskLoadError = "";
+      this.liveNotice = "";
+      this.searchPalette?.reset();
       this.resetDevSettingsDrafts();
       this.disposeTaskPane();
       this.activeTaskId = null;
