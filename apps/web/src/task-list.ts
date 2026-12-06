@@ -64,7 +64,7 @@ export interface TaskListViewOptions {
     title: string,
     statusId: StatusId | null,
     sectionId: SectionId | null,
-  ) => void;
+  ) => Promise<boolean> | boolean | void;
   onOpenShortcuts?: () => void;
   onDraftChange: (title: string, statusId: StatusId | "") => void;
   onSubmitCreate: (title: string, statusId: StatusId | null) => void;
@@ -1106,7 +1106,11 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       ),
     );
     if (!peekProjectMembersCached(project.id)?.fresh) {
-      void loadProjectMembersCached(project.id);
+      void loadProjectMembersCached(project.id).then(() => {
+        if (state.selectedTaskIds.size > 0) {
+          state.rerenderLatest?.();
+        }
+      });
     }
 
     const bulkBar = el(
@@ -1953,7 +1957,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     const tbody = el("tbody", {
       attrs: { "data-list-group": group.key },
     });
-    const isGroupCollapsed = state.collapsedGroups.has(group.key);
+    const collapseKey = `${layout.groupBy}:${group.key}`;
+    const isGroupCollapsed =
+      showSectionChrome && state.collapsedGroups.has(collapseKey);
 
     if (showSectionChrome) {
       const sec = group.section;
@@ -1967,10 +1973,10 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         text: isGroupCollapsed ? "▸" : "▾",
         on: {
           click: () => {
-            if (state.collapsedGroups.has(group.key)) {
-              state.collapsedGroups.delete(group.key);
+            if (state.collapsedGroups.has(collapseKey)) {
+              state.collapsedGroups.delete(collapseKey);
             } else {
-              state.collapsedGroups.add(group.key);
+              state.collapsedGroups.add(collapseKey);
             }
             rerenderContainer();
           },
@@ -2355,9 +2361,19 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                       event.preventDefault();
                       const title = quickInput.value.trim();
                       if (!title) return;
-                      state.sectionQuickDrafts.delete(group.key);
+                      state.sectionQuickDrafts.set(group.key, title);
                       if (opts.onSubmitCreateInSection) {
-                        opts.onSubmitCreateInSection(title, null, group.sectionId);
+                        void Promise.resolve(
+                          opts.onSubmitCreateInSection(title, null, group.sectionId),
+                        ).then((created) => {
+                          if (
+                            created !== false &&
+                            state.sectionQuickDrafts.get(group.key) === title
+                          ) {
+                            state.sectionQuickDrafts.delete(group.key);
+                            state.rerenderLatest?.();
+                          }
+                        });
                       } else {
                         void runMutation(() =>
                           createTask(project.id, {
@@ -2366,7 +2382,15 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                               ? { sectionId: group.sectionId }
                               : {}),
                           }),
-                        );
+                        ).then((created) => {
+                          if (
+                            created &&
+                            state.sectionQuickDrafts.get(group.key) === title
+                          ) {
+                            state.sectionQuickDrafts.delete(group.key);
+                            state.rerenderLatest?.();
+                          }
+                        });
                       }
                     },
                   },

@@ -770,6 +770,93 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
       ...mount.querySelectorAll(`[data-inline-assignee-select="${doneTask.id}"] option`),
     ].map((o) => o.textContent);
     expect(optsText).toContain("Bob Fresh");
+
+    // Bulk assignee select also populates once members are in cache and selected task re-renders;
+    // section quick-add retains failed drafts and clears only on success;
+    // headerless section group ignores collapse state stored under status:none.
+    let secFail = true;
+    const renderSectionList = (groupBy: "status" | "section", withSections = true) =>
+      renderTaskListView({
+        project,
+        tasks: [doneTask],
+        sections: withSections ? makeSections() : [],
+        layout: { groupBy },
+        i18n: makeI18n("en"),
+        draftTitle: "",
+        draftStatusId: STS_TODO,
+        creating: false,
+        createError: "",
+        createNotice: "",
+        loadError: "",
+        highlightedTaskId: null,
+        selectedTaskId: null,
+        onSubmitCreateInSection: async () => {
+          if (secFail) return false;
+          mount.replaceChildren(renderSectionList(groupBy, withSections));
+          return true;
+        },
+        onRefresh: () => {},
+        onDraftChange: () => {},
+        onSubmitCreate: () => {},
+      });
+
+    mount.replaceChildren(renderSectionList("section", true));
+    const secQuick = mount.querySelector<HTMLInputElement>(
+      `[data-section-quick-add="${SEC_1}"]`,
+    );
+    secQuick!.value = "Keep section draft";
+    secQuick!.dispatchEvent(new Event("input", { bubbles: true }));
+    mount
+      .querySelector<HTMLFormElement>(`[data-section-quick-add-form="${SEC_1}"]`)
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    mount.replaceChildren(renderSectionList("section", true));
+    expect(
+      mount.querySelector<HTMLInputElement>(`[data-section-quick-add="${SEC_1}"]`)?.value,
+    ).toBe("Keep section draft");
+
+    secFail = false;
+    mount
+      .querySelector<HTMLFormElement>(`[data-section-quick-add-form="${SEC_1}"]`)
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    expect(
+      mount.querySelector<HTMLInputElement>(`[data-section-quick-add="${SEC_1}"]`)?.value,
+    ).toBe("");
+
+    // Collapsing status "none" or unsectioned group does NOT hide tasks when header is hidden
+    const unsectionedTask = makeTask({
+      id: "tsk_00000000000000000000000010",
+      projectId: freshPrjId,
+      effectiveProjectId: freshPrjId,
+      title: "Orphan status task",
+      sectionId: null,
+      statusId: null,
+    });
+    const renderUnsectioned = (groupBy: "status" | "section") =>
+      renderTaskListView({
+        project,
+        tasks: [unsectionedTask],
+        sections: [],
+        layout: { groupBy },
+        i18n: makeI18n("en"),
+        draftTitle: "",
+        draftStatusId: STS_TODO,
+        creating: false,
+        createError: "",
+        createNotice: "",
+        loadError: "",
+        highlightedTaskId: null,
+        selectedTaskId: null,
+        onRefresh: () => {},
+        onDraftChange: () => {},
+        onSubmitCreate: () => {},
+      });
+    mount.replaceChildren(renderUnsectioned("status"));
+    mount.querySelector<HTMLButtonElement>('[data-section-collapse="none"]')?.click();
+    expect(mount.querySelector(`[data-task-row="${unsectionedTask.id}"]`)).toBeNull();
+    mount.replaceChildren(renderUnsectioned("section"));
+    expect(mount.querySelector(`[data-task-row="${unsectionedTask.id}"]`)).not.toBeNull();
   });
 });
 

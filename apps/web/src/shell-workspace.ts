@@ -1092,7 +1092,7 @@ export class ShellWorkspaceRuntime {
                 }
               },
               onSubmitCreateInSection: (title, statusId, sectionId) =>
-                void this.handleCreateTask(title, statusId, sectionId),
+                this.handleCreateTask(title, statusId, sectionId),
               onOpenShortcuts: () => this.openShortcutsDialog(),
               onFiltersChange: (filters) => this.setTaskFilters(filters),
               onResetFilters: () =>
