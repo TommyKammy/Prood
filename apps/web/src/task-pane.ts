@@ -11,7 +11,7 @@ import {
   type TaskPublicId,
   type UserId,
 } from "@prood/domain";
-import { createCopyControl } from "./clipboard.js";
+import { copyTextToClipboard, createCopyControl } from "./clipboard.js";
 import { el, fieldGroup } from "./dom.js";
 import type { MessageKey } from "./i18n/messages.js";
 import { isImeComposing } from "./ime.js";
@@ -759,13 +759,22 @@ export class TaskPaneController {
     host.replaceChildren(...banners);
   }
 
-  private copyTextToClipboard(text: string): void {
-    if (
-      typeof navigator !== "undefined" &&
-      typeof navigator.clipboard?.writeText === "function"
-    ) {
-      void navigator.clipboard.writeText(text).catch(() => {});
-    }
+  private handleOverflowCopy(
+    value: string,
+    successKey: "taskPane.idCopied" | "taskPane.branchCopied",
+  ): void {
+    this.closeMoreMenu();
+    void copyTextToClipboard(value).then((ok) => {
+      if (this.destroyed) return;
+      if (ok) {
+        this.error = "";
+        this.notice = this.t(successKey);
+      } else {
+        this.notice = "";
+        this.error = this.t("copy.failed");
+      }
+      this.renderBanners();
+    });
   }
 
   private closeMoreMenu(refocusTrigger = false): void {
@@ -1225,12 +1234,7 @@ export class TaskPaneController {
         attrs: { role: "menuitem", "data-task-pane-more-copy-id": true },
         text: this.t("taskPane.copyPublicId"),
         on: {
-          click: () => {
-            this.copyTextToClipboard(task.id);
-            this.notice = this.t("taskPane.idCopied");
-            this.closeMoreMenu();
-            this.renderBanners();
-          },
+          click: () => this.handleOverflowCopy(task.id, "taskPane.idCopied"),
         },
       }),
       task.branchName
@@ -1245,11 +1249,13 @@ export class TaskPaneController {
             on: {
               click: () => {
                 if (task.branchName) {
-                  this.copyTextToClipboard(task.branchName);
-                  this.notice = this.t("taskPane.branchCopied");
+                  this.handleOverflowCopy(
+                    task.branchName,
+                    "taskPane.branchCopied",
+                  );
+                } else {
+                  this.closeMoreMenu();
                 }
-                this.closeMoreMenu();
-                this.renderBanners();
               },
             },
           })

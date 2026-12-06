@@ -347,7 +347,12 @@ describe("Stage 4.5 PR 32: Task Detail overhaul", () => {
       new win.Event("change", { bubbles: true }) as unknown as Event,
     );
     pane.element.querySelector<HTMLButtonElement>("[data-task-pane-save]")!.click();
-    await vi.waitFor(() => expect(patchPayloads.length).toBe(2));
+    await vi.waitFor(() => {
+      expect(patchPayloads.length).toBe(2);
+      expect(
+        pane.element.querySelector("[data-task-pane-version]")?.textContent,
+      ).toContain("3");
+    });
     expect(patchPayloads[1]!.sectionId).toBe(secB);
 
     // Overflow menu: open, copy branch name, close with Escape cleanly, and copy task.
@@ -364,10 +369,35 @@ describe("Stage 4.5 PR 32: Task Detail overhaul", () => {
       "[data-task-pane-more-copy-branch]",
     )!;
     copyBranchItem.click();
-    expect(clipboardWrites).toContain("feat/cor-2-child");
+    await vi.waitFor(() => {
+      expect(clipboardWrites).toContain("feat/cor-2-child");
+      expect(
+        pane.element.querySelector("[data-task-pane-banners]")?.textContent,
+      ).toContain("Branch name copied.");
+    });
     expect(
       pane.element.querySelector<HTMLElement>("[data-task-pane-more-menu]")?.hidden,
     ).toBe(true);
+
+    // Failed clipboard write reports copy failure instead of copied success.
+    vi.stubGlobal("navigator", {
+      clipboard: {
+        writeText: vi.fn(async () => {
+          throw new Error("denied");
+        }),
+      },
+    });
+    moreBtn.click();
+    pane.element
+      .querySelector<HTMLButtonElement>("[data-task-pane-more-copy-branch]")!
+      .click();
+    await vi.waitFor(() => {
+      const text =
+        pane.element.querySelector("[data-task-pane-banners]")?.textContent ??
+        "";
+      expect(text).toContain("Copy failed");
+      expect(text).not.toContain("Branch name copied.");
+    });
 
     // Open menu and press Escape -> closes menu and stops propagation.
     moreBtn.click();
