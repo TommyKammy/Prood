@@ -3,7 +3,6 @@ import type {
   ProjectDevSettingsResponse,
   ProjectDto,
   ProjectViewTabDto,
-  RealtimeChangeEventDto,
   TaskDto,
   UpdateUserUiPreferencesRequest,
   UserUiPreferencesDto,
@@ -14,8 +13,6 @@ import {
   DEFAULT_SIDEBAR_WIDTH,
   DEFAULT_UI_THEME,
   clampSidebarWidth,
-  isValidEntityId,
-  isValidIsoDate,
   normalizeDevPrefix,
   type NoteId,
   type ProjectId,
@@ -49,11 +46,6 @@ import type { renderDashboardView } from "./dashboard-view.js";
 import { alertBanner, el } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 import {
-  isDialogEvent,
-  isEditableEvent,
-  isImeComposing,
-} from "./ime.js";
-import {
   applySidebarCollapsed,
   applySidebarWidth,
 } from "./sidebar-style.js";
@@ -78,65 +70,36 @@ import {
   viewTabFiltersToTaskFilters,
   type BuiltinProjectTabView,
 } from "./project-view-tabs.js";
-import type { RealtimeController } from "./realtime.js";
 import type { SearchPaletteController } from "./search-dialog.js";
 import type { renderSettingsPanel } from "./settings-panel.js";
-import type { ShellView } from "./shell-views.js";
-import { SHELL_VIEWS } from "./shell-views.js";
+import { SHELL_VIEWS, type ShellView } from "./shell-views.js";
 import type { ProodShellElement } from "./shell.js";
 import type { renderBoardView } from "./task-board.js";
 import type { renderTaskListView } from "./task-list.js";
 import type { TaskPaneController } from "./task-pane.js";
 import { DEFAULT_THEME, getTheme, setTheme, toggleTheme } from "./theme.js";
 import type { renderTimelineView } from "./timeline-view.js";
-
-const DEFAULT_TASK_FILTERS: TaskFilterState = {
-  status: "",
-  assignee: "",
-  dueBucket: "",
-  completion: "all",
-  includeSubtasks: true,
-  asOfDate: "",
-};
-
-const DUE_BUCKETS = new Set(["overdue", "today", "next_7_days", "later", "none"]);
-
-const PROJECT_VIEW_SET = new Set<ShellView>([
-  "list",
-  "board",
-  "timeline",
-  "calendar",
-  "dashboard",
-  "notes",
-  "automation",
-]);
-
-const isWorkbenchView = (
-  view: ShellView,
-): view is "home" | "my-tasks" | "inbox" | "trash" =>
-  view === "home" ||
-  view === "my-tasks" ||
-  view === "inbox" ||
-  view === "trash";
-
-const isScheduleView = (
-  view: ShellView,
-): view is "timeline" | "calendar" =>
-  view === "timeline" || view === "calendar";
-
-const isTaskPaneView = (view: ShellView): boolean =>
-  view === "list" ||
-  view === "board" ||
-  view === "home" ||
-  view === "my-tasks" ||
-  view === "inbox" ||
-  isScheduleView(view);
-
-const isFilterView = (view: ShellView): boolean =>
-  view === "list" || isScheduleView(view);
-
-const isProjectView = (view: ShellView): view is BuiltinProjectTabView =>
-  PROJECT_VIEW_SET.has(view);
+import {
+  type AuthoritySnapshot,
+  WorkspaceGenerationGuard,
+} from "./workspace/generation-guard.js";
+import { WorkspaceRealtimeBridge } from "./workspace/realtime-bridge.js";
+import {
+  buildSyncedUrlHref,
+  DEFAULT_TASK_FILTERS,
+  getSpecialRouteKind,
+  hasActiveTaskFilters,
+  isFilterView,
+  isProjectView,
+  isScheduleView,
+  isSupportedLocaleValue,
+  isTaskPaneView,
+  isWorkbenchView,
+  parseRouteState,
+  sameTaskFilters,
+  sortViewTabs,
+} from "./workspace/routing.js";
+import { handleWorkspaceKeydown } from "./workspace/shortcuts.js";
 
 declare const __PROOD_VIEWS_CSS_PATH__: string;
 
@@ -168,131 +131,6 @@ function loadingEl(t: I18nInstance["t"]): HTMLElement {
   return el("p", { cls: "prood-count", text: t("auth.loading") });
 }
 
-function parseMultiTokenParam(
-  params: URLSearchParams,
-  key: string,
-  isValid: (token: string) => boolean,
-): string {
-  const unique: string[] = [];
-  for (const raw of params.getAll(key)) {
-    for (const piece of raw.split(",")) {
-      const token = piece.trim();
-      if (token !== "" && isValid(token) && !unique.includes(token)) {
-        unique.push(token);
-      }
-    }
-  }
-  return unique.join(",");
-}
-
-function parseTaskFilters(params: URLSearchParams): TaskFilterState {
-  const completion = params.get("completion") ?? "";
-  const asOfDate = params.get("asOfDate") ?? "";
-  return {
-    status: parseMultiTokenParam(
-      params,
-      "status",
-      (token) => token === "none" || isValidEntityId("sts", token),
-    ),
-    assignee: parseMultiTokenParam(
-      params,
-      "assignee",
-      (token) =>
-        token === "me" ||
-        token === "unassigned" ||
-        isValidEntityId("usr", token),
-    ),
-    dueBucket: parseMultiTokenParam(params, "dueBucket", (token) =>
-      DUE_BUCKETS.has(token),
-    ),
-    completion:
-      completion === "incomplete" || completion === "completed"
-        ? completion
-        : "all",
-    includeSubtasks: params.get("includeSubtasks") !== "false",
-    asOfDate: isValidIsoDate(asOfDate) ? asOfDate : "",
-  };
-}
-
-function hasActiveTaskFilters(filters: TaskFilterState): boolean {
-  return (
-    filters.status !== "" ||
-    filters.assignee !== "" ||
-    filters.dueBucket !== "" ||
-    filters.completion !== "all" ||
-    !filters.includeSubtasks ||
-    filters.asOfDate !== ""
-  );
-}
-
-function sameTaskFilters(a: TaskFilterState, b: TaskFilterState): boolean {
-  return (
-    a.status === b.status &&
-    a.assignee === b.assignee &&
-    a.dueBucket === b.dueBucket &&
-    a.completion === b.completion &&
-    a.includeSubtasks === b.includeSubtasks &&
-    a.asOfDate === b.asOfDate
-  );
-}
-
-function parseRouteState(): {
-  workspaceId: WorkspaceId | null;
-  projectId: ProjectId | null;
-  view: ShellView;
-  explicitView: boolean;
-  customViewTabId: ProjectViewTabId | null;
-  taskId: TaskPublicId | null;
-  filters: TaskFilterState;
-} {
-  if (typeof window === "undefined") {
-    return {
-      workspaceId: null,
-      projectId: null,
-      view: "list",
-      explicitView: false,
-      customViewTabId: null,
-      taskId: null,
-      filters: { ...DEFAULT_TASK_FILTERS },
-    };
-  }
-  const params = new URLSearchParams(window.location.search);
-  const taskId = params.get("task") ?? "";
-  const rawView = params.get("view");
-  const isAutomationStudioPath =
-    window.location.pathname === "/automation/studio" ||
-    window.location.pathname === "/automation/studio/";
-  const explicitView =
-    SHELL_VIEWS.includes(rawView as ShellView) || isAutomationStudioPath;
-  const rawViewTab = params.get("viewTab") ?? "";
-  const customViewTabId = isValidEntityId("vtb", rawViewTab)
-    ? (rawViewTab as ProjectViewTabId)
-    : null;
-  return {
-    workspaceId: (params.get("workspace") as WorkspaceId | null) || null,
-    projectId: (params.get("project") as ProjectId | null) || null,
-    view: SHELL_VIEWS.includes(rawView as ShellView)
-      ? (rawView as ShellView)
-      : isAutomationStudioPath
-        ? "automation"
-        : "list",
-    explicitView,
-    customViewTabId,
-    taskId: isValidEntityId("tsk", taskId) ? (taskId as TaskPublicId) : null,
-    filters: parseTaskFilters(params),
-  };
-}
-
-function isSupportedLocaleValue(value: unknown): value is SupportedUiLocale {
-  return value === "en" || value === "ja";
-}
-
-function sortViewTabs(tabs: readonly ProjectViewTabDto[]): ProjectViewTabDto[] {
-  return [...tabs].sort(
-    (a, b) => a.position - b.position || a.id.localeCompare(b.id),
-  );
-}
-
 /**
  * Authenticated workspace runtime. Dynamically imported by the eager shell so
  * project/task rendering, preference persistence, custom view tabs, and all
@@ -301,15 +139,7 @@ function sortViewTabs(tabs: readonly ProjectViewTabDto[]): ProjectViewTabDto[] {
 export class ShellWorkspaceRuntime {
   private readonly host: ProodShellElement;
   private listenersController: AbortController | null = null;
-
-  private workspaceDataSeq = 0;
-  private projectDataSeq = 0;
-  private createProjectSeq = 0;
-  private createTaskSeq = 0;
-  private workspaceSettingsSaveSeq = 0;
-  private projectSettingsSaveSeq = 0;
-  private viewTabMutationSeq = 0;
-  private viewTabsLoadSeq = 0;
+  private readonly guard = new WorkspaceGenerationGuard();
   private pendingDevProjectId: ProjectId | null = null;
   private pendingDevWorkspaceId: WorkspaceId | null = null;
 
@@ -369,17 +199,12 @@ export class ShellWorkspaceRuntime {
   private wbMod: typeof import("./workbench-view.js") | null = null;
   private taskPane: TaskPaneController | null = null;
   private taskPaneTaskId: TaskPublicId | null = null;
-  private taskPaneSeq = 0;
-  private noteNavigationSeq = 0;
   private emptyViewMod: typeof import("./empty-workspace-view.js") | null = null;
   private sidebarMod: typeof import("./project-sidebar.js") | null = null;
   private readonly lazyLoads = new Map<string, Promise<void>>();
   private clipboardReady = false;
   private clipboardLoadPromise: Promise<void> | null = null;
-  private realtime: RealtimeController | null = null;
-  private rtMod: typeof import("./realtime.js") | null = null;
-  private realtimeLoadPromise: Promise<void> | null = null;
-  private pendingRtEvents: RealtimeChangeEventDto[] | null = null;
+  private readonly realtimeBridge: WorkspaceRealtimeBridge;
   private liveNotice = "";
 
   private sidebarWidth = DEFAULT_SIDEBAR_WIDTH;
@@ -406,6 +231,47 @@ export class ShellWorkspaceRuntime {
 
   constructor(host: ProodShellElement) {
     this.host = host;
+    this.realtimeBridge = new WorkspaceRealtimeBridge({
+      getActiveWorkspaceId: () => this.activeWorkspaceId,
+      getActiveProjectId: () => this.activeProjectId,
+      getTasks: () => this.tasks,
+      setTasks: (tasks, highlightedTaskId, liveNotice) => {
+        this.tasks = tasks;
+        if (highlightedTaskId !== undefined) {
+          this.highlightedTaskId = highlightedTaskId;
+        }
+        if (liveNotice !== undefined) {
+          this.liveNotice = liveNotice;
+        }
+        this.render();
+      },
+      reloadWorkspace: (id) => void this.loadWorkspaceData(id, true),
+      reloadProject: (id) => void this.loadProjectData(id),
+      refreshSession: () => void this.host.refreshSession(),
+      formatTaskNotice: (title) =>
+        this.host.i18n.t("realtime.taskUpdated", { title }),
+      onTaskChange: (event) => {
+        this.taskPane?.handleRealtimeEvent(event);
+        if (
+          event.eventType.indexOf("task.approval.") === 0 &&
+          this.activeProjectId &&
+          (this.activeView === "list" || this.activeView === "board")
+        ) {
+          return "reload";
+        }
+        return event.eventType.indexOf("task.") === 0 &&
+          this.shouldFilterTasksForActiveView()
+          ? "reload"
+          : undefined;
+      },
+      onResync: () => {
+        void this.taskPane?.syncFromServer();
+      },
+      isStillAuthenticatedFor: (wsId) =>
+        this.host.authState === "authenticated" &&
+        !this.isSpecialRoute() &&
+        this.activeWorkspaceId === wsId,
+    });
   }
 
   attach(signal: AbortSignal): void {
@@ -445,7 +311,7 @@ export class ShellWorkspaceRuntime {
   detach(): void {
     this.listenersController?.abort();
     this.listenersController = null;
-    this.realtime?.close();
+    this.realtimeBridge.close();
     this.disposeTaskPane();
     this.disposeAutomationFn?.();
     this.searchPalette?.destroy();
@@ -506,6 +372,7 @@ export class ShellWorkspaceRuntime {
       this.allowDefaultViewTab =
         !initial.explicitView && initial.customViewTabId === null;
       this.defaultAppliedForProject = null;
+      this.syncAuthorityState();
       this.render();
       await this.loadWorkspaceData(this.activeWorkspaceId);
       return;
@@ -519,8 +386,8 @@ export class ShellWorkspaceRuntime {
 
   resetSession(options: { clearPreferences: boolean }): void {
     this.cancelPendingWorkspaceMutations();
-    this.realtime?.close();
-    this.workspaceDataSeq += 1;
+    this.realtimeBridge.close();
+    this.guard.invalidateSession();
     this.activeWorkspaceId = null;
     this.activeView = "list";
     this.clearWorkspaceScopedData();
@@ -689,7 +556,7 @@ export class ShellWorkspaceRuntime {
       this.host.loginFormEl = null;
     }
 
-    const savedFocus = this.rtMod?.captureFocusState(root) ?? null;
+    const savedFocus = this.realtimeBridge.captureFocusState(root);
     const t = this.host.i18n.t;
     const route = this.routeKind();
     const isInvite = route === "invite";
@@ -1210,7 +1077,7 @@ export class ShellWorkspaceRuntime {
     }
 
     root.append(header, main);
-    this.rtMod?.restoreFocusState(root, savedFocus);
+    this.realtimeBridge.restoreFocusState(root, savedFocus);
   }
 
   private signedOAuthQuery(): string | undefined {
@@ -1434,71 +1301,20 @@ export class ShellWorkspaceRuntime {
   }
 
   private handleGlobalKeydown(keydown: KeyboardEvent): void {
-    if (isImeComposing(keydown)) return;
-    if (
-      this.host.authState !== "authenticated" ||
-      this.isSpecialRoute() ||
-      !this.activeWorkspaceId
-    ) {
-      return;
-    }
-    const key = keydown.key;
-    const isPlainShortcut =
-      !keydown.metaKey && !keydown.ctrlKey && !keydown.altKey;
-    if (
-      (keydown.metaKey || keydown.ctrlKey) &&
-      !keydown.altKey &&
-      key.toLowerCase() === "k"
-    ) {
-      keydown.preventDefault();
-      void this.openSearch();
-      return;
-    }
-    if (
-      isPlainShortcut &&
-      key === "Escape" &&
-      !keydown.defaultPrevented &&
-      !isDialogEvent(keydown) &&
-      this.taskPane &&
-      !this.taskPane.element.hidden
-    ) {
-      keydown.preventDefault();
-      this.closeTaskPane();
-      return;
-    }
-    if (isEditableEvent(keydown)) return;
-    if (!isPlainShortcut) return;
-    const lower = key.toLowerCase();
-    if (key === "/") {
-      keydown.preventDefault();
-      void this.openSearch();
-    } else if (lower === "b") {
-      keydown.preventDefault();
-      this.switchView("board");
-    } else if (lower === "l") {
-      keydown.preventDefault();
-      this.switchView("list");
-    } else if (lower === "d") {
-      keydown.preventDefault();
-      this.switchView("dashboard");
-    } else if (lower === "j" || lower === "k") {
-      keydown.preventDefault();
-      this.moveTaskSelection(lower === "j" ? 1 : -1);
-    } else if (
-      key === "Enter" &&
-      !keydown.defaultPrevented &&
-      this.activeTaskId &&
-      !this.taskPane &&
-      this.getNavigableTasks().some(
-        (task) => task.id === this.activeTaskId,
-      ) &&
-      !(keydown.target as Element | null)?.closest?.(
-        'button, a, summary, [role="button"], [role="link"], [data-task-row], [data-board-card]',
-      )
-    ) {
-      keydown.preventDefault();
-      void this.openTaskPane(this.activeTaskId);
-    }
+    handleWorkspaceKeydown(keydown, {
+      isAuthenticated: this.host.authState === "authenticated",
+      isSpecialRoute: this.isSpecialRoute(),
+      hasActiveWorkspace: this.activeWorkspaceId !== null,
+      hasVisibleTaskPane: Boolean(this.taskPane && !this.taskPane.element.hidden),
+      hasTaskPane: this.taskPane !== null,
+      activeTaskId: this.activeTaskId,
+      getNavigableTasks: () => this.getNavigableTasks(),
+      openSearch: () => void this.openSearch(),
+      closeTaskPane: () => this.closeTaskPane(),
+      switchView: (view) => this.switchView(view),
+      moveTaskSelection: (delta) => this.moveTaskSelection(delta),
+      openTaskPane: (taskId) => void this.openTaskPane(taskId),
+    });
   }
 
   async openSearch(): Promise<void> {
@@ -1519,69 +1335,7 @@ export class ShellWorkspaceRuntime {
       this.host.authState === "authenticated" && !this.isSpecialRoute()
         ? this.activeWorkspaceId
         : null;
-    if (!wsId) {
-      this.realtime?.close();
-      return;
-    }
-    if (this.realtime) {
-      this.realtime.connect(wsId);
-      return;
-    }
-    if (!this.realtimeLoadPromise && typeof EventSource === "function") {
-      this.realtimeLoadPromise = import("./realtime.js")
-        .then((mod) => {
-          this.rtMod = mod;
-          this.realtime = mod.createShellRealtimeController({
-            getActiveWorkspaceId: () => this.activeWorkspaceId,
-            getActiveProjectId: () => this.activeProjectId,
-            getTasks: () => this.tasks,
-            setTasks: (tasks, highlightedTaskId, liveNotice) => {
-              this.tasks = tasks;
-              if (highlightedTaskId !== undefined) {
-                this.highlightedTaskId = highlightedTaskId;
-              }
-              if (liveNotice !== undefined) {
-                this.liveNotice = liveNotice;
-              }
-              this.render();
-            },
-            pushPendingEvent: (event) => {
-              this.pendingRtEvents?.push(event);
-            },
-            reloadWorkspace: (id) => void this.loadWorkspaceData(id, true),
-            reloadProject: (id) => void this.loadProjectData(id),
-            refreshSession: () => void this.host.refreshSession(),
-            formatTaskNotice: (title) =>
-              this.host.i18n.t("realtime.taskUpdated", { title }),
-            onTaskChange: (event) => {
-              this.taskPane?.handleRealtimeEvent(event);
-              if (
-                event.eventType.indexOf("task.approval.") === 0 &&
-                this.activeProjectId &&
-                (this.activeView === "list" || this.activeView === "board")
-              ) {
-                return "reload";
-              }
-              return event.eventType.indexOf("task.") === 0 &&
-                this.shouldFilterTasksForActiveView()
-                ? "reload"
-                : undefined;
-            },
-            onResync: () => {
-              void this.taskPane?.syncFromServer();
-            },
-          });
-          if (
-            this.host.authState === "authenticated" &&
-            this.activeWorkspaceId
-          ) {
-            this.realtime.connect(this.activeWorkspaceId);
-          }
-        })
-        .finally(() => {
-          this.realtimeLoadPromise = null;
-        });
-    }
+    this.realtimeBridge.sync(wsId);
   }
 
   private ensureCopySupport(): Promise<void> {
@@ -1758,14 +1512,14 @@ export class ShellWorkspaceRuntime {
       this.projects[0];
     if (!project || this.activeTaskId !== taskId) return;
     if (this.taskPane && this.taskPaneTaskId === taskId) return;
-    const seq = ++this.taskPaneSeq;
+    const token = this.guard.begin("taskPane", "project");
     const [mod] = await Promise.all([
       import("./task-pane.js"),
       this.host.ensureViewMessages(),
       this.ensureCopySupport(),
     ]);
     if (
-      seq !== this.taskPaneSeq ||
+      !this.guard.isCurrent(token) ||
       typeof document === "undefined" ||
       !this.host.isConnected ||
       this.activeTaskId !== taskId ||
@@ -1805,7 +1559,7 @@ export class ShellWorkspaceRuntime {
   }
 
   private disposeTaskPane(): void {
-    this.taskPaneSeq += 1;
+    this.guard.bumpOp("taskPane");
     this.taskPane?.destroy();
     this.taskPane = null;
     this.taskPaneTaskId = null;
@@ -2035,21 +1789,21 @@ export class ShellWorkspaceRuntime {
     const targetProjectId = (item.projectId as ProjectId | null) ?? null;
     const projectChanged = targetProjectId !== this.activeProjectId;
 
-    let expectedNavSeq: number;
+    let navToken: ReturnType<WorkspaceGenerationGuard["capture"]>;
     if (targetProjectId && projectChanged) {
       const selectPromise = this.selectProject(targetProjectId, false);
-      expectedNavSeq = this.noteNavigationSeq;
+      navToken = this.guard.capture("noteNavigation", "workspace");
       await selectPromise;
       if (
         !this.host.isConnected ||
         this.activeWorkspaceId !== startWorkspaceId ||
         this.activeProjectId !== targetProjectId ||
-        this.noteNavigationSeq !== expectedNavSeq
+        !this.guard.isCurrent(navToken)
       ) {
         return;
       }
     } else {
-      expectedNavSeq = ++this.noteNavigationSeq;
+      navToken = this.guard.begin("noteNavigation", "workspace");
       if (targetProjectId === null && projectChanged) {
         // Transition explicitly to workspace scope so the Knowledge controller
         // receives `projectId: null` and workspace-level `canWrite` permissions.
@@ -2073,7 +1827,7 @@ export class ShellWorkspaceRuntime {
       !this.host.isConnected ||
       this.activeWorkspaceId !== startWorkspaceId ||
       this.activeProjectId !== targetProjectId ||
-      this.noteNavigationSeq !== expectedNavSeq
+      !this.guard.isCurrent(navToken)
     ) {
       return;
     }
@@ -2086,7 +1840,7 @@ export class ShellWorkspaceRuntime {
 
     if (this.activeView !== "notes") {
       this.switchView("notes");
-      expectedNavSeq = this.noteNavigationSeq;
+      navToken = this.guard.capture("noteNavigation", "workspace");
     } else {
       this.render();
     }
@@ -2096,7 +1850,7 @@ export class ShellWorkspaceRuntime {
       this.activeWorkspaceId !== startWorkspaceId ||
       this.activeProjectId !== targetProjectId ||
       this.activeView !== "notes" ||
-      this.noteNavigationSeq !== expectedNavSeq
+      !this.guard.isCurrent(navToken)
     ) {
       return;
     }
@@ -2184,11 +1938,50 @@ export class ShellWorkspaceRuntime {
     this.renameViewTabDraft = "";
   }
 
+  private buildAuthoritySnapshot(): AuthoritySnapshot | null {
+    const profile = this.host.sessionProfile;
+    if (this.host.authState !== "authenticated" || !profile) {
+      return null;
+    }
+    const workspaceId = this.activeWorkspaceId ?? "";
+    const workspaceRole =
+      profile.memberships.find((m) => m.workspaceId === workspaceId)?.role ??
+      "";
+    const projectId = this.activeProjectId ?? "";
+    const projectRole =
+      this.projects.find((p) => p.id === projectId)?.myRole ?? "";
+    return {
+      userId: profile.user.id,
+      workspaceId,
+      workspaceRole,
+      projectId,
+      projectRole,
+    };
+  }
+
+  private syncAuthorityState(): void {
+    if (!this.guard.syncAuthority(this.buildAuthoritySnapshot())) {
+      return;
+    }
+    this.resetNewProjectDraft();
+    this.resetDevSettingsDrafts();
+    this.taskTitleDraft = "";
+    this.viewTabFormOpen = false;
+    this.viewTabNameDraft = "";
+    this.renamingViewTabId = null;
+    this.renameViewTabDraft = "";
+    this.clearFeedback();
+    this.liveNotice = "";
+    this.creatingTask = false;
+    this.creatingProject = false;
+    this.savingWorkspaceSettings = false;
+    this.savingProjectSettings = false;
+    this.viewTabSubmitting = false;
+    this.disposeTaskPane();
+  }
+
   private cancelPendingProjectMutations(): void {
-    this.createTaskSeq += 1;
-    this.projectSettingsSaveSeq += 1;
-    this.viewTabMutationSeq += 1;
-    this.viewTabsLoadSeq += 1;
+    this.guard.invalidateProjectMutations();
     this.creatingTask = false;
     this.savingProjectSettings = false;
     this.viewTabSubmitting = false;
@@ -2196,9 +1989,11 @@ export class ShellWorkspaceRuntime {
   }
 
   private cancelPendingWorkspaceMutations(): void {
-    this.cancelPendingProjectMutations();
-    this.workspaceSettingsSaveSeq += 1;
-    this.createProjectSeq += 1;
+    this.guard.invalidateWorkspaceMutations();
+    this.creatingTask = false;
+    this.savingProjectSettings = false;
+    this.viewTabSubmitting = false;
+    this.viewTabsLoading = false;
     this.savingWorkspaceSettings = false;
     this.creatingProject = false;
     this.pendingDevProjectId = null;
@@ -2234,14 +2029,14 @@ export class ShellWorkspaceRuntime {
   }
 
   private clearWorkspaceScopedData(): void {
-    this.noteNavigationSeq += 1;
-    this.projectDataSeq += 1;
+    this.guard.bumpOp("noteNavigation");
+    this.guard.bumpOp("projectData");
     this.auditViewer?.destroy();
     this.auditViewer = null;
     this.disposeTaskPane();
     this.activeTaskId = null;
     this.taskFilters = { ...DEFAULT_TASK_FILTERS };
-    this.pendingRtEvents = null;
+    this.realtimeBridge.clearPendingEvents();
     this.activeProjectId = null;
     this.projects = [];
     this.workspaceSettings = null;
@@ -2262,8 +2057,8 @@ export class ShellWorkspaceRuntime {
 
   private resetWorkspaceState(): void {
     this.cancelPendingWorkspaceMutations();
-    this.realtime?.close();
-    this.workspaceDataSeq += 1;
+    this.realtimeBridge.close();
+    this.guard.invalidateWorkspace();
     this.activeWorkspaceId = null;
     this.activeView = "list";
     this.clearWorkspaceScopedData();
@@ -2294,7 +2089,7 @@ export class ShellWorkspaceRuntime {
       )?.workspaceId ?? memberships[0]!.workspaceId;
     const previousView = this.activeView;
     const previousTaskId = this.activeTaskId;
-    this.noteNavigationSeq += 1;
+    this.guard.bumpOp("noteNavigation");
     this.activeView = route.view;
     this.taskFilters = route.filters;
     this.activeTaskId = route.taskId;
@@ -2302,6 +2097,7 @@ export class ShellWorkspaceRuntime {
     if (targetWs !== this.activeWorkspaceId) {
       this.cancelPendingWorkspaceMutations();
       this.clearWorkspaceScopedData();
+      this.guard.invalidateWorkspace();
       this.activeWorkspaceId = targetWs;
       this.activeProjectId = route.projectId;
       this.activeCustomViewTabId = route.customViewTabId;
@@ -2363,34 +2159,14 @@ export class ShellWorkspaceRuntime {
     ) {
       return;
     }
-    const params = new URLSearchParams(window.location.search);
-    params.set("workspace", this.activeWorkspaceId);
-    if (this.activeProjectId) params.set("project", this.activeProjectId);
-    else params.delete("project");
-    params.set("view", this.activeView);
-    if (this.activeCustomViewTabId) {
-      params.set("viewTab", this.activeCustomViewTabId);
-    } else {
-      params.delete("viewTab");
-    }
-    if (this.activeTaskId) params.set("task", this.activeTaskId);
-    else params.delete("task");
-    const filters = this.taskFilters;
-    const setOrDelete = (key: string, value: string) => {
-      if (value === "") params.delete(key);
-      else params.set(key, value);
-    };
-    setOrDelete("status", filters.status);
-    setOrDelete("assignee", filters.assignee);
-    setOrDelete("dueBucket", filters.dueBucket);
-    setOrDelete(
-      "completion",
-      filters.completion === "all" ? "" : filters.completion,
-    );
-    if (filters.includeSubtasks) params.delete("includeSubtasks");
-    else params.set("includeSubtasks", "false");
-    setOrDelete("asOfDate", filters.asOfDate);
-    const nextHref = `${window.location.pathname}?${params.toString()}`;
+    const nextHref = buildSyncedUrlHref(window.location, {
+      workspaceId: this.activeWorkspaceId,
+      projectId: this.activeProjectId,
+      view: this.activeView,
+      customViewTabId: this.activeCustomViewTabId,
+      taskId: this.activeTaskId,
+      filters: this.taskFilters,
+    });
     if (`${window.location.pathname}${window.location.search}` !== nextHref) {
       window.history.replaceState(null, "", nextHref);
     }
@@ -2400,8 +2176,8 @@ export class ShellWorkspaceRuntime {
     workspaceId: WorkspaceId,
     silent = false,
   ): Promise<void> {
-    const seq = ++this.workspaceDataSeq;
-    const projectSeqBefore = this.projectDataSeq;
+    const token = this.guard.begin("workspaceData", "session");
+    const projectSeqBefore = this.guard.getOpSeq("projectData");
     if (!silent) {
       this.loadingWorkspace = true;
       this.workspaceLoadError = "";
@@ -2416,7 +2192,7 @@ export class ShellWorkspaceRuntime {
       this.ensureActiveView(),
     ]);
     if (
-      seq !== this.workspaceDataSeq ||
+      !this.guard.isCurrent(token) ||
       this.activeWorkspaceId !== workspaceId
     ) {
       return;
@@ -2451,7 +2227,7 @@ export class ShellWorkspaceRuntime {
       ) {
         await this.host.setLocale(this.workspaceSettings.defaultLocale);
         if (
-          seq !== this.workspaceDataSeq ||
+          !this.guard.isCurrent(token) ||
           this.activeWorkspaceId !== workspaceId
         ) {
           return;
@@ -2479,10 +2255,11 @@ export class ShellWorkspaceRuntime {
       this.taskLoadError = "";
       this.resetDevSettingsDrafts();
     }
+    this.syncAuthorityState();
     this.syncUrlState();
     this.render();
 
-    if (silent && this.projectDataSeq !== projectSeqBefore) {
+    if (silent && this.guard.getOpSeq("projectData") !== projectSeqBefore) {
       return;
     }
     this.viewTabsLoadedFor = null;
@@ -2498,8 +2275,8 @@ export class ShellWorkspaceRuntime {
   }
 
   private async loadProjectData(projectId: ProjectId): Promise<void> {
-    const seq = ++this.projectDataSeq;
-    this.pendingRtEvents = [];
+    const token = this.guard.begin("projectData", "workspace");
+    this.realtimeBridge.beginProjectLoad();
     this.taskLoadError = "";
     const project =
       this.projects.find((item) => item.id === projectId) ?? null;
@@ -2511,7 +2288,9 @@ export class ShellWorkspaceRuntime {
     }
     const useFilter = this.shouldFilterTasksForActiveView();
     const needsViewTabs = this.viewTabsLoadedFor !== projectId;
-    const viewTabsSeq = needsViewTabs ? ++this.viewTabsLoadSeq : 0;
+    const viewTabsToken = needsViewTabs
+      ? this.guard.begin("viewTabsLoad", "project")
+      : null;
     if (needsViewTabs) {
       this.viewTabsLoading = true;
       this.viewTabsError = "";
@@ -2524,13 +2303,16 @@ export class ShellWorkspaceRuntime {
         ? listProjectViewTabs(projectId)
         : Promise.resolve(null),
     ]);
-    if (seq !== this.projectDataSeq || this.activeProjectId !== projectId) {
+    if (
+      !this.guard.isCurrent(token) ||
+      this.activeProjectId !== projectId
+    ) {
       return;
     }
 
     let shouldReload = false;
 
-    if (needsViewTabs && viewTabsSeq === this.viewTabsLoadSeq) {
+    if (needsViewTabs && viewTabsToken && this.guard.isCurrent(viewTabsToken)) {
       this.viewTabsLoading = false;
       this.viewTabsLoadedFor = projectId;
       if (tabsRes?.ok) {
@@ -2570,16 +2352,18 @@ export class ShellWorkspaceRuntime {
       }
     }
 
-    const buffered = this.pendingRtEvents;
-    this.pendingRtEvents = null;
+    const buffered = this.realtimeBridge.consumePendingEvents();
 
     if (tasksRes.ok) {
-      if (!useFilter && this.rtMod && buffered && buffered.length > 0) {
-        const replayed = this.rtMod.replayRealtimeEventsOnSnapshot(
-          tasksRes.data.tasks,
-          projectId,
-          buffered,
-        );
+      const replayed =
+        !useFilter && buffered && buffered.length > 0
+          ? this.realtimeBridge.replayOnSnapshot(
+              tasksRes.data.tasks,
+              projectId,
+              buffered,
+            )
+          : null;
+      if (replayed) {
         this.tasks = replayed.tasks;
         if (replayed.highlightedTaskId !== undefined) {
           this.highlightedTaskId = replayed.highlightedTaskId;
@@ -2668,6 +2452,7 @@ export class ShellWorkspaceRuntime {
     }
     this.cancelPendingWorkspaceMutations();
     this.clearWorkspaceScopedData();
+    this.guard.invalidateWorkspace();
     this.activeWorkspaceId = workspaceId;
     this.viewTabsLoadedFor = null;
     this.viewTabs = [];
@@ -2685,8 +2470,8 @@ export class ShellWorkspaceRuntime {
   ): Promise<void> {
     if (projectId !== this.activeProjectId) {
       if (this.taskPane?.hasUnsavedChanges()) return;
-      this.noteNavigationSeq += 1;
       this.cancelPendingProjectMutations();
+      this.guard.invalidateProject();
       this.clearProjectViewTabs();
       this.tasks = [];
       this.activeDevSettings = null;
@@ -2706,7 +2491,7 @@ export class ShellWorkspaceRuntime {
     }
     this.activeProjectId = projectId;
     if (switchToList) {
-      this.noteNavigationSeq += 1;
+      this.guard.bumpOp("noteNavigation");
       this.activeView = "list";
       this.activeCustomViewTabId = null;
       this.allowDefaultViewTab = false;
@@ -2729,7 +2514,7 @@ export class ShellWorkspaceRuntime {
         this.host.sessionProfile?.user.id ?? null,
       ) ??
         false);
-    this.noteNavigationSeq += 1;
+    this.guard.bumpOp("noteNavigation");
     this.activeView = view;
     this.activeCustomViewTabId = null;
     this.allowDefaultViewTab = false;
@@ -2762,7 +2547,7 @@ export class ShellWorkspaceRuntime {
 
   private selectBuiltinView(kind: BuiltinProjectTabView): void {
     if (this.activeView === kind && this.activeCustomViewTabId === null) return;
-    this.noteNavigationSeq += 1;
+    this.guard.bumpOp("noteNavigation");
     this.activeView = kind;
     this.activeCustomViewTabId = null;
     this.allowDefaultViewTab = false;
@@ -2777,7 +2562,7 @@ export class ShellWorkspaceRuntime {
   private selectCustomViewTab(tab: ProjectViewTabDto): void {
     if (this.taskPane?.hasUnsavedChanges()) return;
     if (tab.projectId !== this.activeProjectId) return;
-    this.noteNavigationSeq += 1;
+    this.guard.bumpOp("noteNavigation");
     this.activeView = tab.viewKind;
     this.taskFilters = viewTabFiltersToTaskFilters(tab.filters);
     this.activeCustomViewTabId = tab.id;
@@ -2797,7 +2582,7 @@ export class ShellWorkspaceRuntime {
     if (!workspaceId || !projectId || this.viewTabSubmitting) return;
     const name = this.viewTabNameDraft.trim();
     if (!name) return;
-    const seq = ++this.viewTabMutationSeq;
+    const token = this.guard.begin("viewTabMutation", "authority");
     this.viewTabSubmitting = true;
     this.viewTabsError = "";
     this.render();
@@ -2816,7 +2601,7 @@ export class ShellWorkspaceRuntime {
       idempotencyKey,
     });
     if (
-      seq !== this.viewTabMutationSeq ||
+      !this.guard.isCurrent(token) ||
       this.activeWorkspaceId !== workspaceId ||
       this.activeProjectId !== projectId
     ) {
@@ -2839,7 +2624,7 @@ export class ShellWorkspaceRuntime {
     const projectId = this.activeProjectId;
     const name = this.renameViewTabDraft.trim();
     if (!workspaceId || !projectId || !name || this.viewTabSubmitting) return;
-    const seq = ++this.viewTabMutationSeq;
+    const token = this.guard.begin("viewTabMutation", "authority");
     this.viewTabSubmitting = true;
     this.viewTabsError = "";
     this.render();
@@ -2848,7 +2633,7 @@ export class ShellWorkspaceRuntime {
       expectedVersion: tab.version,
     });
     if (
-      seq !== this.viewTabMutationSeq ||
+      !this.guard.isCurrent(token) ||
       this.activeWorkspaceId !== workspaceId ||
       this.activeProjectId !== projectId
     ) {
@@ -2881,13 +2666,13 @@ export class ShellWorkspaceRuntime {
     if (index < 0 || nextIndex < 0 || nextIndex >= this.viewTabs.length) return;
     const ids = this.viewTabs.map((item) => item.id);
     [ids[index], ids[nextIndex]] = [ids[nextIndex]!, ids[index]!];
-    const seq = ++this.viewTabMutationSeq;
+    const token = this.guard.begin("viewTabMutation", "authority");
     this.viewTabSubmitting = true;
     this.viewTabsError = "";
     this.render();
     const res = await reorderProjectViewTabs(projectId, { tabIds: ids });
     if (
-      seq !== this.viewTabMutationSeq ||
+      !this.guard.isCurrent(token) ||
       this.activeWorkspaceId !== workspaceId ||
       this.activeProjectId !== projectId
     ) {
@@ -2899,7 +2684,7 @@ export class ShellWorkspaceRuntime {
       this.render();
       return;
     }
-    this.viewTabsLoadSeq += 1;
+    this.guard.bumpOp("viewTabsLoad");
     this.viewTabsLoadedFor = projectId;
     this.viewTabs = sortViewTabs(res.data.tabs);
     this.render();
@@ -2911,7 +2696,7 @@ export class ShellWorkspaceRuntime {
     if (!workspaceId || !projectId || this.viewTabSubmitting || tab.isDefault) {
       return;
     }
-    const seq = ++this.viewTabMutationSeq;
+    const token = this.guard.begin("viewTabMutation", "authority");
     this.viewTabSubmitting = true;
     this.viewTabsError = "";
     this.render();
@@ -2920,7 +2705,7 @@ export class ShellWorkspaceRuntime {
       expectedVersion: tab.version,
     });
     if (
-      seq !== this.viewTabMutationSeq ||
+      !this.guard.isCurrent(token) ||
       this.activeWorkspaceId !== workspaceId ||
       this.activeProjectId !== projectId
     ) {
@@ -2942,13 +2727,13 @@ export class ShellWorkspaceRuntime {
     const workspaceId = this.activeWorkspaceId;
     const projectId = this.activeProjectId;
     if (!workspaceId || !projectId || this.viewTabSubmitting) return;
-    const seq = ++this.viewTabMutationSeq;
+    const token = this.guard.begin("viewTabMutation", "authority");
     this.viewTabSubmitting = true;
     this.viewTabsError = "";
     this.render();
     const res = await deleteProjectViewTab(projectId, tab.id, tab.version);
     if (
-      seq !== this.viewTabMutationSeq ||
+      !this.guard.isCurrent(token) ||
       this.activeWorkspaceId !== workspaceId ||
       this.activeProjectId !== projectId
     ) {
@@ -2977,11 +2762,11 @@ export class ShellWorkspaceRuntime {
     const projectId = this.activeProjectId;
     if (!workspaceId || !projectId) return;
     if (!force && this.viewTabsLoadedFor === projectId) return;
-    const seq = ++this.viewTabsLoadSeq;
+    const token = this.guard.begin("viewTabsLoad", "project");
     this.viewTabsLoading = true;
     const res = await listProjectViewTabs(projectId);
     if (
-      seq !== this.viewTabsLoadSeq ||
+      !this.guard.isCurrent(token) ||
       this.activeWorkspaceId !== workspaceId ||
       this.activeProjectId !== projectId
     ) {
@@ -3055,7 +2840,7 @@ export class ShellWorkspaceRuntime {
       }
     }
 
-    const seq = ++this.createProjectSeq;
+    const token = this.guard.begin("createProject", "workspaceAuthority");
     this.creatingProject = true;
     this.newProjectError = "";
     this.render();
@@ -3068,7 +2853,7 @@ export class ShellWorkspaceRuntime {
         kind: "general",
       });
       if (
-        seq !== this.createProjectSeq ||
+        !this.guard.isCurrent(token) ||
         this.activeWorkspaceId !== workspaceId
       ) {
         return;
@@ -3090,7 +2875,7 @@ export class ShellWorkspaceRuntime {
         prefix: normalizedPrefix,
       });
       if (
-        seq !== this.createProjectSeq ||
+        !this.guard.isCurrent(token) ||
         this.activeWorkspaceId !== workspaceId
       ) {
         return;
@@ -3160,7 +2945,7 @@ export class ShellWorkspaceRuntime {
     const workspaceId = this.activeWorkspaceId;
     const projectId = this.activeProjectId;
     if (!workspaceId || !projectId || this.creatingTask) return;
-    const seq = ++this.createTaskSeq;
+    const token = this.guard.begin("createTask", "authority");
     this.creatingTask = true;
     this.taskTitleDraft = title;
     this.taskCreateError = "";
@@ -3172,7 +2957,7 @@ export class ShellWorkspaceRuntime {
       ...(statusId ? { statusId } : {}),
     });
     if (
-      seq !== this.createTaskSeq ||
+      !this.guard.isCurrent(token) ||
       this.activeWorkspaceId !== workspaceId ||
       this.activeProjectId !== projectId
     ) {
@@ -3207,7 +2992,10 @@ export class ShellWorkspaceRuntime {
     ) {
       return;
     }
-    const seq = ++this.workspaceSettingsSaveSeq;
+    const token = this.guard.begin(
+      "workspaceSettingsSave",
+      "workspaceAuthority",
+    );
     this.savingWorkspaceSettings = true;
     this.wsDevEnabledDraft = devProjectsEnabled;
     this.clearFeedback();
@@ -3217,7 +3005,7 @@ export class ShellWorkspaceRuntime {
       devProjectsEnabled,
     });
     if (
-      seq !== this.workspaceSettingsSaveSeq ||
+      !this.guard.isCurrent(token) ||
       this.activeWorkspaceId !== workspaceId
     ) {
       return;
@@ -3232,7 +3020,7 @@ export class ShellWorkspaceRuntime {
       return;
     }
 
-    this.workspaceDataSeq += 1;
+    this.guard.bumpOp("workspaceData");
     this.loadingWorkspace = false;
     this.workspaceSettings = res.data.settings;
     this.wsDevEnabledDraft = null;
@@ -3249,7 +3037,7 @@ export class ShellWorkspaceRuntime {
     const workspaceId = this.activeWorkspaceId;
     const projectId = this.activeProjectId;
     if (!workspaceId || !projectId || this.savingProjectSettings) return;
-    const seq = ++this.projectSettingsSaveSeq;
+    const token = this.guard.begin("projectSettingsSave", "authority");
     this.savingProjectSettings = true;
     this.clearFeedback();
     this.render();
@@ -3259,7 +3047,7 @@ export class ShellWorkspaceRuntime {
         ? await enableDevProject(projectId, { prefix, startStatusId })
         : await updateDevProjectSettings(projectId, { prefix, startStatusId });
     if (
-      seq !== this.projectSettingsSaveSeq ||
+      !this.guard.isCurrent(token) ||
       this.activeWorkspaceId !== workspaceId ||
       this.activeProjectId !== projectId
     ) {
@@ -3275,7 +3063,7 @@ export class ShellWorkspaceRuntime {
       return;
     }
 
-    this.projectDataSeq += 1;
+    this.guard.bumpOp("projectData");
     this.devPrefixDirty = false;
     this.devStartStatusDirty = false;
     this.projectSettingsNotice =
@@ -3288,12 +3076,7 @@ export class ShellWorkspaceRuntime {
   }
 
   private routeKind(): "consent" | "invite" | "" {
-    if (typeof window === "undefined") return "";
-    const path = window.location.pathname;
-    if (path === "/oauth/consent" || path === "/oauth/consent/") {
-      return "consent";
-    }
-    return path === "/invite" || path === "/invite/" ? "invite" : "";
+    return getSpecialRouteKind();
   }
 
   private isSpecialRoute(): boolean {

@@ -1,0 +1,258 @@
+import type { ProjectViewTabDto } from "@prood/contracts";
+import {
+  isValidEntityId,
+  isValidIsoDate,
+  type ProjectId,
+  type ProjectViewTabId,
+  type SupportedUiLocale,
+  type TaskPublicId,
+  type WorkspaceId,
+} from "@prood/domain";
+import type { TaskFilterState } from "../api.js";
+import type { BuiltinProjectTabView } from "../project-view-tabs.js";
+import { SHELL_VIEWS, type ShellView } from "../shell-views.js";
+
+export const DEFAULT_TASK_FILTERS: TaskFilterState = {
+  status: "",
+  assignee: "",
+  dueBucket: "",
+  completion: "all",
+  includeSubtasks: true,
+  asOfDate: "",
+};
+
+export const DUE_BUCKETS = new Set([
+  "overdue",
+  "today",
+  "next_7_days",
+  "later",
+  "none",
+]);
+
+export const PROJECT_VIEW_SET = new Set<ShellView>([
+  "list",
+  "board",
+  "timeline",
+  "calendar",
+  "dashboard",
+  "notes",
+  "automation",
+]);
+
+export const isWorkbenchView = (
+  view: ShellView,
+): view is "home" | "my-tasks" | "inbox" | "trash" =>
+  view === "home" ||
+  view === "my-tasks" ||
+  view === "inbox" ||
+  view === "trash";
+
+export const isScheduleView = (
+  view: ShellView,
+): view is "timeline" | "calendar" =>
+  view === "timeline" || view === "calendar";
+
+export const isTaskPaneView = (view: ShellView): boolean =>
+  view === "list" ||
+  view === "board" ||
+  view === "home" ||
+  view === "my-tasks" ||
+  view === "inbox" ||
+  isScheduleView(view);
+
+export const isFilterView = (view: ShellView): boolean =>
+  view === "list" || isScheduleView(view);
+
+export const isProjectView = (view: ShellView): view is BuiltinProjectTabView =>
+  PROJECT_VIEW_SET.has(view);
+
+export function isSupportedLocaleValue(
+  value: unknown,
+): value is SupportedUiLocale {
+  return value === "en" || value === "ja";
+}
+
+export function sortViewTabs(
+  tabs: readonly ProjectViewTabDto[],
+): ProjectViewTabDto[] {
+  return [...tabs].sort(
+    (a, b) => a.position - b.position || a.id.localeCompare(b.id),
+  );
+}
+
+export function parseMultiTokenParam(
+  params: URLSearchParams,
+  key: string,
+  isValid: (token: string) => boolean,
+): string {
+  const unique: string[] = [];
+  for (const raw of params.getAll(key)) {
+    for (const piece of raw.split(",")) {
+      const token = piece.trim();
+      if (token !== "" && isValid(token) && !unique.includes(token)) {
+        unique.push(token);
+      }
+    }
+  }
+  return unique.join(",");
+}
+
+export function parseTaskFilters(params: URLSearchParams): TaskFilterState {
+  const completion = params.get("completion") ?? "";
+  const asOfDate = params.get("asOfDate") ?? "";
+  return {
+    status: parseMultiTokenParam(
+      params,
+      "status",
+      (token) => token === "none" || isValidEntityId("sts", token),
+    ),
+    assignee: parseMultiTokenParam(
+      params,
+      "assignee",
+      (token) =>
+        token === "me" ||
+        token === "unassigned" ||
+        isValidEntityId("usr", token),
+    ),
+    dueBucket: parseMultiTokenParam(params, "dueBucket", (token) =>
+      DUE_BUCKETS.has(token),
+    ),
+    completion:
+      completion === "incomplete" || completion === "completed"
+        ? completion
+        : "all",
+    includeSubtasks: params.get("includeSubtasks") !== "false",
+    asOfDate: isValidIsoDate(asOfDate) ? asOfDate : "",
+  };
+}
+
+export function hasActiveTaskFilters(filters: TaskFilterState): boolean {
+  return (
+    filters.status !== "" ||
+    filters.assignee !== "" ||
+    filters.dueBucket !== "" ||
+    filters.completion !== "all" ||
+    !filters.includeSubtasks ||
+    filters.asOfDate !== ""
+  );
+}
+
+export function sameTaskFilters(a: TaskFilterState, b: TaskFilterState): boolean {
+  return (
+    a.status === b.status &&
+    a.assignee === b.assignee &&
+    a.dueBucket === b.dueBucket &&
+    a.completion === b.completion &&
+    a.includeSubtasks === b.includeSubtasks &&
+    a.asOfDate === b.asOfDate
+  );
+}
+
+export interface ParsedRouteState {
+  workspaceId: WorkspaceId | null;
+  projectId: ProjectId | null;
+  view: ShellView;
+  explicitView: boolean;
+  customViewTabId: ProjectViewTabId | null;
+  taskId: TaskPublicId | null;
+  filters: TaskFilterState;
+}
+
+export function parseRouteState(
+  loc?: Pick<Location, "pathname" | "search">,
+): ParsedRouteState {
+  const resolved =
+    loc ??
+    (typeof window !== "undefined"
+      ? { pathname: window.location.pathname, search: window.location.search }
+      : null);
+  if (!resolved) {
+    return {
+      workspaceId: null,
+      projectId: null,
+      view: "list",
+      explicitView: false,
+      customViewTabId: null,
+      taskId: null,
+      filters: { ...DEFAULT_TASK_FILTERS },
+    };
+  }
+  const params = new URLSearchParams(resolved.search);
+  const taskId = params.get("task") ?? "";
+  const rawView = params.get("view");
+  const isAutomationStudioPath =
+    resolved.pathname === "/automation/studio" ||
+    resolved.pathname === "/automation/studio/";
+  const explicitView =
+    SHELL_VIEWS.includes(rawView as ShellView) || isAutomationStudioPath;
+  const rawViewTab = params.get("viewTab") ?? "";
+  const customViewTabId = isValidEntityId("vtb", rawViewTab)
+    ? (rawViewTab as ProjectViewTabId)
+    : null;
+  return {
+    workspaceId: (params.get("workspace") as WorkspaceId | null) || null,
+    projectId: (params.get("project") as ProjectId | null) || null,
+    view: SHELL_VIEWS.includes(rawView as ShellView)
+      ? (rawView as ShellView)
+      : isAutomationStudioPath
+        ? "automation"
+        : "list",
+    explicitView,
+    customViewTabId,
+    taskId: isValidEntityId("tsk", taskId) ? (taskId as TaskPublicId) : null,
+    filters: parseTaskFilters(params),
+  };
+}
+
+export function buildSyncedUrlHref(
+  loc: Pick<Location, "pathname" | "search">,
+  state: {
+    workspaceId: WorkspaceId;
+    projectId: ProjectId | null;
+    view: ShellView;
+    customViewTabId: ProjectViewTabId | null;
+    taskId: TaskPublicId | null;
+    filters: TaskFilterState;
+  },
+): string {
+  const params = new URLSearchParams(loc.search);
+  params.set("workspace", state.workspaceId);
+  if (state.projectId) params.set("project", state.projectId);
+  else params.delete("project");
+  params.set("view", state.view);
+  if (state.customViewTabId) {
+    params.set("viewTab", state.customViewTabId);
+  } else {
+    params.delete("viewTab");
+  }
+  if (state.taskId) params.set("task", state.taskId);
+  else params.delete("task");
+  const filters = state.filters;
+  const setOrDelete = (key: string, value: string) => {
+    if (value === "") params.delete(key);
+    else params.set(key, value);
+  };
+  setOrDelete("status", filters.status);
+  setOrDelete("assignee", filters.assignee);
+  setOrDelete("dueBucket", filters.dueBucket);
+  setOrDelete(
+    "completion",
+    filters.completion === "all" ? "" : filters.completion,
+  );
+  if (filters.includeSubtasks) params.delete("includeSubtasks");
+  else params.set("includeSubtasks", "false");
+  setOrDelete("asOfDate", filters.asOfDate);
+  return `${loc.pathname}?${params.toString()}`;
+}
+
+export function getSpecialRouteKind(
+  pathname?: string,
+): "consent" | "invite" | "" {
+  const path =
+    pathname ??
+    (typeof window !== "undefined" ? window.location.pathname : "");
+  if (path === "/oauth/consent" || path === "/oauth/consent/") {
+    return "consent";
+  }
+  return path === "/invite" || path === "/invite/" ? "invite" : "";
+}
