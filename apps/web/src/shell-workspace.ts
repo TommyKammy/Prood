@@ -294,6 +294,7 @@ export class ShellWorkspaceRuntime {
           } else {
             this.sectionCache.clear();
           }
+          this.taskPane?.refreshSections?.(true);
         }
         this.taskPane?.handleRealtimeEvent(event);
         if (
@@ -312,6 +313,7 @@ export class ShellWorkspaceRuntime {
       },
       onResync: () => {
         this.sectionCache.clear();
+        this.taskPane?.refreshSections?.(true);
         void this.taskPane?.syncFromServer();
       },
       isStillAuthenticatedFor: (wsId) =>
@@ -1761,13 +1763,15 @@ export class ShellWorkspaceRuntime {
         this.sectionsLoadedFor === pid
           ? this.sections
           : (this.sectionCache.get(pid) ?? []),
-      loadSections: async (pid) => {
-        if (this.sectionsLoadedFor === pid) {
-          return this.sections;
-        }
-        const cached = this.sectionCache.get(pid);
-        if (cached) {
-          return cached;
+      loadSections: async (pid, force = false) => {
+        if (!force) {
+          if (this.sectionsLoadedFor === pid) {
+            return this.sections;
+          }
+          const cached = this.sectionCache.get(pid);
+          if (cached) {
+            return cached;
+          }
         }
         const wsId = this.activeWorkspaceId;
         if (!wsId || !this.projects.some((item) => item.id === pid)) {
@@ -1794,6 +1798,10 @@ export class ShellWorkspaceRuntime {
                 : 0,
         );
         this.sectionCache.set(pid, sorted);
+        if (pid === this.sectionsLoadedFor || pid === this.activeProjectId) {
+          this.sections = sorted;
+          this.sectionsLoadedFor = pid;
+        }
         return sorted;
       },
       i18n: this.host.i18n,

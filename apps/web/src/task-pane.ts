@@ -257,6 +257,7 @@ export class TaskPaneController {
       void this.subtasksSection.load();
     }
     if (!this.destroyed && !this.deleted) {
+      this.refreshSections(true);
       void this.dependenciesSection.load();
       void this.approvalsSection.load();
       void this.dueChangeSection.load();
@@ -901,28 +902,39 @@ export class TaskPaneController {
     select.value = currentSectionId ?? "";
   }
 
-  /** Refreshes the Section selector options when project sections load lazily. */
-  refreshSections(): void {
-    if (this.destroyed || !this.fields?.section || !this.state) return;
-    const selected = this.draftDirty
-      ? ((this.fields.section.value || null) as SectionId | null)
-      : this.state.task.sectionId;
-    this.populateSectionSelect(this.fields.section, selected);
+  /** Refreshes the Section selector options when project sections load or invalidate. */
+  refreshSections(forceReload = false): void {
+    if (this.destroyed) return;
+    if (forceReload) {
+      this.sectionsLoadedFor = null;
+      this.sectionsLoadingFor = null;
+      this.sectionsLoadSeq += 1;
+    }
+    if (this.fields?.section && this.state) {
+      const selected = this.draftDirty
+        ? ((this.fields.section.value || null) as SectionId | null)
+        : this.state.task.sectionId;
+      this.populateSectionSelect(this.fields.section, selected);
+    }
+    if (forceReload) {
+      this.ensureSectionsLoaded(true);
+    }
   }
 
-  private ensureSectionsLoaded(): void {
+  private ensureSectionsLoaded(force = false): void {
     const loader = this.opts.loadSections;
     if (!loader || this.destroyed || this.deleted) return;
     const projectId = this.project.id;
     if (
-      this.sectionsLoadedFor === projectId ||
-      this.sectionsLoadingFor === projectId
+      !force &&
+      (this.sectionsLoadedFor === projectId ||
+        this.sectionsLoadingFor === projectId)
     ) {
       return;
     }
     this.sectionsLoadingFor = projectId;
     const seq = ++this.sectionsLoadSeq;
-    void loader(projectId).then(
+    void loader(projectId, force).then(
       () => {
         if (this.sectionsLoadingFor === projectId) {
           this.sectionsLoadingFor = null;
@@ -1142,13 +1154,13 @@ export class TaskPaneController {
           on: {
             click: () => {
               if (this.saving || this.deleted) return;
-              this.draftDirty = false;
-              this.error = "";
-              this.notice = "";
               if (this.conflictVersion !== null) {
                 void this.reloadLatest();
                 return;
               }
+              this.draftDirty = false;
+              this.error = "";
+              this.notice = "";
               if (
                 this.latestObservedTask &&
                 this.state &&

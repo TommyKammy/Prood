@@ -35,7 +35,10 @@ export interface TaskPaneOptions {
   getProjects?: () => ProjectDto[];
   getTasks?: () => readonly TaskDto[];
   getSections?: (projectId: ProjectId) => readonly ProjectSectionDto[];
-  loadSections?: (projectId: ProjectId) => Promise<readonly ProjectSectionDto[]>;
+  loadSections?: (
+    projectId: ProjectId,
+    force?: boolean,
+  ) => Promise<readonly ProjectSectionDto[]>;
   i18n: I18nInstance;
   canWrite: boolean;
   currentUserId?: UserId | null;

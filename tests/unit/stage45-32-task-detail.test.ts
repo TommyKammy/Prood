@@ -437,7 +437,9 @@ describe("Stage 4.5 PR 32: Task Detail overhaul", () => {
       sectionId: remoteSec,
       title: "Cross-project Inbox task",
     });
+    const remoteSec2 = "sec_00000000000000000000000010" as SectionId;
     const sectionsCache = new Map<ProjectId, ProjectSectionDto[]>();
+    let includeSecondSection = false;
     const loadSections = vi.fn(async (pid: ProjectId) => {
       if (pid !== otherPrjId) return [];
       const list: ProjectSectionDto[] = [
@@ -452,16 +454,61 @@ describe("Stage 4.5 PR 32: Task Detail overhaul", () => {
           createdAt: "2026-12-01T00:00:00.000Z",
           updatedAt: "2026-12-01T00:00:00.000Z",
         },
+        ...(includeSecondSection
+          ? [
+              {
+                id: remoteSec2,
+                workspaceId: wksId,
+                projectId: otherPrjId,
+                name: "Remote QA",
+                sortOrder: "b",
+                version: 1,
+                createdBy: usrId,
+                createdAt: "2026-12-01T00:00:00.000Z",
+                updatedAt: "2026-12-01T00:00:00.000Z",
+              },
+            ]
+          : []),
       ];
       sectionsCache.set(pid, list);
       return list;
     });
 
+    let failReload = false;
+    let taskGets = 0;
+    let conflictOnPatch = true;
+
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input), "http://127.0.0.1:3000");
-        if (url.pathname === `/api/v1/tasks/${remoteTask.id}`) {
+        const method = init?.method ?? "GET";
+        if (method === "GET" && url.pathname === `/api/v1/tasks/${remoteTask.id}`) {
+          taskGets += 1;
+          if (failReload) {
+            return jsonRes({ error: { code: "INTERNAL_ERROR" } }, 500);
+          }
+          return jsonRes({
+            contractVersion: CONTRACT_VERSION,
+            task:
+              taskGets === 1
+                ? remoteTask
+                : { ...remoteTask, title: "Server Latest", version: 2 },
+          });
+        }
+        if (method === "PATCH" && url.pathname === `/api/v1/tasks/${remoteTask.id}`) {
+          if (conflictOnPatch) {
+            return jsonRes(
+              {
+                error: {
+                  code: "VERSION_CONFLICT",
+                  messageKey: "error.versionConflict",
+                  details: { currentVersion: 2 },
+                },
+              },
+              409,
+            );
+          }
           return jsonRes({ contractVersion: CONTRACT_VERSION, task: remoteTask });
         }
         if (url.pathname === `/api/v1/projects/${otherPrjId}/tasks`) {
@@ -531,10 +578,62 @@ describe("Stage 4.5 PR 32: Task Detail overhaul", () => {
       const sel = pane.element.querySelector<HTMLSelectElement>(
         "[data-task-pane-section]",
       );
-      expect(loadSections).toHaveBeenCalledWith(otherPrjId);
+      expect(loadSections).toHaveBeenCalledWith(otherPrjId, false);
       expect(sel?.options.length).toBe(2);
       expect(sel?.options[1]?.textContent).toBe("Remote Sprint");
       expect(sel?.value).toBe(remoteSec);
+    });
+
+    // Section SSE invalidation forces reload for effective project.
+    includeSecondSection = true;
+    sectionsCache.delete(otherPrjId);
+    pane.refreshSections(true);
+    await vi.waitFor(() => {
+      const sel = pane.element.querySelector<HTMLSelectElement>(
+        "[data-task-pane-section]",
+      );
+      expect(loadSections).toHaveBeenCalledWith(otherPrjId, true);
+      expect(sel?.options.length).toBe(3);
+      expect(sel?.options[2]?.textContent).toBe("Remote QA");
+    });
+
+    // After a 409 conflict, clicking Discard keeps draftDirty=true if reload fails,
+    // and clears it once a subsequent reload succeeds.
+    const titleInput = pane.element.querySelector<HTMLInputElement>(
+      "[data-task-pane-title]",
+    )!;
+    titleInput.value = "Conflicting local draft";
+    titleInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+    pane.element.querySelector<HTMLButtonElement>("[data-task-pane-save]")!.click();
+    await vi.waitFor(() => {
+      expect(
+        pane.element.querySelector("[data-task-pane-conflict]"),
+      ).not.toBeNull();
+    });
+
+    failReload = true;
+    pane.element
+      .querySelector<HTMLButtonElement>("[data-task-pane-discard]")!
+      .click();
+    await vi.waitFor(() => {
+      expect(
+        pane.element.querySelector("[data-task-pane-banners]")?.textContent,
+      ).toContain("Unable to load");
+    });
+    expect(pane.hasUnsavedChanges()).toBe(true);
+    expect(
+      pane.element.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value,
+    ).toBe("Conflicting local draft");
+
+    failReload = false;
+    pane.element
+      .querySelector<HTMLButtonElement>("[data-task-pane-discard]")!
+      .click();
+    await vi.waitFor(() => {
+      expect(pane.hasUnsavedChanges()).toBe(false);
+      expect(
+        pane.element.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value,
+      ).toBe("Server Latest");
     });
 
     pane.destroy();
