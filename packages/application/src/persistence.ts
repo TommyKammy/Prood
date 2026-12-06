@@ -1169,6 +1169,7 @@ export interface TaskRepository {
   create(input: CreateTaskInput): Promise<TaskRecord>;
   findById(id: TaskPublicId, forUpdate?: boolean): Promise<TaskRecord | null>;
   findByIdIncludingDeleted(id: TaskPublicId): Promise<TaskRecord | null>;
+  findByIds(ids: readonly TaskPublicId[]): Promise<TaskRecord[]>;
   lockByIdsForUpdate(
     ids: readonly TaskPublicId[],
     options?: { includeDeleted?: boolean },

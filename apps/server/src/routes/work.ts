@@ -1,6 +1,7 @@
 import type { Hono, MiddlewareHandler } from "hono";
 import type { createWorkUseCases } from "@prood/application";
 import type {
+  BulkTaskEditRequest,
   CopyTaskRequest,
   CreateProjectRequest,
   CreateProjectSectionRequest,
@@ -174,6 +175,44 @@ export function registerWorkRoutes(
         actorResult.actor,
         projectId,
         parseTaskFilterQuery(c),
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/projects/:projectId/tasks/bulk",
+    requireSessionWithCore,
+    async (c) => {
+      const projectId = c.req.param("projectId");
+      if (!isValidEntityId("prj", projectId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseJsonBody<
+        BulkTaskEditRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const headerIdempotencyKey = c.req.header("idempotency-key");
+      if (headerIdempotencyKey !== undefined) {
+        if (
+          body.idempotencyKey !== undefined &&
+          (typeof body.idempotencyKey !== "string" ||
+            body.idempotencyKey.trim() !== headerIdempotencyKey.trim())
+        ) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        body.idempotencyKey = headerIdempotencyKey;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.bulkEditTasks(
+        actorResult.actor,
+        projectId,
+        body,
       );
       return sendWorkResult(c, result);
     },

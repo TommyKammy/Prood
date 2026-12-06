@@ -294,6 +294,7 @@ describe("@prood/server Web-Standard app", () => {
             },
             findById: async () => null,
             findByIdIncludingDeleted: async () => null,
+            findByIds: async () => [],
             lockByIdsForUpdate: async () => [],
             listByProject: async () => [],
             listTopLevelByProject: async () => [],

@@ -1,6 +1,7 @@
 import type {
   ActorType,
   BootstrapTokenId,
+  BulkTaskAction,
   EventChannel,
   EventId,
   EventOutcome,
@@ -66,6 +67,7 @@ export * from "./timeline.js";
 export * from "./workbench-ui.js";
 
 export type {
+  BulkTaskAction,
   TaskCompletionFilter,
   TaskDueBucket,
 } from "@prood/domain";
@@ -518,6 +520,28 @@ export interface DeleteTaskResponse {
   contractVersion: typeof CONTRACT_VERSION;
   deletedTaskId: TaskPublicId;
   deletedBatchId?: string;
+}
+
+export interface BulkTaskEditRequest {
+  action: BulkTaskAction;
+  taskIds: TaskPublicId[];
+  sectionId?: SectionId | null;
+  statusId?: StatusId | null;
+  assigneeId?: UserId | null;
+  idempotencyKey?: string;
+}
+
+export interface BulkTaskEditResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  operationId: string;
+  projectId: ProjectId;
+  action: BulkTaskAction;
+  affectedCount: number;
+  tasks?: TaskDto[];
+  deletedTaskIds?: TaskPublicId[];
+  deletedDescendantIds?: TaskPublicId[];
+  deletedBatchId?: string;
+  idempotentReplay?: boolean;
 }
 
 export interface MoveTaskRequest {

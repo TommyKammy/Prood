@@ -1070,6 +1070,9 @@ export function createCollaborationUseCases(
       "fromProjectId",
       "projectId",
       "issueKey",
+      "operationId",
+      "bulkAction",
+      "count",
     ];
     const details: Record<string, unknown> = {};
     for (const key of allowedKeys) {
@@ -1089,6 +1092,28 @@ export function createCollaborationUseCases(
       }
     }
     return details;
+  }
+
+  function isOutboxEventRelevantToTask(
+    event: {
+      targetType: string;
+      targetId: string | null;
+      payload: Record<string, unknown>;
+    },
+    taskId: TaskPublicId,
+  ): boolean {
+    if (event.targetType === "task" && event.targetId === taskId) {
+      return true;
+    }
+    if (event.payload.taskId === taskId) {
+      return true;
+    }
+    return (
+      (Array.isArray(event.payload.taskIds) &&
+        event.payload.taskIds.includes(taskId)) ||
+      (Array.isArray(event.payload.deletedDescendantIds) &&
+        event.payload.deletedDescendantIds.includes(taskId))
+    );
   }
 
   return {
@@ -2130,13 +2155,7 @@ export function createCollaborationUseCases(
             ) {
               return false;
             }
-            if (
-              event.targetType === "task" &&
-              event.targetId === task.id
-            ) {
-              return true;
-            }
-            return event.payload.taskId === task.id;
+            return isOutboxEventRelevantToTask(event, task.id);
           });
           relevant.sort((a, b) =>
             a.occurredAt !== b.occurredAt
@@ -2301,10 +2320,7 @@ export function createCollaborationUseCases(
           ) {
             return false;
           }
-          if (event.targetType === "task" && event.targetId === task.id) {
-            return true;
-          }
-          return event.payload.taskId === task.id;
+          return isOutboxEventRelevantToTask(event, task.id);
         });
 
         const userIdsToResolve: UserId[] = [];

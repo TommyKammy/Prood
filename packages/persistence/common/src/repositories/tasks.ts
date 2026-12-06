@@ -213,6 +213,32 @@ export function createTaskRepositories(
       return row ? toTaskRecord(row) : null;
     },
 
+    async findByIds(ids: readonly TaskPublicId[]): Promise<TaskRecord[]> {
+      const uniqueIds = Array.from(new Set(ids));
+      if (uniqueIds.length === 0) {
+        return [];
+      }
+      const results: TaskRecord[] = [];
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .selectFrom("tasks")
+              .selectAll()
+              .where("id", "in", chunk)
+              .where("deleted_at", "is", null)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          results.push(toTaskRecord(row));
+        }
+      }
+      return results;
+    },
+
     async lockByIdsForUpdate(
       ids: readonly TaskPublicId[],
       options?: { includeDeleted?: boolean },

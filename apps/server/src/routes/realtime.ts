@@ -2,9 +2,13 @@ import type { Hono, MiddlewareHandler } from "hono";
 import type {
   AuthPort,
   createRealtimeUseCases,
+  ParsedRealtimeCursor,
   RealtimeHub,
 } from "@prood/application";
-import { CONTRACT_VERSION } from "@prood/contracts";
+import {
+  CONTRACT_VERSION,
+  type RealtimeChangeEventDto,
+} from "@prood/contracts";
 import { isValidEntityId, type ProjectId } from "@prood/domain";
 import type { RealtimeAppOptions } from "../app.js";
 import {
@@ -110,6 +114,12 @@ export function registerRealtimeRoutes(
       let pumping = false;
       let dirty = false;
       let pausedForBackpressure = false;
+      let bufferedExpansion: {
+        items: RealtimeChangeEventDto[];
+        finalCursor: ParsedRealtimeCursor;
+        finalCursorEncoded: string;
+        offset: number;
+      } | null = null;
       let streamController: ReadableStreamDefaultController<Uint8Array> | null =
         null;
       let cachedSession: Awaited<ReturnType<AuthPort["getSession"]>> = null;
@@ -165,6 +175,7 @@ export function registerRealtimeRoutes(
                 heartbeatTimer = undefined;
               }
               clearBackpressureTimeout();
+              bufferedExpansion = null;
               unsubscribeHub?.();
               unsubscribeHub = undefined;
               if (onAbort) {
@@ -285,8 +296,63 @@ export function registerRealtimeRoutes(
                     return;
                   }
                   if (!(await revalidateSession())) {
+                    bufferedExpansion = null;
                     emitRevokedAndClose();
                     return;
+                  }
+                  if (bufferedExpansion !== null) {
+                    const checked =
+                      await realtimeUseCases.filterAuthorizedExpansionItems(
+                        actorResult.actor,
+                        workspaceId,
+                        bufferedExpansion.items.slice(bufferedExpansion.offset),
+                        { projectId },
+                      );
+                    if (closed || streamSignal.aborted) {
+                      cleanup();
+                      return;
+                    }
+                    if (checked.status === "revoked") {
+                      bufferedExpansion = null;
+                      emitRevokedAndClose();
+                      return;
+                    }
+                    if (checked.items.length > 0) {
+                      checked.items[checked.items.length - 1] = {
+                        ...checked.items[checked.items.length - 1]!,
+                        cursor: bufferedExpansion.finalCursorEncoded,
+                      };
+                    }
+                    bufferedExpansion.items = checked.items;
+                    bufferedExpansion.offset = 0;
+
+                    let pausedMidExpansion = false;
+                    while (bufferedExpansion.offset < bufferedExpansion.items.length) {
+                      if (bufferedExpansion.offset > 0 && isBackpressured()) {
+                        pausedForBackpressure = true;
+                        dirty = true;
+                        armBackpressureTimeout();
+                        pausedMidExpansion = true;
+                        break;
+                      }
+                      const item = bufferedExpansion.items[bufferedExpansion.offset]!;
+                      if (!enqueueSseEvent("change", item, item.cursor)) {
+                        return;
+                      }
+                      bufferedExpansion.offset += 1;
+                    }
+                    if (pausedMidExpansion) {
+                      return;
+                    }
+                    currentCursor = bufferedExpansion.finalCursor;
+                    bufferedExpansion = null;
+                    dirty = true;
+                    if (isBackpressured()) {
+                      pausedForBackpressure = true;
+                      armBackpressureTimeout();
+                      return;
+                    }
+                    continue;
                   }
                   const polled = await realtimeUseCases.pollSubscription(
                     actorResult.actor,
@@ -331,7 +397,24 @@ export function registerRealtimeRoutes(
                   let pausedMidBatch = false;
                   for (let i = 0; i < polled.items.length; i++) {
                     if (i > 0 && isBackpressured()) {
-                      currentCursor = polled.itemCursors[i - 1]!;
+                      const pausedEventId = polled.items[i]!.eventId;
+                      if (pausedEventId === polled.items[i - 1]!.eventId) {
+                        let endIdx = i;
+                        while (
+                          endIdx + 1 < polled.items.length &&
+                          polled.items[endIdx + 1]!.eventId === pausedEventId
+                        ) {
+                          endIdx += 1;
+                        }
+                        bufferedExpansion = {
+                          items: polled.items.slice(i, endIdx + 1),
+                          finalCursor: polled.itemCursors[endIdx]!,
+                          finalCursorEncoded: polled.items[endIdx]!.cursor,
+                          offset: 0,
+                        };
+                      } else {
+                        currentCursor = polled.itemCursors[i - 1]!;
+                      }
                       pausedForBackpressure = true;
                       dirty = true;
                       armBackpressureTimeout();

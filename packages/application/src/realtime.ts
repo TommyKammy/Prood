@@ -53,6 +53,8 @@ export const REALTIME_EVENT_TYPES = new Set<string>([
   "task.started",
   "task.moved",
   "task.deleted",
+  "task.bulk_updated",
+  "task.bulk_deleted",
   "project.created",
   "project.dev_enabled",
   "project.dev_settings.updated",
@@ -636,6 +638,7 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
         let runningCursor = parsedCursor;
 
         for (const ev of events) {
+          const prevCursor = runningCursor;
           runningCursor = stepRealtimeCursorForEvent(runningCursor, ev, snapshot);
           if (runningCursor.pending.length > MAX_PENDING_XIPS) {
             const fresh = buildInitialCursor(workspaceId, snapshot);
@@ -1096,6 +1099,149 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             continue;
           }
 
+          if (ev.eventType === "task.bulk_deleted") {
+            const access = await getProjectAccess(ev.projectId);
+            if (!access.readable || !access.project) {
+              continue;
+            }
+            if (requestedProjectId && access.project.id !== requestedProjectId) {
+              continue;
+            }
+            const rawDeletedTasks = Array.isArray(ev.payload.deletedTasks)
+              ? ev.payload.deletedTasks
+              : [];
+            const deletedEntries: Array<{
+              taskId: TaskPublicId;
+              taskVersion?: number;
+            }> = [];
+            for (const entry of rawDeletedTasks) {
+              if (!entry || typeof entry !== "object") continue;
+              const obj = entry as { taskId?: unknown; taskVersion?: unknown };
+              if (
+                typeof obj.taskId === "string" &&
+                isValidEntityId("tsk", obj.taskId)
+              ) {
+                deletedEntries.push({
+                  taskId: obj.taskId as TaskPublicId,
+                  ...(typeof obj.taskVersion === "number"
+                    ? { taskVersion: obj.taskVersion }
+                    : {}),
+                });
+              }
+            }
+            const prevCursorEncoded = encodeRealtimeCursor(prevCursor);
+            for (let idx = 0; idx < deletedEntries.length; idx += 1) {
+              const entry = deletedEntries[idx]!;
+              const isLast = idx === deletedEntries.length - 1;
+              emitItem(
+                {
+                  contractVersion: CONTRACT_VERSION,
+                  type: "change",
+                  eventId: ev.eventId,
+                  eventType: "task.deleted",
+                  workspaceId,
+                  projectId: access.project.id,
+                  taskId: entry.taskId,
+                  ...(entry.taskVersion !== undefined
+                    ? { version: entry.taskVersion }
+                    : {}),
+                  occurredAt: ev.occurredAt,
+                  cursor: isLast ? itemCursor : prevCursorEncoded,
+                },
+                isLast ? runningCursor : prevCursor,
+              );
+            }
+            continue;
+          }
+
+          if (ev.eventType === "task.bulk_updated") {
+            const access = await getProjectAccess(ev.projectId);
+            if (!access.readable || !access.project) {
+              continue;
+            }
+            if (requestedProjectId && access.project.id !== requestedProjectId) {
+              continue;
+            }
+            const rawTaskIds = Array.isArray(ev.payload.taskIds)
+              ? ev.payload.taskIds
+              : [];
+            const validIds: TaskPublicId[] = [];
+            const seenIds = new Set<string>();
+            for (const entry of rawTaskIds) {
+              if (
+                typeof entry === "string" &&
+                isValidEntityId("tsk", entry) &&
+                !seenIds.has(entry)
+              ) {
+                seenIds.add(entry);
+                validIds.push(entry as TaskPublicId);
+              }
+            }
+            if (validIds.length === 0) {
+              continue;
+            }
+
+            const rows = await repos.tasks.findByIds(validIds);
+            const rowById = new Map(rows.map((r) => [r.id, r]));
+            const visibleRows: typeof rows = [];
+            for (const id of validIds) {
+              const task = rowById.get(id);
+              if (!task || task.workspaceId !== workspaceId) continue;
+              const effective = await resolveTaskEffectiveProject(repos, task);
+              if (!effective || effective.project.id !== access.project.id) {
+                continue;
+              }
+              visibleRows.push(task);
+            }
+            if (visibleRows.length === 0) {
+              continue;
+            }
+
+            const visibleIds = visibleRows.map((r) => r.id);
+            const [issueKeys, activeNamespace, assigneeNames, approvalStatuses] =
+              await Promise.all([
+                repos.issueKeys.findByTaskIds(visibleIds),
+                repos.issueKeys.findNamespaceByProjectId(access.project.id),
+                resolveAssigneeDisplayNames(repos, visibleRows),
+                repos.taskApprovals.latestStatusByTaskIds(
+                  workspaceId,
+                  visibleIds,
+                ),
+              ]);
+            const prevCursorEncoded = encodeRealtimeCursor(prevCursor);
+            for (let idx = 0; idx < visibleRows.length; idx += 1) {
+              const task = visibleRows[idx]!;
+              const taskDto = toTaskDto(
+                task,
+                access.project.id,
+                issueKeys.get(task.id) ?? null,
+                activeNamespace !== null,
+                task.assigneeId
+                  ? (assigneeNames.get(task.assigneeId) ?? null)
+                  : null,
+                approvalStatuses.get(task.id),
+              );
+              const isLast = idx === visibleRows.length - 1;
+              emitItem(
+                {
+                  contractVersion: CONTRACT_VERSION,
+                  type: "change",
+                  eventId: ev.eventId,
+                  eventType: "task.updated",
+                  workspaceId,
+                  projectId: access.project.id,
+                  taskId: task.id,
+                  version: taskDto.version,
+                  task: taskDto,
+                  occurredAt: ev.occurredAt,
+                  cursor: isLast ? itemCursor : prevCursorEncoded,
+                },
+                isLast ? runningCursor : prevCursor,
+              );
+            }
+            continue;
+          }
+
           if (
             ev.eventType === "task.created" ||
             ev.eventType === "task.updated" ||
@@ -1247,6 +1393,83 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
           nextCursorEncoded: encodeRealtimeCursor(advanced.cursor),
           hasMore: events.length === limit,
         };
+      });
+    },
+
+    async filterAuthorizedExpansionItems(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      items: readonly RealtimeChangeEventDto[],
+      options: { projectId?: ProjectId | null } = {},
+    ): Promise<
+      | { status: "revoked" }
+      | { status: "ok"; items: RealtimeChangeEventDto[] }
+    > {
+      const requestedProjectId = options.projectId ?? null;
+      return runReadOrWrite(async (repos) => {
+        if (actor.userId) {
+          const actorUser = await repos.users.findById(actor.userId);
+          if (!actorUser || actorUser.disabledAt != null) {
+            return { status: "revoked" };
+          }
+        }
+        const wsMembership = actor.userId
+          ? await repos.memberships.findByWorkspaceAndUser(
+              workspaceId,
+              actor.userId,
+            )
+          : null;
+        if (!wsMembership) {
+          return { status: "revoked" };
+        }
+
+        const projectAccessCache = new Map<ProjectId, boolean>();
+        const canReadScopedProject = async (
+          pid: ProjectId | null,
+        ): Promise<boolean> => {
+          if (!pid) return false;
+          if (requestedProjectId && pid !== requestedProjectId) return false;
+          const cached = projectAccessCache.get(pid);
+          if (cached !== undefined) return cached;
+          const project = await repos.projects.findById(pid);
+          if (!project || project.workspaceId !== workspaceId) {
+            projectAccessCache.set(pid, false);
+            return false;
+          }
+          const role = await resolveActorProjectRole(
+            repos,
+            actor.userId,
+            project,
+          );
+          const readable = canReadProject(role);
+          projectAccessCache.set(pid, readable);
+          return readable;
+        };
+
+        if (
+          requestedProjectId &&
+          !(await canReadScopedProject(requestedProjectId))
+        ) {
+          return { status: "revoked" };
+        }
+
+        const visible: RealtimeChangeEventDto[] = [];
+        for (const item of items) {
+          if (!(await canReadScopedProject(item.projectId))) {
+            continue;
+          }
+          if (item.eventType === "task.updated" && item.taskId) {
+            const task = await repos.tasks.findById(item.taskId);
+            if (!task || task.workspaceId !== workspaceId) continue;
+            const effective = await resolveTaskEffectiveProject(repos, task);
+            if (!effective || effective.project.id !== item.projectId) {
+              continue;
+            }
+          }
+          visible.push(item);
+        }
+
+        return { status: "ok", items: visible };
       });
     },
 
