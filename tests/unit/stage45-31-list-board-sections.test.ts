@@ -585,6 +585,104 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     expect(win.document.body).not.toBeNull();
   });
 
+  it("refreshes committed bulk batches when a subsequent >100 batch fails and keeps failed selection", async () => {
+    setupDom();
+    const project = makeProject("member");
+    const sections = makeSections();
+    const manyTasks: TaskDto[] = [];
+    for (let i = 1; i <= 101; i += 1) {
+      const id = `tsk_${String(i).padStart(26, "0")}` as TaskPublicId;
+      manyTasks.push(
+        makeTask({
+          id,
+          title: `Batch Task ${i}`,
+          sortOrder: `a${String(i).padStart(3, "0")}`,
+          sectionId: SEC_1,
+        }),
+      );
+    }
+    let batchCall = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        if (body.action === "setStatus") {
+          batchCall += 1;
+          if (batchCall === 1) {
+            return new Response(
+              JSON.stringify({
+                contractVersion: 1,
+                operationId: "bop_partial_1",
+                projectId: PRJ_ID,
+                action: "setStatus",
+                affectedCount: body.taskIds.length,
+                tasks: [],
+                deletedTaskIds: [],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              error: { code: "INTERNAL_ERROR", message: "Partial batch failed" },
+            }),
+            { status: 500, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ contractVersion: 1, projectId: PRJ_ID, members: [] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+
+    const onRefresh = vi.fn();
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+    mount.replaceChildren(
+      renderTaskListView({
+        project,
+        tasks: manyTasks,
+        sections,
+        i18n: makeI18n("en"),
+        draftTitle: "",
+        draftStatusId: STS_TODO,
+        creating: false,
+        createError: "",
+        createNotice: "",
+        loadError: "",
+        highlightedTaskId: null,
+        selectedTaskId: null,
+        onRefresh,
+        onDraftChange: () => {},
+        onSubmitCreate: () => {},
+      }),
+    );
+
+    const selectAll = mount.querySelector<HTMLInputElement>("[data-task-select-all]");
+    selectAll!.checked = true;
+    selectAll!.dispatchEvent(new Event("change", { bubbles: true }));
+
+    const statusSelect = mount.querySelector<HTMLSelectElement>("[data-bulk-status]");
+    statusSelect!.value = "none";
+    statusSelect!.dispatchEvent(new Event("change", { bubbles: true }));
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(batchCall).toBe(2);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(mount.querySelector("[data-list-mutation-error]")).not.toBeNull();
+    expect(
+      mount.querySelector<HTMLInputElement>(
+        `[data-task-select="${manyTasks[0]!.id}"]`,
+      )?.checked,
+    ).toBe(false);
+    expect(
+      mount.querySelector<HTMLInputElement>(
+        `[data-task-select="${manyTasks[100]!.id}"]`,
+      )?.checked,
+    ).toBe(true);
+  });
+
   it("defaults Board view to section columns, preserves failed quick-add drafts, and surfaces createError", async () => {
     setupDom();
     const sections = makeSections();

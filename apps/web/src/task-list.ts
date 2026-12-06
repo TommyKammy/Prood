@@ -1008,11 +1008,18 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             : [...state.selectedTaskIds];
         let lastRes: Awaited<ReturnType<typeof bulkEditProjectTasks>> | null =
           null;
+        let anySucceeded = false;
         while (remaining.length > 0) {
           const chunk = remaining.splice(0, MAX_BULK_TASK_IDS);
           const res = await bulkEditProjectTasks(project.id, buildBody(chunk));
           lastRes = res;
-          if (!res.ok) return res;
+          if (!res.ok) {
+            if (anySucceeded) {
+              opts.onRefresh?.();
+            }
+            return res;
+          }
+          anySucceeded = true;
           const removed = new Set<TaskPublicId>([
             ...chunk,
             ...(res.data.deletedTaskIds ?? []),
