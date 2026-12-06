@@ -27,6 +27,7 @@ import {
   type NamespaceId,
   type ProjectId,
   type ResolvedTaskFilter,
+  type SectionId,
   type StatusId,
   type TaskDependencyId,
   type TaskDueBucket,
@@ -53,6 +54,7 @@ function toTaskRecord(row: import("kysely").Selectable<TaskTable>): TaskRecord {
   const ext = row as {
     version?: number;
     subject_content_version?: number;
+    section_id?: string | null;
     start_on?: string | null;
     sort_order?: string;
     deleted_at?: string | null;
@@ -66,6 +68,7 @@ function toTaskRecord(row: import("kysely").Selectable<TaskTable>): TaskRecord {
     projectId: row.project_id as ProjectId | null,
     parentTaskId: row.parent_task_id as TaskPublicId | null,
     statusId: row.status_id as StatusId | null,
+    sectionId: (ext.section_id as SectionId | null | undefined) ?? null,
     title: row.title,
     description: row.description,
     assigneeId: row.assignee_id as UserId | null,
@@ -153,6 +156,9 @@ export function createTaskRepositories(
               project_id: input.projectId,
               parent_task_id: input.parentTaskId,
               status_id: input.statusId,
+              ...(input.sectionId !== undefined
+                ? { section_id: input.sectionId }
+                : {}),
               title: input.title,
               description: input.description,
               search_title_norm: normalizeSearchText(input.title),
@@ -571,6 +577,9 @@ export function createTaskRepositories(
       if (input.statusId !== undefined) {
         patch.status_id = input.statusId;
       }
+      if (input.sectionId !== undefined) {
+        patch.section_id = input.sectionId;
+      }
       if (input.assigneeId !== undefined) {
         patch.assignee_id = input.assigneeId;
       }
@@ -635,12 +644,24 @@ export function createTaskRepositories(
       id: TaskPublicId,
       sortOrder: string,
       updatedAt: string,
+      sectionUpdate?: { sectionId: SectionId | null; bumpVersion: boolean },
     ): Promise<TaskRecord | null> {
       const row = await runQuery(
         () =>
           executor
             .updateTable("tasks")
-            .set({ sort_order: sortOrder, updated_at: updatedAt })
+            .set({
+              sort_order: sortOrder,
+              updated_at: updatedAt,
+              ...(sectionUpdate !== undefined
+                ? {
+                    section_id: sectionUpdate.sectionId,
+                    ...(sectionUpdate.bumpVersion
+                      ? { version: sql<number>`version + 1` }
+                      : {}),
+                  }
+                : {}),
+            })
             .where("id", "=", id)
             .where("deleted_at", "is", null)
             .returningAll()
@@ -693,6 +714,59 @@ export function createTaskRepositories(
           assertActive,
         );
       }
+    },
+
+    async clearSectionIds(
+      taskIds: readonly TaskPublicId[],
+      updatedAt: string,
+    ): Promise<void> {
+      const uniqueIds = Array.from(new Set(taskIds));
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        await runQuery(
+          () =>
+            executor
+              .updateTable("tasks")
+              .set({
+                section_id: null,
+                updated_at: updatedAt,
+                version: sql<number>`version + 1`,
+              })
+              .where("id", "in", chunk)
+              .where("deleted_at", "is", null)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+      }
+    },
+
+    async reassignSectionForProject(
+      projectId: ProjectId,
+      fromSectionId: SectionId,
+      toSectionId: SectionId | null,
+      updatedAt: string,
+    ): Promise<number> {
+      // Include trashed tasks too so a later restore from Trash cannot resurrect
+      // a stale reference to a soft-deleted section.
+      const result = await runQuery(
+        () =>
+          executor
+            .updateTable("tasks")
+            .set({
+              section_id: toSectionId,
+              updated_at: updatedAt,
+              version: sql<number>`version + 1`,
+            })
+            .where("section_id", "=", fromSectionId)
+            .where((eb) =>
+              eb.or([eb("project_id", "=", projectId), eb("project_id", "is", null)]),
+            )
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numUpdatedRows);
     },
 
     async updateStatusForTaskIds(

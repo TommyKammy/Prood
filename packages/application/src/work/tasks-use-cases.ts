@@ -33,6 +33,7 @@ import {
   type ProjectId,
   type ProjectRole,
   type RawTaskFilterInput,
+  type SectionId,
   type StatusId,
   type TaskPublicId,
   type UserId,
@@ -341,6 +342,14 @@ export function createTaskUseCases(
       return fail(400, "VALIDATION_ERROR", "error.validation");
     }
     if (
+      input.sectionId !== undefined &&
+      input.sectionId !== null &&
+      (typeof input.sectionId !== "string" ||
+        !isValidEntityId("sec", input.sectionId))
+    ) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+    if (
       input.assigneeId !== undefined &&
       input.assigneeId !== null &&
       (typeof input.assigneeId !== "string" ||
@@ -578,6 +587,9 @@ export function createTaskUseCases(
                   description,
                   statusId:
                     input.statusId === undefined ? "__default__" : input.statusId,
+                  ...(input.sectionId !== undefined
+                    ? { sectionId: input.sectionId }
+                    : {}),
                   assigneeId: input.assigneeId ?? null,
                   ...(input.startOn !== undefined && input.startOn !== null
                     ? { startOn: input.startOn }
@@ -712,6 +724,15 @@ export function createTaskUseCases(
             resolvedStatusId = projectStatuses[0]?.id ?? null;
           }
 
+          const resolvedSectionId: CreateTaskRequest["sectionId"] | undefined =
+            input.sectionId;
+          if (resolvedSectionId) {
+            const section = await repos.sections.findById(resolvedSectionId);
+            if (!section || section.projectId !== effectiveProject.id) {
+              return fail(400, "VALIDATION_ERROR", "error.validation");
+            }
+          }
+
           const assigneeId = input.assigneeId ?? null;
           if (assigneeId) {
             const assigneeMembership =
@@ -730,6 +751,9 @@ export function createTaskUseCases(
             storedProjectId,
             parentTaskId: resolvedParentTaskId,
             statusId: resolvedStatusId,
+            ...(resolvedSectionId !== undefined
+              ? { sectionId: resolvedSectionId }
+              : {}),
             title,
             description,
             assigneeId,
@@ -1110,6 +1134,13 @@ export function createTaskUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       if (
+        patch.sectionId !== undefined &&
+        patch.sectionId !== null &&
+        (typeof patch.sectionId !== "string" || !isValidEntityId("sec", patch.sectionId))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
         patch.assigneeId !== undefined &&
         patch.assigneeId !== null &&
         (typeof patch.assigneeId !== "string" || !isValidEntityId("usr", patch.assigneeId))
@@ -1140,7 +1171,9 @@ export function createTaskUseCases(
       }
 
       const needsStatusOrProjectLock =
-        patch.statusId !== undefined || patch.projectId !== undefined;
+        patch.statusId !== undefined ||
+        patch.sectionId !== undefined ||
+        patch.projectId !== undefined;
 
       let didRebalance = false;
 
@@ -1365,6 +1398,20 @@ export function createTaskUseCases(
           resolvedStatusId = prefetchedTargetStatuses[0]?.id ?? null;
         }
 
+        let resolvedSectionId: SectionId | null | undefined = patch.sectionId;
+        if (patch.sectionId !== undefined && patch.sectionId !== null) {
+          const section = await repos.sections.findById(patch.sectionId);
+          if (!section || section.projectId !== targetProject.id) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+        } else if (
+          isMovingProject &&
+          patch.sectionId === undefined &&
+          existing.sectionId !== null
+        ) {
+          resolvedSectionId = null;
+        }
+
         if (patch.assigneeId !== undefined && patch.assigneeId !== null) {
           const assigneeMembership = await repos.memberships.findByWorkspaceAndUser(
             targetProject.workspaceId,
@@ -1415,6 +1462,9 @@ export function createTaskUseCases(
           ...(resolvedStatusId !== undefined
             ? { statusId: resolvedStatusId }
             : {}),
+          ...(resolvedSectionId !== undefined
+            ? { sectionId: resolvedSectionId }
+            : {}),
           ...(patch.assigneeId !== undefined
             ? { assigneeId: patch.assigneeId }
             : {}),
@@ -1436,6 +1486,12 @@ export function createTaskUseCases(
             );
           if (detachChildIds.length > 0) {
             await repos.tasks.clearParentTaskIds(detachChildIds, nowIso);
+          }
+          const sectionResetIds = movingInheritedDescendants
+            .filter((d) => d.sectionId !== null)
+            .map((d) => d.id);
+          if (sectionResetIds.length > 0) {
+            await repos.tasks.clearSectionIds(sectionResetIds, nowIso);
           }
           await remapMovingSubtreeStatusesInTx(
             repos,
@@ -1484,6 +1540,9 @@ export function createTaskUseCases(
               ...(isMovingProject ? { projectId: updated.projectId } : {}),
               ...(resolvedStatusId !== undefined
                 ? { statusId: updated.statusId }
+                : {}),
+              ...(resolvedSectionId !== undefined
+                ? { sectionId: updated.sectionId }
                 : {}),
               ...(patch.assigneeId !== undefined
                 ? { assigneeId: updated.assigneeId }
@@ -1582,12 +1641,23 @@ export function createTaskUseCases(
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      if (
+        input.sectionId !== undefined &&
+        input.sectionId !== null &&
+        (typeof input.sectionId !== "string" ||
+          !isValidEntityId("sec", input.sectionId))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
       return this.updateTask(
         actor,
         taskRef,
         {
           projectId: input.projectId,
           ...(input.statusId !== undefined ? { statusId: input.statusId } : {}),
+          ...(input.sectionId !== undefined
+            ? { sectionId: input.sectionId }
+            : {}),
           ...(input.expectedVersion !== undefined
             ? { expectedVersion: input.expectedVersion }
             : {}),
@@ -1831,6 +1901,14 @@ export function createTaskUseCases(
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      if (
+        input.sectionId !== undefined &&
+        input.sectionId !== null &&
+        (typeof input.sectionId !== "string" ||
+          !isValidEntityId("sec", input.sectionId))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
 
       let didRebalance = false;
 
@@ -2020,12 +2098,39 @@ export function createTaskUseCases(
           resolvedStatusId = targetStatuses[0]?.id ?? null;
         }
 
+        let resolvedSectionId: SectionId | null | undefined = input.sectionId;
+        if (input.sectionId !== undefined) {
+          if (input.sectionId !== null) {
+            const targetSection = await repos.sections.findById(input.sectionId);
+            if (!targetSection || targetSection.projectId !== targetProject.id) {
+              return fail(400, "VALIDATION_ERROR", "error.validation");
+            }
+          }
+          resolvedSectionId = input.sectionId;
+        } else if (
+          targetProject.id === sourceProject.id &&
+          sourceTask.sectionId !== null
+        ) {
+          const sourceSection = await repos.sections.findById(
+            sourceTask.sectionId,
+          );
+          resolvedSectionId =
+            sourceSection && sourceSection.projectId === targetProject.id
+              ? sourceSection.id
+              : null;
+        } else if (targetProject.id !== sourceProject.id) {
+          resolvedSectionId = undefined;
+        }
+
         const { task, issueKey } = await insertTaskAndIssueKeyInTx(repos, {
           actor,
           effectiveProject: targetProject,
           storedProjectId,
           parentTaskId,
           statusId: resolvedStatusId,
+          ...(resolvedSectionId !== undefined
+            ? { sectionId: resolvedSectionId }
+            : {}),
           title: typeof input.title === "string" ? input.title.trim() : sourceTask.title,
           description: sourceTask.description,
           assigneeId: sourceTask.assigneeId,
@@ -2110,7 +2215,19 @@ export function createTaskUseCases(
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
-      if (beforeTaskId === null && afterTaskId === null) {
+      if (
+        input.sectionId !== undefined &&
+        input.sectionId !== null &&
+        (typeof input.sectionId !== "string" ||
+          !isValidEntityId("sec", input.sectionId))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        beforeTaskId === null &&
+        afterTaskId === null &&
+        input.sectionId === undefined
+      ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       if (beforeTaskId !== null && afterTaskId !== null && beforeTaskId === afterTaskId) {
@@ -2384,37 +2501,69 @@ export function createTaskUseCases(
               return fail(400, "VALIDATION_ERROR", "error.validation");
             }
 
+            if (input.sectionId !== undefined && input.sectionId !== null) {
+              const targetSection = await repos.sections.findById(input.sectionId);
+              if (
+                !targetSection ||
+                targetSection.projectId !== effectiveProject.id
+              ) {
+                return fail(400, "VALIDATION_ERROR", "error.validation");
+              }
+            }
+
+            const sectionUpdate =
+              input.sectionId !== undefined
+                ? {
+                    sectionId: input.sectionId,
+                    bumpVersion: input.sectionId !== existing.sectionId,
+                  }
+                : undefined;
+
             let updatedTask: TaskRecord | null = null;
 
             if (!useRebalanceTx) {
-              if (beforeTask && afterTask) {
-                const cmp = compareSortOrder(beforeTask.sortOrder, afterTask.sortOrder);
-                if (cmp > 0 || (cmp === 0 && beforeTask.id >= afterTask.id)) {
-                  return fail(400, "VALIDATION_ERROR", "error.validation");
+              let nextSortOrder: string;
+              if (beforeTask === null && afterTask === null) {
+                // Moving into an empty section without sibling anchors preserves existing sortOrder.
+                nextSortOrder = existing.sortOrder;
+              } else {
+                if (beforeTask && afterTask) {
+                  const cmp = compareSortOrder(
+                    beforeTask.sortOrder,
+                    afterTask.sortOrder,
+                  );
+                  if (cmp > 0 || (cmp === 0 && beforeTask.id >= afterTask.id)) {
+                    return fail(400, "VALIDATION_ERROR", "error.validation");
+                  }
+                  if (cmp === 0) {
+                    throw new RebalanceRequiredRetryError(
+                      effectiveProject.id,
+                      existing.parentTaskId,
+                    );
+                  }
                 }
-                if (cmp === 0) {
+
+                const candidateSortOrder = generateSortOrderBetween(
+                  beforeTask?.sortOrder ?? null,
+                  afterTask?.sortOrder ?? null,
+                );
+                if (
+                  candidateSortOrder === null ||
+                  needsRebalance(candidateSortOrder)
+                ) {
                   throw new RebalanceRequiredRetryError(
                     effectiveProject.id,
                     existing.parentTaskId,
                   );
                 }
-              }
-
-              const nextSortOrder = generateSortOrderBetween(
-                beforeTask?.sortOrder ?? null,
-                afterTask?.sortOrder ?? null,
-              );
-              if (nextSortOrder === null || needsRebalance(nextSortOrder)) {
-                throw new RebalanceRequiredRetryError(
-                  effectiveProject.id,
-                  existing.parentTaskId,
-                );
+                nextSortOrder = candidateSortOrder;
               }
 
               updatedTask = await repos.tasks.updateSortOrder(
                 existing.id,
                 nextSortOrder,
                 nowIso,
+                sectionUpdate,
               );
             } else {
               const others = lockedRows
@@ -2452,16 +2601,30 @@ export function createTaskUseCases(
                 ...others.slice(insertAt),
               ];
               const freshKeys = generateInitialSortOrders(reordered.length);
-              await repos.tasks.bulkUpdateSortOrders(
-                reordered.map((t, idx) => ({ id: t.id, sortOrder: freshKeys[idx]! })),
-                nowIso,
-              );
               const targetIdx = reordered.findIndex((t) => t.id === existing.id);
-              updatedTask = {
-                ...existing,
-                sortOrder: freshKeys[targetIdx]!,
-                updatedAt: nowIso,
-              };
+              const targetKey = freshKeys[targetIdx]!;
+              const bulkEntries = reordered
+                .map((t, idx) => ({ id: t.id, sortOrder: freshKeys[idx]! }))
+                .filter(
+                  (entry) =>
+                    entry.id !== existing.id || sectionUpdate === undefined,
+                );
+              if (bulkEntries.length > 0) {
+                await repos.tasks.bulkUpdateSortOrders(bulkEntries, nowIso);
+              }
+              updatedTask =
+                sectionUpdate !== undefined
+                  ? await repos.tasks.updateSortOrder(
+                      existing.id,
+                      targetKey,
+                      nowIso,
+                      sectionUpdate,
+                    )
+                  : {
+                      ...existing,
+                      sortOrder: targetKey,
+                      updatedAt: nowIso,
+                    };
             }
 
             if (!updatedTask) {
@@ -2485,6 +2648,9 @@ export function createTaskUseCases(
                 ...(useRebalanceTx ? { rebalanced: true } : {}),
                 changes: {
                   sortOrder: updatedTask.sortOrder,
+                  ...(input.sectionId !== undefined
+                    ? { sectionId: updatedTask.sectionId }
+                    : {}),
                 },
               },
             });

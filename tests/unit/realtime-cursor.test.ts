@@ -57,6 +57,7 @@ function makeTaskDto(
     effectiveProjectId: projectId,
     parentTaskId: null,
     statusId: null,
+    sectionId: null,
     issueKey: null,
     branchName: null,
     title: `Task ${id.slice(0, 8)}`,

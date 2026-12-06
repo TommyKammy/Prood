@@ -1,11 +1,13 @@
 import type { StatusCategory } from "./access.js";
 import {
   isValidEntityId,
+  type SectionId,
   type StatusId,
   type TaskPublicId,
   type UserId,
 } from "./id.js";
 import { isValidIsoDate } from "./iso-date.js";
+import { TASK_SECTION_NONE_TOKEN } from "./project-sections.js";
 import {
   DEFAULT_WORKSPACE_TIMEZONE,
   isValidIanaTimezone,
@@ -202,6 +204,7 @@ export function classifyTaskDueBucket(
 
 export type TaskFilterValidationError =
   | "invalid_status"
+  | "invalid_section"
   | "invalid_assignee"
   | "invalid_due_bucket"
   | "invalid_as_of_date"
@@ -211,6 +214,11 @@ export type TaskFilterValidationError =
 export interface ResolvedStatusFilter {
   statusIds: StatusId[];
   includeNoStatus: boolean;
+}
+
+export interface ResolvedSectionFilter {
+  sectionIds: SectionId[];
+  includeNoSection: boolean;
 }
 
 export interface ResolvedAssigneeFilter {
@@ -226,6 +234,7 @@ export interface ResolvedTaskFilter {
   asOfDate: string;
   timezone: string;
   status: ResolvedStatusFilter | null;
+  section: ResolvedSectionFilter | null;
   assignee: ResolvedAssigneeFilter | null;
   dueBuckets: TaskDueBucket[];
   completion: TaskCompletionFilter;
@@ -246,6 +255,7 @@ export type RawTaskFilterValue =
  */
 export interface RawTaskFilterInput {
   status?: RawTaskFilterValue;
+  section?: RawTaskFilterValue;
   assignee?: RawTaskFilterValue;
   dueBucket?: RawTaskFilterValue;
   asOfDate?: RawTaskFilterValue;
@@ -392,6 +402,35 @@ function resolveStatusFilter(
   return { ok: true, status: { statusIds, includeNoStatus } };
 }
 
+function resolveSectionFilter(
+  value: RawTaskFilterValue,
+): { ok: true; section: ResolvedSectionFilter | null } | { ok: false } {
+  const parsed = collectTokens(value);
+  if (!parsed.ok) {
+    return { ok: false };
+  }
+  const sectionIds: SectionId[] = [];
+  const seen = new Set<string>();
+  let includeNoSection = false;
+  for (const token of parsed.tokens) {
+    if (token === TASK_SECTION_NONE_TOKEN) {
+      includeNoSection = true;
+      continue;
+    }
+    if (!isValidEntityId("sec", token)) {
+      return { ok: false };
+    }
+    if (!seen.has(token)) {
+      seen.add(token);
+      sectionIds.push(token);
+    }
+  }
+  if (sectionIds.length === 0 && !includeNoSection) {
+    return { ok: true, section: null };
+  }
+  return { ok: true, section: { sectionIds, includeNoSection } };
+}
+
 function resolveAssigneeFilter(
   value: RawTaskFilterValue,
   actorUserId: UserId | null,
@@ -488,6 +527,11 @@ export function resolveTaskFilter(
     return { ok: false, reason: "invalid_status" };
   }
 
+  const resolvedSection = resolveSectionFilter(raw?.section);
+  if (!resolvedSection.ok) {
+    return { ok: false, reason: "invalid_section" };
+  }
+
   const resolvedAssignee = resolveAssigneeFilter(
     raw?.assignee,
     context.actorUserId,
@@ -507,6 +551,7 @@ export function resolveTaskFilter(
       asOfDate: resolvedAsOfDate.asOfDate,
       timezone,
       status: resolvedStatus.status,
+      section: resolvedSection.section,
       assignee: resolvedAssignee.assignee,
       dueBuckets: resolvedDueBuckets.dueBuckets,
       completion: resolvedCompletion.completion,
@@ -521,6 +566,7 @@ export function resolveTaskFilter(
  */
 export interface TaskFilterableTask {
   statusId: StatusId | null;
+  sectionId?: SectionId | null;
   assigneeId: UserId | null;
   dueOn: string | null;
   completedAt: string | null;
@@ -559,6 +605,17 @@ export function matchesTaskFilter(
     const matchesNoStatus =
       filter.status.includeNoStatus && task.statusId === null;
     if (!matchesStatusId && !matchesNoStatus) {
+      return false;
+    }
+  }
+
+  if (filter.section !== null) {
+    const sectionId = task.sectionId ?? null;
+    const matchesSectionId =
+      sectionId !== null && filter.section.sectionIds.includes(sectionId);
+    const matchesNoSection =
+      filter.section.includeNoSection && sectionId === null;
+    if (!matchesSectionId && !matchesNoSection) {
       return false;
     }
   }

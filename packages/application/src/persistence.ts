@@ -53,6 +53,7 @@ import type {
   ScheduledJobRunId,
   ScheduledJobRunStatus,
   ScheduleMisfirePolicy,
+  SectionId,
   SignupMode,
   StatusCategory,
   StatusId,
@@ -222,6 +223,35 @@ export type DeleteProjectViewTabResult =
   | { ok: false; reason: "VERSION_CONFLICT"; currentVersion: number }
   | { ok: false; reason: "NOT_FOUND" };
 
+export interface ProjectSectionRecord {
+  id: SectionId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  name: string;
+  sortOrder: string;
+  version: number;
+  createdBy: UserId | null;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
+export interface CreateProjectSectionInput {
+  id: SectionId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  name: string;
+  sortOrder: string;
+  createdBy: UserId | null;
+  createdAt: string;
+}
+
+export interface UpdateProjectSectionInput {
+  name: string;
+  expectedVersion: number;
+  updatedAt: string;
+}
+
 export interface TaskRecord {
   version: number;
   subjectContentVersion?: number;
@@ -230,6 +260,7 @@ export interface TaskRecord {
   projectId: ProjectId | null;
   parentTaskId: TaskPublicId | null;
   statusId: StatusId | null;
+  sectionId: SectionId | null;
   title: string;
   description: string;
   assigneeId: UserId | null;
@@ -815,6 +846,7 @@ export interface CreateTaskInput {
   projectId: ProjectId | null;
   parentTaskId: TaskPublicId | null;
   statusId: StatusId | null;
+  sectionId?: SectionId | null;
   title: string;
   description: string;
   assigneeId: UserId | null;
@@ -832,6 +864,7 @@ export interface UpdateTaskInput {
   projectId?: ProjectId | null;
   parentTaskId?: TaskPublicId | null;
   statusId?: StatusId | null;
+  sectionId?: SectionId | null;
   assigneeId?: UserId | null;
   startOn?: string | null;
   dueOn?: string | null;
@@ -1080,6 +1113,32 @@ export interface ProjectStatusRepository {
   deleteById(id: StatusId): Promise<boolean>;
 }
 
+export interface ProjectSectionRepository {
+  listByProject(projectId: ProjectId): Promise<ProjectSectionRecord[]>;
+  findById(id: SectionId): Promise<ProjectSectionRecord | null>;
+  countActiveByProject(projectId: ProjectId): Promise<number>;
+  create(input: CreateProjectSectionInput): Promise<ProjectSectionRecord>;
+  update(
+    id: SectionId,
+    input: UpdateProjectSectionInput,
+  ): Promise<ProjectSectionRecord | null>;
+  updateSortOrder(
+    id: SectionId,
+    sortOrder: string,
+    updatedAt: string,
+    expectedVersion?: number,
+  ): Promise<ProjectSectionRecord | null>;
+  bulkUpdateSortOrders(
+    entries: ReadonlyArray<{ id: SectionId; sortOrder: string }>,
+    updatedAt: string,
+  ): Promise<void>;
+  softDelete(
+    id: SectionId,
+    updatedAt: string,
+    expectedVersion?: number,
+  ): Promise<boolean>;
+}
+
 export interface ProjectViewTabRepository {
   listByProject(projectId: ProjectId): Promise<ProjectViewTabRecord[]>;
   findById(id: ProjectViewTabId): Promise<ProjectViewTabRecord | null>;
@@ -1131,6 +1190,7 @@ export interface TaskRepository {
     id: TaskPublicId,
     sortOrder: string,
     updatedAt: string,
+    sectionUpdate?: { sectionId: SectionId | null; bumpVersion: boolean },
   ): Promise<TaskRecord | null>;
   bulkUpdateSortOrders(
     entries: ReadonlyArray<{ id: TaskPublicId; sortOrder: string }>,
@@ -1140,6 +1200,16 @@ export interface TaskRepository {
     taskIds: readonly TaskPublicId[],
     updatedAt: string,
   ): Promise<void>;
+  clearSectionIds(
+    taskIds: readonly TaskPublicId[],
+    updatedAt: string,
+  ): Promise<void>;
+  reassignSectionForProject(
+    projectId: ProjectId,
+    fromSectionId: SectionId,
+    toSectionId: SectionId | null,
+    updatedAt: string,
+  ): Promise<number>;
   updateStatusForTaskIds(
     taskIds: readonly TaskPublicId[],
     statusId: StatusId | null,
@@ -2761,6 +2831,7 @@ export interface TransactionRepositories {
   readonly memberships: WorkspaceMembershipRepository;
   readonly projects: ProjectRepository;
   readonly statuses: ProjectStatusRepository;
+  readonly sections: ProjectSectionRepository;
   readonly projectViewTabs: ProjectViewTabRepository;
   readonly tasks: TaskRepository;
   readonly taskDependencies: TaskDependencyRepository;

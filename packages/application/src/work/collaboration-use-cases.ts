@@ -74,6 +74,7 @@ import type {
   InboxItemRecord,
   NoteRecord,
   ProjectRecord,
+  ProjectSectionRecord,
   TaskApprovalRecord,
   TaskCommentRecord,
   TaskRecord,
@@ -3671,6 +3672,26 @@ export function createCollaborationUseCases(
         if (restoredCount === 0) {
           return fail(409, "CONFLICT", "error.conflict");
         }
+        const sectionCache = new Map<string, ProjectSectionRecord | null>();
+        const staleSectionTaskIds: TaskPublicId[] = [];
+        for (const group of orderedGroups) {
+          for (const rec of group.tasks) {
+            if (rec.sectionId === null) {
+              continue;
+            }
+            let section = sectionCache.get(rec.sectionId);
+            if (section === undefined) {
+              section = await repos.sections.findById(rec.sectionId);
+              sectionCache.set(rec.sectionId, section);
+            }
+            if (!section || section.projectId !== group.project.id) {
+              staleSectionTaskIds.push(rec.id);
+            }
+          }
+        }
+        if (staleSectionTaskIds.length > 0) {
+          await repos.tasks.clearSectionIds(staleSectionTaskIds, restoredAt);
+        }
         if (issueKeyHelpers) {
           for (const group of orderedGroups) {
             const [first, ...rest] = group.tasks;
@@ -3697,7 +3718,8 @@ export function createCollaborationUseCases(
           reasonCode: null,
           payload: {
             taskId: task.id,
-            taskVersion: task.version + 1,
+            taskVersion:
+              task.version + (staleSectionTaskIds.includes(task.id) ? 2 : 1),
             projectId: project.id,
             restoredTaskIds: Array.from(restoreIds),
             deletedBatchId: task.deletedBatchId,
