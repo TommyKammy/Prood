@@ -27,6 +27,7 @@ import {
   type AuditActorContext,
   type ProjectId,
   type ProjectRole,
+  type SectionId,
   type TaskPublicId,
   type WorkspaceId,
 } from "@prood/domain";
@@ -235,6 +236,7 @@ export interface ResolvedTaskContext {
   task: TaskRecord;
   effectiveProject: ProjectRecord;
   role: ProjectRole | null;
+  lockedById?: Map<TaskPublicId, TaskRecord>;
 }
 
 export function createWorkRuntime(deps: WorkUseCaseDeps) {
@@ -353,7 +355,13 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
   async function lockTaskChainInTx(
     repos: TransactionRepositories,
     taskId: TaskPublicId,
-  ): Promise<{ task: TaskRecord; project: ProjectRecord; depth: number } | null> {
+    extraLockIds?: readonly TaskPublicId[],
+  ): Promise<{
+    task: TaskRecord;
+    project: ProjectRecord;
+    depth: number;
+    lockedById: Map<TaskPublicId, TaskRecord>;
+  } | null> {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const discoveredIds: TaskPublicId[] = [];
       const discoverSeen = new Set<TaskPublicId>();
@@ -375,7 +383,10 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
         cursorId = row.parentTaskId;
       }
 
-      const lockedRows = await repos.tasks.lockByIdsForUpdate(discoveredIds);
+      const combinedLockIds = extraLockIds?.length
+        ? Array.from(new Set([...discoveredIds, ...extraLockIds]))
+        : discoveredIds;
+      const lockedRows = await repos.tasks.lockByIdsForUpdate(combinedLockIds);
       const lockedById = new Map<TaskPublicId, TaskRecord>(
         lockedRows.map((row) => [row.id, row]),
       );
@@ -413,6 +424,9 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
       }
 
       if (!stable) {
+        if (extraLockIds && extraLockIds.length > 0) {
+          throw new StartLockOrderRetryError();
+        }
         continue;
       }
       if (!current.projectId) {
@@ -422,7 +436,7 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
       if (!project || project.workspaceId !== lockedTask.workspaceId) {
         return null;
       }
-      return { task: lockedTask, project, depth };
+      return { task: lockedTask, project, depth, lockedById };
     }
     return null;
   }
@@ -476,6 +490,118 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
       frontier = nextFrontier;
     }
     return Array.from(collected.values());
+  }
+
+  /**
+   * Traverses the entire non-deleted same-project (inherited or explicit) descendant
+   * subtree without a hop cap so explicit-project trees deeper than MAX_PARENT_HOPS
+   * are covered completely before locking.
+   */
+  async function collectSameProjectDescendantsInTx(
+    repos: TransactionRepositories,
+    rootTaskIds: readonly TaskPublicId[],
+    targetProjectId: ProjectId,
+  ): Promise<TaskRecord[]> {
+    const visited = new Set<TaskPublicId>(rootTaskIds);
+    const collected = new Map<TaskPublicId, TaskRecord>();
+    let frontier = Array.from(visited);
+    while (frontier.length > 0) {
+      const children = await repos.tasks.listSubtasksByParentIds(frontier);
+      const nextFrontier: TaskPublicId[] = [];
+      for (const child of children) {
+        if (
+          !visited.has(child.id) &&
+          (child.projectId === null || child.projectId === targetProjectId)
+        ) {
+          visited.add(child.id);
+          collected.set(child.id, child);
+          nextFrontier.push(child.id);
+        }
+      }
+      frontier = nextFrontier;
+    }
+    return Array.from(collected.values());
+  }
+
+  /**
+   * Propagates a parent task's section change to all active inherited-project
+   * (or explicit same-project) descendants using locks already held in canonical
+   * order, retrying via StartLockOrderRetryError if new eligible descendants appeared
+   * before locks were acquired and recomputing reachability through locked rows.
+   */
+  async function propagateSectionToLockedSameProjectDescendantsInTx(
+    repos: TransactionRepositories,
+    rootTaskIds: readonly TaskPublicId[],
+    targetProjectId: ProjectId,
+    sectionId: SectionId | null,
+    nowIso: string,
+    lockedById: ReadonlyMap<TaskPublicId, TaskRecord>,
+    excludeTaskIds: ReadonlySet<TaskPublicId> = new Set(),
+  ): Promise<Array<{ taskId: TaskPublicId; taskVersion: number }>> {
+    const discovered = await collectSameProjectDescendantsInTx(
+      repos,
+      rootTaskIds,
+      targetProjectId,
+    );
+    if (discovered.some((child) => !lockedById.has(child.id))) {
+      throw new StartLockOrderRetryError();
+    }
+
+    const childrenByParent = new Map<TaskPublicId, TaskRecord[]>();
+    for (const row of lockedById.values()) {
+      if (row.parentTaskId !== null) {
+        let list = childrenByParent.get(row.parentTaskId);
+        if (!list) {
+          list = [];
+          childrenByParent.set(row.parentTaskId, list);
+        }
+        list.push(row);
+      }
+    }
+
+    const rootSet = new Set<TaskPublicId>(rootTaskIds);
+    const reachable = new Set<TaskPublicId>();
+    const bfsQueue: TaskPublicId[] = [];
+    for (const rootId of rootTaskIds) {
+      if (lockedById.has(rootId) && !reachable.has(rootId)) {
+        reachable.add(rootId);
+        bfsQueue.push(rootId);
+      }
+    }
+
+    const targets: TaskRecord[] = [];
+    while (bfsQueue.length > 0) {
+      const parentId = bfsQueue.shift()!;
+      for (const child of childrenByParent.get(parentId) ?? []) {
+        if (
+          !reachable.has(child.id) &&
+          (child.projectId === null || child.projectId === targetProjectId)
+        ) {
+          reachable.add(child.id);
+          bfsQueue.push(child.id);
+          if (
+            !rootSet.has(child.id) &&
+            !excludeTaskIds.has(child.id) &&
+            child.sectionId !== sectionId
+          ) {
+            targets.push(child);
+          }
+        }
+      }
+    }
+
+    if (targets.length === 0) {
+      return [];
+    }
+    await repos.tasks.updateSectionForTaskIds(
+      targets.map((child) => child.id),
+      sectionId,
+      nowIso,
+    );
+    return targets.map((child) => ({
+      taskId: child.id,
+      taskVersion: child.version + 1,
+    }));
   }
 
   async function collectProjectTasksInTx(
@@ -734,10 +860,14 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
     actor: AuditActorContext,
     taskId: TaskPublicId,
     workspaceFilter?: WorkspaceId,
-    options?: { lockForWrite?: boolean },
+    options?: { lockForWrite?: boolean; extraLockIds?: readonly TaskPublicId[] },
   ): Promise<ResolvedTaskContext | null> {
     if (options?.lockForWrite) {
-      const locked = await lockTaskChainInTx(repos, taskId);
+      const locked = await lockTaskChainInTx(
+        repos,
+        taskId,
+        options.extraLockIds,
+      );
       if (!locked) {
         return null;
       }
@@ -753,6 +883,7 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
         task: locked.task,
         effectiveProject: locked.project,
         role,
+        lockedById: locked.lockedById,
       };
     }
 
@@ -996,6 +1127,8 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
     lockTaskChainInTx,
     collectDescendantsInTx,
     collectAllDescendantsInTx,
+    collectSameProjectDescendantsInTx,
+    propagateSectionToLockedSameProjectDescendantsInTx,
     collectProjectTasksInTx,
     resolveProjectRefInTx,
     resolveReadableProjectRefInTx,

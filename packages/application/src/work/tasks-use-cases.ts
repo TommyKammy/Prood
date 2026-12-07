@@ -82,6 +82,8 @@ export function createTaskUseCases(
     appendOutbox,
     rebalanceSiblingsInOwnTx,
     collectAllDescendantsInTx,
+    collectSameProjectDescendantsInTx,
+    propagateSectionToLockedSameProjectDescendantsInTx,
     lockTaskChainInTx,
     resolveProjectRefInTx,
     resolveReadableProjectRefInTx,
@@ -96,6 +98,37 @@ export function createTaskUseCases(
     assignMissingKeysForSubtreeInTx,
     insertTaskAndIssueKeyInTx,
   } = issueKeyHelpers;
+
+  async function appendPropagatedSectionOutboxInTx(
+    repos: TransactionRepositories,
+    params: {
+      workspaceId: WorkspaceId;
+      projectId: ProjectId;
+      actor: AuditActorContext;
+      propagated: ReadonlyArray<{ taskId: TaskPublicId; taskVersion: number }>;
+      sectionId: SectionId | null;
+    },
+  ): Promise<void> {
+    for (const item of params.propagated) {
+      await appendOutbox(repos, {
+        workspaceId: params.workspaceId,
+        projectId: params.projectId,
+        eventType: "task.updated",
+        action: "task.update",
+        outcome: "succeeded",
+        actor: params.actor,
+        targetType: "task",
+        targetId: item.taskId,
+        reasonCode: null,
+        payload: {
+          taskId: item.taskId,
+          taskVersion: item.taskVersion,
+          projectId: params.projectId,
+          changes: { sectionId: params.sectionId },
+        },
+      });
+    }
+  }
 
   async function searchWorkspaceInTx(
     repos: TransactionRepositories,
@@ -725,7 +758,13 @@ export function createTaskUseCases(
           }
 
           const resolvedSectionId: CreateTaskRequest["sectionId"] | undefined =
-            input.sectionId;
+            input.sectionId !== undefined
+              ? input.sectionId
+              : resolvedParentTaskId !== null &&
+                  parentLocked !== null &&
+                  parentLocked.project.id === effectiveProject.id
+                ? (parentLocked.task.sectionId ?? undefined)
+                : undefined;
           if (resolvedSectionId) {
             const section = await repos.sections.findById(resolvedSectionId);
             if (!section || section.projectId !== effectiveProject.id) {
@@ -1244,12 +1283,25 @@ export function createTaskUseCases(
                 await repos.projects.lockForTaskWrite(pid);
               }
 
+              const extraLockIds =
+                patch.sectionId !== undefined &&
+                (patch.projectId === undefined ||
+                  patch.projectId === discovered.ctx.effectiveProject.id)
+                  ? (
+                      await collectSameProjectDescendantsInTx(
+                        repos,
+                        [discovered.ctx.task.id],
+                        discovered.ctx.effectiveProject.id,
+                      )
+                    ).map((d) => d.id)
+                  : undefined;
+
               const locked = await loadTaskContextInTx(
                 repos,
                 actor,
                 discovered.ctx.task.id,
                 options?.workspaceId,
-                { lockForWrite: true },
+                { lockForWrite: true, extraLockIds },
               );
               if (!locked) {
                 return fail(404, "NOT_FOUND", "error.notFound");
@@ -1477,6 +1529,10 @@ export function createTaskUseCases(
           return fail(404, "NOT_FOUND", "error.notFound");
         }
 
+        let propagatedSectionDescendants: Array<{
+          taskId: TaskPublicId;
+          taskVersion: number;
+        }> = [];
         if (isMovingProject) {
           const { movingInheritedDescendants, detachChildIds } =
             await partitionMovingSubtreeInTx(
@@ -1487,11 +1543,16 @@ export function createTaskUseCases(
           if (detachChildIds.length > 0) {
             await repos.tasks.clearParentTaskIds(detachChildIds, nowIso);
           }
+          const nextDescendantSectionId = updated.sectionId;
           const sectionResetIds = movingInheritedDescendants
-            .filter((d) => d.sectionId !== null)
+            .filter((d) => d.sectionId !== nextDescendantSectionId)
             .map((d) => d.id);
           if (sectionResetIds.length > 0) {
-            await repos.tasks.clearSectionIds(sectionResetIds, nowIso);
+            await repos.tasks.updateSectionForTaskIds(
+              sectionResetIds,
+              nextDescendantSectionId,
+              nowIso,
+            );
           }
           await remapMovingSubtreeStatusesInTx(
             repos,
@@ -1508,6 +1569,19 @@ export function createTaskUseCases(
             targetProject,
             nowIso,
           );
+        } else if (
+          resolvedSectionId !== undefined &&
+          updated.sectionId !== existing.sectionId
+        ) {
+          propagatedSectionDescendants =
+            await propagateSectionToLockedSameProjectDescendantsInTx(
+              repos,
+              [existing.id],
+              targetProject.id,
+              updated.sectionId,
+              nowIso,
+              resolvedCtx.lockedById!,
+            );
         }
 
         const updateOutboxEvent = await appendOutbox(repos, {
@@ -1554,6 +1628,13 @@ export function createTaskUseCases(
                 : {}),
             },
           },
+        });
+        await appendPropagatedSectionOutboxInTx(repos, {
+          workspaceId: targetProject.workspaceId,
+          projectId: targetProject.id,
+          actor,
+          propagated: propagatedSectionDescendants,
+          sectionId: updated.sectionId,
         });
 
         if (
@@ -2350,6 +2431,16 @@ export function createTaskUseCases(
                 lockIds.add(sibling.id);
               }
             }
+            if (input.sectionId !== undefined) {
+              const preDescendants = await collectSameProjectDescendantsInTx(
+                repos,
+                [targetId],
+                projectId,
+              );
+              for (const desc of preDescendants) {
+                lockIds.add(desc.id);
+              }
+            }
 
             const lockedRows = await repos.tasks.lockByIdsForUpdate(
               Array.from(lockIds),
@@ -2527,6 +2618,13 @@ export function createTaskUseCases(
                 // Moving into an empty section without sibling anchors preserves existing sortOrder.
                 nextSortOrder = existing.sortOrder;
               } else {
+                const siblingScope =
+                  existing.parentTaskId !== null
+                    ? { parentTaskId: existing.parentTaskId }
+                    : {
+                        projectId: existing.projectId!,
+                        parentTaskId: null as null,
+                      };
                 if (beforeTask && afterTask) {
                   const cmp = compareSortOrder(
                     beforeTask.sortOrder,
@@ -2543,9 +2641,51 @@ export function createTaskUseCases(
                   }
                 }
 
+                let lowerKey: string | null = beforeTask?.sortOrder ?? null;
+                let upperKey: string | null = afterTask?.sortOrder ?? null;
+                if (beforeTask && !afterTask) {
+                  upperKey = await repos.tasks.findAdjacentSortOrder(
+                    siblingScope,
+                    beforeTask,
+                    existing.id,
+                    "next",
+                  );
+                } else if (!beforeTask && afterTask) {
+                  lowerKey = await repos.tasks.findAdjacentSortOrder(
+                    siblingScope,
+                    afterTask,
+                    existing.id,
+                    "prev",
+                  );
+                } else if (beforeTask && afterTask) {
+                  const immediateNext = await repos.tasks.findAdjacentSortOrder(
+                    siblingScope,
+                    beforeTask,
+                    existing.id,
+                    "next",
+                  );
+                  if (
+                    immediateNext !== null &&
+                    compareSortOrder(immediateNext, afterTask.sortOrder) <= 0
+                  ) {
+                    upperKey = immediateNext;
+                  }
+                }
+
+                if (
+                  lowerKey !== null &&
+                  upperKey !== null &&
+                  compareSortOrder(lowerKey, upperKey) >= 0
+                ) {
+                  throw new RebalanceRequiredRetryError(
+                    effectiveProject.id,
+                    existing.parentTaskId,
+                  );
+                }
+
                 const candidateSortOrder = generateSortOrderBetween(
-                  beforeTask?.sortOrder ?? null,
-                  afterTask?.sortOrder ?? null,
+                  lowerKey,
+                  upperKey,
                 );
                 if (
                   candidateSortOrder === null ||
@@ -2631,6 +2771,17 @@ export function createTaskUseCases(
               return fail(404, "NOT_FOUND", "error.notFound");
             }
 
+            const propagatedSectionDescendants = sectionUpdate?.bumpVersion
+              ? await propagateSectionToLockedSameProjectDescendantsInTx(
+                  repos,
+                  [updatedTask.id],
+                  effectiveProject.id,
+                  updatedTask.sectionId,
+                  nowIso,
+                  byId,
+                )
+              : [];
+
             await appendOutbox(repos, {
               workspaceId: effectiveProject.workspaceId,
               projectId: effectiveProject.id,
@@ -2653,6 +2804,13 @@ export function createTaskUseCases(
                     : {}),
                 },
               },
+            });
+            await appendPropagatedSectionOutboxInTx(repos, {
+              workspaceId: effectiveProject.workspaceId,
+              projectId: effectiveProject.id,
+              actor,
+              propagated: propagatedSectionDescendants,
+              sectionId: updatedTask.sectionId,
             });
 
             const [issueKey, activeNamespace, assigneeNames, approvalStatuses] =

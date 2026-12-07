@@ -36,6 +36,8 @@ import {
   IdempotencyRaceRollbackError,
   isPlainObject,
   MAX_IDEMPOTENCY_RACE_RETRIES,
+  RollbackWorkResultError,
+  runWorkTx,
   type WorkRuntime,
   type WorkUseCaseResult,
 } from "./shared.js";
@@ -102,6 +104,68 @@ function toProjectSectionDto(record: ProjectSectionRecord): ProjectSectionDto {
     createdBy: record.createdBy,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
+  };
+}
+
+/**
+ * Derives full `(beforeKey, afterKey, insertAt)` placement bounds from an ordered
+ * section list, filling any omitted single-anchor neighbor so fractional indexing
+ * never collides with an adjacent existing section.
+ */
+function resolveSectionPlacement(
+  orderedSections: readonly ProjectSectionRecord[],
+  beforeSection: ProjectSectionRecord | null,
+  afterSection: ProjectSectionRecord | null,
+):
+  | {
+      ok: true;
+      insertAt: number;
+      beforeKey: string | null;
+      afterKey: string | null;
+      equalBoundaryKeys: boolean;
+    }
+  | { ok: false } {
+  const beforeIdx = beforeSection
+    ? orderedSections.findIndex((s) => s.id === beforeSection.id)
+    : -1;
+  const afterIdx = afterSection
+    ? orderedSections.findIndex((s) => s.id === afterSection.id)
+    : -1;
+  if (beforeSection && afterSection) {
+    const cmp = compareSortOrder(
+      beforeSection.sortOrder,
+      afterSection.sortOrder,
+    );
+    if (cmp > 0 || beforeIdx >= afterIdx) {
+      return { ok: false };
+    }
+  }
+  const insertAt = beforeSection ? beforeIdx + 1 : afterIdx;
+  const effectiveBefore =
+    beforeSection ??
+    (afterIdx > 0 ? (orderedSections[afterIdx - 1] ?? null) : null);
+  let effectiveAfter = afterSection;
+  if (beforeSection) {
+    const immediateNext = orderedSections[beforeIdx + 1] ?? null;
+    if (!effectiveAfter) {
+      effectiveAfter = immediateNext;
+    } else if (afterIdx > beforeIdx + 1 && immediateNext) {
+      effectiveAfter = immediateNext;
+    }
+  }
+  const beforeKey = effectiveBefore?.sortOrder ?? null;
+  const afterKey = effectiveAfter?.sortOrder ?? null;
+  const equalBoundaryKeys = Boolean(
+    beforeKey !== null &&
+      afterKey !== null &&
+      compareSortOrder(beforeKey, afterKey) === 0,
+  );
+  return {
+    ok: true,
+    insertAt,
+    beforeKey,
+    afterKey,
+    equalBoundaryKeys,
   };
 }
 
@@ -176,25 +240,46 @@ export function createSectionUseCases(runtime: WorkRuntime) {
       if (!isValidEntityId("prj", projectId)) {
         return fail(404, "NOT_FOUND", "error.notFound");
       }
-      return runRead(async (repos) => {
+      const outcome = await runRead(async (repos) => {
         const project = await repos.projects.findById(projectId);
         if (!project) {
-          return fail(404, "NOT_FOUND", "error.notFound");
+          return { deniedProject: null as ProjectRecord | null, result: fail<ProjectSectionListResponse>(404, "NOT_FOUND", "error.notFound") };
         }
         const role = await resolveActorProjectRole(repos, actor.userId, project);
         if (!canReadProject(role)) {
-          return fail(404, "NOT_FOUND", "error.notFound");
+          return { deniedProject: project, result: fail<ProjectSectionListResponse>(404, "NOT_FOUND", "error.notFound") };
         }
         const sections = await repos.sections.listByProject(projectId);
         return {
-          ok: true,
-          data: {
-            contractVersion: CONTRACT_VERSION,
-            projectId,
-            sections: sections.map(toProjectSectionDto),
+          deniedProject: null as ProjectRecord | null,
+          result: {
+            ok: true as const,
+            data: {
+              contractVersion: CONTRACT_VERSION,
+              projectId,
+              sections: sections.map(toProjectSectionDto),
+            },
           },
         };
       });
+      if (outcome.deniedProject) {
+        const deniedProject = outcome.deniedProject;
+        await trackedUow.run((repos) =>
+          appendOutbox(repos, {
+            workspaceId: deniedProject.workspaceId,
+            projectId: deniedProject.id,
+            eventType: "project.section.read.denied",
+            action: "project.section.list",
+            outcome: "denied",
+            actor,
+            targetType: "project",
+            targetId: deniedProject.id,
+            reasonCode: "FORBIDDEN",
+            payload: { projectId: deniedProject.id },
+          }),
+        );
+      }
+      return outcome.result;
     },
 
     async createProjectSection(
@@ -328,25 +413,18 @@ export function createSectionUseCases(runtime: WorkRuntime) {
               ) {
                 return fail(400, "VALIDATION_ERROR", "error.validation");
               }
-              const beforeIdx = beforeSection
-                ? existingSections.findIndex((s) => s.id === beforeSection.id)
-                : -1;
-              const afterIdx = afterSection
-                ? existingSections.findIndex((s) => s.id === afterSection.id)
-                : -1;
-              if (beforeSection && afterSection) {
-                const cmp = compareSortOrder(
-                  beforeSection.sortOrder,
-                  afterSection.sortOrder,
-                );
-                if (cmp > 0 || beforeIdx >= afterIdx) {
-                  return fail(400, "VALIDATION_ERROR", "error.validation");
-                }
-                equalBoundaryKeys = cmp === 0;
+              const placement = resolveSectionPlacement(
+                existingSections,
+                beforeSection,
+                afterSection,
+              );
+              if (!placement.ok) {
+                return fail(400, "VALIDATION_ERROR", "error.validation");
               }
-              insertAt = beforeSection ? beforeIdx + 1 : afterIdx;
-              beforeKey = beforeSection?.sortOrder ?? null;
-              afterKey = afterSection?.sortOrder ?? null;
+              insertAt = placement.insertAt;
+              beforeKey = placement.beforeKey;
+              afterKey = placement.afterKey;
+              equalBoundaryKeys = placement.equalBoundaryKeys;
             }
 
             let sortOrder = equalBoundaryKeys
@@ -598,7 +676,7 @@ export function createSectionUseCases(runtime: WorkRuntime) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
 
-      return trackedUow.run(async (repos) => {
+      return runWorkTx(trackedUow, async (repos) => {
         const locked = await loadLockedWritableProject<ProjectSectionResponse>(
           repos,
           actor,
@@ -644,51 +722,28 @@ export function createSectionUseCases(runtime: WorkRuntime) {
         }
 
         const others = allSections.filter((s) => s.id !== existing.id);
-        const beforeIdx = beforeSection
-          ? others.findIndex((s) => s.id === beforeSection.id)
-          : -1;
-        const afterIdx = afterSection
-          ? others.findIndex((s) => s.id === afterSection.id)
-          : -1;
-        if (beforeSection && afterSection) {
-          const cmp = compareSortOrder(
-            beforeSection.sortOrder,
-            afterSection.sortOrder,
-          );
-          if (cmp > 0 || beforeIdx >= afterIdx) {
-            return fail(400, "VALIDATION_ERROR", "error.validation");
-          }
+        const placement = resolveSectionPlacement(
+          others,
+          beforeSection,
+          afterSection,
+        );
+        if (!placement.ok) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
         }
 
         const nowIso = deps.clock.now().toISOString();
-        let nextSortOrder = generateSortOrderBetween(
-          beforeSection?.sortOrder ?? null,
-          afterSection?.sortOrder ?? null,
-        );
+        const nextSortOrder = placement.equalBoundaryKeys
+          ? null
+          : generateSortOrderBetween(placement.beforeKey, placement.afterKey);
         let rebalanced = false;
         let updated: ProjectSectionRecord | null = null;
 
-        if (
-          (beforeSection &&
-            afterSection &&
-            compareSortOrder(
-              beforeSection.sortOrder,
-              afterSection.sortOrder,
-            ) === 0) ||
-          nextSortOrder === null ||
-          needsRebalance(nextSortOrder)
-        ) {
+        if (nextSortOrder === null || needsRebalance(nextSortOrder)) {
           rebalanced = true;
-          let insertAt: number;
-          if (beforeSection) {
-            insertAt = beforeIdx + 1;
-          } else {
-            insertAt = afterIdx;
-          }
           const reordered = [
-            ...others.slice(0, insertAt),
+            ...others.slice(0, placement.insertAt),
             existing,
-            ...others.slice(insertAt),
+            ...others.slice(placement.insertAt),
           ];
           const freshKeys = generateInitialSortOrders(reordered.length);
           const otherUpdates: Array<{ id: SectionId; sortOrder: string }> = [];
@@ -723,11 +778,15 @@ export function createSectionUseCases(runtime: WorkRuntime) {
         if (!updated) {
           const current = await repos.sections.findById(existing.id);
           if (current && current.projectId === projectId) {
-            return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
-              currentVersion: current.version,
-            });
+            throw new RollbackWorkResultError(
+              fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+                currentVersion: current.version,
+              }),
+            );
           }
-          return fail(404, "NOT_FOUND", "error.notFound");
+          throw new RollbackWorkResultError(
+            fail(404, "NOT_FOUND", "error.notFound"),
+          );
         }
 
         await appendOutbox(repos, {
@@ -795,7 +854,7 @@ export function createSectionUseCases(runtime: WorkRuntime) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
 
-      return trackedUow.run(async (repos) => {
+      return runWorkTx(trackedUow, async (repos) => {
         const locked =
           await loadLockedWritableProject<DeleteProjectSectionResponse>(
             repos,
@@ -858,11 +917,15 @@ export function createSectionUseCases(runtime: WorkRuntime) {
         if (!deleted) {
           const current = await repos.sections.findById(existing.id);
           if (current && current.projectId === projectId) {
-            return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
-              currentVersion: current.version,
-            });
+            throw new RollbackWorkResultError(
+              fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+                currentVersion: current.version,
+              }),
+            );
           }
-          return fail(404, "NOT_FOUND", "error.notFound");
+          throw new RollbackWorkResultError(
+            fail(404, "NOT_FOUND", "error.notFound"),
+          );
         }
 
         await appendOutbox(repos, {

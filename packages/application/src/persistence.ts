@@ -1176,6 +1176,14 @@ export interface TaskRepository {
   ): Promise<TaskRecord[]>;
   listByProject(projectId: ProjectId): Promise<TaskRecord[]>;
   listTopLevelByProject(projectId: ProjectId): Promise<TaskRecord[]>;
+  findAdjacentSortOrder(
+    scope:
+      | { projectId: ProjectId; parentTaskId: null }
+      | { parentTaskId: TaskPublicId },
+    anchor: { sortOrder: string; id: TaskPublicId },
+    excludeTaskId: TaskPublicId,
+    direction: "prev" | "next",
+  ): Promise<string | null>;
   listFilteredByProject(
     projectId: ProjectId,
     filter: ResolvedTaskFilter,
@@ -1210,6 +1218,11 @@ export interface TaskRepository {
   ): Promise<void>;
   clearSectionIds(
     taskIds: readonly TaskPublicId[],
+    updatedAt: string,
+  ): Promise<void>;
+  updateSectionForTaskIds(
+    taskIds: readonly TaskPublicId[],
+    sectionId: SectionId | null,
     updatedAt: string,
   ): Promise<void>;
   reassignSectionForProject(

@@ -154,6 +154,11 @@ const TOOL_REQUIRED_SCOPES = new Map<string, readonly string[]>([
   ["update_project_view", [MCP_WRITE_SCOPE]],
   ["reorder_project_views", [MCP_WRITE_SCOPE]],
   ["delete_project_view", [MCP_WRITE_SCOPE]],
+  ["list_project_sections", [MCP_READ_SCOPE]],
+  ["create_project_section", [MCP_WRITE_SCOPE]],
+  ["update_project_section", [MCP_WRITE_SCOPE]],
+  ["reorder_project_section", [MCP_WRITE_SCOPE]],
+  ["delete_project_section", [MCP_WRITE_SCOPE]],
   ["list_tasks", [MCP_READ_SCOPE]],
   ["get_task", [MCP_READ_SCOPE]],
   ["search_tasks", [MCP_READ_SCOPE]],
@@ -192,6 +197,9 @@ const TOOL_REQUIRED_SCOPES = new Map<string, readonly string[]>([
   ["restore_note_revision", [MCP_WRITE_SCOPE]],
   ["list_attachments", [MCP_READ_SCOPE]],
 ]);
+
+export const MCP_TOOL_REQUIRED_SCOPES: ReadonlyMap<string, readonly string[]> =
+  TOOL_REQUIRED_SCOPES;
 
 const PROJECT_VIEW_KIND_SCHEMA = z.enum([
   "list",
@@ -525,9 +533,11 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
   server.addTool({
     name: "list_project_views",
     description: "List saved view tabs for a readable project.",
-    parameters: z.object({
-      projectId: z.string().min(1),
-    }),
+    parameters: z
+      .object({
+        projectId: z.string().min(1),
+      })
+      .strict(),
     scopes: [MCP_READ_SCOPE],
     annotations: {
       readOnlyHint: true,
@@ -550,16 +560,18 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
     name: "create_project_view",
     description:
       "Create a saved project view tab with an optional list filter and default flag.",
-    parameters: z.object({
-      projectId: z.string().min(1),
-      name: z.string().min(1).max(80),
-      viewKind: PROJECT_VIEW_KIND_SCHEMA,
-      filters: PROJECT_VIEW_TAB_FILTER_SCHEMA.optional(),
-      icon: z.string().min(1).max(32).nullable().optional(),
-      layout: PROJECT_VIEW_LAYOUT_SCHEMA.optional(),
-      isDefault: z.boolean().optional(),
-      idempotencyKey: z.string().min(1).max(128).optional(),
-    }),
+    parameters: z
+      .object({
+        projectId: z.string().min(1),
+        name: z.string().min(1).max(80),
+        viewKind: PROJECT_VIEW_KIND_SCHEMA,
+        filters: PROJECT_VIEW_TAB_FILTER_SCHEMA.optional(),
+        icon: z.string().min(1).max(32).nullable().optional(),
+        layout: PROJECT_VIEW_LAYOUT_SCHEMA.optional(),
+        isDefault: z.boolean().optional(),
+        idempotencyKey: z.string().min(1).max(128).optional(),
+      })
+      .strict(),
     scopes: [MCP_WRITE_SCOPE],
     annotations: {
       readOnlyHint: false,
@@ -600,17 +612,19 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
     name: "update_project_view",
     description:
       "Update a saved project view tab using optimistic concurrency (expectedVersion).",
-    parameters: z.object({
-      projectId: z.string().min(1),
-      tabId: z.string().min(1),
-      name: z.string().min(1).max(80).optional(),
-      viewKind: PROJECT_VIEW_KIND_SCHEMA.optional(),
-      filters: PROJECT_VIEW_TAB_FILTER_SCHEMA.optional(),
-      icon: z.string().min(1).max(32).nullable().optional(),
-      layout: PROJECT_VIEW_LAYOUT_SCHEMA.optional(),
-      isDefault: z.boolean().optional(),
-      expectedVersion: z.number().int().positive(),
-    }),
+    parameters: z
+      .object({
+        projectId: z.string().min(1),
+        tabId: z.string().min(1),
+        name: z.string().min(1).max(80).optional(),
+        viewKind: PROJECT_VIEW_KIND_SCHEMA.optional(),
+        filters: PROJECT_VIEW_TAB_FILTER_SCHEMA.optional(),
+        icon: z.string().min(1).max(32).nullable().optional(),
+        layout: PROJECT_VIEW_LAYOUT_SCHEMA.optional(),
+        isDefault: z.boolean().optional(),
+        expectedVersion: z.number().int().positive(),
+      })
+      .strict(),
     scopes: [MCP_WRITE_SCOPE],
     annotations: {
       readOnlyHint: false,
@@ -716,9 +730,11 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
   server.addTool({
     name: "list_project_sections",
     description: "List ordered sections for a readable project.",
-    parameters: z.object({
-      projectId: z.string().min(1),
-    }),
+    parameters: z
+      .object({
+        projectId: z.string().min(1),
+      })
+      .strict(),
     scopes: [MCP_READ_SCOPE],
     annotations: {
       readOnlyHint: true,
@@ -915,12 +931,14 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
     name: "list_tasks",
     description:
       "List tasks in a project (including inherited subtasks) by project ID or issue key prefix, with optional section filter.",
-    parameters: z.object({
-      projectRef: z.string().min(1),
-      workspaceId: z.string().optional(),
-      section: z.union([z.string(), z.array(z.string())]).optional(),
-      createdBy: z.union([z.string(), z.array(z.string())]).optional(),
-    }),
+    parameters: z
+      .object({
+        projectRef: z.string().min(1),
+        workspaceId: z.string().optional(),
+        section: z.union([z.string(), z.array(z.string())]).optional(),
+        createdBy: z.union([z.string(), z.array(z.string())]).optional(),
+      })
+      .strict(),
     scopes: [MCP_READ_SCOPE],
     annotations: {
       readOnlyHint: true,
@@ -1076,20 +1094,22 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
     name: "create_task",
     description:
       "Idempotently create a task in a project (by prj_... ID or issue key prefix) using a caller-supplied idempotencyKey.",
-    parameters: z.object({
-      projectRef: z.string().min(1),
-      title: z.string().min(1),
-      idempotencyKey: z.string().min(1).max(128),
-      workspaceId: z.string().optional(),
-      description: z.string().optional(),
-      parentTaskRef: z.string().min(1).nullable().optional(),
-      inheritParentProject: z.boolean().optional(),
-      statusId: z.string().nullable().optional(),
-      sectionId: z.string().nullable().optional(),
-      assigneeId: z.string().nullable().optional(),
-      startOn: z.string().nullable().optional(),
-      dueOn: z.string().nullable().optional(),
-    }),
+    parameters: z
+      .object({
+        projectRef: z.string().min(1),
+        title: z.string().min(1),
+        idempotencyKey: z.string().min(1).max(128),
+        workspaceId: z.string().optional(),
+        description: z.string().optional(),
+        parentTaskRef: z.string().min(1).nullable().optional(),
+        inheritParentProject: z.boolean().optional(),
+        statusId: z.string().nullable().optional(),
+        sectionId: z.string().nullable().optional(),
+        assigneeId: z.string().nullable().optional(),
+        startOn: z.string().nullable().optional(),
+        dueOn: z.string().nullable().optional(),
+      })
+      .strict(),
     scopes: [MCP_WRITE_SCOPE],
     annotations: {
       readOnlyHint: false,
@@ -1645,15 +1665,17 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
     name: "move_task",
     description:
       "Move a task to another project, optionally changing status with an expected version.",
-    parameters: z.object({
-      taskRef: z.string().min(1).optional(),
-      taskId: z.string().min(1).optional(),
-      projectId: z.string().min(1),
-      statusId: z.string().nullable().optional(),
-      sectionId: z.string().nullable().optional(),
-      expectedVersion: z.number().int().positive().optional(),
-      workspaceId: z.string().optional(),
-    }),
+    parameters: z
+      .object({
+        taskRef: z.string().min(1).optional(),
+        taskId: z.string().min(1).optional(),
+        projectId: z.string().min(1),
+        statusId: z.string().nullable().optional(),
+        sectionId: z.string().nullable().optional(),
+        expectedVersion: z.number().int().positive().optional(),
+        workspaceId: z.string().optional(),
+      })
+      .strict(),
     scopes: [MCP_WRITE_SCOPE],
     annotations: {
       readOnlyHint: false,
