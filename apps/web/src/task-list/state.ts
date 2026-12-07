@@ -21,6 +21,7 @@ export interface TaskListViewOptions {
   i18n: I18nInstance;
   draftTitle: string;
   draftStatusId: StatusId | "";
+  draftTaskKind?: TaskKind;
   creating: boolean;
   createError: string;
   createNotice: string;
@@ -42,7 +43,11 @@ export interface TaskListViewOptions {
     sectionId: SectionId | null | undefined,
   ) => Promise<boolean> | boolean | void;
   onOpenShortcuts?: () => void;
-  onDraftChange: (title: string, statusId: StatusId | "") => void;
+  onDraftChange: (
+    title: string,
+    statusId: StatusId | "",
+    taskKind?: TaskKind,
+  ) => void;
   onSubmitCreate: (
     title: string,
     statusId: StatusId | null,

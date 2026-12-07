@@ -199,6 +199,18 @@ async function patchTaskSchedule(
   }
 }
 
+function resolveScheduleItemSpan(
+  task: Pick<TaskDto, "taskKind" | "startOn" | "dueOn">,
+): { startDay: number; endDay: number; durationDays: number } | null {
+  if (task.taskKind === "milestone") {
+    const milestoneIso = task.dueOn ?? task.startOn;
+    if (!milestoneIso) return null;
+    const anchorDay = isoDateToDayNumber(milestoneIso);
+    return { startDay: anchorDay, endDay: anchorDay, durationDays: 1 };
+  }
+  return resolveTaskSpanDays(task);
+}
+
 export function createScheduleView(
   initialOptions: ScheduleViewOptions,
 ): ScheduleViewController {
@@ -569,15 +581,8 @@ export function createScheduleView(
       laneRow.style.top = `${index * ROW_HEIGHT}px`;
       laneRow.style.height = `${ROW_HEIGHT}px`;
 
+      const span = resolveScheduleItemSpan(task);
       const milestoneIso = isMilestone ? (task.dueOn ?? task.startOn) : null;
-      const span = isMilestone
-        ? milestoneIso
-          ? (() => {
-              const anchorDay = isoDateToDayNumber(milestoneIso);
-              return { startDay: anchorDay, endDay: anchorDay, durationDays: 1 };
-            })()
-          : null
-        : resolveTaskSpanDays(task);
       if (span) {
         const barLeft = (span.startDay - windowStartDay) * pxPerDay;
         const barWidth = isMilestone
@@ -991,7 +996,7 @@ export function createScheduleView(
     const tasksByDay = new Map<number, TaskDto[]>();
     const unscheduled: TaskDto[] = [];
     for (const task of opts.tasks) {
-      const span = resolveTaskSpanDays(task);
+      const span = resolveScheduleItemSpan(task);
       if (!span) {
         unscheduled.push(task);
         continue;
@@ -1053,7 +1058,7 @@ export function createScheduleView(
           if (!droppedId) return;
           const task = opts.tasks.find((item) => item.id === droppedId);
           if (!task) return;
-          const span = resolveTaskSpanDays(task);
+          const span = resolveScheduleItemSpan(task);
           if (!span) {
             void commitScheduleUpdate(task, iso, iso);
             return;

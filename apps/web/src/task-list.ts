@@ -113,6 +113,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
 
   let liveDraftTitle = opts.draftTitle;
   let liveDraftStatusId = opts.draftStatusId;
+  let liveDraftTaskKind: TaskKind = opts.draftTaskKind ?? "task";
 
   const rerenderContainer = () => {
     const parent = container.parentNode;
@@ -121,6 +122,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       ...opts,
       draftTitle: liveDraftTitle,
       draftStatusId: liveDraftStatusId,
+      draftTaskKind: liveDraftTaskKind,
     });
     parent.replaceChild(replacement, container);
   };
@@ -260,16 +262,28 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         cls: "prood-select",
         attrs: { "data-create-task-kind": true },
       },
-      el("option", { val: "task", text: t("task.kind.task"), selected: true }),
-      el("option", { val: "milestone", text: t("task.kind.milestone") }),
+      el("option", {
+        val: "task",
+        text: t("task.kind.task"),
+        selected: liveDraftTaskKind !== "milestone",
+      }),
+      el("option", {
+        val: "milestone",
+        text: t("task.kind.milestone"),
+        selected: liveDraftTaskKind === "milestone",
+      }),
     );
+    kindSelect.value = liveDraftTaskKind;
     const emitDraft = () => {
       liveDraftTitle = titleInput.value;
       liveDraftStatusId = (statusSelect.value as StatusId | "") || "";
-      opts.onDraftChange(liveDraftTitle, liveDraftStatusId);
+      liveDraftTaskKind =
+        kindSelect.value === "milestone" ? "milestone" : "task";
+      opts.onDraftChange(liveDraftTitle, liveDraftStatusId, liveDraftTaskKind);
     };
     titleInput.addEventListener("input", emitDraft);
     statusSelect.addEventListener("change", emitDraft);
+    kindSelect.addEventListener("change", emitDraft);
 
     container.appendChild(
       el(

@@ -213,6 +213,7 @@ describe("Stage 5A PR 33 unit: taskKind, progress, filter, sort, routing, UI", (
     });
 
     const onSubmitCreate = vi.fn();
+    const onDraftChange = vi.fn();
     const onFiltersChange = vi.fn();
     const listEl = renderTaskListView({
       project: prj,
@@ -220,6 +221,7 @@ describe("Stage 5A PR 33 unit: taskKind, progress, filter, sort, routing, UI", (
       i18n: makeI18n("en"),
       draftTitle: "",
       draftStatusId: "",
+      draftTaskKind: "milestone",
       creating: false,
       createError: "",
       createNotice: "",
@@ -234,7 +236,7 @@ describe("Stage 5A PR 33 unit: taskKind, progress, filter, sort, routing, UI", (
         includeSubtasks: true,
         asOfDate: "",
       },
-      onDraftChange: () => {},
+      onDraftChange,
       onSubmitCreate,
       onFiltersChange,
     });
@@ -251,12 +253,17 @@ describe("Stage 5A PR 33 unit: taskKind, progress, filter, sort, routing, UI", (
     ).not.toBeNull();
     expect(listEl.querySelector('[data-filter-chip="taskKind"]')).not.toBeNull();
 
-    // Quick create milestone
+    // Quick create preserves draftTaskKind across rerenders and notifies on change
     const titleInput = listEl.querySelector<HTMLInputElement>("[data-task-title-input]")!;
     const kindSelect = listEl.querySelector<HTMLSelectElement>("[data-create-task-kind]")!;
+    expect(kindSelect.value).toBe("milestone");
+    kindSelect.value = "task";
+    kindSelect.dispatchEvent(new Event("change"));
+    expect(onDraftChange).toHaveBeenCalledWith("", STS_TODO, "task");
     const form = listEl.querySelector<HTMLFormElement>("[data-create-task-form]")!;
     titleInput.value = "GA Date";
     kindSelect.value = "milestone";
+    kindSelect.dispatchEvent(new Event("change"));
     form.dispatchEvent(new Event("submit"));
     expect(onSubmitCreate).toHaveBeenCalledWith("GA Date", STS_TODO, "milestone");
 
@@ -314,6 +321,37 @@ describe("Stage 5A PR 33 unit: taskKind, progress, filter, sort, routing, UI", (
     const fill = rBar.querySelector<HTMLElement>(".prood-timeline-bar-progress");
     expect(fill?.style.width).toBe("70%");
     tl.destroy();
+
+    // Calendar anchors milestones with distinct startOn & dueOn solely to dueOn ?? startOn
+    const rangedMilestone = makeTask({
+      id: "tsk_00000000000000000000000003",
+      title: "Single Date Anchor",
+      taskKind: "milestone",
+      startOn: "2026-12-08",
+      dueOn: "2026-12-12",
+    });
+    const cal = createScheduleView({
+      mode: "calendar",
+      project: prj,
+      tasks: [rangedMilestone],
+      workspaceTimezone: "UTC",
+      canWrite: true,
+      locale: "en",
+      t: (k) => k,
+      onSelectTask: () => {},
+      onTaskUpdated: () => {},
+    });
+    expect(
+      cal.element.querySelector(
+        `[data-calendar-day="2026-12-12"] [data-calendar-task="${rangedMilestone.id}"].is-milestone`,
+      ),
+    ).not.toBeNull();
+    expect(
+      cal.element.querySelector(
+        `[data-calendar-day="2026-12-08"] [data-calendar-task="${rangedMilestone.id}"]`,
+      ),
+    ).toBeNull();
+    cal.destroy();
   });
 
   it("edits taskKind and progress in TaskPaneController and marks dirty/saves cleanly", async () => {
