@@ -152,6 +152,7 @@ describe("Stage 4.5 PR 29a: ProjectViewLayout, icon, and createdBy filter domain
         assignee: null,
         createdBy: { userIds: [viewerId, otherUserId] },
         dueBuckets: [],
+        taskKinds: [],
         completion: "all",
         includeSubtasks: true,
       },

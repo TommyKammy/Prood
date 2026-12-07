@@ -21,6 +21,8 @@ export const DEFAULT_TASK_FILTERS: TaskFilterState = {
   asOfDate: "",
 };
 
+export const TASK_KIND_SET = new Set(["task", "milestone"]);
+
 export const DUE_BUCKETS = new Set([
   "overdue",
   "today",
@@ -132,6 +134,9 @@ export function parseTaskFilters(params: URLSearchParams): TaskFilterState {
     "createdBy",
     (token) => token === "me" || isValidEntityId("usr", token),
   );
+  const taskKind = parseMultiTokenParam(params, "taskKind", (token) =>
+    TASK_KIND_SET.has(token),
+  );
   return {
     status: parseMultiTokenParam(
       params,
@@ -151,6 +156,7 @@ export function parseTaskFilters(params: URLSearchParams): TaskFilterState {
     dueBucket: parseMultiTokenParam(params, "dueBucket", (token) =>
       DUE_BUCKETS.has(token),
     ),
+    ...(taskKind ? { taskKind } : {}),
     completion:
       completion === "incomplete" || completion === "completed"
         ? completion
@@ -167,6 +173,7 @@ export function hasActiveTaskFilters(filters: TaskFilterState): boolean {
     filters.assignee !== "" ||
     (filters.createdBy ?? "") !== "" ||
     filters.dueBucket !== "" ||
+    (filters.taskKind ?? "") !== "" ||
     filters.completion !== "all" ||
     !filters.includeSubtasks ||
     filters.asOfDate !== ""
@@ -180,6 +187,7 @@ export function sameTaskFilters(a: TaskFilterState, b: TaskFilterState): boolean
     a.assignee === b.assignee &&
     (a.createdBy ?? "") === (b.createdBy ?? "") &&
     a.dueBucket === b.dueBucket &&
+    (a.taskKind ?? "") === (b.taskKind ?? "") &&
     a.completion === b.completion &&
     a.includeSubtasks === b.includeSubtasks &&
     a.asOfDate === b.asOfDate
@@ -275,6 +283,7 @@ export function buildSyncedUrlHref(
   setOrDelete("assignee", filters.assignee);
   setOrDelete("createdBy", filters.createdBy ?? "");
   setOrDelete("dueBucket", filters.dueBucket);
+  setOrDelete("taskKind", filters.taskKind ?? "");
   setOrDelete(
     "completion",
     filters.completion === "all" ? "" : filters.completion,

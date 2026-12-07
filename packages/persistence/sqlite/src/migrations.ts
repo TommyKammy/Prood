@@ -1574,4 +1574,13 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       `ALTER TABLE project_view_tabs ADD COLUMN layout_json TEXT NOT NULL DEFAULT '{}'`,
     ],
   },
+  {
+    version: 35,
+    name: "stage5a_task_kind_progress",
+    statements: [
+      `ALTER TABLE tasks ADD COLUMN task_kind TEXT NOT NULL DEFAULT 'task' CHECK (task_kind IN ('task', 'milestone'))`,
+      `ALTER TABLE tasks ADD COLUMN progress INTEGER NOT NULL DEFAULT 0 CHECK (progress >= 0 AND progress <= 100)`,
+      `CREATE INDEX IF NOT EXISTS tasks_project_kind_idx ON tasks (project_id, task_kind, deleted_at)`,
+    ],
+  },
 ];

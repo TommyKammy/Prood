@@ -131,6 +131,8 @@ function makeTask(overrides: Partial<TaskDto> & { id: TaskPublicId; title: strin
     completedAt: null,
     position: 10,
     sortOrder: "a0",
+    taskKind: "task",
+    progress: 0,
     approvalStatus: null,
     version: 1,
     createdAt: "2026-12-01T00:00:00.000Z",

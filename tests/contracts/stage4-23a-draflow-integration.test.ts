@@ -524,7 +524,7 @@ describe(`Stage 4 PR 23a — Draflow Phase 9–10 integration & v26 schema (${ta
     // Upgrade v25 -> v26
     const dbV26 = isolated.openClient();
     const upgrade = await dbV26.migrate();
-    expect(upgrade).toEqual({ appliedVersions: [26, 27, 28, 29, 30, 31, 32, 33, 34], currentVersion: 34 });
+    expect(upgrade).toEqual({ appliedVersions: [26, 27, 28, 29, 30, 31, 32, 33, 34, 35], currentVersion: 35 });
 
     // Verify unified columns and workspace_id / timestamp backfill
     const migratedRule = await dbV26.kysely

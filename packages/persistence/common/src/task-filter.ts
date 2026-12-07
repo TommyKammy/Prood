@@ -189,6 +189,14 @@ export function buildTaskFilterCondition(
     conditions.push(joinOr(dueBucketConditions(filter)));
   }
 
+  if (filter.taskKinds.length > 0) {
+    conditions.push(
+      sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.task_kind`)} IN ${bindList(
+        filter.taskKinds,
+      )}`,
+    );
+  }
+
   return sql<SqlBool>`(${sql.join(conditions, sql` AND `)})`;
 }
 

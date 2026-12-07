@@ -451,6 +451,8 @@ function makeTask(
     completedAt: null,
     position: byte,
     sortOrder: `a${byte}`,
+    taskKind: "task",
+    progress: 0,
     createdAt: now,
     updatedAt: now,
   };

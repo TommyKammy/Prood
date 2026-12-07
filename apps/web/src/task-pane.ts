@@ -4,10 +4,13 @@ import type {
   TaskDto,
 } from "@prood/contracts";
 import {
+  isTaskKind,
   isValidIsoTimestamp,
+  isValidTaskProgress,
   type ProjectId,
   type SectionId,
   type StatusId,
+  type TaskKind,
   type TaskPublicId,
   type UserId,
 } from "@prood/domain";
@@ -111,6 +114,9 @@ interface PaneFields {
   assignee: HTMLSelectElement;
   start: HTMLInputElement;
   due: HTMLInputElement;
+  kind: HTMLSelectElement;
+  progress: HTMLInputElement;
+  progressRange: HTMLInputElement;
   completedAt: HTMLInputElement;
 }
 
@@ -1106,6 +1112,62 @@ export class TaskPaneController {
       disabled: fieldsLocked,
       attrs: { "data-task-pane-due": true },
     });
+    const kind = el(
+      "select",
+      {
+        id: "prood-task-pane-kind",
+        cls: "prood-select",
+        disabled: fieldsLocked,
+        attrs: { "data-task-pane-kind": true },
+      },
+      el("option", {
+        val: "task",
+        text: this.t("task.kind.task"),
+        selected: task.taskKind === "task",
+      }),
+      el("option", {
+        val: "milestone",
+        text: this.t("task.kind.milestone"),
+        selected: task.taskKind === "milestone",
+      }),
+    );
+    const progress = el("input", {
+      id: "prood-task-pane-progress",
+      cls: "prood-input prood-task-pane-progress-num",
+      type: "number",
+      val: String(task.progress),
+      disabled: fieldsLocked,
+      attrs: {
+        "data-task-pane-progress": true,
+        min: "0",
+        max: "100",
+        step: "1",
+      },
+    });
+    const progressRange = el("input", {
+      cls: "prood-task-pane-progress-slider",
+      type: "range",
+      val: String(task.progress),
+      disabled: fieldsLocked,
+      attrs: {
+        "data-task-pane-progress-range": true,
+        "aria-label": this.t("taskPane.progress"),
+        min: "0",
+        max: "100",
+        step: "5",
+      },
+    });
+    const syncRangeFromNum = () => {
+      const n = Number(progress.value);
+      if (Number.isFinite(n)) {
+        progressRange.value = String(Math.min(100, Math.max(0, Math.round(n))));
+      }
+    };
+    const syncNumFromRange = () => {
+      progress.value = progressRange.value;
+    };
+    progress.addEventListener("input", syncRangeFromNum);
+    progressRange.addEventListener("input", syncNumFromRange);
     const completedAt = el("input", {
       id: "prood-task-pane-completed-at",
       cls: "prood-input",
@@ -1124,6 +1186,9 @@ export class TaskPaneController {
       assignee,
       start,
       due,
+      kind,
+      progress,
+      progressRange,
       completedAt,
     };
     for (const control of [
@@ -1134,6 +1199,9 @@ export class TaskPaneController {
       assignee,
       start,
       due,
+      kind,
+      progress,
+      progressRange,
       completedAt,
     ]) {
       control.addEventListener("input", () => this.markDirty());
@@ -1667,6 +1735,21 @@ export class TaskPaneController {
           }),
         ),
       ),
+      el(
+        "div",
+        { cls: "prood-task-pane-grid prood-task-pane-prop-grid" },
+        fieldGroup("prood-task-pane-kind", this.t("taskPane.kind"), kind),
+        fieldGroup(
+          "prood-task-pane-progress",
+          this.t("taskPane.progress"),
+          el(
+            "div",
+            { cls: "prood-task-pane-progress-row" },
+            progressRange,
+            progress,
+          ),
+        ),
+      ),
       fieldGroup(
         "prood-task-pane-completed-at",
         this.t("taskPane.completedAt"),
@@ -1920,6 +2003,15 @@ export class TaskPaneController {
       this.renderBanners();
       return false;
     }
+    const rawProgress = Number(this.fields.progress.value);
+    if (!isValidTaskProgress(rawProgress)) {
+      this.error = this.t("taskPane.invalidProgress");
+      this.renderBanners();
+      return false;
+    }
+    const nextTaskKind: TaskKind = isTaskKind(this.fields.kind.value)
+      ? this.fields.kind.value
+      : "task";
     this.saving = true;
     this.error = "";
     this.notice = "";
@@ -1957,6 +2049,12 @@ export class TaskPaneController {
         : {}),
       startOn: startVal,
       dueOn: dueVal,
+      ...(nextTaskKind !== this.state.task.taskKind
+        ? { taskKind: nextTaskKind }
+        : {}),
+      ...(rawProgress !== this.state.task.progress
+        ? { progress: rawProgress }
+        : {}),
       completedAt: completedAt || null,
       expectedVersion: this.state.baseVersion,
     });

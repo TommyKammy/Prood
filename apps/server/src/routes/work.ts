@@ -62,6 +62,7 @@ export function registerWorkRoutes(
     const assignee = c.req.queries("assignee");
     const createdBy = c.req.queries("createdBy");
     const dueBucket = c.req.queries("dueBucket");
+    const taskKind = c.req.queries("taskKind");
     const section = c.req.queries("section");
     const asOfDate = c.req.queries("asOfDate");
     const completion = c.req.queries("completion");
@@ -71,6 +72,7 @@ export function registerWorkRoutes(
       ...(assignee !== undefined ? { assignee } : {}),
       ...(createdBy !== undefined ? { createdBy } : {}),
       ...(dueBucket !== undefined ? { dueBucket } : {}),
+      ...(taskKind !== undefined ? { taskKind } : {}),
       ...(section !== undefined ? { section } : {}),
       ...(asOfDate !== undefined ? { asOfDate } : {}),
       ...(completion !== undefined ? { completion } : {}),

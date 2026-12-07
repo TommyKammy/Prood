@@ -1708,6 +1708,36 @@ dialog.prood-search-dialog::backdrop {
   cursor: move;
   z-index: 2;
   user-select: none;
+  overflow: hidden;
+}
+
+.prood-timeline-bar-progress {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  background: var(--prood-accent-fg);
+  opacity: 0.25;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.prood-timeline-bar.is-milestone {
+  background: transparent;
+  color: var(--prood-fg);
+  overflow: visible;
+  padding: 0 0.25rem;
+}
+
+.prood-timeline-milestone-diamond {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+  transform: rotate(45deg);
+  border-radius: 2px;
+  background: var(--prood-accent);
+  border: 2px solid var(--prood-bg);
+  box-shadow: 0 0 0 1px var(--prood-accent);
+  margin-inline-end: 0.35rem;
 }
 
 .prood-timeline-bar.is-critical {
@@ -1734,6 +1764,8 @@ dialog.prood-search-dialog::backdrop {
 }
 
 .prood-timeline-bar-label {
+  position: relative;
+  z-index: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3156,4 +3188,73 @@ dialog.prood-shortcuts-dialog::backdrop {
   color: var(--prood-fg);
   font-family: var(--prood-mono);
   font-size: 0.8rem;
+}
+
+.prood-milestone-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--prood-accent);
+  font-size: 0.85rem;
+  line-height: 1;
+  margin-inline-end: 0.35rem;
+}
+
+.prood-progress-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 5.5rem;
+}
+
+.prood-progress-track {
+  flex: 1 1 3.5rem;
+  min-width: 3rem;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--prood-border);
+  overflow: hidden;
+}
+
+.prood-progress-fill {
+  height: 100%;
+  background: var(--prood-accent);
+  border-radius: 999px;
+}
+
+.prood-progress-label {
+  font-size: 0.75rem;
+  color: var(--prood-muted);
+  font-variant-numeric: tabular-nums;
+  min-width: 2.2rem;
+  text-align: right;
+}
+
+.prood-inline-progress-input {
+  width: 4.5rem;
+}
+
+.prood-board-progress {
+  margin-block: 0.25rem;
+  width: 100%;
+}
+
+.prood-task-pane-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.prood-task-pane-progress-slider {
+  flex: 1 1 auto;
+}
+
+.prood-task-pane-progress-num {
+  width: 4.75rem;
+  flex: 0 0 auto;
+}
+
+.prood-calendar-chip.is-milestone {
+  border-left: 3px solid var(--prood-accent);
+  font-weight: 600;
 }

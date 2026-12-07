@@ -8,6 +8,7 @@ import {
   isTaskCompleted,
   type ProjectViewColumnId,
   type StatusId,
+  type TaskKind,
   type TaskPublicId,
 } from "@prood/domain";
 import { createTask } from "./api.js";
@@ -30,6 +31,8 @@ import {
   getListState,
   isListStateCurrent,
   makeSvgIcon,
+  milestoneBadge,
+  renderTaskProgressBar,
   resetTaskListState,
   scheduleFocus,
   type RunListMutation,
@@ -250,6 +253,16 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         }),
       ),
     );
+    const kindSelect = el(
+      "select",
+      {
+        id: "prood-new-task-kind",
+        cls: "prood-select",
+        attrs: { "data-create-task-kind": true },
+      },
+      el("option", { val: "task", text: t("task.kind.task"), selected: true }),
+      el("option", { val: "milestone", text: t("task.kind.milestone") }),
+    );
     const emitDraft = () => {
       liveDraftTitle = titleInput.value;
       liveDraftStatusId = (statusSelect.value as StatusId | "") || "";
@@ -270,6 +283,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               opts.onSubmitCreate(
                 titleInput.value,
                 (statusSelect.value || null) as StatusId | null,
+                ...(kindSelect.value === "milestone"
+                  ? ["milestone" as const]
+                  : []),
               );
             },
           },
@@ -285,6 +301,12 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           t("task.statusLabel"),
           statusSelect,
           "prood-field prood-status-col",
+        ),
+        fieldGroup(
+          "prood-new-task-kind",
+          t("task.kindLabel"),
+          kindSelect,
+          "prood-field prood-kind-col",
         ),
         el("button", {
           type: "submit",
@@ -357,6 +379,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const showDueColumn =
     !hiddenColumns.has("dueOn") &&
     (tasks.some((item) => item.dueOn !== null) || opts.layout !== undefined);
+  const showProgressColumn = !hiddenColumns.has("progress");
 
   const statusById = new Map(project.statuses.map((st) => [st.id, st.name]));
   const statusCategoryById = new Map(
@@ -470,6 +493,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   }
   if (showDueColumn) {
     headCells.push(el("th", { attrs: { scope: "col" }, text: t("list.col.dueOn") }));
+  }
+  if (showProgressColumn) {
+    headCells.push(el("th", { attrs: { scope: "col" }, text: t("list.col.progress") }));
   }
   headCells.push(el("th", { attrs: { scope: "col" }, text: t("task.col.publicId") }));
 
@@ -714,6 +740,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       titleCellContent = titleInput;
     } else {
       titleCellContent = [
+        milestoneBadge(task, t),
         el("span", {
           cls: effectivelyCompleted
             ? "prood-task-title is-completed prood-row-title-completed"
@@ -1028,6 +1055,107 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         )
       : null;
 
+    let progressCellContent: HTMLElement | null = null;
+    if (showProgressColumn) {
+      if (canWrite && state.editingProgressTaskId === task.id) {
+        let committed = false;
+        const commitProgress = () => {
+          if (committed) return;
+          committed = true;
+          const raw = Number(progressInput.value);
+          clearEditModes(state);
+          if (
+            !Number.isInteger(raw) ||
+            raw < 0 ||
+            raw > 100 ||
+            raw === task.progress
+          ) {
+            rerenderContainer();
+            return;
+          }
+          void runMutation(() =>
+            updateTask(task.id, {
+              progress: raw,
+              expectedVersion: resolveTaskVersion(task),
+            }),
+          );
+        };
+        const progressInput = el("input", {
+          type: "number",
+          cls: "prood-input prood-input-compact prood-inline-progress-input",
+          val: String(task.progress),
+          attrs: {
+            "data-inline-progress-input": task.id,
+            min: "0",
+            max: "100",
+            step: "1",
+          },
+          on: {
+            keydown: (raw) => {
+              const kb = raw as KeyboardEvent;
+              if (isImeComposing(kb)) return;
+              if (kb.key === "Escape") {
+                kb.preventDefault();
+                committed = true;
+                clearEditModes(state);
+                rerenderContainer();
+              } else if (kb.key === "Enter") {
+                kb.preventDefault();
+                commitProgress();
+              }
+            },
+            blur: () => {
+              commitProgress();
+            },
+          },
+        });
+        scheduleFocus(progressInput);
+        progressCellContent = progressInput;
+      } else {
+        const barEl = renderTaskProgressBar(task.progress);
+        progressCellContent = canWrite
+          ? el(
+              "span",
+              { cls: "prood-inline-cell-inner" },
+              barEl,
+              el(
+                "button",
+                {
+                  type: "button",
+                  cls: "prood-icon-btn prood-cell-edit-btn",
+                  attrs: {
+                    "data-inline-edit-progress": task.id,
+                    "aria-label": t("list.editProgress"),
+                    title: t("list.editProgress"),
+                  },
+                  on: {
+                    click: () => {
+                      clearEditModes(state);
+                      state.editingProgressTaskId = task.id;
+                      rerenderContainer();
+                    },
+                  },
+                },
+                makeSvgIcon("M11.5 2.5l2 2-7.5 7.5H4v-2l7.5-7.5z"),
+              ),
+            )
+          : barEl;
+      }
+    }
+    const progressCell = showProgressColumn
+      ? el(
+          "td",
+          {
+            cls: canWrite ? "prood-inline-cell prood-progress-cell" : "prood-progress-cell",
+            attrs: {
+              "data-label": t("list.col.progress"),
+              "data-task-progress-cell": String(task.progress),
+            },
+          },
+          progressCellContent,
+        )
+      : null;
+
     const addSubtaskBtn =
       canWrite && !task.parentTaskId
         ? el(
@@ -1117,6 +1245,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         cls: rowClasses || undefined,
         attrs: {
           "data-task-row": task.id,
+          "data-task-kind": task.taskKind,
           ...(task.sectionId ? { "data-task-section-id": task.sectionId } : {}),
           ...(allowManualDnd ? { draggable: "true" } : {}),
           ...(opts.onSelectTask
@@ -1157,6 +1286,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       assigneeCell,
       startCell,
       dueCell,
+      progressCell,
       el(
         "td",
         { attrs: { "data-label": t("task.col.publicId") } },

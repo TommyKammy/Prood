@@ -75,6 +75,8 @@ function makeTask(): TaskDto {
     completedAt: null,
     position: 0,
     sortOrder: "a",
+    taskKind: "task",
+    progress: 0,
     approvalStatus: "pending",
     version: 1,
     createdBy: usrId,

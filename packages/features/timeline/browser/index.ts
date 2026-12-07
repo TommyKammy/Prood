@@ -547,15 +547,18 @@ export function createScheduleView(
     >();
 
     opts.tasks.forEach((task, index) => {
+      const isMilestone = task.taskKind === "milestone";
       const isCritical = showCriticalPath && cp.criticalTaskIds.has(task.id);
       const railRow = el(
         "div",
-        `prood-timeline-rail-row${isCritical ? " is-critical" : ""}`,
+        `prood-timeline-rail-row${isCritical ? " is-critical" : ""}${isMilestone ? " is-milestone" : ""}`,
       );
       railRow.setAttribute("data-timeline-row", task.id);
+      railRow.setAttribute("data-task-kind", task.taskKind);
       const railBtn = el("button", "prood-timeline-rail-btn");
       railBtn.type = "button";
-      const label = task.issueKey ? `${task.issueKey} ${task.title}` : task.title;
+      const baseLabel = task.issueKey ? `${task.issueKey} ${task.title}` : task.title;
+      const label = isMilestone ? `◆ ${baseLabel}` : baseLabel;
       railBtn.textContent = label;
       railBtn.title = label;
       railBtn.addEventListener("click", () => opts.onSelectTask(task.id));
@@ -566,10 +569,20 @@ export function createScheduleView(
       laneRow.style.top = `${index * ROW_HEIGHT}px`;
       laneRow.style.height = `${ROW_HEIGHT}px`;
 
-      const span = resolveTaskSpanDays(task);
+      const milestoneIso = isMilestone ? (task.dueOn ?? task.startOn) : null;
+      const span = isMilestone
+        ? milestoneIso
+          ? (() => {
+              const anchorDay = isoDateToDayNumber(milestoneIso);
+              return { startDay: anchorDay, endDay: anchorDay, durationDays: 1 };
+            })()
+          : null
+        : resolveTaskSpanDays(task);
       if (span) {
         const barLeft = (span.startDay - windowStartDay) * pxPerDay;
-        const barWidth = Math.max(span.durationDays * pxPerDay, 18);
+        const barWidth = isMilestone
+          ? Math.max(pxPerDay, 24)
+          : Math.max(span.durationDays * pxPerDay, 18);
         const centerY = index * ROW_HEIGHT + ROW_HEIGHT / 2;
         barGeometry.set(task.id, {
           left: barLeft,
@@ -579,10 +592,12 @@ export function createScheduleView(
 
         const bar = el(
           "div",
-          `prood-timeline-bar${isCritical ? " is-critical" : ""}${task.completedAt ? " is-completed" : ""}`,
+          `prood-timeline-bar${isMilestone ? " is-milestone" : ""}${isCritical ? " is-critical" : ""}${task.completedAt ? " is-completed" : ""}`,
         );
         bar.id = `prood-tl-bar-${task.id}`;
         bar.setAttribute("data-timeline-bar", task.id);
+        bar.setAttribute("data-task-kind", task.taskKind);
+        bar.setAttribute("data-progress", String(task.progress));
         bar.setAttribute("data-start-on", task.startOn ?? "");
         bar.setAttribute("data-due-on", task.dueOn ?? "");
         bar.setAttribute("data-critical", isCritical ? "true" : "false");
@@ -590,20 +605,32 @@ export function createScheduleView(
         bar.setAttribute("role", "button");
         bar.setAttribute(
           "aria-label",
-          `${label} (${task.startOn ?? task.dueOn} - ${task.dueOn ?? task.startOn})`,
+          isMilestone
+            ? `${label} (${milestoneIso})`
+            : `${label} (${task.startOn ?? task.dueOn} - ${task.dueOn ?? task.startOn})`,
         );
         bar.style.left = `${barLeft}px`;
         bar.style.width = `${barWidth}px`;
 
+        if (!isMilestone && task.progress > 0) {
+          const fill = el("div", "prood-timeline-bar-progress");
+          fill.style.width = `${Math.min(100, Math.max(0, task.progress))}%`;
+          bar.append(fill);
+        }
+        if (isMilestone) {
+          bar.append(el("span", "prood-timeline-milestone-diamond"));
+        }
         const textSpan = el("span", "prood-timeline-bar-label", label);
         bar.append(textSpan);
 
         if (opts.canWrite) {
-          const leftHandle = el("span", "prood-timeline-handle prood-timeline-handle-start");
-          leftHandle.setAttribute("data-timeline-resize", "start");
-          const rightHandle = el("span", "prood-timeline-handle prood-timeline-handle-end");
-          rightHandle.setAttribute("data-timeline-resize", "end");
-          bar.append(leftHandle, rightHandle);
+          if (!isMilestone) {
+            const leftHandle = el("span", "prood-timeline-handle prood-timeline-handle-start");
+            leftHandle.setAttribute("data-timeline-resize", "start");
+            const rightHandle = el("span", "prood-timeline-handle prood-timeline-handle-end");
+            rightHandle.setAttribute("data-timeline-resize", "end");
+            bar.append(leftHandle, rightHandle);
+          }
 
           let dragMode: "move" | "start" | "end" | null = null;
           let dragStartX = 0;
@@ -613,7 +640,7 @@ export function createScheduleView(
           bar.addEventListener("pointerdown", (ev: PointerEvent) => {
             if (ev.button !== 0) return;
             const target = ev.target as HTMLElement | null;
-            const resizeAttr = target?.getAttribute("data-timeline-resize");
+            const resizeAttr = isMilestone ? null : target?.getAttribute("data-timeline-resize");
             dragMode =
               resizeAttr === "start"
                 ? "start"
@@ -730,11 +757,12 @@ export function createScheduleView(
           if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
             ev.preventDefault();
             const delta = ev.key === "ArrowRight" ? 1 : -1;
-            const mode: "move" | "start" | "end" = ev.shiftKey
-              ? "end"
-              : ev.altKey
-                ? "start"
-                : "move";
+            const mode: "move" | "start" | "end" =
+              !isMilestone && ev.shiftKey
+                ? "end"
+                : !isMilestone && ev.altKey
+                  ? "start"
+                  : "move";
             const shifted = shiftTaskDates(task, delta, mode);
             if (!shifted) {
               setNotice(opts.t("schedule.invalidDateRange"));
@@ -1042,13 +1070,16 @@ export function createScheduleView(
       const dayTasks = tasksByDay.get(dayNum) ?? [];
       const list = el("div", "prood-calendar-day-tasks");
       for (const task of dayTasks) {
+        const isMilestone = task.taskKind === "milestone";
+        const baseLabel = task.issueKey ? `${task.issueKey} ${task.title}` : task.title;
         const chip = el(
           "button",
-          `prood-calendar-chip${task.completedAt ? " is-completed" : ""}`,
-          task.issueKey ? `${task.issueKey} ${task.title}` : task.title,
+          `prood-calendar-chip${isMilestone ? " is-milestone" : ""}${task.completedAt ? " is-completed" : ""}`,
+          isMilestone ? `◆ ${baseLabel}` : baseLabel,
         );
         chip.type = "button";
         chip.setAttribute("data-calendar-task", task.id);
+        chip.setAttribute("data-task-kind", task.taskKind);
         chip.setAttribute("data-calendar-task-day", iso);
         if (opts.canWrite) {
           chip.draggable = true;

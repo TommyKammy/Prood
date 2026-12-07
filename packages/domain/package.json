@@ -45,6 +45,10 @@
       "types": "./dist/task-filter.d.ts",
       "default": "./dist/task-filter.js"
     },
+    "./task-kind": {
+      "types": "./dist/task-kind.d.ts",
+      "default": "./dist/task-kind.js"
+    },
     "./timezone": {
       "types": "./dist/timezone.d.ts",
       "default": "./dist/timezone.js"

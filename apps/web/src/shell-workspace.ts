@@ -1166,8 +1166,8 @@ export class ShellWorkspaceRuntime {
                 this.taskTitleDraft = title;
                 this.taskStatusDraft = statusId;
               },
-              onSubmitCreate: (title, statusId) =>
-                void this.handleCreateTask(title, statusId),
+              onSubmitCreate: (title, statusId, taskKind) =>
+                void this.handleCreateTask(title, statusId, undefined, taskKind),
             }),
           );
         }
@@ -3422,6 +3422,7 @@ export class ShellWorkspaceRuntime {
     title: string,
     statusId?: StatusId | null,
     sectionId?: SectionId | null,
+    taskKind?: import("@prood/domain").TaskKind,
   ): Promise<boolean> {
     const workspaceId = this.activeWorkspaceId;
     const projectId = this.activeProjectId;
@@ -3440,6 +3441,7 @@ export class ShellWorkspaceRuntime {
       title: title.trim(),
       ...(statusId !== undefined ? { statusId } : {}),
       ...(sectionId !== undefined ? { sectionId } : {}),
+      ...(taskKind !== undefined ? { taskKind } : {}),
     });
     if (
       !this.guard.isCurrent(token) ||

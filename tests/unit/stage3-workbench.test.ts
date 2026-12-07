@@ -56,6 +56,8 @@ function task(overrides: Partial<TaskDto> = {}): TaskDto {
     completedAt: null,
     position: 0,
     sortOrder: "a",
+    taskKind: "task",
+    progress: 0,
     approvalStatus: "pending",
     createdAt: "2026-11-30T00:00:00.000Z",
     updatedAt: "2026-11-30T00:00:00.000Z",

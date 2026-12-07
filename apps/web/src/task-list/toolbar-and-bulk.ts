@@ -87,6 +87,7 @@ export function buildListToolbar(params: {
         "start",
         "assignee",
         "status",
+        "progress",
         "title",
         "createdAt",
         "updatedAt",
@@ -111,6 +112,7 @@ export function buildListToolbar(params: {
     "assignee",
     "startOn",
     "dueOn",
+    "progress",
   ] as const;
   for (const colId of toggleableColumns) {
     const visible = !hiddenColumns.has(colId);
