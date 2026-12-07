@@ -1,6 +1,6 @@
 # Prood Deployment, Encrypted Backup, Restore & Disaster Recovery Runbook
 
-This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and Stage 4 monitoring/recovery procedures (updated through Stage 4 `PR 27H-2`, schema v31).
+This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and monitoring/recovery procedures (updated through Stage 5A `Hardening-5Ac`, schema `v39`).
 
 ---
 
@@ -29,7 +29,7 @@ pnpm admin bootstrap-token --ttl-minutes 15
 
 ## 2. Secret & Backup Encryption Key Custody Requirements
 
-Backup archives contain **all** Prood persistence tables, including `users`, `auth_account` (password hashes), `auth_session`, `jwks` (OAuth signing private keys), `oauthAccessToken`/`oauthRefreshToken`, `tasks`, `outbox_events`, and `automation_*`. Treat every backup artifact as sensitive production credential material.
+Backup archives contain **all** Prood persistence tables, including `users`, `auth_account` (password hashes), `auth_session`, `jwks` (OAuth signing private keys), `oauthAccessToken`/`oauthRefreshToken`, `tasks`, `project_favorites`, `user_recent_items`, `task_templates`, `project_templates`, `task_recurrences`, `task_recurrence_runs`, `csv_export_jobs`, `outbox_events`, and `automation_*`. Treat every backup artifact as sensitive production credential material.
 
 1. **Authenticated Encryption Required by Default**:
    - `pnpm backup sqlite` and `pnpm backup postgres` **refuse** to produce plaintext backups unless `--allow-unencrypted` is explicitly passed.
@@ -52,7 +52,7 @@ Backup archives contain **all** Prood persistence tables, including `users`, `au
 
 ## 3. Online Backup Procedures
 
-Always record **App Version**, **Schema Version** (`MAX(version)` from `prood_schema_migrations`, currently `v31`), and **UTC Timestamp** alongside each backup bundle.
+Always record **App Version**, **Schema Version** (`MAX(version)` from `prood_schema_migrations`, currently `v39`), and **UTC Timestamp** alongside each backup bundle.
 
 ### 3.1 SQLite Online Backup (with Pre-Rotated Backup `epoch`)
 
