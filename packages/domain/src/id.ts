@@ -39,6 +39,8 @@ export const PUBLIC_ENTITY_PREFIXES = [
   "sec",
   "ttm",
   "ptm",
+  "rcr",
+  "cex",
 ] as const;
 
 export type PublicEntityPrefix = (typeof PUBLIC_ENTITY_PREFIXES)[number];
@@ -85,6 +87,8 @@ export type ApprovalDelegationId = EntityId<"adg">;
 export type SectionId = EntityId<"sec">;
 export type TaskTemplateId = EntityId<"ttm">;
 export type ProjectTemplateId = EntityId<"ptm">;
+export type TaskRecurrenceId = EntityId<"rcr">;
+export type CsvExportId = EntityId<"cex">;
 
 const TIMESTAMP_LENGTH = 10;
 const RANDOM_LENGTH = 16;

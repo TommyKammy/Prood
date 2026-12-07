@@ -628,9 +628,9 @@ describe(`Stage 5A PR 33 taskKind & progress contracts (${process.env.PROOD_TEST
       const seeded = await seedBeforeUpgrade(srcDb);
 
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [35, 36, 37], currentVersion: 37 });
+      expect(upgraded).toEqual({ appliedVersions: [35, 36, 37, 38], currentVersion: 38 });
       const rerun = await srcDb.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 37 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 38 });
 
       const milestoneId = await verifyAfterUpgradeAndCreateMilestone(srcDb, seeded);
 
@@ -640,7 +640,7 @@ describe(`Stage 5A PR 33 taskKind & progress contracts (${process.env.PROOD_TEST
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(37);
+      expect(bak.schemaVersion).toBe(38);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -670,9 +670,9 @@ describe(`Stage 5A PR 33 taskKind & progress contracts (${process.env.PROOD_TEST
       const seeded = await seedBeforeUpgrade(srcDb);
 
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [35, 36, 37], currentVersion: 37 });
+      expect(upgraded).toEqual({ appliedVersions: [35, 36, 37, 38], currentVersion: 38 });
       const rerun = await srcDb.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 37 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 38 });
 
       const milestoneId = await verifyAfterUpgradeAndCreateMilestone(srcDb, seeded);
 
@@ -685,7 +685,7 @@ describe(`Stage 5A PR 33 taskKind & progress contracts (${process.env.PROOD_TEST
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(37);
+      expect(exported.schemaVersion).toBe(38);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });

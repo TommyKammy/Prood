@@ -93,6 +93,10 @@ export const REALTIME_EVENT_TYPES = new Set<string>([
   "task.purged",
   "note.restored",
   "note.purged",
+  "task_recurrence.upserted",
+  "task_recurrence.deleted",
+  "task_recurrence.triggered",
+  "task.csv_imported",
 ]);
 
 /**

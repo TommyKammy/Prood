@@ -1,0 +1,1210 @@
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createRealtimeHub,
+  createSystemIdGenerator,
+  type McpTokenVerifier,
+} from "@prood/application";
+import {
+  MCP_READ_SCOPE,
+  MCP_REQUIRED_WHOAMI_SCOPE,
+  MCP_WRITE_SCOPE,
+  type ApiErrorResponse,
+  type BulkTaskEditResponse,
+  type CreateWorkspaceResponse,
+  type DeleteTaskRecurrenceResponse,
+  type GenerateCsvExportResponse,
+  type ImportTasksCsvResponse,
+  type ProjectResponse,
+  type ProjectSectionResponse,
+  type StartCsvExportResponse,
+  type TaskListResponse,
+  type TaskRecurrenceResponse,
+  type TaskResponse,
+} from "@prood/contracts";
+import {
+  CSV_IMPORT_MAX_BYTES,
+  CSV_IMPORT_MAX_ROWS,
+  type UserId,
+} from "@prood/domain";
+import { createBetterAuthAdapter } from "@prood/integration-better-auth";
+import { createProodMcpServer } from "@prood/integration-fastmcp";
+import {
+  parseBackupKeyMaterial,
+  type KyselyBackedDatabaseClient,
+} from "@prood/persistence-common";
+import {
+  createPostgresDatabase,
+  createPostgresSchema,
+  dropPostgresSchema,
+  exportPostgresSchemaSnapshot,
+  importPostgresSchemaSnapshot,
+} from "@prood/persistence-postgres";
+import {
+  backupSqliteDatabase,
+  createSqliteDatabase,
+  restoreSqliteDatabase,
+} from "@prood/persistence-sqlite";
+import { createApp } from "@prood/server";
+
+const AUTH_SECRET = "test-secret-for-stage5a-pr36-recurrence-csv-contracts";
+
+class CookieJar {
+  private readonly cookies = new Map<string, string>();
+  updateFrom(res: Response): void {
+    for (const header of res.headers.getSetCookie()) {
+      const first = header.split(";")[0];
+      if (!first) continue;
+      const eq = first.indexOf("=");
+      if (eq <= 0) continue;
+      const name = first.slice(0, eq).trim();
+      const val = first.slice(eq + 1).trim();
+      if (!val) this.cookies.delete(name);
+      else this.cookies.set(name, val);
+    }
+  }
+  toHeader(): string {
+    return Array.from(this.cookies.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join("; ");
+  }
+}
+
+async function parseMcpJsonOrSse(
+  res: Response,
+): Promise<Record<string, unknown>> {
+  const text = await res.text();
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    return JSON.parse(trimmed) as Record<string, unknown>;
+  }
+  const dataLine = trimmed
+    .split("\n")
+    .find((line) => line.startsWith("data:"));
+  if (!dataLine) {
+    throw new Error(`Unexpected MCP response: ${text}`);
+  }
+  return JSON.parse(dataLine.slice(5).trim()) as Record<string, unknown>;
+}
+
+function targetDriver(): "sqlite" | "postgres" {
+  return process.env.PROOD_TEST_DB === "postgres" ? "postgres" : "sqlite";
+}
+
+interface Harness {
+  driver: "sqlite" | "postgres";
+  db: KyselyBackedDatabaseClient;
+  app: ReturnType<typeof createApp>;
+  idGenerator: ReturnType<typeof createSystemIdGenerator>;
+  clock: { now: () => Date; advanceMs: (ms: number) => void };
+  close(): Promise<void>;
+}
+
+const activeHarnesses: Harness[] = [];
+const extraTempDirs: string[] = [];
+const extraSchemas: string[] = [];
+
+afterEach(async () => {
+  while (activeHarnesses.length > 0) {
+    await activeHarnesses.pop()!.close();
+  }
+  while (extraTempDirs.length > 0) {
+    rmSync(extraTempDirs.pop()!, { recursive: true, force: true });
+  }
+  if (targetDriver() === "postgres" && process.env.DATABASE_URL) {
+    while (extraSchemas.length > 0) {
+      await dropPostgresSchema(process.env.DATABASE_URL, extraSchemas.pop()!);
+    }
+  }
+});
+
+async function createHarness(): Promise<Harness> {
+  const driver = targetDriver();
+  let currentMs = Date.parse("2026-12-07T02:00:00.000Z");
+  const clock = {
+    now: () => new Date(currentMs),
+    advanceMs: (ms: number) => {
+      currentMs += ms;
+    },
+  };
+
+  let db: KyselyBackedDatabaseClient;
+  let tempDir: string | null = null;
+  let schemaName: string | null = null;
+
+  if (driver === "sqlite") {
+    tempDir = mkdtempSync(join(tmpdir(), "prood-5a-36-sqlite-"));
+    db = createSqliteDatabase({ filePath: join(tempDir, "prood.sqlite") });
+  } else {
+    const databaseUrl = process.env.DATABASE_URL;
+    if (!databaseUrl) {
+      throw new Error("DATABASE_URL is required for PROOD_TEST_DB=postgres");
+    }
+    schemaName = `prood_5a_36_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    await createPostgresSchema(databaseUrl, schemaName);
+    db = createPostgresDatabase({
+      connectionString: databaseUrl,
+      schema: schemaName,
+    });
+  }
+
+  await db.migrate();
+  await db.uow.run(async (repos) => {
+    await repos.instanceSettings.update({
+      signupMode: "allowed_domains",
+      allowedDomains: ["example.com"],
+      updatedAt: clock.now().toISOString(),
+    });
+  });
+
+  const idGenerator = createSystemIdGenerator();
+  const auth = createBetterAuthAdapter({
+    db,
+    baseURL: "http://prood.test",
+    secret: AUTH_SECRET,
+    trustedOrigins: ["http://prood.test"],
+  });
+  const app = createApp({
+    clock,
+    dbHealth: { driver, ping: () => db.ping() },
+    uow: db.uow,
+    idGenerator,
+    auth,
+    trustedOrigins: ["http://prood.test"],
+    realtimeHub: createRealtimeHub(),
+  });
+
+  const harness: Harness = {
+    driver,
+    db,
+    app,
+    idGenerator,
+    clock,
+    async close() {
+      await db.close();
+      if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+      if (schemaName && process.env.DATABASE_URL) {
+        await dropPostgresSchema(process.env.DATABASE_URL, schemaName);
+      }
+    },
+  };
+  activeHarnesses.push(harness);
+  return harness;
+}
+
+async function signUpUser(
+  h: Harness,
+  email: string,
+  name: string,
+  isInstanceAdmin = false,
+): Promise<{ jar: CookieJar; userId: UserId }> {
+  const jar = new CookieJar();
+  const res = await h.app.request("http://prood.test/api/auth/sign-up/email", {
+    method: "POST",
+    headers: {
+      origin: "http://prood.test",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ email, password: "Password123!", name }),
+  });
+  expect(res.status).toBe(200);
+  jar.updateFrom(res);
+  const me = await h.app.request("http://prood.test/api/v1/me", {
+    headers: { cookie: jar.toHeader() },
+  });
+  expect(me.status).toBe(200);
+  const body = (await me.json()) as { user: { id: UserId } };
+  if (isInstanceAdmin) {
+    await h.db.kysely
+      .updateTable("users")
+      .set({ is_instance_admin: 1 })
+      .where("id", "=", body.user.id)
+      .execute();
+  }
+  return { jar, userId: body.user.id };
+}
+
+async function api<T>(
+  h: Harness,
+  jar: CookieJar | null,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<{ status: number; headers: Headers; data: T }> {
+  const headers: Record<string, string> = {
+    origin: "http://prood.test",
+  };
+  if (jar) headers.cookie = jar.toHeader();
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const res = await h.app.request(`http://prood.test${path}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (jar) jar.updateFrom(res);
+  const text = await res.text();
+  return {
+    status: res.status,
+    headers: res.headers,
+    data: (text ? JSON.parse(text) : {}) as T,
+  };
+}
+
+describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => {
+  it("supports recurrence CRUD, version conflicts, chained completion spawning, idempotent uncomplete/re-complete, bulk complete, stale assignee safety, and MCP tools", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h, "admin@example.com", "Admin", true);
+    const member = await signUpUser(h, "member@example.com", "Member");
+    const viewer = await signUpUser(h, "viewer@example.com", "Viewer");
+    const outsider = await signUpUser(h, "outsider@example.com", "Outsider");
+
+    const wsId = (
+      await api<CreateWorkspaceResponse>(h, admin.jar, "POST", "/api/v1/workspaces", {
+        name: "Recurrence WS",
+        slug: "rec-ws",
+      })
+    ).data.workspace.id;
+
+    for (const u of [
+      { userId: member.userId, role: "member" },
+      { userId: viewer.userId, role: "viewer" },
+    ]) {
+      const mRes = await api(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/workspaces/${wsId}/members`,
+        u,
+      );
+      expect(mRes.status).toBe(201);
+    }
+
+    const project = (
+      await api<ProjectResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/workspaces/${wsId}/projects`,
+        { name: "Ops Cadence", visibility: "workspace" },
+      )
+    ).data.project;
+
+    const section = (
+      await api<ProjectSectionResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/projects/${project.id}/sections`,
+        { name: "Weekly Rituals" },
+      )
+    ).data.section;
+
+    const taskA = (
+      await api<TaskResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/projects/${project.id}/tasks`,
+        {
+          title: "Standup Notes",
+          description: "Prepare blockers",
+          sectionId: section.id,
+          assigneeId: member.userId,
+          startOn: "2026-12-01",
+          dueOn: "2026-12-03",
+        },
+      )
+    ).data.task;
+
+    // Initial GET is null; viewer cannot write; outsider sees 404
+    const initialGet = await api<TaskRecurrenceResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/tasks/${taskA.id}/recurrence`,
+    );
+    expect(initialGet.status).toBe(200);
+    expect(initialGet.data.recurrence).toBeNull();
+
+    const viewerPut = await api<ApiErrorResponse>(
+      h,
+      viewer.jar,
+      "PUT",
+      `/api/v1/tasks/${taskA.id}/recurrence`,
+      { frequency: "daily", interval: 1 },
+    );
+    expect(viewerPut.status).toBe(403);
+
+    const outsiderGet = await api<ApiErrorResponse>(
+      h,
+      outsider.jar,
+      "GET",
+      `/api/v1/tasks/${taskA.id}/recurrence`,
+    );
+    expect(outsiderGet.status).toBe(404);
+
+    // Create rule with maxOccurrences = 2
+    const put1 = await api<TaskRecurrenceResponse>(
+      h,
+      admin.jar,
+      "PUT",
+      `/api/v1/tasks/${taskA.id}/recurrence`,
+      {
+        frequency: "daily",
+        interval: 2,
+        endMode: "max_occurrences",
+        maxOccurrences: 2,
+        enabled: true,
+      },
+    );
+    expect(put1.status).toBe(200);
+    expect(put1.data.recurrence?.version).toBe(1);
+    expect(put1.data.recurrence?.occurrencesCreated).toBe(0);
+
+    // Stale expectedVersion returns 409 VERSION_CONFLICT
+    const put2 = await api<TaskRecurrenceResponse>(
+      h,
+      admin.jar,
+      "PUT",
+      `/api/v1/tasks/${taskA.id}/recurrence`,
+      {
+        frequency: "daily",
+        interval: 3,
+        endMode: "max_occurrences",
+        maxOccurrences: 2,
+        expectedVersion: 1,
+      },
+    );
+    expect(put2.status).toBe(200);
+    expect(put2.data.recurrence?.version).toBe(2);
+
+    const stalePut = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "PUT",
+      `/api/v1/tasks/${taskA.id}/recurrence`,
+      {
+        frequency: "daily",
+        interval: 4,
+        expectedVersion: 1,
+      },
+    );
+    expect(stalePut.status).toBe(409);
+    expect(stalePut.data.error.code).toBe("VERSION_CONFLICT");
+
+    // Complete taskA -> spawns taskB preserving duration, section, assignee, and transferring recurrence
+    const completeA = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/tasks/${taskA.id}`,
+      {
+        completedAt: "2026-12-03T10:00:00.000Z",
+        expectedVersion: taskA.version,
+      },
+    );
+    expect(completeA.status).toBe(200);
+    const taskB = completeA.data.nextRecurringTask!;
+    expect(taskB).toBeTruthy();
+    expect(taskB.title).toBe("Standup Notes");
+    expect(taskB.description).toBe("Prepare blockers");
+    expect(taskB.sectionId).toBe(section.id);
+    expect(taskB.assigneeId).toBe(member.userId);
+    // 2026-12-03 + 3 days = 2026-12-06, startOn preserves 2-day duration = 2026-12-04
+    expect(taskB.dueOn).toBe("2026-12-06");
+    expect(taskB.startOn).toBe("2026-12-04");
+    expect(taskB.completedAt).toBeNull();
+
+    // Uncompleting & re-completing taskA does NOT spawn a duplicate
+    const reopenA = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/tasks/${taskA.id}`,
+      {
+        completedAt: null,
+        expectedVersion: completeA.data.task.version,
+      },
+    );
+    expect(reopenA.status).toBe(200);
+    const reCompleteA = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/tasks/${taskA.id}`,
+      {
+        completedAt: "2026-12-03T11:00:00.000Z",
+        expectedVersion: reopenA.data.task.version,
+      },
+    );
+    expect(reCompleteA.status).toBe(200);
+    expect(reCompleteA.data.nextRecurringTask).toBeUndefined();
+
+    // Remove assignee member from workspace BEFORE completing taskB -> stale assignee degrades to null cleanly
+    const disableMember = await api(
+      h,
+      admin.jar,
+      "DELETE",
+      `/api/v1/workspaces/${wsId}/members/${member.userId}`,
+    );
+    expect(disableMember.status).toBe(200);
+
+    const completeB = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/tasks/${taskB.id}`,
+      {
+        completedAt: "2026-12-06T10:00:00.000Z",
+        expectedVersion: taskB.version,
+      },
+    );
+    expect(completeB.status).toBe(200);
+    const taskC = completeB.data.nextRecurringTask!;
+    expect(taskC).toBeTruthy();
+    expect(taskC.dueOn).toBe("2026-12-09");
+    expect(taskC.assigneeId).toBeNull();
+
+    // Completing taskC hits maxOccurrences=2 -> no taskD spawned
+    const completeC = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/tasks/${taskC.id}`,
+      {
+        completedAt: "2026-12-09T10:00:00.000Z",
+        expectedVersion: taskC.version,
+      },
+    );
+    expect(completeC.status).toBe(200);
+    expect(completeC.data.nextRecurringTask).toBeUndefined();
+
+    // Bulk complete also triggers recurrence on a fresh task
+    const bulkSrc = (
+      await api<TaskResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/projects/${project.id}/tasks`,
+        { title: "Bulk Recurring", dueOn: "2026-12-10" },
+      )
+    ).data.task;
+    await api(h, admin.jar, "PUT", `/api/v1/tasks/${bulkSrc.id}/recurrence`, {
+      frequency: "daily",
+      interval: 1,
+    });
+    const bulkRes = await api<BulkTaskEditResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${project.id}/tasks/bulk`,
+      {
+        action: "complete",
+        taskIds: [bulkSrc.id],
+      },
+    );
+    expect(bulkRes.status).toBe(200);
+
+    const listAfterBulk = await api<TaskListResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/projects/${project.id}/tasks`,
+    );
+    expect(
+      listAfterBulk.data.tasks.some(
+        (t) => t.title === "Bulk Recurring" && t.dueOn === "2026-12-11",
+      ),
+    ).toBe(true);
+
+    // MCP integration for recurrence tools (and verify CSV export is absent from MCP)
+    const identityRow = await h.db.kysely
+      .selectFrom("auth_identities")
+      .select("auth_subject")
+      .where("user_id", "=", admin.userId)
+      .executeTakeFirstOrThrow();
+
+    const tokenVerifier: McpTokenVerifier = {
+      async verifyBearerToken(headers) {
+        const auth = headers.get("authorization");
+        if (auth !== "Bearer admin-token" && auth !== "Bearer read-token") {
+          return {
+            ok: false,
+            status: 401,
+            error: "invalid_token",
+            description: "Invalid token",
+          };
+        }
+        return {
+          ok: true,
+          token: {
+            subject: identityRow.auth_subject,
+            clientId: "mcp-test",
+            scopes:
+              auth === "Bearer read-token"
+                ? [MCP_REQUIRED_WHOAMI_SCOPE, MCP_READ_SCOPE]
+                : [MCP_REQUIRED_WHOAMI_SCOPE, MCP_READ_SCOPE, MCP_WRITE_SCOPE],
+            audience: "http://prood.test/mcp",
+            expiresAt: Math.floor(h.clock.now().getTime() / 1000) + 3600,
+            issuer: "http://prood.test",
+            email: "admin@example.com",
+            emailVerified: true,
+            name: "Admin",
+          },
+        };
+      },
+      getProtectedResourceMetadata: () => ({}),
+      getAuthorizationServerMetadata: async () => ({}),
+    };
+    const mcp = createProodMcpServer({
+      resource: "http://prood.test/mcp",
+      trustedOrigins: ["http://prood.test"],
+      uow: h.db.uow,
+      idGenerator: h.idGenerator,
+      clock: h.clock,
+      tokenVerifier,
+      realtimeHub: createRealtimeHub(),
+    });
+
+    const init = await mcp.handleRequest(
+      new Request("http://prood.test/mcp", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer admin-token",
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 0,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+            clientInfo: { name: "test", version: "1.0.0" },
+          },
+        }),
+      }),
+    );
+    expect(init.status).toBe(200);
+    const sid = init.headers.get("mcp-session-id")!;
+
+    const toolsListRes = await parseMcpJsonOrSse(
+      await mcp.handleRequest(
+        new Request("http://prood.test/mcp", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer admin-token",
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            "mcp-session-id": sid,
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/list",
+            params: {},
+          }),
+        }),
+      ),
+    );
+    const toolNames = (
+      (toolsListRes.result as { tools: Array<{ name: string }> })?.tools ?? []
+    ).map((t) => t.name);
+    expect(toolNames).toContain("get_task_recurrence");
+    expect(toolNames).toContain("upsert_task_recurrence");
+    expect(toolNames).toContain("delete_task_recurrence");
+    expect(toolNames.some((n) => n.includes("csv_export"))).toBe(false);
+
+    const mcpTask = (
+      await api<TaskResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/projects/${project.id}/tasks`,
+        { title: "MCP Recurring", dueOn: "2026-12-15" },
+      )
+    ).data.task;
+
+    const mcpUpsert = await parseMcpJsonOrSse(
+      await mcp.handleRequest(
+        new Request("http://prood.test/mcp", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer admin-token",
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            "mcp-session-id": sid,
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: {
+              name: "upsert_task_recurrence",
+              arguments: { taskRef: mcpTask.id, frequency: "weekly", interval: 1 },
+            },
+          }),
+        }),
+      ),
+    );
+    expect(mcpUpsert.error).toBeUndefined();
+
+    const mcpGet = await parseMcpJsonOrSse(
+      await mcp.handleRequest(
+        new Request("http://prood.test/mcp", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer admin-token",
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            "mcp-session-id": sid,
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 3,
+            method: "tools/call",
+            params: {
+              name: "get_task_recurrence",
+              arguments: { taskRef: mcpTask.id },
+            },
+          }),
+        }),
+      ),
+    );
+    expect(JSON.stringify(mcpGet.result)).toContain("weekly");
+
+    const delRec = await api<DeleteTaskRecurrenceResponse>(
+      h,
+      admin.jar,
+      "DELETE",
+      `/api/v1/tasks/${mcpTask.id}/recurrence`,
+    );
+    expect(delRec.status).toBe(200);
+    expect(delRec.data.deleted).toBe(true);
+  });
+
+  it("enforces 3-stage re-authorized CSV export (SEC-08/AC-13) including revocation, cross-user isolation, single-use replay, and formula defense", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h, "admin@example.com", "Admin", true);
+    const reader = await signUpUser(h, "reader@example.com", "Reader");
+    const other = await signUpUser(h, "other@example.com", "Other");
+
+    const wsId = (
+      await api<CreateWorkspaceResponse>(h, admin.jar, "POST", "/api/v1/workspaces", {
+        name: "Export WS",
+        slug: "exp-ws",
+      })
+    ).data.workspace.id;
+
+    for (const userId of [reader.userId, other.userId]) {
+      await api(h, admin.jar, "POST", `/api/v1/workspaces/${wsId}/members`, {
+        userId,
+        role: "viewer",
+      });
+    }
+
+    const project = (
+      await api<ProjectResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/workspaces/${wsId}/projects`,
+        { name: "Security Audit", visibility: "workspace" },
+      )
+    ).data.project;
+
+    await api(h, admin.jar, "POST", `/api/v1/projects/${project.id}/tasks`, {
+      title: `=cmd|' /C calc'!A0`,
+      description: `  +SUM(A1:A2)`,
+    });
+
+    // Happy 3-stage path by reader
+    const s1 = await api<StartCsvExportResponse>(
+      h,
+      reader.jar,
+      "POST",
+      `/api/v1/projects/${project.id}/csv-exports`,
+      { format: "csv" },
+    );
+    expect(s1.status).toBe(201);
+    expect(s1.data.exportJob.status).toBe("pending");
+
+    // Cross-user theft at Stage 2 denied 403
+    const crossGen = await api<ApiErrorResponse>(
+      h,
+      other.jar,
+      "POST",
+      s1.data.generatePath,
+      { downloadToken: s1.data.downloadToken },
+    );
+    expect(crossGen.status).toBe(403);
+
+    // Stage 2 Generate
+    const s2 = await api<GenerateCsvExportResponse>(
+      h,
+      reader.jar,
+      "POST",
+      s1.data.generatePath,
+      { downloadToken: s1.data.downloadToken },
+    );
+    expect(s2.status).toBe(200);
+    expect(s2.data.exportJob.status).toBe("ready");
+    expect(s2.data.exportJob.rowCount).toBe(1);
+
+    // Stage 3 Deliver with hardened headers & formula neutralization
+    const s3Res = await h.app.request(`http://prood.test${s1.data.downloadPath}`, {
+      method: "POST",
+      headers: {
+        origin: "http://prood.test",
+        cookie: reader.jar.toHeader(),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ downloadToken: s1.data.downloadToken }),
+    });
+    expect(s3Res.status).toBe(200);
+    expect(s3Res.headers.get("content-type")).toContain("text/csv");
+    expect(s3Res.headers.get("content-disposition")).toContain("attachment");
+    expect(s3Res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(s3Res.headers.get("cache-control")).toBe("no-store");
+    const csvText = await s3Res.text();
+    expect(csvText).toContain(`'=cmd|' /C calc'!A0`);
+    expect(csvText).toContain(`'  +SUM(A1:A2)`);
+
+    // Single-use replay at Stage 3 returns 409 CONFLICT
+    const replay = await api<ApiErrorResponse>(
+      h,
+      reader.jar,
+      "POST",
+      s1.data.downloadPath,
+      { downloadToken: s1.data.downloadToken },
+    );
+    expect(replay.status).toBe(409);
+
+    // Stage 2 & Stage 3 re-authorization: membership revoked mid-flight blocks BOTH
+    const revStart = await api<StartCsvExportResponse>(
+      h,
+      reader.jar,
+      "POST",
+      `/api/v1/projects/${project.id}/csv-exports`,
+      {},
+    );
+    expect(revStart.status).toBe(201);
+
+    const revStartReady = await api<StartCsvExportResponse>(
+      h,
+      reader.jar,
+      "POST",
+      `/api/v1/projects/${project.id}/csv-exports`,
+      {},
+    );
+    await api<GenerateCsvExportResponse>(
+      h,
+      reader.jar,
+      "POST",
+      revStartReady.data.generatePath,
+      { downloadToken: revStartReady.data.downloadToken },
+    );
+
+    // Revoke reader from workspace
+    await api(
+      h,
+      admin.jar,
+      "DELETE",
+      `/api/v1/workspaces/${wsId}/members/${reader.userId}`,
+    );
+
+    const revokedStage2 = await api<ApiErrorResponse>(
+      h,
+      reader.jar,
+      "POST",
+      revStart.data.generatePath,
+      { downloadToken: revStart.data.downloadToken },
+    );
+    expect(revokedStage2.status).toBe(403);
+
+    const revokedStage3 = await api<ApiErrorResponse>(
+      h,
+      reader.jar,
+      "POST",
+      revStartReady.data.downloadPath,
+      { downloadToken: revStartReady.data.downloadToken },
+    );
+    expect(revokedStage3.status).toBe(403);
+
+    // Expiry blocks generation after TTL (5 minutes)
+    const expStart = await api<StartCsvExportResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${project.id}/csv-exports`,
+      {},
+    );
+    h.clock.advanceMs(6 * 60 * 1000);
+    const expiredGen = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "POST",
+      expStart.data.generatePath,
+      { downloadToken: expStart.data.downloadToken },
+    );
+    expect(expiredGen.status).toBe(409);
+  });
+
+  it("enforces bounded atomic CSV import (SEC-12/AC-18) including real-byte stream limit with forged header and full transaction rollback", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h, "admin@example.com", "Admin", true);
+    const viewer = await signUpUser(h, "viewer@example.com", "Viewer");
+
+    const wsId = (
+      await api<CreateWorkspaceResponse>(h, admin.jar, "POST", "/api/v1/workspaces", {
+        name: "Import WS",
+        slug: "imp-ws",
+      })
+    ).data.workspace.id;
+    await api(h, admin.jar, "POST", `/api/v1/workspaces/${wsId}/members`, {
+      userId: viewer.userId,
+      role: "viewer",
+    });
+
+    const project = (
+      await api<ProjectResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/workspaces/${wsId}/projects`,
+        { name: "Import Target", visibility: "workspace" },
+      )
+    ).data.project;
+
+    const section = (
+      await api<ProjectSectionResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/projects/${project.id}/sections`,
+        { name: "Phase 1" },
+      )
+    ).data.section;
+
+    const todoStatusName = project.statuses[0]!.name;
+
+    // Missing custom upload header -> 400
+    const missingHeader = await h.app.request(
+      `http://prood.test/api/v1/projects/${project.id}/tasks/import-csv`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "text/csv; charset=utf-8",
+        },
+        body: "title\nShouldFail",
+      },
+    );
+    expect(missingHeader.status).toBe(400);
+
+    // Viewer denied -> 403
+    const viewerRes = await h.app.request(
+      `http://prood.test/api/v1/projects/${project.id}/tasks/import-csv`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: viewer.jar.toHeader(),
+          "content-type": "text/csv; charset=utf-8",
+          "x-prood-upload": "1",
+        },
+        body: "title\nViewerTask",
+      },
+    );
+    expect(viewerRes.status).toBe(403);
+
+    // Oversized stream with forged small Content-Length -> 413 PAYLOAD_TOO_LARGE
+    const overBytes = new Uint8Array(CSV_IMPORT_MAX_BYTES + 2048);
+    overBytes.fill(0x61); // 'a'
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("title\n"));
+        controller.enqueue(overBytes);
+        controller.close();
+      },
+    });
+    const tooLargeRes = await h.app.request(
+      `http://prood.test/api/v1/projects/${project.id}/tasks/import-csv`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "text/csv; charset=utf-8",
+          "x-prood-upload": "1",
+          "content-length": "12",
+        },
+        body: stream,
+        duplex: "half",
+      } as RequestInit,
+    );
+    expect(tooLargeRes.status).toBe(413);
+
+    // Atomic rollback: row 2 valid, row 3 has unknown status -> 400 + 0 tasks created
+    const partialBadCsv = [
+      "title,status,section",
+      `Valid Before Fail,${todoStatusName},${section.name}`,
+      "Bad Status Row,NonExistentStatus,Phase 1",
+    ].join("\n");
+    const badRes = await h.app.request(
+      `http://prood.test/api/v1/projects/${project.id}/tasks/import-csv`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "text/csv; charset=utf-8",
+          "x-prood-upload": "1",
+        },
+        body: partialBadCsv,
+      },
+    );
+    expect(badRes.status).toBe(400);
+    const badBody = (await badRes.json()) as ApiErrorResponse;
+    expect(
+      (badBody.error.details?.errors as Array<{ row: number; field: string }>)?.[0]
+        ?.field,
+    ).toBe("status");
+
+    const afterRollback = await api<TaskListResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/projects/${project.id}/tasks`,
+    );
+    expect(afterRollback.data.tasks).toHaveLength(0);
+
+    // Over max rows -> 400 and 0 tasks created
+    const overRowsCsv = [
+      "title",
+      ...Array.from({ length: CSV_IMPORT_MAX_ROWS + 1 }, (_, i) => `R${i}`),
+    ].join("\n");
+    const overRowsRes = await h.app.request(
+      `http://prood.test/api/v1/projects/${project.id}/tasks/import-csv`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "text/csv; charset=utf-8",
+          "x-prood-upload": "1",
+        },
+        body: overRowsCsv,
+      },
+    );
+    expect(overRowsRes.status).toBe(400);
+
+    // Happy import persists all tasks in target section/status
+    const validCsv = [
+      "title,description,status,section,task_kind,progress,start_on,due_on",
+      `Imported One,Details,${todoStatusName},${section.name},task,50,2026-12-01,2026-12-05`,
+      `Imported Gate,,${todoStatusName},,milestone,100,,2026-12-10`,
+    ].join("\r\n");
+    const okRes = await h.app.request(
+      `http://prood.test/api/v1/projects/${project.id}/tasks/import-csv`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "text/csv; charset=utf-8",
+          "x-prood-upload": "1",
+        },
+        body: validCsv,
+      },
+    );
+    expect(okRes.status).toBe(201);
+    const okBody = (await okRes.json()) as ImportTasksCsvResponse;
+    expect(okBody.importedCount).toBe(2);
+    expect(okBody.tasks[0]?.sectionId).toBe(section.id);
+    expect(okBody.tasks[1]?.taskKind).toBe("milestone");
+  });
+
+  it("upgrades cleanly v37 -> v38 and preserves task_recurrences and csv_export_jobs across backup/restore", async () => {
+    const driver = targetDriver();
+    const idGen = createSystemIdGenerator();
+    const now = "2026-12-07T02:00:00.000Z";
+    const keyMaterial = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
+
+    async function seedRecurrenceAndExport(db: KyselyBackedDatabaseClient) {
+      const upgraded = await db.migrate();
+      expect(upgraded).toEqual({ appliedVersions: [38], currentVersion: 38 });
+      const rerun = await db.migrate();
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 38 });
+
+      const wksId = idGen.next("wks");
+      const prjId = idGen.next("prj");
+      const tskId = idGen.next("tsk");
+      const rcrId = idGen.next("rcr");
+      const cexId = idGen.next("cex");
+
+      await db.uow.run(async (repos) => {
+        await repos.workspaces.create({
+          id: wksId,
+          slug: "mig38",
+          name: "Mig38",
+          createdAt: now,
+        });
+        await repos.projects.create({
+          id: prjId,
+          workspaceId: wksId,
+          kind: "general",
+          name: "P38",
+          description: "",
+          visibility: "workspace",
+          color: null,
+          icon: null,
+          projectStatus: null,
+          createdAt: now,
+        });
+        await repos.tasks.create({
+          id: tskId,
+          workspaceId: wksId,
+          projectId: prjId,
+          parentTaskId: null,
+          sectionId: null,
+          title: "Seeded Recurrence Task",
+          description: "",
+          statusId: null,
+          assigneeId: null,
+          startOn: null,
+          dueOn: "2026-12-10",
+          position: 1000,
+          taskKind: "task",
+          progress: 0,
+          sortOrder: "a0",
+          createdBy: null,
+          createdAt: now,
+        });
+        await repos.taskRecurrences.create({
+          id: rcrId,
+          taskId: tskId,
+          workspaceId: wksId,
+          projectId: prjId,
+          frequency: "weekly",
+          interval: 1,
+          daysOfWeekJson: "[1,3]",
+          dayOfMonth: null,
+          endMode: "never",
+          endDate: null,
+          maxOccurrences: null,
+          enabled: true,
+          createdAt: now,
+        });
+        await repos.csvExportJobs.create({
+          id: cexId,
+          workspaceId: wksId,
+          projectId: prjId,
+          requestedByUserId: null,
+          tokenHash: "abc123",
+          format: "csv",
+          expiresAt: "2026-12-07T02:05:00.000Z",
+          createdAt: now,
+        });
+      });
+
+      return { tskId, cexId };
+    }
+
+    if (driver === "sqlite") {
+      const dir = mkdtempSync(join(tmpdir(), "prood-36-mig-sqlite-"));
+      extraTempDirs.push(dir);
+      const srcPath = join(dir, "src.sqlite");
+      const dstPath = join(dir, "dst.sqlite");
+      const bakPath = join(dir, "bak.enc");
+
+      const srcDb = createSqliteDatabase({ filePath: srcPath });
+      await srcDb.migrate({ targetVersion: 37 });
+      const seeded = await seedRecurrenceAndExport(srcDb);
+
+      const bak = await backupSqliteDatabase({
+        sourcePath: srcPath,
+        outputPath: bakPath,
+        encryptionKey: keyMaterial,
+        nextEpoch: idGen.next("epc"),
+      });
+      expect(bak.schemaVersion).toBe(38);
+      await srcDb.close();
+
+      await restoreSqliteDatabase({
+        inputPath: bakPath,
+        targetPath: dstPath,
+        decryptionKey: keyMaterial,
+        overwrite: true,
+      });
+      const dstDb = createSqliteDatabase({ filePath: dstPath });
+      try {
+        await dstDb.uow.run(async (repos) => {
+          expect(
+            (await repos.taskRecurrences.findByTaskId(seeded.tskId))?.frequency,
+          ).toBe("weekly");
+          expect(
+            (await repos.csvExportJobs.findById(seeded.cexId))?.status,
+          ).toBe("pending");
+        });
+      } finally {
+        await dstDb.close();
+      }
+    } else {
+      const databaseUrl = process.env.DATABASE_URL!;
+      const srcSchema = `prood_36_src_${Date.now()}_${Math.floor(Math.random() * 1e5)}`;
+      const dstSchema = `prood_36_dst_${Date.now()}_${Math.floor(Math.random() * 1e5)}`;
+      extraSchemas.push(srcSchema, dstSchema);
+      await createPostgresSchema(databaseUrl, srcSchema);
+      await createPostgresSchema(databaseUrl, dstSchema);
+
+      const srcDb = createPostgresDatabase({
+        connectionString: databaseUrl,
+        schema: srcSchema,
+      });
+      await srcDb.migrate({ targetVersion: 37 });
+      const seeded = await seedRecurrenceAndExport(srcDb);
+
+      const pgDir = mkdtempSync(join(tmpdir(), "prood-36-pg-bak-"));
+      extraTempDirs.push(pgDir);
+      const bakPath = join(pgDir, "snap.enc");
+      const exported = await exportPostgresSchemaSnapshot({
+        connectionString: databaseUrl,
+        schema: srcSchema,
+        outputPath: bakPath,
+        encryptionKey: keyMaterial,
+      });
+      expect(exported.schemaVersion).toBe(38);
+      await srcDb.close();
+
+      const dstDb = createPostgresDatabase({
+        connectionString: databaseUrl,
+        schema: dstSchema,
+      });
+      await dstDb.migrate();
+      await importPostgresSchemaSnapshot({
+        connectionString: databaseUrl,
+        schema: dstSchema,
+        inputPath: bakPath,
+        decryptionKey: keyMaterial,
+      });
+      try {
+        await dstDb.uow.run(async (repos) => {
+          expect(
+            (await repos.taskRecurrences.findByTaskId(seeded.tskId))?.frequency,
+          ).toBe("weekly");
+          expect(
+            (await repos.csvExportJobs.findById(seeded.cexId))?.status,
+          ).toBe("pending");
+        });
+      } finally {
+        await dstDb.close();
+      }
+    }
+  });
+});

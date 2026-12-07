@@ -269,3 +269,29 @@ During any combination of Draflow, SMTP, AI Gateway, or Retraced outages:
    - Running `prood restore finalize` automatically releases stale worker leases across `outbox_events`, `automation_deliveries`, `workflow_deliveries`, `scheduled_jobs`, and `email_notifications`, and finalizes interrupted `ai_execution_logs` (`in_progress` -> `failed` with `RESTORE_INTERRUPTED`) so restored instances resume immediately.
 5. **Retraced Audit Outage**:
    - `outbox_events` buffers all `schedule.*`, `task.*`, `automation.*`, `approval.*`, `notification.email.*`, `note.*`, and `ai.*` events durably in the primary DB and replays them idempotently (`external_id = event_id`) once Retraced returns.
+
+---
+
+## 8. Stage 5A CSV Export / Import & Task Recurrence Security Boundaries (PR 36)
+
+1. **Three-Stage Re-Authorized CSV Export (`SEC-08` / `AC-13`)**:
+   - Project CSV exports (`csv_export_jobs`) require live session and project-read authorization at all three stages:
+     - **Start** (`POST /api/v1/projects/:projectId/csv-exports`): issues a short-lived job (5-minute TTL) and cryptographically random one-time `downloadToken` stored only as a SHA-256 `token_hash`.
+     - **Generate** (`POST /api/v1/projects/:projectId/csv-exports/:exportId/generate`): re-verifies the requesting user still holds active project-read permission and owns the job, validates `downloadToken`, serializes tasks, and atomically transitions `pending -> ready`.
+     - **Deliver** (`POST /api/v1/projects/:projectId/csv-exports/:exportId/download`): re-verifies live permission and job ownership a third time, atomically consumes `ready -> delivered` (`downloaded_at IS NULL` and `expires_at > now`, preventing replay or expired download), and delivers with `Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, and `Cache-Control: no-store`.
+   - Every stage records durable outbox audit events (`csv_export.started`, `csv_export.generated`, `csv_export.delivered`, or `csv_export.denied`). MCP tools intentionally omit CSV export so bulk project extraction stays bounded to explicit interactive sessions.
+
+2. **Spreadsheet Formula Injection Defense (`SEC-08`)**:
+   - Exported string cells whose raw text or whitespace/control-stripped prefix starts with `=`, `+`, `-`, `@`, `\t`, or `\r` are prefixed with a leading single quote (`'`) before RFC 4180 CSV quoting.
+
+3. **Explicit Post-Delivery Non-Revocability**:
+   - Revoking a user's workspace or project membership blocks **pending or ready** export jobs at Stage 2 (Generate) or Stage 3 (Deliver).
+   - **Once Stage 3 completes delivery**, the exported `.csv` bytes reside outside Prood's access-control boundary on the client device; **Prood cannot revoke, recall, expire, or redact CSV copies already downloaded prior to membership revocation or role demotion.** Operators handling sensitive exports must pair Prood role offboarding with endpoint/DLP controls where required.
+
+4. **Bounded Atomic CSV Import (`SEC-12` / `AC-18`)**:
+   - `POST /api/v1/projects/:projectId/tasks/import-csv` requires `Content-Type: text/csv`, `X-Prood-Upload: 1`, and an active writable project role (non-viewer, non-archived, non-deleted).
+   - The server enforces a strict **`1 MiB` (`1,048,576` bytes)** cap by counting actual streamed request bytes (ignoring forged or missing `Content-Length`, returning `413 PAYLOAD_TOO_LARGE`), **`500` data rows max**, and **`8,000` characters per cell max** under strict UTF-8 + RFC 4180 parsing.
+   - All imported tasks run inside a single DB transaction using shared `createTask` semantics; any syntax, header, status/section resolution, or domain failure rolls back the entire batch atomically so zero partial tasks are committed.
+
+5. **Completion-Triggered Recurrence (`task_recurrences` / `task_recurrence_runs`)**:
+   - Completing a task with an enabled recurrence rule spawns the next occurrence inside the completion transaction using shared `createTask` + durable `UNIQUE (recurrence_id, slot_key)` tracking in `task_recurrence_runs` (preventing duplicate spawns on retries or uncomplete/re-complete toggles). Missing/disabled assignees or deleted sections degrade safely to unassigned/unsectioned rather than blocking task completion.

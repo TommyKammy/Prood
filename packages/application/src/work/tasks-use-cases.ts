@@ -58,6 +58,7 @@ import {
 } from "../work-helpers.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
 import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
+import type { TriggerTaskRecurrenceOnCompleteFn } from "./recurrence-use-cases.js";
 import {
   fail,
   IdempotencyRaceRollbackError,
@@ -105,6 +106,9 @@ export type CreateTaskInTxFn = (
 export function createTaskUseCases(
   runtime: WorkRuntime,
   issueKeyHelpers: IssueKeyHelpers,
+  hooks?: {
+    onTaskCompletedInTx?: TriggerTaskRecurrenceOnCompleteFn;
+  },
 ) {
   const {
     deps,
@@ -1794,6 +1798,21 @@ export function createTaskUseCases(
           });
         }
 
+        const nextRecurringTask =
+          existing.completedAt === null &&
+          updated.completedAt !== null &&
+          updated.deletedAt === null &&
+          hooks?.onTaskCompletedInTx
+            ? await hooks.onTaskCompletedInTx(
+                repos,
+                actor,
+                targetProject,
+                updated,
+                nowIso,
+                didRebalance,
+              )
+            : null;
+
         const [issueKey, activeNamespace, assigneeNames, approvalStatuses] =
           await Promise.all([
             repos.issueKeys.findByTaskId(updated.id),
@@ -1818,10 +1837,14 @@ export function createTaskUseCases(
                 : undefined,
               approvalStatuses.get(updated.id),
             ),
+            ...(nextRecurringTask !== null ? { nextRecurringTask } : {}),
           },
         };
           });
         } catch (error) {
+          if (error instanceof RollbackWorkResultError) {
+            return error.result as WorkUseCaseResult<TaskResponse>;
+          }
           if (error instanceof StartLockOrderRetryError) {
             continue;
           }

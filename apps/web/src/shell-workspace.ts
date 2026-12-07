@@ -2045,6 +2045,9 @@ export class ShellWorkspaceRuntime {
       onSubtaskCreated: () => {
         if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
       },
+      onNextRecurringTaskCreated: () => {
+        if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
+      },
     });
     this.taskPaneTaskId = taskId;
     this.taskPane.element.hidden =

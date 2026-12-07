@@ -72,6 +72,26 @@ function isAllowedMultipartAttachmentUpload(c: Context): boolean {
   return c.req.header("x-prood-upload")?.trim() === "1";
 }
 
+const CSV_IMPORT_PATH_REGEX = /^\/api\/v1\/projects\/[^/]+\/tasks\/import-csv$/;
+
+function isAllowedCsvImportUpload(c: Context): boolean {
+  if (
+    c.req.method.toUpperCase() !== "POST" ||
+    !CSV_IMPORT_PATH_REGEX.test(c.req.path)
+  ) {
+    return false;
+  }
+  const rawContentType = c.req.header("content-type");
+  if (rawContentType === undefined) {
+    return false;
+  }
+  const mediaType = rawContentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (mediaType !== "text/csv") {
+    return false;
+  }
+  return c.req.header("x-prood-upload")?.trim() === "1";
+}
+
 export function createMutatingApiGuardMiddleware(
   recordAuthFailure: AuthFailureRecorder,
 ): MiddlewareHandler<AppEnv> {
@@ -97,7 +117,11 @@ export function createMutatingApiGuardMiddleware(
 
     const rawContentType = c.req.header("content-type");
     if (rawContentType !== undefined) {
-      if (!hasJsonContentType(c) && !isAllowedMultipartAttachmentUpload(c)) {
+      if (
+        !hasJsonContentType(c) &&
+        !isAllowedMultipartAttachmentUpload(c) &&
+        !isAllowedCsvImportUpload(c)
+      ) {
         c.header("Cache-Control", "no-store");
         return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
       }
@@ -344,6 +368,67 @@ export async function parseOptionalJsonBody<T extends Record<string, unknown>>(
   }
 }
 
+export async function readBoundedRawBytes(
+  c: Context,
+  maxBytes: number,
+): Promise<
+  | { ok: true; bytes: Uint8Array }
+  | { ok: false; response: Response }
+> {
+  const stream = c.req.raw.body;
+  if (!stream) {
+    const buffer = await c.req.raw.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    if (bytes.byteLength > maxBytes) {
+      return {
+        ok: false,
+        response: c.json(
+          errorBody("PAYLOAD_TOO_LARGE", "error.payloadTooLarge"),
+          413,
+        ),
+      };
+    }
+    return { ok: true, bytes };
+  }
+
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (!value || value.byteLength === 0) {
+        continue;
+      }
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return {
+          ok: false,
+          response: c.json(
+            errorBody("PAYLOAD_TOO_LARGE", "error.payloadTooLarge"),
+            413,
+          ),
+        };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, bytes: combined };
+}
+
 export function parseWorkspaceQueryParam(
   c: Context,
 ): { ok: true; workspaceId?: WorkspaceId } | { ok: false; response: Response } {
@@ -450,6 +535,7 @@ export function sendWorkResult<T>(
     return c.json(
       errorBody(result.code, result.messageKey, {
         currentVersion: result.currentVersion,
+        details: result.details,
       }),
       result.status,
     );

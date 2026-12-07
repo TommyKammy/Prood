@@ -96,6 +96,9 @@ export interface ListViewLocalState {
   titleDrafts: Map<TaskPublicId, string>;
   sectionRenameDrafts: Map<SectionId, string>;
   addSectionDraft: string;
+  csvBusy: boolean;
+  csvNotice: string;
+  csvError: string;
   rerenderLatest: (() => void) | null;
 }
 
@@ -176,6 +179,9 @@ export function getListState(
       titleDrafts: new Map(),
       sectionRenameDrafts: new Map(),
       addSectionDraft: "",
+      csvBusy: false,
+      csvNotice: "",
+      csvError: "",
       rerenderLatest: null,
     };
   } else {
