@@ -573,6 +573,7 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
       projectId?: ProjectId | null;
       includeDeleted?: boolean;
       limit?: number;
+      before?: { updatedAt: string; id: NoteId };
     }): Promise<NoteRecord[]> {
       const limit = input.limit ?? 200;
       if (limit <= 0) return [];
@@ -591,6 +592,18 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
               .where("project_id", "=", input.projectId!);
             if (!input.includeDeleted) {
               qb = qb.where("deleted_at", "is", null);
+            }
+            if (input.before) {
+              const before = input.before;
+              qb = qb.where((eb) =>
+                eb.or([
+                  eb("updated_at", "<", before.updatedAt),
+                  eb.and([
+                    eb("updated_at", "=", before.updatedAt),
+                    eb("id", "<", before.id),
+                  ]),
+                ]),
+              );
             }
             return qb
               .orderBy("updated_at", "desc")
@@ -614,6 +627,18 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
               .where("project_id", "is", null);
             if (!input.includeDeleted) {
               qb = qb.where("deleted_at", "is", null);
+            }
+            if (input.before) {
+              const before = input.before;
+              qb = qb.where((eb) =>
+                eb.or([
+                  eb("updated_at", "<", before.updatedAt),
+                  eb.and([
+                    eb("updated_at", "=", before.updatedAt),
+                    eb("id", "<", before.id),
+                  ]),
+                ]),
+              );
             }
             return qb
               .orderBy("updated_at", "desc")
@@ -646,6 +671,18 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
               .where("workspace_id", "=", input.workspaceId);
             if (!input.includeDeleted) {
               qb = qb.where("deleted_at", "is", null);
+            }
+            if (input.before) {
+              const before = input.before;
+              qb = qb.where((eb) =>
+                eb.or([
+                  eb("updated_at", "<", before.updatedAt),
+                  eb.and([
+                    eb("updated_at", "=", before.updatedAt),
+                    eb("id", "<", before.id),
+                  ]),
+                ]),
+              );
             }
             if (chunk.length > 0 && includeWorkspaceRoot) {
               qb = qb.where((eb) =>

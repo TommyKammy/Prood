@@ -1516,6 +1516,7 @@ export async function startNodeServer(): Promise<void> {
       idGenerator,
       clock,
       storage: attachmentStorage,
+      authzEvaluator,
       ...(attachmentLimits.maxBytes !== undefined
         ? { maxBytes: attachmentLimits.maxBytes }
         : {}),

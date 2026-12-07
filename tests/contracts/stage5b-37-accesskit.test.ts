@@ -24,6 +24,7 @@ import {
   type CreateWorkspaceResponse,
   type HomeSummaryResponse,
   type ListNoteRevisionsResponse,
+  type ListNotesResponse,
   type MeResponse,
   type MyTasksResponse,
   type NoteResponse,
@@ -31,6 +32,7 @@ import {
   type ProjectDashboardSummaryResponse,
   type ProjectListResponse,
   type ProjectResponse,
+  type ProjectTemplateResponse,
   type ScheduledJobResponse,
   type SearchNotesResponse,
   type StartCsvExportResponse,
@@ -58,6 +60,7 @@ import {
 } from "@prood/integration-accesskit";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
+import { createLocalFsAttachmentStorage } from "@prood/integration-storage";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
 import {
   createPostgresDatabase,
@@ -171,6 +174,10 @@ async function createHarness(options?: {
   });
 
   const realtimeHub = createRealtimeHub();
+  const storageDir = mkdtempSync(join(tmpdir(), "prood-5b-37-storage-"));
+  const attachmentStorage = createLocalFsAttachmentStorage({
+    rootDir: storageDir,
+  });
   const tokenVerifier: McpTokenVerifier = {
     async verifyBearerToken(headers) {
       const authHeader = headers.get("authorization");
@@ -222,6 +229,7 @@ async function createHarness(options?: {
     mcpAuth: auth,
     mcpHandler,
     authzEvaluator,
+    attachmentStorage,
     trustedOrigins: ["http://prood.test"],
     realtimeHub,
     routeRateLimit: false,
@@ -237,6 +245,7 @@ async function createHarness(options?: {
     clock,
     async close() {
       await db.close();
+      rmSync(storageDir, { recursive: true, force: true });
       if (tempDir) rmSync(tempDir, { recursive: true, force: true });
       if (schemaName && process.env.DATABASE_URL) {
         await dropPostgresSchema(process.env.DATABASE_URL, schemaName);
@@ -2360,5 +2369,342 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     expect(okRes.data.catalogRef?.id).toBe("prood_work_catalog");
     expect(okRes.data.policyRef?.semanticsVersion).toBe("strict/1");
     expect(okRes.data.providerVersion).toContain("@accesskit/provider-casl");
+  });
+
+  it("enforces owner authz on attachments, refills note listings, enforces note:delete & compound create_note, and gates source task read on includeTasks (Codex P1/P2)", async () => {
+    let activeDenies: Rule[] = [];
+    const h = await createHarness({
+      mode: "dual",
+      extraDeniesForWorkspace: () => activeDenies,
+    });
+    const admin = await signUp(h, "c6-admin@example.com", "C6 Admin", true);
+    const wsRes = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "C6 WS", slug: "c6-ws" },
+    );
+    const wsId = wsRes.data.workspace.id;
+    const member = await inviteAndAccept(
+      h,
+      admin.jar,
+      wsId,
+      "c6-member@example.com",
+      "member",
+    );
+
+    const prjARes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "C6 Project A", visibility: "workspace", kind: "general" },
+    );
+    const prjBRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "C6 Project B", visibility: "private", kind: "general" },
+    );
+    const prjAId = prjARes.data.project.id;
+    const prjBId = prjBRes.data.project.id;
+
+    // Make member a project viewer on Project B (legacy project:read = true), ws_member on Project A
+    const addMemberB = await httpJson<unknown>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjBId}/members`,
+      { userId: member.userId, role: "viewer" },
+    );
+    expect(addMemberB.status).toBe(201);
+
+    // 1. Upload an attachment to a task in Project B and a note in Project B
+    const bTask = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjBId}/tasks`,
+      { title: "Attachment Protected Task" },
+    );
+    expect(bTask.status).toBe(201);
+    const bTaskId = bTask.data.task.id;
+
+    const bNote = await httpJson<NoteResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/notes`,
+      { projectId: prjBId, title: "Attachment Protected Note" },
+    );
+    expect(bNote.status).toBe(201);
+    const bNoteId = bNote.data.note.id;
+
+    const validPng = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+      0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+      0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x00, 0x00, 0x00,
+      0x02, 0x00, 0x01, 0xe2, 0x21, 0xbc, 0x33, 0x00, 0x00, 0x00, 0x00, 0x49,
+      0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ]);
+    const uploadForm = (ownerType: "task" | "note", ownerId: string, filename: string) => {
+      const form = new FormData();
+      form.set("workspaceId", wsId);
+      form.set("ownerType", ownerType);
+      form.set("ownerId", ownerId);
+      form.set("filename", filename);
+      form.set("file", new Blob([validPng], { type: "image/png" }), filename);
+      return h.app.request("http://prood.test/api/v1/attachments", {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "X-Prood-Upload": "1",
+        },
+        body: form,
+      });
+    };
+
+    const upTaskRes = await uploadForm("task", bTaskId, "task-secret.png");
+    expect(upTaskRes.status).toBe(201);
+    const taskAttId = ((await upTaskRes.json()) as { attachment: { id: string } })
+      .attachment.id;
+
+    const upNoteRes = await uploadForm("note", bNoteId, "note-secret.png");
+    expect(upNoteRes.status).toBe(201);
+    const noteAttId = ((await upNoteRes.json()) as { attachment: { id: string } })
+      .attachment.id;
+
+    // Baseline viewer can list & download both attachments before AccessKit deny
+    expect(
+      (await httpJson<unknown>(h.app, member.jar, "GET", `/api/v1/tasks/${bTaskId}/attachments`)).status,
+    ).toBe(200);
+    expect(
+      (
+        await h.app.request(`http://prood.test/api/v1/attachments/${taskAttId}`, {
+          headers: { origin: "http://prood.test", cookie: member.jar.toHeader() },
+        })
+      ).status,
+    ).toBe(200);
+
+    // Deny task:read & note:read for prj_viewer -> attachment list & download MUST return 404
+    activeDenies = [
+      {
+        id: "deny_att_task_read",
+        principalKinds: ["human", "service"],
+        roles: ["prj_viewer"],
+        action: "read",
+        subjectType: "task",
+        conditions: [],
+      },
+      {
+        id: "deny_att_note_read",
+        principalKinds: ["human", "service"],
+        roles: ["prj_viewer"],
+        action: "read",
+        subjectType: "note",
+        conditions: [],
+      },
+    ];
+    expect(
+      (await httpJson<ApiErrorResponse>(h.app, member.jar, "GET", `/api/v1/tasks/${bTaskId}/attachments`)).status,
+    ).toBe(404);
+    expect(
+      (await httpJson<ApiErrorResponse>(h.app, member.jar, "GET", `/api/v1/notes/${bNoteId}/attachments`)).status,
+    ).toBe(404);
+    expect(
+      (
+        await h.app.request(`http://prood.test/api/v1/attachments/${taskAttId}`, {
+          headers: { origin: "http://prood.test", cookie: member.jar.toHeader() },
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await h.app.request(`http://prood.test/api/v1/attachments/${noteAttId}`, {
+          headers: { origin: "http://prood.test", cookie: member.jar.toHeader() },
+        })
+      ).status,
+    ).toBe(404);
+
+    // 2. listNotes refills past >50 newer note:read-denied Project B notes to reach an older workspace-root note
+    const rootNote = await httpJson<NoteResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/notes`,
+      { projectId: null, title: "Allowed Workspace Root Note" },
+    );
+    expect(rootNote.status).toBe(201);
+    for (let i = 0; i < 52; i += 1) {
+      h.clock.advanceMs(1000);
+      const deniedPrjNote = await httpJson<NoteResponse>(
+        h.app,
+        admin.jar,
+        "POST",
+        `/api/v1/workspaces/${wsId}/notes`,
+        { projectId: prjBId, title: `Denied Note ${i}` },
+      );
+      expect(deniedPrjNote.status).toBe(201);
+    }
+    const listedNotes = await httpJson<ListNotesResponse>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/notes?limit=1`,
+    );
+    expect(listedNotes.status).toBe(200);
+    expect(listedNotes.data.notes).toHaveLength(1);
+    expect(listedNotes.data.notes[0]?.id).toBe(rootNote.data.note.id);
+
+    // 3. Project template from sourceProjectId with includeTasks=false succeeds under task:read deny while includeTasks=true returns 404
+    const tplNoTasks = await httpJson<ProjectTemplateResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/project-templates`,
+      {
+        name: "Template Without Tasks",
+        sourceProjectId: prjBId,
+        includeTasks: false,
+      },
+    );
+    expect(tplNoTasks.status).toBe(201);
+
+    const tplWithTasksDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/project-templates`,
+      {
+        name: "Template With Tasks Denied",
+        sourceProjectId: prjBId,
+        includeTasks: true,
+      },
+    );
+    expect(tplWithTasksDenied.status).toBe(404);
+
+    // 4. DELETE /api/v1/notes/:noteId enforces note:delete separately from note:write
+    activeDenies = [];
+    const targetNote = await httpJson<NoteResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/notes`,
+      { projectId: prjAId, title: "Delete Protected Note" },
+    );
+    expect(targetNote.status).toBe(201);
+    const targetNoteId = targetNote.data.note.id;
+
+    activeDenies = [
+      {
+        id: "deny_note_delete_only",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "delete",
+        subjectType: "note",
+        conditions: [],
+      },
+    ];
+    const delDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      member.jar,
+      "DELETE",
+      `/api/v1/notes/${targetNoteId}`,
+    );
+    expect(delDenied.status).toBe(403);
+
+    const delOutbox = await h.db.kysely
+      .selectFrom("outbox_events")
+      .select(["event_type", "reason_code", "target_id"])
+      .where("workspace_id", "=", wsId)
+      .where("target_id", "=", targetNoteId)
+      .where("reason_code", "=", "ACCESSKIT_DUAL_DENY")
+      .execute();
+    expect(
+      delOutbox.some((ev) => ev.event_type === "note.delete.denied"),
+    ).toBe(true);
+
+    // 5. Compound automation with create_note enforces note:write separately from task:write
+    activeDenies = [];
+    const aTask = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjAId}/tasks`,
+      { title: "Compound Note Automation Task" },
+    );
+    expect(aTask.status).toBe(201);
+    const autoWork = createWorkUseCases({
+      uow: h.db.uow,
+      idGenerator: h.idGenerator,
+      clock: h.clock,
+      authzEvaluator: h.authzEvaluator,
+    });
+    const pubCompound = await autoWork.manageAutomation(
+      { userId: admin.userId, actorType: "user", channel: "web" },
+      prjAId,
+      "rule_create_note_ak",
+      {
+        op: "publish",
+        revision: 0,
+        delegate: admin.userId,
+        definition: {
+          when: "manual",
+          apply: true,
+          reversible: false,
+          action: { field: "assigneeId", value: admin.userId },
+          extraActions: [
+            {
+              type: "create_note",
+              title: "Compound Forbidden Note",
+              body: "Should be blocked by note:write deny",
+            },
+          ],
+        },
+      },
+    );
+    expect(pubCompound.ok).toBe(true);
+    const triggerCompound = await autoWork.manualAutomation(
+      { userId: admin.userId, actorType: "user", channel: "web" },
+      prjAId,
+      "rule_create_note_ak",
+      aTask.data.task.id,
+    );
+    expect(triggerCompound.ok).toBe(true);
+    let noteDelivery: Delivery | null = null;
+    await deliverNext(
+      { uow: h.db.uow, clock: h.clock, idGenerator: h.idGenerator },
+      wsId,
+      async (d) => {
+        noteDelivery = d;
+        return "run_compound_note_1";
+      },
+    );
+    expect(noteDelivery).not.toBeNull();
+
+    // Deny note:write only (task:write stays allowed): execution must deny and create zero notes
+    activeDenies = [
+      {
+        id: "deny_auto_note_write",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "write",
+        subjectType: "note",
+        conditions: [],
+      },
+    ];
+    const execCompoundDenied = await autoWork.executeAutomation(
+      wsId,
+      noteDelivery!.event,
+      noteDelivery!.rule,
+      "run_compound_note_1",
+      prjAId,
+      noteDelivery!.revision,
+    );
+    expect(execCompoundDenied.status).toBe("denied");
   });
 });

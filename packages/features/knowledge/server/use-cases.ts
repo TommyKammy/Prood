@@ -206,6 +206,7 @@ async function resolveScopeAccess(
   options?: {
     authzEvaluator?: AuthorizationEvaluatorPort;
     requireWrite?: boolean;
+    requiredAction?: "write" | "delete";
     noteResource?: { id: string; version: number };
   },
 ): Promise<{
@@ -248,7 +249,9 @@ async function resolveScopeAccess(
         canWrite: false,
       };
     }
-    if (!options.requireWrite) {
+    const mutationAction =
+      options.requiredAction ?? (options.requireWrite ? "write" : null);
+    if (!mutationAction) {
       return {
         canRead: true,
         canWrite: legacyWrite,
@@ -262,7 +265,7 @@ async function resolveScopeAccess(
       resourceType: "note",
       resourceId: options.noteResource?.id ?? project.id,
       resourceVersion: options.noteResource?.version ?? project.version,
-      action: "write",
+      action: mutationAction,
       legacyAllowed: legacyWrite,
       entryPoint: "api",
     });
@@ -961,34 +964,46 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const requestedLimit = options.limit ?? 200;
-        const rows = await repos.notes.listVisible({
-          workspaceId,
-          allowedProjectIds,
-          ...(projectFilter !== undefined ? { projectId: projectFilter } : {}),
-          limit: deps.authzEvaluator ? Math.max(requestedLimit * 2, 200) : requestedLimit,
-        });
+        const pageSize = Math.min(Math.max(requestedLimit, 50), 200);
         const visibleRows: NoteRecord[] = [];
-        for (const row of rows) {
-          if (row.projectId !== null && deps.authzEvaluator) {
-            const project = allowedProjectMap.get(row.projectId);
-            if (!project) continue;
-            const role = await resolveActorProjectRole(repos, actor.userId!, project);
-            const noteReadAuthz = await evaluateProjectAuthzInTx({
-              evaluator: deps.authzEvaluator,
-              repos,
-              actor,
-              project,
-              resourceType: "note",
-              resourceId: row.id,
-              resourceVersion: row.version,
-              action: "read",
-              legacyAllowed: canReadProject(role),
-              entryPoint: "list",
-            });
-            if (!noteReadAuthz.allowed) continue;
+        const seenNoteIds = new Set<NoteId>();
+        let listCursor: { updatedAt: string; id: NoteId } | undefined;
+        while (visibleRows.length < requestedLimit) {
+          const rows = await repos.notes.listVisible({
+            workspaceId,
+            allowedProjectIds,
+            ...(projectFilter !== undefined ? { projectId: projectFilter } : {}),
+            limit: pageSize,
+            ...(listCursor ? { before: listCursor } : {}),
+          });
+          if (rows.length === 0) break;
+          for (const row of rows) {
+            if (visibleRows.length >= requestedLimit) break;
+            if (seenNoteIds.has(row.id)) continue;
+            seenNoteIds.add(row.id);
+            if (row.projectId !== null && deps.authzEvaluator) {
+              const project = allowedProjectMap.get(row.projectId);
+              if (!project) continue;
+              const role = await resolveActorProjectRole(repos, actor.userId!, project);
+              const noteReadAuthz = await evaluateProjectAuthzInTx({
+                evaluator: deps.authzEvaluator,
+                repos,
+                actor,
+                project,
+                resourceType: "note",
+                resourceId: row.id,
+                resourceVersion: row.version,
+                action: "read",
+                legacyAllowed: canReadProject(role),
+                entryPoint: "list",
+              });
+              if (!noteReadAuthz.allowed) continue;
+            }
+            visibleRows.push(row);
           }
-          visibleRows.push(row);
-          if (visibleRows.length >= requestedLimit) break;
+          if (rows.length < pageSize) break;
+          const last = rows[rows.length - 1]!;
+          listCursor = { updatedAt: last.updatedAt, id: last.id };
         }
         return ok(200, {
           contractVersion: CONTRACT_VERSION,
@@ -1883,7 +1898,7 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
                   existing.projectId,
                   {
                     authzEvaluator: deps.authzEvaluator,
-                    requireWrite: true,
+                    requiredAction: "delete",
                     noteResource: { id: existing.id, version: existing.version },
                   },
                 );
@@ -1917,7 +1932,7 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
               current.projectId,
               {
                 authzEvaluator: deps.authzEvaluator,
-                requireWrite: true,
+                requiredAction: "delete",
                 noteResource: { id: current.id, version: current.version },
               },
             );
@@ -2108,51 +2123,96 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
         }
         const allowedProjectIds = Array.from(allowedProjectMap.keys());
 
-        const noteRows = query
-          ? await repos.notes.searchVisible({
-              workspaceId,
-              allowedProjectIds,
-              query,
-              limit: Math.min(Math.max(limit * 4, 50), 200),
-            })
-          : await repos.notes.listVisible({
-              workspaceId,
-              allowedProjectIds,
-              limit: Math.min(Math.max(limit * 4, 50), 200),
-            });
-
         const pages: NotePageSuggestionDto[] = [];
-        for (const n of noteRows) {
-          if (pages.length >= limit) break;
-          if (n.projectId !== null) {
-            const project = allowedProjectMap.get(n.projectId);
-            if (!project) continue;
-            const role = await resolveActorProjectRole(
-              repos,
-              actor.userId,
-              project,
-            );
-            const noteSearchAuthz = await evaluateProjectAuthzInTx({
-              evaluator: deps.authzEvaluator,
-              repos,
-              actor,
-              project,
-              resourceType: "note",
-              resourceId: n.id,
-              resourceVersion: n.version,
-              action: "search",
-              legacyAllowed: canReadProject(role),
-              entryPoint: "search",
-            });
-            if (!noteSearchAuthz.allowed) continue;
-          }
-          pages.push({
-            id: n.id,
-            title: n.title,
-            ...(n.icon ? { icon: n.icon } : {}),
-            kind: "note",
-            projectId: n.projectId,
+        if (query) {
+          const noteRows = await repos.notes.searchVisible({
+            workspaceId,
+            allowedProjectIds,
+            query,
+            limit: Math.min(Math.max(limit * 4, 50), 200),
           });
+          for (const n of noteRows) {
+            if (pages.length >= limit) break;
+            if (n.projectId !== null) {
+              const project = allowedProjectMap.get(n.projectId);
+              if (!project) continue;
+              const role = await resolveActorProjectRole(
+                repos,
+                actor.userId,
+                project,
+              );
+              const noteSearchAuthz = await evaluateProjectAuthzInTx({
+                evaluator: deps.authzEvaluator,
+                repos,
+                actor,
+                project,
+                resourceType: "note",
+                resourceId: n.id,
+                resourceVersion: n.version,
+                action: "search",
+                legacyAllowed: canReadProject(role),
+                entryPoint: "search",
+              });
+              if (!noteSearchAuthz.allowed) continue;
+            }
+            pages.push({
+              id: n.id,
+              title: n.title,
+              ...(n.icon ? { icon: n.icon } : {}),
+              kind: "note",
+              projectId: n.projectId,
+            });
+          }
+        } else {
+          const notePageSize = Math.min(Math.max(limit * 2, 50), 200);
+          const seenNoteIds = new Set<NoteId>();
+          let noteCursor: { updatedAt: string; id: NoteId } | undefined;
+          while (pages.length < limit) {
+            const noteRows = await repos.notes.listVisible({
+              workspaceId,
+              allowedProjectIds,
+              limit: notePageSize,
+              ...(noteCursor ? { before: noteCursor } : {}),
+            });
+            if (noteRows.length === 0) break;
+            for (const n of noteRows) {
+              if (pages.length >= limit) break;
+              if (seenNoteIds.has(n.id)) continue;
+              seenNoteIds.add(n.id);
+              if (n.projectId !== null) {
+                const project = allowedProjectMap.get(n.projectId);
+                if (!project) continue;
+                const role = await resolveActorProjectRole(
+                  repos,
+                  actor.userId,
+                  project,
+                );
+                const noteSearchAuthz = await evaluateProjectAuthzInTx({
+                  evaluator: deps.authzEvaluator,
+                  repos,
+                  actor,
+                  project,
+                  resourceType: "note",
+                  resourceId: n.id,
+                  resourceVersion: n.version,
+                  action: "search",
+                  legacyAllowed: canReadProject(role),
+                  entryPoint: "search",
+                });
+                if (!noteSearchAuthz.allowed) continue;
+              }
+              pages.push({
+                id: n.id,
+                title: n.title,
+                ...(n.icon ? { icon: n.icon } : {}),
+                kind: "note",
+                projectId: n.projectId,
+              });
+            }
+            if (noteRows.length < notePageSize) break;
+            const lastNote = noteRows[noteRows.length - 1]!;
+            noteCursor = { updatedAt: lastNote.updatedAt, id: lastNote.id };
+          }
         }
 
         if (allowedProjectIds.length > 0 && pages.length < limit) {

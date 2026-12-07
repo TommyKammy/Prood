@@ -1190,21 +1190,6 @@ export function createTemplateUseCases(
           if (!sourcePrjReadAuthz.allowed) {
             return fail(404, "NOT_FOUND", "error.notFound");
           }
-          const sourceTaskReadAuthz = await evaluateProjectAuthz(
-            repos,
-            actor,
-            sourceProject,
-            {
-              resourceType: "task",
-              resourceId: sourceProject.id,
-              resourceVersion: sourceProject.version,
-              action: "read",
-              legacyAllowed: true,
-            },
-          );
-          if (!sourceTaskReadAuthz.allowed) {
-            return fail(404, "NOT_FOUND", "error.notFound");
-          }
 
           const allStatuses = await repos.statuses.listByProject(sourceProject.id);
           const allSections = (
@@ -1244,6 +1229,21 @@ export function createTemplateUseCases(
 
           const taskSpecs: ProjectTemplateTaskSpec[] = [];
           if (input.includeTasks) {
+            const sourceTaskReadAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              sourceProject,
+              {
+                resourceType: "task",
+                resourceId: sourceProject.id,
+                resourceVersion: sourceProject.version,
+                action: "read",
+                legacyAllowed: true,
+              },
+            );
+            if (!sourceTaskReadAuthz.allowed) {
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
             const wsSettings = await repos.workspaceSettings.findByWorkspaceId(
               workspaceId,
             );

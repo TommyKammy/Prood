@@ -1771,6 +1771,7 @@ export interface NoteRepository {
     projectId?: ProjectId | null;
     includeDeleted?: boolean;
     limit?: number;
+    before?: { updatedAt: string; id: NoteId };
   }): Promise<NoteRecord[]>;
   searchVisible(input: {
     workspaceId: WorkspaceId;

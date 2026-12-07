@@ -236,6 +236,25 @@ export function createAutomationUseCases(
             },
           )
         : null;
+    const hasCreateNote = Boolean(
+      p.definition.extraActions?.some((a) => a.type === "create_note"),
+    );
+    const noteWriteAuthz =
+      hasCreateNote && task && resolved
+        ? await evaluateProjectAuthz(
+            repos,
+            { userId: p.delegate, actorType: "user", channel: "automation" },
+            resolved.project,
+            {
+              resourceType: "note",
+              resourceId: resolved.project.id,
+              resourceVersion: resolved.project.version,
+              action: "write",
+              legacyAllowed: canWriteProjectTasks(delegateRole),
+              ...(lockForWrite ? { entryPoint: "worker" as const } : {}),
+            },
+          )
+        : null;
     const authorized = !!(
       task &&
       resolved &&
@@ -247,6 +266,7 @@ export function createAutomationUseCases(
       delegateUser &&
       delegateUser.disabledAt === null &&
       delegateAuthz?.allowed &&
+      (!hasCreateNote || noteWriteAuthz?.allowed) &&
       (await visibleFilters(repos, resolved.project, p.definition)) &&
       (await allowedValue(repos, resolved.project, field, value)) &&
       (await validExtraActions(

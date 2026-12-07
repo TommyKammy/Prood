@@ -238,6 +238,7 @@ export function createApp(deps: AppDeps): Hono {
             ...(deps.attachmentMaxBytes !== undefined
               ? { maxBytes: deps.attachmentMaxBytes }
               : {}),
+            ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
           })
         : null;
     const workflowApprovalUseCases =
