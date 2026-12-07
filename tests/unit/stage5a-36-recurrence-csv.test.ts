@@ -293,9 +293,61 @@ describe("Stage 5A PR 36 Domain: CSV Export Formula Defense & Strict Import Pars
 
     expect(parseTasksCsv('title\n"unterminated')).toMatchObject({ ok: false });
     expect(parseTasksCsv("unknown_col\nhello")).toMatchObject({ ok: false });
+    // Milestone progress allows 0..100 uniformly across domain, API, templates, and CSV
     expect(
       parseTasksCsv("title,task_kind,progress\nM1,milestone,50"),
+    ).toMatchObject({
+      ok: true,
+      rows: [{ title: "M1", taskKind: "milestone", progress: 50 }],
+    });
+    expect(
+      parseTasksCsv("title,task_kind,progress\nM1,milestone,101"),
     ).toMatchObject({ ok: false });
+    // Exported read-only columns (issue_key, assignee, completed_at, created_at) round-trip cleanly
+    const roundTripped = parseTasksCsv(
+      serializeTasksCsv([
+        {
+          issueKey: "PRJ-7",
+          title: "Round-trip Task",
+          description: "Notes",
+          status: "To Do",
+          section: "Backlog",
+          taskKind: "milestone",
+          progress: 50,
+          assignee: "Alice",
+          startOn: "2026-04-01",
+          dueOn: "2026-04-05",
+          completedAt: null,
+          createdAt: "2026-04-01T00:00:00.000Z",
+        },
+      ]),
+    );
+    expect(roundTripped).toMatchObject({
+      ok: true,
+      rows: [
+        {
+          rowNumber: 2,
+          title: "Round-trip Task",
+          description: "Notes",
+          statusName: "To Do",
+          sectionName: "Backlog",
+          taskKind: "milestone",
+          progress: 50,
+          startOn: "2026-04-01",
+          dueOn: "2026-04-05",
+        },
+      ],
+    });
+    // Exactly 500 rows with a trailing CRLF newline succeeds cleanly
+    const maxRowsWithTrailingNewline = [
+      "title",
+      ...Array.from({ length: CSV_IMPORT_MAX_ROWS }, (_, i) => `Task ${i}`),
+    ].join("\r\n") + "\r\n";
+    const parsedMax = parseTasksCsv(maxRowsWithTrailingNewline);
+    expect(parsedMax.ok).toBe(true);
+    if (parsedMax.ok) {
+      expect(parsedMax.rows).toHaveLength(CSV_IMPORT_MAX_ROWS);
+    }
     expect(
       parseTasksCsv("title,start_on,due_on\nT1,2026-05-10,2026-05-01"),
     ).toMatchObject({ ok: false });

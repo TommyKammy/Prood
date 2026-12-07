@@ -17,6 +17,7 @@ import { createCopyControl } from "./clipboard.js";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 import { isImeComposing } from "./ime.js";
+import { canWriteProject } from "./project-permissions.js";
 import {
   loadProjectMembersCached,
   peekProjectMembersCached,
@@ -90,7 +91,7 @@ function appendInlineAssigneeSelectOptions(
 export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const { project, tasks, i18n } = opts;
   const { t, formatTaskCount } = i18n;
-  const canWrite = project.myRole !== "viewer";
+  const canWrite = canWriteProject(project);
   const sections = opts.sections ?? [];
   const state = getListState(project, tasks);
   const sectionIdSet = new Set(sections.map((sec) => sec.id));
@@ -138,7 +139,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   };
 
   const runMutation: RunListMutation = (action, refreshAfter = true) => {
-    if (project.myRole === "viewer" || !isListStateCurrent(state)) {
+    if (!canWriteProject(project) || !isListStateCurrent(state)) {
       return Promise.resolve(false);
     }
     if (state.pendingMutations === 0) {
@@ -177,6 +178,16 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const titleRow = el(
     "div",
     { cls: "prood-view-title-row" },
+    project.icon
+      ? el("span", {
+          cls: "prood-project-icon",
+          attrs: {
+            "aria-hidden": "true",
+            "data-project-header-icon": true,
+          },
+          text: project.icon,
+        })
+      : null,
     el("h1", { cls: "prood-view-title", text: project.name }),
     el("span", {
       cls: "prood-badge",
@@ -231,7 +242,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const toolbar = buildListToolbar({
     state,
     project: opts.project,
-    canWrite: opts.project.myRole !== "viewer",
+    canWrite,
     layout,
     hiddenColumns,
     t,

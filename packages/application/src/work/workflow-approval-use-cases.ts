@@ -106,7 +106,18 @@ import {
   resolveTaskEffectiveProject,
 } from "../work-helpers.js";
 import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
-import { fail, type WorkUseCaseResult } from "./shared.js";
+import {
+  createWorkRuntime,
+  fail,
+  RebalanceRequiredRetryError,
+  type WorkUseCaseResult,
+} from "./shared.js";
+import { createIssueKeyHelpers } from "./issue-keys-use-cases.js";
+import { createTaskUseCases } from "./tasks-use-cases.js";
+import {
+  createRecurrenceUseCases,
+  type TriggerTaskRecurrenceOnCompleteFn,
+} from "./recurrence-use-cases.js";
 
 export const DEFAULT_APPROVAL_STEP_IDS = ["manager", "reviewer"] as const;
 export const APPROVAL_DECISION_EVENT_TYPE = "approval.decision.committed";
@@ -622,6 +633,27 @@ function parseDecisionEventFromPayload(
 export function createWorkflowApprovalUseCases(
   deps: WorkflowApprovalUseCasesDeps,
 ) {
+  const workRuntime = createWorkRuntime({
+    uow: deps.uow,
+    idGenerator: deps.idGenerator,
+    clock: deps.clock,
+    realtimeHub: deps.realtimeHub,
+  });
+  const issueKeyHelpers = createIssueKeyHelpers(workRuntime);
+  const recurrenceHooks: {
+    onTaskCompletedInTx?: TriggerTaskRecurrenceOnCompleteFn;
+  } = {};
+  const { createTaskInTx } = createTaskUseCases(
+    workRuntime,
+    issueKeyHelpers,
+    recurrenceHooks,
+  );
+  const { triggerTaskRecurrenceOnCompleteInTx } = createRecurrenceUseCases(
+    workRuntime,
+    createTaskInTx,
+  );
+  recurrenceHooks.onTaskCompletedInTx = triggerTaskRecurrenceOnCompleteInTx;
+
   const allowMultiApproval = deps.allowMultiApproval ?? true;
   const allowedSteps = new Set<string>(
     deps.allowedStepIds ?? DEFAULT_APPROVAL_STEP_IDS,
@@ -1253,7 +1285,10 @@ export function createWorkflowApprovalUseCases(
 
           const fingerprint = canonicalApprovalCreateFingerprint(request);
 
-          for (let attempt = 0; attempt < 3; attempt += 1) {
+          const rebalancedKeys = new Set<string>();
+          let idempotencyRetries = 0;
+          const maxAttempts = 5 + MAX_AGENT_CHANGE_SET_SIZE;
+          for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
             try {
               return await runMutatingTx<
                 Awaited<ReturnType<WorkflowApprovalPort["create"]>>
@@ -1529,7 +1564,22 @@ export function createWorkflowApprovalUseCases(
                 };
               });
             } catch (error) {
-              if (isUniqueViolationError(error) && attempt < 2) {
+              if (error instanceof RebalanceRequiredRetryError) {
+                const key = `${error.projectId}:${error.parentTaskId ?? "root"}`;
+                if (
+                  !rebalancedKeys.has(key) &&
+                  rebalancedKeys.size < MAX_AGENT_CHANGE_SET_SIZE
+                ) {
+                  rebalancedKeys.add(key);
+                  await workRuntime.rebalanceSiblingsInOwnTx(
+                    error.projectId,
+                    error.parentTaskId,
+                  );
+                  continue;
+                }
+              }
+              if (isUniqueViolationError(error) && idempotencyRetries < 2) {
+                idempotencyRetries += 1;
                 continue;
               }
               throw error;
@@ -3474,7 +3524,10 @@ export function createWorkflowApprovalUseCases(
             canonicalizeJson(command.input),
           ]);
 
-          for (let attempt = 0; attempt < 3; attempt += 1) {
+          const rebalancedKeys = new Set<string>();
+          let idempotencyRetries = 0;
+          const maxAttempts = 5 + MAX_AGENT_CHANGE_SET_SIZE;
+          for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
             try {
               return await runMutatingTx<DraflowHostCommandOutcome>(
                 async (repos, notifyWorkspace) => {
@@ -3606,6 +3659,26 @@ export function createWorkflowApprovalUseCases(
                           });
                         }
                       }
+                      const doneLockProjectIds = new Set<ProjectId>();
+                      for (const change of changeRows) {
+                        if (
+                          change.hasStatusChange &&
+                          change.requestedStatusId !== null
+                        ) {
+                          const reqStatus = await repos.statuses.findById(
+                            change.requestedStatusId,
+                          );
+                          if (reqStatus?.category === "done") {
+                            doneLockProjectIds.add(reqStatus.projectId);
+                          }
+                        }
+                      }
+                      for (const pid of Array.from(doneLockProjectIds).sort(
+                        (a, b) => (a < b ? -1 : a > b ? 1 : 0),
+                      )) {
+                        await repos.projects.lockForTaskWrite(pid);
+                      }
+
                       const taskIdsSorted = changeRows
                         .map((c) => c.taskId)
                         .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -3616,6 +3689,12 @@ export function createWorkflowApprovalUseCases(
                         >
                       >();
                       const projectMap = new Map<TaskPublicId, ProjectId>();
+                      const effectiveProjectMap = new Map<
+                        TaskPublicId,
+                        NonNullable<
+                          Awaited<ReturnType<typeof resolveTaskEffectiveProject>>
+                        >["project"]
+                      >();
                       for (const tid of taskIdsSorted) {
                         const targetTask = await repos.tasks.findById(tid, true);
                         if (
@@ -3654,6 +3733,7 @@ export function createWorkflowApprovalUseCases(
                         }
                         taskMap.set(tid, targetTask);
                         projectMap.set(tid, resolved.project.id);
+                        effectiveProjectMap.set(tid, resolved.project);
                       }
 
                       if (operation.state === "committed") {
@@ -3868,6 +3948,45 @@ export function createWorkflowApprovalUseCases(
                             occurredAt: nowIso,
                           });
                           await routeTaskEvent(repos, taskUpdatedEvent);
+                        }
+                        if (
+                          change.hasStatusChange &&
+                          beforeTask.deletedAt === null &&
+                          updatedTask.deletedAt === null &&
+                          beforeTask.completedAt === null &&
+                          updatedTask.statusId !== null &&
+                          updatedTask.statusId !== beforeTask.statusId
+                        ) {
+                          const nextStatus = await repos.statuses.findById(
+                            updatedTask.statusId,
+                          );
+                          if (nextStatus?.category === "done") {
+                            const prevStatus =
+                              beforeTask.statusId !== null
+                                ? await repos.statuses.findById(
+                                    beforeTask.statusId,
+                                  )
+                                : null;
+                            if (prevStatus?.category !== "done") {
+                              const effProj = effectiveProjectMap.get(change.taskId)!;
+                              const didRebalance =
+                                rebalancedKeys.has(
+                                  `${effProj.id}:${updatedTask.parentTaskId ?? "root"}`,
+                                ) || rebalancedKeys.has(`${effProj.id}:root`);
+                              await triggerTaskRecurrenceOnCompleteInTx(
+                                repos,
+                                {
+                                  userId: actorUserId,
+                                  actorType: "user",
+                                  channel: "system",
+                                },
+                                effProj,
+                                updatedTask,
+                                nowIso,
+                                didRebalance,
+                              );
+                            }
+                          }
                         }
                         await repos.outbox.append({
                           id: deps.idGenerator.next("out"),
@@ -4330,7 +4449,22 @@ export function createWorkflowApprovalUseCases(
                 },
               );
             } catch (error) {
-              if (isUniqueViolationError(error) && attempt < 2) {
+              if (error instanceof RebalanceRequiredRetryError) {
+                const key = `${error.projectId}:${error.parentTaskId ?? "root"}`;
+                if (
+                  !rebalancedKeys.has(key) &&
+                  rebalancedKeys.size < MAX_AGENT_CHANGE_SET_SIZE
+                ) {
+                  rebalancedKeys.add(key);
+                  await workRuntime.rebalanceSiblingsInOwnTx(
+                    error.projectId,
+                    error.parentTaskId,
+                  );
+                  continue;
+                }
+              }
+              if (isUniqueViolationError(error) && idempotencyRetries < 2) {
+                idempotencyRetries += 1;
                 continue;
               }
               throw error;

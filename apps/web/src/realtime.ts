@@ -397,11 +397,27 @@ function dispatchAutomationRefresh(): void {
   }
 }
 
+function dispatchTemplatesRefresh(): void {
+  if (typeof window !== "undefined") {
+    const EventCtor = window.Event ?? Event;
+    window.dispatchEvent(new EventCtor("prood:templates-refresh"));
+  }
+}
+
+function isTargetedDomainEvent(eventType: string): boolean {
+  return (
+    eventType.startsWith("task_recurrence.") ||
+    eventType.startsWith("task_template.") ||
+    eventType.startsWith("project_template.")
+  );
+}
+
 const WORKBENCH_REFRESH_EVENTS = new Set([
   "task.restored",
   "task.purged",
   "task.moved",
   "task.started",
+  "task.csv_imported",
   "note.restored",
   "note.purged",
   "note.deleted",
@@ -413,6 +429,9 @@ const WORKBENCH_REFRESH_EVENTS = new Set([
 ]);
 
 function shouldRefreshWorkbench(eventType: string): boolean {
+  if (isTargetedDomainEvent(eventType)) {
+    return false;
+  }
   return (
     eventType.startsWith("inbox.") ||
     eventType.startsWith("task.approval.") ||
@@ -442,6 +461,9 @@ export function shouldRefreshAutomation(eventType: string): boolean {
 }
 
 function shouldRefreshTimelineDependencies(eventType: string): boolean {
+  if (isTargetedDomainEvent(eventType)) {
+    return false;
+  }
   return (
     eventType === "task.dependency.created" ||
     eventType === "task.dependency.deleted" ||
@@ -449,6 +471,7 @@ function shouldRefreshTimelineDependencies(eventType: string): boolean {
     eventType === "task.removed" ||
     eventType === "task.moved" ||
     eventType === "task.restored" ||
+    eventType === "task.csv_imported" ||
     (eventType.indexOf("task.") !== 0 && eventType.indexOf("note.") !== 0)
   );
 }
@@ -474,6 +497,17 @@ export function createShellRealtimeController(
       }
       if (ev.eventType.startsWith("user.preferences.")) {
         dispatchPreferencesRefresh();
+        return;
+      }
+      if (
+        ev.eventType.startsWith("task_template.") ||
+        ev.eventType.startsWith("project_template.")
+      ) {
+        dispatchTemplatesRefresh();
+        return;
+      }
+      if (ev.eventType.startsWith("task_recurrence.")) {
+        host.onTaskChange?.(ev);
         return;
       }
       if (shouldRefreshWorkbench(ev.eventType)) {

@@ -611,7 +611,9 @@ export function createScheduleView(
           bar.append(fill);
         }
         if (isMilestone) {
-          bar.append(el("span", "prood-timeline-milestone-diamond"));
+          const diamond = el("span", "prood-timeline-milestone-diamond");
+          diamond.setAttribute("aria-hidden", "true");
+          bar.append(diamond);
         }
         const textSpan = el("span", "prood-timeline-bar-label", label);
         bar.append(textSpan);

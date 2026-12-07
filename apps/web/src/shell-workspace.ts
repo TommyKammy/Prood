@@ -111,6 +111,7 @@ import type { renderTaskListView } from "./task-list.js";
 import { invalidateProjectMembersCache, listProjectSections } from "./task-api.js";
 import type { TaskPaneController } from "./task-pane.js";
 import { DEFAULT_THEME, getTheme, setTheme, toggleTheme } from "./theme.js";
+import { canWriteProject } from "./project-permissions.js";
 import type { renderTimelineView } from "./timeline-view.js";
 import {
   type AuthoritySnapshot,
@@ -260,9 +261,12 @@ export class ShellWorkspaceRuntime {
   private deleteProjectConfirmArmed = false;
   private favorites: UserFavoriteItemDto[] = [];
   private recents: UserRecentItemDto[] = [];
+  private readonly togglingFavorites = new Set<string>();
   private lastRecordedRecentProjectId: ProjectId | null = null;
   private archivedProjects: ProjectDto[] = [];
   private showArchivedProjects = false;
+  private restoringProject = false;
+  private restoreProjectError = "";
   private taskTemplates: TaskTemplateDto[] = [];
   private projectTemplates: ProjectTemplateDto[] = [];
   private selectedTaskTemplateId: TaskTemplateId | "" = "";
@@ -369,6 +373,8 @@ export class ShellWorkspaceRuntime {
           Boolean(this.activeProjectId) &&
           (this.activeView === "list" ||
             this.activeView === "board" ||
+            (event.eventType === "task.csv_imported" &&
+              isScheduleView(this.activeView)) ||
             (isSectionDeleted && isScheduleView(this.activeView)));
 
         if (isSectionEvent) {
@@ -449,6 +455,18 @@ export class ShellWorkspaceRuntime {
     window.addEventListener(
       "prood:preferences-refresh",
       () => void this.refreshUiPreferences(),
+      { signal: controller.signal },
+    );
+    window.addEventListener(
+      "prood:templates-refresh",
+      () => {
+        if (this.activeWorkspaceId) {
+          void this.refreshTemplates(
+            this.activeWorkspaceId,
+            this.activeProjectId,
+          );
+        }
+      },
       { signal: controller.signal },
     );
     // The host-provided signal owns the element lifecycle; the local controller
@@ -1193,9 +1211,7 @@ export class ShellWorkspaceRuntime {
               tasks: this.tasks,
               sections: this.sections,
               workspaceTimezone: this.workspaceSettings?.timezone ?? "UTC",
-              canWrite:
-                activeProject.myRole === "admin" ||
-                activeProject.myRole === "member",
+              canWrite: canWriteProject(activeProject),
               i18n: this.host.i18n,
               filters: this.taskFilters,
               onFiltersChange: (filters) => this.setTaskFilters(filters),
@@ -1249,8 +1265,7 @@ export class ShellWorkspaceRuntime {
             (membership) => membership.workspaceId === wsId,
           )?.role ?? "viewer";
         const canWrite = activeProject
-          ? activeProject.myRole === "admin" ||
-            activeProject.myRole === "member"
+          ? canWriteProject(activeProject)
           : wsRole === "admin" || wsRole === "member";
         if (wsId && !this.renderKnowledgeFn) {
           void this.ensureKnowledge();
@@ -1380,7 +1395,7 @@ export class ShellWorkspaceRuntime {
       tabs: this.viewTabs.filter((tab) => tab.projectId === project.id),
       activeView: isProjectView(this.activeView) ? this.activeView : "list",
       activeCustomTabId: this.activeCustomViewTabId,
-      canManage: project.myRole !== "viewer",
+      canManage: canWriteProject(project),
       loading: this.viewTabsLoading,
       error: this.viewTabsError,
       formOpen: this.viewTabFormOpen,
@@ -1582,6 +1597,8 @@ export class ShellWorkspaceRuntime {
       onToggleArchivedProjects: () => void this.handleToggleArchivedProjects(),
       onRestoreArchivedProject: (projectId) =>
         void this.handleRestoreProject(projectId),
+      restoringProject: this.restoringProject,
+      restoreProjectError: this.restoreProjectError,
       projectTemplates: this.projectTemplates,
       selectedProjectTemplateId: this.newProjectTemplateId,
       onProjectTemplateChange: (tplId) => {
@@ -2033,7 +2050,7 @@ export class ShellWorkspaceRuntime {
         return sorted;
       },
       i18n: this.host.i18n,
-      canWrite: project.myRole !== "viewer",
+      canWrite: canWriteProject(project),
       currentUserId: this.host.sessionProfile?.user.id ?? null,
       isWorkspaceAdmin:
         this.host.sessionProfile?.memberships.find(
@@ -2589,6 +2606,27 @@ export class ShellWorkspaceRuntime {
     this.resetNewProjectDraft();
     this.resetDevSettingsDrafts();
     this.taskTitleDraft = "";
+    this.taskKindDraft = "task";
+    this.taskTemplateNameDraft = "";
+    this.taskTemplateTitleDraft = "";
+    this.projectTemplateNameDraft = "";
+    this.selectedTaskTemplateId = "";
+    this.templateNotice = "";
+    this.templateError = "";
+    this.projEditDirty = false;
+    this.projEditDraft = {
+      name: "",
+      description: "",
+      color: "",
+      icon: "",
+      visibility: "workspace",
+      projectStatus: "",
+    };
+    this.cloneIncludeTasks = false;
+    this.deleteProjectConfirmArmed = false;
+    this.restoringProject = false;
+    this.restoreProjectError = "";
+    this.togglingFavorites.clear();
     this.viewTabFormOpen = false;
     this.viewTabNameDraft = "";
     this.renamingViewTabId = null;
@@ -3196,6 +3234,7 @@ export class ShellWorkspaceRuntime {
   private async selectWorkspace(workspaceId: WorkspaceId): Promise<void> {
     if (workspaceId === this.activeWorkspaceId) return;
     if (this.taskPane?.hasUnsavedChanges()) {
+      this.liveNotice = this.host.i18n.t("taskPane.unsavedBlocked");
       this.render();
       return;
     }
@@ -3259,7 +3298,11 @@ export class ShellWorkspaceRuntime {
     customViewTabId: ProjectViewTabId | null = null,
   ): Promise<void> {
     if (projectId !== this.activeProjectId) {
-      if (this.taskPane?.hasUnsavedChanges()) return;
+      if (this.taskPane?.hasUnsavedChanges()) {
+        this.liveNotice = this.host.i18n.t("taskPane.unsavedBlocked");
+        this.render();
+        return;
+      }
       this.resetProjectScopedState({
         switchToList,
         preserveHighlight,
@@ -3992,24 +4035,35 @@ export class ShellWorkspaceRuntime {
   ): Promise<void> {
     const workspaceId = this.activeWorkspaceId;
     if (!workspaceId) return;
+    const inflightKey = `${targetType}:${targetId}`;
+    if (this.togglingFavorites.has(inflightKey)) return;
+    this.togglingFavorites.add(inflightKey);
     const token = this.guard.capture("workspaceData", "workspace");
-    const res = currentlyFavorited
-      ? await removeUserFavorite(workspaceId, targetType, targetId)
-      : await addUserFavorite(workspaceId, { targetType, targetId });
-    if (
-      !this.guard.isCurrent(token) ||
-      this.activeWorkspaceId !== workspaceId ||
-      !res.ok
-    ) {
-      return;
+    try {
+      const res = currentlyFavorited
+        ? await removeUserFavorite(workspaceId, targetType, targetId)
+        : await addUserFavorite(workspaceId, { targetType, targetId });
+      if (
+        !this.guard.isCurrent(token) ||
+        this.activeWorkspaceId !== workspaceId ||
+        !res.ok
+      ) {
+        return;
+      }
+      await this.refreshUserNavigation(workspaceId);
+    } finally {
+      this.togglingFavorites.delete(inflightKey);
     }
-    await this.refreshUserNavigation(workspaceId);
   }
 
   private async handleOpenNavigationItem(
     item: Pick<UserFavoriteItemDto, "targetType" | "targetId" | "projectId">,
   ): Promise<void> {
-    if (this.taskPane?.hasUnsavedChanges()) return;
+    if (this.taskPane?.hasUnsavedChanges()) {
+      this.liveNotice = this.host.i18n.t("taskPane.unsavedBlocked");
+      this.render();
+      return;
+    }
     if (item.targetType === "project") {
       await this.selectProject(item.projectId, true);
       return;
@@ -4033,6 +4087,7 @@ export class ShellWorkspaceRuntime {
 
   private async handleToggleArchivedProjects(): Promise<void> {
     this.showArchivedProjects = !this.showArchivedProjects;
+    this.restoreProjectError = "";
     this.render();
     if (this.showArchivedProjects && this.activeWorkspaceId) {
       await this.refreshArchivedProjects(this.activeWorkspaceId);
@@ -4141,12 +4196,14 @@ export class ShellWorkspaceRuntime {
   private async handleArchiveActiveProject(): Promise<void> {
     const workspaceId = this.activeWorkspaceId;
     const project = this.projects.find((p) => p.id === this.activeProjectId);
-    if (
-      !workspaceId ||
-      !project ||
-      this.savingProjectSettings ||
-      this.taskPane?.hasUnsavedChanges()
-    ) {
+    if (!workspaceId || !project || this.savingProjectSettings) {
+      return;
+    }
+    if (this.taskPane?.hasUnsavedChanges()) {
+      const msg = this.host.i18n.t("taskPane.unsavedBlocked");
+      this.projectSettingsError = msg;
+      this.liveNotice = msg;
+      this.render();
       return;
     }
     const token = this.guard.begin("projectSettingsSave", "authority");
@@ -4182,9 +4239,13 @@ export class ShellWorkspaceRuntime {
 
   private async handleRestoreProject(projectId: ProjectId): Promise<void> {
     const workspaceId = this.activeWorkspaceId;
-    if (!workspaceId || this.savingProjectSettings) return;
+    if (!workspaceId || this.savingProjectSettings || this.restoringProject) {
+      return;
+    }
     const token = this.guard.begin("projectSettingsSave", "workspaceAuthority");
     this.savingProjectSettings = true;
+    this.restoringProject = true;
+    this.restoreProjectError = "";
     this.clearFeedback();
     this.render();
 
@@ -4193,14 +4254,15 @@ export class ShellWorkspaceRuntime {
       !this.guard.isCurrent(token) ||
       this.activeWorkspaceId !== workspaceId
     ) {
+      this.restoringProject = false;
       return;
     }
     this.savingProjectSettings = false;
+    this.restoringProject = false;
     if (!res.ok) {
-      this.projectSettingsError = translateApiError(
-        this.host.i18n,
-        res.messageKey,
-      );
+      const msg = translateApiError(this.host.i18n, res.messageKey);
+      this.projectSettingsError = msg;
+      this.restoreProjectError = msg;
       this.render();
       return;
     }
@@ -4217,12 +4279,14 @@ export class ShellWorkspaceRuntime {
   private async handleDeleteActiveProject(): Promise<void> {
     const workspaceId = this.activeWorkspaceId;
     const project = this.projects.find((p) => p.id === this.activeProjectId);
-    if (
-      !workspaceId ||
-      !project ||
-      this.savingProjectSettings ||
-      this.taskPane?.hasUnsavedChanges()
-    ) {
+    if (!workspaceId || !project || this.savingProjectSettings) {
+      return;
+    }
+    if (this.taskPane?.hasUnsavedChanges()) {
+      const msg = this.host.i18n.t("taskPane.unsavedBlocked");
+      this.projectSettingsError = msg;
+      this.liveNotice = msg;
+      this.render();
       return;
     }
     const token = this.guard.begin("projectSettingsSave", "authority");
@@ -4542,7 +4606,7 @@ export class ShellWorkspaceRuntime {
 
         const project = this.projects.find((item) => item.id === projectId);
         const tab = this.viewTabs.find((item) => item.id === nextTabId);
-        if (!project || project.myRole === "viewer" || !tab) continue;
+        if (!project || !canWriteProject(project) || !tab) continue;
 
         this.inFlightLayoutSave = {
           tabId: nextTabId,

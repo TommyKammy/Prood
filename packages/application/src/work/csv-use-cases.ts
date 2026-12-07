@@ -105,13 +105,16 @@ function toCsvExportJobDto(record: CsvExportJobRecord): CsvExportJobDto {
 
 function indexByCaseAwareName<T extends { name: string }>(
   items: readonly T[],
-): { exact: Map<string, T>; ci: Map<string, T[]> } {
-  const exact = new Map<string, T>();
+): { exact: Map<string, T[]>; ci: Map<string, T[]> } {
+  const exact = new Map<string, T[]>();
   const ci = new Map<string, T[]>();
   for (const item of items) {
     const trimmed = item.name.trim();
-    if (!exact.has(trimmed)) {
-      exact.set(trimmed, item);
+    const exactBucket = exact.get(trimmed);
+    if (exactBucket) {
+      exactBucket.push(item);
+    } else {
+      exact.set(trimmed, [item]);
     }
     const lower = trimmed.toLowerCase();
     const bucket = ci.get(lower);
@@ -126,15 +129,25 @@ function indexByCaseAwareName<T extends { name: string }>(
 
 function resolveUniqueByName<T extends { name: string }>(
   rawName: string,
-  index: { exact: Map<string, T>; ci: Map<string, T[]> },
+  index: { exact: Map<string, T[]>; ci: Map<string, T[]> },
   kindLabel: string,
   row: number,
   field: string,
 ): { ok: true; match: T } | { ok: false; error: CsvImportRowError } {
   const trimmed = rawName.trim();
-  const exactMatch = index.exact.get(trimmed);
-  if (exactMatch) {
-    return { ok: true, match: exactMatch };
+  const exactMatches = index.exact.get(trimmed) ?? [];
+  if (exactMatches.length === 1) {
+    return { ok: true, match: exactMatches[0]! };
+  }
+  if (exactMatches.length > 1) {
+    return {
+      ok: false,
+      error: {
+        row,
+        field,
+        message: `Ambiguous ${kindLabel}: ${rawName}`,
+      },
+    };
   }
   const candidates = index.ci.get(trimmed.toLowerCase()) ?? [];
   if (candidates.length === 1) {

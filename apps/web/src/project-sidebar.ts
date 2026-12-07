@@ -80,6 +80,8 @@ export interface ProjectSidebarOptions {
   onOpenRecent?: (item: UserRecentItemDto) => void;
   onToggleArchivedProjects?: () => void;
   onRestoreArchivedProject?: (projectId: ProjectId) => void;
+  restoringProject?: boolean;
+  restoreProjectError?: string;
   projectTemplates?: import("@prood/contracts").ProjectTemplateDto[];
   selectedProjectTemplateId?: import("@prood/domain").ProjectTemplateId | "";
   onProjectTemplateChange?: NewProjectFormOptions["onTemplateChange"];
@@ -207,7 +209,10 @@ export function renderProjectSidebar(
                 fav.color
                   ? el("span", {
                       cls: "prood-project-color-dot",
-                      attrs: { "data-project-color": fav.color },
+                      attrs: {
+                        "data-project-color": fav.color,
+                        "aria-hidden": "true",
+                      },
                     })
                   : null,
                 el("span", {
@@ -257,7 +262,10 @@ export function renderProjectSidebar(
                 rec.color
                   ? el("span", {
                       cls: "prood-project-color-dot",
-                      attrs: { "data-project-color": rec.color },
+                      attrs: {
+                        "data-project-color": rec.color,
+                        "aria-hidden": "true",
+                      },
                     })
                   : null,
                 el("span", {
@@ -311,7 +319,20 @@ export function renderProjectSidebar(
               proj.color
                 ? el("span", {
                     cls: "prood-project-color-dot",
-                    attrs: { "data-project-color": proj.color },
+                    attrs: {
+                      "data-project-color": proj.color,
+                      "aria-hidden": "true",
+                    },
+                  })
+                : null,
+              proj.icon
+                ? el("span", {
+                    cls: "prood-project-icon",
+                    attrs: {
+                      "aria-hidden": "true",
+                      "data-project-icon": proj.id,
+                    },
+                    text: proj.icon,
                   })
                 : null,
               el("span", { cls: "prood-project-name", text: proj.name }),
@@ -385,6 +406,18 @@ export function renderProjectSidebar(
           on: { click: () => opts.onToggleArchivedProjects?.() },
         }),
         showArchived
+          ? opts.restoreProjectError
+            ? el("p", {
+                cls: "prood-auth-feedback",
+                attrs: {
+                  role: "alert",
+                  "data-restore-project-error": true,
+                },
+                text: opts.restoreProjectError,
+              })
+            : null
+          : null,
+        showArchived
           ? archivedList.length === 0
             ? el("p", { cls: "prood-count", text: t("project.empty") })
             : el(
@@ -407,6 +440,7 @@ export function renderProjectSidebar(
                       ? el("button", {
                           type: "button",
                           cls: "prood-btn-secondary prood-btn-compact",
+                          disabled: opts.restoringProject === true,
                           attrs: { "data-restore-project": proj.id },
                           text: t("sidebar.restoreProject"),
                           on: {

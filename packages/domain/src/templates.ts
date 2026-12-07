@@ -288,7 +288,7 @@ export function validateProjectTemplatePayload(
     return { ok: false };
   }
   const kind = raw.kind === undefined ? "general" : raw.kind;
-  if (kind !== "general" && kind !== "development") {
+  if (kind !== "general") {
     return { ok: false };
   }
   const visibility = raw.visibility === undefined ? "workspace" : raw.visibility;

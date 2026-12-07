@@ -16,6 +16,7 @@ import type {
 import type { TaskFilterState } from "../api.js";
 import { el } from "../dom.js";
 import type { I18nInstance, MessageKey } from "../i18n/messages.js";
+import { canWriteProject } from "../project-permissions.js";
 
 export interface TaskListViewOptions {
   project: ProjectDto;
@@ -137,21 +138,22 @@ export function getListState(
   project: ProjectDto,
   tasks: readonly TaskDto[],
 ): ListViewLocalState {
-  const transitionedToViewer =
+  const canWrite = canWriteProject(project);
+  const transitionedToReadOnly =
     activeListState !== null &&
     activeListState.role !== "viewer" &&
-    project.myRole === "viewer";
+    !canWrite;
   if (
     !activeListState ||
     activeListState.projectId !== project.id ||
-    transitionedToViewer
+    transitionedToReadOnly
   ) {
     activeListState?.columnsMenuCleanup?.();
     listGenerationCounter += 1;
     activeListState = {
       generation: listGenerationCounter,
       projectId: project.id,
-      role: project.myRole,
+      role: canWrite ? project.myRole : "viewer",
       selectedTaskIds: new Set(),
       collapsedGroups: new Set(),
       collapsedParents: new Set(),
@@ -185,7 +187,7 @@ export function getListState(
       rerenderLatest: null,
     };
   } else {
-    activeListState.role = project.myRole;
+    activeListState.role = canWrite ? project.myRole : "viewer";
   }
 
   const taskIdSet = new Set(tasks.map((task) => task.id));
@@ -210,7 +212,7 @@ export function getListState(
       Math.max(activeListState.latestTaskVersions.get(task.id) ?? 0, task.version),
     );
   }
-  if (project.myRole === "viewer") {
+  if (!canWrite) {
     activeListState.selectedTaskIds.clear();
     activeListState.editingTitleTaskId = null;
     activeListState.editingStatusTaskId = null;
@@ -312,6 +314,8 @@ export function milestoneBadge(
   return el("span", {
     cls: "prood-milestone-badge",
     attrs: {
+      role: "img",
+      "aria-label": t("task.kind.milestone"),
       "data-task-kind-badge": "milestone",
       title: t("task.kind.milestone"),
     },
@@ -331,7 +335,13 @@ export function renderTaskProgressBar(
     "div",
     {
       cls: extraCls ? `prood-progress-wrap ${extraCls}` : "prood-progress-wrap",
-      attrs: { "data-task-progress": String(clamped) },
+      attrs: {
+        role: "progressbar",
+        "aria-valuenow": String(clamped),
+        "aria-valuemin": "0",
+        "aria-valuemax": "100",
+        "data-task-progress": String(clamped),
+      },
     },
     el("div", { cls: "prood-progress-track" }, fill),
     el("span", { cls: "prood-progress-label", text: `${clamped}%` }),

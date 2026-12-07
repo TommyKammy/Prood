@@ -135,7 +135,11 @@ export function buildListToolbar(params: {
             : [];
           const firstDetail = detailErrors[0];
           const reason = firstDetail?.message
-            ? `row ${firstDetail.row ?? 1} (${firstDetail.field ?? "csv"}): ${firstDetail.message}`
+            ? t("list.csv.rowError", {
+                row: firstDetail.row ?? 1,
+                field: firstDetail.field ?? "csv",
+                message: firstDetail.message,
+              })
             : t(res.messageKey as MessageKey);
           state.csvError = t("list.csv.importError", { message: reason });
           rerenderNow();

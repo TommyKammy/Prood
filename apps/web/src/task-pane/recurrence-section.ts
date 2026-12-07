@@ -12,15 +12,7 @@ import {
 } from "../task-api.js";
 import type { TaskPaneSectionHost } from "./types.js";
 
-const WEEKDAY_LABELS: ReadonlyArray<readonly [number, string]> = [
-  [0, "Sun"],
-  [1, "Mon"],
-  [2, "Tue"],
-  [3, "Wed"],
-  [4, "Thu"],
-  [5, "Fri"],
-  [6, "Sat"],
-];
+const WEEKDAY_NUMBERS: readonly number[] = [0, 1, 2, 3, 4, 5, 6];
 
 /** Manages completion-triggered single-task recurrence rules inside the Task Pane. */
 export class TaskPaneRecurrenceSection {
@@ -28,7 +20,6 @@ export class TaskPaneRecurrenceSection {
   private loaded = false;
   private seq = 0;
   private saving = false;
-  private draftDirty = false;
   private error = "";
   private notice = "";
   private frequencyDraft: RecurrenceFrequency | "none" = "none";
@@ -41,6 +32,73 @@ export class TaskPaneRecurrenceSection {
   private enabledDraft = true;
 
   constructor(private readonly host: TaskPaneSectionHost) {}
+
+  private isDraftModified(): boolean {
+    const rule = this.recurrence;
+    if (!rule) {
+      return this.frequencyDraft !== "none";
+    }
+    if (this.frequencyDraft !== rule.frequency) {
+      return true;
+    }
+    if (this.intervalDraft !== rule.interval) {
+      return true;
+    }
+    if (this.endModeDraft !== rule.endMode) {
+      return true;
+    }
+    if (this.enabledDraft !== rule.enabled) {
+      return true;
+    }
+    if (this.frequencyDraft === "weekly") {
+      if (
+        this.daysOfWeekDraft.size !== rule.daysOfWeek.length ||
+        rule.daysOfWeek.some((d) => !this.daysOfWeekDraft.has(d))
+      ) {
+        return true;
+      }
+    }
+    if (this.frequencyDraft === "monthly") {
+      const savedDom = rule.dayOfMonth !== null ? String(rule.dayOfMonth) : "";
+      if (this.dayOfMonthDraft.trim() !== savedDom) {
+        return true;
+      }
+    }
+    if (this.endModeDraft === "until_date") {
+      if (this.endDateDraft.trim() !== (rule.endDate ?? "")) {
+        return true;
+      }
+    }
+    if (this.endModeDraft === "max_occurrences") {
+      const savedMax =
+        rule.maxOccurrences !== null ? String(rule.maxOccurrences) : "";
+      if (this.maxOccurrencesDraft.trim() !== savedMax) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private syncDiscardButton(): void {
+    if (typeof document === "undefined") return;
+    const btn = this.host.element.querySelector<HTMLButtonElement>(
+      "[data-recurrence-discard]",
+    );
+    if (!btn) return;
+    const canWrite = this.host.canWrite() && !this.host.isDeleted();
+    btn.hidden = !(canWrite && this.isDraftModified());
+  }
+
+  hasUnsavedChanges(): boolean {
+    return this.isDraftModified();
+  }
+
+  resetDraft(): void {
+    this.error = "";
+    this.notice = "";
+    this.syncDraftFromRule(this.recurrence);
+    this.render();
+  }
 
   private syncDraftFromRule(rule: TaskRecurrenceDto | null): void {
     if (!rule) {
@@ -76,8 +134,9 @@ export class TaskPaneRecurrenceSection {
       this.render();
       return;
     }
+    const wasModified = this.isDraftModified();
     this.recurrence = res.data.recurrence;
-    if (!this.draftDirty) {
+    if (!wasModified) {
       this.syncDraftFromRule(this.recurrence);
     }
     this.render();
@@ -133,7 +192,6 @@ export class TaskPaneRecurrenceSection {
       return;
     }
     this.recurrence = res.data.recurrence;
-    this.draftDirty = false;
     this.syncDraftFromRule(this.recurrence);
     this.notice = this.host.t("taskPane.recurrence.saved");
     this.render();
@@ -155,7 +213,6 @@ export class TaskPaneRecurrenceSection {
       return;
     }
     this.recurrence = null;
-    this.draftDirty = false;
     this.syncDraftFromRule(null);
     this.notice = this.host.t("taskPane.recurrence.removed");
     this.render();
@@ -200,7 +257,6 @@ export class TaskPaneRecurrenceSection {
         },
         on: {
           change: () => {
-            this.draftDirty = true;
             this.frequencyDraft = freqSelect.value as
               | RecurrenceFrequency
               | "none";
@@ -251,6 +307,17 @@ export class TaskPaneRecurrenceSection {
               text: t("taskPane.recurrence.remove"),
               on: { click: () => void this.handleDelete() },
             }),
+            el("button", {
+              type: "button",
+              cls: "prood-btn-secondary prood-btn-compact",
+              disabled: this.saving,
+              attrs: {
+                "data-recurrence-discard": true,
+                ...(this.isDraftModified() ? {} : { hidden: true }),
+              },
+              text: t("taskPane.discard"),
+              on: { click: () => this.resetDraft() },
+            }),
           ),
         );
       }
@@ -271,11 +338,11 @@ export class TaskPaneRecurrenceSection {
       },
       on: {
         input: () => {
-          this.draftDirty = true;
           const parsed = Number(intervalInput.value);
           if (Number.isFinite(parsed) && parsed >= 1) {
             this.intervalDraft = Math.trunc(parsed);
           }
+          this.syncDiscardButton();
         },
       },
     });
@@ -291,7 +358,6 @@ export class TaskPaneRecurrenceSection {
         },
         on: {
           change: () => {
-            this.draftDirty = true;
             this.endModeDraft = endModeSelect.value as RecurrenceEndMode;
             this.render();
           },
@@ -343,8 +409,8 @@ export class TaskPaneRecurrenceSection {
         },
         on: {
           input: () => {
-            this.draftDirty = true;
             this.dayOfMonthDraft = domInput.value;
+            this.syncDiscardButton();
           },
         },
       });
@@ -373,8 +439,8 @@ export class TaskPaneRecurrenceSection {
         },
         on: {
           input: () => {
-            this.draftDirty = true;
             this.endDateDraft = endDateInput.value;
+            this.syncDiscardButton();
           },
         },
       });
@@ -403,8 +469,8 @@ export class TaskPaneRecurrenceSection {
         },
         on: {
           input: () => {
-            this.draftDirty = true;
             this.maxOccurrencesDraft = maxOccInput.value;
+            this.syncDiscardButton();
           },
         },
       });
@@ -429,9 +495,13 @@ export class TaskPaneRecurrenceSection {
           "div",
           {
             cls: "prood-recurrence-days",
-            attrs: { "aria-label": t("taskPane.recurrence.daysOfWeek") },
+            attrs: {
+              role: "group",
+              "aria-label": t("taskPane.recurrence.daysOfWeek"),
+            },
           },
-          ...WEEKDAY_LABELS.map(([dayNum, label]) => {
+          ...WEEKDAY_NUMBERS.map((dayNum) => {
+            const label = t(`taskPane.recurrence.weekday.${dayNum}` as MessageKey);
             const cb = el("input", {
               type: "checkbox",
               checked: this.daysOfWeekDraft.has(dayNum),
@@ -439,12 +509,12 @@ export class TaskPaneRecurrenceSection {
               attrs: { "data-recurrence-day": String(dayNum) },
               on: {
                 change: () => {
-                  this.draftDirty = true;
                   if (cb.checked) {
                     this.daysOfWeekDraft.add(dayNum);
                   } else {
                     this.daysOfWeekDraft.delete(dayNum);
                   }
+                  this.syncDiscardButton();
                 },
               },
             });
@@ -466,8 +536,8 @@ export class TaskPaneRecurrenceSection {
       attrs: { "data-recurrence-enabled": true },
       on: {
         change: () => {
-          this.draftDirty = true;
           this.enabledDraft = enabledCheckbox.checked;
+          this.syncDiscardButton();
         },
       },
     });
@@ -501,6 +571,19 @@ export class TaskPaneRecurrenceSection {
                 ? t("taskPane.recurrence.saving")
                 : t("taskPane.recurrence.save"),
               on: { click: () => void this.handleSave() },
+            })
+          : null,
+        canWrite
+          ? el("button", {
+              type: "button",
+              cls: "prood-btn-secondary prood-btn-compact",
+              disabled: this.saving,
+              attrs: {
+                "data-recurrence-discard": true,
+                ...(this.isDraftModified() ? {} : { hidden: true }),
+              },
+              text: t("taskPane.discard"),
+              on: { click: () => this.resetDraft() },
             })
           : null,
         canWrite && this.recurrence

@@ -97,6 +97,12 @@ export const REALTIME_EVENT_TYPES = new Set<string>([
   "task_recurrence.deleted",
   "task_recurrence.triggered",
   "task.csv_imported",
+  "task_template.created",
+  "task_template.updated",
+  "task_template.deleted",
+  "project_template.created",
+  "project_template.updated",
+  "project_template.deleted",
 ]);
 
 /**
@@ -940,6 +946,64 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
                 workspaceId,
                 projectId: access.project.id,
                 ...(taskId ? { taskId } : {}),
+                occurredAt: ev.occurredAt,
+                cursor: itemCursor,
+              },
+              runningCursor,
+            );
+            continue;
+          }
+
+          if (
+            ev.eventType === "project_template.created" ||
+            ev.eventType === "project_template.updated" ||
+            ev.eventType === "project_template.deleted"
+          ) {
+            if (!requestedProjectId) {
+              emitItem(
+                {
+                  contractVersion: CONTRACT_VERSION,
+                  type: "change",
+                  eventId: ev.eventId,
+                  eventType: ev.eventType as RealtimeChangeKind,
+                  workspaceId,
+                  projectId: null,
+                  occurredAt: ev.occurredAt,
+                  cursor: itemCursor,
+                },
+                runningCursor,
+              );
+            }
+            continue;
+          }
+
+          if (
+            ev.eventType === "task_template.created" ||
+            ev.eventType === "task_template.updated" ||
+            ev.eventType === "task_template.deleted"
+          ) {
+            let authorizedProjectId: ProjectId | null = null;
+            if (ev.projectId !== null) {
+              const access = await getProjectAccess(ev.projectId);
+              if (!access.readable || !access.project) {
+                continue;
+              }
+              if (
+                requestedProjectId &&
+                access.project.id !== requestedProjectId
+              ) {
+                continue;
+              }
+              authorizedProjectId = access.project.id;
+            }
+            emitItem(
+              {
+                contractVersion: CONTRACT_VERSION,
+                type: "change",
+                eventId: ev.eventId,
+                eventType: ev.eventType as RealtimeChangeKind,
+                workspaceId,
+                projectId: authorizedProjectId,
                 occurredAt: ev.occurredAt,
                 cursor: itemCursor,
               },

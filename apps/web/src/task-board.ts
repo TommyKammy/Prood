@@ -8,6 +8,7 @@ import type { SectionId, StatusId, TaskPublicId } from "@prood/domain";
 import { createTask } from "./api.js";
 import { el } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
+import { canWriteProject } from "./project-permissions.js";
 import { isImeComposing } from "./ime.js";
 import {
   createProjectSection,
@@ -229,7 +230,7 @@ function compareSections(a: ProjectSectionDto, b: ProjectSectionDto): number {
 export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   const { project, i18n } = opts;
   const { t, formatTaskCount } = i18n;
-  const canWrite = project.myRole !== "viewer";
+  const canWrite = canWriteProject(project);
   const sectionsBlocked = Boolean(opts.sectionsLoadError);
   let sections = [...(opts.sections ?? [])].sort(compareSections);
   const defaultGroupBy: "section" | "status" =
