@@ -1492,4 +1492,13 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS csv_export_jobs_project_created_idx ON csv_export_jobs (project_id, created_at DESC, id)`,
     ],
   },
+  {
+    version: 39,
+    name: "stage5a_hardening_indexes",
+    statements: [
+      `CREATE INDEX IF NOT EXISTS csv_export_jobs_expires_idx ON csv_export_jobs (expires_at, id)`,
+      `CREATE INDEX IF NOT EXISTS task_recurrence_runs_source_task_idx ON task_recurrence_runs (source_task_id)`,
+      `CREATE INDEX IF NOT EXISTS task_recurrence_runs_spawned_task_idx ON task_recurrence_runs (spawned_task_id)`,
+    ],
+  },
 ];

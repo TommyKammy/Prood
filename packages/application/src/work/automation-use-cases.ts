@@ -52,6 +52,7 @@ import type { TriggerTaskRecurrenceOnCompleteFn } from "./recurrence-use-cases.j
 import {
   fail,
   RebalanceRequiredRetryError,
+  RollbackWorkResultError,
   type WorkRuntime,
   type WorkUseCaseResult,
 } from "./shared.js";
@@ -1294,7 +1295,7 @@ export function createAutomationUseCases(
       };
 
       let committedOutcome!: ExecuteTxOutcome;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
           committedOutcome = await trackedUow.run<ExecuteTxOutcome>(async (repos) => {
             await repos.automation.lockOperation(workspace, run);
@@ -1539,9 +1540,17 @@ export function createAutomationUseCases(
           });
           break;
         } catch (error) {
-          if (error instanceof RebalanceRequiredRetryError && attempt === 0) {
+          if (error instanceof RebalanceRequiredRetryError && attempt < 2) {
             await rebalanceSiblingsInOwnTx(error.projectId, error.parentTaskId);
             continue;
+          }
+          if (error instanceof RollbackWorkResultError) {
+            return {
+              status:
+                !error.result.ok && error.result.status === 403
+                  ? "denied"
+                  : "skipped",
+            };
           }
           throw error;
         }

@@ -320,6 +320,36 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
       return rows.map(toTaskRecord);
     },
 
+    async findLastSortOrder(
+      scope:
+        | { projectId: ProjectId; parentTaskId: null }
+        | { parentTaskId: TaskPublicId },
+    ): Promise<string | null> {
+      const row = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("tasks")
+            .select("sort_order")
+            .where("deleted_at", "is", null);
+          if ("parentTaskId" in scope && scope.parentTaskId !== null) {
+            query = query.where("parent_task_id", "=", scope.parentTaskId);
+          } else {
+            query = query
+              .where("project_id", "=", scope.projectId)
+              .where("parent_task_id", "is", null);
+          }
+          return query
+            .orderBy("sort_order", "desc")
+            .orderBy("id", "desc")
+            .limit(1)
+            .executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? row.sort_order : null;
+    },
+
     async findAdjacentSortOrder(
       scope:
         | { projectId: ProjectId; parentTaskId: null }

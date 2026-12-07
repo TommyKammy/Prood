@@ -10,6 +10,7 @@ import {
   isPersistenceError,
   PersistenceError,
   type KyselyBackedDatabaseClient,
+  type KyselySchemaCapabilities,
   type MigrationDefinition,
   type MigrationRunOptions,
   type MigrationRunResult,
@@ -160,6 +161,7 @@ export function createPostgresDatabase(
     dialect: new PostgresDialect({ pool: readPool }),
   });
   const txStorage = new AsyncLocalStorage<boolean>();
+  const schemaCapabilities: KyselySchemaCapabilities = {};
   let closePromise: Promise<void> | null = null;
 
   const uow: UnitOfWork = {
@@ -180,7 +182,13 @@ export function createPostgresDatabase(
             return txStorage.run(true, async () => {
               try {
                 return await fn(
-                  createKyselyRepositories(trx, mapPostgresError, undefined, "postgres"),
+                  createKyselyRepositories(
+                    trx,
+                    mapPostgresError,
+                    undefined,
+                    "postgres",
+                    schemaCapabilities,
+                  ),
                 );
               } catch (error) {
                 if (!isPersistenceError(error)) {
@@ -219,7 +227,13 @@ export function createPostgresDatabase(
             return txStorage.run(true, async () => {
               try {
                 return await fn(
-                  createKyselyRepositories(trx, mapPostgresError, undefined, "postgres"),
+                  createKyselyRepositories(
+                    trx,
+                    mapPostgresError,
+                    undefined,
+                    "postgres",
+                    schemaCapabilities,
+                  ),
                 );
               } catch (error) {
                 if (!isPersistenceError(error)) {
@@ -353,6 +367,9 @@ export function createPostgresDatabase(
               finalVersions.length > 0
                 ? finalVersions[finalVersions.length - 1]!
                 : 0;
+            if (currentVersion >= 36) {
+              schemaCapabilities.hasProjectLifecycleColumns = true;
+            }
             return {
               appliedVersions: newlyApplied,
               currentVersion,

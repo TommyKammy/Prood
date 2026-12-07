@@ -235,14 +235,43 @@ export function createUserNavigationUseCases(runtime: WorkRuntime) {
         );
         let nextPosition = 0;
         if (!existing) {
-          const currentCount = await repos.userFavorites.countByUserAndWorkspace(
+          let currentCount = await repos.userFavorites.countByUserAndWorkspace(
             actor.userId,
             workspaceId,
           );
           if (currentCount >= MAX_USER_FAVORITES_PER_WORKSPACE) {
-            return fail(400, "VALIDATION_ERROR", "error.validation");
+            const allFavorites = await repos.userFavorites.listByUserAndWorkspace(
+              actor.userId,
+              workspaceId,
+            );
+            for (const fav of allFavorites) {
+              const readable = await resolveReadableTargetInWorkspace(
+                repos,
+                actor,
+                workspaceId,
+                fav.targetType,
+                fav.targetId,
+              );
+              if (!readable) {
+                const deleted = await repos.userFavorites.delete(
+                  actor.userId,
+                  workspaceId,
+                  fav.targetType,
+                  fav.targetId,
+                );
+                if (deleted) {
+                  currentCount -= 1;
+                }
+              }
+            }
+            if (currentCount >= MAX_USER_FAVORITES_PER_WORKSPACE) {
+              return fail(400, "VALIDATION_ERROR", "error.validation");
+            }
           }
-          nextPosition = currentCount;
+          nextPosition = repos.userFavorites.getMaxPosition
+            ? (await repos.userFavorites.getMaxPosition(actor.userId, workspaceId)) +
+              1
+            : currentCount;
         }
 
         const nowIso = deps.clock.now().toISOString();
@@ -322,7 +351,11 @@ export function createUserNavigationUseCases(runtime: WorkRuntime) {
       if (!isValidEntityId("wks", workspaceId)) {
         return fail(403, "FORBIDDEN", "error.forbidden");
       }
-      const requestedLimit = options?.limit ?? 20;
+      const rawLimit = options?.limit;
+      const requestedLimit =
+        typeof rawLimit === "number" && Number.isFinite(rawLimit)
+          ? rawLimit
+          : 20;
       const limit = Math.max(
         1,
         Math.min(MAX_USER_RECENT_ITEMS_PER_WORKSPACE, Math.trunc(requestedLimit)),

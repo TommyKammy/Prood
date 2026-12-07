@@ -1358,7 +1358,8 @@ export function createTaskUseCases(
       const needsStatusOrProjectLock =
         patch.statusId !== undefined ||
         patch.sectionId !== undefined ||
-        patch.projectId !== undefined;
+        patch.projectId !== undefined ||
+        patch.completedAt !== undefined;
 
       let didRebalance = false;
 
@@ -1429,18 +1430,30 @@ export function createTaskUseCases(
                 await repos.projects.lockForTaskWrite(pid);
               }
 
-              const extraLockIds =
+              const extraLockSet = new Set<TaskPublicId>();
+              if (
                 patch.sectionId !== undefined &&
                 (patch.projectId === undefined ||
                   patch.projectId === discovered.ctx.effectiveProject.id)
-                  ? (
-                      await collectSameProjectDescendantsInTx(
-                        repos,
-                        [discovered.ctx.task.id],
-                        discovered.ctx.effectiveProject.id,
-                      )
-                    ).map((d) => d.id)
-                  : undefined;
+              ) {
+                const descendants = await collectSameProjectDescendantsInTx(
+                  repos,
+                  [discovered.ctx.task.id],
+                  discovered.ctx.effectiveProject.id,
+                );
+                for (const d of descendants) {
+                  extraLockSet.add(d.id);
+                }
+              }
+              if (
+                (patch.completedAt !== undefined || patch.statusId !== undefined) &&
+                discovered.ctx.task.parentTaskId !== null &&
+                discovered.ctx.task.projectId !== null
+              ) {
+                extraLockSet.add(discovered.ctx.task.parentTaskId);
+              }
+              const extraLockIds =
+                extraLockSet.size > 0 ? Array.from(extraLockSet) : undefined;
 
               const locked = await loadTaskContextInTx(
                 repos,
@@ -1715,6 +1728,11 @@ export function createTaskUseCases(
             updated,
             movingInheritedDescendants,
             targetProject,
+            nowIso,
+          );
+          await repos.taskRecurrences.updateProjectForTaskIds?.(
+            [updated.id, ...movingInheritedDescendants.map((d) => d.id)],
+            targetProject.id,
             nowIso,
           );
         } else if (

@@ -3,6 +3,8 @@ import {
   computeNextOccurrenceDates,
   CSV_IMPORT_MAX_BYTES,
   CSV_IMPORT_MAX_CELL_LENGTH,
+  CSV_IMPORT_MAX_COLUMNS,
+  CSV_IMPORT_MAX_ERRORS,
   CSV_IMPORT_MAX_ROWS,
   formatCsvCell,
   parseTasksCsv,
@@ -306,5 +308,50 @@ describe("Stage 5A PR 36 Domain: CSV Export Formula Defense & Strict Import Pars
 
     const tooLongCell = `title\n${"a".repeat(CSV_IMPORT_MAX_CELL_LENGTH + 1)}`;
     expect(parseTasksCsv(tooLongCell)).toMatchObject({ ok: false });
+
+    const tooManyColsHeader = Array.from(
+      { length: CSV_IMPORT_MAX_COLUMNS + 1 },
+      (_, i) => `c${i}`,
+    ).join(",");
+    expect(parseTasksCsv(`${tooManyColsHeader}\n1`)).toEqual({
+      ok: false,
+      errors: [
+        {
+          row: 1,
+          field: "csv",
+          message: `CSV exceeds maximum of ${CSV_IMPORT_MAX_COLUMNS} columns`,
+        },
+      ],
+    });
+
+    const manyInvalidRows = [
+      "title",
+      ...Array.from(
+        { length: CSV_IMPORT_MAX_ERRORS + 25 },
+        () => "",
+      ),
+    ].join("\n");
+    const capped = parseTasksCsv(manyInvalidRows);
+    expect(capped.ok).toBe(false);
+    if (!capped.ok) {
+      expect(capped.errors).toHaveLength(CSV_IMPORT_MAX_ERRORS);
+    }
+
+    const overflowDate = computeNextOccurrenceDates(
+      {
+        frequency: "yearly",
+        interval: 1,
+        daysOfWeek: [],
+        dayOfMonth: null,
+        endMode: "never",
+        endDate: null,
+        maxOccurrences: null,
+        enabled: true,
+        occurrencesCreated: 0,
+      },
+      { startOn: null, dueOn: "9999-12-31" },
+      "2026-01-01",
+    );
+    expect(overflowDate).toBeNull();
   });
 });

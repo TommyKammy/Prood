@@ -1087,9 +1087,9 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       const seeded = await seedPreV36(srcDb);
 
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [36, 37, 38], currentVersion: 38 });
+      expect(upgraded).toEqual({ appliedVersions: [36, 37, 38, 39], currentVersion: 39 });
       const rerun = await srcDb.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 38 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 39 });
 
       await verifyAfterV36(srcDb, seeded);
 
@@ -1099,7 +1099,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(38);
+      expect(bak.schemaVersion).toBe(39);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -1142,9 +1142,9 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       const seeded = await seedPreV36(srcDb);
 
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [36, 37, 38], currentVersion: 38 });
+      expect(upgraded).toEqual({ appliedVersions: [36, 37, 38, 39], currentVersion: 39 });
       const rerun = await srcDb.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 38 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 39 });
 
       await verifyAfterV36(srcDb, seeded);
 
@@ -1157,7 +1157,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(38);
+      expect(exported.schemaVersion).toBe(39);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });

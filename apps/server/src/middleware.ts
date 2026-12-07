@@ -375,9 +375,37 @@ export async function readBoundedRawBytes(
   | { ok: true; bytes: Uint8Array }
   | { ok: false; response: Response }
 > {
+  const rawContentLength = c.req.header("content-length");
+  if (rawContentLength) {
+    const trimmedLength = rawContentLength.trim();
+    if (/^\d+$/.test(trimmedLength)) {
+      const declaredBytes = Number(trimmedLength);
+      if (Number.isSafeInteger(declaredBytes) && declaredBytes > maxBytes) {
+        return {
+          ok: false,
+          response: c.json(
+            errorBody("PAYLOAD_TOO_LARGE", "error.payloadTooLarge"),
+            413,
+          ),
+        };
+      }
+    }
+  }
+
   const stream = c.req.raw.body;
   if (!stream) {
-    const buffer = await c.req.raw.arrayBuffer();
+    let buffer: ArrayBuffer;
+    try {
+      buffer = await c.req.raw.arrayBuffer();
+    } catch {
+      return {
+        ok: false,
+        response: c.json(
+          errorBody("VALIDATION_ERROR", "error.validation"),
+          400,
+        ),
+      };
+    }
     const bytes = new Uint8Array(buffer);
     if (bytes.byteLength > maxBytes) {
       return {
@@ -416,6 +444,12 @@ export async function readBoundedRawBytes(
       }
       chunks.push(value);
     }
+  } catch {
+    await reader.cancel().catch(() => {});
+    return {
+      ok: false,
+      response: c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400),
+    };
   } finally {
     reader.releaseLock();
   }

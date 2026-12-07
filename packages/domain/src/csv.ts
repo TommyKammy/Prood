@@ -4,6 +4,8 @@ import { isTaskKind, isValidTaskProgress, type TaskKind } from "./task-kind.js";
 export const CSV_IMPORT_MAX_BYTES = 1024 * 1024;
 export const CSV_IMPORT_MAX_ROWS = 500;
 export const CSV_IMPORT_MAX_CELL_LENGTH = 8000;
+export const CSV_IMPORT_MAX_COLUMNS = 64;
+export const CSV_IMPORT_MAX_ERRORS = 100;
 export const CSV_MAX_TASK_TITLE_LENGTH = 500;
 
 export const CSV_EXPORT_COLUMNS = [
@@ -204,6 +206,16 @@ function parseCsvRecordsStrict(
 
     if (ch === ",") {
       row.push(field);
+      if (row.length >= CSV_IMPORT_MAX_COLUMNS) {
+        return {
+          ok: false,
+          error: {
+            row: records.length + 1,
+            field: "csv",
+            message: `CSV exceeds maximum of ${CSV_IMPORT_MAX_COLUMNS} columns`,
+          },
+        };
+      }
       field = "";
       fieldQuoted = false;
       atFieldStart = true;
@@ -298,24 +310,35 @@ export function parseTasksCsv(
   const canonicalHeaders: string[] = [];
   const seenHeaders = new Set<string>();
   const errors: CsvImportRowError[] = [];
+  const pushError = (err: CsvImportRowError): void => {
+    if (errors.length < CSV_IMPORT_MAX_ERRORS) {
+      errors.push(err);
+    }
+  };
 
   for (let col = 0; col < rawHeaders.length; col += 1) {
     const norm = rawHeaders[col]!.trim().toLowerCase();
     const mapped = HEADER_ALIASES[norm];
     if (!mapped) {
-      errors.push({
+      pushError({
         row: 1,
         field: rawHeaders[col]!.trim() || `column_${col + 1}`,
         message: "Unknown CSV column header",
       });
+      if (errors.length >= CSV_IMPORT_MAX_ERRORS) {
+        break;
+      }
       continue;
     }
     if (seenHeaders.has(mapped)) {
-      errors.push({
+      pushError({
         row: 1,
         field: mapped,
         message: "Duplicate CSV column header",
       });
+      if (errors.length >= CSV_IMPORT_MAX_ERRORS) {
+        break;
+      }
       continue;
     }
     seenHeaders.add(mapped);
@@ -323,7 +346,7 @@ export function parseTasksCsv(
   }
 
   if (!seenHeaders.has("title")) {
-    errors.push({
+    pushError({
       row: 1,
       field: "title",
       message: "Missing required CSV column 'title'",
@@ -344,11 +367,14 @@ export function parseTasksCsv(
       continue;
     }
     if (cols.length !== canonicalHeaders.length) {
-      errors.push({
+      pushError({
         row: rowNumber,
         field: "row",
         message: `Expected ${canonicalHeaders.length} columns, got ${cols.length}`,
       });
+      if (errors.length >= CSV_IMPORT_MAX_ERRORS) {
+        break;
+      }
       continue;
     }
 
@@ -359,11 +385,14 @@ export function parseTasksCsv(
 
     const title = readCol("title").trim();
     if (!title || title.length > CSV_MAX_TASK_TITLE_LENGTH) {
-      errors.push({
+      pushError({
         row: rowNumber,
         field: "title",
         message: "Title must be 1..500 characters",
       });
+      if (errors.length >= CSV_IMPORT_MAX_ERRORS) {
+        break;
+      }
       continue;
     }
 
@@ -374,11 +403,14 @@ export function parseTasksCsv(
     let taskKind: TaskKind = "task";
     if (kindRaw !== "") {
       if (!isTaskKind(kindRaw)) {
-        errors.push({
+        pushError({
           row: rowNumber,
           field: "task_kind",
           message: "task_kind must be 'task' or 'milestone'",
         });
+        if (errors.length >= CSV_IMPORT_MAX_ERRORS) {
+          break;
+        }
         continue;
       }
       taskKind = kindRaw;
@@ -389,21 +421,27 @@ export function parseTasksCsv(
     if (progressRaw !== "") {
       const parsedNum = Number(progressRaw);
       if (!/^\d+$/.test(progressRaw) || !isValidTaskProgress(parsedNum)) {
-        errors.push({
+        pushError({
           row: rowNumber,
           field: "progress",
           message: "progress must be an integer 0..100",
         });
+        if (errors.length >= CSV_IMPORT_MAX_ERRORS) {
+          break;
+        }
         continue;
       }
       progress = parsedNum;
     }
     if (taskKind === "milestone" && progress !== 0 && progress !== 100) {
-      errors.push({
+      pushError({
         row: rowNumber,
         field: "progress",
         message: "milestone progress must be 0 or 100",
       });
+      if (errors.length >= CSV_IMPORT_MAX_ERRORS) {
+        break;
+      }
       continue;
     }
 
@@ -428,11 +466,14 @@ export function parseTasksCsv(
       continue;
     }
     if (startOn !== null && dueOn !== null && startOn > dueOn) {
-      errors.push({
+      pushError({
         row: rowNumber,
         field: "due_on",
         message: "due_on must be on or after start_on",
       });
+      if (errors.length >= CSV_IMPORT_MAX_ERRORS) {
+        break;
+      }
       continue;
     }
 

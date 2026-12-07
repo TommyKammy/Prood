@@ -1215,6 +1215,7 @@ export function registerWorkRoutes(
   app.post(
     "/api/v1/projects/:projectId/clone",
     requireSessionWithCore,
+    bulkRateLimit,
     async (c) => {
       const projectId = c.req.param("projectId");
       if (!isValidEntityId("prj", projectId)) {
@@ -1691,6 +1692,7 @@ export function registerWorkRoutes(
   app.post(
     "/api/v1/projects/:projectId/csv-exports",
     requireSessionWithCore,
+    bulkRateLimit,
     async (c) => {
       const ws = parseWorkspaceQueryParam(c);
       if (!ws.ok) return ws.response;
@@ -1715,6 +1717,7 @@ export function registerWorkRoutes(
   app.post(
     "/api/v1/projects/:projectId/csv-exports/:exportId/generate",
     requireSessionWithCore,
+    bulkRateLimit,
     async (c) => {
       const ws = parseWorkspaceQueryParam(c);
       if (!ws.ok) return ws.response;
@@ -1740,6 +1743,7 @@ export function registerWorkRoutes(
   app.post(
     "/api/v1/projects/:projectId/csv-exports/:exportId/download",
     requireSessionWithCore,
+    bulkRateLimit,
     async (c) => {
       const ws = parseWorkspaceQueryParam(c);
       if (!ws.ok) return ws.response;

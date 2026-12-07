@@ -168,6 +168,9 @@ export function createRecurrenceCsvRepositories(ctx: KyselyRepoContext): {
           executor
             .updateTable("task_recurrences")
             .set({
+              ...(input.projectId !== undefined
+                ? { project_id: input.projectId }
+                : {}),
               frequency: input.frequency,
               interval: input.interval,
               days_of_week_json: input.daysOfWeekJson,
@@ -216,6 +219,9 @@ export function createRecurrenceCsvRepositories(ctx: KyselyRepoContext): {
             .updateTable("task_recurrences")
             .set({
               task_id: input.nextTaskId,
+              ...(input.projectId !== undefined
+                ? { project_id: input.projectId }
+                : {}),
               occurrences_created: input.occurrencesCreated,
               last_triggered_at: input.lastTriggeredAt,
               version: input.expectedVersion + 1,
@@ -229,6 +235,34 @@ export function createRecurrenceCsvRepositories(ctx: KyselyRepoContext): {
         assertActive,
       );
       return updated ? mapRecurrenceRow(updated) : null;
+    },
+
+    async updateProjectForTaskIds(
+      taskIds: readonly TaskPublicId[],
+      projectId: ProjectId,
+      updatedAt: string,
+    ): Promise<void> {
+      const uniqueIds = Array.from(new Set(taskIds));
+      if (uniqueIds.length === 0) {
+        return;
+      }
+      const CHUNK_SIZE = 200;
+      for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+        const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+        await runQuery(
+          () =>
+            executor
+              .updateTable("task_recurrences")
+              .set({
+                project_id: projectId,
+                updated_at: updatedAt,
+              })
+              .where("task_id", "in", chunk)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+      }
     },
 
     async deleteByTaskId(taskId: TaskPublicId): Promise<boolean> {
@@ -396,20 +430,31 @@ export function createRecurrenceCsvRepositories(ctx: KyselyRepoContext): {
       return row ? mapCsvExportJobRow(row) : null;
     },
 
-    async purgeExpiredBefore(beforeIso: string, limit: number): Promise<number> {
+    async purgeExpiredBefore(
+      beforeIso: string,
+      limit: number,
+      options?: { projectId?: ProjectId },
+    ): Promise<number> {
       if (limit <= 0) {
         return 0;
       }
       const candidates = await runQuery(
-        () =>
-          executor
+        () => {
+          let query = executor
             .selectFrom("csv_export_jobs")
             .select(["id"])
-            .where("expires_at", "<=", beforeIso)
+            .where("expires_at", "<=", beforeIso);
+          if (options?.projectId !== undefined) {
+            query = query.where("project_id", "=", options.projectId);
+          }
+          query = query
             .orderBy("expires_at", "asc")
             .orderBy("id", "asc")
-            .limit(limit)
-            .execute(),
+            .limit(limit);
+          return driver === "postgres"
+            ? query.forUpdate().skipLocked().execute()
+            : query.execute();
+        },
         mapError,
         assertActive,
       );
