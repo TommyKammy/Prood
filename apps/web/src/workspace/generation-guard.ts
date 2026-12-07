@@ -12,6 +12,7 @@ export type WorkspaceOperationKey =
   | "createTask"
   | "applyTaskTemplate"
   | "templateMutation"
+  | "templatesLoad"
   | "workspaceSettingsSave"
   | "projectSettingsSave"
   | "viewTabMutation"
@@ -92,6 +93,7 @@ export class WorkspaceGenerationGuard {
     createTask: 0,
     applyTaskTemplate: 0,
     templateMutation: 0,
+    templatesLoad: 0,
     workspaceSettingsSave: 0,
     projectSettingsSave: 0,
     viewTabMutation: 0,
@@ -177,6 +179,7 @@ export class WorkspaceGenerationGuard {
     this.opSeqs.createTask += 1;
     this.opSeqs.applyTaskTemplate += 1;
     this.opSeqs.templateMutation += 1;
+    this.opSeqs.templatesLoad += 1;
     this.opSeqs.projectSettingsSave += 1;
     this.opSeqs.viewTabMutation += 1;
     this.opSeqs.viewTabsLoad += 1;

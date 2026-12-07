@@ -4255,7 +4255,7 @@ export class ShellWorkspaceRuntime {
     workspaceId: WorkspaceId,
     projectId: ProjectId | null,
   ): Promise<void> {
-    const token = this.guard.capture("workspaceData", "session");
+    const token = this.guard.begin("templatesLoad", "workspace");
     const [taskRes, projectRes] = await Promise.all([
       listTaskTemplates(workspaceId, projectId ?? undefined),
       listProjectTemplates(workspaceId),
@@ -4333,6 +4333,7 @@ export class ShellWorkspaceRuntime {
       return;
     }
     const token = this.guard.begin("templateMutation", "workspaceAuthority");
+    this.guard.bumpOp("templatesLoad");
     this.savingTemplate = true;
     this.clearFeedback();
     this.render();
@@ -4376,6 +4377,7 @@ export class ShellWorkspaceRuntime {
     const workspaceId = this.activeWorkspaceId;
     if (!workspaceId || this.savingTemplate) return;
     const token = this.guard.begin("templateMutation", "workspaceAuthority");
+    this.guard.bumpOp("templatesLoad");
     this.savingTemplate = true;
     this.clearFeedback();
     this.render();
@@ -4393,6 +4395,7 @@ export class ShellWorkspaceRuntime {
       this.render();
       return;
     }
+    this.guard.bumpOp("templatesLoad");
     this.taskTemplates = this.taskTemplates.filter((t) => t.id !== templateId);
     if (this.selectedTaskTemplateId === templateId) {
       this.selectedTaskTemplateId = "";
@@ -4412,6 +4415,7 @@ export class ShellWorkspaceRuntime {
       return;
     }
     const token = this.guard.begin("templateMutation", "workspaceAuthority");
+    this.guard.bumpOp("templatesLoad");
     this.savingTemplate = true;
     this.clearFeedback();
     this.render();
@@ -4445,6 +4449,7 @@ export class ShellWorkspaceRuntime {
     const workspaceId = this.activeWorkspaceId;
     if (!workspaceId || this.savingTemplate) return;
     const token = this.guard.begin("templateMutation", "workspaceAuthority");
+    this.guard.bumpOp("templatesLoad");
     this.savingTemplate = true;
     this.clearFeedback();
     this.render();
@@ -4462,6 +4467,7 @@ export class ShellWorkspaceRuntime {
       this.render();
       return;
     }
+    this.guard.bumpOp("templatesLoad");
     this.projectTemplates = this.projectTemplates.filter(
       (t) => t.id !== templateId,
     );
