@@ -227,7 +227,10 @@ export function createBulkTaskUseCases(
     sortedTaskIds: readonly TaskPublicId[],
     projectId: ProjectId,
     workspaceId: WorkspaceId,
-    options?: { includeSameProjectDescendants?: boolean },
+    options?: {
+      includeSameProjectDescendants?: boolean;
+      includeSameProjectExplicitParents?: boolean;
+    },
   ): Promise<
     | { ok: true; lockedById: Map<TaskPublicId, TaskRecord>; lockedTasks: TaskRecord[] }
     | { ok: false; retry: boolean }
@@ -235,6 +238,13 @@ export function createBulkTaskUseCases(
     const MAX_PARENT_HOPS = 64;
     const preRows = await repos.tasks.findByIds(sortedTaskIds);
     const discovered = new Set<TaskPublicId>(sortedTaskIds);
+    if (options?.includeSameProjectExplicitParents) {
+      for (const row of preRows) {
+        if (row.projectId !== null && row.parentTaskId !== null) {
+          discovered.add(row.parentTaskId);
+        }
+      }
+    }
     const ancestorQueue: TaskRecord[] = [...preRows];
 
     // Discover all inherited-project ancestors before acquiring FOR UPDATE locks.
@@ -677,7 +687,11 @@ export function createBulkTaskUseCases(
               sortedTaskIds,
               project.id,
               project.workspaceId,
-              { includeSameProjectDescendants: action === "setSection" },
+              {
+                includeSameProjectDescendants: action === "setSection",
+                includeSameProjectExplicitParents:
+                  action === "complete" || action === "setStatus",
+              },
             );
             if (!lockCheck.ok) {
               if (lockCheck.retry) {

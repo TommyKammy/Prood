@@ -23,7 +23,11 @@ import type {
   TaskRecurrenceRecord,
   TransactionRepositories,
 } from "../persistence.js";
-import { resolveActorProjectRole } from "../work-helpers.js";
+import {
+  MAX_PARENT_HOPS,
+  resolveActorProjectRole,
+  resolveTaskEffectiveProject,
+} from "../work-helpers.js";
 import {
   fail,
   isPlainObject,
@@ -194,8 +198,18 @@ export function createRecurrenceUseCases(
           completedTask.parentTaskId,
         );
         if (parentTask && parentTask.deletedAt === null) {
-          resolvedParentTaskId = parentTask.id;
-          inheritParentProject = completedTask.projectId === null;
+          const parentEffective = await resolveTaskEffectiveProject(
+            repos,
+            parentTask,
+          );
+          if (
+            parentEffective &&
+            parentEffective.project.id === project.id &&
+            parentEffective.depth + 1 < MAX_PARENT_HOPS
+          ) {
+            resolvedParentTaskId = parentTask.id;
+            inheritParentProject = completedTask.projectId === null;
+          }
         }
       }
 
@@ -246,6 +260,7 @@ export function createRecurrenceUseCases(
         id: rule.id,
         expectedVersion: rule.version,
         nextTaskId: spawnedTask.id,
+        projectId: project.id,
         occurrencesCreated: rule.occurrencesCreated + 1,
         lastTriggeredAt: nowIso,
         updatedAt: nowIso,
@@ -310,7 +325,12 @@ export function createRecurrenceUseCases(
         ok: true,
         data: {
           contractVersion: CONTRACT_VERSION,
-          recurrence: recurrence ? toTaskRecurrenceDto(recurrence) : null,
+          recurrence: recurrence
+            ? {
+                ...toTaskRecurrenceDto(recurrence),
+                projectId: effectiveProject.id,
+              }
+            : null,
         },
       };
     });
@@ -423,6 +443,7 @@ export function createRecurrenceUseCases(
         const updatedRes = await repos.taskRecurrences.updateWithVersion({
           id: existing.id,
           expectedVersion: versionToUse,
+          projectId: effectiveProject.id,
           frequency: validated.value.frequency,
           interval: validated.value.interval,
           daysOfWeekJson,

@@ -15,11 +15,16 @@ import type { OutboxEventTable, ProodDatabase } from "../schema.js";
 
 export type DbExecutor = Kysely<ProodDatabase> | Transaction<ProodDatabase>;
 
+export interface KyselySchemaCapabilities {
+  hasProjectLifecycleColumns?: boolean;
+}
+
 export interface KyselyRepoContext {
   readonly executor: DbExecutor;
   readonly mapError: (error: unknown) => never;
   readonly assertActive?: () => void;
   readonly driver: DbDriverKind;
+  readonly schemaCapabilities?: KyselySchemaCapabilities;
 }
 
 export function escapeSqlLikePattern(normalizedValue: string): string {
@@ -127,6 +132,9 @@ const lifecycleColumnPresentCache = new WeakSet<DbExecutor>();
 export async function hasProjectLifecycleColumns(
   ctx: KyselyRepoContext,
 ): Promise<boolean> {
+  if (ctx.schemaCapabilities?.hasProjectLifecycleColumns) {
+    return true;
+  }
   if (lifecycleColumnPresentCache.has(ctx.executor)) {
     return true;
   }
@@ -156,6 +164,9 @@ export async function hasProjectLifecycleColumns(
   );
   if (present) {
     lifecycleColumnPresentCache.add(ctx.executor);
+    if (ctx.schemaCapabilities) {
+      ctx.schemaCapabilities.hasProjectLifecycleColumns = true;
+    }
   }
   return present;
 }

@@ -12,8 +12,10 @@ import {
 import {
   canManageProject,
   canReadProject,
+  compareSortOrder,
   computeNextCronFireAt,
   DEFAULT_WORKSPACE_TIMEZONE,
+  generateInitialSortOrders,
   isProjectColor,
   isProjectHealthStatus,
   isValidEntityId,
@@ -184,6 +186,22 @@ function remapClonedViewTabFilters(
       next.section = mapped;
     } else {
       delete next.section;
+    }
+  }
+  if (filters.assignee) {
+    const sanitized = filters.assignee.filter((entry) => !isValidEntityId("usr", entry));
+    if (sanitized.length > 0) {
+      next.assignee = sanitized;
+    } else {
+      delete next.assignee;
+    }
+  }
+  if (filters.createdBy) {
+    const sanitized = filters.createdBy.filter((entry) => !isValidEntityId("usr", entry));
+    if (sanitized.length > 0) {
+      next.createdBy = sanitized;
+    } else {
+      delete next.createdBy;
     }
   }
   return next;
@@ -619,6 +637,9 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           });
           return fail(404, "NOT_FOUND", "error.notFound");
         }
+        if (project.deletedAt !== null) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
         if (!canManageProject(role)) {
           await appendOutbox(repos, {
             workspaceId: project.workspaceId,
@@ -633,9 +654,6 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             payload: { projectId: project.id },
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
-        }
-        if (project.deletedAt !== null) {
-          return fail(409, "CONFLICT", "error.projectDeleted");
         }
         if (project.archivedAt !== null) {
           return fail(409, "CONFLICT", "error.projectArchived");
@@ -784,6 +802,9 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           });
           return fail(404, "NOT_FOUND", "error.notFound");
         }
+        if (project.deletedAt !== null) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
         if (!canManageProject(role)) {
           await appendOutbox(repos, {
             workspaceId: project.workspaceId,
@@ -798,9 +819,6 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             payload: { projectId: project.id },
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
-        }
-        if (project.deletedAt !== null) {
-          return fail(409, "CONFLICT", "error.projectDeleted");
         }
         if (
           expectedVersionParsed.value !== undefined &&
@@ -906,6 +924,9 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         if (!canManageProject(role)) {
+          if (project.deletedAt !== null) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
           await appendOutbox(repos, {
             workspaceId: project.workspaceId,
             projectId: project.id,
@@ -1219,6 +1240,20 @@ export function createProjectUseCases(runtime: WorkRuntime) {
         if (source.archivedAt !== null) {
           return fail(409, "CONFLICT", "error.projectArchived");
         }
+        const lockedSource = await repos.projects.lockForTaskWrite(source.id);
+        if (!lockedSource) {
+          const refreshed = await repos.projects.findByIdIncludingLifecycle(
+            sourceProjectId,
+            false,
+          );
+          if (!refreshed || refreshed.deletedAt !== null) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          if (refreshed.archivedAt !== null) {
+            return fail(409, "CONFLICT", "error.projectArchived");
+          }
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
 
         const clonedName =
           customNameInput ??
@@ -1301,14 +1336,54 @@ export function createProjectUseCases(runtime: WorkRuntime) {
         let clonedTasksCount = 0;
         if (includeTasks && sourceTasks.length > 0) {
           const orderedTasks = topologicallyOrderCloneTasks(sourceTasks);
+          const sourceIdSet = new Set<TaskPublicId>(orderedTasks.map((t) => t.id));
+          const doneSourceStatusIds = new Set<StatusId>(
+            sourceStatuses
+              .filter((st) => st.category === "done")
+              .map((st) => st.id),
+          );
+          const defaultOpenStatusId =
+            clonedStatuses.find((st) => st.category === "todo")?.id ??
+            clonedStatuses.find((st) => st.category !== "done")?.id ??
+            null;
+
+          const tasksBySourceParent = new Map<string, TaskRecord[]>();
+          for (const task of orderedTasks) {
+            const groupKey =
+              task.parentTaskId && sourceIdSet.has(task.parentTaskId)
+                ? task.parentTaskId
+                : "__root__";
+            const group = tasksBySourceParent.get(groupKey);
+            if (group) {
+              group.push(task);
+            } else {
+              tasksBySourceParent.set(groupKey, [task]);
+            }
+          }
+          const freshSortOrderBySourceId = new Map<TaskPublicId, string>();
+          for (const group of tasksBySourceParent.values()) {
+            const sortedGroup = [...group].sort(
+              (a, b) =>
+                compareSortOrder(a.sortOrder, b.sortOrder) ||
+                (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+            );
+            const orders = generateInitialSortOrders(sortedGroup.length);
+            for (let i = 0; i < sortedGroup.length; i += 1) {
+              freshSortOrderBySourceId.set(sortedGroup[i]!.id, orders[i]!);
+            }
+          }
+
           const taskMap = new Map<TaskPublicId, TaskPublicId>();
           for (const task of orderedTasks) {
             const mappedParentId = task.parentTaskId
               ? (taskMap.get(task.parentTaskId) ?? null)
               : null;
-            const mappedStatusId = task.statusId
-              ? (statusMap.get(task.statusId) ?? null)
-              : null;
+            const mappedStatusId =
+              task.statusId === null
+                ? null
+                : doneSourceStatusIds.has(task.statusId)
+                  ? defaultOpenStatusId
+                  : (statusMap.get(task.statusId) ?? null);
             const mappedSectionId = task.sectionId
               ? (sectionMap.get(task.sectionId) ?? null)
               : null;
@@ -1328,8 +1403,8 @@ export function createProjectUseCases(runtime: WorkRuntime) {
               createdBy: actor.userId,
               startOn: task.startOn,
               dueOn: task.dueOn,
-              position: task.position,
-              sortOrder: task.sortOrder,
+              position: 0,
+              sortOrder: freshSortOrderBySourceId.get(task.id) ?? task.sortOrder,
               taskKind: task.taskKind,
               progress: 0,
               createdAt: nowIso,

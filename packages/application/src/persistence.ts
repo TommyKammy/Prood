@@ -1184,6 +1184,7 @@ export interface UserFavoriteRepository {
     userId: UserId,
     workspaceId: WorkspaceId,
   ): Promise<number>;
+  getMaxPosition?(userId: UserId, workspaceId: WorkspaceId): Promise<number>;
   find(
     userId: UserId,
     workspaceId: WorkspaceId,
@@ -1280,6 +1281,11 @@ export interface TaskRepository {
   ): Promise<TaskRecord[]>;
   listByProject(projectId: ProjectId): Promise<TaskRecord[]>;
   listTopLevelByProject(projectId: ProjectId): Promise<TaskRecord[]>;
+  findLastSortOrder?(
+    scope:
+      | { projectId: ProjectId; parentTaskId: null }
+      | { parentTaskId: TaskPublicId },
+  ): Promise<string | null>;
   findAdjacentSortOrder(
     scope:
       | { projectId: ProjectId; parentTaskId: null }
@@ -3109,6 +3115,7 @@ export interface TaskRecurrenceRepository {
   updateWithVersion(input: {
     id: TaskRecurrenceId;
     expectedVersion: number;
+    projectId?: ProjectId;
     frequency: RecurrenceFrequency;
     interval: number;
     daysOfWeekJson: string;
@@ -3123,10 +3130,16 @@ export interface TaskRecurrenceRepository {
     id: TaskRecurrenceId;
     expectedVersion: number;
     nextTaskId: TaskPublicId;
+    projectId?: ProjectId;
     occurrencesCreated: number;
     lastTriggeredAt: string;
     updatedAt: string;
   }): Promise<TaskRecurrenceRecord | null>;
+  updateProjectForTaskIds?(
+    taskIds: readonly TaskPublicId[],
+    projectId: ProjectId,
+    updatedAt: string,
+  ): Promise<void>;
   deleteByTaskId(taskId: TaskPublicId): Promise<boolean>;
   findRunBySlot(
     recurrenceId: TaskRecurrenceId,
@@ -3170,7 +3183,11 @@ export interface CsvExportJobRepository {
     downloadedAt: string;
     nowIso: string;
   }): Promise<CsvExportJobRecord | null>;
-  purgeExpiredBefore?(beforeIso: string, limit: number): Promise<number>;
+  purgeExpiredBefore?(
+    beforeIso: string,
+    limit: number,
+    options?: { projectId?: ProjectId },
+  ): Promise<number>;
 }
 
 export interface TransactionRepositories {

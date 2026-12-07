@@ -912,11 +912,17 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
 
             let targetProjectId: ProjectId | null = ev.projectId;
             if (taskId) {
-              const task = await repos.tasks.findById(taskId);
-              if (task && task.workspaceId === workspaceId) {
-                const effective = await resolveTaskEffectiveProject(repos, task);
-                targetProjectId = effective?.project.id ?? null;
+              const task =
+                (await repos.tasks.findById(taskId)) ??
+                (await repos.tasks.findByIdIncludingDeleted(taskId));
+              if (!task || task.workspaceId !== workspaceId) {
+                continue;
               }
+              const effective = await resolveTaskEffectiveProject(repos, task);
+              if (!effective) {
+                continue;
+              }
+              targetProjectId = effective.project.id;
             }
             const access = await getProjectAccess(targetProjectId);
             if (!access.readable || !access.project) {

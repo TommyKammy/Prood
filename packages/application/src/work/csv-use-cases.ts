@@ -228,7 +228,9 @@ export function createCsvUseCases(
 
       const now = deps.clock.now();
       const nowIso = now.toISOString();
-      await repos.csvExportJobs.purgeExpiredBefore?.(nowIso, 50);
+      await repos.csvExportJobs.purgeExpiredBefore?.(nowIso, 50, {
+        projectId: project.id,
+      });
       const expiresAt = new Date(now.getTime() + CSV_EXPORT_TTL_MS).toISOString();
       const job = await repos.csvExportJobs.create({
         id: deps.idGenerator.next("cex"),
@@ -296,22 +298,31 @@ export function createCsvUseCases(
           options,
         );
       if (!resolved.found) {
-        if (resolved.deniedProject) {
-          await appendOutbox(repos, {
-            workspaceId: resolved.deniedProject.workspaceId,
-            projectId: resolved.deniedProject.id,
-            eventType: "csv_export.denied",
-            action: "csv_export.generate",
-            outcome: "denied",
-            actor,
-            targetType: "csv_export",
-            targetId: exportId,
-            reasonCode: "FORBIDDEN",
-            payload: { stage: "generate" },
-          });
-          return fail(403, "FORBIDDEN", "error.forbidden");
+        if (resolved.deniedProject && actor.userId !== null) {
+          const deniedJob = await repos.csvExportJobs.findByIdForUpdate(
+            exportId as CsvExportId,
+          );
+          if (
+            deniedJob &&
+            deniedJob.projectId === resolved.deniedProject.id &&
+            deniedJob.requestedByUserId === actor.userId
+          ) {
+            await appendOutbox(repos, {
+              workspaceId: resolved.deniedProject.workspaceId,
+              projectId: resolved.deniedProject.id,
+              eventType: "csv_export.denied",
+              action: "csv_export.generate",
+              outcome: "denied",
+              actor,
+              targetType: "csv_export",
+              targetId: deniedJob.id,
+              reasonCode: "FORBIDDEN",
+              payload: { stage: "generate" },
+            });
+            return fail(403, "FORBIDDEN", "error.forbidden");
+          }
         }
-        return resolved.failure;
+        return fail(404, "NOT_FOUND", "error.notFound");
       }
 
       const { project } = resolved;
@@ -476,22 +487,31 @@ export function createCsvUseCases(
         options,
       );
       if (!resolved.found) {
-        if (resolved.deniedProject) {
-          await appendOutbox(repos, {
-            workspaceId: resolved.deniedProject.workspaceId,
-            projectId: resolved.deniedProject.id,
-            eventType: "csv_export.denied",
-            action: "csv_export.deliver",
-            outcome: "denied",
-            actor,
-            targetType: "csv_export",
-            targetId: exportId,
-            reasonCode: "FORBIDDEN",
-            payload: { stage: "deliver" },
-          });
-          return fail(403, "FORBIDDEN", "error.forbidden");
+        if (resolved.deniedProject && actor.userId !== null) {
+          const deniedJob = await repos.csvExportJobs.findByIdForUpdate(
+            exportId as CsvExportId,
+          );
+          if (
+            deniedJob &&
+            deniedJob.projectId === resolved.deniedProject.id &&
+            deniedJob.requestedByUserId === actor.userId
+          ) {
+            await appendOutbox(repos, {
+              workspaceId: resolved.deniedProject.workspaceId,
+              projectId: resolved.deniedProject.id,
+              eventType: "csv_export.denied",
+              action: "csv_export.deliver",
+              outcome: "denied",
+              actor,
+              targetType: "csv_export",
+              targetId: deniedJob.id,
+              reasonCode: "FORBIDDEN",
+              payload: { stage: "deliver" },
+            });
+            return fail(403, "FORBIDDEN", "error.forbidden");
+          }
         }
-        return resolved.failure;
+        return fail(404, "NOT_FOUND", "error.notFound");
       }
 
       const { project } = resolved;
@@ -687,6 +707,7 @@ export function createCsvUseCases(
             return fail(409, "CONFLICT", "error.projectArchived");
           }
 
+          await repos.projects.lockForTaskWrite(project.id);
           const [statuses, sections] = await Promise.all([
             repos.statuses.listByProject(project.id),
             repos.sections.listByProject(project.id),

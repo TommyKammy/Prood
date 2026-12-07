@@ -1084,6 +1084,24 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
       return Number(row.cnt);
     },
 
+    async getMaxPosition(userId: UserId, workspaceId: WorkspaceId): Promise<number> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("user_favorites")
+            .select(sql<number | null>`MAX(position)`.as("max_pos"))
+            .where("user_id", "=", userId)
+            .where("workspace_id", "=", workspaceId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (!row || row.max_pos === null || row.max_pos === undefined) {
+        return -1;
+      }
+      return Number(row.max_pos);
+    },
+
     async find(
       userId: UserId,
       workspaceId: WorkspaceId,
@@ -1107,7 +1125,7 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
     },
 
     async upsert(input: UserFavoriteRecord): Promise<UserFavoriteRecord> {
-      await runQuery(
+      const row = await runQuery(
         () =>
           executor
             .insertInto("user_favorites")
@@ -1122,21 +1140,11 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
             .onConflict((oc) =>
               oc
                 .columns(["user_id", "workspace_id", "target_type", "target_id"])
-                .doNothing(),
+                .doUpdateSet({
+                  created_at: sql`user_favorites.created_at`,
+                }),
             )
-            .execute(),
-        mapError,
-        assertActive,
-      );
-      const row = await runQuery(
-        () =>
-          executor
-            .selectFrom("user_favorites")
-            .selectAll()
-            .where("user_id", "=", input.userId)
-            .where("workspace_id", "=", input.workspaceId)
-            .where("target_type", "=", input.targetType)
-            .where("target_id", "=", input.targetId)
+            .returningAll()
             .executeTakeFirstOrThrow(),
         mapError,
         assertActive,
@@ -1238,16 +1246,18 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
       if (rows.length <= safeKeep) {
         return 0;
       }
+      const staleIds = rows.slice(safeKeep).map((stale) => stale.target_id);
       let deleted = 0;
-      for (const stale of rows.slice(safeKeep)) {
+      const CHUNK_SIZE = 200;
+      for (let i = 0; i < staleIds.length; i += CHUNK_SIZE) {
+        const chunk = staleIds.slice(i, i + CHUNK_SIZE);
         const res = await runQuery(
           () =>
             executor
               .deleteFrom("user_recent_items")
               .where("user_id", "=", userId)
               .where("workspace_id", "=", workspaceId)
-              .where("target_type", "=", stale.target_type)
-              .where("target_id", "=", stale.target_id)
+              .where("target_id", "in", chunk)
               .executeTakeFirst(),
           mapError,
           assertActive,

@@ -7,7 +7,12 @@ import { createNotificationAndAiRepositories } from "./repositories/notification
 import { createOutboxAndRealtimeRepositories } from "./repositories/outbox-and-realtime.js";
 import { createProjectRepositories } from "./repositories/projects.js";
 import { createRecurrenceCsvRepositories } from "./repositories/recurrence-csv.js";
-import type { DbExecutor, KyselyRepoContext } from "./repositories/shared.js";
+import type {
+  DbExecutor,
+  KyselyRepoContext,
+  KyselySchemaCapabilities,
+} from "./repositories/shared.js";
+export type { KyselySchemaCapabilities };
 import { createTaskRepositories } from "./repositories/tasks.js";
 import { createTemplateRepositories } from "./repositories/templates.js";
 import { createWorkspacesAndAdminRepositories } from "./repositories/workspaces-and-admin.js";
@@ -20,12 +25,14 @@ export function createKyselyRepositories(
   mapError: (error: unknown) => never,
   assertActive?: () => void,
   driver: DbDriverKind = "sqlite",
+  schemaCapabilities?: KyselySchemaCapabilities,
 ): TransactionRepositories {
   const ctx: KyselyRepoContext = {
     executor,
     mapError,
     assertActive,
     driver,
+    ...(schemaCapabilities ? { schemaCapabilities } : {}),
   };
 
   const {

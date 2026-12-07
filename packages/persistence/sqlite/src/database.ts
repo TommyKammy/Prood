@@ -10,6 +10,7 @@ import {
   isPersistenceError,
   PersistenceError,
   type KyselyBackedDatabaseClient,
+  type KyselySchemaCapabilities,
   type MigrationDefinition,
   type MigrationRunOptions,
   type MigrationRunResult,
@@ -229,6 +230,8 @@ export function createSqliteDatabase(
     }
   }
 
+  const schemaCapabilities: KyselySchemaCapabilities = {};
+
   const uow: UnitOfWork = {
     async run<T>(fn: (repos: TransactionRepositories) => Promise<T>): Promise<T> {
       if (txStorage.getStore() === true) {
@@ -253,6 +256,7 @@ export function createSqliteDatabase(
                       mapSqliteError,
                       assertActive,
                       "sqlite",
+                      schemaCapabilities,
                     ),
                   );
                 } catch (error) {
@@ -300,6 +304,7 @@ export function createSqliteDatabase(
                     mapSqliteError,
                     assertActive,
                     "sqlite",
+                    schemaCapabilities,
                   ),
                 );
               } catch (error) {
@@ -547,6 +552,9 @@ export function createSqliteDatabase(
       );
       const currentVersion =
         finalVersions.length > 0 ? finalVersions[finalVersions.length - 1]! : 0;
+      if (currentVersion >= 36) {
+        schemaCapabilities.hasProjectLifecycleColumns = true;
+      }
       return {
         appliedVersions: newlyApplied,
         currentVersion,

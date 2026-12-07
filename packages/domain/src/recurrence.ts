@@ -288,6 +288,13 @@ export function computeNextOccurrenceDates(
     nextDueOn = advanceAnchorDate(rule, fallbackIsoDate);
   }
 
+  if (
+    (nextStartOn !== null && !isValidIsoDate(nextStartOn)) ||
+    (nextDueOn !== null && !isValidIsoDate(nextDueOn))
+  ) {
+    return null;
+  }
+
   const comparisonDate = nextDueOn ?? nextStartOn;
   if (
     rule.endMode === "until_date" &&

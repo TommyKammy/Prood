@@ -812,6 +812,38 @@ describe("@prood/server Web-Standard app", () => {
     noCtReq.headers.delete("content-type");
     const noCtPost = await app.request(noCtReq);
     expect(noCtPost.status).toBe(400);
+
+    const csvPrjId = generateEntityId("prj", 1_795_000_000_000, new Uint8Array(10).fill(5));
+    const oversizedCsvRes = await app.request(`/api/v1/projects/${csvPrjId}/tasks/import-csv`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer valid",
+        "content-type": "text/csv",
+        "x-prood-upload": "1",
+        "content-length": String(1024 * 1024 + 5),
+      },
+      body: "title\nshort",
+    });
+    expect(oversizedCsvRes.status).toBe(413);
+
+    const abortedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("title\n"));
+        controller.error(new Error("client reset"));
+      },
+    });
+    const abortedCsvRes = await app.request(`/api/v1/projects/${csvPrjId}/tasks/import-csv`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer valid",
+        "content-type": "text/csv",
+        "x-prood-upload": "1",
+      },
+      body: abortedStream,
+      // @ts-expect-error Node fetch requires duplex for streaming request bodies
+      duplex: "half",
+    });
+    expect(abortedCsvRes.status).toBe(400);
   });
 
   it("returns structured JSON 500 via app.onError and enforces server startup config & web security headers", async () => {

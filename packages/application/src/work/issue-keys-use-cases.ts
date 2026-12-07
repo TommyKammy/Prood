@@ -235,13 +235,25 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       params.effectiveProject.id,
     );
 
-    const siblings = params.parentTaskId
-      ? await repos.tasks.listSubtasks(params.parentTaskId)
-      : await repos.tasks.listTopLevelByProject(
-          params.storedProjectId ?? params.effectiveProject.id,
-        );
-    const lastSibling = siblings[siblings.length - 1];
-    const sortOrder = generateSortOrderBetween(lastSibling?.sortOrder ?? null, null);
+    let lastSortOrder: string | null;
+    if (repos.tasks.findLastSortOrder) {
+      lastSortOrder = await repos.tasks.findLastSortOrder(
+        params.parentTaskId
+          ? { parentTaskId: params.parentTaskId }
+          : {
+              projectId: params.storedProjectId ?? params.effectiveProject.id,
+              parentTaskId: null,
+            },
+      );
+    } else {
+      const siblings = params.parentTaskId
+        ? await repos.tasks.listSubtasks(params.parentTaskId)
+        : await repos.tasks.listTopLevelByProject(
+            params.storedProjectId ?? params.effectiveProject.id,
+          );
+      lastSortOrder = siblings[siblings.length - 1]?.sortOrder ?? null;
+    }
+    const sortOrder = generateSortOrderBetween(lastSortOrder, null);
     if (sortOrder === null || needsRebalance(sortOrder)) {
       throw new RebalanceRequiredRetryError(
         params.effectiveProject.id,
