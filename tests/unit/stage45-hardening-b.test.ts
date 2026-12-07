@@ -343,8 +343,9 @@ describe("Stage 4.5 Hardening-4.5b Frontend", () => {
       isStillAuthenticatedFor: () => true,
     });
     bridge.sync(WS_1, USR_1);
-    await new Promise((r) => setTimeout(r, 15));
-    expect(openedUrls.length).toBe(1);
+    await vi.waitFor(() => {
+      expect(openedUrls.length).toBe(1);
+    });
     bridge.sync(WS_1, USR_2);
     expect(closedCount).toBeGreaterThanOrEqual(1);
     expect(openedUrls.length).toBe(2);
@@ -566,17 +567,46 @@ describe("Stage 4.5 Hardening-4.5b Frontend", () => {
     ).toBeUndefined();
 
     const refreshSectionsMock = vi.fn();
+    const syncFromServerMock = vi.fn().mockResolvedValue(undefined);
     (
       runtime as unknown as {
         taskPane: {
           refreshSections: typeof refreshSectionsMock;
+          syncFromServer: typeof syncFromServerMock;
           handleRealtimeEvent: () => void;
         };
       }
     ).taskPane = {
       refreshSections: refreshSectionsMock,
+      syncFromServer: syncFromServerMock,
       handleRealtimeEvent: () => {},
     };
+    expect(
+      bridge.callbacks.onTaskChange({
+        eventType: "project.section.deleted",
+        projectId: PRJ_1,
+      }),
+    ).toBeUndefined();
+    expect(refreshSectionsMock).toHaveBeenCalledTimes(1);
+    expect(syncFromServerMock).toHaveBeenCalledTimes(1);
+
+    runtime.activeView = "timeline";
+    expect(
+      bridge.callbacks.onTaskChange({
+        eventType: "project.section.deleted",
+        projectId: PRJ_1,
+      }),
+    ).toBe("reload");
+
+    runtime.activeView = "calendar";
+    expect(
+      bridge.callbacks.onTaskChange({
+        eventType: "project.section.deleted",
+        projectId: PRJ_1,
+      }),
+    ).toBe("reload");
+
+    refreshSectionsMock.mockClear();
     runtime.activeView = "list";
     expect(
       bridge.callbacks.onTaskChange({
@@ -1232,5 +1262,71 @@ describe("Stage 4.5 Hardening-4.5b Frontend", () => {
     runtime.applyRouteFromLocation();
     await new Promise((r) => setTimeout(r, 35));
     expect(openSpy).toHaveBeenCalledWith(TSK_2);
+
+    // 4. Silent loadWorkspaceData after project role change still replaces invalidated project read
+    let projectRole: ProjectDto["myRole"] = "member";
+    let prj1TaskGets = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string | URL) => {
+        const url = String(input);
+        if (url.endsWith(`/api/v1/workspaces/${WS_1}/projects`)) {
+          return Promise.resolve(
+            jsonResponse({
+              contractVersion: CONTRACT_VERSION,
+              projects: [makeProject(projectRole)],
+            }),
+          );
+        }
+        if (url.endsWith(`/api/v1/workspaces/${WS_1}/settings`)) {
+          return Promise.resolve(
+            jsonResponse({ contractVersion: CONTRACT_VERSION, settings: { devProjectsEnabled: false } }),
+          );
+        }
+        if (url.startsWith(`/api/v1/projects/${PRJ_1}/tasks`)) {
+          prj1TaskGets += 1;
+          return Promise.resolve(
+            jsonResponse({ contractVersion: CONTRACT_VERSION, tasks: [] }),
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            sections: [],
+            tabs: [],
+            devSettings: null,
+          }),
+        );
+      }),
+    );
+    const rt2 = makeRuntimeStub(doc, i18n) as unknown as {
+      host: { authState: string; sessionProfile: MeResponse | null };
+      activeWorkspaceId: WorkspaceId | null;
+      activeProjectId: ProjectId | null;
+      projects: ProjectDto[];
+      syncAuthorityState: () => boolean;
+      loadWorkspaceData: (wsId: WorkspaceId, silent?: boolean) => Promise<void>;
+    };
+    rt2.host.authState = "authenticated";
+    rt2.host.sessionProfile = {
+      contractVersion: CONTRACT_VERSION,
+      user: { id: USR_1, email: "u1@example.com", displayName: "U1" },
+      memberships: [
+        {
+          membershipId: "mem_00000000000000000000000001" as MembershipId,
+          workspaceId: WS_1,
+          workspaceSlug: "ws1",
+          workspaceName: "WS1",
+          role: "member",
+        },
+      ],
+    };
+    rt2.activeWorkspaceId = WS_1;
+    rt2.activeProjectId = PRJ_1;
+    rt2.projects = [makeProject("member")];
+    rt2.syncAuthorityState();
+    projectRole = "viewer";
+    await rt2.loadWorkspaceData(WS_1, true);
+    expect(prj1TaskGets).toBeGreaterThanOrEqual(1);
   });
 });

@@ -296,11 +296,16 @@ export class ShellWorkspaceRuntime {
             : null;
         const isForActiveProject =
           !eventProjectId || eventProjectId === this.activeProjectId;
+        const isSectionDeleted =
+          event.eventType === "project.section.deleted" ||
+          (event.eventType as string) === "section.deleted";
         const willReloadActiveProject =
           (isSectionEvent || event.eventType.indexOf("task.approval.") === 0) &&
           isForActiveProject &&
           Boolean(this.activeProjectId) &&
-          (this.activeView === "list" || this.activeView === "board");
+          (this.activeView === "list" ||
+            this.activeView === "board" ||
+            (isSectionDeleted && isScheduleView(this.activeView)));
 
         if (isSectionEvent) {
           if (eventProjectId) {
@@ -310,6 +315,15 @@ export class ShellWorkspaceRuntime {
           }
           if (!willReloadActiveProject) {
             this.taskPane?.refreshSections?.(true);
+          }
+          if (
+            isSectionDeleted &&
+            (isForActiveProject ||
+              !this.activeProjectId ||
+              isWorkbenchView(this.activeView)) &&
+            (!willReloadActiveProject || this.shouldFilterTasksForActiveView())
+          ) {
+            void this.taskPane?.syncFromServer?.();
           }
         }
         this.taskPane?.handleRealtimeEvent(event);
@@ -2330,9 +2344,9 @@ export class ShellWorkspaceRuntime {
     };
   }
 
-  private syncAuthorityState(): void {
+  private syncAuthorityState(): boolean {
     if (!this.guard.syncAuthority(this.buildAuthoritySnapshot())) {
-      return;
+      return false;
     }
     this.guard.bumpOp("projectData");
     this.clearPendingLayoutSaveState();
@@ -2355,6 +2369,7 @@ export class ShellWorkspaceRuntime {
     this.inviteDialog?.reset();
     this.closeShortcutsDialog();
     this.disposeTaskPane();
+    return true;
   }
 
   private cancelPendingProjectMutations(): void {
@@ -2671,11 +2686,13 @@ export class ShellWorkspaceRuntime {
       this.taskLoadError = "";
       this.resetDevSettingsDrafts();
     }
-    this.syncAuthorityState();
+    const supersededByNewerProjectOp =
+      silent && this.guard.getOpSeq("projectData") !== projectSeqBefore;
+    const authorityChanged = this.syncAuthorityState();
     this.syncUrlState();
     this.render();
 
-    if (silent && this.guard.getOpSeq("projectData") !== projectSeqBefore) {
+    if (!authorityChanged && supersededByNewerProjectOp) {
       return;
     }
     this.viewTabsLoadedFor = null;
