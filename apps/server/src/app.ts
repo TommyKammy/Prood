@@ -207,6 +207,7 @@ export function createApp(deps: AppDeps): Hono {
           idGenerator: deps.idGenerator!,
           clock: deps.clock,
           ...(deps.auditLog ? { auditLog: deps.auditLog } : {}),
+          ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
         })
       : null;
     const dashboardUseCases = hasCoreDeps

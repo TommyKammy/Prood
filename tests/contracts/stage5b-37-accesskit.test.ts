@@ -4205,4 +4205,200 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       cascadeOutbox.some((ev) => ev.event_type === "task.delete.denied"),
     ).toBe(true);
   });
+
+  it("enforces AccessKit policies on recurrence (read/write/delete) and audit_log (read/export) in Dual mode (Codex P2)", async () => {
+    let activeDenies: Rule[] = [];
+    const h = await createHarness({
+      mode: "dual",
+      extraDeniesForWorkspace: () => activeDenies,
+    });
+    const admin = await signUp(h, "c13-admin@example.com", "C13 Admin", true);
+    const wsRes = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "C13 WS", slug: "c13-ws" },
+    );
+    const wsId = wsRes.data.workspace.id;
+    const member = await inviteAndAccept(
+      h,
+      admin.jar,
+      wsId,
+      "c13-member@example.com",
+      "member",
+    );
+    const prjRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "C13 Project", visibility: "workspace", kind: "general" },
+    );
+    const prjId = prjRes.data.project.id;
+
+    const taskRes = await httpJson<TaskResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/tasks`,
+      { title: "C13 Recurrence Task" },
+    );
+    expect(taskRes.status).toBe(201);
+    const taskId = taskRes.data.task.id;
+
+    // 1. Seed task recurrence while allowed
+    const createRec = await httpJson<{ recurrence: { id: string; version: number } }>(
+      h.app,
+      member.jar,
+      "PUT",
+      `/api/v1/tasks/${taskId}/recurrence`,
+      { frequency: "daily", interval: 1 },
+    );
+    expect(createRec.status).toBe(200);
+
+    // 1a. Deny recurrence:delete while keeping task:write and recurrence:write allowed
+    activeDenies = [
+      {
+        id: "deny_c13_recurrence_delete",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "delete",
+        subjectType: "recurrence",
+        conditions: [],
+      },
+    ];
+    const putAllowed = await httpJson<{ recurrence: { version: number } }>(
+      h.app,
+      member.jar,
+      "PUT",
+      `/api/v1/tasks/${taskId}/recurrence`,
+      { frequency: "daily", interval: 2, expectedVersion: createRec.data.recurrence.version },
+    );
+    expect(putAllowed.status).toBe(200);
+
+    const delDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      member.jar,
+      "DELETE",
+      `/api/v1/tasks/${taskId}/recurrence`,
+    );
+    expect(delDenied.status).toBe(403);
+    const recOutbox = await h.db.kysely
+      .selectFrom("outbox_events")
+      .select(["event_type", "reason_code", "target_id"])
+      .where("workspace_id", "=", wsId)
+      .where("target_id", "=", taskId)
+      .where("reason_code", "=", "ACCESSKIT_DUAL_DENY")
+      .execute();
+    expect(
+      recOutbox.some((ev) => ev.event_type === "task_recurrence.denied"),
+    ).toBe(true);
+
+    // 1b. Deny recurrence:write while keeping task:write allowed -> PUT -> 403
+    activeDenies = [
+      {
+        id: "deny_c13_recurrence_write",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "write",
+        subjectType: "recurrence",
+        conditions: [],
+      },
+    ];
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          member.jar,
+          "PUT",
+          `/api/v1/tasks/${taskId}/recurrence`,
+          { frequency: "daily", interval: 3 },
+        )
+      ).status,
+    ).toBe(403);
+
+    // 1c. Deny recurrence:read while keeping task:read allowed -> GET -> 404
+    activeDenies = [
+      {
+        id: "deny_c13_recurrence_read",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "read",
+        subjectType: "recurrence",
+        conditions: [],
+      },
+    ];
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          member.jar,
+          "GET",
+          `/api/v1/tasks/${taskId}/recurrence`,
+        )
+      ).status,
+    ).toBe(404);
+
+    // 2. Enforce audit_log read & export in Dual mode
+    activeDenies = [
+      {
+        id: "deny_c13_audit_read",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "read",
+        subjectType: "audit_log",
+        conditions: [],
+      },
+    ];
+    const scopeDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      admin.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/audit/scope`,
+    );
+    expect(scopeDenied.status).toBe(403);
+    const auditOutbox = await h.db.kysely
+      .selectFrom("outbox_events")
+      .select(["event_type", "reason_code", "target_id"])
+      .where("workspace_id", "=", wsId)
+      .where("target_id", "=", wsId)
+      .where("reason_code", "=", "ACCESSKIT_DUAL_DENY")
+      .execute();
+    expect(auditOutbox.some((ev) => ev.event_type === "audit.read.denied")).toBe(
+      true,
+    );
+
+    // audit_log:export denied while audit_log:read allowed -> scope is 200, export is 403
+    activeDenies = [
+      {
+        id: "deny_c13_audit_export",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "export",
+        subjectType: "audit_log",
+        conditions: [],
+      },
+    ];
+    expect(
+      (
+        await httpJson<unknown>(
+          h.app,
+          admin.jar,
+          "GET",
+          `/api/v1/workspaces/${wsId}/audit/scope`,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          admin.jar,
+          "GET",
+          `/api/v1/workspaces/${wsId}/audit/export?format=json`,
+        )
+      ).status,
+    ).toBe(403);
+  });
 });
