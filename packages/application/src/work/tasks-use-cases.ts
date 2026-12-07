@@ -1802,35 +1802,37 @@ export function createTaskUseCases(
         if (
           existing.deletedAt === null &&
           updated.deletedAt === null &&
+          existing.completedAt === null &&
+          (updated.completedAt !== null ||
+            (updated.statusId !== null &&
+              updated.statusId !== existing.statusId)) &&
           hooks?.onTaskCompletedInTx
         ) {
-          const prevStatus =
-            existing.statusId !== null
-              ? await repos.statuses.findById(existing.statusId)
-              : null;
-          const nextStatus =
-            updated.statusId === existing.statusId
-              ? prevStatus
-              : updated.statusId !== null
-                ? ((prefetchedTargetStatuses?.find(
-                    (s) => s.id === updated.statusId,
-                  ) ??
-                    (await repos.statuses.findById(updated.statusId))) ??
-                  null)
+          let isNowCompleted = updated.completedAt !== null;
+          if (!isNowCompleted && updated.statusId !== null) {
+            const nextStatus =
+              prefetchedTargetStatuses?.find(
+                (s) => s.id === updated.statusId,
+              ) ?? (await repos.statuses.findById(updated.statusId));
+            isNowCompleted = nextStatus?.category === "done";
+          }
+          if (isNowCompleted) {
+            const prevStatus =
+              existing.statusId !== null
+                ? (prefetchedTargetStatuses?.find(
+                    (s) => s.id === existing.statusId,
+                  ) ?? (await repos.statuses.findById(existing.statusId)))
                 : null;
-          const wasCompleted =
-            existing.completedAt !== null || prevStatus?.category === "done";
-          const isNowCompleted =
-            updated.completedAt !== null || nextStatus?.category === "done";
-          if (!wasCompleted && isNowCompleted) {
-            nextRecurringTask = await hooks.onTaskCompletedInTx(
-              repos,
-              actor,
-              targetProject,
-              updated,
-              nowIso,
-              didRebalance,
-            );
+            if (prevStatus?.category !== "done") {
+              nextRecurringTask = await hooks.onTaskCompletedInTx(
+                repos,
+                actor,
+                targetProject,
+                updated,
+                nowIso,
+                didRebalance,
+              );
+            }
           }
         }
 
