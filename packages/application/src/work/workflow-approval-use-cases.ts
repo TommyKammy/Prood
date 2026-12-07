@@ -1285,8 +1285,10 @@ export function createWorkflowApprovalUseCases(
 
           const fingerprint = canonicalApprovalCreateFingerprint(request);
 
-          let didRebalance = false;
-          for (let attempt = 0; attempt < 5; attempt += 1) {
+          const rebalancedKeys = new Set<string>();
+          let idempotencyRetries = 0;
+          const maxAttempts = 5 + MAX_AGENT_CHANGE_SET_SIZE;
+          for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
             try {
               return await runMutatingTx<
                 Awaited<ReturnType<WorkflowApprovalPort["create"]>>
@@ -1562,15 +1564,22 @@ export function createWorkflowApprovalUseCases(
                 };
               });
             } catch (error) {
-              if (error instanceof RebalanceRequiredRetryError && !didRebalance) {
-                didRebalance = true;
-                await workRuntime.rebalanceSiblingsInOwnTx(
-                  error.projectId,
-                  error.parentTaskId,
-                );
-                continue;
+              if (error instanceof RebalanceRequiredRetryError) {
+                const key = `${error.projectId}:${error.parentTaskId ?? "root"}`;
+                if (
+                  !rebalancedKeys.has(key) &&
+                  rebalancedKeys.size < MAX_AGENT_CHANGE_SET_SIZE
+                ) {
+                  rebalancedKeys.add(key);
+                  await workRuntime.rebalanceSiblingsInOwnTx(
+                    error.projectId,
+                    error.parentTaskId,
+                  );
+                  continue;
+                }
               }
-              if (isUniqueViolationError(error) && attempt < 4) {
+              if (isUniqueViolationError(error) && idempotencyRetries < 2) {
+                idempotencyRetries += 1;
                 continue;
               }
               throw error;
@@ -3515,8 +3524,10 @@ export function createWorkflowApprovalUseCases(
             canonicalizeJson(command.input),
           ]);
 
-          let didRebalance = false;
-          for (let attempt = 0; attempt < 5; attempt += 1) {
+          const rebalancedKeys = new Set<string>();
+          let idempotencyRetries = 0;
+          const maxAttempts = 5 + MAX_AGENT_CHANGE_SET_SIZE;
+          for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
             try {
               return await runMutatingTx<DraflowHostCommandOutcome>(
                 async (repos, notifyWorkspace) => {
@@ -3957,6 +3968,11 @@ export function createWorkflowApprovalUseCases(
                                   )
                                 : null;
                             if (prevStatus?.category !== "done") {
+                              const effProj = effectiveProjectMap.get(change.taskId)!;
+                              const didRebalance =
+                                rebalancedKeys.has(
+                                  `${effProj.id}:${updatedTask.parentTaskId ?? "root"}`,
+                                ) || rebalancedKeys.has(`${effProj.id}:root`);
                               await triggerTaskRecurrenceOnCompleteInTx(
                                 repos,
                                 {
@@ -3964,7 +3980,7 @@ export function createWorkflowApprovalUseCases(
                                   actorType: "user",
                                   channel: "system",
                                 },
-                                effectiveProjectMap.get(change.taskId)!,
+                                effProj,
                                 updatedTask,
                                 nowIso,
                                 didRebalance,
@@ -4433,15 +4449,22 @@ export function createWorkflowApprovalUseCases(
                 },
               );
             } catch (error) {
-              if (error instanceof RebalanceRequiredRetryError && !didRebalance) {
-                didRebalance = true;
-                await workRuntime.rebalanceSiblingsInOwnTx(
-                  error.projectId,
-                  error.parentTaskId,
-                );
-                continue;
+              if (error instanceof RebalanceRequiredRetryError) {
+                const key = `${error.projectId}:${error.parentTaskId ?? "root"}`;
+                if (
+                  !rebalancedKeys.has(key) &&
+                  rebalancedKeys.size < MAX_AGENT_CHANGE_SET_SIZE
+                ) {
+                  rebalancedKeys.add(key);
+                  await workRuntime.rebalanceSiblingsInOwnTx(
+                    error.projectId,
+                    error.parentTaskId,
+                  );
+                  continue;
+                }
               }
-              if (isUniqueViolationError(error) && attempt < 4) {
+              if (isUniqueViolationError(error) && idempotencyRetries < 2) {
+                idempotencyRetries += 1;
                 continue;
               }
               throw error;

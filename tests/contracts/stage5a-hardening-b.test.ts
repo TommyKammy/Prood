@@ -658,6 +658,88 @@ describe("Stage 5A Hardening-5Ab Contracts", () => {
     const spawned = tasksAfter.find((t) => t.id !== sourceTask.id)!;
     expect(spawned.title).toBe("Standup Prep");
     expect(spawned.dueOn).toBe("2026-12-12");
+
+    // Multiple recurring tasks in TWO separate sibling lists both needing rebalance succeed in one change_set
+    const projB = (
+      await api<ProjectResponse>(h, admin.jar, "POST", `/api/v1/workspaces/${wsId}/projects`, {
+        name: "Approval Recurrence Proj B",
+        visibility: "workspace",
+      })
+    ).data.project;
+    const doneStatusB = projB.statuses.find((s) => s.category === "done")!;
+    const tA = (
+      await api<TaskResponse>(h, admin.jar, "POST", `/api/v1/projects/${proj.id}/tasks`, {
+        title: "Rebalance Rec A",
+        dueOn: "2026-12-10",
+      })
+    ).data.task;
+    const tB = (
+      await api<TaskResponse>(h, admin.jar, "POST", `/api/v1/projects/${projB.id}/tasks`, {
+        title: "Rebalance Rec B",
+        dueOn: "2026-12-10",
+      })
+    ).data.task;
+    await api(h, admin.jar, "PUT", `/api/v1/tasks/${tA.id}/recurrence`, {
+      frequency: "daily",
+      interval: 1,
+    });
+    await api(h, admin.jar, "PUT", `/api/v1/tasks/${tB.id}/recurrence`, {
+      frequency: "daily",
+      interval: 1,
+    });
+    const tightTailKey = `${"z".repeat(27)}${"v".repeat(24)}`;
+    await h.db.uow.run(async (repos) => {
+      await repos.tasks.bulkUpdateSortOrders(
+        [
+          { id: tA.id, sortOrder: tightTailKey },
+          { id: tB.id, sortOrder: tightTailKey },
+        ],
+        h.clock.now().toISOString(),
+      );
+    });
+    const op2 = await approvals.openChangeSetOperation({
+      workspaceId: wsId,
+      requesterUserId: admin.userId,
+      agentId: "agent-rec-rebal",
+      changes: [
+        { taskRef: tA.id, statusId: doneStatus.id },
+        { taskRef: tB.id, statusId: doneStatusB.id },
+      ],
+    });
+    const created2 = await port.create(
+      {
+        tenantId: wsId,
+        operationId: op2.id,
+        approvalStepId: "reviewer",
+        occurrence: 1,
+        policyId: "agent-change.project-lead",
+        policyRevision: 1,
+        runId: "r-rec-rebal",
+        nodeId: "review",
+      },
+      `apr:${op2.id}`,
+      ctrl.signal,
+    );
+    if (created2.status !== "created") {
+      throw new Error(`expected created, got ${JSON.stringify(created2)}`);
+    }
+    await approvals.answerApproval({
+      workspaceId: wsId,
+      actorUserId: approver.userId,
+      requestId: created2.requestId,
+      answer: "approve",
+      requestKey: `ans:${created2.requestId}`,
+    });
+    const outcome2 = await cmdPort.execute(
+      { type: "apply", commandId: "apply-rec-rebal-1", operationId: op2.id, input: {} },
+      ctrl.signal,
+    );
+    expect(outcome2.status).toBe("succeeded");
+    const tasksBAfter = (
+      await api<TaskListResponse>(h, admin.jar, "GET", `/api/v1/projects/${projB.id}/tasks`)
+    ).data.tasks;
+    expect(tasksBAfter).toHaveLength(2);
+    expect(tasksBAfter.some((t) => t.id !== tB.id && t.dueOn === "2026-12-11")).toBe(true);
   });
 
   it("enforces FastMCP scopes & .strict() on recurrence tools, supports taskKind/progress/includeArchived, and emits fail-closed template SSE", async () => {
