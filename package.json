@@ -44,6 +44,7 @@
     "@prood/feature-knowledge": "workspace:*",
     "@prood/feature-task-timeline": "workspace:*",
     "@prood/feature-workbench": "workspace:*",
+    "@prood/integration-accesskit": "workspace:*",
     "@prood/integration-better-auth": "workspace:*",
     "@prood/integration-draflow": "workspace:*",
     "@prood/integration-email": "workspace:*",
@@ -66,6 +67,9 @@
   },
   "pnpm": {
     "overrides": {
+      "@accesskit/core": "file:./packages/vendor/accesskit-core-0.0.0.tgz",
+      "@accesskit/plan-kysely": "file:./packages/vendor/accesskit-plan-kysely-0.0.0.tgz",
+      "@accesskit/provider-casl": "file:./packages/vendor/accesskit-provider-casl-0.0.0.tgz",
       "@draflow/host-conformance": "file:./packages/vendor/draflow-host-conformance-0.5.0.tgz",
       "@draflow/rules": "file:./packages/vendor/draflow-rules-0.1.0.tgz",
       "@nobita/core": "file:./packages/vendor/nobita-core-0.1.0.tgz",

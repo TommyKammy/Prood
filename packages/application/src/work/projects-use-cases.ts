@@ -213,6 +213,7 @@ export function createProjectUseCases(runtime: WorkRuntime) {
     trackedUow,
     appendOutbox,
     resolveReadableProjectRefInTx,
+    evaluateProjectAuthz,
     buildVisibleProjectDtosInTx,
   } = runtime;
 
@@ -416,10 +417,24 @@ export function createProjectUseCases(runtime: WorkRuntime) {
         const visibleProjects: Array<{ project: ProjectRecord; role: ProjectRole }> = [];
         for (const project of allProjects) {
           const role = await resolveActorProjectRole(repos, actor.userId, project);
-          if (!canReadProject(role) || role === null) {
-            continue;
-          }
-          if (project.deletedAt !== null && !canManageProject(role)) {
+          const legacyVisible =
+            canReadProject(role) &&
+            role !== null &&
+            (project.deletedAt === null || canManageProject(role));
+          const evalAllowed =
+            project.deletedAt === null
+              ? (
+                  await evaluateProjectAuthz(repos, actor, project, {
+                    resourceType: "project",
+                    resourceId: project.id,
+                    resourceVersion: project.version,
+                    action: "list",
+                    legacyAllowed: canReadProject(role) && role !== null,
+                    entryPoint: "list",
+                  })
+                ).allowed && legacyVisible
+              : legacyVisible;
+          if (!evalAllowed || role === null) {
             continue;
           }
           visibleProjects.push({ project, role });
@@ -462,7 +477,15 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           );
           for (const project of projectsInWs) {
             const role = await resolveActorProjectRole(repos, actor.userId, project);
-            if (canReadProject(role) && role !== null) {
+            const authz = await evaluateProjectAuthz(repos, actor, project, {
+              resourceType: "project",
+              resourceId: project.id,
+              resourceVersion: project.version,
+              action: "list",
+              legacyAllowed: canReadProject(role) && role !== null,
+              entryPoint: "list",
+            });
+            if (authz.allowed && role !== null) {
               visibleProjects.push({ project, role });
             }
           }
@@ -626,7 +649,14 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const role = await resolveActorProjectRole(repos, actor.userId, project);
-        if (!canReadProject(role) || role === null) {
+        const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role) && role !== null,
+        });
+        if (!readAuthz.allowed || role === null) {
           await appendOutbox(repos, {
             workspaceId: project.workspaceId,
             projectId: project.id,
@@ -636,7 +666,9 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             actor,
             targetType: "project",
             targetId: project.id,
-            reasonCode: "FORBIDDEN",
+            reasonCode: readAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
             payload: { projectId: project.id },
           });
           return fail(404, "NOT_FOUND", "error.notFound");
@@ -644,7 +676,14 @@ export function createProjectUseCases(runtime: WorkRuntime) {
         if (project.deletedAt !== null) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!canManageProject(role)) {
+        const adminAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "admin",
+          legacyAllowed: canManageProject(role),
+        });
+        if (!adminAuthz.allowed) {
           await appendOutbox(repos, {
             workspaceId: project.workspaceId,
             projectId: project.id,
@@ -654,7 +693,9 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             actor,
             targetType: "project",
             targetId: project.id,
-            reasonCode: "FORBIDDEN",
+            reasonCode: adminAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
             payload: { projectId: project.id },
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
@@ -1061,7 +1102,14 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const role = await resolveActorProjectRole(repos, actor.userId, project);
-        if (!canReadProject(role) || role === null) {
+        const delReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role) && role !== null,
+        });
+        if (!delReadAuthz.allowed || role === null) {
           await appendOutbox(repos, {
             workspaceId: project.workspaceId,
             projectId: project.id,
@@ -1071,12 +1119,21 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             actor,
             targetType: "project",
             targetId: project.id,
-            reasonCode: "FORBIDDEN",
+            reasonCode: delReadAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
             payload: { projectId: project.id },
           });
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!canManageProject(role)) {
+        const delAdminAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "delete",
+          legacyAllowed: canManageProject(role),
+        });
+        if (!delAdminAuthz.allowed) {
           await appendOutbox(repos, {
             workspaceId: project.workspaceId,
             projectId: project.id,

@@ -96,7 +96,7 @@ function toNoteSummary(record: NoteRecord) {
 }
 
 export function createSearchUseCases(runtime: WorkRuntime) {
-  const { deps, appendOutbox, trackedUow } = runtime;
+  const { deps, appendOutbox, trackedUow, evaluateProjectAuthz } = runtime;
 
   function runRead<T>(
     fn: (repos: TransactionRepositories) => Promise<T>,
@@ -121,7 +121,15 @@ export function createSearchUseCases(runtime: WorkRuntime) {
     const readable: ProjectRecord[] = [];
     for (const project of projects) {
       const role = await resolveActorProjectRole(repos, actor.userId, project);
-      if (canReadProject(role)) {
+      const authz = await evaluateProjectAuthz(repos, actor, project, {
+        resourceType: "project",
+        resourceId: project.id,
+        resourceVersion: project.version,
+        action: "search",
+        legacyAllowed: canReadProject(role),
+        entryPoint: "search",
+      });
+      if (authz.allowed) {
         readable.push(project);
       }
     }

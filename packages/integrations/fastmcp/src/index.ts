@@ -7,6 +7,7 @@ import {
   createWorkUseCases,
   isEmailVerificationRequiredError,
   isUserDisabledError,
+  type AuthorizationEvaluatorPort,
   type Clock,
   type IdGenerator,
   type McpHttpHandler,
@@ -126,6 +127,7 @@ export interface ProodMcpServerDeps {
   idGenerator: IdGenerator;
   clock: Clock;
   realtimeHub?: RealtimeHub;
+  authzEvaluator?: AuthorizationEvaluatorPort;
   knowledgeUseCases?: KnowledgeMcpPort;
   attachmentUseCases?: AttachmentMcpPort;
   workflowApprovals?: WorkflowApprovalUseCases;
@@ -355,6 +357,7 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
     idGenerator: deps.idGenerator,
     clock: deps.clock,
     realtimeHub: deps.realtimeHub,
+    ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
   });
   const workflowApprovals =
     deps.workflowApprovals ??

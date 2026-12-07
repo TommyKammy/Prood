@@ -1,5 +1,6 @@
 import {
   CONTRACT_VERSION,
+  type AccessKitStatusResponse,
   type AcceptInvitationRequest,
   type AcceptInvitationResponse,
   type AddWorkspaceMemberRequest,
@@ -1015,6 +1016,53 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             allowedDomains: updated.allowedDomains,
             updatedAt: updated.updatedAt,
           },
+        });
+      });
+    },
+
+    async getAccessKitStatus(
+      actor: AuditActorContext,
+    ): Promise<WorkUseCaseResult<AccessKitStatusResponse>> {
+      return trackedUow.run(async (repos) => {
+        const actorUser = actor.userId
+          ? await repos.users.findById(actor.userId)
+          : null;
+        if (!isActiveUser(actorUser) || !actorUser.isInstanceAdmin) {
+          await appendOutbox(repos, {
+            workspaceId: null,
+            projectId: null,
+            eventType: "admin.accesskit_status.read.denied",
+            action: "admin.accesskit_status.read",
+            outcome: "denied",
+            actor,
+            targetType: "instance",
+            targetId: null,
+            reasonCode: "FORBIDDEN",
+            payload: { reasonCode: "FORBIDDEN" },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        if (!deps.authzEvaluator) {
+          return ok({
+            contractVersion: CONTRACT_VERSION,
+            mode: "off",
+            policyRef: null,
+            catalogRef: null,
+            providerVersion: null,
+            stats: {
+              evaluated: 0,
+              matched: 0,
+              mismatches: 0,
+              errors: 0,
+              byEntryPoint: {},
+              recentMismatches: [],
+            },
+          });
+        }
+        return ok({
+          contractVersion: CONTRACT_VERSION,
+          ...deps.authzEvaluator.getStatus(),
         });
       });
     },

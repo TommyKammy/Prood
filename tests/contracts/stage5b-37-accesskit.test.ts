@@ -1,0 +1,952 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createRealtimeHub,
+  createRealtimeUseCases,
+  createSystemIdGenerator,
+  type AuthorizationEvaluatorPort,
+  type McpTokenVerifier,
+} from "@prood/application";
+import {
+  MCP_READ_SCOPE,
+  MCP_REQUIRED_WHOAMI_SCOPE,
+  MCP_WRITE_SCOPE,
+  type AccessKitStatusResponse,
+  type ApiErrorResponse,
+  type CreateWorkspaceInvitationResponse,
+  type CreateWorkspaceResponse,
+  type MeResponse,
+  type ProjectDashboardSummaryResponse,
+  type ProjectListResponse,
+  type ProjectResponse,
+  type TaskListResponse,
+  type TaskResponse,
+  type WorkspaceSearchResponse,
+} from "@prood/contracts";
+import type { ProjectId, UserId, WorkspaceId } from "@prood/domain";
+import {
+  authorize,
+  buildProodAccessQueryPlan,
+  checkMapping,
+  checkRls,
+  compileProodResourcePolicy,
+  createProodAccessKitEvaluator,
+  executeAccessKitIdPlanQuery,
+  executeRawSql,
+  readCurrentSettingInDb,
+  sqliteWhereOf,
+  whereOf,
+  withAuthzContext,
+  type Rule,
+} from "@prood/integration-accesskit";
+import { createBetterAuthAdapter } from "@prood/integration-better-auth";
+import { createProodMcpServer } from "@prood/integration-fastmcp";
+import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
+import {
+  createPostgresDatabase,
+  createPostgresSchema,
+  dropPostgresSchema,
+} from "@prood/persistence-postgres";
+import { createSqliteDatabase } from "@prood/persistence-sqlite";
+import { createApp } from "@prood/server";
+
+const AUTH_SECRET = "prood-stage5b-37-accesskit-secret-32";
+
+class CookieJar {
+  private readonly cookies = new Map<string, string>();
+  updateFrom(res: Response) {
+    for (const header of res.headers.getSetCookie()) {
+      const first = header.split(";")[0];
+      if (!first) continue;
+      const eq = first.indexOf("=");
+      if (eq <= 0) continue;
+      const name = first.slice(0, eq).trim();
+      const val = first.slice(eq + 1).trim();
+      if (!val) this.cookies.delete(name);
+      else this.cookies.set(name, val);
+    }
+  }
+  toHeader(): string {
+    return Array.from(this.cookies.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join("; ");
+  }
+}
+
+function targetDriver(): "sqlite" | "postgres" {
+  return process.env.PROOD_TEST_DB === "postgres" ? "postgres" : "sqlite";
+}
+
+interface Harness {
+  driver: "sqlite" | "postgres";
+  schemaName: string | null;
+  db: KyselyBackedDatabaseClient;
+  app: ReturnType<typeof createApp>;
+  authzEvaluator: AuthorizationEvaluatorPort;
+  idGenerator: ReturnType<typeof createSystemIdGenerator>;
+  clock: { now: () => Date; advanceMs: (ms: number) => void };
+  close(): Promise<void>;
+}
+
+const activeHarnesses: Harness[] = [];
+
+afterEach(async () => {
+  while (activeHarnesses.length > 0) {
+    await activeHarnesses.pop()!.close();
+  }
+});
+
+async function createHarness(options?: {
+  mode?: "off" | "shadow" | "dual";
+  extraDeniesForWorkspace?: (workspaceId: string) => readonly Rule[];
+}): Promise<Harness> {
+  const driver = targetDriver();
+  let currentMs = Date.parse("2026-12-07T08:00:00.000Z");
+  const clock = {
+    now: () => new Date(currentMs),
+    advanceMs: (ms: number) => {
+      currentMs += ms;
+    },
+  };
+
+  let db: KyselyBackedDatabaseClient;
+  let tempDir: string | null = null;
+  let schemaName: string | null = null;
+
+  if (driver === "sqlite") {
+    tempDir = mkdtempSync(join(tmpdir(), "prood-5b-37-"));
+    db = createSqliteDatabase({ filePath: join(tempDir, "prood.sqlite") });
+  } else {
+    const databaseUrl = process.env.DATABASE_URL;
+    if (!databaseUrl) {
+      throw new Error("DATABASE_URL is required for PROOD_TEST_DB=postgres");
+    }
+    schemaName = `prood_5b_37_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    await createPostgresSchema(databaseUrl, schemaName);
+    db = createPostgresDatabase({
+      connectionString: databaseUrl,
+      schema: schemaName,
+    });
+  }
+
+  await db.migrate();
+  await db.uow.run(async (repos) => {
+    await repos.instanceSettings.update({
+      signupMode: "allowed_domains",
+      allowedDomains: ["example.com"],
+      updatedAt: clock.now().toISOString(),
+    });
+  });
+
+  const authzEvaluator = createProodAccessKitEvaluator({
+    mode: options?.mode ?? "shadow",
+    extraDeniesForWorkspace: options?.extraDeniesForWorkspace,
+    clock: clock.now,
+  });
+
+  const idGenerator = createSystemIdGenerator();
+  const auth = createBetterAuthAdapter({
+    db,
+    baseURL: "http://prood.test",
+    secret: AUTH_SECRET,
+    trustedOrigins: ["http://prood.test"],
+  });
+
+  const realtimeHub = createRealtimeHub();
+  const tokenVerifier: McpTokenVerifier = {
+    async verifyBearerToken(headers) {
+      const authHeader = headers.get("authorization");
+      if (!authHeader?.startsWith("Bearer subject:")) {
+        return {
+          ok: false,
+          status: 401,
+          error: "invalid_token",
+          description: "Invalid token",
+        };
+      }
+      const subject = authHeader.slice("Bearer subject:".length).trim();
+      return {
+        ok: true,
+        token: {
+          subject,
+          clientId: "mcp-accesskit-test",
+          scopes: [MCP_REQUIRED_WHOAMI_SCOPE, MCP_READ_SCOPE, MCP_WRITE_SCOPE],
+          audience: "http://prood.test/mcp",
+          expiresAt: Math.floor(clock.now().getTime() / 1000) + 3600,
+          issuer: "http://prood.test",
+          email: "mcp@example.com",
+          emailVerified: true,
+          name: "MCP Actor",
+        },
+      };
+    },
+    getProtectedResourceMetadata: () => ({}),
+    getAuthorizationServerMetadata: async () => ({}),
+  };
+
+  const mcpHandler = createProodMcpServer({
+    resource: "http://prood.test/mcp",
+    trustedOrigins: ["http://prood.test"],
+    uow: db.uow,
+    idGenerator,
+    clock,
+    tokenVerifier,
+    realtimeHub,
+    authzEvaluator,
+  });
+
+  const app = createApp({
+    clock,
+    dbHealth: { driver, ping: () => db.ping() },
+    uow: db.uow,
+    idGenerator,
+    auth,
+    mcpAuth: auth,
+    mcpHandler,
+    authzEvaluator,
+    trustedOrigins: ["http://prood.test"],
+    realtimeHub,
+    routeRateLimit: false,
+  });
+
+  const harness: Harness = {
+    driver,
+    schemaName,
+    db,
+    app,
+    authzEvaluator,
+    idGenerator,
+    clock,
+    async close() {
+      await db.close();
+      if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+      if (schemaName && process.env.DATABASE_URL) {
+        await dropPostgresSchema(process.env.DATABASE_URL, schemaName);
+      }
+    },
+  };
+  activeHarnesses.push(harness);
+  return harness;
+}
+
+async function httpJson<T>(
+  app: ReturnType<typeof createApp>,
+  jar: CookieJar | null,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<{ status: number; data: T }> {
+  const headers = new Headers({ Origin: "http://prood.test" });
+  if (jar) {
+    const cookie = jar.toHeader();
+    if (cookie) headers.set("Cookie", cookie);
+  }
+  if (body !== undefined) headers.set("Content-Type", "application/json");
+  const res = await app.fetch(
+    new Request(`http://prood.test${path}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    }),
+  );
+  if (jar) jar.updateFrom(res);
+  const text = await res.text();
+  return {
+    status: res.status,
+    data: (text ? JSON.parse(text) : null) as T,
+  };
+}
+
+async function signUp(
+  h: Harness,
+  email: string,
+  displayName: string,
+  makeInstanceAdmin = false,
+): Promise<{ jar: CookieJar; userId: UserId }> {
+  const jar = new CookieJar();
+  const res = await httpJson<{ user?: unknown }>(
+    h.app,
+    jar,
+    "POST",
+    "/api/auth/sign-up/email",
+    {
+      email,
+      name: displayName,
+      password: "StrongPassword123!",
+    },
+  );
+  expect(res.status).toBe(200);
+  const me = await httpJson<MeResponse>(h.app, jar, "GET", "/api/v1/me");
+  expect(me.status).toBe(200);
+  const userId = me.data.user.id;
+  if (makeInstanceAdmin) {
+    await h.db.kysely
+      .updateTable("users")
+      .set({ is_instance_admin: 1 })
+      .where("id", "=", userId)
+      .execute();
+  }
+  return { jar, userId };
+}
+
+async function inviteAndAccept(
+  h: Harness,
+  adminJar: CookieJar,
+  workspaceId: WorkspaceId,
+  email: string,
+  role: "member" | "viewer",
+): Promise<{ jar: CookieJar; userId: UserId }> {
+  const inv = await httpJson<CreateWorkspaceInvitationResponse>(
+    h.app,
+    adminJar,
+    "POST",
+    `/api/v1/workspaces/${workspaceId}/invitations`,
+    { email, role },
+  );
+  expect(inv.status).toBe(201);
+  const jar = new CookieJar();
+  const acc = await httpJson<{ user: { id: UserId } }>(
+    h.app,
+    jar,
+    "POST",
+    "/api/v1/invitations/accept",
+    {
+      token: inv.data.token,
+      displayName: email.split("@")[0]!,
+      password: "StrongPassword123!",
+    },
+  );
+  expect(acc.status).toBe(201);
+  const signInRes = await httpJson<{ user?: unknown }>(
+    h.app,
+    jar,
+    "POST",
+    "/api/auth/sign-in/email",
+    { email, password: "StrongPassword123!" },
+  );
+  expect(signInRes.status).toBe(200);
+  return { jar, userId: acc.data.user.id };
+}
+
+async function callMcpTool(
+  app: ReturnType<typeof createApp>,
+  subject: string,
+  toolName: string,
+  args: Record<string, unknown>,
+): Promise<{ sessionId: string; status: number; isError?: boolean; payloadText?: string }> {
+  const initRes = await app.fetch(
+    new Request("http://prood.test/mcp", {
+      method: "POST",
+      headers: {
+        Origin: "http://prood.test",
+        Authorization: `Bearer subject:${subject}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "ak-test", version: "1.0.0" },
+        },
+      }),
+    }),
+  );
+  expect(initRes.status).toBe(200);
+  const sessionId = initRes.headers.get("mcp-session-id")!;
+  expect(sessionId).toBeTruthy();
+
+  const callRes = await app.fetch(
+    new Request("http://prood.test/mcp", {
+      method: "POST",
+      headers: {
+        Origin: "http://prood.test",
+        Authorization: `Bearer subject:${subject}`,
+        "mcp-session-id": sessionId,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: toolName, arguments: args },
+      }),
+    }),
+  );
+  const raw = await callRes.text();
+  const dataLine = raw
+    .split("\n")
+    .find((line) => line.startsWith("data:"))
+    ?.slice(5)
+    .trim();
+  const parsed = JSON.parse(dataLine ?? raw) as {
+    result?: { isError?: boolean; content?: Array<{ text?: string }> };
+  };
+  return {
+    sessionId,
+    status: callRes.status,
+    isError: parsed.result?.isError,
+    payloadText: parsed.result?.content?.[0]?.text,
+  };
+}
+
+describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely QueryPlan", () => {
+  it("achieves 100% Shadow parity (0 mismatches, 0 errors) across HTTP, MCP, List, Search, Dashboard, and SSE", async () => {
+    const h = await createHarness({ mode: "shadow" });
+    const admin = await signUp(h, "admin@example.com", "Admin", true);
+    const outsider = await signUp(h, "outsider@example.com", "Outsider");
+
+    const wsRes = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "AK Parity WS", slug: "ak-parity-ws" },
+    );
+    expect(wsRes.status).toBe(201);
+    const wsId = wsRes.data.workspace.id;
+
+    const member = await inviteAndAccept(
+      h,
+      admin.jar,
+      wsId,
+      "member@example.com",
+      "member",
+    );
+    const viewer = await inviteAndAccept(
+      h,
+      admin.jar,
+      wsId,
+      "viewer@example.com",
+      "viewer",
+    );
+
+    const wsPrjRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "Workspace Project", visibility: "workspace", kind: "general" },
+    );
+    const privPrjRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "Private Project", visibility: "private", kind: "general" },
+    );
+    expect(wsPrjRes.status).toBe(201);
+    expect(privPrjRes.status).toBe(201);
+    const wsPrjId = wsPrjRes.data.project.id;
+    const privPrjId = privPrjRes.data.project.id;
+
+    const t1Res = await httpJson<TaskResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/projects/${wsPrjId}/tasks`,
+      { title: "Workspace Visible Task" },
+    );
+    expect(t1Res.status).toBe(201);
+    const tPrivRes = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${privPrjId}/tasks`,
+      { title: "Private Admin Task" },
+    );
+    expect(tPrivRes.status).toBe(201);
+
+    // Web reads/writes + denials across roles
+    expect(
+      (await httpJson<ProjectListResponse>(h.app, viewer.jar, "GET", `/api/v1/workspaces/${wsId}/projects`)).data.projects.map((p) => p.id),
+    ).toEqual([wsPrjId]);
+    expect(
+      (await httpJson<ApiErrorResponse>(h.app, viewer.jar, "POST", `/api/v1/projects/${wsPrjId}/tasks`, { title: "Blocked" })).status,
+    ).toBe(403);
+    expect(
+      (await httpJson<ApiErrorResponse>(h.app, member.jar, "GET", `/api/v1/projects/${privPrjId}/tasks`)).status,
+    ).toBe(404);
+    expect(
+      (await httpJson<ApiErrorResponse>(h.app, outsider.jar, "GET", `/api/v1/projects/${wsPrjId}/tasks`)).status,
+    ).toBe(404);
+    expect(
+      (await httpJson<ApiErrorResponse>(h.app, member.jar, "POST", `/api/v1/projects/${wsPrjId}/tasks/bulk`, { action: "complete", taskIds: [t1Res.data.task.id] })).status,
+    ).toBe(200);
+
+    // Grant member access to private project as viewer, then check read allowed / write denied
+    const addMemRes = await httpJson(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${privPrjId}/members`,
+      { userId: member.userId, role: "viewer" },
+    );
+    expect(addMemRes.status).toBe(201);
+    expect(
+      (await httpJson<TaskListResponse>(h.app, member.jar, "GET", `/api/v1/projects/${privPrjId}/tasks`)).status,
+    ).toBe(200);
+    expect(
+      (await httpJson<ApiErrorResponse>(h.app, member.jar, "POST", `/api/v1/projects/${privPrjId}/tasks`, { title: "Viewer Blocked" })).status,
+    ).toBe(403);
+
+    // Search + Dashboard + SSE polling
+    const searchRes = await httpJson<WorkspaceSearchResponse>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/search?q=Task`,
+    );
+    expect(searchRes.status).toBe(200);
+
+    const dashRes = await httpJson<ProjectDashboardSummaryResponse>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/projects/${wsPrjId}/dashboard`,
+    );
+    expect(dashRes.status).toBe(200);
+
+    const realtime = createRealtimeUseCases({
+      uow: h.db.uow,
+      idGenerator: h.idGenerator,
+      clock: h.clock,
+      authzEvaluator: h.authzEvaluator,
+    });
+    const sub = await realtime.openSubscription(
+      { userId: member.userId, actorType: "user", channel: "web" },
+      wsId,
+      { projectId: wsPrjId },
+    );
+    expect(sub.ok).toBe(true);
+    if (sub.ok) {
+      const polled = await realtime.pollSubscription(
+        { userId: member.userId, actorType: "user", channel: "web" },
+        wsId,
+        sub.parsedCursor,
+        { projectId: wsPrjId },
+      );
+      expect(polled.status).toBe("ok");
+    }
+
+    // MCP calls
+    const memberIdentity = await h.db.kysely
+      .selectFrom("auth_identities")
+      .select("auth_subject")
+      .where("user_id", "=", member.userId)
+      .executeTakeFirstOrThrow();
+    const mcpList = await callMcpTool(
+      h.app,
+      memberIdentity.auth_subject,
+      "list_tasks",
+      { projectRef: wsPrjId },
+    );
+    expect(mcpList.status).toBe(200);
+    expect(mcpList.isError).toBeFalsy();
+
+    const mcpDeniedPrivWrite = await callMcpTool(
+      h.app,
+      memberIdentity.auth_subject,
+      "create_task",
+      {
+        projectRef: privPrjId,
+        title: "MCP Viewer Denied",
+        idempotencyKey: "ak-mcp-denied-1",
+      },
+    );
+    expect(mcpDeniedPrivWrite.isError).toBe(true);
+
+    const status = h.authzEvaluator.getStatus();
+    expect(status.mode).toBe("shadow");
+    expect(status.stats.evaluated).toBeGreaterThan(10);
+    expect(status.stats.mismatches).toBe(0);
+    expect(status.stats.errors).toBe(0);
+    expect(status.stats.byEntryPoint.web?.evaluated).toBeGreaterThan(0);
+    expect(status.stats.byEntryPoint.mcp?.evaluated).toBeGreaterThan(0);
+    expect(status.stats.byEntryPoint.list?.evaluated).toBeGreaterThan(0);
+    expect(status.stats.byEntryPoint.search?.evaluated).toBeGreaterThan(0);
+    expect(status.stats.byEntryPoint.aggregate?.evaluated).toBeGreaterThan(0);
+    expect(status.stats.byEntryPoint.sse?.evaluated).toBeGreaterThan(0);
+  });
+
+  it("denies legacy-allowed writes fail-closed in Dual mode, records ACCESSKIT_DUAL_DENY outbox, and rolls back cleanly to off", async () => {
+    const h = await createHarness({
+      mode: "dual",
+      extraDeniesForWorkspace: () => [
+        {
+          id: "deny_task_write_policy_freeze",
+          principalKinds: ["human", "service"],
+          roles: [],
+          action: "write",
+          subjectType: "task",
+          conditions: [],
+        },
+      ],
+    });
+    const admin = await signUp(h, "admin-dual@example.com", "Admin Dual", true);
+    const wsRes = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "Dual WS", slug: "dual-ws" },
+    );
+    const wsId = wsRes.data.workspace.id;
+    const prjRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "Dual Prj", visibility: "workspace", kind: "general" },
+    );
+    const prjId = prjRes.data.project.id;
+
+    // Even admin write is denied by Dual Enforcement due to extra mandatory deny
+    const deniedRes = await httpJson<ApiErrorResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/tasks`,
+      { title: "Blocked By Dual" },
+    );
+    expect(deniedRes.status).toBe(403);
+
+    const outboxDenied = await h.db.kysely
+      .selectFrom("outbox_events")
+      .select(["event_type", "outcome", "reason_code", "payload_json"])
+      .where("workspace_id", "=", wsId)
+      .where("reason_code", "=", "ACCESSKIT_DUAL_DENY")
+      .execute();
+    expect(outboxDenied.length).toBeGreaterThanOrEqual(1);
+    expect(outboxDenied[0]?.outcome).toBe("denied");
+    expect(outboxDenied[0]?.payload_json).toContain("MANDATORY_DENY");
+
+    // Instant rollback to off
+    h.authzEvaluator.setMode?.("off");
+    const allowedAfterRollback = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/tasks`,
+      { title: "Allowed After Off Rollback" },
+    );
+    expect(allowedAfterRollback.status).toBe(201);
+  });
+
+  it("produces 100% SQL QueryPlan equivalence between planAccess + plan-kysely/sqliteWhereOf, per-row authorize(), and Prood queries", async () => {
+    const h = await createHarness({ mode: "shadow" });
+    const admin = await signUp(h, "plan-admin@example.com", "Plan Admin", true);
+
+    const ws1Res = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "Plan WS1", slug: "plan-ws1" },
+    );
+    const ws2Res = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "Plan WS2", slug: "plan-ws2" },
+    );
+    const ws1Id = ws1Res.data.workspace.id;
+    const ws2Id = ws2Res.data.workspace.id;
+
+    const member = await inviteAndAccept(
+      h,
+      admin.jar,
+      ws1Id,
+      "plan-member@example.com",
+      "member",
+    );
+
+    const wsOpen = (
+      await httpJson<ProjectResponse>(h.app, admin.jar, "POST", `/api/v1/workspaces/${ws1Id}/projects`, {
+        name: "Open WS Project",
+        visibility: "workspace",
+        kind: "general",
+      })
+    ).data.project;
+    const privMember = (
+      await httpJson<ProjectResponse>(h.app, admin.jar, "POST", `/api/v1/workspaces/${ws1Id}/projects`, {
+        name: "Private Member Project",
+        visibility: "private",
+        kind: "general",
+      })
+    ).data.project;
+    const privHidden = (
+      await httpJson<ProjectResponse>(h.app, admin.jar, "POST", `/api/v1/workspaces/${ws1Id}/projects`, {
+        name: "Private Hidden Project",
+        visibility: "private",
+        kind: "general",
+      })
+    ).data.project;
+    const privDeleted = (
+      await httpJson<ProjectResponse>(h.app, admin.jar, "POST", `/api/v1/workspaces/${ws1Id}/projects`, {
+        name: "Soft Deleted Project",
+        visibility: "workspace",
+        kind: "general",
+      })
+    ).data.project;
+    const otherWsPrj = (
+      await httpJson<ProjectResponse>(h.app, admin.jar, "POST", `/api/v1/workspaces/${ws2Id}/projects`, {
+        name: "Other WS Project",
+        visibility: "workspace",
+        kind: "general",
+      })
+    ).data.project;
+
+    const privAddMemRes = await httpJson(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${privMember.id}/members`,
+      { userId: member.userId, role: "member" },
+    );
+    expect(privAddMemRes.status).toBe(201);
+    await httpJson(
+      h.app,
+      admin.jar,
+      "DELETE",
+      `/api/v1/projects/${privDeleted.id}`,
+      { expectedVersion: privDeleted.version },
+    );
+
+    const { compiled } = compileProodResourcePolicy(ws1Id, "project");
+    const principal = {
+      id: member.userId,
+      kind: "human" as const,
+      tenantId: ws1Id,
+      active: true,
+      membershipActive: true,
+      roles: ["ws_member", "prj_member"],
+      accessEpoch: "v1:plan",
+    };
+
+    // Note: hasProjectMembership varies per project for member.userId!
+    // Build a normalized read projection view for the principal so BOTH PostgreSQL checkMapping+whereOf
+    // and SQLite sqliteWhereOf execute directly against real SQL DB schemas.
+    const viewName = "ak_member_project_access_view";
+    if (h.driver === "postgres") {
+      await executeRawSql(
+        h.db.kysely,
+        `
+        CREATE VIEW ${viewName} AS
+        SELECT
+          p.id AS id,
+          p.workspace_id AS workspace_id,
+          p.visibility AS visibility,
+          (p.archived_at IS NOT NULL) AS archived,
+          (p.deleted_at IS NOT NULL) AS deleted,
+          EXISTS(
+            SELECT 1 FROM project_memberships pm
+            WHERE pm.project_id = p.id AND pm.user_id = '${member.userId.replace(/'/g, "''")}'
+          ) AS has_project_membership
+        FROM projects p
+      `,
+      );
+
+      const pgMapping = {
+        tenantColumn: "workspace_id",
+        idColumn: "id",
+        attributes: {
+          visibility: { column: "visibility", type: "string" as const, columnType: "text" as const },
+          archived: { column: "archived", type: "boolean" as const, columnType: "boolean" as const },
+          deleted: { column: "deleted", type: "boolean" as const, columnType: "boolean" as const },
+          hasProjectMembership: {
+            column: "has_project_membership",
+            type: "boolean" as const,
+            columnType: "boolean" as const,
+          },
+        },
+      };
+      const mapCheck = await checkMapping(h.db.kysely, viewName, pgMapping, {
+        schema: h.schemaName!,
+      });
+      expect(mapCheck).toEqual({ status: "ok" });
+
+      const plan = buildProodAccessQueryPlan(compiled, principal, "read", "project");
+      expect(plan.status).toBe("ok");
+      const compiledWhere = whereOf(plan, pgMapping);
+      expect(compiledWhere.status).toBe("ok");
+      if (compiledWhere.status === "ok") {
+        const sqlIds = (
+          await executeAccessKitIdPlanQuery(h.db.kysely, viewName, compiledWhere.where)
+        ).sort();
+        const legacyIds = (
+          await httpJson<ProjectListResponse>(h.app, member.jar, "GET", `/api/v1/workspaces/${ws1Id}/projects`)
+        ).data.projects
+          .map((p) => p.id)
+          .sort();
+        expect(sqlIds).toEqual(legacyIds);
+        expect(sqlIds).toEqual([wsOpen.id, privMember.id].sort());
+        expect(sqlIds).not.toContain(privHidden.id);
+        expect(sqlIds).not.toContain(privDeleted.id);
+        expect(sqlIds).not.toContain(otherWsPrj.id);
+      }
+    } else {
+      await executeRawSql(
+        h.db.kysely,
+        `
+        CREATE VIEW ${viewName} AS
+        SELECT
+          p.id AS id,
+          p.workspace_id AS workspace_id,
+          p.visibility AS visibility,
+          CASE WHEN p.archived_at IS NOT NULL THEN 1 ELSE 0 END AS archived,
+          CASE WHEN p.deleted_at IS NOT NULL THEN 1 ELSE 0 END AS deleted,
+          CASE WHEN EXISTS(
+            SELECT 1 FROM project_memberships pm
+            WHERE pm.project_id = p.id AND pm.user_id = '${member.userId.replace(/'/g, "''")}'
+          ) THEN 1 ELSE 0 END AS has_project_membership
+        FROM projects p
+      `,
+      );
+
+      const sqliteMapping = {
+        tenantColumn: "workspace_id",
+        idColumn: "id",
+        attributes: {
+          visibility: { column: "visibility", type: "string" as const },
+          archived: { column: "archived", type: "boolean" as const },
+          deleted: { column: "deleted", type: "boolean" as const },
+          hasProjectMembership: {
+            column: "has_project_membership",
+            type: "boolean" as const,
+          },
+        },
+      };
+      const plan = buildProodAccessQueryPlan(compiled, principal, "read", "project");
+      expect(plan.status).toBe("ok");
+      const compiledWhere = sqliteWhereOf(plan, sqliteMapping);
+      expect(compiledWhere.status).toBe("ok");
+      if (compiledWhere.status === "ok") {
+        const sqlIds = (
+          await executeAccessKitIdPlanQuery(h.db.kysely, viewName, compiledWhere.where)
+        ).sort();
+        const legacyIds = (
+          await httpJson<ProjectListResponse>(h.app, member.jar, "GET", `/api/v1/workspaces/${ws1Id}/projects`)
+        ).data.projects
+          .map((p) => p.id)
+          .sort();
+        expect(sqlIds).toEqual(legacyIds);
+        expect(sqlIds).toEqual([wsOpen.id, privMember.id].sort());
+      }
+    }
+
+    // Also verify per-row authorize() agrees on every project
+    const allProjects = await h.db.uow.run((repos) =>
+      Promise.all([
+        repos.projects.findByIdIncludingLifecycle(wsOpen.id, true),
+        repos.projects.findByIdIncludingLifecycle(privMember.id, true),
+        repos.projects.findByIdIncludingLifecycle(privHidden.id, true),
+        repos.projects.findByIdIncludingLifecycle(privDeleted.id, true),
+        repos.projects.findByIdIncludingLifecycle(otherWsPrj.id, true),
+      ]),
+    );
+    const perRowAllowed: string[] = [];
+    for (const p of allProjects) {
+      if (!p) continue;
+      const hasMem = p.id === privMember.id;
+      const d = authorize(compiled, {
+        principal: {
+          ...principal,
+          roles: hasMem ? ["ws_member", "prj_member"] : ["ws_member"],
+        },
+        resource: {
+          type: "project",
+          id: p.id,
+          tenantId: p.workspaceId,
+          version: String(p.version),
+          attributes: {
+            visibility: p.visibility,
+            archived: p.archivedAt !== null,
+            deleted: p.deletedAt !== null,
+            hasProjectMembership: hasMem,
+          },
+        },
+        action: "read",
+        expectedAccessEpoch: principal.accessEpoch,
+      });
+      if (d.outcome === "allow") perRowAllowed.push(p.id);
+    }
+    expect(perRowAllowed.sort()).toEqual([wsOpen.id, privMember.id].sort());
+  });
+
+  it("verifies PostgreSQL transaction-local withAuthzContext & checkRls (skipped on SQLite)", async (ctx) => {
+    if (targetDriver() !== "postgres") {
+      ctx.skip();
+      return;
+    }
+    const h = await createHarness({ mode: "shadow" });
+
+    // withAuthzContext sets current_setting inside transaction and clears outside
+    const scopedSetting = await withAuthzContext(
+      h.db.kysely,
+      { "accesskit.tenant_id": "wks_test_rls_123" },
+      async (trx) => readCurrentSettingInDb(trx, "accesskit.tenant_id"),
+    );
+    expect(scopedSetting).toBe("wks_test_rls_123");
+
+    const afterTx = await readCurrentSettingInDb(
+      h.db.kysely,
+      "accesskit.tenant_id",
+    );
+    expect(afterTx).toBeNull();
+
+    // checkRls reports rls_disabled / no_policy cleanly on Prood's tables where RLS is not yet enabled
+    const rlsStatus = await checkRls(h.db.kysely, ["tasks"], {
+      schema: h.schemaName!,
+    });
+    expect(rlsStatus.status).toBe("mismatch");
+    if (rlsStatus.status === "mismatch") {
+      expect(rlsStatus.problems).toContain("rls_disabled:tasks");
+      expect(rlsStatus.problems).toContain("no_policy:tasks");
+    }
+  });
+
+  it("restricts GET /api/v1/admin/accesskit/status to active instance admins", async () => {
+    const h = await createHarness({ mode: "shadow" });
+    const admin = await signUp(h, "status-admin@example.com", "Admin", true);
+    const nonAdmin = await signUp(h, "status-user@example.com", "User", false);
+
+    // Unauthenticated -> 401
+    const unauth = await httpJson<ApiErrorResponse>(
+      h.app,
+      null,
+      "GET",
+      "/api/v1/admin/accesskit/status",
+    );
+    expect(unauth.status).toBe(401);
+
+    // Non-instance-admin -> 403
+    const forbidden = await httpJson<ApiErrorResponse>(
+      h.app,
+      nonAdmin.jar,
+      "GET",
+      "/api/v1/admin/accesskit/status",
+    );
+    expect(forbidden.status).toBe(403);
+
+    // Instance admin -> 200 with verified refs and zero PII
+    const okRes = await httpJson<AccessKitStatusResponse>(
+      h.app,
+      admin.jar,
+      "GET",
+      "/api/v1/admin/accesskit/status",
+    );
+    expect(okRes.status).toBe(200);
+    expect(okRes.data.mode).toBe("shadow");
+    expect(okRes.data.catalogRef?.id).toBe("prood_work_catalog");
+    expect(okRes.data.policyRef?.semanticsVersion).toBe("strict/1");
+    expect(okRes.data.providerVersion).toContain("@accesskit/provider-casl");
+  });
+});

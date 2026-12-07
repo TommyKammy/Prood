@@ -6,11 +6,18 @@ import {
   TASK_ASSIGNEE_UNASSIGNED_TOKEN,
   TASK_SECTION_NONE_TOKEN,
   TASK_STATUS_NONE_TOKEN,
+  type AuditActorContext,
   type ProjectId,
   type ProjectRole,
   type ResolvedTaskFilter,
   type UserId,
 } from "@prood/domain";
+import type {
+  AuthorizationEvaluatorPort,
+  AuthzAction,
+  AuthzEntryPoint,
+  AuthzResourceType,
+} from "./authz-port.js";
 import type {
   ProjectRecord,
   TaskIssueKeyView,
@@ -188,4 +195,123 @@ export async function resolveAssigneeDisplayNames(
     displayNames.set(id, user.displayName);
   }
   return displayNames;
+}
+
+export interface EvaluateProjectAuthzInput {
+  evaluator: AuthorizationEvaluatorPort | undefined;
+  repos: TransactionRepositories;
+  actor: AuditActorContext;
+  project: ProjectRecord;
+  resourceType: AuthzResourceType;
+  resourceId: string;
+  resourceVersion?: string | number;
+  action: AuthzAction;
+  legacyAllowed: boolean;
+  entryPoint?: AuthzEntryPoint;
+  expectedAccessEpoch?: string;
+}
+
+export interface EvaluateProjectAuthzOutput {
+  allowed: boolean;
+  deniedByDualEnforcement: boolean;
+  reasonCode?: string;
+  policyRevision?: number;
+}
+
+function mapActorChannelToEntryPoint(
+  channel: AuditActorContext["channel"],
+): AuthzEntryPoint {
+  switch (channel) {
+    case "mcp":
+      return "mcp";
+    case "web":
+      return "web";
+    case "automation":
+      return "worker";
+    case "system":
+      return "system";
+    default:
+      return "api";
+  }
+}
+
+/**
+ * Evaluates AccessKit Shadow / Dual Enforcement alongside Prood's legacy AuthZ decision.
+ * When `evaluator` is absent or in `"off"` mode, returns `legacyAllowed` with zero DB overhead.
+ */
+export async function evaluateProjectAuthzInTx(
+  input: EvaluateProjectAuthzInput,
+): Promise<EvaluateProjectAuthzOutput> {
+  const { evaluator } = input;
+  if (!evaluator || evaluator.getMode() === "off") {
+    return {
+      allowed: input.legacyAllowed,
+      deniedByDualEnforcement: false,
+    };
+  }
+
+  const user = input.actor.userId
+    ? await input.repos.users.findById(input.actor.userId)
+    : null;
+  const actorActive = Boolean(user && user.disabledAt == null);
+  const wsMembership =
+    actorActive && input.actor.userId
+      ? await input.repos.memberships.findByWorkspaceAndUser(
+          input.project.workspaceId,
+          input.actor.userId,
+        )
+      : null;
+  const prjMembership =
+    actorActive && input.actor.userId
+      ? await input.repos.projects.findMembership(
+          input.project.id,
+          input.actor.userId,
+        )
+      : null;
+
+  const workspaceRole = wsMembership?.role ?? null;
+  const projectMembershipRole = prjMembership?.role ?? null;
+  const effectiveRole = actorActive
+    ? resolveEffectiveProjectRole({
+        workspaceRole,
+        projectVisibility: input.project.visibility,
+        projectMembershipRole,
+      })
+    : null;
+
+  const accessEpoch = `v1:${workspaceRole ?? "none"}:${projectMembershipRole ?? "none"}:${actorActive ? "1" : "0"}`;
+  const result = evaluator.evaluate({
+    entryPoint:
+      input.entryPoint ?? mapActorChannelToEntryPoint(input.actor.channel),
+    action: input.action,
+    resourceType: input.resourceType,
+    resourceId: input.resourceId,
+    resourceVersion:
+      input.resourceVersion !== undefined
+        ? String(input.resourceVersion)
+        : String(input.project.version),
+    workspaceId: input.project.workspaceId,
+    projectVisibility: input.project.visibility,
+    projectArchived: input.project.archivedAt !== null,
+    projectDeleted: input.project.deletedAt !== null,
+    actorUserId: input.actor.userId,
+    actorType:
+      input.actor.actorType === "user" || input.actor.actorType === "anonymous"
+        ? "human"
+        : "service",
+    actorActive,
+    workspaceRole,
+    projectMembershipRole,
+    effectiveRole,
+    accessEpoch,
+    expectedAccessEpoch: input.expectedAccessEpoch ?? accessEpoch,
+    legacyAllowed: input.legacyAllowed,
+  });
+
+  return {
+    allowed: result.allowed,
+    deniedByDualEnforcement: result.deniedByDualEnforcement,
+    reasonCode: result.reasonCode,
+    policyRevision: result.policyRef?.revision,
+  };
 }

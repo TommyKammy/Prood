@@ -23,6 +23,7 @@
     "@prood/domain": "workspace:*",
     "@prood/feature-dashboard": "workspace:*",
     "@prood/feature-knowledge": "workspace:*",
+    "@prood/integration-accesskit": "workspace:*",
     "@prood/integration-better-auth": "workspace:*",
     "@prood/integration-draflow": "workspace:*",
     "@prood/integration-email": "workspace:*",

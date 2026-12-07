@@ -26,6 +26,7 @@ import {
 } from "@prood/application";
 import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
+import { createProodAccessKitEvaluatorFromEnv } from "@prood/integration-accesskit";
 import {
   createDraflowOperatorClientFromEnv,
   resolveDraflowOperatorConsoleUrlFromEnv,
@@ -1472,12 +1473,14 @@ export async function startNodeServer(): Promise<void> {
           },
         }
       : realtimeHub;
+    const authzEvaluator = createProodAccessKitEvaluatorFromEnv(process.env);
     const workUseCases = createWorkUseCases({
       uow: db.uow,
       idGenerator,
       clock,
       realtimeHub: writeRealtimeHub,
       auth,
+      authzEvaluator,
     });
 
     const operatorConsoleUrl = resolveDraflowOperatorConsoleUrlFromEnv(
@@ -1530,6 +1533,7 @@ export async function startNodeServer(): Promise<void> {
       idGenerator,
       clock,
       realtimeHub: writeRealtimeHub,
+      authzEvaluator,
       knowledgeUseCases,
       attachmentUseCases,
       workflowApprovals,
@@ -1561,6 +1565,7 @@ export async function startNodeServer(): Promise<void> {
       idGenerator,
       mcpAuth: auth,
       mcpHandler,
+      authzEvaluator,
       trustedOrigins: [origin],
       realtimeHub: writeRealtimeHub,
       workflowApprovals,

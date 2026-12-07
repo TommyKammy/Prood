@@ -35,6 +35,12 @@ import type { IdGenerator } from "../id.js";
 import type { Clock } from "../index.js";
 import type { AuditLogReaderPort } from "../audit.js";
 import type { AuthPort } from "../auth.js";
+import type {
+  AuthorizationEvaluatorPort,
+  AuthzAction,
+  AuthzEntryPoint,
+  AuthzResourceType,
+} from "../authz-port.js";
 import type { DraflowPublicationPort } from "../draflow-publication.js";
 import type {
   IssueKeyNamespaceRecord,
@@ -50,6 +56,7 @@ import type {
 } from "../persistence.js";
 import { REALTIME_EVENT_TYPES, type RealtimeHub } from "../realtime.js";
 import {
+  evaluateProjectAuthzInTx,
   MAX_PARENT_HOPS,
   resolveActorProjectRole,
   resolveAssigneeDisplayNames,
@@ -77,6 +84,7 @@ export interface WorkUseCaseDeps {
   auditLog?: Pick<AuditLogReaderPort, "revokeViewerSessions">;
   draflowPublication?: DraflowPublicationPort;
   automationHttpExecutor?: AutomationHttpExecutorPort;
+  authzEvaluator?: AuthorizationEvaluatorPort;
 }
 
 export const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -667,17 +675,46 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
     return project;
   }
 
+  async function evaluateProjectAuthz(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    project: ProjectRecord,
+    opts: {
+      resourceType: AuthzResourceType;
+      resourceId: string;
+      resourceVersion?: string | number;
+      action: AuthzAction;
+      legacyAllowed: boolean;
+      entryPoint?: AuthzEntryPoint;
+      expectedAccessEpoch?: string;
+    },
+  ) {
+    return evaluateProjectAuthzInTx({
+      evaluator: deps.authzEvaluator,
+      repos,
+      actor,
+      project,
+      ...opts,
+    });
+  }
+
   async function resolveReadableProjectRefInTx<T>(
     repos: TransactionRepositories,
     actor: AuditActorContext,
     projectRef: string,
-    options?: { workspaceId?: WorkspaceId },
+    options?: {
+      workspaceId?: WorkspaceId;
+      entryPoint?: AuthzEntryPoint;
+      action?: AuthzAction;
+      resourceType?: AuthzResourceType;
+    },
   ): Promise<
     | { found: true; project: ProjectRecord; role: ProjectRole }
     | {
         found: false;
         failure: WorkUseCaseResult<T>;
         deniedProject?: ProjectRecord;
+        dualDenyInfo?: { accessKitReasonCode?: string; policyRevision?: number };
       }
   > {
     if (
@@ -691,6 +728,9 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
       return { found: false, failure: fail(404, "NOT_FOUND", "error.notFound") };
     }
 
+    const evalAction = options?.action ?? "read";
+    const evalType = options?.resourceType ?? "project";
+
     if (isValidEntityId("prj", trimmed)) {
       const project = await repos.projects.findById(trimmed);
       if (
@@ -703,11 +743,27 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
         };
       }
       const role = await resolveActorProjectRole(repos, actor.userId, project);
-      if (!canReadProject(role) || role === null) {
+      const authz = await evaluateProjectAuthz(repos, actor, project, {
+        resourceType: evalType,
+        resourceId: project.id,
+        resourceVersion: project.version,
+        action: evalAction,
+        legacyAllowed: canReadProject(role) && role !== null,
+        entryPoint: options?.entryPoint,
+      });
+      if (!authz.allowed || role === null) {
         return {
           found: false,
           failure: fail(404, "NOT_FOUND", "error.notFound"),
           deniedProject: project,
+          ...(authz.deniedByDualEnforcement
+            ? {
+                dualDenyInfo: {
+                  accessKitReasonCode: authz.reasonCode,
+                  policyRevision: authz.policyRevision,
+                },
+              }
+            : {}),
         };
       }
       return { found: true, project, role };
@@ -737,11 +793,27 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
         };
       }
       const role = await resolveActorProjectRole(repos, actor.userId, project);
-      if (!canReadProject(role) || role === null) {
+      const authz = await evaluateProjectAuthz(repos, actor, project, {
+        resourceType: evalType,
+        resourceId: project.id,
+        resourceVersion: project.version,
+        action: evalAction,
+        legacyAllowed: canReadProject(role) && role !== null,
+        entryPoint: options?.entryPoint,
+      });
+      if (!authz.allowed || role === null) {
         return {
           found: false,
           failure: fail(404, "NOT_FOUND", "error.notFound"),
           deniedProject: project,
+          ...(authz.deniedByDualEnforcement
+            ? {
+                dualDenyInfo: {
+                  accessKitReasonCode: authz.reasonCode,
+                  policyRevision: authz.policyRevision,
+                },
+              }
+            : {}),
         };
       }
       return { found: true, project, role };
@@ -766,7 +838,15 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
         continue;
       }
       const role = await resolveActorProjectRole(repos, actor.userId, project);
-      if (canReadProject(role) && role !== null) {
+      const authz = await evaluateProjectAuthz(repos, actor, project, {
+        resourceType: evalType,
+        resourceId: project.id,
+        resourceVersion: project.version,
+        action: evalAction,
+        legacyAllowed: canReadProject(role) && role !== null,
+        entryPoint: options?.entryPoint,
+      });
+      if (authz.allowed && role !== null) {
         readable.push({ project, role });
       } else {
         denied.push(project);
@@ -1138,6 +1218,7 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
     collectProjectTasksInTx,
     resolveProjectRefInTx,
     resolveReadableProjectRefInTx,
+    evaluateProjectAuthz,
     buildVisibleProjectDtosInTx,
     buildProjectTaskListInTx,
     loadTaskContextInTx,

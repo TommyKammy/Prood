@@ -192,6 +192,7 @@ export function createBulkTaskUseCases(
     collectAllDescendantsInTx,
     collectSameProjectDescendantsInTx,
     propagateSectionToLockedSameProjectDescendantsInTx,
+    evaluateProjectAuthz,
   } = runtime;
 
   async function buildBulkTaskDtosInTx(
@@ -479,7 +480,19 @@ export function createBulkTaskUseCases(
               actor.userId,
               preProject,
             );
-            if (!canReadProject(preRole)) {
+            const preAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              preProject,
+              {
+                resourceType: "task",
+                resourceId: preProject.id,
+                resourceVersion: preProject.version,
+                action: "bulk_write",
+                legacyAllowed: canReadProject(preRole),
+              },
+            );
+            if (!preAuthz.allowed) {
               await appendOutbox(repos, {
                 workspaceId: preProject.workspaceId,
                 projectId: preProject.id,
@@ -489,11 +502,19 @@ export function createBulkTaskUseCases(
                 actor,
                 targetType: "project",
                 targetId: preProject.id,
-                reasonCode: "FORBIDDEN",
+                reasonCode: preAuthz.deniedByDualEnforcement
+                  ? "ACCESSKIT_DUAL_DENY"
+                  : "FORBIDDEN",
                 payload: {
                   projectId: preProject.id,
                   bulkAction: action,
                   requestedCount: taskIds.length,
+                  ...(preAuthz.deniedByDualEnforcement
+                    ? {
+                        accessKitReasonCode: preAuthz.reasonCode,
+                        policyRevision: preAuthz.policyRevision,
+                      }
+                    : {}),
                 },
               });
               return fail(404, "NOT_FOUND", "error.notFound");
@@ -662,7 +683,19 @@ export function createBulkTaskUseCases(
               }
             }
 
-            if (!canWriteProjectTasks(role)) {
+            const bulkWriteAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              project,
+              {
+                resourceType: "task",
+                resourceId: project.id,
+                resourceVersion: project.version,
+                action: "bulk_write",
+                legacyAllowed: canWriteProjectTasks(role),
+              },
+            );
+            if (!bulkWriteAuthz.allowed) {
               await appendOutbox(repos, {
                 workspaceId: project.workspaceId,
                 projectId: project.id,
@@ -672,11 +705,19 @@ export function createBulkTaskUseCases(
                 actor,
                 targetType: "project",
                 targetId: project.id,
-                reasonCode: "FORBIDDEN",
+                reasonCode: bulkWriteAuthz.deniedByDualEnforcement
+                  ? "ACCESSKIT_DUAL_DENY"
+                  : "FORBIDDEN",
                 payload: {
                   projectId: project.id,
                   bulkAction: action,
                   requestedCount: taskIds.length,
+                  ...(bulkWriteAuthz.deniedByDualEnforcement
+                    ? {
+                        accessKitReasonCode: bulkWriteAuthz.reasonCode,
+                        policyRevision: bulkWriteAuthz.policyRevision,
+                      }
+                    : {}),
                 },
               });
               return fail(403, "FORBIDDEN", "error.forbidden");

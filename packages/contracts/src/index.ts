@@ -1195,3 +1195,48 @@ export interface ImportTasksCsvResponse {
   importedCount: number;
   tasks: TaskDto[];
 }
+
+export type AccessKitMode = "off" | "shadow" | "dual";
+
+export interface AccessKitMismatchEntryDto {
+  timestamp: string;
+  entryPoint: string;
+  action: string;
+  resourceType: string;
+  legacyAllowed: boolean;
+  accessKitOutcome: "allow" | "deny" | "error";
+  reasonCode: string;
+  policyRevision: number | null;
+}
+
+export interface AccessKitEntryPointStatsDto {
+  evaluated: number;
+  matched: number;
+  mismatches: number;
+  errors: number;
+}
+
+export interface AccessKitStatusResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  mode: AccessKitMode;
+  policyRef: {
+    id: string;
+    revision: number;
+    digest: string;
+    semanticsVersion: string;
+  } | null;
+  catalogRef: {
+    id: string;
+    revision: number;
+    digest: string;
+  } | null;
+  providerVersion: string | null;
+  stats: {
+    evaluated: number;
+    matched: number;
+    mismatches: number;
+    errors: number;
+    byEntryPoint: Record<string, AccessKitEntryPointStatsDto>;
+    recentMismatches: AccessKitMismatchEntryDto[];
+  };
+}

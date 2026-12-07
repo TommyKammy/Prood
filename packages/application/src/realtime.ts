@@ -20,6 +20,7 @@ import {
   type UserId,
   type WorkspaceId,
 } from "@prood/domain";
+import type { AuthorizationEvaluatorPort } from "./authz-port.js";
 import type { IdGenerator } from "./id.js";
 import type { Clock } from "./index.js";
 import type {
@@ -39,6 +40,7 @@ import {
   type ParsedRealtimeCursor,
 } from "./realtime-cursor.js";
 import {
+  evaluateProjectAuthzInTx,
   resolveActorProjectRole,
   resolveAssigneeDisplayNames,
   resolveTaskEffectiveProject,
@@ -161,6 +163,7 @@ export interface RealtimeUseCaseDeps {
   idGenerator: IdGenerator;
   retentionMs?: number;
   maxEvents?: number;
+  authzEvaluator?: AuthorizationEvaluatorPort;
 }
 
 export type OpenSubscriptionResult =
@@ -540,7 +543,19 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             return miss;
           }
           const role = await resolveActorProjectRole(repos, actor.userId, project);
-          const entry = { project, readable: canReadProject(role) };
+          const authz = await evaluateProjectAuthzInTx({
+            evaluator: deps.authzEvaluator,
+            repos,
+            actor,
+            project,
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+            entryPoint: "sse",
+          });
+          const entry = { project, readable: authz.allowed };
           projectAccessCache.set(projectId, entry);
           return entry;
         }
@@ -1634,7 +1649,19 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             actor.userId,
             project,
           );
-          const readable = canReadProject(role);
+          const authz = await evaluateProjectAuthzInTx({
+            evaluator: deps.authzEvaluator,
+            repos,
+            actor,
+            project,
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+            entryPoint: "sse",
+          });
+          const readable = authz.allowed;
           projectAccessCache.set(pid, readable);
           return readable;
         };

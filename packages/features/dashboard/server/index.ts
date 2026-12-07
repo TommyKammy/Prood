@@ -26,7 +26,9 @@ import {
   type UserId,
 } from "@prood/domain";
 import {
+  evaluateProjectAuthzInTx,
   resolveActorProjectRole,
+  type AuthorizationEvaluatorPort,
   type Clock,
   type DashboardLayoutRecord,
   type ProjectRecord,
@@ -38,6 +40,7 @@ import {
 export interface DashboardUseCaseDeps {
   uow: UnitOfWork;
   clock: Clock;
+  authzEvaluator?: AuthorizationEvaluatorPort;
 }
 
 export interface DashboardSummaryQuery {
@@ -65,11 +68,24 @@ async function findReadableProject(
   repos: TransactionRepositories,
   actor: AuditActorContext,
   projectId: ProjectId,
+  authzEvaluator?: AuthorizationEvaluatorPort,
 ): Promise<ProjectRecord | null> {
   const project = await repos.projects.findById(projectId);
   if (!project) return null;
   const role = await resolveActorProjectRole(repos, actor.userId, project);
-  return canReadProject(role) ? project : null;
+  const authz = await evaluateProjectAuthzInTx({
+    evaluator: authzEvaluator,
+    repos,
+    actor,
+    project,
+    resourceType: "project",
+    resourceId: project.id,
+    resourceVersion: project.version,
+    action: "aggregate",
+    legacyAllowed: canReadProject(role),
+    entryPoint: "aggregate",
+  });
+  return authz.allowed ? project : null;
 }
 
 function toLayoutDto(
@@ -101,7 +117,7 @@ function toLayoutDto(
 }
 
 export function createDashboardUseCases(deps: DashboardUseCaseDeps) {
-  const { uow, clock } = deps;
+  const { uow, clock, authzEvaluator } = deps;
 
   return {
     async getSummary(
@@ -110,7 +126,7 @@ export function createDashboardUseCases(deps: DashboardUseCaseDeps) {
       query: DashboardSummaryQuery = {},
     ): Promise<WorkUseCaseResult<ProjectDashboardSummaryResponse>> {
       return uow.run(async (repos) => {
-        const project = await findReadableProject(repos, actor, projectId);
+        const project = await findReadableProject(repos, actor, projectId, authzEvaluator);
         if (!project) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
