@@ -215,6 +215,20 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
     adminPage.locator('[data-task-pane-dirty-bar][data-dirty="true"]'),
   ).toBeVisible();
 
+  // Cloning from Settings while an unsaved TaskPane draft exists preserves the active project and hidden draft
+  await adminPage.locator('[data-nav-view="settings"]').click();
+  await adminPage.locator("[data-proj-clone-btn]").click();
+  await expect(
+    adminPage.locator("[data-project-id]", { hasText: "Lifecycle Launch V2 (Copy) (Copy)" }),
+  ).toBeVisible();
+  await adminPage.locator('[data-nav-view="list"]').click();
+  await expect(adminPage.locator("[data-task-pane-title]")).toHaveValue(
+    "Unsaved Cloned Draft",
+  );
+  await expect(
+    adminPage.locator('[data-task-pane-dirty-bar][data-dirty="true"]'),
+  ).toBeVisible();
+
   // Deleting the task removes it from cached sidebar Recents immediately
   await adminPage.locator("[data-task-pane-delete]").click();
   await adminPage.locator("[data-task-pane-delete-confirm]").click();

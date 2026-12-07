@@ -4017,16 +4017,26 @@ export class ShellWorkspaceRuntime {
       return;
     }
     this.guard.bumpOp("workspaceData");
-    this.resetProjectScopedState({ preserveView: true });
+    const hasUnsavedTaskDraft = this.taskPane?.hasUnsavedChanges() ?? false;
+    if (!hasUnsavedTaskDraft) {
+      this.resetProjectScopedState({ preserveView: true });
+      this.activeProjectId = res.data.project.id;
+    }
     this.projectSettingsNotice = this.host.i18n.t("settings.projectCloned");
-    this.activeProjectId = res.data.project.id;
     await this.loadWorkspaceData(workspaceId);
   }
 
   private async handleArchiveActiveProject(): Promise<void> {
     const workspaceId = this.activeWorkspaceId;
     const project = this.projects.find((p) => p.id === this.activeProjectId);
-    if (!workspaceId || !project || this.savingProjectSettings) return;
+    if (
+      !workspaceId ||
+      !project ||
+      this.savingProjectSettings ||
+      this.taskPane?.hasUnsavedChanges()
+    ) {
+      return;
+    }
     const token = this.guard.begin("projectSettingsSave", "authority");
     this.savingProjectSettings = true;
     this.clearFeedback();
@@ -4095,7 +4105,14 @@ export class ShellWorkspaceRuntime {
   private async handleDeleteActiveProject(): Promise<void> {
     const workspaceId = this.activeWorkspaceId;
     const project = this.projects.find((p) => p.id === this.activeProjectId);
-    if (!workspaceId || !project || this.savingProjectSettings) return;
+    if (
+      !workspaceId ||
+      !project ||
+      this.savingProjectSettings ||
+      this.taskPane?.hasUnsavedChanges()
+    ) {
+      return;
+    }
     const token = this.guard.begin("projectSettingsSave", "authority");
     this.savingProjectSettings = true;
     this.clearFeedback();
