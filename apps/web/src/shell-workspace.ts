@@ -2794,27 +2794,29 @@ export class ShellWorkspaceRuntime {
         wsSettingsRes.messageKey,
       );
     }
-    if (!this.projects.some((project) => project.id === this.activeProjectId)) {
-      this.cancelPendingProjectMutations();
-      if (this.activeProjectId !== null) {
-        this.disposeTaskPane();
-        this.activeTaskId = null;
-        this.activeCustomViewTabId = null;
-      }
-      this.activeProjectId = this.projects[0]?.id ?? null;
-      this.clearProjectViewTabs();
-      this.tasks = [];
-      this.activeDevSettings = null;
-      this.taskLoadError = "";
-      this.resetDevSettingsDrafts();
-    }
     const supersededByNewerProjectOp =
       silent && this.guard.getOpSeq("projectData") !== projectSeqBefore;
+    let projectSwitched = false;
+    if (!this.projects.some((project) => project.id === this.activeProjectId)) {
+      projectSwitched = true;
+      if (this.activeProjectId !== null) {
+        this.resetProjectScopedState();
+      } else {
+        this.cancelPendingProjectMutations();
+        this.clearProjectViewTabs();
+        this.tasks = [];
+        this.visibleTaskIds = null;
+        this.activeDevSettings = null;
+        this.taskLoadError = "";
+        this.resetDevSettingsDrafts();
+      }
+      this.activeProjectId = this.projects[0]?.id ?? null;
+    }
     const authorityChanged = this.syncAuthorityState();
     this.syncUrlState();
     this.render();
 
-    if (!authorityChanged && supersededByNewerProjectOp) {
+    if (!authorityChanged && !projectSwitched && supersededByNewerProjectOp) {
       return;
     }
     if (
@@ -3059,6 +3061,47 @@ export class ShellWorkspaceRuntime {
     await this.loadWorkspaceData(workspaceId);
   }
 
+  private resetProjectScopedState(options?: {
+    switchToList?: boolean;
+    preserveHighlight?: boolean;
+    keepFilters?: boolean;
+    preserveView?: boolean;
+    customViewTabId?: ProjectViewTabId | null;
+  }): void {
+    const switchToList = options?.switchToList ?? false;
+    const preserveHighlight = options?.preserveHighlight ?? false;
+    const keepFilters = options?.keepFilters ?? false;
+    const preserveView = options?.preserveView ?? false;
+    const customViewTabId = options?.customViewTabId ?? null;
+    this.cancelPendingProjectMutations();
+    this.guard.invalidateProject();
+    this.clearProjectViewTabs();
+    this.tasks = [];
+    this.visibleTaskIds = null;
+    this.activeDevSettings = null;
+    this.taskLoadError = "";
+    this.liveNotice = "";
+    this.searchPalette?.reset();
+    this.resetDevSettingsDrafts();
+    this.disposeTaskPane();
+    this.activeTaskId = null;
+    this.activeCustomViewTabId = customViewTabId;
+    this.defaultAppliedForProject = null;
+    if (
+      (this.taskFilters.status !== "" || (this.taskFilters.section ?? "") !== "") &&
+      !keepFilters
+    ) {
+      const { section: _clearedSection, ...restFilters } = this.taskFilters;
+      this.taskFilters = { ...restFilters, status: "" };
+    }
+    if (!preserveHighlight) this.highlightedTaskId = null;
+    this.allowDefaultViewTab =
+      !preserveView && !switchToList && !keepFilters && customViewTabId === null;
+    if (!preserveView) {
+      this.routeExplicitView = false;
+    }
+  }
+
   private async selectProject(
     projectId: ProjectId,
     switchToList = false,
@@ -3068,30 +3111,12 @@ export class ShellWorkspaceRuntime {
   ): Promise<void> {
     if (projectId !== this.activeProjectId) {
       if (this.taskPane?.hasUnsavedChanges()) return;
-      this.cancelPendingProjectMutations();
-      this.guard.invalidateProject();
-      this.clearProjectViewTabs();
-      this.tasks = [];
-      this.activeDevSettings = null;
-      this.taskLoadError = "";
-      this.liveNotice = "";
-      this.searchPalette?.reset();
-      this.resetDevSettingsDrafts();
-      this.disposeTaskPane();
-      this.activeTaskId = null;
-      this.activeCustomViewTabId = customViewTabId;
-      this.defaultAppliedForProject = null;
-      if (
-        (this.taskFilters.status !== "" || (this.taskFilters.section ?? "") !== "") &&
-        !keepFilters
-      ) {
-        const { section: _clearedSection, ...restFilters } = this.taskFilters;
-        this.taskFilters = { ...restFilters, status: "" };
-      }
-      if (!preserveHighlight) this.highlightedTaskId = null;
-      this.allowDefaultViewTab =
-        !switchToList && !keepFilters && customViewTabId === null;
-      this.routeExplicitView = false;
+      this.resetProjectScopedState({
+        switchToList,
+        preserveHighlight,
+        keepFilters,
+        customViewTabId,
+      });
     }
     this.activeProjectId = projectId;
     if (switchToList) {
@@ -3916,9 +3941,9 @@ export class ShellWorkspaceRuntime {
       return;
     }
     this.guard.bumpOp("workspaceData");
+    this.resetProjectScopedState({ preserveView: true });
     this.projectSettingsNotice = this.host.i18n.t("settings.projectCloned");
     this.activeProjectId = res.data.project.id;
-    this.projEditDirty = false;
     await this.loadWorkspaceData(workspaceId);
   }
 
@@ -3950,11 +3975,9 @@ export class ShellWorkspaceRuntime {
       return;
     }
     this.guard.bumpOp("workspaceData");
-    this.projEditDirty = false;
-    this.deleteProjectConfirmArmed = false;
+    this.resetProjectScopedState({ preserveView: true });
     this.projects = this.projects.filter((p) => p.id !== project.id);
     this.activeProjectId = this.projects[0]?.id ?? null;
-    this.activeDevSettings = null;
     this.projectSettingsNotice = this.host.i18n.t("settings.projectArchived");
     await this.loadWorkspaceData(workspaceId);
   }
@@ -3984,8 +4007,8 @@ export class ShellWorkspaceRuntime {
       return;
     }
     this.guard.bumpOp("workspaceData");
+    this.resetProjectScopedState({ preserveView: true });
     this.activeProjectId = res.data.project.id;
-    this.projEditDirty = false;
     this.projectSettingsNotice = this.host.i18n.t("settings.projectRestored");
     await this.loadWorkspaceData(workspaceId);
   }
@@ -4018,11 +4041,9 @@ export class ShellWorkspaceRuntime {
       return;
     }
     this.guard.bumpOp("workspaceData");
-    this.projEditDirty = false;
-    this.deleteProjectConfirmArmed = false;
+    this.resetProjectScopedState({ preserveView: true });
     this.projects = this.projects.filter((p) => p.id !== project.id);
     this.activeProjectId = this.projects[0]?.id ?? null;
-    this.activeDevSettings = null;
     this.projectSettingsNotice = this.host.i18n.t("settings.projectDeleted");
     await this.loadWorkspaceData(workspaceId);
   }

@@ -133,6 +133,16 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
     adminPage.locator('[data-project-status-badge][data-project-status="on_track"]'),
   ).toBeVisible();
 
+  // Activate a source-project status filter, then clone with tasks from Settings
+  // and verify cloned tasks still appear in List (source status filter must be reset).
+  const firstStatusFilterVal = await adminPage
+    .locator('[data-task-filter="status"] option')
+    .nth(1)
+    .getAttribute("value");
+  expect(firstStatusFilterVal).toBeTruthy();
+  await adminPage.locator('[data-task-filter="status"]').selectOption(firstStatusFilterVal!);
+  await expect(adminPage.locator("[data-task-row]", { hasText: "Checklist Task" })).toBeVisible();
+
   // Clone project with tasks
   await adminPage.locator('[data-nav-view="settings"]').click();
   await adminPage.locator("[data-proj-clone-include-tasks]").check();
@@ -143,8 +153,9 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
   await expect(clonedBtn).toBeVisible();
   const clonedId = (await clonedBtn.getAttribute("data-project-id"))!;
 
-  // Switch to List on cloned project -> copied task is visible
+  // Switch to List on cloned project -> copied task is visible and source status filter reset
   await adminPage.locator('[data-nav-view="list"]').click();
+  await expect(adminPage.locator('[data-task-filter="status"]')).toHaveValue("");
   await expect(adminPage.locator("[data-task-row]", { hasText: "Checklist Task" })).toBeVisible();
 
   // Archive original project, then restore it from sidebar Archived list

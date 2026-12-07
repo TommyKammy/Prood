@@ -715,20 +715,27 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
                 };
               }
             }
+            const isVisibilityRevocation =
+              ev.eventType === "project.updated" &&
+              !requestedProjectId &&
+              actor.userId !== null &&
+              ev.payload.visibility === "private" &&
+              Array.isArray(ev.payload.changes) &&
+              ev.payload.changes.includes("visibility");
+            const isMemberRevocation =
+              ev.eventType === "project.member.updated" &&
+              !requestedProjectId &&
+              actor.userId !== null &&
+              ev.targetType === "user" &&
+              ev.targetId === actor.userId;
             if (!access.readable || !access.project) {
-              if (
-                ev.eventType === "project.member.updated" &&
-                !requestedProjectId &&
-                actor.userId !== null &&
-                ev.targetType === "user" &&
-                ev.targetId === actor.userId
-              ) {
+              if (isMemberRevocation || isVisibilityRevocation) {
                 emitItem(
                   {
                     contractVersion: CONTRACT_VERSION,
                     type: "change",
                     eventId: ev.eventId,
-                    eventType: "project.member.updated",
+                    eventType: ev.eventType as RealtimeChangeKind,
                     workspaceId,
                     projectId: null,
                     occurredAt: ev.occurredAt,

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createRealtimeHub,
+  createRealtimeUseCases,
   createSystemIdGenerator,
 } from "@prood/application";
 import type {
@@ -813,10 +814,52 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     );
     expect(adminFavs.data.favorites).toHaveLength(0);
 
-    // Switching pubProj to private immediately revokes it from member's live favorites & recents!
+    // Switching pubProj to private immediately revokes it from member's live favorites & recents
+    // AND emits a payload-free workspace invalidation (`projectId: null`) to workspace subscribers
+    // without leaking subsequent private project edits.
+    const realtime = createRealtimeUseCases({
+      uow: h.db.uow,
+      idGenerator: createSystemIdGenerator(),
+      clock: h.clock,
+    });
+    const memberActor = {
+      userId: member.userId,
+      actorType: "user" as const,
+      channel: "web" as const,
+    };
+    const subOpen = await realtime.openSubscription(memberActor, wsId);
+    expect(subOpen.ok).toBe(true);
+    if (!subOpen.ok) throw new Error("Failed to open realtime subscription");
+
     await api(h, admin.jar, "PATCH", `/api/v1/projects/${pubProj.id}`, {
       visibility: "private",
     });
+    const revokePoll = await realtime.pollSubscription(
+      memberActor,
+      wsId,
+      subOpen.parsedCursor,
+    );
+    expect(revokePoll.status).toBe("ok");
+    if (revokePoll.status !== "ok") throw new Error("Expected ok poll result");
+    expect(
+      revokePoll.items.some(
+        (item) => item.eventType === "project.updated" && item.projectId === null,
+      ),
+    ).toBe(true);
+
+    // Subsequent edits to now-private project must NOT be emitted to non-member subscriber
+    await api(h, admin.jar, "PATCH", `/api/v1/projects/${pubProj.id}`, {
+      name: "Secret Rename",
+    });
+    const afterRenamePoll = await realtime.pollSubscription(
+      memberActor,
+      wsId,
+      revokePoll.nextCursor,
+    );
+    expect(afterRenamePoll.status).toBe("ok");
+    if (afterRenamePoll.status !== "ok") throw new Error("Expected ok poll result");
+    expect(afterRenamePoll.items).toHaveLength(0);
+
     const memberFavsAfterPrivate = await api<UserFavoriteListResponse>(
       h,
       member.jar,

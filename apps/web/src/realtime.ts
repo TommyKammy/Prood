@@ -520,7 +520,8 @@ export function createShellRealtimeController(
         if (
           typeof document !== "undefined" &&
           ev.eventType !== "project.archived" &&
-          ev.eventType !== "project.deleted"
+          ev.eventType !== "project.deleted" &&
+          !(ev.eventType === "project.updated" && ev.projectId === null)
         ) {
           const EventCtor = document.defaultView?.Event ?? Event;
           document.dispatchEvent(new EventCtor("prood:admin-refresh"));
