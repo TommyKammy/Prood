@@ -181,20 +181,50 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
   await expect(adminPage.locator('[data-task-filter="status"]')).toHaveValue("");
   await expect(adminPage.locator("[data-task-row]", { hasText: "Checklist Task" })).toBeVisible();
 
-  // Archive original project, then restore it from sidebar Archived list
+  // Archive original project, open copied task on cloned project with unsaved edits,
+  // then restore original project from sidebar -> unsaved TaskPane draft must be preserved!
   await adminPage.locator(`[data-project-id="${project.id}"]`).click();
   await adminPage.locator('[data-nav-view="settings"]').click();
   await expect(adminPage.locator("[data-proj-edit-name]")).toHaveValue("Lifecycle Launch V2");
   await adminPage.locator("[data-proj-archive-btn]").click();
   await expect(adminPage.locator(`[data-project-id="${project.id}"]`)).toHaveCount(0);
 
+  await adminPage.locator(`[data-project-id="${clonedId}"]`).click();
+  await adminPage.locator('[data-nav-view="list"]').click();
+  const clonedTaskRow = adminPage.locator("[data-task-row]", { hasText: "Checklist Task" });
+  const clonedTaskId = await clonedTaskRow.getAttribute("data-task-row");
+  expect(clonedTaskId).toBeTruthy();
+  await clonedTaskRow.click();
+  await expect(adminPage.locator("[data-task-pane]")).toBeVisible();
+  await expect(
+    adminPage.locator(`[data-sidebar-recents] [data-recent-item="${clonedTaskId}"]`),
+  ).toBeVisible();
+  await adminPage.locator("[data-task-pane-title]").fill("Unsaved Cloned Draft");
+  await expect(
+    adminPage.locator('[data-task-pane-dirty-bar][data-dirty="true"]'),
+  ).toBeVisible();
+
   await adminPage.locator("[data-toggle-archived-projects]").click();
   await expect(adminPage.locator(`[data-archived-project-id="${project.id}"]`)).toBeVisible();
   await adminPage.locator(`[data-restore-project="${project.id}"]`).click();
   await expect(adminPage.locator(`[data-project-id="${project.id}"]`)).toBeVisible();
+  await expect(adminPage.locator("[data-task-pane-title]")).toHaveValue(
+    "Unsaved Cloned Draft",
+  );
+  await expect(
+    adminPage.locator('[data-task-pane-dirty-bar][data-dirty="true"]'),
+  ).toBeVisible();
+
+  // Deleting the task removes it from cached sidebar Recents immediately
+  await adminPage.locator("[data-task-pane-delete]").click();
+  await adminPage.locator("[data-task-pane-delete-confirm]").click();
+  await expect(
+    adminPage.locator(`[data-sidebar-recents] [data-recent-item="${clonedTaskId}"]`),
+  ).toHaveCount(0);
 
   // Logically delete the cloned project via 2-step confirmation
   await adminPage.locator(`[data-project-id="${clonedId}"]`).click();
+  await adminPage.locator('[data-nav-view="settings"]').click();
   await expect(adminPage.locator("[data-proj-edit-name]")).toHaveValue(
     "Lifecycle Launch V2 (Copy)",
   );

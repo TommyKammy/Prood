@@ -366,6 +366,20 @@ export class ShellWorkspaceRuntime {
           }
         }
         this.taskPane?.handleRealtimeEvent(event);
+        if (
+          event.eventType === "task.deleted" ||
+          event.eventType === "task.removed"
+        ) {
+          this.removeTaskFromNavigationCache(
+            event.taskId ?? null,
+            this.activeWorkspaceId,
+          );
+        } else if (
+          event.eventType === "task.restored" &&
+          this.activeWorkspaceId
+        ) {
+          void this.refreshUserNavigation(this.activeWorkspaceId);
+        }
         if (willReloadActiveProject) {
           return "reload";
         }
@@ -2160,7 +2174,57 @@ export class ShellWorkspaceRuntime {
     await this.openTaskPane(task.id);
   }
 
+  private removeTaskFromNavigationCache(
+    taskId: TaskPublicId | null,
+    workspaceId: WorkspaceId | null,
+  ): void {
+    const hadTaskNav =
+      this.favorites.some((item) => item.targetType === "task") ||
+      this.recents.some((item) => item.targetType === "task");
+    if (!hadTaskNav) return;
+
+    let changed = false;
+    if (taskId) {
+      const removedIds = new Set<string>([taskId]);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const t of this.tasks) {
+          if (
+            t.parentTaskId &&
+            removedIds.has(t.parentTaskId) &&
+            !removedIds.has(t.id)
+          ) {
+            removedIds.add(t.id);
+            grew = true;
+          }
+        }
+      }
+      const nextFavs = this.favorites.filter(
+        (item) => !(item.targetType === "task" && removedIds.has(item.targetId)),
+      );
+      const nextRecs = this.recents.filter(
+        (item) => !(item.targetType === "task" && removedIds.has(item.targetId)),
+      );
+      if (
+        nextFavs.length !== this.favorites.length ||
+        nextRecs.length !== this.recents.length
+      ) {
+        this.favorites = nextFavs;
+        this.recents = nextRecs;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.render();
+    }
+    if (workspaceId) {
+      void this.refreshUserNavigation(workspaceId);
+    }
+  }
+
   private async handlePaneTaskDeleted(taskId: TaskPublicId): Promise<void> {
+    this.removeTaskFromNavigationCache(taskId, this.activeWorkspaceId);
     this.tasks = this.tasks.filter(
       (task) => task.id !== taskId && task.parentTaskId !== taskId,
     );
@@ -3838,7 +3902,20 @@ export class ShellWorkspaceRuntime {
       await this.selectProject(item.projectId, true);
       return;
     }
-    await this.selectProject(item.projectId, true, true);
+    const startWorkspaceId = this.activeWorkspaceId;
+    const selectPromise = this.selectProject(item.projectId, true, true);
+    const navToken = this.guard.capture("routeNavigation", "project");
+    const taskPaneSeqBefore = this.guard.getOpSeq("taskPane");
+    await selectPromise;
+    if (
+      !this.host.isConnected ||
+      this.activeWorkspaceId !== startWorkspaceId ||
+      this.activeProjectId !== item.projectId ||
+      !this.guard.isCurrent(navToken) ||
+      this.guard.getOpSeq("taskPane") !== taskPaneSeqBefore
+    ) {
+      return;
+    }
     await this.openTaskPane(item.targetId as TaskPublicId);
   }
 
@@ -4006,8 +4083,11 @@ export class ShellWorkspaceRuntime {
       return;
     }
     this.guard.bumpOp("workspaceData");
-    this.resetProjectScopedState({ preserveView: true });
-    this.activeProjectId = res.data.project.id;
+    const hasUnsavedTaskDraft = this.taskPane?.hasUnsavedChanges() ?? false;
+    if (!hasUnsavedTaskDraft) {
+      this.resetProjectScopedState({ preserveView: true });
+      this.activeProjectId = res.data.project.id;
+    }
     this.projectSettingsNotice = this.host.i18n.t("settings.projectRestored");
     await this.loadWorkspaceData(workspaceId);
   }
