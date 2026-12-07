@@ -11,6 +11,7 @@ import {
   deliverNext,
   type AuthorizationEvaluatorPort,
   type Delivery,
+  type LlmGatewayPort,
   type McpTokenVerifier,
 } from "@prood/application";
 import {
@@ -18,6 +19,7 @@ import {
   MCP_REQUIRED_WHOAMI_SCOPE,
   MCP_WRITE_SCOPE,
   type AccessKitStatusResponse,
+  type AiGenerationResponse,
   type ApiErrorResponse,
   type ApplyTaskTemplateResponse,
   type BulkTaskEditResponse,
@@ -33,6 +35,7 @@ import {
   type ProjectDashboardSummaryResponse,
   type ProjectListResponse,
   type ProjectResponse,
+  type ProjectSectionResponse,
   type ProjectTemplateResponse,
   type ScheduledJobResponse,
   type SearchNotesResponse,
@@ -121,6 +124,7 @@ afterEach(async () => {
 async function createHarness(options?: {
   mode?: "off" | "shadow" | "dual";
   extraDeniesForWorkspace?: (workspaceId: string) => readonly Rule[];
+  llmGateway?: LlmGatewayPort;
 }): Promise<Harness> {
   const driver = targetDriver();
   let currentMs = Date.parse("2026-12-07T08:00:00.000Z");
@@ -231,6 +235,7 @@ async function createHarness(options?: {
     mcpHandler,
     authzEvaluator,
     attachmentStorage,
+    ...(options?.llmGateway ? { llmGateway: options.llmGateway } : {}),
     trustedOrigins: ["http://prood.test"],
     realtimeHub,
     routeRateLimit: false,
@@ -3473,5 +3478,230 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
         )
       ).status,
     ).toBe(404);
+  });
+
+  it("enforces section:delete separately from section:write and project/task/note search on ai search-assist (Codex P1/P2)", async () => {
+    let activeDenies: Rule[] = [];
+    const capturedPrompts: string[] = [];
+    const stubLlmGateway: LlmGatewayPort = {
+      async completeChat(request) {
+        capturedPrompts.push(
+          request.messages.map((m) => m.content).join("\n"),
+        );
+        return {
+          content: "Synthesized answer based on authorized search results.",
+          model: request.model,
+          promptTokens: 42,
+          completionTokens: 16,
+          totalTokens: 58,
+          estimatedCostMicros: 100,
+        };
+      },
+    };
+    const h = await createHarness({
+      mode: "dual",
+      extraDeniesForWorkspace: () => activeDenies,
+      llmGateway: stubLlmGateway,
+    });
+    const admin = await signUp(h, "c10-admin@example.com", "C10 Admin", true);
+    const wsRes = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "C10 WS", slug: "c10-ws" },
+    );
+    const wsId = wsRes.data.workspace.id;
+    const member = await inviteAndAccept(
+      h,
+      admin.jar,
+      wsId,
+      "c10-member@example.com",
+      "member",
+    );
+    const prjRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "C10 Project", visibility: "workspace", kind: "general" },
+    );
+    const prjId = prjRes.data.project.id;
+
+    // 1. section:delete denied while section:write allowed: POST & PATCH succeed, DELETE -> 403
+    activeDenies = [
+      {
+        id: "deny_c10_section_delete",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "delete",
+        subjectType: "section",
+        conditions: [],
+      },
+    ];
+    const secCreated = await httpJson<ProjectSectionResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/sections`,
+      { name: "Allowed Write Section" },
+    );
+    expect(secCreated.status).toBe(201);
+    const secId = secCreated.data.section.id;
+
+    const secUpdated = await httpJson<ProjectSectionResponse>(
+      h.app,
+      member.jar,
+      "PATCH",
+      `/api/v1/projects/${prjId}/sections/${secId}`,
+      { name: "Renamed Write Section", expectedVersion: secCreated.data.section.version },
+    );
+    expect(secUpdated.status).toBe(200);
+
+    const secDeleted = await httpJson<ApiErrorResponse>(
+      h.app,
+      member.jar,
+      "DELETE",
+      `/api/v1/projects/${prjId}/sections/${secId}`,
+    );
+    expect(secDeleted.status).toBe(403);
+    const secOutbox = await h.db.kysely
+      .selectFrom("outbox_events")
+      .select(["event_type", "reason_code", "target_id"])
+      .where("workspace_id", "=", wsId)
+      .where("target_id", "=", secId)
+      .where("reason_code", "=", "ACCESSKIT_DUAL_DENY")
+      .execute();
+    expect(
+      secOutbox.some((ev) => ev.event_type === "project.section.delete.denied"),
+    ).toBe(true);
+
+    // 2. ai/search-assist enforces project:search, task:search, and note:search
+    activeDenies = [];
+    const cfgRes = await httpJson<unknown>(
+      h.app,
+      admin.jar,
+      "PATCH",
+      `/api/v1/workspaces/${wsId}/ai/settings`,
+      {
+        enabled: true,
+        providerKind: "litellm",
+        baseUrl: "http://127.0.0.1:4000",
+        models: { search_assist: "gpt-4o-mini" },
+        timeoutMs: 10_000,
+      },
+    );
+    expect(cfgRes.status).toBe(200);
+
+    const secretTask = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/tasks`,
+      { title: "Quantum Task Launch", description: "quantum-task-secret" },
+    );
+    expect(secretTask.status).toBe(201);
+
+    const secretNote = await httpJson<NoteResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/notes`,
+      { projectId: prjId, title: "Quantum Note Plan" },
+    );
+    expect(secretNote.status).toBe(201);
+    const updNote = await httpJson<NoteResponse>(
+      h.app,
+      admin.jar,
+      "PATCH",
+      `/api/v1/notes/${secretNote.data.note.id}`,
+      {
+        expectedVersion: secretNote.data.note.version,
+        doc: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "quantum-note-secret" }],
+            },
+          ],
+        },
+      },
+    );
+    expect(updNote.status).toBe(200);
+
+    // 2a. task:search denied -> only note appears in citations & prompt (primary + token fallback)
+    activeDenies = [
+      {
+        id: "deny_c10_task_search",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "search",
+        subjectType: "task",
+        conditions: [],
+      },
+    ];
+    capturedPrompts.length = 0;
+    const assistTaskDenied = await httpJson<AiGenerationResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/ai/search-assist`,
+      { query: "Quantum" },
+    );
+    expect(assistTaskDenied.status).toBe(201);
+    const taskDeniedCitations = assistTaskDenied.data.proposal.content
+      .citations as Array<{ entityType: string; id: string }>;
+    expect(taskDeniedCitations.some((c) => c.id === secretTask.data.task.id)).toBe(false);
+    expect(taskDeniedCitations.some((c) => c.id === secretNote.data.note.id)).toBe(true);
+    expect(capturedPrompts.join("\n")).not.toContain("quantum-task-secret");
+    expect(capturedPrompts.join("\n")).toContain("Quantum Note Plan");
+
+    // 2b. note:search denied -> only task appears in citations & prompt (also exercises token fallback)
+    activeDenies = [
+      {
+        id: "deny_c10_note_search",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "search",
+        subjectType: "note",
+        conditions: [],
+      },
+    ];
+    capturedPrompts.length = 0;
+    const assistNoteDenied = await httpJson<AiGenerationResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/ai/search-assist`,
+      { query: "Quantum Plan" },
+    );
+    expect(assistNoteDenied.status).toBe(201);
+    const noteDeniedCitations = assistNoteDenied.data.proposal.content
+      .citations as Array<{ entityType: string; id: string }>;
+    expect(noteDeniedCitations.some((c) => c.id === secretNote.data.note.id)).toBe(false);
+    expect(noteDeniedCitations.some((c) => c.id === secretTask.data.task.id)).toBe(true);
+    expect(capturedPrompts.join("\n")).not.toContain("Quantum Note Plan");
+    expect(capturedPrompts.join("\n")).not.toContain("quantum-note-secret");
+
+    // 2c. project:search denied (with project:read still allowed) -> scoped project search-assist returns 404
+    activeDenies = [
+      {
+        id: "deny_c10_project_search",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "search",
+        subjectType: "project",
+        conditions: [],
+      },
+    ];
+    const scopedProjectSearchDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/ai/search-assist`,
+      { projectId: prjId, query: "Quantum" },
+    );
+    expect(scopedProjectSearchDenied.status).toBe(404);
   });
 });

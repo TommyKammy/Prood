@@ -191,6 +191,7 @@ export function createSectionUseCases(runtime: WorkRuntime) {
     deniedEventType: string,
     targetType: "project" | "project_section",
     targetId: string,
+    mutationAction: "write" | "delete" = "write",
   ): Promise<
     { ok: true; project: ProjectRecord } | { ok: false; result: WorkUseCaseResult<T> }
   > {
@@ -235,7 +236,7 @@ export function createSectionUseCases(runtime: WorkRuntime) {
       resourceType: "section",
       resourceId: targetId,
       resourceVersion: project.version,
-      action: "write",
+      action: mutationAction,
       legacyAllowed: canWriteProjectTasks(role),
     });
     if (!writeAuthz.allowed) {
@@ -906,6 +907,7 @@ export function createSectionUseCases(runtime: WorkRuntime) {
             "project.section.delete.denied",
             "project_section",
             sectionId,
+            "delete",
           );
         if (!locked.ok) {
           return locked.result;

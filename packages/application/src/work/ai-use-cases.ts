@@ -47,6 +47,7 @@ import {
   type EventOutcome,
   type NoteId,
   type ProjectId,
+  type ProjectRole,
   type StatusId,
   type TaskPublicId,
   type UserId,
@@ -2285,11 +2286,18 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           };
         }
 
-        const readableProjects: ProjectRecord[] = [];
+        const accessKitActive = Boolean(
+          deps.authzEvaluator && deps.authzEvaluator.getMode() !== "off",
+        );
+        const searchableProjects: ProjectRecord[] = [];
+        const searchableProjectMap = new Map<
+          ProjectId,
+          { project: ProjectRecord; role: ProjectRole | null }
+        >();
         const allProjects = await repos.projects.listByWorkspace(workspaceId);
         for (const project of allProjects) {
           const role = await resolveActorProjectRole(repos, actorUserId, project);
-          const prjReadAuthz = await evaluateProjectAuthzInTx({
+          const prjSearchAuthz = await evaluateProjectAuthzInTx({
             evaluator: deps.authzEvaluator,
             repos,
             actor,
@@ -2297,19 +2305,17 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             resourceType: "project",
             resourceId: project.id,
             resourceVersion: project.version,
-            action: "read",
+            action: "search",
             legacyAllowed: canReadProject(role),
             entryPoint: "search",
           });
-          if (prjReadAuthz.allowed) {
-            readableProjects.push(project);
+          if (prjSearchAuthz.allowed) {
+            searchableProjects.push(project);
+            searchableProjectMap.set(project.id, { project, role });
           }
         }
-        const readableProjectIdSet = new Set<ProjectId>(
-          readableProjects.map((project) => project.id),
-        );
 
-        if (projectId !== null && !readableProjectIdSet.has(projectId)) {
+        if (projectId !== null && !searchableProjectMap.has(projectId)) {
           return {
             ok: false as const,
             result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
@@ -2334,7 +2340,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         const scopedProjectIds =
           projectId !== null
             ? [projectId]
-            : readableProjects.map((project) => project.id);
+            : searchableProjects.map((project) => project.id);
 
         const queryNorm = normalizeSearchText(query);
         const citations: Array<{
@@ -2385,14 +2391,33 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
                 continue;
               }
               const effective = await resolveTaskEffectiveProject(repos, task);
+              const cachedProject = effective
+                ? searchableProjectMap.get(effective.project.id)
+                : undefined;
               if (
-                !effective ||
-                !readableProjectIdSet.has(effective.project.id) ||
-                (projectId !== null && effective.project.id !== projectId)
+                !cachedProject ||
+                (projectId !== null && cachedProject.project.id !== projectId)
               ) {
                 continue;
               }
-              matched.push({ task, projectId: effective.project.id });
+              if (accessKitActive) {
+                const taskSearchAuthz = await evaluateProjectAuthzInTx({
+                  evaluator: deps.authzEvaluator,
+                  repos,
+                  actor,
+                  project: cachedProject.project,
+                  resourceType: "task",
+                  resourceId: task.id,
+                  resourceVersion: task.version,
+                  action: "search",
+                  legacyAllowed: canReadProject(cachedProject.role),
+                  entryPoint: "search",
+                });
+                if (!taskSearchAuthz.allowed) {
+                  continue;
+                }
+              }
+              matched.push({ task, projectId: cachedProject.project.id });
             }
             if (rawTasks.length < pageSize) {
               break;
@@ -2408,6 +2433,91 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
                     ? 2
                     : 3;
             taskCursor = {
+              updatedAt: last.updatedAt,
+              id: last.id,
+              matchRank: lastMatchRank,
+            };
+          }
+          return matched;
+        };
+
+        const collectVisibleNotesForQuery = async (
+          searchQuery: string,
+          searchQueryNorm: string,
+        ): Promise<NoteRecord[]> => {
+          const matched: NoteRecord[] = [];
+          let noteCursor:
+            | { updatedAt: string; id: NoteId; matchRank: number }
+            | undefined;
+          const pageSize = Math.max(MAX_SEARCH_CANDIDATES * 2, 20);
+          const maxNotePages = 25;
+
+          for (
+            let page = 0;
+            page < maxNotePages && matched.length < MAX_SEARCH_CANDIDATES;
+            page += 1
+          ) {
+            const rawNotes: NoteRecord[] = await repos.notes.searchVisible({
+              workspaceId,
+              allowedProjectIds: scopedProjectIds,
+              ...(projectId !== null ? { projectId } : {}),
+              query: searchQuery,
+              limit: pageSize,
+              orderByMatchRank: true,
+              ...(noteCursor ? { before: noteCursor } : {}),
+            });
+            if (rawNotes.length === 0) {
+              break;
+            }
+            for (const note of rawNotes) {
+              if (matched.length >= MAX_SEARCH_CANDIDATES) {
+                break;
+              }
+              if (note.deletedAt !== null || note.workspaceId !== workspaceId) {
+                continue;
+              }
+              if (projectId !== null && note.projectId !== projectId) {
+                continue;
+              }
+              if (note.projectId !== null) {
+                const cachedProject = searchableProjectMap.get(note.projectId);
+                if (!cachedProject) {
+                  continue;
+                }
+                if (accessKitActive) {
+                  const noteSearchAuthz = await evaluateProjectAuthzInTx({
+                    evaluator: deps.authzEvaluator,
+                    repos,
+                    actor,
+                    project: cachedProject.project,
+                    resourceType: "note",
+                    resourceId: note.id,
+                    resourceVersion: note.version,
+                    action: "search",
+                    legacyAllowed: canReadProject(cachedProject.role),
+                    entryPoint: "search",
+                  });
+                  if (!noteSearchAuthz.allowed) {
+                    continue;
+                  }
+                }
+              }
+              matched.push(note);
+            }
+            if (rawNotes.length < pageSize) {
+              break;
+            }
+            const last = rawNotes[rawNotes.length - 1]!;
+            const lastTitleNorm = normalizeSearchText(last.title);
+            const lastMatchRank =
+              lastTitleNorm === searchQueryNorm
+                ? 0
+                : lastTitleNorm.startsWith(searchQueryNorm)
+                  ? 1
+                  : lastTitleNorm.includes(searchQueryNorm)
+                    ? 2
+                    : 3;
+            noteCursor = {
               updatedAt: last.updatedAt,
               id: last.id,
               matchRank: lastMatchRank,
@@ -2435,24 +2545,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           });
         }
 
-        const rawNotes: NoteRecord[] = await repos.notes.searchVisible({
-          workspaceId,
-          allowedProjectIds: scopedProjectIds,
-          ...(projectId !== null ? { projectId } : {}),
-          query,
-          limit: MAX_SEARCH_CANDIDATES,
-          orderByMatchRank: true,
-        });
-        for (const note of rawNotes) {
-          if (note.deletedAt !== null || note.workspaceId !== workspaceId) {
-            continue;
-          }
-          if (note.projectId !== null && !readableProjectIdSet.has(note.projectId)) {
-            continue;
-          }
-          if (projectId !== null && note.projectId !== projectId) {
-            continue;
-          }
+        for (const note of await collectVisibleNotesForQuery(query, queryNorm)) {
           citations.push({
             entityType: "note",
             id: note.id,
@@ -2516,27 +2609,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
                 }
               }
 
-              const tokenNotes = await repos.notes.searchVisible({
-                workspaceId,
-                allowedProjectIds: scopedProjectIds,
-                ...(projectId !== null ? { projectId } : {}),
-                query: term,
-                limit: MAX_SEARCH_CANDIDATES,
-                orderByMatchRank: true,
-              });
-              for (const note of tokenNotes) {
-                if (note.deletedAt !== null || note.workspaceId !== workspaceId) {
-                  continue;
-                }
-                if (
-                  note.projectId !== null &&
-                  !readableProjectIdSet.has(note.projectId)
-                ) {
-                  continue;
-                }
-                if (projectId !== null && note.projectId !== projectId) {
-                  continue;
-                }
+              for (const note of await collectVisibleNotesForQuery(term, term)) {
                 const key = `note:${note.id}`;
                 const rank = computeSearchCandidateRank(
                   note.title,
