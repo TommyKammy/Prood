@@ -1042,6 +1042,7 @@ export class ShellWorkspaceRuntime {
               mode: this.activeView,
               project: activeProject,
               tasks: this.tasks,
+              sections: this.sections,
               workspaceTimezone: this.workspaceSettings?.timezone ?? "UTC",
               canWrite:
                 activeProject.myRole === "admin" ||
