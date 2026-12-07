@@ -22,6 +22,7 @@ export * from "./search.js";
 export * from "./task-filter.js";
 export * from "./task-kind.js";
 export * from "./task-start.js";
+export * from "./templates.js";
 export * from "./timezone.js";
 export * from "./ui-preferences.js";
 export * from "./workflow-approval.js";

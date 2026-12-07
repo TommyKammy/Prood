@@ -8,6 +8,7 @@ import { createOutboxAndRealtimeRepositories } from "./repositories/outbox-and-r
 import { createProjectRepositories } from "./repositories/projects.js";
 import type { DbExecutor, KyselyRepoContext } from "./repositories/shared.js";
 import { createTaskRepositories } from "./repositories/tasks.js";
+import { createTemplateRepositories } from "./repositories/templates.js";
 import { createWorkspacesAndAdminRepositories } from "./repositories/workspaces-and-admin.js";
 
 /**
@@ -72,12 +73,16 @@ export function createKyselyRepositories(
 
   const { notifications, ai } = createNotificationAndAiRepositories(ctx);
 
+  const { taskTemplates, projectTemplates } = createTemplateRepositories(ctx);
+
   return {
     automation,
     schedules,
     publishedRules,
     notifications,
     ai,
+    taskTemplates,
+    projectTemplates,
     driver,
     workspaces,
     workspaceSettings,

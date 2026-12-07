@@ -6,8 +6,10 @@ import type {
   CopyTaskRequest,
   CreateProjectRequest,
   CreateProjectSectionRequest,
+  CreateProjectTemplateRequest,
   CreateTaskDependencyRequest,
   CreateTaskRequest,
+  CreateTaskTemplateRequest,
   DeleteProjectSectionRequest,
   DeleteProjectStatusRequest,
   EnableDevProjectRequest,
@@ -21,12 +23,17 @@ import type {
   UpdateProjectRequest,
   UpdateProjectSectionRequest,
   UpdateProjectStatusRequest,
+  UpdateProjectTemplateRequest,
   UpdateTaskRequest,
+  UpdateTaskTemplateRequest,
   UpdateWorkspaceSettingsRequest,
   UpsertUserFavoriteRequest,
+  ApplyProjectTemplateRequest,
+  ApplyTaskTemplateRequest,
 } from "@prood/contracts";
 import {
   isValidEntityId,
+  type ProjectId,
   type RawTaskFilterInput,
   type StatusId,
   type WorkspaceId,
@@ -1351,6 +1358,277 @@ export function registerWorkRoutes(
         body,
       );
       return sendWorkResult(c, result);
+    },
+  );
+
+  app.get(
+    "/api/v1/workspaces/:workspaceId/task-templates",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      if (!isValidEntityId("wks", workspaceId)) {
+        return c.json(errorBody("FORBIDDEN", "error.forbidden"), 403);
+      }
+      const projectId = c.req.query("projectId");
+      if (projectId !== undefined && projectId !== "" && !isValidEntityId("prj", projectId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.listTaskTemplates(
+        actorResult.actor,
+        workspaceId,
+        projectId ? { projectId: projectId as ProjectId } : undefined,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/workspaces/:workspaceId/task-templates",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      if (!isValidEntityId("wks", workspaceId)) {
+        return c.json(errorBody("FORBIDDEN", "error.forbidden"), 403);
+      }
+      const body = await parseJsonBody<
+        CreateTaskTemplateRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.createTaskTemplate(
+        actorResult.actor,
+        workspaceId,
+        body,
+      );
+      return sendWorkResult(c, result, 201);
+    },
+  );
+
+  app.patch(
+    "/api/v1/task-templates/:templateId",
+    requireSessionWithCore,
+    async (c) => {
+      const templateId = c.req.param("templateId");
+      if (!isValidEntityId("ttm", templateId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseJsonBody<
+        UpdateTaskTemplateRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.updateTaskTemplate(
+        actorResult.actor,
+        templateId,
+        body,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.delete(
+    "/api/v1/task-templates/:templateId",
+    requireSessionWithCore,
+    async (c) => {
+      const templateId = c.req.param("templateId");
+      if (!isValidEntityId("ttm", templateId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseOptionalJsonBody<
+        { expectedVersion?: number } & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.deleteTaskTemplate(
+        actorResult.actor,
+        templateId,
+        Object.keys(body).length > 0 ? body : undefined,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/projects/:projectId/task-templates/:templateId/apply",
+    requireSessionWithCore,
+    async (c) => {
+      const projectId = c.req.param("projectId");
+      const templateId = c.req.param("templateId");
+      if (
+        !isValidEntityId("prj", projectId) ||
+        !isValidEntityId("ttm", templateId)
+      ) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseOptionalJsonBody<
+        ApplyTaskTemplateRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.applyTaskTemplate(
+        actorResult.actor,
+        projectId,
+        templateId,
+        body,
+      );
+      return sendWorkResult(c, result, 201);
+    },
+  );
+
+  app.get(
+    "/api/v1/workspaces/:workspaceId/project-templates",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      if (!isValidEntityId("wks", workspaceId)) {
+        return c.json(errorBody("FORBIDDEN", "error.forbidden"), 403);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.listProjectTemplates(
+        actorResult.actor,
+        workspaceId,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/workspaces/:workspaceId/project-templates",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      if (!isValidEntityId("wks", workspaceId)) {
+        return c.json(errorBody("FORBIDDEN", "error.forbidden"), 403);
+      }
+      const body = await parseJsonBody<
+        CreateProjectTemplateRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.createProjectTemplate(
+        actorResult.actor,
+        workspaceId,
+        body,
+      );
+      return sendWorkResult(c, result, 201);
+    },
+  );
+
+  app.patch(
+    "/api/v1/project-templates/:templateId",
+    requireSessionWithCore,
+    async (c) => {
+      const templateId = c.req.param("templateId");
+      if (!isValidEntityId("ptm", templateId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseJsonBody<
+        UpdateProjectTemplateRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.updateProjectTemplate(
+        actorResult.actor,
+        templateId,
+        body,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.delete(
+    "/api/v1/project-templates/:templateId",
+    requireSessionWithCore,
+    async (c) => {
+      const templateId = c.req.param("templateId");
+      if (!isValidEntityId("ptm", templateId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseOptionalJsonBody<
+        { expectedVersion?: number } & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.deleteProjectTemplate(
+        actorResult.actor,
+        templateId,
+        Object.keys(body).length > 0 ? body : undefined,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/workspaces/:workspaceId/project-templates/:templateId/apply",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      const templateId = c.req.param("templateId");
+      if (!isValidEntityId("wks", workspaceId)) {
+        return c.json(errorBody("FORBIDDEN", "error.forbidden"), 403);
+      }
+      if (!isValidEntityId("ptm", templateId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseJsonBody<
+        ApplyProjectTemplateRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.applyProjectTemplate(
+        actorResult.actor,
+        workspaceId,
+        templateId,
+        body,
+      );
+      return sendWorkResult(c, result, 201);
     },
   );
 }

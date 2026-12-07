@@ -3345,3 +3345,55 @@ dialog.prood-shortcuts-dialog::backdrop {
   gap: 0.5rem;
   margin-block: 0.65rem 0.25rem;
 }
+
+.prood-template-apply-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.prood-template-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-block: 0.5rem 0.85rem;
+  padding: 0;
+  list-style: none;
+}
+
+.prood-template-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-sm);
+  background: var(--prood-surface-subtle);
+}
+
+.prood-template-row-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.prood-template-row-title {
+  font-weight: 600;
+  font-size: 0.9rem;
+  color: var(--prood-fg);
+}
+
+.prood-template-row-desc {
+  font-size: 0.8rem;
+  color: var(--prood-muted);
+}
+
+.prood-template-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.5rem;
+  align-items: end;
+  margin-block: 0.5rem;
+}

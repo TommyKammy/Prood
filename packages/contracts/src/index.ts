@@ -17,6 +17,8 @@ import type {
   ProjectId,
   ProjectKind,
   ProjectRole,
+  ProjectTemplateId,
+  ProjectTemplatePayload,
   ProjectVisibility,
   SectionId,
   SignupMode,
@@ -28,6 +30,8 @@ import type {
   TaskKind,
   TaskApprovalStatus,
   TaskPublicId,
+  TaskTemplateId,
+  TaskTemplatePayload,
   UserFavoriteTargetType,
   UserId,
   WorkspaceId,
@@ -957,3 +961,123 @@ export type RealtimeStreamEventDto =
   | RealtimeChangeEventDto
   | RealtimeResyncEventDto
   | RealtimeRevokedEventDto;
+
+export interface TaskTemplateDto {
+  id: TaskTemplateId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId | null;
+  name: string;
+  description: string;
+  payload: TaskTemplatePayload;
+  version: number;
+  createdByUserId: UserId | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateTaskTemplateRequest {
+  projectId?: ProjectId | null;
+  name: string;
+  description?: string;
+  payload: TaskTemplatePayload;
+}
+
+export interface UpdateTaskTemplateRequest {
+  name?: string;
+  description?: string;
+  payload?: TaskTemplatePayload;
+  expectedVersion?: number;
+}
+
+export interface ApplyTaskTemplateRequest {
+  title?: string;
+  sectionId?: SectionId | null;
+  statusId?: StatusId | null;
+  assigneeId?: UserId | null;
+  parentTaskId?: TaskPublicId | null;
+  baseDate?: string;
+  idempotencyKey?: string;
+}
+
+export interface TaskTemplateResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  template: TaskTemplateDto;
+}
+
+export interface TaskTemplateListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  templates: TaskTemplateDto[];
+}
+
+export interface DeleteTaskTemplateResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  deleted: boolean;
+  templateId: TaskTemplateId;
+}
+
+export interface ApplyTaskTemplateResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  task: TaskDto;
+  subtasks: TaskDto[];
+  idempotentReplay?: boolean;
+}
+
+export interface ProjectTemplateDto {
+  id: ProjectTemplateId;
+  workspaceId: WorkspaceId;
+  name: string;
+  description: string;
+  payload: ProjectTemplatePayload;
+  version: number;
+  createdByUserId: UserId | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateProjectTemplateRequest {
+  name: string;
+  description?: string;
+  payload?: ProjectTemplatePayload;
+  sourceProjectId?: ProjectId;
+  includeTasks?: boolean;
+}
+
+export interface UpdateProjectTemplateRequest {
+  name?: string;
+  description?: string;
+  payload?: ProjectTemplatePayload;
+  expectedVersion?: number;
+}
+
+export interface ApplyProjectTemplateRequest {
+  name: string;
+  description?: string;
+  visibility?: ProjectVisibility;
+  color?: ProjectColor | null;
+  icon?: string | null;
+  projectStatus?: ProjectHealthStatus | null;
+  baseDate?: string;
+}
+
+export interface ProjectTemplateResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  template: ProjectTemplateDto;
+}
+
+export interface ProjectTemplateListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  templates: ProjectTemplateDto[];
+}
+
+export interface DeleteProjectTemplateResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  deleted: boolean;
+  templateId: ProjectTemplateId;
+}
+
+export interface ApplyProjectTemplateResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  project: ProjectDto;
+  createdSectionCount: number;
+  createdTaskCount: number;
+}
