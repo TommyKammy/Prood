@@ -297,6 +297,36 @@ describe("Stage 5A Hardening-5Ab Web Unit", () => {
     expect(pane.element.textContent).toContain("土");
     expect(pane.hasUnsavedChanges()).toBe(true);
 
+    // Returning to "none" clears dirtiness when no saved rule exists
+    const freqBack = pane.element.querySelector<HTMLSelectElement>(
+      "[data-recurrence-frequency]",
+    )!;
+    freqBack.value = "none";
+    freqBack.dispatchEvent(new Event("change"));
+    expect(pane.hasUnsavedChanges()).toBe(false);
+
+    // Modifying again reveals recurrence Discard button and clicking it resets draft
+    const freqAgain = pane.element.querySelector<HTMLSelectElement>(
+      "[data-recurrence-frequency]",
+    )!;
+    freqAgain.value = "daily";
+    freqAgain.dispatchEvent(new Event("change"));
+    expect(pane.hasUnsavedChanges()).toBe(true);
+    const recDiscard = pane.element.querySelector<HTMLButtonElement>(
+      "[data-recurrence-discard]",
+    )!;
+    expect(recDiscard.hidden).toBe(false);
+    recDiscard.click();
+    expect(pane.hasUnsavedChanges()).toBe(false);
+
+    // Re-dirty and demote user to viewer -> reconcileTask calls rebindProject & discards dirty recurrence draft
+    const freqDemote = pane.element.querySelector<HTMLSelectElement>(
+      "[data-recurrence-frequency]",
+    )!;
+    freqDemote.value = "weekly";
+    freqDemote.dispatchEvent(new Event("change"));
+    expect(pane.hasUnsavedChanges()).toBe(true);
+
     // Demote user to viewer -> reconcileTask calls rebindProject & discards dirty recurrence draft
     projects = [makeProject({ myRole: "viewer" })];
     pane.reconcileTask(
