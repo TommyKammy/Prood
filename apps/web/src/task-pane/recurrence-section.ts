@@ -28,6 +28,7 @@ export class TaskPaneRecurrenceSection {
   private loaded = false;
   private seq = 0;
   private saving = false;
+  private draftDirty = false;
   private error = "";
   private notice = "";
   private frequencyDraft: RecurrenceFrequency | "none" = "none";
@@ -76,7 +77,9 @@ export class TaskPaneRecurrenceSection {
       return;
     }
     this.recurrence = res.data.recurrence;
-    this.syncDraftFromRule(this.recurrence);
+    if (!this.draftDirty) {
+      this.syncDraftFromRule(this.recurrence);
+    }
     this.render();
   }
 
@@ -130,6 +133,7 @@ export class TaskPaneRecurrenceSection {
       return;
     }
     this.recurrence = res.data.recurrence;
+    this.draftDirty = false;
     this.syncDraftFromRule(this.recurrence);
     this.notice = this.host.t("taskPane.recurrence.saved");
     this.render();
@@ -151,6 +155,7 @@ export class TaskPaneRecurrenceSection {
       return;
     }
     this.recurrence = null;
+    this.draftDirty = false;
     this.syncDraftFromRule(null);
     this.notice = this.host.t("taskPane.recurrence.removed");
     this.render();
@@ -195,6 +200,7 @@ export class TaskPaneRecurrenceSection {
         },
         on: {
           change: () => {
+            this.draftDirty = true;
             this.frequencyDraft = freqSelect.value as
               | RecurrenceFrequency
               | "none";
@@ -265,6 +271,7 @@ export class TaskPaneRecurrenceSection {
       },
       on: {
         input: () => {
+          this.draftDirty = true;
           const parsed = Number(intervalInput.value);
           if (Number.isFinite(parsed) && parsed >= 1) {
             this.intervalDraft = Math.trunc(parsed);
@@ -284,6 +291,7 @@ export class TaskPaneRecurrenceSection {
         },
         on: {
           change: () => {
+            this.draftDirty = true;
             this.endModeDraft = endModeSelect.value as RecurrenceEndMode;
             this.render();
           },
@@ -335,6 +343,7 @@ export class TaskPaneRecurrenceSection {
         },
         on: {
           input: () => {
+            this.draftDirty = true;
             this.dayOfMonthDraft = domInput.value;
           },
         },
@@ -364,6 +373,7 @@ export class TaskPaneRecurrenceSection {
         },
         on: {
           input: () => {
+            this.draftDirty = true;
             this.endDateDraft = endDateInput.value;
           },
         },
@@ -393,6 +403,7 @@ export class TaskPaneRecurrenceSection {
         },
         on: {
           input: () => {
+            this.draftDirty = true;
             this.maxOccurrencesDraft = maxOccInput.value;
           },
         },
@@ -428,6 +439,7 @@ export class TaskPaneRecurrenceSection {
               attrs: { "data-recurrence-day": String(dayNum) },
               on: {
                 change: () => {
+                  this.draftDirty = true;
                   if (cb.checked) {
                     this.daysOfWeekDraft.add(dayNum);
                   } else {
@@ -454,6 +466,7 @@ export class TaskPaneRecurrenceSection {
       attrs: { "data-recurrence-enabled": true },
       on: {
         change: () => {
+          this.draftDirty = true;
           this.enabledDraft = enabledCheckbox.checked;
         },
       },
