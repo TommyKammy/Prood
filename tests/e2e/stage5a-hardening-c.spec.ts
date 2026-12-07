@@ -184,6 +184,8 @@ test("1. Viewer has strict read-only UI across PR 33-36 (CSV, Recurrence, Templa
   await viewerPage.locator("[data-task-pane-close]").click();
 
   await viewerPage.click('[data-nav-view="settings"]');
+  await viewerPage.locator("[data-workspace-settings-form]").waitFor();
+  await viewerPage.locator("[data-settings-templates]").waitFor();
   await expect(viewerPage.locator("[data-task-template-form]")).toHaveCount(0);
   await expect(viewerPage.locator("[data-project-template-form]")).toHaveCount(
     0,
