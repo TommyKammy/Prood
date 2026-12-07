@@ -4098,4 +4098,111 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       memberOutbox.some((ev) => ev.event_type === "project.member.updated"),
     ).toBe(true);
   });
+
+  it("enforces descendant task:delete authorization across cross-project subtasks before cascading deletion (Codex P1)", async () => {
+    let activeDenies: Rule[] = [];
+    const h = await createHarness({
+      mode: "dual",
+      extraDeniesForWorkspace: () => activeDenies,
+    });
+    const admin = await signUp(h, "c12-admin@example.com", "C12 Admin", true);
+    const wsRes = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "C12 WS", slug: "c12-ws" },
+    );
+    const wsId = wsRes.data.workspace.id;
+
+    const pubPrjRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "C12 Public Project", visibility: "workspace", kind: "general" },
+    );
+    const privPrjRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "C12 Private Project", visibility: "private", kind: "general" },
+    );
+    const pubPrjId = pubPrjRes.data.project.id;
+    const privPrjId = privPrjRes.data.project.id;
+
+    const parentTaskRes = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${pubPrjId}/tasks`,
+      { title: "C12 Public Parent Task" },
+    );
+    expect(parentTaskRes.status).toBe(201);
+    const parentId = parentTaskRes.data.task.id;
+
+    const childTaskRes = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${privPrjId}/tasks`,
+      { title: "C12 Private Cross-Project Child" },
+    );
+    expect(childTaskRes.status).toBe(201);
+    const childId = childTaskRes.data.task.id;
+
+    await h.db.kysely
+      .updateTable("tasks")
+      .set({ parent_task_id: parentId })
+      .where("id", "=", childId)
+      .execute();
+
+    // Deny task:delete on private projects only (workspace projects remain deletable)
+    activeDenies = [
+      {
+        id: "deny_c12_private_task_delete",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "delete",
+        subjectType: "task",
+        conditions: [{ field: "visibility", op: "eq", value: "private" }],
+      },
+    ];
+
+    const delRes = await httpJson<ApiErrorResponse>(
+      h.app,
+      admin.jar,
+      "DELETE",
+      `/api/v1/tasks/${parentId}`,
+    );
+    expect(delRes.status).toBe(403);
+
+    // Neither parent nor cross-project child was soft-deleted
+    const parentAfter = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "GET",
+      `/api/v1/tasks/${parentId}`,
+    );
+    expect(parentAfter.status).toBe(200);
+    const childAfter = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "GET",
+      `/api/v1/tasks/${childId}`,
+    );
+    expect(childAfter.status).toBe(200);
+
+    const cascadeOutbox = await h.db.kysely
+      .selectFrom("outbox_events")
+      .select(["event_type", "reason_code", "target_id"])
+      .where("workspace_id", "=", wsId)
+      .where("target_id", "=", parentId)
+      .where("reason_code", "=", "ACCESSKIT_DUAL_DENY")
+      .execute();
+    expect(
+      cascadeOutbox.some((ev) => ev.event_type === "task.delete.denied"),
+    ).toBe(true);
+  });
 });

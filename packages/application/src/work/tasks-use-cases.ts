@@ -3637,6 +3637,124 @@ export function createTaskUseCases(
               throw new StartLockOrderRetryError();
             }
 
+            const accessKitActive = Boolean(
+              deps.authzEvaluator && deps.authzEvaluator.getMode() !== "off",
+            );
+            const descProjectCache = new Map<
+              ProjectId,
+              { project: ProjectRecord; role: ProjectRole | null }
+            >([[effectiveProject.id, { project: effectiveProject, role }]]);
+
+            const failCascadeDeleteDenied = async (deniedAuthz?: {
+              deniedByDualEnforcement: boolean;
+              reasonCode?: string;
+              policyRevision?: number;
+            }) => {
+              await appendOutbox(repos, {
+                workspaceId: effectiveProject.workspaceId,
+                projectId: effectiveProject.id,
+                eventType: "task.delete.denied",
+                action: "task.delete",
+                outcome: "denied",
+                actor,
+                targetType: "task",
+                targetId: existing.id,
+                reasonCode: deniedAuthz?.deniedByDualEnforcement
+                  ? "ACCESSKIT_DUAL_DENY"
+                  : "FORBIDDEN",
+                payload: {
+                  taskId: existing.id,
+                  projectId: effectiveProject.id,
+                  ...(deniedAuthz?.deniedByDualEnforcement
+                    ? {
+                        accessKitReasonCode: deniedAuthz.reasonCode,
+                        policyRevision: deniedAuthz.policyRevision,
+                      }
+                    : {}),
+                },
+              });
+              return fail<DeleteTaskResponse>(
+                403,
+                "FORBIDDEN",
+                "error.forbidden",
+              );
+            };
+
+            for (const descId of verifiedDescendantIds) {
+              const desc = lockedSubtree.get(descId);
+              if (!desc) {
+                continue;
+              }
+              if (
+                desc.projectId !== null &&
+                desc.projectId !== effectiveProject.id
+              ) {
+                let cached = descProjectCache.get(desc.projectId);
+                if (!cached) {
+                  const resolved = await resolveTaskEffectiveProject(repos, desc);
+                  if (
+                    !resolved ||
+                    resolved.project.workspaceId !== existing.workspaceId
+                  ) {
+                    return failCascadeDeleteDenied();
+                  }
+                  const descRole = await resolveActorProjectRole(
+                    repos,
+                    actor.userId,
+                    resolved.project,
+                  );
+                  cached = { project: resolved.project, role: descRole };
+                  descProjectCache.set(desc.projectId, cached);
+                }
+                const descReadAuthz = await evaluateProjectAuthz(
+                  repos,
+                  actor,
+                  cached.project,
+                  {
+                    resourceType: "task",
+                    resourceId: desc.id,
+                    resourceVersion: desc.version,
+                    action: "read",
+                    legacyAllowed: canReadProject(cached.role),
+                  },
+                );
+                if (!descReadAuthz.allowed) {
+                  return failCascadeDeleteDenied(descReadAuthz);
+                }
+                const descDelAuthz = await evaluateProjectAuthz(
+                  repos,
+                  actor,
+                  cached.project,
+                  {
+                    resourceType: "task",
+                    resourceId: desc.id,
+                    resourceVersion: desc.version,
+                    action: "delete",
+                    legacyAllowed: canWriteProjectTasks(cached.role),
+                  },
+                );
+                if (!descDelAuthz.allowed) {
+                  return failCascadeDeleteDenied(descDelAuthz);
+                }
+              } else if (accessKitActive) {
+                const descDelAuthz = await evaluateProjectAuthz(
+                  repos,
+                  actor,
+                  effectiveProject,
+                  {
+                    resourceType: "task",
+                    resourceId: desc.id,
+                    resourceVersion: desc.version,
+                    action: "delete",
+                    legacyAllowed: canWriteProjectTasks(role),
+                  },
+                );
+                if (!descDelAuthz.allowed) {
+                  return failCascadeDeleteDenied(descDelAuthz);
+                }
+              }
+            }
+
             const allTargetIds = [existing.id, ...verifiedDescendantIds];
 
             const deletedAt = deps.clock.now().toISOString();
