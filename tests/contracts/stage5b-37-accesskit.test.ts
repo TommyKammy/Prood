@@ -15,6 +15,7 @@ import {
   MCP_WRITE_SCOPE,
   type AccessKitStatusResponse,
   type ApiErrorResponse,
+  type BulkTaskEditResponse,
   type CreateWorkspaceInvitationResponse,
   type CreateWorkspaceResponse,
   type MeResponse,
@@ -23,6 +24,7 @@ import {
   type ProjectResponse,
   type TaskListResponse,
   type TaskResponse,
+  type TaskSearchResponse,
   type WorkspaceSearchResponse,
 } from "@prood/contracts";
 import type { ProjectId, UserId, WorkspaceId } from "@prood/domain";
@@ -637,6 +639,243 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       { title: "Allowed After Off Rollback" },
     );
     expect(allowedAfterRollback.status).toBe(201);
+  });
+
+  it("enforces AccessKit Dual denies across searchWorkspaceInTx, copyTask, reorderTask, and deleteProject", async () => {
+    let activeDenies: Rule[] = [];
+    const h = await createHarness({
+      mode: "dual",
+      extraDeniesForWorkspace: () => activeDenies,
+    });
+    const admin = await signUp(h, "admin-dual-ext@example.com", "Admin Dual Ext", true);
+    const wsRes = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "Dual Ext WS", slug: "dual-ext-ws" },
+    );
+    const wsId = wsRes.data.workspace.id;
+    const prjRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "Dual Ext Prj", visibility: "workspace", kind: "general" },
+    );
+    const prjId = prjRes.data.project.id;
+
+    const t1 = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/tasks`,
+      { title: "Seed Alpha" },
+    );
+    expect(t1.status).toBe(201);
+    const t2 = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/tasks`,
+      { title: "Seed Beta" },
+    );
+    expect(t2.status).toBe(201);
+    const task1Id = t1.data.task.id;
+    const task2Id = t2.data.task.id;
+
+    // Activate Dual mandatory denies for task search, task write, and project delete
+    activeDenies = [
+      {
+        id: "deny_task_search_freeze",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "search",
+        subjectType: "task",
+        conditions: [],
+      },
+      {
+        id: "deny_task_write_freeze",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "write",
+        subjectType: "task",
+        conditions: [],
+      },
+      {
+        id: "deny_project_delete_freeze",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "delete",
+        subjectType: "project",
+        conditions: [],
+      },
+    ];
+
+    const searchUnscoped = await httpJson<TaskSearchResponse>(
+      h.app,
+      admin.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/tasks/search?q=Seed`,
+    );
+    expect(searchUnscoped.status).toBe(200);
+    expect(searchUnscoped.data.items).toHaveLength(0);
+
+    const searchScoped = await httpJson<ApiErrorResponse>(
+      h.app,
+      admin.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/tasks/search?q=Seed&projectId=${prjId}`,
+    );
+    expect(searchScoped.status).toBe(404);
+
+    const copyDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${task1Id}/copy`,
+      { title: "Blocked Copy" },
+    );
+    expect(copyDenied.status).toBe(403);
+
+    const reorderDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${task1Id}/reorder`,
+      { afterTaskId: task2Id },
+    );
+    expect(reorderDenied.status).toBe(403);
+
+    const deleteProjectDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      admin.jar,
+      "DELETE",
+      `/api/v1/projects/${prjId}`,
+    );
+    expect(deleteProjectDenied.status).toBe(403);
+
+    const outboxDenied = await h.db.kysely
+      .selectFrom("outbox_events")
+      .select(["event_type", "action", "outcome", "reason_code", "target_id", "payload_json"])
+      .where("workspace_id", "=", wsId)
+      .where("reason_code", "=", "ACCESSKIT_DUAL_DENY")
+      .execute();
+
+    expect(
+      outboxDenied.some(
+        (ev) =>
+          ev.event_type === "task.copy.denied" &&
+          ev.target_id === prjId &&
+          ev.payload_json.includes(task1Id),
+      ),
+    ).toBe(true);
+    expect(
+      outboxDenied.some(
+        (ev) =>
+          ev.event_type === "task.update.denied" &&
+          ev.action === "task.reorder" &&
+          ev.target_id === task1Id,
+      ),
+    ).toBe(true);
+    const projectDeleteAudit = outboxDenied.find(
+      (ev) => ev.event_type === "project.delete.denied" && ev.target_id === prjId,
+    );
+    expect(projectDeleteAudit).toBeDefined();
+    expect(projectDeleteAudit?.outcome).toBe("denied");
+    expect(projectDeleteAudit?.payload_json).toContain("MANDATORY_DENY");
+  });
+
+  it("evaluates read permission on bulk idempotency replay precheck for demoted viewers without Dual deny or Shadow mismatch", async () => {
+    const h = await createHarness({ mode: "shadow" });
+    const admin = await signUp(h, "bulk-admin@example.com", "Bulk Admin", true);
+    const wsRes = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "Bulk Replay WS", slug: "bulk-replay-ws" },
+    );
+    const wsId = wsRes.data.workspace.id;
+    const member = await inviteAndAccept(
+      h,
+      admin.jar,
+      wsId,
+      "bulk-member@example.com",
+      "member",
+    );
+    const prjRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "Bulk Replay Prj", visibility: "workspace", kind: "general" },
+    );
+    const prjId = prjRes.data.project.id;
+    const tRes = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/tasks`,
+      { title: "Bulk Target" },
+    );
+    expect(tRes.status).toBe(201);
+    const taskId = tRes.data.task.id;
+
+    const idemKey = "bulk-replay-key-001";
+    const firstBulk = await httpJson<BulkTaskEditResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/tasks/bulk`,
+      {
+        action: "complete",
+        taskIds: [taskId],
+        idempotencyKey: idemKey,
+      },
+    );
+    expect(firstBulk.status).toBe(200);
+    expect(firstBulk.data.idempotentReplay).toBe(false);
+
+    // Demote member to viewer; legacy allows reading the cached idempotent response
+    await h.db.kysely
+      .updateTable("workspace_memberships")
+      .set({ role: "viewer" })
+      .where("workspace_id", "=", wsId)
+      .where("user_id", "=", member.userId)
+      .execute();
+
+    const shadowReplay = await httpJson<BulkTaskEditResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/tasks/bulk`,
+      {
+        action: "complete",
+        taskIds: [taskId],
+        idempotencyKey: idemKey,
+      },
+    );
+    expect(shadowReplay.status).toBe(200);
+    expect(shadowReplay.data.idempotentReplay).toBe(true);
+    expect(h.authzEvaluator.getStatus().stats.mismatches).toBe(0);
+    expect(h.authzEvaluator.getStatus().stats.recentMismatches).toHaveLength(0);
+
+    // Same replay under Dual enforcement succeeds cleanly instead of failing closed
+    h.authzEvaluator.setMode?.("dual");
+    const dualReplay = await httpJson<BulkTaskEditResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/tasks/bulk`,
+      {
+        action: "complete",
+        taskIds: [taskId],
+        idempotencyKey: idemKey,
+      },
+    );
+    expect(dualReplay.status).toBe(200);
+    expect(dualReplay.data.idempotentReplay).toBe(true);
   });
 
   it("produces 100% SQL QueryPlan equivalence between planAccess + plan-kysely/sqliteWhereOf, per-row authorize(), and Prood queries", async () => {

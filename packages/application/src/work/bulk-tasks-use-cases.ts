@@ -488,7 +488,7 @@ export function createBulkTaskUseCases(
                 resourceType: "task",
                 resourceId: preProject.id,
                 resourceVersion: preProject.version,
-                action: "bulk_write",
+                action: "read",
                 legacyAllowed: canReadProject(preRole),
               },
             );
@@ -530,7 +530,19 @@ export function createBulkTaskUseCases(
               actor.userId,
               project,
             );
-            if (!canReadProject(role)) {
+            const lockedReadAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              project,
+              {
+                resourceType: "task",
+                resourceId: project.id,
+                resourceVersion: project.version,
+                action: "read",
+                legacyAllowed: canReadProject(role),
+              },
+            );
+            if (!lockedReadAuthz.allowed) {
               await appendOutbox(repos, {
                 workspaceId: project.workspaceId,
                 projectId: project.id,
@@ -540,11 +552,19 @@ export function createBulkTaskUseCases(
                 actor,
                 targetType: "project",
                 targetId: project.id,
-                reasonCode: "FORBIDDEN",
+                reasonCode: lockedReadAuthz.deniedByDualEnforcement
+                  ? "ACCESSKIT_DUAL_DENY"
+                  : "FORBIDDEN",
                 payload: {
                   projectId: project.id,
                   bulkAction: action,
                   requestedCount: taskIds.length,
+                  ...(lockedReadAuthz.deniedByDualEnforcement
+                    ? {
+                        accessKitReasonCode: lockedReadAuthz.reasonCode,
+                        policyRevision: lockedReadAuthz.policyRevision,
+                      }
+                    : {}),
                 },
               });
               return fail(404, "NOT_FOUND", "error.notFound");

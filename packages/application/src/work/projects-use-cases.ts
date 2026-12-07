@@ -1143,8 +1143,18 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             actor,
             targetType: "project",
             targetId: project.id,
-            reasonCode: "FORBIDDEN",
-            payload: { projectId: project.id },
+            reasonCode: delAdminAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
+            payload: {
+              projectId: project.id,
+              ...(delAdminAuthz.deniedByDualEnforcement
+                ? {
+                    accessKitReasonCode: delAdminAuthz.reasonCode,
+                    policyRevision: delAdminAuthz.policyRevision,
+                  }
+                : {}),
+            },
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
