@@ -25,6 +25,7 @@ import { renderAdminSettingsSection } from "./admin-settings-section.js";
 import { renderApprovalDelegationsSection } from "./approval-delegations-section.js";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
+import { canWriteProject } from "./project-permissions.js";
 
 export interface SettingsPanelOptions {
   userId?: UserId;
@@ -180,7 +181,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
   const canWriteWsTemplates =
     opts.workspaceRole !== null && opts.workspaceRole !== "viewer";
   const canCreateTaskTemplate = opts.project
-    ? opts.project.myRole === "admin" || opts.project.myRole === "member"
+    ? canWriteProject(opts.project)
     : canWriteWsTemplates;
   const taskTemplates = opts.taskTemplates ?? [];
   const projectTemplates = opts.projectTemplates ?? [];

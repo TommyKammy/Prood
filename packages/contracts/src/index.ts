@@ -917,7 +917,13 @@ export type RealtimeChangeKind =
   | "task_recurrence.upserted"
   | "task_recurrence.deleted"
   | "task_recurrence.triggered"
-  | "task.csv_imported";
+  | "task.csv_imported"
+  | "task_template.created"
+  | "task_template.updated"
+  | "task_template.deleted"
+  | "project_template.created"
+  | "project_template.updated"
+  | "project_template.deleted";
 
 export interface RealtimeReadyEventDto {
   contractVersion: typeof CONTRACT_VERSION;

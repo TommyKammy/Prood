@@ -53,6 +53,7 @@ import {
   type ProjectTemplateId,
   type ProjectTemplatePayload,
   type ProjectTemplateTaskSpec,
+  type StatusId,
   type TaskPublicId,
   type TaskTemplateId,
   type TaskTemplatePayload,
@@ -687,14 +688,20 @@ export function createTemplateUseCases(
             if (!canReadProject(role)) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
-
-            const template = await repos.taskTemplates.findById(templateId);
-            if (
-              !template ||
-              template.workspaceId !== project.workspaceId ||
-              (template.projectId !== null && template.projectId !== project.id)
-            ) {
-              return fail(404, "NOT_FOUND", "error.notFound");
+            if (!canWriteProjectTasks(role)) {
+              await appendOutbox(repos, {
+                workspaceId: project.workspaceId,
+                projectId: project.id,
+                eventType: "task.create.denied",
+                action: "task.create",
+                outcome: "denied",
+                actor,
+                targetType: "project",
+                targetId: project.id,
+                reasonCode: "FORBIDDEN",
+                payload: { templateId },
+              });
+              return fail(403, "FORBIDDEN", "error.forbidden");
             }
 
             const trimmedTitleOverride =
@@ -703,7 +710,7 @@ export function createTemplateUseCases(
               idempotencyKey !== null
                 ? canonicalizeIdempotencyPayload({
                     projectId: project.id,
-                    templateId: template.id,
+                    templateId,
                     ...(trimmedTitleOverride !== undefined
                       ? { title: trimmedTitleOverride }
                       : {}),
@@ -772,7 +779,18 @@ export function createTemplateUseCases(
                   });
                   return fail(404, "NOT_FOUND", "error.notFound");
                 }
-                const existingChildren = await repos.tasks.listSubtasks(rootTask.id);
+                const rawChildren = await repos.tasks.listSubtasks(rootTask.id);
+                const existingChildren: TaskRecord[] = [];
+                for (const child of rawChildren) {
+                  if (child.deletedAt !== null) continue;
+                  const childEffective = await resolveTaskEffectiveProject(
+                    repos,
+                    child,
+                  );
+                  if (childEffective?.project.id === liveProject.id) {
+                    existingChildren.push(child);
+                  }
+                }
                 const allTasks = [rootTask, ...existingChildren];
                 const [taskKeys, activeNs, assigneeNames, approvalStatuses] =
                   await Promise.all([
@@ -805,6 +823,15 @@ export function createTemplateUseCases(
                   },
                 };
               }
+            }
+
+            const template = await repos.taskTemplates.findById(templateId);
+            if (
+              !template ||
+              template.workspaceId !== project.workspaceId ||
+              (template.projectId !== null && template.projectId !== project.id)
+            ) {
+              return fail(404, "NOT_FOUND", "error.notFound");
             }
 
             const baseDateRes = await resolveBaseIsoDateInTx(
@@ -1083,12 +1110,41 @@ export function createTemplateUseCases(
             return fail(404, "NOT_FOUND", "error.notFound");
           }
 
-          const statuses = await repos.statuses.listByProject(sourceProject.id);
-          const sections = (await repos.sections.listByProject(sourceProject.id)).sort(
-            (a, b) => compareSortOrder(a.sortOrder, b.sortOrder),
-          );
-          const statusById = new Map(statuses.map((s) => [s.id, s]));
-          const sectionById = new Map(sections.map((s) => [s.id, s]));
+          const allStatuses = await repos.statuses.listByProject(sourceProject.id);
+          const allSections = (
+            await repos.sections.listByProject(sourceProject.id)
+          )
+            .filter((s) => s.deletedAt === null)
+            .sort((a, b) => compareSortOrder(a.sortOrder, b.sortOrder));
+          const dedupedStatuses: ProjectStatusRecord[] = [];
+          const seenStatusLower = new Set<string>();
+          const canonicalStatusById = new Map<string, ProjectStatusRecord>();
+          const firstStatusByLower = new Map<string, ProjectStatusRecord>();
+          for (const st of allStatuses) {
+            const lower = st.name.trim().toLowerCase();
+            if (!seenStatusLower.has(lower)) {
+              seenStatusLower.add(lower);
+              dedupedStatuses.push(st);
+              firstStatusByLower.set(lower, st);
+            }
+            canonicalStatusById.set(st.id, firstStatusByLower.get(lower)!);
+          }
+          const openFallbackStatus =
+            dedupedStatuses.find((s) => s.category !== "done") ?? null;
+
+          const dedupedSections: typeof allSections = [];
+          const seenSectionLower = new Set<string>();
+          const canonicalSectionById = new Map<string, (typeof allSections)[number]>();
+          const firstSectionByLower = new Map<string, (typeof allSections)[number]>();
+          for (const sec of allSections) {
+            const lower = sec.name.trim().toLowerCase();
+            if (!seenSectionLower.has(lower)) {
+              seenSectionLower.add(lower);
+              dedupedSections.push(sec);
+              firstSectionByLower.set(lower, sec);
+            }
+            canonicalSectionById.set(sec.id, firstSectionByLower.get(lower)!);
+          }
 
           const taskSpecs: ProjectTemplateTaskSpec[] = [];
           if (input.includeTasks) {
@@ -1118,8 +1174,14 @@ export function createTemplateUseCases(
             }
             let serializedCount = 0;
             for (const task of topLevel) {
-              const st = task.statusId ? statusById.get(task.statusId) : undefined;
-              const sec = task.sectionId ? sectionById.get(task.sectionId) : undefined;
+              const rawSt = task.statusId
+                ? canonicalStatusById.get(task.statusId)
+                : undefined;
+              const effectiveSt =
+                rawSt?.category === "done" ? openFallbackStatus : rawSt;
+              const sec = task.sectionId
+                ? canonicalSectionById.get(task.sectionId)
+                : undefined;
               const children = (childrenByParent.get(task.id) ?? []).sort((a, b) =>
                 compareSortOrder(a.sortOrder, b.sortOrder),
               );
@@ -1133,10 +1195,14 @@ export function createTemplateUseCases(
                 title: task.title,
                 description: task.description,
                 sectionName: sec ? sec.name : null,
-                statusName: st ? st.name : null,
-                statusCategory: st ? st.category : null,
+                statusName: effectiveSt ? effectiveSt.name : null,
+                statusCategory: effectiveSt
+                  ? effectiveSt.category
+                  : rawSt?.category === "done"
+                    ? "todo"
+                    : null,
                 taskKind: task.taskKind,
-                progress: task.progress,
+                progress: 0,
                 startOffsetDays:
                   startOffset !== null &&
                   dueOffset !== null &&
@@ -1164,8 +1230,11 @@ export function createTemplateUseCases(
             color: sourceProject.color,
             icon: sourceProject.icon,
             projectStatus: sourceProject.projectStatus,
-            statuses: statuses.map((s) => ({ name: s.name, category: s.category })),
-            sections: sections.map((s) => ({ name: s.name })),
+            statuses: dedupedStatuses.map((s) => ({
+              name: s.name,
+              category: s.category,
+            })),
+            sections: dedupedSections.map((s) => ({ name: s.name })),
             tasks: taskSpecs,
           });
           if (!built.ok) {
@@ -1644,17 +1713,21 @@ export function createTemplateUseCases(
 
             let createdTaskCount = 0;
             for (const taskSpec of payload.tasks) {
-              let mappedStatusId = createdStatuses[0]?.id ?? null;
+              let mappedStatusId: StatusId | null = null;
               if (taskSpec.statusName) {
                 const byName = statusByLowerName.get(
                   taskSpec.statusName.toLowerCase(),
                 );
                 if (byName) mappedStatusId = byName.id;
-              } else if (taskSpec.statusCategory) {
+              }
+              if (!mappedStatusId && taskSpec.statusCategory) {
                 const byCat = createdStatuses.find(
                   (s) => s.category === taskSpec.statusCategory,
                 );
                 if (byCat) mappedStatusId = byCat.id;
+              }
+              if (!mappedStatusId) {
+                mappedStatusId = createdStatuses[0]?.id ?? null;
               }
               const mappedSectionId = taskSpec.sectionName
                 ? (sectionIdByLowerName.get(

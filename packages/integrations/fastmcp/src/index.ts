@@ -235,6 +235,7 @@ const PROJECT_VIEW_TAB_FILTER_SCHEMA = z
     dueBucket: z
       .array(z.enum(["overdue", "today", "next_7_days", "later", "none"]))
       .optional(),
+    taskKind: z.array(z.enum(["task", "milestone"])).optional(),
     completion: z.enum(["all", "incomplete", "completed"]).optional(),
     includeSubtasks: z.boolean().optional(),
   })
@@ -247,6 +248,7 @@ const PROJECT_VIEW_COLUMN_SCHEMA = z.enum([
   "assignee",
   "startOn",
   "dueOn",
+  "progress",
   "createdBy",
   "createdAt",
   "updatedAt",
@@ -264,6 +266,7 @@ const PROJECT_VIEW_LAYOUT_SCHEMA = z
         "start",
         "assignee",
         "status",
+        "progress",
         "title",
         "createdAt",
         "updatedAt",
@@ -498,9 +501,10 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
   server.addTool({
     name: "list_projects",
     description:
-      "List projects accessible to the authenticated user, optionally filtered by workspace ID.",
+      "List projects accessible to the authenticated user, optionally filtered by workspace ID and/or archived status.",
     parameters: z.object({
       workspaceId: z.string().optional(),
+      includeArchived: z.boolean().optional(),
     }),
     scopes: [MCP_READ_SCOPE],
     annotations: {
@@ -512,6 +516,9 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
       const result = await workUseCases.listAccessibleProjects(actor, {
         ...(args.workspaceId !== undefined
           ? { workspaceId: args.workspaceId as WorkspaceId }
+          : {}),
+        ...(args.includeArchived !== undefined
+          ? { includeArchived: args.includeArchived }
           : {}),
       });
       return unwrapWorkResult(result);
@@ -985,10 +992,17 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
     name: "get_task_recurrence",
     description:
       "Read the completion-triggered recurrence rule configured for a single task (or null if none).",
-    parameters: z.object({
-      taskRef: z.string().min(1).max(64),
-      workspaceId: z.string().optional(),
-    }),
+    parameters: z
+      .object({
+        taskRef: z.string().min(1).max(64),
+        workspaceId: z.string().optional(),
+      })
+      .strict(),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "Get task recurrence",
+    },
     execute: async (args, context) => {
       const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
       if (
@@ -1014,25 +1028,33 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
     name: "upsert_task_recurrence",
     description:
       "Create or update a single-task completion-triggered recurrence rule with optional optimistic expectedVersion.",
-    parameters: z.object({
-      taskRef: z.string().min(1).max(64),
-      workspaceId: z.string().optional(),
-      frequency: z.enum(RECURRENCE_FREQUENCIES),
-      interval: z.number().int().min(1).max(MAX_RECURRENCE_INTERVAL).optional(),
-      daysOfWeek: z.array(z.number().int().min(0).max(6)).max(7).optional(),
-      dayOfMonth: z.number().int().min(1).max(31).nullable().optional(),
-      endMode: z.enum(RECURRENCE_END_MODES).optional(),
-      endDate: z.string().nullable().optional(),
-      maxOccurrences: z
-        .number()
-        .int()
-        .min(1)
-        .max(MAX_RECURRENCE_OCCURRENCES)
-        .nullable()
-        .optional(),
-      enabled: z.boolean().optional(),
-      expectedVersion: z.number().int().min(1).optional(),
-    }),
+    parameters: z
+      .object({
+        taskRef: z.string().min(1).max(64),
+        workspaceId: z.string().optional(),
+        frequency: z.enum(RECURRENCE_FREQUENCIES),
+        interval: z.number().int().min(1).max(MAX_RECURRENCE_INTERVAL).optional(),
+        daysOfWeek: z.array(z.number().int().min(0).max(6)).max(7).optional(),
+        dayOfMonth: z.number().int().min(1).max(31).nullable().optional(),
+        endMode: z.enum(RECURRENCE_END_MODES).optional(),
+        endDate: z.string().nullable().optional(),
+        maxOccurrences: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_RECURRENCE_OCCURRENCES)
+          .nullable()
+          .optional(),
+        enabled: z.boolean().optional(),
+        expectedVersion: z.number().int().min(1).optional(),
+      })
+      .strict(),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      destructiveHint: false,
+      idempotentHint: true,
+      title: "Upsert task recurrence",
+    },
     execute: async (args, context) => {
       const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
       if (
@@ -1077,10 +1099,18 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
     name: "delete_task_recurrence",
     description:
       "Remove the single-task recurrence rule configured on a task.",
-    parameters: z.object({
-      taskRef: z.string().min(1).max(64),
-      workspaceId: z.string().optional(),
-    }),
+    parameters: z
+      .object({
+        taskRef: z.string().min(1).max(64),
+        workspaceId: z.string().optional(),
+      })
+      .strict(),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      destructiveHint: true,
+      idempotentHint: true,
+      title: "Delete task recurrence",
+    },
     execute: async (args, context) => {
       const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
       if (

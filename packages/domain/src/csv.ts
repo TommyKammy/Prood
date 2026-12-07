@@ -118,6 +118,8 @@ export function serializeTasksCsv(rows: readonly CsvExportTaskRow[]): string {
 }
 
 const HEADER_ALIASES: Readonly<Record<string, string>> = {
+  issue_key: "issue_key",
+  issuekey: "issue_key",
   title: "title",
   description: "description",
   status: "status",
@@ -125,10 +127,15 @@ const HEADER_ALIASES: Readonly<Record<string, string>> = {
   task_kind: "task_kind",
   taskkind: "task_kind",
   progress: "progress",
+  assignee: "assignee",
   start_on: "start_on",
   starton: "start_on",
   due_on: "due_on",
   dueon: "due_on",
+  completed_at: "completed_at",
+  completedat: "completed_at",
+  created_at: "created_at",
+  createdat: "created_at",
 };
 
 function parseCsvRecordsStrict(
@@ -228,7 +235,7 @@ function parseCsvRecordsStrict(
       }
       row.push(field);
       records.push(row);
-      if (records.length - 1 > CSV_IMPORT_MAX_ROWS) {
+      if (records.length - 1 > CSV_IMPORT_MAX_ROWS + 1) {
         return {
           ok: false,
           error: {
@@ -273,7 +280,7 @@ function parseCsvRecordsStrict(
   if (!atFieldStart || row.length > 0) {
     row.push(field);
     records.push(row);
-    if (records.length - 1 > CSV_IMPORT_MAX_ROWS) {
+    if (records.length - 1 > CSV_IMPORT_MAX_ROWS + 1) {
       return {
         ok: false,
         error: {
@@ -358,6 +365,7 @@ export function parseTasksCsv(
 
   const colIndex = new Map(canonicalHeaders.map((h, i) => [h, i]));
   const rows: ParsedCsvImportTaskRow[] = [];
+  let dataRowCount = 0;
 
   for (let r = 1; r < records.length; r += 1) {
     const cols = records[r]!;
@@ -365,6 +373,15 @@ export function parseTasksCsv(
     // Skip trailing single completely empty line
     if (cols.length === 1 && cols[0] === "" && r === records.length - 1) {
       continue;
+    }
+    dataRowCount += 1;
+    if (dataRowCount > CSV_IMPORT_MAX_ROWS) {
+      pushError({
+        row: rowNumber,
+        field: "file",
+        message: `CSV exceeds maximum of ${CSV_IMPORT_MAX_ROWS} rows`,
+      });
+      break;
     }
     if (cols.length !== canonicalHeaders.length) {
       pushError({
@@ -432,17 +449,6 @@ export function parseTasksCsv(
         continue;
       }
       progress = parsedNum;
-    }
-    if (taskKind === "milestone" && progress !== 0 && progress !== 100) {
-      pushError({
-        row: rowNumber,
-        field: "progress",
-        message: "milestone progress must be 0 or 100",
-      });
-      if (errors.length >= CSV_IMPORT_MAX_ERRORS) {
-        break;
-      }
-      continue;
     }
 
     const startRaw = readCol("start_on").trim();

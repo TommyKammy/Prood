@@ -438,13 +438,16 @@ export function createProjectUseCases(runtime: WorkRuntime) {
 
     async listAccessibleProjects(
       actor: AuditActorContext,
-      options?: { workspaceId?: WorkspaceId },
+      options?: { workspaceId?: WorkspaceId; includeArchived?: boolean },
     ): Promise<WorkUseCaseResult<ProjectListResponse>> {
+      const includeArchived = options?.includeArchived === true;
       if (options?.workspaceId !== undefined) {
         if (!isValidEntityId("wks", options.workspaceId)) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
-        return this.listProjects(actor, options.workspaceId);
+        return this.listProjects(actor, options.workspaceId, {
+          includeArchived,
+        });
       }
 
       return trackedUow.run(async (repos) => {
@@ -455,6 +458,7 @@ export function createProjectUseCases(runtime: WorkRuntime) {
         for (const summary of summaries) {
           const projectsInWs = await repos.projects.listByWorkspace(
             summary.workspaceId,
+            { includeArchived },
           );
           for (const project of projectsInWs) {
             const role = await resolveActorProjectRole(repos, actor.userId, project);

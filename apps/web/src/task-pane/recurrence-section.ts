@@ -12,15 +12,7 @@ import {
 } from "../task-api.js";
 import type { TaskPaneSectionHost } from "./types.js";
 
-const WEEKDAY_LABELS: ReadonlyArray<readonly [number, string]> = [
-  [0, "Sun"],
-  [1, "Mon"],
-  [2, "Tue"],
-  [3, "Wed"],
-  [4, "Thu"],
-  [5, "Fri"],
-  [6, "Sat"],
-];
+const WEEKDAY_NUMBERS: readonly number[] = [0, 1, 2, 3, 4, 5, 6];
 
 /** Manages completion-triggered single-task recurrence rules inside the Task Pane. */
 export class TaskPaneRecurrenceSection {
@@ -41,6 +33,18 @@ export class TaskPaneRecurrenceSection {
   private enabledDraft = true;
 
   constructor(private readonly host: TaskPaneSectionHost) {}
+
+  hasUnsavedChanges(): boolean {
+    return this.draftDirty;
+  }
+
+  resetDraft(): void {
+    this.draftDirty = false;
+    this.error = "";
+    this.notice = "";
+    this.syncDraftFromRule(this.recurrence);
+    this.render();
+  }
 
   private syncDraftFromRule(rule: TaskRecurrenceDto | null): void {
     if (!rule) {
@@ -429,9 +433,13 @@ export class TaskPaneRecurrenceSection {
           "div",
           {
             cls: "prood-recurrence-days",
-            attrs: { "aria-label": t("taskPane.recurrence.daysOfWeek") },
+            attrs: {
+              role: "group",
+              "aria-label": t("taskPane.recurrence.daysOfWeek"),
+            },
           },
-          ...WEEKDAY_LABELS.map(([dayNum, label]) => {
+          ...WEEKDAY_NUMBERS.map((dayNum) => {
+            const label = t(`taskPane.recurrence.weekday.${dayNum}` as MessageKey);
             const cb = el("input", {
               type: "checkbox",
               checked: this.daysOfWeekDraft.has(dayNum),

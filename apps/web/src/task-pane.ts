@@ -18,6 +18,7 @@ import { copyTextToClipboard, createCopyControl } from "./clipboard.js";
 import { el, fieldGroup } from "./dom.js";
 import type { MessageKey } from "./i18n/messages.js";
 import { isDialogEvent, isImeComposing } from "./ime.js";
+import { canWriteProject } from "./project-permissions.js";
 import {
   copyTask,
   deleteTask,
@@ -223,7 +224,8 @@ export class TaskPaneController {
       this.draftDirty ||
       this.subtasksSection.hasUnsavedChanges() ||
       this.commentsSection.hasUnsavedChanges() ||
-      this.approvalsSection.hasUnsavedChanges()
+      this.approvalsSection.hasUnsavedChanges() ||
+      this.recurrenceSection.hasUnsavedChanges()
     );
   }
 
@@ -379,6 +381,8 @@ export class TaskPaneController {
     if (
       latest.id !== this.project.id ||
       latest.myRole !== this.project.myRole ||
+      latest.archivedAt !== this.project.archivedAt ||
+      latest.deletedAt !== this.project.deletedAt ||
       latest.statuses.length !== this.project.statuses.length
     ) {
       return true;
@@ -410,8 +414,11 @@ export class TaskPaneController {
     }
     const changed = target.id !== this.project.id;
     this.project = target;
-    this.canWrite = target.myRole !== "viewer";
+    this.canWrite = canWriteProject(target);
     this.commentsSection.syncAuthContext();
+    if (!this.canWrite) {
+      this.recurrenceSection.resetDraft();
+    }
     if (changed) {
       this.subtasksSection.resetForProjectChange();
     }
@@ -1851,8 +1858,7 @@ export class TaskPaneController {
   private renderMoveForm(): HTMLFormElement {
     const candidates = this.getAvailableProjects().filter(
       (project) =>
-        project.id !== this.project.id &&
-        (project.myRole === "admin" || project.myRole === "member"),
+        project.id !== this.project.id && canWriteProject(project),
     );
     const select = el(
       "select",
