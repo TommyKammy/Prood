@@ -58,6 +58,8 @@ function task(
     completedAt: null,
     position: 0,
     sortOrder,
+    taskKind: "task",
+    progress: 0,
     createdAt: "2026-11-30T00:00:00.000Z",
     updatedAt: "2026-11-30T00:00:00.000Z",
     ...overrides,

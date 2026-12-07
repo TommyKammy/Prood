@@ -937,6 +937,7 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
         workspaceId: z.string().optional(),
         section: z.union([z.string(), z.array(z.string())]).optional(),
         createdBy: z.union([z.string(), z.array(z.string())]).optional(),
+        taskKind: z.union([z.string(), z.array(z.string())]).optional(),
       })
       .strict(),
     scopes: [MCP_READ_SCOPE],
@@ -947,11 +948,16 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
     execute: async (args, context) => {
       const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
       const filterInput =
-        args.section !== undefined || args.createdBy !== undefined
+        args.section !== undefined ||
+        args.createdBy !== undefined ||
+        args.taskKind !== undefined
           ? {
               ...(args.section !== undefined ? { section: args.section } : {}),
               ...(args.createdBy !== undefined
                 ? { createdBy: args.createdBy }
+                : {}),
+              ...(args.taskKind !== undefined
+                ? { taskKind: args.taskKind }
                 : {}),
             }
           : undefined;
@@ -1108,6 +1114,8 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
         assigneeId: z.string().nullable().optional(),
         startOn: z.string().nullable().optional(),
         dueOn: z.string().nullable().optional(),
+        taskKind: z.enum(["task", "milestone"]).optional(),
+        progress: z.number().int().min(0).max(100).optional(),
       })
       .strict(),
     scopes: [MCP_WRITE_SCOPE],
@@ -1134,6 +1142,8 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
           assigneeId: args.assigneeId as UserId | null | undefined,
           startOn: args.startOn,
           dueOn: args.dueOn,
+          ...(args.taskKind !== undefined ? { taskKind: args.taskKind } : {}),
+          ...(args.progress !== undefined ? { progress: args.progress } : {}),
         },
         {
           ...(args.workspaceId !== undefined
@@ -1157,6 +1167,8 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
         assigneeId: z.string().nullable().optional(),
         startOn: z.string().nullable().optional(),
         dueOn: z.string().nullable().optional(),
+        taskKind: z.enum(["task", "milestone"]).optional(),
+        progress: z.number().int().min(0).max(100).optional(),
         expectedVersion: z.number().int().positive().optional(),
       })
       .strict(),
@@ -1173,7 +1185,9 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
           args.sectionId === undefined &&
           args.assigneeId === undefined &&
           args.startOn === undefined &&
-          args.dueOn === undefined)
+          args.dueOn === undefined &&
+          args.taskKind === undefined &&
+          args.progress === undefined)
       ) {
         throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -1189,6 +1203,8 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
           : {}),
         ...(args.startOn !== undefined ? { startOn: args.startOn } : {}),
         ...(args.dueOn !== undefined ? { dueOn: args.dueOn } : {}),
+        ...(args.taskKind !== undefined ? { taskKind: args.taskKind } : {}),
+        ...(args.progress !== undefined ? { progress: args.progress } : {}),
         ...(args.expectedVersion !== undefined
           ? { expectedVersion: args.expectedVersion }
           : {}),

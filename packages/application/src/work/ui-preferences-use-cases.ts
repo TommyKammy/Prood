@@ -34,6 +34,7 @@ import {
   sanitizeProjectViewLayout,
   TASK_COMPLETION_FILTERS,
   TASK_DUE_BUCKETS,
+  TASK_KINDS,
   type AuditActorContext,
   type ProjectId,
   type ProjectViewKind,
@@ -41,6 +42,7 @@ import {
   type SupportedUiLocale,
   type TaskCompletionFilter,
   type TaskDueBucket,
+  type TaskKind,
   type UiTheme,
   type UserId,
 } from "@prood/domain";
@@ -85,6 +87,7 @@ const PROJECT_VIEW_FILTER_KEYS = new Set([
   "assignee",
   "createdBy",
   "dueBucket",
+  "taskKind",
   "completion",
   "includeSubtasks",
 ]);
@@ -132,6 +135,7 @@ function hasNonEmptyViewTabFilters(filters: ProjectViewTabFilterDto): boolean {
     (filters.assignee !== undefined && filters.assignee.length > 0) ||
     (filters.createdBy !== undefined && filters.createdBy.length > 0) ||
     (filters.dueBucket !== undefined && filters.dueBucket.length > 0) ||
+    (filters.taskKind !== undefined && filters.taskKind.length > 0) ||
     (filters.completion !== undefined && filters.completion !== "all") ||
     filters.includeSubtasks === false
   );
@@ -292,6 +296,25 @@ function sanitizeProjectViewTabFilters(
       filters.dueBucket = TASK_DUE_BUCKETS.filter((bucket) =>
         selected.has(bucket),
       );
+    }
+  }
+
+  if (value.taskKind !== undefined) {
+    if (!Array.isArray(value.taskKind)) {
+      return null;
+    }
+    const selected = new Set<TaskKind>();
+    for (const entry of value.taskKind) {
+      if (
+        typeof entry !== "string" ||
+        !(TASK_KINDS as readonly string[]).includes(entry)
+      ) {
+        return null;
+      }
+      selected.add(entry as TaskKind);
+    }
+    if (selected.size > 0) {
+      filters.taskKind = TASK_KINDS.filter((kind) => selected.has(kind));
     }
   }
 

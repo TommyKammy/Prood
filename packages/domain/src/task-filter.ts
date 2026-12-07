@@ -8,6 +8,7 @@ import {
 } from "./id.js";
 import { isValidIsoDate } from "./iso-date.js";
 import { TASK_SECTION_NONE_TOKEN } from "./project-sections.js";
+import { isTaskKind, TASK_KINDS, type TaskKind } from "./task-kind.js";
 import {
   DEFAULT_WORKSPACE_TIMEZONE,
   isValidIanaTimezone,
@@ -214,6 +215,7 @@ export type TaskFilterValidationError =
   | "invalid_assignee"
   | "invalid_created_by"
   | "invalid_due_bucket"
+  | "invalid_task_kind"
   | "invalid_as_of_date"
   | "invalid_completion"
   | "invalid_include_subtasks";
@@ -249,6 +251,7 @@ export interface ResolvedTaskFilter {
   assignee: ResolvedAssigneeFilter | null;
   createdBy: ResolvedCreatedByFilter | null;
   dueBuckets: TaskDueBucket[];
+  taskKinds: readonly TaskKind[];
   completion: TaskCompletionFilter;
   includeSubtasks: boolean;
 }
@@ -271,6 +274,7 @@ export interface RawTaskFilterInput {
   assignee?: RawTaskFilterValue;
   createdBy?: RawTaskFilterValue;
   dueBucket?: RawTaskFilterValue;
+  taskKind?: RawTaskFilterValue;
   asOfDate?: RawTaskFilterValue;
   completion?: RawTaskFilterValue;
   includeSubtasks?: RawTaskFilterValue;
@@ -546,6 +550,29 @@ function resolveDueBuckets(
   };
 }
 
+function resolveTaskKinds(
+  value: RawTaskFilterValue,
+): { ok: true; taskKinds: TaskKind[] } | { ok: false } {
+  const parsed = collectTokens(value);
+  if (!parsed.ok) {
+    return { ok: false };
+  }
+  const selected = new Set<TaskKind>();
+  for (const token of parsed.tokens) {
+    if (!isTaskKind(token)) {
+      return { ok: false };
+    }
+    selected.add(token);
+  }
+  if (selected.size > MAX_TASK_FILTER_TOKENS) {
+    return { ok: false };
+  }
+  return {
+    ok: true,
+    taskKinds: TASK_KINDS.filter((kind) => selected.has(kind)),
+  };
+}
+
 /**
  * Normalizes and validates untrusted filter input. The workspace time zone
  * determines the default `asOfDate`; explicit `asOfDate` values must be real
@@ -608,6 +635,11 @@ export function resolveTaskFilter(
     return { ok: false, reason: "invalid_due_bucket" };
   }
 
+  const resolvedTaskKinds = resolveTaskKinds(raw?.taskKind);
+  if (!resolvedTaskKinds.ok) {
+    return { ok: false, reason: "invalid_task_kind" };
+  }
+
   return {
     ok: true,
     filter: {
@@ -618,6 +650,7 @@ export function resolveTaskFilter(
       assignee: resolvedAssignee.assignee,
       createdBy: resolvedCreatedBy.createdBy,
       dueBuckets: resolvedDueBuckets.dueBuckets,
+      taskKinds: resolvedTaskKinds.taskKinds,
       completion: resolvedCompletion.completion,
       includeSubtasks: resolvedIncludeSubtasks.includeSubtasks,
     },
@@ -631,6 +664,7 @@ export function resolveTaskFilter(
 export interface TaskFilterableTask {
   statusId: StatusId | null;
   sectionId?: SectionId | null;
+  taskKind?: TaskKind;
   assigneeId: UserId | null;
   createdBy?: UserId | null;
   dueOn: string | null;
@@ -708,6 +742,13 @@ export function matchesTaskFilter(
   if (filter.dueBuckets.length > 0) {
     const bucket = classifyTaskDueBucket(task.dueOn, filter.asOfDate);
     if (!filter.dueBuckets.includes(bucket)) {
+      return false;
+    }
+  }
+
+  if (filter.taskKinds.length > 0) {
+    const kind = task.taskKind ?? "task";
+    if (!filter.taskKinds.includes(kind)) {
       return false;
     }
   }

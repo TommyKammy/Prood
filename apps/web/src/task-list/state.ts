@@ -5,7 +5,12 @@ import type {
   ProjectViewLayoutDto,
   TaskDto,
 } from "@prood/contracts";
-import type { SectionId, StatusId, TaskPublicId } from "@prood/domain";
+import type {
+  SectionId,
+  StatusId,
+  TaskKind,
+  TaskPublicId,
+} from "@prood/domain";
 import type { TaskFilterState } from "../api.js";
 import { el } from "../dom.js";
 import type { I18nInstance, MessageKey } from "../i18n/messages.js";
@@ -16,6 +21,7 @@ export interface TaskListViewOptions {
   i18n: I18nInstance;
   draftTitle: string;
   draftStatusId: StatusId | "";
+  draftTaskKind?: TaskKind;
   creating: boolean;
   createError: string;
   createNotice: string;
@@ -37,8 +43,16 @@ export interface TaskListViewOptions {
     sectionId: SectionId | null | undefined,
   ) => Promise<boolean> | boolean | void;
   onOpenShortcuts?: () => void;
-  onDraftChange: (title: string, statusId: StatusId | "") => void;
-  onSubmitCreate: (title: string, statusId: StatusId | null) => void;
+  onDraftChange: (
+    title: string,
+    statusId: StatusId | "",
+    taskKind?: TaskKind,
+  ) => void;
+  onSubmitCreate: (
+    title: string,
+    statusId: StatusId | null,
+    taskKind?: TaskKind,
+  ) => void;
   onFiltersChange?: (filters: TaskFilterState) => void;
   onResetFilters?: () => void;
   onSelectTask?: (taskId: TaskPublicId) => void;
@@ -56,6 +70,7 @@ export interface ListViewLocalState {
   editingStatusTaskId: TaskPublicId | null;
   editingAssigneeTaskId: TaskPublicId | null;
   editingDueTaskId: TaskPublicId | null;
+  editingProgressTaskId: TaskPublicId | null;
   addingSubtaskFor: TaskPublicId | null;
   renamingSectionId: SectionId | null;
   deletingSectionId: SectionId | null;
@@ -135,6 +150,7 @@ export function getListState(
       editingStatusTaskId: null,
       editingAssigneeTaskId: null,
       editingDueTaskId: null,
+      editingProgressTaskId: null,
       addingSubtaskFor: null,
       renamingSectionId: null,
       deletingSectionId: null,
@@ -187,6 +203,7 @@ export function getListState(
     activeListState.editingStatusTaskId = null;
     activeListState.editingAssigneeTaskId = null;
     activeListState.editingDueTaskId = null;
+    activeListState.editingProgressTaskId = null;
     activeListState.addingSubtaskFor = null;
     activeListState.renamingSectionId = null;
     activeListState.deletingSectionId = null;
@@ -211,6 +228,7 @@ export function clearEditModes(state: ListViewLocalState): void {
   state.editingStatusTaskId = null;
   state.editingAssigneeTaskId = null;
   state.editingDueTaskId = null;
+  state.editingProgressTaskId = null;
 }
 
 export function advanceMutationVersions(
@@ -270,6 +288,41 @@ export function makeSvgIcon(pathD: string): SVGElement | null {
   path.setAttribute("d", pathD);
   svg.appendChild(path);
   return svg;
+}
+
+/** Renders the shared diamond badge shown beside milestone tasks in List and Board views. */
+export function milestoneBadge(
+  task: Pick<TaskDto, "taskKind">,
+  t: I18nInstance["t"],
+): HTMLElement | null {
+  if (task.taskKind !== "milestone") return null;
+  return el("span", {
+    cls: "prood-milestone-badge",
+    attrs: {
+      "data-task-kind-badge": "milestone",
+      title: t("task.kind.milestone"),
+    },
+    text: "◆",
+  });
+}
+
+/** Renders the shared CSP-safe progress bar using CSSOM `style.width` (never an inline `style` attr). */
+export function renderTaskProgressBar(
+  progress: number,
+  extraCls?: string,
+): HTMLElement {
+  const clamped = Math.min(100, Math.max(0, Math.round(progress)));
+  const fill = el("div", { cls: "prood-progress-fill" });
+  fill.style.width = `${clamped}%`;
+  return el(
+    "div",
+    {
+      cls: extraCls ? `prood-progress-wrap ${extraCls}` : "prood-progress-wrap",
+      attrs: { "data-task-progress": String(clamped) },
+    },
+    el("div", { cls: "prood-progress-track" }, fill),
+    el("span", { cls: "prood-progress-label", text: `${clamped}%` }),
+  );
 }
 
 export function appendAssigneeOptions(

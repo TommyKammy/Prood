@@ -91,6 +91,9 @@ export function sortTasksForView(
       const bPos = b.statusId !== null ? (statusPos.get(b.statusId) ?? 9999) : 9999;
       cmp = aPos - bPos;
       if (sortDir === "desc") cmp = -cmp;
+    } else if (sortBy === "progress") {
+      cmp = a.progress - b.progress;
+      if (sortDir === "desc") cmp = -cmp;
     } else if (sortBy === "title") {
       cmp = a.title.localeCompare(b.title);
       if (sortDir === "desc") cmp = -cmp;

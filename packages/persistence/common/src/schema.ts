@@ -252,6 +252,8 @@ export interface TaskTable {
   completed_at: string | null;
   position: number;
   sort_order: import("kysely").Generated<string>;
+  task_kind: import("kysely").Generated<import("@prood/domain").TaskKind>;
+  progress: import("kysely").Generated<number>;
   search_title_norm: import("kysely").Generated<string>;
   search_body_norm: import("kysely").Generated<string>;
   deleted_at: import("kysely").Generated<string | null>;

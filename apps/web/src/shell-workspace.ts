@@ -195,6 +195,7 @@ export class ShellWorkspaceRuntime {
 
   private taskTitleDraft = "";
   private taskStatusDraft: StatusId | "" = "";
+  private taskKindDraft: import("@prood/domain").TaskKind = "task";
   private creatingTask = false;
   private taskCreateError = "";
   private taskCreateNotice = "";
@@ -1131,6 +1132,7 @@ export class ShellWorkspaceRuntime {
               i18n: this.host.i18n,
               draftTitle: this.taskTitleDraft,
               draftStatusId: this.taskStatusDraft,
+              draftTaskKind: this.taskKindDraft,
               creating: this.creatingTask,
               createError: this.taskCreateError,
               createNotice: this.taskCreateNotice,
@@ -1162,12 +1164,15 @@ export class ShellWorkspaceRuntime {
               onResetFilters: () =>
                 this.setTaskFilters({ ...DEFAULT_TASK_FILTERS }),
               onSelectTask: (taskId) => void this.openTaskPane(taskId),
-              onDraftChange: (title, statusId) => {
+              onDraftChange: (title, statusId, taskKind) => {
                 this.taskTitleDraft = title;
                 this.taskStatusDraft = statusId;
+                if (taskKind !== undefined) {
+                  this.taskKindDraft = taskKind;
+                }
               },
-              onSubmitCreate: (title, statusId) =>
-                void this.handleCreateTask(title, statusId),
+              onSubmitCreate: (title, statusId, taskKind) =>
+                void this.handleCreateTask(title, statusId, undefined, taskKind),
             }),
           );
         }
@@ -2452,6 +2457,7 @@ export class ShellWorkspaceRuntime {
     this.resetNewProjectDraft();
     this.taskTitleDraft = "";
     this.taskStatusDraft = "";
+    this.taskKindDraft = "task";
     this.highlightedTaskId = null;
     this.wsDevEnabledDraft = null;
     this.resetDevSettingsDrafts();
@@ -3422,6 +3428,7 @@ export class ShellWorkspaceRuntime {
     title: string,
     statusId?: StatusId | null,
     sectionId?: SectionId | null,
+    taskKind?: import("@prood/domain").TaskKind,
   ): Promise<boolean> {
     const workspaceId = this.activeWorkspaceId;
     const projectId = this.activeProjectId;
@@ -3431,6 +3438,9 @@ export class ShellWorkspaceRuntime {
     this.creatingTask = true;
     if (isListDraftCreate) {
       this.taskTitleDraft = title;
+      if (taskKind !== undefined) {
+        this.taskKindDraft = taskKind;
+      }
     }
     this.taskCreateError = "";
     this.taskCreateNotice = "";
@@ -3440,6 +3450,7 @@ export class ShellWorkspaceRuntime {
       title: title.trim(),
       ...(statusId !== undefined ? { statusId } : {}),
       ...(sectionId !== undefined ? { sectionId } : {}),
+      ...(taskKind !== undefined ? { taskKind } : {}),
     });
     if (
       !this.guard.isCurrent(token) ||
@@ -3460,6 +3471,7 @@ export class ShellWorkspaceRuntime {
 
     if (isListDraftCreate && this.taskTitleDraft === title) {
       this.taskTitleDraft = "";
+      this.taskKindDraft = "task";
     }
     this.taskCreateNotice = this.host.i18n.t("task.created");
     this.highlightedTaskId = res.data.task.id;

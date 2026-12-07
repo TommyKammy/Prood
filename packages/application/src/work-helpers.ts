@@ -122,6 +122,8 @@ export function toTaskDto(
     completedAt: task.completedAt,
     position: task.position,
     sortOrder: task.sortOrder,
+    taskKind: task.taskKind,
+    progress: task.progress,
     ...(approvalStatus !== undefined ? { approvalStatus } : {}),
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
@@ -149,6 +151,9 @@ export function toAppliedTaskFilterDto(
     ],
     ...(filter.createdBy ? { createdBy: [...filter.createdBy.userIds] } : {}),
     dueBucket: [...filter.dueBuckets],
+    ...(filter.taskKinds.length > 0
+      ? { taskKind: [...filter.taskKinds] }
+      : {}),
     ...(filter.section
       ? {
           section: [

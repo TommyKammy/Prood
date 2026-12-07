@@ -168,6 +168,8 @@ describe("Stage 4.5 Refactor-2: Workspace global shortcuts", () => {
     completedAt: null,
     position: 0,
     sortOrder: "a0",
+    taskKind: "task",
+    progress: 0,
     createdAt: "2026-12-07T00:00:00.000Z",
     updatedAt: "2026-12-07T00:00:00.000Z",
   };

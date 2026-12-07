@@ -14,6 +14,7 @@ import {
   type ProjectViewKind,
   type ProjectViewTabId,
   type TaskDueBucket,
+  type TaskKind,
 } from "@prood/domain";
 import { el } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
@@ -107,12 +108,14 @@ export function viewTabFiltersToTaskFilters(
   const completion = filters?.completion;
   const section = joinFilterTokens(filters?.section);
   const createdBy = joinFilterTokens(filters?.createdBy);
+  const taskKind = joinFilterTokens(filters?.taskKind);
   return {
     status: joinFilterTokens(filters?.status),
     ...(section ? { section } : {}),
     assignee: joinFilterTokens(filters?.assignee),
     ...(createdBy ? { createdBy } : {}),
     dueBucket: joinFilterTokens(filters?.dueBucket),
+    ...(taskKind ? { taskKind } : {}),
     completion:
       completion === "incomplete" || completion === "completed"
         ? completion
@@ -131,12 +134,14 @@ export function taskFiltersToViewTabFilters(
   const assignees = splitFilterTokens(filters.assignee);
   const createdBy = splitFilterTokens(filters.createdBy ?? "");
   const dueBuckets = splitFilterTokens(filters.dueBucket) as TaskDueBucket[];
+  const taskKinds = splitFilterTokens(filters.taskKind ?? "") as TaskKind[];
   return {
     ...(statuses.length > 0 ? { status: statuses } : {}),
     ...(sections.length > 0 ? { section: sections } : {}),
     ...(assignees.length > 0 ? { assignee: assignees } : {}),
     ...(createdBy.length > 0 ? { createdBy } : {}),
     ...(dueBuckets.length > 0 ? { dueBucket: dueBuckets } : {}),
+    ...(taskKinds.length > 0 ? { taskKind: taskKinds } : {}),
     completion: filters.completion,
     includeSubtasks: filters.includeSubtasks,
   };

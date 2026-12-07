@@ -23,6 +23,7 @@ import type {
   TaskCompletionFilter,
   TaskDependencyId,
   TaskDueBucket,
+  TaskKind,
   TaskApprovalStatus,
   TaskPublicId,
   UserId,
@@ -503,6 +504,8 @@ export interface TaskDto {
   completedAt: string | null;
   position: number;
   sortOrder: string;
+  taskKind: TaskKind;
+  progress: number;
   approvalStatus?: TaskApprovalStatus | null;
   createdAt: string;
   updatedAt: string;
@@ -592,6 +595,7 @@ export interface TaskFilterQuery {
   assignee?: string | string[];
   createdBy?: string | string[];
   dueBucket?: string | string[];
+  taskKind?: string | string[];
   asOfDate?: string | string[];
   completion?: string | string[];
   includeSubtasks?: string | string[];
@@ -609,6 +613,7 @@ export interface AppliedTaskFilterDto {
   assignee: string[];
   createdBy?: string[];
   dueBucket: TaskDueBucket[];
+  taskKind?: TaskKind[];
   completion: TaskCompletionFilter;
   includeSubtasks: boolean;
 }
@@ -624,6 +629,8 @@ export interface CreateTaskRequest {
   assigneeId?: UserId | null;
   startOn?: string | null;
   dueOn?: string | null;
+  taskKind?: TaskKind;
+  progress?: number;
   idempotencyKey?: string;
 }
 
@@ -637,6 +644,8 @@ export interface UpdateTaskRequest {
   startOn?: string | null;
   dueOn?: string | null;
   completedAt?: string | null;
+  taskKind?: TaskKind;
+  progress?: number;
   expectedVersion?: number;
 }
 

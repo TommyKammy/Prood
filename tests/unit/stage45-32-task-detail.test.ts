@@ -104,6 +104,8 @@ function makeTask(overrides: Partial<TaskDto> = {}): TaskDto {
     completedAt: null,
     position: 0,
     sortOrder: "a",
+    taskKind: "task",
+    progress: 0,
     approvalStatus: null,
     version: 1,
     createdBy: usrId,

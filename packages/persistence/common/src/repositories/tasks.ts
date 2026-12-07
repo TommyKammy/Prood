@@ -57,6 +57,8 @@ function toTaskRecord(row: import("kysely").Selectable<TaskTable>): TaskRecord {
     section_id?: string | null;
     start_on?: string | null;
     sort_order?: string;
+    task_kind?: string;
+    progress?: number;
     deleted_at?: string | null;
     deleted_batch_id?: string | null;
   };
@@ -78,6 +80,8 @@ function toTaskRecord(row: import("kysely").Selectable<TaskTable>): TaskRecord {
     completedAt: row.completed_at,
     position: Number(row.position),
     sortOrder: ext.sort_order ?? "",
+    taskKind: ext.task_kind === "milestone" ? "milestone" : "task",
+    progress: Number(ext.progress ?? 0),
     deletedAt: ext.deleted_at ?? null,
     deletedBatchId: ext.deleted_batch_id ?? null,
     createdAt: row.created_at,
@@ -167,6 +171,12 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
               position: input.position,
               ...(input.sortOrder !== undefined
                 ? { sort_order: input.sortOrder }
+                : {}),
+              ...(input.taskKind !== undefined
+                ? { task_kind: input.taskKind }
+                : {}),
+              ...(input.progress !== undefined
+                ? { progress: input.progress }
                 : {}),
               created_at: input.createdAt,
               updated_at: input.createdAt,
@@ -703,6 +713,12 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
       }
       if (input.sortOrder !== undefined) {
         patch.sort_order = input.sortOrder;
+      }
+      if (input.taskKind !== undefined) {
+        patch.task_kind = input.taskKind;
+      }
+      if (input.progress !== undefined) {
+        patch.progress = input.progress;
       }
       const row = await runQuery(
         () =>
@@ -1596,6 +1612,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
         assignee: null,
         createdBy: null,
         dueBuckets: [],
+        taskKinds: [],
         completion: "all",
       };
       const scope = buildProjectTaskScopeCondition(

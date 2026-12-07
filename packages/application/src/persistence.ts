@@ -67,6 +67,7 @@ import type {
   TaskCommentId,
   TaskDependencyId,
   TaskDueBucket,
+  TaskKind,
   TaskPublicId,
   UiTheme,
   UserId,
@@ -277,6 +278,8 @@ export interface TaskRecord {
   completedAt: string | null;
   position: number;
   sortOrder: string;
+  taskKind: TaskKind;
+  progress: number;
   deletedAt: string | null;
   deletedBatchId: string | null;
   createdAt: string;
@@ -862,6 +865,8 @@ export interface CreateTaskInput {
   dueOn: string | null;
   position: number;
   sortOrder?: string;
+  taskKind?: TaskKind;
+  progress?: number;
   createdAt: string;
 }
 
@@ -875,6 +880,8 @@ export interface UpdateTaskInput {
   assigneeId?: UserId | null;
   startOn?: string | null;
   dueOn?: string | null;
+  taskKind?: TaskKind;
+  progress?: number;
   bumpSubjectContentVersion?: boolean;
   completedAt?: string | null;
   sortOrder?: string;

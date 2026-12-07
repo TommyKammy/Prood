@@ -237,6 +237,9 @@ test("PR 30 & PR 31 real-browser interactions: sidebar collapse/prefs, modals, C
     .locator(`[data-inline-status-select="${taskA1Id}"]`)
     .selectOption(todoStatus.id);
   await expect(
+    adminPage.locator(`[data-task-row="${taskA1Id}"] [data-task-status="${todoStatus.id}"]`),
+  ).toBeVisible();
+  await expect(
     adminPage.locator(`[data-task-row="${taskA1Id}"]`),
   ).toContainText(todoStatus.name);
 

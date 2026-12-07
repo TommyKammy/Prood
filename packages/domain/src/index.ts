@@ -19,6 +19,7 @@ export * from "./project-sections.js";
 export * from "./schedule.js";
 export * from "./search.js";
 export * from "./task-filter.js";
+export * from "./task-kind.js";
 export * from "./task-start.js";
 export * from "./timezone.js";
 export * from "./ui-preferences.js";

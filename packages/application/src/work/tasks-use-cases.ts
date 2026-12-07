@@ -25,6 +25,8 @@ import {
   isValidIsoDate,
   isValidIsoTimestamp,
   isValidTaskDateRange,
+  isTaskKind,
+  isValidTaskProgress,
   needsRebalance,
   normalizeIdempotencyKey,
   parseIssueKey,
@@ -407,6 +409,12 @@ export function createTaskUseCases(
     if (!isValidTaskDateRange(input.startOn ?? null, input.dueOn ?? null)) {
       return fail(400, "VALIDATION_ERROR", "error.invalidDateRange");
     }
+    if (input.taskKind !== undefined && !isTaskKind(input.taskKind)) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
+    if (input.progress !== undefined && !isValidTaskProgress(input.progress)) {
+      return fail(400, "VALIDATION_ERROR", "error.validation");
+    }
 
     let idempotencyKey: string | null = null;
     if (input.idempotencyKey !== undefined) {
@@ -628,6 +636,12 @@ export function createTaskUseCases(
                     ? { startOn: input.startOn }
                     : {}),
                   dueOn: input.dueOn ?? null,
+                  ...(input.taskKind !== undefined
+                    ? { taskKind: input.taskKind }
+                    : {}),
+                  ...(input.progress !== undefined
+                    ? { progress: input.progress }
+                    : {}),
                 })
               : null;
 
@@ -798,6 +812,12 @@ export function createTaskUseCases(
             assigneeId,
             startOn: input.startOn ?? null,
             dueOn: input.dueOn ?? null,
+            ...(input.taskKind !== undefined
+              ? { taskKind: input.taskKind }
+              : {}),
+            ...(input.progress !== undefined
+              ? { progress: input.progress }
+              : {}),
             creationKind: resolvedParentTaskId ? "subtask" : "create",
             rebalanced: didRebalance,
           });
@@ -1208,6 +1228,12 @@ export function createTaskUseCases(
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      if (patch.taskKind !== undefined && !isTaskKind(patch.taskKind)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (patch.progress !== undefined && !isValidTaskProgress(patch.progress)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
 
       const needsStatusOrProjectLock =
         patch.statusId !== undefined ||
@@ -1523,6 +1549,8 @@ export function createTaskUseCases(
           ...(patch.startOn !== undefined ? { startOn: patch.startOn } : {}),
           ...(patch.dueOn !== undefined ? { dueOn: patch.dueOn } : {}),
           ...(patch.completedAt !== undefined ? { completedAt: patch.completedAt } : {}),
+          ...(patch.taskKind !== undefined ? { taskKind: patch.taskKind } : {}),
+          ...(patch.progress !== undefined ? { progress: patch.progress } : {}),
           updatedAt: nowIso,
         });
         if (!updated) {
@@ -1625,6 +1653,12 @@ export function createTaskUseCases(
               ...(patch.dueOn !== undefined ? { dueOn: updated.dueOn } : {}),
               ...(patch.completedAt !== undefined
                 ? { completedAt: updated.completedAt }
+                : {}),
+              ...(patch.taskKind !== undefined
+                ? { taskKind: updated.taskKind }
+                : {}),
+              ...(patch.progress !== undefined
+                ? { progress: updated.progress }
                 : {}),
             },
           },
@@ -2217,6 +2251,8 @@ export function createTaskUseCases(
           assigneeId: sourceTask.assigneeId,
           startOn: sourceTask.startOn,
           dueOn: sourceTask.dueOn,
+          taskKind: sourceTask.taskKind,
+          progress: 0,
           creationKind: "copy",
           copiedFromTaskId: sourceTask.id,
           rebalanced: didRebalance,

@@ -38,6 +38,7 @@ export interface TaskFilterState {
   assignee: string;
   createdBy?: string;
   dueBucket: string;
+  taskKind?: string;
   completion: "all" | "incomplete" | "completed";
   includeSubtasks: boolean;
   asOfDate: string;
@@ -98,6 +99,7 @@ export const listProjectTasks = (
     if (filter.assignee !== "") q.set("assignee", filter.assignee);
     if (filter.createdBy) q.set("createdBy", filter.createdBy);
     if (filter.dueBucket !== "") q.set("dueBucket", filter.dueBucket);
+    if (filter.taskKind) q.set("taskKind", filter.taskKind);
     if (filter.completion !== "all") q.set("completion", filter.completion);
     if (!filter.includeSubtasks) q.set("includeSubtasks", "false");
     if (filter.asOfDate !== "") q.set("asOfDate", filter.asOfDate);

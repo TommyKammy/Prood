@@ -68,6 +68,7 @@ export function renderFilterBar(
     assignee: "",
     createdBy: "",
     dueBucket: "",
+    taskKind: "",
     completion: "all",
     includeSubtasks: true,
     asOfDate: "",
@@ -84,6 +85,7 @@ export function renderFilterBar(
       assignee: assignee.value,
       ...(current.createdBy ? { createdBy: current.createdBy } : {}),
       dueBucket: dueBucket.value,
+      taskKind: taskKind.value,
       completion: completion.value as TaskFilterState["completion"],
       includeSubtasks: includeSubtasks.checked,
       asOfDate: current.asOfDate,
@@ -234,6 +236,30 @@ export function renderFilterBar(
     ),
     extraDueBucketOption,
   );
+  const currentTaskKind = current.taskKind ?? "";
+  const taskKind = el(
+    "select",
+    {
+      id: "prood-filter-task-kind",
+      cls: "prood-select",
+      attrs: { "data-task-filter": "taskKind" },
+    },
+    el("option", {
+      val: "",
+      text: t("filter.taskKindAll"),
+      selected: currentTaskKind === "",
+    }),
+    el("option", {
+      val: "task",
+      text: t("task.kind.task"),
+      selected: currentTaskKind === "task",
+    }),
+    el("option", {
+      val: "milestone",
+      text: t("task.kind.milestone"),
+      selected: currentTaskKind === "milestone",
+    }),
+  );
   const completion = el(
     "select",
     {
@@ -263,7 +289,14 @@ export function renderFilterBar(
     checked: current.includeSubtasks,
     attrs: { "data-task-filter": "includeSubtasks" },
   });
-  for (const control of [status, assignee, dueBucket, completion, includeSubtasks]) {
+  for (const control of [
+    status,
+    assignee,
+    dueBucket,
+    taskKind,
+    completion,
+    includeSubtasks,
+  ]) {
     control.addEventListener("change", emit);
   }
   return el(
@@ -282,6 +315,7 @@ export function renderFilterBar(
       : null,
     fieldGroup("prood-filter-assignee", t("filter.assignee"), assignee),
     fieldGroup("prood-filter-due", t("filter.dueBucket"), dueBucket),
+    fieldGroup("prood-filter-task-kind", t("filter.taskKind"), taskKind),
     fieldGroup("prood-filter-completion", t("filter.completion"), completion),
     el(
       "label",
@@ -360,6 +394,23 @@ export function renderActiveFilterChips(
       key: "dueBucket",
       label: `${t("filter.dueBucket")}: ${localizeDueBucketValue(filters.dueBucket, t)}`,
       clear: () => opts.onFiltersChange?.({ ...filters, dueBucket: "" }),
+    });
+  }
+  if (filters.taskKind) {
+    const label = filters.taskKind
+      .split(",")
+      .map((token) =>
+        token === "milestone"
+          ? t("task.kind.milestone")
+          : token === "task"
+            ? t("task.kind.task")
+            : token,
+      )
+      .join(", ");
+    chips.push({
+      key: "taskKind",
+      label: `${t("filter.taskKind")}: ${label}`,
+      clear: () => opts.onFiltersChange?.({ ...filters, taskKind: "" }),
     });
   }
   if (filters.completion !== "all") {

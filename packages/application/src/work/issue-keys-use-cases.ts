@@ -31,6 +31,7 @@ import {
   type SectionId,
   type StatusCategory,
   type StatusId,
+  type TaskKind,
   type TaskPublicId,
   type UserId,
   type WorkspaceId,
@@ -215,6 +216,8 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       assigneeId: UserId | null;
       startOn?: string | null;
       dueOn: string | null;
+      taskKind?: TaskKind;
+      progress?: number;
       creationKind: "create" | "subtask" | "copy";
       copiedFromTaskId?: TaskPublicId;
       rebalanced?: boolean;
@@ -263,6 +266,8 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       dueOn: params.dueOn,
       position: 0,
       sortOrder,
+      ...(params.taskKind !== undefined ? { taskKind: params.taskKind } : {}),
+      ...(params.progress !== undefined ? { progress: params.progress } : {}),
       createdAt: nowIso,
     });
 
@@ -319,6 +324,8 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
           statusId: task.statusId,
           sectionId: task.sectionId,
           assigneeId: task.assigneeId,
+          taskKind: task.taskKind,
+          progress: task.progress,
           ...(params.extraPayload ?? {}),
         },
       },

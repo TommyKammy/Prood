@@ -18,6 +18,7 @@ import {
   updateTask,
 } from "./task-api.js";
 import { groupTasksForView, normalizeViewLayout } from "./workspace/task-view-model.js";
+import { milestoneBadge, renderTaskProgressBar } from "./task-list/state.js";
 
 export interface BoardViewOptions {
   project: ProjectDto;
@@ -570,6 +571,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             : "prood-board-card",
         attrs: {
           "data-board-card": task.id,
+          "data-task-kind": task.taskKind,
           tabindex: 0,
           role: "button",
           "aria-label": t("board.card.open", { title: task.title }),
@@ -582,12 +584,16 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       el(
         "div",
         { cls: "prood-board-card-head" },
+        milestoneBadge(task, t),
         task.issueKey
           ? el("code", { cls: "prood-key-badge", text: task.issueKey })
           : null,
         el("code", { cls: "prood-mono", text: task.id }),
       ),
       el("p", { cls: "prood-board-card-title", text: task.title }),
+      task.progress > 0
+        ? renderTaskProgressBar(task.progress, "prood-board-progress")
+        : null,
       approvalBadge(task, t),
       el(
         "div",

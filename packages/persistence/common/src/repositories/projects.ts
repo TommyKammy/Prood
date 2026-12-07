@@ -30,6 +30,7 @@ import {
   sanitizeProjectViewLayout,
   TASK_COMPLETION_FILTERS,
   TASK_DUE_BUCKETS,
+  TASK_KINDS,
   type MembershipId,
   type ProjectId,
   type ProjectKind,
@@ -41,6 +42,7 @@ import {
   type StatusId,
   type TaskCompletionFilter,
   type TaskDueBucket,
+  type TaskKind,
   type UserId,
   type WorkspaceId,
 } from "@prood/domain";
@@ -155,6 +157,16 @@ function parseProjectViewTabFilters(raw: string): ProjectViewTabFilterDto {
     );
     if (buckets.length > 0) {
       filters.dueBucket = buckets;
+    }
+  }
+  if (Array.isArray(source.taskKind)) {
+    const kinds = source.taskKind.filter(
+      (entry): entry is TaskKind =>
+        typeof entry === "string" &&
+        (TASK_KINDS as readonly string[]).includes(entry),
+    );
+    if (kinds.length > 0) {
+      filters.taskKind = kinds;
     }
   }
   if (
