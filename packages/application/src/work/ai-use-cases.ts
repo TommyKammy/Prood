@@ -66,6 +66,7 @@ import {
   inspectDraflowWorkflowConstraints,
 } from "../automation-compiler.js";
 import type { IdGenerator } from "../id.js";
+import type { AuthorizationEvaluatorPort } from "../authz-port.js";
 import type { Clock } from "../index.js";
 import type {
   AiExecutionLogRecord,
@@ -80,6 +81,7 @@ import type {
   WorkspaceAiSettingsRecord,
 } from "../persistence.js";
 import {
+  evaluateProjectAuthzInTx,
   resolveActorProjectRole,
   resolveTaskEffectiveProject,
 } from "../work-helpers.js";
@@ -92,6 +94,7 @@ export interface AiUseCasesDeps {
   readonly llmGateway?: LlmGatewayPort;
   readonly aiSecretCipher?: AiSecretCipherPort;
   readonly aiNoteCreator?: AiNoteCreatorPort;
+  readonly authzEvaluator?: AuthorizationEvaluatorPort;
 }
 
 const MAX_SOURCE_TASKS = 10;
@@ -987,7 +990,19 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
     const allowed = new Set<ProjectId>();
     for (const project of projects) {
       const role = await resolveActorProjectRole(repos, userId, project);
-      if (canReadProject(role)) {
+      const prjReadAuthz = await evaluateProjectAuthzInTx({
+        evaluator: deps.authzEvaluator,
+        repos,
+        actor: { userId, actorType: "user", channel: "api" },
+        project,
+        resourceType: "project",
+        resourceId: project.id,
+        resourceVersion: project.version,
+        action: "read",
+        legacyAllowed: canReadProject(role),
+        entryPoint: "list",
+      });
+      if (prjReadAuthz.allowed) {
         allowed.add(project.id);
       }
     }
@@ -1467,17 +1482,43 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           actorUserId,
           effective.project,
         );
-        if (!canReadProject(role)) {
+        const taskReadAuthz = await evaluateProjectAuthzInTx({
+          evaluator: deps.authzEvaluator,
+          repos,
+          actor,
+          project: effective.project,
+          resourceType: "task",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "api",
+        });
+        if (!taskReadAuthz.allowed) {
           return {
             ok: false as const,
             result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
           };
         }
-        if (saveAsNewNote && !canWriteProjectTasks(role)) {
-          return {
-            ok: false as const,
-            result: fail<AiGenerationResponse>(403, "FORBIDDEN", "error.forbidden"),
-          };
+        if (saveAsNewNote) {
+          const noteWriteAuthz = await evaluateProjectAuthzInTx({
+            evaluator: deps.authzEvaluator,
+            repos,
+            actor,
+            project: effective.project,
+            resourceType: "note",
+            resourceId: effective.project.id,
+            resourceVersion: effective.project.version,
+            action: "write",
+            legacyAllowed: canWriteProjectTasks(role),
+            entryPoint: "api",
+          });
+          if (!noteWriteAuthz.allowed) {
+            return {
+              ok: false as const,
+              result: fail<AiGenerationResponse>(403, "FORBIDDEN", "error.forbidden"),
+            };
+          }
         }
 
         const gate = await checkGatewayAndBudgetInTx(repos, {
@@ -1842,17 +1883,43 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             };
           }
           const role = await resolveActorProjectRole(repos, actorUserId, project);
-          if (!canReadProject(role)) {
+          const prjReadAuthz = await evaluateProjectAuthzInTx({
+            evaluator: deps.authzEvaluator,
+            repos,
+            actor,
+            project,
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+            entryPoint: "api",
+          });
+          if (!prjReadAuthz.allowed) {
             return {
               ok: false as const,
               result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
             };
           }
-          if (saveAsNewNote && !canWriteProjectTasks(role)) {
-            return {
-              ok: false as const,
-              result: fail<AiGenerationResponse>(403, "FORBIDDEN", "error.forbidden"),
-            };
+          if (saveAsNewNote) {
+            const noteWriteAuthz = await evaluateProjectAuthzInTx({
+              evaluator: deps.authzEvaluator,
+              repos,
+              actor,
+              project,
+              resourceType: "note",
+              resourceId: project.id,
+              resourceVersion: project.version,
+              action: "write",
+              legacyAllowed: canWriteProjectTasks(role),
+              entryPoint: "api",
+            });
+            if (!noteWriteAuthz.allowed) {
+              return {
+                ok: false as const,
+                result: fail<AiGenerationResponse>(403, "FORBIDDEN", "error.forbidden"),
+              };
+            }
           }
         } else if (
           saveAsNewNote &&
@@ -1891,7 +1958,19 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             actorUserId,
             effective.project,
           );
-          if (!canReadProject(role)) {
+          const taskReadAuthz = await evaluateProjectAuthzInTx({
+            evaluator: deps.authzEvaluator,
+            repos,
+            actor,
+            project: effective.project,
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+            entryPoint: "api",
+          });
+          if (!taskReadAuthz.allowed) {
             return {
               ok: false as const,
               result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
@@ -1925,7 +2004,19 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
               actorUserId,
               noteProject,
             );
-            if (!canReadProject(role)) {
+            const noteReadAuthz = await evaluateProjectAuthzInTx({
+              evaluator: deps.authzEvaluator,
+              repos,
+              actor,
+              project: noteProject,
+              resourceType: "note",
+              resourceId: note.id,
+              resourceVersion: note.version,
+              action: "read",
+              legacyAllowed: canReadProject(role),
+              entryPoint: "api",
+            });
+            if (!noteReadAuthz.allowed) {
               return {
                 ok: false as const,
                 result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
@@ -2198,7 +2289,19 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         const allProjects = await repos.projects.listByWorkspace(workspaceId);
         for (const project of allProjects) {
           const role = await resolveActorProjectRole(repos, actorUserId, project);
-          if (canReadProject(role)) {
+          const prjReadAuthz = await evaluateProjectAuthzInTx({
+            evaluator: deps.authzEvaluator,
+            repos,
+            actor,
+            project,
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+            entryPoint: "search",
+          });
+          if (prjReadAuthz.allowed) {
             readableProjects.push(project);
           }
         }
@@ -2725,13 +2828,37 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         }
 
         const role = await resolveActorProjectRole(repos, actorUserId, project);
-        if (!canReadProject(role)) {
+        const prjReadAuthz = await evaluateProjectAuthzInTx({
+          evaluator: deps.authzEvaluator,
+          repos,
+          actor,
+          project,
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "api",
+        });
+        if (!prjReadAuthz.allowed) {
           return {
             ok: false as const,
             result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
           };
         }
-        if (!canManageProject(role)) {
+        const prjAdminAuthz = await evaluateProjectAuthzInTx({
+          evaluator: deps.authzEvaluator,
+          repos,
+          actor,
+          project,
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "admin",
+          legacyAllowed: canManageProject(role),
+          entryPoint: "api",
+        });
+        if (!prjAdminAuthz.allowed) {
           return {
             ok: false as const,
             result: fail<AiGenerationResponse>(403, "FORBIDDEN", "error.forbidden"),

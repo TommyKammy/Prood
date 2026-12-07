@@ -1808,6 +1808,25 @@ export function createTemplateUseCases(
             });
 
             let createdTaskCount = 0;
+            if (payload.tasks.length > 0) {
+              const destTaskWriteAuthz = await evaluateProjectAuthz(
+                repos,
+                actor,
+                createdProject,
+                {
+                  resourceType: "task",
+                  resourceId: createdProject.id,
+                  resourceVersion: createdProject.version,
+                  action: "write",
+                  legacyAllowed: true,
+                },
+              );
+              if (!destTaskWriteAuthz.allowed) {
+                throw new RollbackWorkResultError(
+                  fail(403, "FORBIDDEN", "error.forbidden"),
+                );
+              }
+            }
             for (const taskSpec of payload.tasks) {
               let mappedStatusId: StatusId | null = null;
               if (taskSpec.statusName) {

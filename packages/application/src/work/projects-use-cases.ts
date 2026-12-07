@@ -207,6 +207,20 @@ function remapClonedViewTabFilters(
   return next;
 }
 
+class CloneDestTaskWriteDeniedError extends Error {
+  constructor(
+    readonly info: {
+      workspaceId: WorkspaceId;
+      sourceProjectId: ProjectId;
+      deniedByDualEnforcement: boolean;
+      reasonCode?: string | null;
+      policyRevision?: number | null;
+    },
+  ) {
+    super("Clone destination task:write denied");
+  }
+}
+
 export function createProjectUseCases(runtime: WorkRuntime) {
   const {
     deps,
@@ -1351,7 +1365,8 @@ export function createProjectUseCases(runtime: WorkRuntime) {
       const includeTasks = input?.includeTasks ?? false;
       const includeViewTabs = input?.includeViewTabs ?? true;
 
-      return trackedUow.run(async (repos) => {
+      try {
+        return await trackedUow.run(async (repos) => {
         const source = await repos.projects.findByIdIncludingLifecycle(
           sourceProjectId,
           false,
@@ -1592,6 +1607,27 @@ export function createProjectUseCases(runtime: WorkRuntime) {
 
         let clonedTasksCount = 0;
         if (includeTasks && sourceTasks.length > 0) {
+          const destTaskWriteAuthz = await evaluateProjectAuthz(
+            repos,
+            actor,
+            cloned,
+            {
+              resourceType: "task",
+              resourceId: cloned.id,
+              resourceVersion: cloned.version,
+              action: "write",
+              legacyAllowed: true,
+            },
+          );
+          if (!destTaskWriteAuthz.allowed) {
+            throw new CloneDestTaskWriteDeniedError({
+              workspaceId: source.workspaceId,
+              sourceProjectId: source.id,
+              deniedByDualEnforcement: destTaskWriteAuthz.deniedByDualEnforcement,
+              reasonCode: destTaskWriteAuthz.reasonCode,
+              policyRevision: destTaskWriteAuthz.policyRevision,
+            });
+          }
           const orderedTasks = topologicallyOrderCloneTasks(sourceTasks);
           const sourceIdSet = new Set<TaskPublicId>(orderedTasks.map((t) => t.id));
           const doneSourceStatusIds = new Set<StatusId>(
@@ -1727,6 +1763,37 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           },
         };
       });
+      } catch (err) {
+        if (err instanceof CloneDestTaskWriteDeniedError) {
+          await deps.uow.run(async (repos) => {
+            await appendOutbox(repos, {
+              workspaceId: err.info.workspaceId,
+              projectId: err.info.sourceProjectId,
+              eventType: "project.clone.denied",
+              action: "project.clone",
+              outcome: "denied",
+              actor,
+              targetType: "project",
+              targetId: err.info.sourceProjectId,
+              reasonCode: err.info.deniedByDualEnforcement
+                ? "ACCESSKIT_DUAL_DENY"
+                : "FORBIDDEN",
+              payload: {
+                projectId: err.info.sourceProjectId,
+                includeTasks: true,
+                ...(err.info.deniedByDualEnforcement
+                  ? {
+                      accessKitReasonCode: err.info.reasonCode ?? undefined,
+                      policyRevision: err.info.policyRevision ?? undefined,
+                    }
+                  : {}),
+              },
+            });
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        throw err;
+      }
     },
   };
 }

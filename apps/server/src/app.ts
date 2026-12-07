@@ -304,6 +304,7 @@ export function createApp(deps: AppDeps): Hono {
             ? { aiSecretCipher: deps.aiSecretCipher }
             : {}),
           ...(aiNoteCreator ? { aiNoteCreator } : {}),
+          ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
         })
       : null;
 

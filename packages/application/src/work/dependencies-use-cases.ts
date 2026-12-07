@@ -51,6 +51,7 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
     loadTaskContextInTx,
     lockTaskChainInTx,
     resolveTaskRefInTx,
+    evaluateProjectAuthz,
   } = runtime;
 
   async function hydrateDependencyDtosInTx(
@@ -78,7 +79,20 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
         continue;
       }
       const role = await resolveActorProjectRole(repos, actor.userId, effective.project);
-      if (!canReadProject(role)) {
+      const depReadAuthz = await evaluateProjectAuthz(
+        repos,
+        actor,
+        effective.project,
+        {
+          resourceType: "task",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "list",
+        },
+      );
+      if (!depReadAuthz.allowed) {
         continue;
       }
       taskMap.set(tid, { task, projectId: effective.project.id });
@@ -160,8 +174,20 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
         if (!resolved.found) {
           return resolved.failure;
         }
-        const { task, role } = resolved.ctx;
-        if (!canReadProject(role)) {
+        const { task, effectiveProject, role } = resolved.ctx;
+        const taskReadAuthz = await evaluateProjectAuthz(
+          repos,
+          actor,
+          effectiveProject,
+          {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+          },
+        );
+        if (!taskReadAuthz.allowed) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const raw = await repos.taskDependencies.listByTaskIds(task.workspaceId, [
@@ -276,10 +302,34 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
               role: anchorRole,
             } = resolvedAnchor.ctx;
 
-            if (!canReadProject(anchorRole)) {
+            const anchorReadAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              anchorProject,
+              {
+                resourceType: "task",
+                resourceId: anchorTask.id,
+                resourceVersion: anchorTask.version,
+                action: "read",
+                legacyAllowed: canReadProject(anchorRole),
+              },
+            );
+            if (!anchorReadAuthz.allowed) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
-            if (!canWriteProjectTasks(anchorRole)) {
+            const anchorWriteAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              anchorProject,
+              {
+                resourceType: "task",
+                resourceId: anchorTask.id,
+                resourceVersion: anchorTask.version,
+                action: "write",
+                legacyAllowed: canWriteProjectTasks(anchorRole),
+              },
+            );
+            if (!anchorWriteAuthz.allowed) {
               await appendOutbox(repos, {
                 workspaceId: anchorProject.workspaceId,
                 projectId: anchorProject.id,
@@ -289,10 +339,18 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
                 actor,
                 targetType: "task",
                 targetId: anchorTask.id,
-                reasonCode: "FORBIDDEN",
+                reasonCode: anchorWriteAuthz.deniedByDualEnforcement
+                  ? "ACCESSKIT_DUAL_DENY"
+                  : "FORBIDDEN",
                 payload: {
                   taskId: anchorTask.id,
                   projectId: anchorProject.id,
+                  ...(anchorWriteAuthz.deniedByDualEnforcement
+                    ? {
+                        accessKitReasonCode: anchorWriteAuthz.reasonCode,
+                        policyRevision: anchorWriteAuthz.policyRevision,
+                      }
+                    : {}),
                 },
               });
               return fail(403, "FORBIDDEN", "error.forbidden");
@@ -309,11 +367,22 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
               actor,
               input.targetTaskId,
             );
-            if (
-              !targetCtx ||
-              targetCtx.task.workspaceId !== anchorTask.workspaceId ||
-              !canReadProject(targetCtx.role)
-            ) {
+            const targetReadAuthz =
+              targetCtx && targetCtx.task.workspaceId === anchorTask.workspaceId
+                ? await evaluateProjectAuthz(
+                    repos,
+                    actor,
+                    targetCtx.effectiveProject,
+                    {
+                      resourceType: "task",
+                      resourceId: targetCtx.task.id,
+                      resourceVersion: targetCtx.task.version,
+                      action: "read",
+                      legacyAllowed: canReadProject(targetCtx.role),
+                    },
+                  )
+                : null;
+            if (!targetCtx || !targetReadAuthz?.allowed) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
 
@@ -359,10 +428,34 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
               actor.userId,
               liveAnchorProject,
             );
-            if (!canReadProject(freshAnchorRole)) {
+            const freshAnchorReadAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              liveAnchorProject,
+              {
+                resourceType: "task",
+                resourceId: freshAnchor.id,
+                resourceVersion: freshAnchor.version,
+                action: "read",
+                legacyAllowed: canReadProject(freshAnchorRole),
+              },
+            );
+            if (!freshAnchorReadAuthz.allowed) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
-            if (!canWriteProjectTasks(freshAnchorRole)) {
+            const freshAnchorWriteAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              liveAnchorProject,
+              {
+                resourceType: "task",
+                resourceId: freshAnchor.id,
+                resourceVersion: freshAnchor.version,
+                action: "write",
+                legacyAllowed: canWriteProjectTasks(freshAnchorRole),
+              },
+            );
+            if (!freshAnchorWriteAuthz.allowed) {
               await appendOutbox(repos, {
                 workspaceId: liveAnchorProject.workspaceId,
                 projectId: liveAnchorProject.id,
@@ -372,10 +465,18 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
                 actor,
                 targetType: "task",
                 targetId: freshAnchor.id,
-                reasonCode: "FORBIDDEN",
+                reasonCode: freshAnchorWriteAuthz.deniedByDualEnforcement
+                  ? "ACCESSKIT_DUAL_DENY"
+                  : "FORBIDDEN",
                 payload: {
                   taskId: freshAnchor.id,
                   projectId: liveAnchorProject.id,
+                  ...(freshAnchorWriteAuthz.deniedByDualEnforcement
+                    ? {
+                        accessKitReasonCode: freshAnchorWriteAuthz.reasonCode,
+                        policyRevision: freshAnchorWriteAuthz.policyRevision,
+                      }
+                    : {}),
                 },
               });
               return fail(403, "FORBIDDEN", "error.forbidden");
@@ -386,7 +487,19 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
               actor.userId,
               liveTargetProject,
             );
-            if (!canReadProject(freshTargetRole)) {
+            const freshTargetReadAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              liveTargetProject,
+              {
+                resourceType: "task",
+                resourceId: lockedTarget.task.id,
+                resourceVersion: lockedTarget.task.version,
+                action: "read",
+                legacyAllowed: canReadProject(freshTargetRole),
+              },
+            );
+            if (!freshTargetReadAuthz.allowed) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
 
@@ -591,10 +704,34 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
               role: anchorRole,
             } = resolvedAnchor.ctx;
 
-            if (!canReadProject(anchorRole)) {
+            const delAnchorReadAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              anchorProject,
+              {
+                resourceType: "task",
+                resourceId: anchorTask.id,
+                resourceVersion: anchorTask.version,
+                action: "read",
+                legacyAllowed: canReadProject(anchorRole),
+              },
+            );
+            if (!delAnchorReadAuthz.allowed) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
-            if (!canWriteProjectTasks(anchorRole)) {
+            const delAnchorWriteAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              anchorProject,
+              {
+                resourceType: "task",
+                resourceId: anchorTask.id,
+                resourceVersion: anchorTask.version,
+                action: "write",
+                legacyAllowed: canWriteProjectTasks(anchorRole),
+              },
+            );
+            if (!delAnchorWriteAuthz.allowed) {
               await appendOutbox(repos, {
                 workspaceId: anchorProject.workspaceId,
                 projectId: anchorProject.id,
@@ -604,11 +741,19 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
                 actor,
                 targetType: "task_dependency",
                 targetId: dependencyId,
-                reasonCode: "FORBIDDEN",
+                reasonCode: delAnchorWriteAuthz.deniedByDualEnforcement
+                  ? "ACCESSKIT_DUAL_DENY"
+                  : "FORBIDDEN",
                 payload: {
                   taskId: anchorTask.id,
                   dependencyId,
                   projectId: anchorProject.id,
+                  ...(delAnchorWriteAuthz.deniedByDualEnforcement
+                    ? {
+                        accessKitReasonCode: delAnchorWriteAuthz.reasonCode,
+                        policyRevision: delAnchorWriteAuthz.policyRevision,
+                      }
+                    : {}),
                 },
               });
               return fail(403, "FORBIDDEN", "error.forbidden");
@@ -693,10 +838,34 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
               actor.userId,
               lockedDelAnchor.project,
             );
-            if (!canReadProject(freshDelAnchorRole)) {
+            const freshDelAnchorReadAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              lockedDelAnchor.project,
+              {
+                resourceType: "task",
+                resourceId: lockedDelAnchor.task.id,
+                resourceVersion: lockedDelAnchor.task.version,
+                action: "read",
+                legacyAllowed: canReadProject(freshDelAnchorRole),
+              },
+            );
+            if (!freshDelAnchorReadAuthz.allowed) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
-            if (!canWriteProjectTasks(freshDelAnchorRole)) {
+            const freshDelAnchorWriteAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              lockedDelAnchor.project,
+              {
+                resourceType: "task",
+                resourceId: lockedDelAnchor.task.id,
+                resourceVersion: lockedDelAnchor.task.version,
+                action: "write",
+                legacyAllowed: canWriteProjectTasks(freshDelAnchorRole),
+              },
+            );
+            if (!freshDelAnchorWriteAuthz.allowed) {
               await appendOutbox(repos, {
                 workspaceId: lockedDelAnchor.project.workspaceId,
                 projectId: lockedDelAnchor.project.id,
@@ -706,11 +875,19 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
                 actor,
                 targetType: "task_dependency",
                 targetId: dependencyId,
-                reasonCode: "FORBIDDEN",
+                reasonCode: freshDelAnchorWriteAuthz.deniedByDualEnforcement
+                  ? "ACCESSKIT_DUAL_DENY"
+                  : "FORBIDDEN",
                 payload: {
                   taskId: lockedDelAnchor.task.id,
                   dependencyId,
                   projectId: lockedDelAnchor.project.id,
+                  ...(freshDelAnchorWriteAuthz.deniedByDualEnforcement
+                    ? {
+                        accessKitReasonCode: freshDelAnchorWriteAuthz.reasonCode,
+                        policyRevision: freshDelAnchorWriteAuthz.policyRevision,
+                      }
+                    : {}),
                 },
               });
               return fail(403, "FORBIDDEN", "error.forbidden");
@@ -720,7 +897,19 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
               actor.userId,
               lockedDelOther.project,
             );
-            if (!canReadProject(freshDelOtherRole)) {
+            const freshDelOtherReadAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              lockedDelOther.project,
+              {
+                resourceType: "task",
+                resourceId: lockedDelOther.task.id,
+                resourceVersion: lockedDelOther.task.version,
+                action: "read",
+                legacyAllowed: canReadProject(freshDelOtherRole),
+              },
+            );
+            if (!freshDelOtherReadAuthz.allowed) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
             const liveDelAnchorProject = lockedDelAnchor.project;

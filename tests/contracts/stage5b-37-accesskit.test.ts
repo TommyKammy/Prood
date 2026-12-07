@@ -3196,4 +3196,282 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     });
     expect(execOpRes).toEqual({ status: "rejected", reason: "forbidden" });
   });
+
+  it("enforces task:delete on bulk delete, read authz on favorites/recents, dest task:write rollback on clone, and anchor authz on dependencies (Codex P1)", async () => {
+    let activeDenies: Rule[] = [];
+    const h = await createHarness({
+      mode: "dual",
+      extraDeniesForWorkspace: () => activeDenies,
+    });
+    const admin = await signUp(h, "c9-admin@example.com", "C9 Admin", true);
+    const wsRes = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "C9 WS", slug: "c9-ws" },
+    );
+    const wsId = wsRes.data.workspace.id;
+    const member = await inviteAndAccept(
+      h,
+      admin.jar,
+      wsId,
+      "c9-member@example.com",
+      "member",
+    );
+
+    const prjARes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "C9 Project A", visibility: "workspace", kind: "general" },
+    );
+    const prjBRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "C9 Project B", visibility: "private", kind: "general" },
+    );
+    const prjAId = prjARes.data.project.id;
+    const prjBId = prjBRes.data.project.id;
+
+    // Make member viewer on Project B, ws_member on Project A
+    expect(
+      (
+        await httpJson<unknown>(
+          h.app,
+          admin.jar,
+          "POST",
+          `/api/v1/projects/${prjBId}/members`,
+          { userId: member.userId, role: "viewer" },
+        )
+      ).status,
+    ).toBe(201);
+
+    const aTask1 = await httpJson<TaskResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/projects/${prjAId}/tasks`,
+      { title: "C9 Anchor Task 1" },
+    );
+    const aTask2 = await httpJson<TaskResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/projects/${prjAId}/tasks`,
+      { title: "C9 Target Task 2" },
+    );
+    const bTask = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjBId}/tasks`,
+      { title: "C9 Private B Task" },
+    );
+    expect(aTask1.status).toBe(201);
+    expect(aTask2.status).toBe(201);
+    expect(bTask.status).toBe(201);
+    const aTask1Id = aTask1.data.task.id;
+    const aTask2Id = aTask2.data.task.id;
+    const bTaskId = bTask.data.task.id;
+
+    // 1. Save favorite + recent on Project B and bTask while allowed
+    expect(
+      (
+        await httpJson<unknown>(
+          h.app,
+          member.jar,
+          "PUT",
+          `/api/v1/workspaces/${wsId}/me/favorites`,
+          { targetType: "task", targetId: bTaskId },
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await httpJson<unknown>(
+          h.app,
+          member.jar,
+          "PUT",
+          `/api/v1/workspaces/${wsId}/me/favorites`,
+          { targetType: "project", targetId: prjBId },
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await httpJson<unknown>(
+          h.app,
+          member.jar,
+          "POST",
+          `/api/v1/workspaces/${wsId}/me/recents`,
+          { targetType: "task", targetId: bTaskId },
+        )
+      ).status,
+    ).toBe(200);
+
+    // Deny task:read & project:read for prj_viewer -> favorites & recents omit them
+    activeDenies = [
+      {
+        id: "deny_c9_prj_viewer_task_read",
+        principalKinds: ["human", "service"],
+        roles: ["prj_viewer"],
+        action: "read",
+        subjectType: "task",
+        conditions: [],
+      },
+      {
+        id: "deny_c9_prj_viewer_project_read",
+        principalKinds: ["human", "service"],
+        roles: ["prj_viewer"],
+        action: "read",
+        subjectType: "project",
+        conditions: [],
+      },
+    ];
+    const favAfter = await httpJson<{ favorites: Array<{ targetId: string }> }>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/me/favorites`,
+    );
+    expect(favAfter.status).toBe(200);
+    expect(favAfter.data.favorites.some((i) => i.targetId === bTaskId)).toBe(false);
+    expect(favAfter.data.favorites.some((i) => i.targetId === prjBId)).toBe(false);
+
+    const recAfter = await httpJson<{ recents: Array<{ targetId: string }> }>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/me/recents`,
+    );
+    expect(recAfter.status).toBe(200);
+    expect(recAfter.data.recents.some((i) => i.targetId === bTaskId)).toBe(false);
+
+    // 2. Bulk delete enforces task:delete even when task:bulk_write is allowed
+    activeDenies = [
+      {
+        id: "deny_c9_task_delete",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "delete",
+        subjectType: "task",
+        conditions: [],
+      },
+    ];
+    const bulkDeleteDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/projects/${prjAId}/tasks/bulk`,
+      { action: "delete", taskIds: [aTask1Id] },
+    );
+    expect(bulkDeleteDenied.status).toBe(403);
+    const bulkDeleteAudit = await h.db.kysely
+      .selectFrom("outbox_events")
+      .select(["event_type", "reason_code"])
+      .where("workspace_id", "=", wsId)
+      .where("project_id", "=", prjAId)
+      .where("reason_code", "=", "ACCESSKIT_DUAL_DENY")
+      .execute();
+    expect(
+      bulkDeleteAudit.some((ev) => ev.event_type === "task.bulk_edit.denied"),
+    ).toBe(true);
+
+    // 3. Create dependency while allowed, then verify task:write deny blocks POST/DELETE dependency & task:read deny blocks GET dependency
+    activeDenies = [];
+    const depCreated = await httpJson<{ dependency: { id: string } }>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/tasks/${aTask1Id}/dependencies?workspaceId=${wsId}`,
+      { targetTaskId: aTask2Id, type: "blocks" },
+    );
+    expect(depCreated.status).toBe(201);
+    const depId = depCreated.data.dependency.id;
+
+    // 4. Deny task:write (keep source reads allowed): clone with includeTasks=true rolls back cloned project, and dependency create/delete return 403
+    const projectsBeforeClone = await httpJson<ProjectListResponse>(
+      h.app,
+      admin.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/projects`,
+    );
+    expect(projectsBeforeClone.status).toBe(200);
+
+    activeDenies = [
+      {
+        id: "deny_c9_task_write",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "write",
+        subjectType: "task",
+        conditions: [],
+      },
+    ];
+
+    const cloneDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/projects/${prjAId}/clone`,
+      { name: "Rollback Clone", includeTasks: true },
+    );
+    expect(cloneDenied.status).toBe(403);
+    const projectsAfterClone = await httpJson<ProjectListResponse>(
+      h.app,
+      admin.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/projects`,
+    );
+    expect(projectsAfterClone.data.projects).toHaveLength(
+      projectsBeforeClone.data.projects.length,
+    );
+
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          member.jar,
+          "DELETE",
+          `/api/v1/tasks/${aTask1Id}/dependencies/${depId}?workspaceId=${wsId}`,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          member.jar,
+          "POST",
+          `/api/v1/tasks/${aTask2Id}/dependencies?workspaceId=${wsId}`,
+          { targetTaskId: aTask1Id, type: "blocks" },
+        )
+      ).status,
+    ).toBe(403);
+
+    activeDenies = [
+      {
+        id: "deny_c9_task_read_all",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "read",
+        subjectType: "task",
+        conditions: [],
+      },
+    ];
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          member.jar,
+          "GET",
+          `/api/v1/tasks/${aTask1Id}/dependencies?workspaceId=${wsId}`,
+        )
+      ).status,
+    ).toBe(404);
+  });
 });

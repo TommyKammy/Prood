@@ -173,7 +173,7 @@ function resolveSectionPlacement(
  * Creates use cases for managing project sections (`sec_*`).
  */
 export function createSectionUseCases(runtime: WorkRuntime) {
-  const { deps, trackedUow, appendOutbox } = runtime;
+  const { deps, trackedUow, appendOutbox, evaluateProjectAuthz } = runtime;
 
   function runRead<T>(
     fn: (repos: TransactionRepositories) => Promise<T>,
@@ -199,7 +199,14 @@ export function createSectionUseCases(runtime: WorkRuntime) {
       return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
     }
     const role = await resolveActorProjectRole(repos, actor.userId, project);
-    if (!canReadProject(role) || role === null) {
+    const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+      resourceType: "project",
+      resourceId: project.id,
+      resourceVersion: project.version,
+      action: "read",
+      legacyAllowed: canReadProject(role) && role !== null,
+    });
+    if (!readAuthz.allowed || role === null) {
       await appendOutbox(repos, {
         workspaceId: project.workspaceId,
         projectId: project.id,
@@ -209,12 +216,29 @@ export function createSectionUseCases(runtime: WorkRuntime) {
         actor,
         targetType,
         targetId,
-        reasonCode: "FORBIDDEN",
-        payload: { projectId: project.id },
+        reasonCode: readAuthz.deniedByDualEnforcement
+          ? "ACCESSKIT_DUAL_DENY"
+          : "FORBIDDEN",
+        payload: {
+          projectId: project.id,
+          ...(readAuthz.deniedByDualEnforcement
+            ? {
+                accessKitReasonCode: readAuthz.reasonCode,
+                policyRevision: readAuthz.policyRevision,
+              }
+            : {}),
+        },
       });
       return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
     }
-    if (!canWriteProjectTasks(role)) {
+    const writeAuthz = await evaluateProjectAuthz(repos, actor, project, {
+      resourceType: "section",
+      resourceId: targetId,
+      resourceVersion: project.version,
+      action: "write",
+      legacyAllowed: canWriteProjectTasks(role),
+    });
+    if (!writeAuthz.allowed) {
       await appendOutbox(repos, {
         workspaceId: project.workspaceId,
         projectId: project.id,
@@ -224,8 +248,18 @@ export function createSectionUseCases(runtime: WorkRuntime) {
         actor,
         targetType,
         targetId,
-        reasonCode: "FORBIDDEN",
-        payload: { projectId: project.id },
+        reasonCode: writeAuthz.deniedByDualEnforcement
+          ? "ACCESSKIT_DUAL_DENY"
+          : "FORBIDDEN",
+        payload: {
+          projectId: project.id,
+          ...(writeAuthz.deniedByDualEnforcement
+            ? {
+                accessKitReasonCode: writeAuthz.reasonCode,
+                policyRevision: writeAuthz.policyRevision,
+              }
+            : {}),
+        },
       });
       return { ok: false, result: fail(403, "FORBIDDEN", "error.forbidden") };
     }
@@ -246,7 +280,15 @@ export function createSectionUseCases(runtime: WorkRuntime) {
           return { deniedProject: null as ProjectRecord | null, result: fail<ProjectSectionListResponse>(404, "NOT_FOUND", "error.notFound") };
         }
         const role = await resolveActorProjectRole(repos, actor.userId, project);
-        if (!canReadProject(role)) {
+        const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "list",
+        });
+        if (!readAuthz.allowed) {
           return { deniedProject: project, result: fail<ProjectSectionListResponse>(404, "NOT_FOUND", "error.notFound") };
         }
         const sections = await repos.sections.listByProject(projectId);
