@@ -2961,7 +2961,20 @@ export function createWorkflowApprovalUseCases(
                 actorUserId,
                 resolved.project,
               );
-              if (!canWriteProjectTasks(role)) {
+              const writeAuthz = await workRuntime.evaluateProjectAuthz(
+                repos,
+                { userId: actorUserId, actorType: "user", channel: "api" },
+                resolved.project,
+                {
+                  resourceType: "task",
+                  resourceId: task.id,
+                  resourceVersion: task.version,
+                  action: "write",
+                  legacyAllowed: canWriteProjectTasks(role),
+                  entryPoint: "worker",
+                },
+              );
+              if (!writeAuthz.allowed) {
                 return {
                   result: { status: "rejected" as const, reason: "forbidden" },
                   mutated: false,
@@ -3787,7 +3800,20 @@ export function createWorkflowApprovalUseCases(
                           actorUserId,
                           resolved.project,
                         );
-                        if (!canWriteProjectTasks(role)) {
+                        const writeAuthz = await workRuntime.evaluateProjectAuthz(
+                          repos,
+                          { userId: actorUserId, actorType: "user", channel: "system" },
+                          resolved.project,
+                          {
+                            resourceType: "task",
+                            resourceId: targetTask.id,
+                            resourceVersion: targetTask.version,
+                            action: "write",
+                            legacyAllowed: canWriteProjectTasks(role),
+                            entryPoint: "worker",
+                          },
+                        );
+                        if (!writeAuthz.allowed) {
                           return saveOutcome({
                             status: "refused",
                             reason: "forbidden",
@@ -4141,7 +4167,20 @@ export function createWorkflowApprovalUseCases(
                       actorUserId,
                       resolved.project,
                     );
-                    if (!canWriteProjectTasks(role)) {
+                    const writeAuthz = await workRuntime.evaluateProjectAuthz(
+                      repos,
+                      { userId: actorUserId, actorType: "user", channel: "system" },
+                      resolved.project,
+                      {
+                        resourceType: "task",
+                        resourceId: task.id,
+                        resourceVersion: task.version,
+                        action: "write",
+                        legacyAllowed: canWriteProjectTasks(role),
+                        entryPoint: "worker",
+                      },
+                    );
+                    if (!writeAuthz.allowed) {
                       return saveOutcome({
                         status: "refused",
                         reason: "forbidden",
@@ -4777,15 +4816,46 @@ export function createWorkflowApprovalUseCases(
           actorUserId,
           resolved.project,
         );
-        if (!canReadProject(role)) {
+        const actorCtx: AuditActorContext = {
+          userId: actorUserId,
+          actorType: "user",
+          channel: "api",
+        };
+        const readAuthz = await workRuntime.evaluateProjectAuthz(
+          repos,
+          actorCtx,
+          resolved.project,
+          {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+            entryPoint: "api",
+          },
+        );
+        if (!readAuthz.allowed) {
           return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
         }
+        const writeAuthz = await workRuntime.evaluateProjectAuthz(
+          repos,
+          actorCtx,
+          resolved.project,
+          {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "write",
+            legacyAllowed: canWriteProjectTasks(role),
+            entryPoint: "api",
+          },
+        );
         return {
           ok: true,
           workspaceId: task.workspaceId,
           projectId: resolved.project.id,
           task,
-          canWrite: canWriteProjectTasks(role),
+          canWrite: writeAuthz.allowed,
         };
       };
 

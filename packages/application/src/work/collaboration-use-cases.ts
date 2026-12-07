@@ -683,7 +683,20 @@ export function createCollaborationUseCases(
         actor.userId,
         resolved.project,
       );
-      if (!canReadProject(role)) {
+      const taskReadAuthz = await evaluateProjectAuthz(
+        repos,
+        actor,
+        resolved.project,
+        {
+          resourceType: "task",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "list",
+        },
+      );
+      if (!taskReadAuthz.allowed) {
         return { visible: false, projectId: null };
       }
       return { visible: true, projectId: resolved.project.id };
@@ -694,7 +707,20 @@ export function createCollaborationUseCases(
         return { visible: false, projectId: null };
       }
       const role = await resolveActorProjectRole(repos, actor.userId, project);
-      if (!canReadProject(role)) {
+      const projectReadAuthz = await evaluateProjectAuthz(
+        repos,
+        actor,
+        project,
+        {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "list",
+        },
+      );
+      if (!projectReadAuthz.allowed) {
         return { visible: false, projectId: null };
       }
       return { visible: true, projectId: project.id };
@@ -1286,13 +1312,33 @@ export function createCollaborationUseCases(
               return loaded.result;
             }
             const { task, effectiveProject, role } = loaded.ctx;
-            if (!canWriteProjectTasks(role)) {
+            const writeAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              effectiveProject,
+              {
+                resourceType: "task",
+                resourceId: task.id,
+                resourceVersion: task.version,
+                action: "write",
+                legacyAllowed: canWriteProjectTasks(role),
+              },
+            );
+            if (!writeAuthz.allowed) {
               await recordDenied(repos, actor, {
                 workspaceId: effectiveProject.workspaceId,
                 projectId: effectiveProject.id,
                 taskId: task.id,
                 eventType: "task.comment.create.denied",
                 action: "task.comment.create",
+                ...(writeAuthz.deniedByDualEnforcement
+                  ? {
+                      dualDeny: {
+                        reasonCode: writeAuthz.reasonCode,
+                        policyRevision: writeAuthz.policyRevision,
+                      },
+                    }
+                  : {}),
               });
               return fail(403, "FORBIDDEN", "error.forbidden");
             }
@@ -1486,13 +1532,33 @@ export function createCollaborationUseCases(
           return loaded.result;
         }
         const { task, effectiveProject, role } = loaded.ctx;
-        if (!canWriteProjectTasks(role)) {
+        const writeAuthz = await evaluateProjectAuthz(
+          repos,
+          actor,
+          effectiveProject,
+          {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "write",
+            legacyAllowed: canWriteProjectTasks(role),
+          },
+        );
+        if (!writeAuthz.allowed) {
           await recordDenied(repos, actor, {
             workspaceId: effectiveProject.workspaceId,
             projectId: effectiveProject.id,
             taskId: task.id,
             eventType: "task.comment.update.denied",
             action: "task.comment.update",
+            ...(writeAuthz.deniedByDualEnforcement
+              ? {
+                  dualDeny: {
+                    reasonCode: writeAuthz.reasonCode,
+                    policyRevision: writeAuthz.policyRevision,
+                  },
+                }
+              : {}),
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
@@ -1627,13 +1693,33 @@ export function createCollaborationUseCases(
           return loaded.result;
         }
         const { task, effectiveProject, role } = loaded.ctx;
-        if (!canWriteProjectTasks(role)) {
+        const writeAuthz = await evaluateProjectAuthz(
+          repos,
+          actor,
+          effectiveProject,
+          {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "write",
+            legacyAllowed: canWriteProjectTasks(role),
+          },
+        );
+        if (!writeAuthz.allowed) {
           await recordDenied(repos, actor, {
             workspaceId: effectiveProject.workspaceId,
             projectId: effectiveProject.id,
             taskId: task.id,
             eventType: "task.comment.delete.denied",
             action: "task.comment.delete",
+            ...(writeAuthz.deniedByDualEnforcement
+              ? {
+                  dualDeny: {
+                    reasonCode: writeAuthz.reasonCode,
+                    policyRevision: writeAuthz.policyRevision,
+                  },
+                }
+              : {}),
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
@@ -1786,13 +1872,33 @@ export function createCollaborationUseCases(
               return loaded.result;
             }
             const { task, effectiveProject, role } = loaded.ctx;
-            if (!canWriteProjectTasks(role)) {
+            const writeAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              effectiveProject,
+              {
+                resourceType: "task",
+                resourceId: task.id,
+                resourceVersion: task.version,
+                action: "write",
+                legacyAllowed: canWriteProjectTasks(role),
+              },
+            );
+            if (!writeAuthz.allowed) {
               await recordDenied(repos, actor, {
                 workspaceId: effectiveProject.workspaceId,
                 projectId: effectiveProject.id,
                 taskId: task.id,
                 eventType: "task.approval.request.denied",
                 action: "task.approval.request",
+                ...(writeAuthz.deniedByDualEnforcement
+                  ? {
+                      dualDeny: {
+                        reasonCode: writeAuthz.reasonCode,
+                        policyRevision: writeAuthz.policyRevision,
+                      },
+                    }
+                  : {}),
               });
               return fail(403, "FORBIDDEN", "error.forbidden");
             }
@@ -1981,13 +2087,33 @@ export function createCollaborationUseCases(
           return loaded.result;
         }
         const { task, effectiveProject, role } = loaded.ctx;
-        if (!canWriteProjectTasks(role)) {
+        const writeAuthz = await evaluateProjectAuthz(
+          repos,
+          actor,
+          effectiveProject,
+          {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "write",
+            legacyAllowed: canWriteProjectTasks(role),
+          },
+        );
+        if (!writeAuthz.allowed) {
           await recordDenied(repos, actor, {
             workspaceId: effectiveProject.workspaceId,
             projectId: effectiveProject.id,
             taskId: task.id,
             eventType: "task.approval.decide.denied",
             action: "task.approval.decide",
+            ...(writeAuthz.deniedByDualEnforcement
+              ? {
+                  dualDeny: {
+                    reasonCode: writeAuthz.reasonCode,
+                    policyRevision: writeAuthz.policyRevision,
+                  },
+                }
+              : {}),
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
@@ -2134,13 +2260,33 @@ export function createCollaborationUseCases(
           return loaded.result;
         }
         const { task, effectiveProject, role } = loaded.ctx;
-        if (!canWriteProjectTasks(role)) {
+        const writeAuthz = await evaluateProjectAuthz(
+          repos,
+          actor,
+          effectiveProject,
+          {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "write",
+            legacyAllowed: canWriteProjectTasks(role),
+          },
+        );
+        if (!writeAuthz.allowed) {
           await recordDenied(repos, actor, {
             workspaceId: effectiveProject.workspaceId,
             projectId: effectiveProject.id,
             taskId: task.id,
             eventType: "task.approval.cancel.denied",
             action: "task.approval.cancel",
+            ...(writeAuthz.deniedByDualEnforcement
+              ? {
+                  dualDeny: {
+                    reasonCode: writeAuthz.reasonCode,
+                    policyRevision: writeAuthz.policyRevision,
+                  },
+                }
+              : {}),
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
@@ -2702,13 +2848,33 @@ export function createCollaborationUseCases(
               return loaded.result;
             }
             const { task, effectiveProject, role } = loaded.ctx;
-            if (!canWriteProjectTasks(role)) {
+            const writeAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              effectiveProject,
+              {
+                resourceType: "task",
+                resourceId: task.id,
+                resourceVersion: task.version,
+                action: "write",
+                legacyAllowed: canWriteProjectTasks(role),
+              },
+            );
+            if (!writeAuthz.allowed) {
               await recordDenied(repos, actor, {
                 workspaceId: effectiveProject.workspaceId,
                 projectId: effectiveProject.id,
                 taskId: task.id,
                 eventType: "task.comment.create.denied",
                 action: "task.comment.create",
+                ...(writeAuthz.deniedByDualEnforcement
+                  ? {
+                      dualDeny: {
+                        reasonCode: writeAuthz.reasonCode,
+                        policyRevision: writeAuthz.policyRevision,
+                      },
+                    }
+                  : {}),
               });
               return fail(403, "FORBIDDEN", "error.forbidden");
             }

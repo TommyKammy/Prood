@@ -2975,4 +2975,225 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     expect(emailProc.suppressed).toBeGreaterThanOrEqual(1);
     expect(sentMessages).toHaveLength(0);
   });
+
+  it("enforces task:read on Inbox list/detail and task:write on HostCommandPort apply, executeOperation, and task comments (Codex P1)", async () => {
+    let activeDenies: Rule[] = [];
+    const h = await createHarness({
+      mode: "dual",
+      extraDeniesForWorkspace: () => activeDenies,
+    });
+    const admin = await signUp(h, "c8-admin@example.com", "C8 Admin", true);
+    const wsRes = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "C8 WS", slug: "c8-ws" },
+    );
+    const wsId = wsRes.data.workspace.id;
+    const member = await inviteAndAccept(
+      h,
+      admin.jar,
+      wsId,
+      "c8-member@example.com",
+      "member",
+    );
+
+    const prjARes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "C8 Project A", visibility: "workspace", kind: "general" },
+    );
+    const prjBRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "C8 Project B", visibility: "private", kind: "general" },
+    );
+    const prjAId = prjARes.data.project.id;
+    const prjBId = prjBRes.data.project.id;
+
+    // Make member a project viewer on Project B, ws_member on Project A
+    expect(
+      (
+        await httpJson<unknown>(
+          h.app,
+          admin.jar,
+          "POST",
+          `/api/v1/projects/${prjBId}/members`,
+          { userId: member.userId, role: "viewer" },
+        )
+      ).status,
+    ).toBe(201);
+
+    const bTaskRes = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjBId}/tasks`,
+      { title: "Inbox Protected Secret Task" },
+    );
+    expect(bTaskRes.status).toBe(201);
+    const bTaskId = bTaskRes.data.task.id;
+
+    // Mention member in a Project B task comment -> creates mention inbox item while allowed
+    expect(
+      (
+        await httpJson<unknown>(
+          h.app,
+          admin.jar,
+          "POST",
+          `/api/v1/tasks/${bTaskId}/comments`,
+          { body: "Please check @c8-member@example.com" },
+        )
+      ).status,
+    ).toBe(201);
+
+    const inboxBefore = await httpJson<{ items: Array<{ id: string; taskId: string | null }> }>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/inbox`,
+    );
+    expect(inboxBefore.status).toBe(200);
+    const taskInboxItem = inboxBefore.data.items.find((i) => i.taskId === bTaskId);
+    expect(taskInboxItem).toBeDefined();
+    expect(
+      (
+        await httpJson<unknown>(
+          h.app,
+          member.jar,
+          "GET",
+          `/api/v1/workspaces/${wsId}/inbox/${taskInboxItem!.id}`,
+        )
+      ).status,
+    ).toBe(200);
+
+    // Enable task:read deny for prj_viewer -> Inbox list omits and detail returns 404
+    activeDenies = [
+      {
+        id: "deny_c8_inbox_task_read",
+        principalKinds: ["human", "service"],
+        roles: ["prj_viewer"],
+        action: "read",
+        subjectType: "task",
+        conditions: [],
+      },
+    ];
+    const inboxAfter = await httpJson<{ items: Array<{ id: string; taskId: string | null }> }>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/inbox`,
+    );
+    expect(inboxAfter.status).toBe(200);
+    expect(inboxAfter.data.items.some((i) => i.id === taskInboxItem!.id)).toBe(false);
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          member.jar,
+          "GET",
+          `/api/v1/workspaces/${wsId}/inbox/${taskInboxItem!.id}`,
+        )
+      ).status,
+    ).toBe(404);
+
+    // 2. HostCommandPort apply, executeOperation, and task comments enforce task:write
+    activeDenies = [];
+    const aTaskRes = await httpJson<TaskResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/projects/${prjAId}/tasks`,
+      { title: "Workflow & Comment Write Target" },
+    );
+    expect(aTaskRes.status).toBe(201);
+    const aTaskId = aTaskRes.data.task.id;
+
+    // Baseline comment works
+    expect(
+      (
+        await httpJson<unknown>(
+          h.app,
+          member.jar,
+          "POST",
+          `/api/v1/tasks/${aTaskId}/comments`,
+          { body: "Allowed baseline comment" },
+        )
+      ).status,
+    ).toBe(201);
+
+    const approvalUseCases = createWorkflowApprovalUseCases({
+      uow: h.db.uow,
+      idGenerator: h.idGenerator,
+      clock: h.clock,
+      authzEvaluator: h.authzEvaluator,
+    });
+    await approvalUseCases.upsertPolicy({
+      workspaceId: wsId,
+      policyId: "pol_c8_due",
+      revision: 1,
+      mode: "single",
+      approvalMs: 86_400_000,
+      approvers: [admin.userId],
+    });
+    const dueReq = await httpJson<{ request: { operationId: string } }>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/tasks/${aTaskId}/due-change-requests?workspaceId=${wsId}`,
+      { requestedDueOn: "2027-04-01" },
+    );
+    expect(dueReq.status).toBe(201);
+
+    // Deny task:write while keeping task:read allowed
+    activeDenies = [
+      {
+        id: "deny_c8_task_write",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "write",
+        subjectType: "task",
+        conditions: [],
+      },
+    ];
+
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          member.jar,
+          "POST",
+          `/api/v1/tasks/${aTaskId}/comments`,
+          { body: "Denied Dual comment" },
+        )
+      ).status,
+    ).toBe(403);
+
+    const hostApplyRes = await approvalUseCases
+      .createHostCommandPort(wsId)
+      .execute(
+        {
+          type: "apply",
+          commandId: "cmd_c8_host_apply",
+          operationId: dueReq.data.request.operationId,
+          input: {},
+        },
+        new AbortController().signal,
+      );
+    expect(hostApplyRes).toEqual({ status: "refused", reason: "forbidden" });
+
+    const execOpRes = await approvalUseCases.executeOperation({
+      tenantId: wsId,
+      actor: member.userId,
+      commandId: "cmd_c8_exec_op",
+      operationId: dueReq.data.request.operationId,
+      expectedRecordVersion: aTaskRes.data.task.version,
+    });
+    expect(execOpRes).toEqual({ status: "rejected", reason: "forbidden" });
+  });
 });
