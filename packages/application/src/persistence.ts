@@ -1779,6 +1779,7 @@ export interface NoteRepository {
     query: string;
     limit?: number;
     orderByMatchRank?: boolean;
+    before?: { updatedAt: string; id: NoteId; matchRank?: number };
   }): Promise<NoteRecord[]>;
   updateWithVersion(input: UpdateNoteRecordInput): Promise<UpdateNoteRecordResult>;
   softDelete(input: {

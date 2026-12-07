@@ -130,6 +130,21 @@ export function createDashboardUseCases(deps: DashboardUseCaseDeps) {
         if (!project) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
+        const taskAggregateAuthz = await evaluateProjectAuthzInTx({
+          evaluator: authzEvaluator,
+          repos,
+          actor,
+          project,
+          resourceType: "task",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "aggregate",
+          legacyAllowed: true,
+          entryPoint: "aggregate",
+        });
+        if (!taskAggregateAuthz.allowed) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
         const settings = await repos.workspaceSettings.findByWorkspaceId(
           project.workspaceId,
         );
@@ -280,7 +295,7 @@ export function createDashboardUseCases(deps: DashboardUseCaseDeps) {
       projectId: ProjectId,
     ): Promise<WorkUseCaseResult<DashboardLayoutResponse>> {
       return uow.run(async (repos) => {
-        const project = await findReadableProject(repos, actor, projectId);
+        const project = await findReadableProject(repos, actor, projectId, authzEvaluator);
         if (!project || !actor.userId) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
@@ -304,7 +319,7 @@ export function createDashboardUseCases(deps: DashboardUseCaseDeps) {
       body: unknown,
     ): Promise<WorkUseCaseResult<DashboardLayoutResponse>> {
       return uow.run(async (repos) => {
-        const project = await findReadableProject(repos, actor, projectId);
+        const project = await findReadableProject(repos, actor, projectId, authzEvaluator);
         if (!project || !actor.userId) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
@@ -336,7 +351,7 @@ export function createDashboardUseCases(deps: DashboardUseCaseDeps) {
       projectId: ProjectId,
     ): Promise<WorkUseCaseResult<DashboardLayoutResponse>> {
       return uow.run(async (repos) => {
-        const project = await findReadableProject(repos, actor, projectId);
+        const project = await findReadableProject(repos, actor, projectId, authzEvaluator);
         if (!project || !actor.userId) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }

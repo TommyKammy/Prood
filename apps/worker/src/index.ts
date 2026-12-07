@@ -7,6 +7,7 @@ import {
   type PostgresTxidGuardMode,
 } from "@prood/application";
 import { createSmtpEmailTransportFromEnv } from "@prood/integration-email";
+import { createProodAccessKitEvaluatorFromEnv } from "@prood/integration-accesskit";
 import { createRetracedOutboxDispatcherFromEnv } from "@prood/integration-retraced";
 import {
   createAttachmentStorageFromEnv,
@@ -40,6 +41,7 @@ export interface WorkerProcessOptions {
   emailTransport?: Parameters<typeof createProodWorker>[0]["emailTransport"];
   emailAppBaseUrl?: string | null;
   attachmentStorage?: Parameters<typeof createProodWorker>[0]["attachmentStorage"];
+  authzEvaluator?: Parameters<typeof createProodWorker>[0]["authzEvaluator"];
   fetch?: DraflowFetch;
   clock?: Clock;
 }
@@ -191,9 +193,12 @@ export async function startWorkerProcess(
       });
     const attachmentLimits = resolveAttachmentLimitsFromEnv(env);
 
+    const authzEvaluator =
+      processOptions.authzEvaluator ?? createProodAccessKitEvaluatorFromEnv(env);
     const retryOptions = resolveWorkerOutboxRetryOptions(env);
     const worker = createProodWorker({
       uow: db.uow,
+      authzEvaluator,
       ...retryOptions,
       ...(processOptions.clock ? { clock: processOptions.clock } : {}),
       ...(outboxDispatcher ? { outboxDispatcher } : {}),

@@ -225,6 +225,7 @@ export function createApp(deps: AppDeps): Hono {
           ...(deps.noteMaxBytes !== undefined
             ? { maxNoteBytes: deps.noteMaxBytes }
             : {}),
+          ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
         })
       : null;
     const attachmentUseCases =

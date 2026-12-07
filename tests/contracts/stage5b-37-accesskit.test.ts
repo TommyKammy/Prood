@@ -22,6 +22,8 @@ import {
   type ProjectDashboardSummaryResponse,
   type ProjectListResponse,
   type ProjectResponse,
+  type ScheduledJobResponse,
+  type SearchNotesResponse,
   type TaskListResponse,
   type TaskResponse,
   type TaskSearchResponse,
@@ -53,6 +55,7 @@ import {
 } from "@prood/persistence-postgres";
 import { createSqliteDatabase } from "@prood/persistence-sqlite";
 import { createApp } from "@prood/server";
+import { createProodWorker } from "@prood/worker";
 
 const AUTH_SECRET = "prood-stage5b-37-accesskit-secret-32";
 
@@ -710,6 +713,22 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
         subjectType: "project",
         conditions: [],
       },
+      {
+        id: "deny_project_admin_freeze",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "admin",
+        subjectType: "project",
+        conditions: [],
+      },
+      {
+        id: "deny_task_aggregate_freeze",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "aggregate",
+        subjectType: "task",
+        conditions: [],
+      },
     ];
 
     const searchUnscoped = await httpJson<TaskSearchResponse>(
@@ -790,6 +809,91 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     );
     expect(deleteProjectDenied.status).toBe(403);
 
+    const archiveDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/archive`,
+      {},
+    );
+    expect(archiveDenied.status).toBe(403);
+
+    // Clear denies momentarily to archive project & schedule a recurring task, then re-lock
+    const savedDenies = [...activeDenies];
+    activeDenies = [];
+    const archivedOk = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/archive`,
+      {},
+    );
+    expect(archivedOk.status).toBe(200);
+    activeDenies = savedDenies;
+
+    const restoreDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/restore`,
+      {},
+    );
+    expect(restoreDenied.status).toBe(403);
+
+    activeDenies = [];
+    const restoredOk = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/restore`,
+      {},
+    );
+    expect(restoredOk.status).toBe(200);
+
+    const schedCreate = await httpJson<ScheduledJobResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/schedules`,
+      {
+        name: "ak-worker-deny-job",
+        kind: "recurring_task",
+        cronExpr: "* * * * *",
+        config: { kind: "recurring_task", title: "Should Never Spawn" },
+      },
+    );
+    expect(schedCreate.status).toBe(201);
+    activeDenies = savedDenies;
+
+    const dashboardDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      admin.jar,
+      "GET",
+      `/api/v1/projects/${prjId}/dashboard`,
+    );
+    expect(dashboardDenied.status).toBe(404);
+
+    h.clock.advanceMs(120_000);
+    const worker = createProodWorker({
+      uow: h.db.uow,
+      clock: h.clock,
+      idGenerator: h.idGenerator,
+      authzEvaluator: h.authzEvaluator,
+    });
+    const scheduledCount = await worker.runSchedulesOnce();
+    expect(scheduledCount).toBe(1);
+    expect(h.authzEvaluator.getStatus().stats.byEntryPoint.worker?.evaluated).toBeGreaterThan(0);
+
+    const tasksAfterWorker = await httpJson<TaskListResponse>(
+      h.app,
+      admin.jar,
+      "GET",
+      `/api/v1/projects/${prjId}/tasks`,
+    );
+    expect(
+      tasksAfterWorker.data.tasks.some((t) => t.title === "Should Never Spawn"),
+    ).toBe(false);
+
     const outboxDenied = await h.db.kysely
       .selectFrom("outbox_events")
       .select(["event_type", "action", "outcome", "reason_code", "target_id", "payload_json"])
@@ -821,12 +925,130 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
           ev.target_id === task1Id,
       ),
     ).toBe(true);
+    expect(
+      outboxDenied.some(
+        (ev) => ev.event_type === "project.archive.denied" && ev.target_id === prjId,
+      ),
+    ).toBe(true);
+    expect(
+      outboxDenied.some(
+        (ev) => ev.event_type === "project.restore.denied" && ev.target_id === prjId,
+      ),
+    ).toBe(true);
+    expect(
+      outboxDenied.some(
+        (ev) => ev.event_type === "schedule.job.denied" && ev.target_id === schedCreate.data.job.id,
+      ),
+    ).toBe(true);
     const projectDeleteAudit = outboxDenied.find(
       (ev) => ev.event_type === "project.delete.denied" && ev.target_id === prjId,
     );
     expect(projectDeleteAudit).toBeDefined();
     expect(projectDeleteAudit?.outcome).toBe("denied");
     expect(projectDeleteAudit?.payload_json).toContain("MANDATORY_DENY");
+  });
+
+  it("refills paginated note search results past denied higher-ranked notes (Codex P2)", async () => {
+    const activeDenies: Rule[] = [
+      {
+        id: "deny_prj_viewer_note_search",
+        principalKinds: ["human", "service"],
+        roles: ["prj_viewer"],
+        action: "search",
+        subjectType: "note",
+        conditions: [],
+      },
+    ];
+    const h = await createHarness({
+      mode: "dual",
+      extraDeniesForWorkspace: () => activeDenies,
+    });
+    const admin = await signUp(h, "note-refill-admin@example.com", "Note Admin", true);
+    const wsRes = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "Note Refill WS", slug: "note-refill-ws" },
+    );
+    const wsId = wsRes.data.workspace.id;
+    const member = await inviteAndAccept(
+      h,
+      admin.jar,
+      wsId,
+      "note-refill-member@example.com",
+      "member",
+    );
+
+    const prjARes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "Allowed Note WS Project", visibility: "workspace", kind: "general" },
+    );
+    const prjBRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "Denied Note Private Project", visibility: "private", kind: "general" },
+    );
+    const prjAId = prjARes.data.project.id;
+    const prjBId = prjBRes.data.project.id;
+
+    // Grant member viewer role on Project B (prj_viewer -> note:search denied) while ws_member on Project A
+    const addMemberB = await httpJson<unknown>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjBId}/members`,
+      { userId: member.userId, role: "viewer" },
+    );
+    expect(addMemberB.status).toBe(201);
+
+    // Create 1 older matching note in allowed Project A
+    const allowedNote = await httpJson<{ note: { id: string } }>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/notes`,
+      { projectId: prjAId, title: "Alpha Refill Target" },
+    );
+    expect(allowedNote.status).toBe(201);
+
+    // Advance clock and create 52 newer higher-ranked notes in denied Project B (exceeds first pageSize = 50)
+    for (let i = 0; i < 52; i += 1) {
+      h.clock.advanceMs(1000);
+      const deniedNote = await httpJson<{ note: { id: string } }>(
+        h.app,
+        admin.jar,
+        "POST",
+        `/api/v1/workspaces/${wsId}/notes`,
+        { projectId: prjBId, title: "Alpha" },
+      );
+      expect(deniedNote.status).toBe(201);
+    }
+
+    const noteSearch = await httpJson<SearchNotesResponse>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/notes/search?q=Alpha&limit=1`,
+    );
+    expect(noteSearch.status).toBe(200);
+    expect(noteSearch.data.notes).toHaveLength(1);
+    expect(noteSearch.data.notes[0]?.id).toBe(allowedNote.data.note.id);
+
+    const unifiedNoteSearch = await httpJson<WorkspaceSearchResponse>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/search?q=Alpha&types=note&limit=1`,
+    );
+    expect(unifiedNoteSearch.status).toBe(200);
+    expect(unifiedNoteSearch.data.items).toHaveLength(1);
+    expect(unifiedNoteSearch.data.items[0]?.id).toBe(allowedNote.data.note.id);
   });
 
   it("evaluates read permission on bulk idempotency replay precheck for demoted viewers without Dual deny or Shadow mismatch", async () => {

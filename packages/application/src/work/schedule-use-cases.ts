@@ -405,6 +405,7 @@ export function createScheduleUseCases(
     appendOutbox,
     collectProjectTasksInTx,
     rebalanceSiblingsInOwnTx,
+    evaluateProjectAuthz,
   } = runtime;
 
   async function resolveWorkspaceTimezoneInTx(
@@ -943,17 +944,35 @@ export function createScheduleUseCases(
                 return { claimed: true, jobId: job.id, status: "skipped", emittedCount: 0 };
               }
 
-              // Re-authorize delegating actor at execution time (disabled/departed/demoted denies immediately)
+              // Re-authorize delegating actor at execution time (disabled/departed/demoted or AccessKit Dual denies immediately)
               const actorUser = await repos.users.findById(job.actorUserId);
               const actorRole = await resolveActorProjectRole(
                 repos,
                 job.actorUserId,
                 project,
               );
+              const schedActor: AuditActorContext = {
+                userId: job.actorUserId,
+                actorType: "user",
+                channel: "system",
+              };
+              const schedWriteAuthz = await evaluateProjectAuthz(
+                repos,
+                schedActor,
+                project,
+                {
+                  resourceType: "task",
+                  resourceId: project.id,
+                  resourceVersion: project.version,
+                  action: "write",
+                  legacyAllowed: canWriteProjectTasks(actorRole),
+                  entryPoint: "worker",
+                },
+              );
               if (
                 !actorUser ||
                 actorUser.disabledAt !== null ||
-                !canWriteProjectTasks(actorRole)
+                !schedWriteAuthz.allowed
               ) {
                 const denySlotKey = `denied:${formatUtcMinuteSlot(effectiveSlotDate)}`;
                 const insertedDeny = await repos.schedules.insertRunSlotIfAbsent({
@@ -965,7 +984,11 @@ export function createScheduleUseCases(
                   scheduledFor: effectiveSlotDate.toISOString(),
                   status: "denied",
                   workerId: input.workerId,
-                  resultJson: JSON.stringify({ reason: "permission" }),
+                  resultJson: JSON.stringify({
+                    reason: schedWriteAuthz.deniedByDualEnforcement
+                      ? "ACCESSKIT_DUAL_DENY"
+                      : "permission",
+                  }),
                   startedAt: nowIso,
                   finishedAt: nowIso,
                 });
@@ -976,19 +999,23 @@ export function createScheduleUseCases(
                     eventType: "schedule.job.denied",
                     action: "schedule.execute",
                     outcome: "denied",
-                    actor: {
-                      userId: job.actorUserId,
-                      actorType: "user",
-                      channel: "system",
-                    },
+                    actor: schedActor,
                     targetType: "scheduled_job",
                     targetId: job.id,
-                    reasonCode: "permission",
+                    reasonCode: schedWriteAuthz.deniedByDualEnforcement
+                      ? "ACCESSKIT_DUAL_DENY"
+                      : "permission",
                     payload: {
                       jobId: job.id,
                       name: job.name,
                       kind: job.kind,
                       slotKey: denySlotKey,
+                      ...(schedWriteAuthz.deniedByDualEnforcement
+                        ? {
+                            accessKitReasonCode: schedWriteAuthz.reasonCode,
+                            policyRevision: schedWriteAuthz.policyRevision,
+                          }
+                        : {}),
                     },
                   });
                 }

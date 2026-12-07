@@ -219,6 +219,9 @@ importers:
       '@prood/domain':
         specifier: workspace:*
         version: link:../../packages/domain
+      '@prood/integration-accesskit':
+        specifier: workspace:*
+        version: link:../../packages/integrations/accesskit
       '@prood/integration-email':
         specifier: workspace:*
         version: link:../../packages/integrations/email

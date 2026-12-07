@@ -832,7 +832,14 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const role = await resolveActorProjectRole(repos, actor.userId, project);
-        if (!canReadProject(role) || role === null) {
+        const archiveReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role) && role !== null,
+        });
+        if (!archiveReadAuthz.allowed || role === null) {
           await appendOutbox(repos, {
             workspaceId: project.workspaceId,
             projectId: project.id,
@@ -842,15 +849,32 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             actor,
             targetType: "project",
             targetId: project.id,
-            reasonCode: "FORBIDDEN",
-            payload: { projectId: project.id },
+            reasonCode: archiveReadAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
+            payload: {
+              projectId: project.id,
+              ...(archiveReadAuthz.deniedByDualEnforcement
+                ? {
+                    accessKitReasonCode: archiveReadAuthz.reasonCode,
+                    policyRevision: archiveReadAuthz.policyRevision,
+                  }
+                : {}),
+            },
           });
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         if (project.deletedAt !== null) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!canManageProject(role)) {
+        const archiveAdminAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "admin",
+          legacyAllowed: canManageProject(role),
+        });
+        if (!archiveAdminAuthz.allowed) {
           await appendOutbox(repos, {
             workspaceId: project.workspaceId,
             projectId: project.id,
@@ -860,8 +884,18 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             actor,
             targetType: "project",
             targetId: project.id,
-            reasonCode: "FORBIDDEN",
-            payload: { projectId: project.id },
+            reasonCode: archiveAdminAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
+            payload: {
+              projectId: project.id,
+              ...(archiveAdminAuthz.deniedByDualEnforcement
+                ? {
+                    accessKitReasonCode: archiveAdminAuthz.reasonCode,
+                    policyRevision: archiveAdminAuthz.policyRevision,
+                  }
+                : {}),
+            },
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
@@ -953,7 +987,14 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const role = await resolveActorProjectRole(repos, actor.userId, project);
-        if (!canReadProject(role) || role === null) {
+        const restoreReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role) && role !== null,
+        });
+        if (!restoreReadAuthz.allowed || role === null) {
           await appendOutbox(repos, {
             workspaceId: project.workspaceId,
             projectId: project.id,
@@ -963,12 +1004,29 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             actor,
             targetType: "project",
             targetId: project.id,
-            reasonCode: "FORBIDDEN",
-            payload: { projectId: project.id },
+            reasonCode: restoreReadAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
+            payload: {
+              projectId: project.id,
+              ...(restoreReadAuthz.deniedByDualEnforcement
+                ? {
+                    accessKitReasonCode: restoreReadAuthz.reasonCode,
+                    policyRevision: restoreReadAuthz.policyRevision,
+                  }
+                : {}),
+            },
           });
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!canManageProject(role)) {
+        const restoreAdminAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "admin",
+          legacyAllowed: canManageProject(role),
+        });
+        if (!restoreAdminAuthz.allowed) {
           if (project.deletedAt !== null) {
             return fail(404, "NOT_FOUND", "error.notFound");
           }
@@ -981,8 +1039,18 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             actor,
             targetType: "project",
             targetId: project.id,
-            reasonCode: "FORBIDDEN",
-            payload: { projectId: project.id },
+            reasonCode: restoreAdminAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
+            payload: {
+              projectId: project.id,
+              ...(restoreAdminAuthz.deniedByDualEnforcement
+                ? {
+                    accessKitReasonCode: restoreAdminAuthz.reasonCode,
+                    policyRevision: restoreAdminAuthz.policyRevision,
+                  }
+                : {}),
+            },
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }

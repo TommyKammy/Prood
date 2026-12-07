@@ -1,11 +1,14 @@
 import { parseDoc } from "@nobita/core";
 import {
+  evaluateProjectAuthzInTx,
   resolveActorProjectRole,
   resolveTaskEffectiveProject,
+  type AuthorizationEvaluatorPort,
   type Clock,
   type IdGenerator,
   type NoteRecord,
   type NoteRevisionRecord,
+  type ProjectRecord,
   type RealtimeHub,
   type TransactionRepositories,
   type UnitOfWork,
@@ -39,6 +42,7 @@ import {
   normalizeIdempotencyKey,
   normalizeNoteIcon,
   normalizeNoteTitle,
+  normalizeSearchText,
   OUTBOX_SCHEMA_VERSION,
   type AuditActorContext,
   type EventOutcome,
@@ -81,6 +85,7 @@ export interface KnowledgeUseCasesDeps {
   clock: Clock;
   realtimeHub?: RealtimeHub;
   maxNoteBytes?: number;
+  authzEvaluator?: AuthorizationEvaluatorPort;
 }
 
 class ConcurrentNoteIdempotencyConflict extends Error {
@@ -220,6 +225,49 @@ async function resolveScopeAccess(
     canRead: true,
     canWrite: membership.role === "admin" || membership.role === "member",
   };
+}
+
+async function listSearchableProjectMap(
+  repos: TransactionRepositories,
+  actor: AuditActorContext,
+  workspaceId: WorkspaceId,
+  authzEvaluator: AuthorizationEvaluatorPort | undefined,
+): Promise<Map<ProjectId, ProjectRecord> | null> {
+  if (!actor.userId) return null;
+  const membership = await repos.memberships.findByWorkspaceAndUser(
+    workspaceId,
+    actor.userId,
+  );
+  if (!membership) return null;
+  const projects = await repos.projects.listByWorkspace(workspaceId);
+  const allowed = new Map<ProjectId, ProjectRecord>();
+  for (const project of projects) {
+    const role = await resolveActorProjectRole(repos, actor.userId, project);
+    const authz = await evaluateProjectAuthzInTx({
+      evaluator: authzEvaluator,
+      repos,
+      actor,
+      project,
+      resourceType: "project",
+      resourceId: project.id,
+      resourceVersion: project.version,
+      action: "search",
+      legacyAllowed: canReadProject(role),
+      entryPoint: "search",
+    });
+    if (authz.allowed) {
+      allowed.set(project.id, project);
+    }
+  }
+  return allowed;
+}
+
+function computeNoteTitleMatchRank(title: string, queryNorm: string): number {
+  const titleNorm = normalizeSearchText(title);
+  if (titleNorm === queryNorm) return 0;
+  if (titleNorm.startsWith(queryNorm)) return 1;
+  if (titleNorm.includes(queryNorm)) return 2;
+  return 3;
 }
 
 async function listReadableProjectIds(
@@ -797,18 +845,20 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
         : deps.uow.run.bind(deps.uow);
 
       return runRead(async (repos) => {
-        const allowedProjectIds = await listReadableProjectIds(
+        const allowedProjectMap = await listSearchableProjectMap(
           repos,
           actor,
           workspaceId,
+          deps.authzEvaluator,
         );
-        if (allowedProjectIds === null) {
+        if (allowedProjectMap === null) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
+        const allowedProjectIds = Array.from(allowedProjectMap.keys());
         if (
           projectFilter !== undefined &&
           projectFilter !== null &&
-          !allowedProjectIds.includes(projectFilter)
+          !allowedProjectMap.has(projectFilter)
         ) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
@@ -819,15 +869,61 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
             total: 0,
           });
         }
-        const rows = await repos.notes.searchVisible({
-          workspaceId,
-          allowedProjectIds,
-          ...(projectFilter !== undefined ? { projectId: projectFilter } : {}),
-          query,
-          limit,
-          orderByMatchRank: true,
-        });
-        const hits = rows.map((row) => ({
+        const queryNorm = normalizeSearchText(query);
+        const pageSize = Math.min(Math.max(limit * 4, 50), 200);
+        let noteCursor:
+          | { updatedAt: string; id: NoteId; matchRank: number }
+          | undefined;
+        const visibleRows: NoteRecord[] = [];
+        const seenIds = new Set<NoteId>();
+        while (visibleRows.length < limit) {
+          const rows = await repos.notes.searchVisible({
+            workspaceId,
+            allowedProjectIds,
+            ...(projectFilter !== undefined ? { projectId: projectFilter } : {}),
+            query,
+            limit: pageSize,
+            orderByMatchRank: true,
+            ...(noteCursor ? { before: noteCursor } : {}),
+          });
+          if (rows.length === 0) break;
+          for (const row of rows) {
+            if (visibleRows.length >= limit) break;
+            if (seenIds.has(row.id) || row.deletedAt !== null) continue;
+            if (row.projectId !== null) {
+              const project = allowedProjectMap.get(row.projectId);
+              if (!project) continue;
+              const role = await resolveActorProjectRole(
+                repos,
+                actor.userId,
+                project,
+              );
+              const noteSearchAuthz = await evaluateProjectAuthzInTx({
+                evaluator: deps.authzEvaluator,
+                repos,
+                actor,
+                project,
+                resourceType: "note",
+                resourceId: row.id,
+                resourceVersion: row.version,
+                action: "search",
+                legacyAllowed: canReadProject(role),
+                entryPoint: "search",
+              });
+              if (!noteSearchAuthz.allowed) continue;
+            }
+            seenIds.add(row.id);
+            visibleRows.push(row);
+          }
+          if (rows.length < pageSize) break;
+          const last = rows[rows.length - 1]!;
+          noteCursor = {
+            updatedAt: last.updatedAt,
+            id: last.id,
+            matchRank: computeNoteTitleMatchRank(last.title, queryNorm),
+          };
+        }
+        const hits = visibleRows.map((row) => ({
           ...toNoteSummaryDto(row),
           snippet: buildNoteSearchSnippet(row.searchText || row.title, query),
         }));

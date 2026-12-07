@@ -1506,6 +1506,7 @@ export async function startNodeServer(): Promise<void> {
       idGenerator,
       clock,
       realtimeHub: writeRealtimeHub,
+      authzEvaluator,
       ...(parsedNoteMaxBytes !== undefined
         ? { maxNoteBytes: parsedNoteMaxBytes }
         : {}),
@@ -1636,6 +1637,7 @@ export async function startNodeServer(): Promise<void> {
           clock,
           idGenerator,
           realtimeHub: writeRealtimeHub,
+          authzEvaluator,
           ...embeddedWorkerRetryOptions,
           ...(embeddedOutboxDispatcher
             ? { outboxDispatcher: embeddedOutboxDispatcher }
