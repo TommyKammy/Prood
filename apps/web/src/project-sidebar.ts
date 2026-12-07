@@ -347,15 +347,17 @@ export function renderProjectSidebar(
     let dragStartX = 0;
     let dragStartWidth = width;
     let pointerId: number | null = null;
-    const removeMoveListener = () => {
+    const detachWindowListeners = () => {
       if (typeof window !== "undefined") {
         window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", finish);
+        window.removeEventListener("pointercancel", finish);
       }
     };
     const finish = () => {
       if (pointerId === null) return;
       pointerId = null;
-      removeMoveListener();
+      detachWindowListeners();
       opts.onSidebarWidthCommit?.(width);
     };
     const onMove = (event: Event) => {
@@ -377,10 +379,10 @@ export function renderProjectSidebar(
         // Pointer capture is optional; window listeners still track the drag.
       }
       if (typeof window !== "undefined") {
-        window.removeEventListener("pointermove", onMove);
+        detachWindowListeners();
         window.addEventListener("pointermove", onMove, { passive: false });
-        window.addEventListener("pointerup", finish, { once: true });
-        window.addEventListener("pointercancel", finish, { once: true });
+        window.addEventListener("pointerup", finish);
+        window.addEventListener("pointercancel", finish);
       }
     });
     handle.addEventListener("lostpointercapture", finish);

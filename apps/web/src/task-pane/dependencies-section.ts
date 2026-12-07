@@ -17,6 +17,7 @@ export class TaskPaneDependenciesSection {
   private depsSeq = 0;
   private depError = "";
   private addingDep = false;
+  private removingDepIds = new Set<TaskDependencyId>();
 
   constructor(private readonly host: TaskPaneSectionHost) {}
 
@@ -100,6 +101,7 @@ export class TaskPaneDependenciesSection {
             ? el("button", {
                 type: "button",
                 cls: "prood-btn-secondary prood-btn-compact",
+                disabled: this.removingDepIds.has(dep.id),
                 attrs: {
                   "data-task-pane-dep-remove": dep.id,
                   "aria-label": t("taskPane.removeDependency"),
@@ -211,15 +213,33 @@ export class TaskPaneDependenciesSection {
   private async handleRemoveDependency(
     dependencyId: TaskDependencyId,
   ): Promise<void> {
-    if (!this.host.canWrite() || this.host.isDeleted()) return;
-    this.depError = "";
-    const res = await deleteTaskDependency(this.host.opts.taskId, dependencyId);
-    if (this.host.isDestroyed()) return;
-    if (!res.ok) {
-      this.depError = this.host.t("error.generic");
-      this.render();
+    if (
+      !this.host.canWrite() ||
+      this.host.isDeleted() ||
+      this.removingDepIds.has(dependencyId)
+    ) {
       return;
     }
-    await this.load();
+    this.removingDepIds.add(dependencyId);
+    this.depError = "";
+    this.render();
+    try {
+      const res = await deleteTaskDependency(this.host.opts.taskId, dependencyId);
+      this.removingDepIds.delete(dependencyId);
+      if (this.host.isDestroyed()) return;
+      if (!res.ok) {
+        this.depError = this.host.t("error.generic");
+        this.render();
+        return;
+      }
+      await this.load();
+    } finally {
+      if (
+        this.removingDepIds.delete(dependencyId) &&
+        !this.host.isDestroyed()
+      ) {
+        this.render();
+      }
+    }
   }
 }

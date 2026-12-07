@@ -342,6 +342,7 @@ export const viewsEnMessages = {
   "filter.assigneeAll": "All assignees",
   "filter.assigneeMe": "Me",
   "filter.assigneeUnassigned": "Unassigned",
+  "filter.createdBy": "Created by",
   "filter.dueBucket": "Due",
   "filter.dueAll": "All due dates",
   "filter.due.overdue": "Overdue",

@@ -271,7 +271,7 @@ export class TaskPaneCommentsSection {
       });
       editInput.addEventListener("keydown", (event) => {
         const keyboard = event as KeyboardEvent;
-        if (keyboard.key === "Escape") {
+        if (keyboard.key === "Escape" && !isImeComposing(keyboard)) {
           event.preventDefault();
           this.clearActionPanels();
           this.renderActionsHost();

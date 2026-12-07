@@ -1,4 +1,5 @@
 import type { AttachmentDto } from "@prood/contracts";
+import type { AttachmentId } from "@prood/domain";
 import { el } from "../dom.js";
 import {
   deleteAttachment,
@@ -13,6 +14,7 @@ export class TaskPaneAttachmentsSection {
   private attachmentsLoaded = false;
   private attachmentsSeq = 0;
   private uploadingAttachment = false;
+  private deletingAttachmentIds = new Set<AttachmentId>();
   private attachmentNotice = "";
   private attachmentError = "";
 
@@ -142,6 +144,7 @@ export class TaskPaneAttachmentsSection {
           ? el("button", {
               type: "button",
               cls: "prood-btn-danger prood-btn-compact",
+              disabled: this.deletingAttachmentIds.has(attachment.id),
               attrs: { "data-attachment-delete": attachment.id },
               text: t("taskPane.attachmentDelete"),
               on: { click: () => void this.handleAttachmentDelete(attachment) },
@@ -231,26 +234,44 @@ export class TaskPaneAttachmentsSection {
   }
 
   private async handleAttachmentDelete(attachment: AttachmentDto): Promise<void> {
-    if (!this.host.canWrite() || this.host.isDeleted()) return;
-    this.attachmentError = "";
-    this.attachmentNotice = "";
-    const res = await deleteAttachment(
-      attachment.id,
-      attachment.version,
-      idempotencyKey(),
-    );
-    if (this.host.isDestroyed()) return;
-    if (!res.ok) {
-      this.attachmentError = this.host.t("taskPane.attachmentError");
-      this.render();
+    if (
+      !this.host.canWrite() ||
+      this.host.isDeleted() ||
+      this.deletingAttachmentIds.has(attachment.id)
+    ) {
       return;
     }
-    this.attachmentsSeq += 1;
-    this.attachmentNotice = this.host.t("taskPane.attachmentDeleted");
-    this.attachments = this.attachments.filter(
-      (item) => item.id !== attachment.id,
-    );
+    this.deletingAttachmentIds.add(attachment.id);
+    this.attachmentError = "";
+    this.attachmentNotice = "";
     this.render();
-    void this.load();
+    try {
+      const res = await deleteAttachment(
+        attachment.id,
+        attachment.version,
+        idempotencyKey(),
+      );
+      this.deletingAttachmentIds.delete(attachment.id);
+      if (this.host.isDestroyed()) return;
+      if (!res.ok) {
+        this.attachmentError = this.host.t("taskPane.attachmentError");
+        this.render();
+        return;
+      }
+      this.attachmentsSeq += 1;
+      this.attachmentNotice = this.host.t("taskPane.attachmentDeleted");
+      this.attachments = this.attachments.filter(
+        (item) => item.id !== attachment.id,
+      );
+      this.render();
+      void this.load();
+    } finally {
+      if (
+        this.deletingAttachmentIds.delete(attachment.id) &&
+        !this.host.isDestroyed()
+      ) {
+        this.render();
+      }
+    }
   }
 }

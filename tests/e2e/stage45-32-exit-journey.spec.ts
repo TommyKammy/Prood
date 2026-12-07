@@ -308,7 +308,7 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   // 5. Role downgrade (UI-01): member starts dirty edit, admin demotes member to viewer -> UI transitions read-only safely
   await memberPage.locator("[data-workspace-select]").selectOption(workspaceId);
   await memberPage.locator(`[data-project-id="${devProject.id}"]`).click();
-  await memberPage.locator(`[data-task-row="${task2Id}"]`).click();
+  await memberPage.locator(`[data-task-row="${task2Id}"] th[scope="row"]`).click();
   const memberPane = memberPage.locator("aside[data-task-pane]");
   await memberPane.locator("[data-task-pane-title]").waitFor();
   await expect(memberPane.locator("[data-task-pane-save]")).toBeVisible();

@@ -35,16 +35,23 @@ export class WorkspaceRealtimeBridge {
   private rtMod: typeof import("../realtime.js") | null = null;
   private realtimeLoadPromise: Promise<void> | null = null;
   private pendingRtEvents: RealtimeChangeEventDto[] | null = null;
+  private activeSessionKey: string | null = null;
 
   constructor(callbacks: WorkspaceRealtimeBridgeCallbacks) {
     this.callbacks = callbacks;
   }
 
-  sync(wsId: WorkspaceId | null): void {
+  sync(wsId: WorkspaceId | null, userId?: string | null): void {
     if (!wsId) {
+      this.activeSessionKey = null;
       this.realtime?.close();
       return;
     }
+    const nextKey = `${userId ?? ""}:${wsId}`;
+    if (this.activeSessionKey !== null && this.activeSessionKey !== nextKey) {
+      this.realtime?.close();
+    }
+    this.activeSessionKey = nextKey;
     if (this.realtime) {
       this.realtime.connect(wsId);
       return;
@@ -80,6 +87,7 @@ export class WorkspaceRealtimeBridge {
   }
 
   close(): void {
+    this.activeSessionKey = null;
     this.realtime?.close();
   }
 

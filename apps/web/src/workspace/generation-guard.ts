@@ -16,7 +16,8 @@ export type WorkspaceOperationKey =
   | "viewTabsLoad"
   | "viewLayoutSave"
   | "taskPane"
-  | "noteNavigation";
+  | "noteNavigation"
+  | "routeNavigation";
 
 export interface AuthoritySnapshot {
   readonly userId: string;
@@ -94,6 +95,7 @@ export class WorkspaceGenerationGuard {
     viewLayoutSave: 0,
     taskPane: 0,
     noteNavigation: 0,
+    routeNavigation: 0,
   };
 
   begin(

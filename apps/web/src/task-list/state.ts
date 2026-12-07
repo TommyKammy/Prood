@@ -1,0 +1,362 @@
+import type {
+  ProjectDto,
+  ProjectMemberDto,
+  ProjectSectionDto,
+  ProjectViewLayoutDto,
+  TaskDto,
+} from "@prood/contracts";
+import type { SectionId, StatusId, TaskPublicId } from "@prood/domain";
+import type { TaskFilterState } from "../api.js";
+import { el } from "../dom.js";
+import type { I18nInstance, MessageKey } from "../i18n/messages.js";
+
+export interface TaskListViewOptions {
+  project: ProjectDto;
+  tasks: TaskDto[];
+  i18n: I18nInstance;
+  draftTitle: string;
+  draftStatusId: StatusId | "";
+  creating: boolean;
+  createError: string;
+  createNotice: string;
+  loadError: string;
+  highlightedTaskId: TaskPublicId | null;
+  filters?: TaskFilterState;
+  asOfDate?: string;
+  workspaceTimezone?: string | null;
+  selectedTaskId?: TaskPublicId | null;
+  sections?: ProjectSectionDto[];
+  sectionsLoadError?: string;
+  layout?: ProjectViewLayoutDto;
+  onLayoutChange?: (layout: ProjectViewLayoutDto) => void;
+  onVisibleTaskIdsChange?: (ids: TaskPublicId[]) => void;
+  onRefresh?: () => void;
+  onSubmitCreateInSection?: (
+    title: string,
+    statusId: StatusId | null | undefined,
+    sectionId: SectionId | null | undefined,
+  ) => Promise<boolean> | boolean | void;
+  onOpenShortcuts?: () => void;
+  onDraftChange: (title: string, statusId: StatusId | "") => void;
+  onSubmitCreate: (title: string, statusId: StatusId | null) => void;
+  onFiltersChange?: (filters: TaskFilterState) => void;
+  onResetFilters?: () => void;
+  onSelectTask?: (taskId: TaskPublicId) => void;
+}
+
+export interface ListViewLocalState {
+  generation: number;
+  projectId: string;
+  role: ProjectDto["myRole"];
+  selectedTaskIds: Set<TaskPublicId>;
+  collapsedGroups: Set<string>;
+  collapsedParents: Set<TaskPublicId>;
+  expandedParents: Set<TaskPublicId>;
+  editingTitleTaskId: TaskPublicId | null;
+  editingStatusTaskId: TaskPublicId | null;
+  editingAssigneeTaskId: TaskPublicId | null;
+  editingDueTaskId: TaskPublicId | null;
+  addingSubtaskFor: TaskPublicId | null;
+  renamingSectionId: SectionId | null;
+  deletingSectionId: SectionId | null;
+  deleteFallbackSectionId: SectionId | "";
+  addSectionOpen: boolean;
+  columnsMenuOpen: boolean;
+  columnsMenuCleanup: (() => void) | null;
+  bulkConfirmDelete: boolean;
+  errorText: string;
+  mutationQueue: Promise<void>;
+  pendingMutations: number;
+  latestTaskVersions: Map<TaskPublicId, number>;
+  latestSectionVersions: Map<SectionId, number>;
+  subtaskDrafts: Map<TaskPublicId, string>;
+  sectionQuickDrafts: Map<string, string>;
+  titleDrafts: Map<TaskPublicId, string>;
+  sectionRenameDrafts: Map<SectionId, string>;
+  addSectionDraft: string;
+  rerenderLatest: (() => void) | null;
+}
+
+export type RunListMutation = (
+  action: () => Promise<{ ok: boolean; messageKey?: string; data?: unknown }>,
+  refreshAfter?: boolean,
+) => Promise<boolean>;
+
+let activeListState: ListViewLocalState | null = null;
+let listGenerationCounter = 0;
+
+/**
+ * Resets module-scoped task-list drafts, selection, and pending mutation generation.
+ * Called on workspace/user/authority transitions to prevent stale callbacks from firing.
+ */
+export function resetTaskListState(): void {
+  if (activeListState) {
+    activeListState.columnsMenuCleanup?.();
+    activeListState.columnsMenuCleanup = null;
+    activeListState.rerenderLatest = null;
+  }
+  listGenerationCounter += 1;
+  activeListState = null;
+}
+
+/** Returns whether `state` still owns the active project/role generation. */
+export function isListStateCurrent(state: ListViewLocalState): boolean {
+  return (
+    activeListState === state &&
+    activeListState.generation === state.generation
+  );
+}
+
+/** Retrieves or creates the module-scoped UI state for the current project & role. */
+export function getListState(
+  project: ProjectDto,
+  tasks: readonly TaskDto[],
+): ListViewLocalState {
+  const transitionedToViewer =
+    activeListState !== null &&
+    activeListState.role !== "viewer" &&
+    project.myRole === "viewer";
+  if (
+    !activeListState ||
+    activeListState.projectId !== project.id ||
+    transitionedToViewer
+  ) {
+    activeListState?.columnsMenuCleanup?.();
+    listGenerationCounter += 1;
+    activeListState = {
+      generation: listGenerationCounter,
+      projectId: project.id,
+      role: project.myRole,
+      selectedTaskIds: new Set(),
+      collapsedGroups: new Set(),
+      collapsedParents: new Set(),
+      expandedParents: new Set(),
+      editingTitleTaskId: null,
+      editingStatusTaskId: null,
+      editingAssigneeTaskId: null,
+      editingDueTaskId: null,
+      addingSubtaskFor: null,
+      renamingSectionId: null,
+      deletingSectionId: null,
+      deleteFallbackSectionId: "",
+      addSectionOpen: false,
+      columnsMenuOpen: false,
+      columnsMenuCleanup: null,
+      bulkConfirmDelete: false,
+      errorText: "",
+      mutationQueue: Promise.resolve(),
+      pendingMutations: 0,
+      latestTaskVersions: new Map(),
+      latestSectionVersions: new Map(),
+      subtaskDrafts: new Map(),
+      sectionQuickDrafts: new Map(),
+      titleDrafts: new Map(),
+      sectionRenameDrafts: new Map(),
+      addSectionDraft: "",
+      rerenderLatest: null,
+    };
+  } else {
+    activeListState.role = project.myRole;
+  }
+
+  const taskIdSet = new Set(tasks.map((task) => task.id));
+  for (const id of [...activeListState.selectedTaskIds]) {
+    if (!taskIdSet.has(id)) {
+      activeListState.selectedTaskIds.delete(id);
+    }
+  }
+  for (const id of [...activeListState.titleDrafts.keys()]) {
+    if (!taskIdSet.has(id)) {
+      activeListState.titleDrafts.delete(id);
+    }
+  }
+  for (const id of [...activeListState.latestTaskVersions.keys()]) {
+    if (!taskIdSet.has(id)) {
+      activeListState.latestTaskVersions.delete(id);
+    }
+  }
+  for (const task of tasks) {
+    activeListState.latestTaskVersions.set(
+      task.id,
+      Math.max(activeListState.latestTaskVersions.get(task.id) ?? 0, task.version),
+    );
+  }
+  if (project.myRole === "viewer") {
+    activeListState.selectedTaskIds.clear();
+    activeListState.editingTitleTaskId = null;
+    activeListState.editingStatusTaskId = null;
+    activeListState.editingAssigneeTaskId = null;
+    activeListState.editingDueTaskId = null;
+    activeListState.addingSubtaskFor = null;
+    activeListState.renamingSectionId = null;
+    activeListState.deletingSectionId = null;
+    activeListState.deleteFallbackSectionId = "";
+    activeListState.addSectionOpen = false;
+    activeListState.bulkConfirmDelete = false;
+    activeListState.errorText = "";
+    activeListState.subtaskDrafts.clear();
+    activeListState.sectionQuickDrafts.clear();
+    activeListState.titleDrafts.clear();
+    activeListState.sectionRenameDrafts.clear();
+    activeListState.addSectionDraft = "";
+  }
+  return activeListState;
+}
+
+export function clearEditModes(state: ListViewLocalState): void {
+  if (state.editingTitleTaskId) {
+    state.titleDrafts.delete(state.editingTitleTaskId);
+  }
+  state.editingTitleTaskId = null;
+  state.editingStatusTaskId = null;
+  state.editingAssigneeTaskId = null;
+  state.editingDueTaskId = null;
+}
+
+export function advanceMutationVersions(
+  state: ListViewLocalState,
+  data: unknown,
+): void {
+  if (!data || typeof data !== "object") return;
+  const payload = data as {
+    task?: { id?: TaskPublicId; version?: number };
+    tasks?: Array<{ id?: TaskPublicId; version?: number }>;
+    section?: { id?: SectionId; version?: number };
+  };
+  if (payload.task?.id && typeof payload.task.version === "number") {
+    state.latestTaskVersions.set(
+      payload.task.id,
+      Math.max(
+        state.latestTaskVersions.get(payload.task.id) ?? 0,
+        payload.task.version,
+      ),
+    );
+  }
+  if (Array.isArray(payload.tasks)) {
+    for (const item of payload.tasks) {
+      if (item?.id && typeof item.version === "number") {
+        state.latestTaskVersions.set(
+          item.id,
+          Math.max(state.latestTaskVersions.get(item.id) ?? 0, item.version),
+        );
+      }
+    }
+  }
+  if (payload.section?.id && typeof payload.section.version === "number") {
+    state.latestSectionVersions.set(
+      payload.section.id,
+      Math.max(
+        state.latestSectionVersions.get(payload.section.id) ?? 0,
+        payload.section.version,
+      ),
+    );
+  }
+}
+
+export function makeSvgIcon(pathD: string): SVGElement | null {
+  if (typeof document === "undefined") return null;
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.6");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", pathD);
+  svg.appendChild(path);
+  return svg;
+}
+
+export function appendAssigneeOptions(
+  select: HTMLSelectElement,
+  members: ProjectMemberDto[],
+  selected: string,
+  t: I18nInstance["t"],
+): void {
+  const options: HTMLOptionElement[] = [
+    el("option", {
+      val: "",
+      text: t("filter.assigneeAll"),
+      selected: selected === "",
+    }),
+    el("option", {
+      val: "me",
+      text: t("filter.assigneeMe"),
+      selected: selected === "me",
+    }),
+    el("option", {
+      val: "unassigned",
+      text: t("filter.assigneeUnassigned"),
+      selected: selected === "unassigned",
+    }),
+  ];
+  for (const member of members) {
+    options.push(
+      el("option", {
+        val: member.userId,
+        text: `${member.displayName} (${member.email})`,
+        selected: selected === member.userId,
+      }),
+    );
+  }
+  if (
+    selected !== "" &&
+    selected !== "me" &&
+    selected !== "unassigned" &&
+    !members.some((member) => member.userId === selected)
+  ) {
+    const label = selected.includes(",")
+      ? selected
+          .split(",")
+          .map((token) => {
+            if (token === "me") return t("filter.assigneeMe");
+            if (token === "unassigned") return t("filter.assigneeUnassigned");
+            const member = members.find((item) => item.userId === token);
+            return member ? `${member.displayName} (${member.email})` : token;
+          })
+          .join(", ")
+      : selected;
+    options.push(el("option", { val: selected, text: label, selected: true }));
+  }
+  select.replaceChildren(...options);
+  select.value = selected;
+}
+
+export function approvalBadge(
+  task: TaskDto,
+  t: I18nInstance["t"],
+): HTMLElement | null {
+  const status = task.approvalStatus;
+  if (!status || status === "cancelled") return null;
+  const key: MessageKey =
+    status === "pending"
+      ? "approval.badge.pending"
+      : status === "approved"
+        ? "approval.badge.approved"
+        : status === "expired"
+          ? "approval.badge.expired"
+          : "approval.badge.rejected";
+  return el("span", {
+    cls: `prood-approval-badge is-${status}`,
+    attrs: { "data-approval-badge": status },
+    text: t(key),
+  });
+}
+
+/** Schedules focus on a freshly rendered inline input or select once mounted. */
+export function scheduleFocus(target: HTMLElement): void {
+  if (typeof queueMicrotask === "function") {
+    queueMicrotask(() => {
+      if (target.isConnected) {
+        target.focus();
+      }
+    });
+  } else if (target.isConnected) {
+    target.focus();
+  }
+}
