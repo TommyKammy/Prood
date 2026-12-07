@@ -987,47 +987,67 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const role = await resolveActorProjectRole(repos, actor.userId, project);
-        const restoreReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
-          resourceType: "project",
-          resourceId: project.id,
-          resourceVersion: project.version,
-          action: "read",
-          legacyAllowed: canReadProject(role) && role !== null,
-        });
-        if (!restoreReadAuthz.allowed || role === null) {
-          await appendOutbox(repos, {
-            workspaceId: project.workspaceId,
-            projectId: project.id,
-            eventType: "project.restore.denied",
-            action: "project.restore",
-            outcome: "denied",
+        if (project.deletedAt === null) {
+          const restoreReadAuthz = await evaluateProjectAuthz(
+            repos,
             actor,
-            targetType: "project",
-            targetId: project.id,
-            reasonCode: restoreReadAuthz.deniedByDualEnforcement
-              ? "ACCESSKIT_DUAL_DENY"
-              : "FORBIDDEN",
-            payload: {
-              projectId: project.id,
-              ...(restoreReadAuthz.deniedByDualEnforcement
-                ? {
-                    accessKitReasonCode: restoreReadAuthz.reasonCode,
-                    policyRevision: restoreReadAuthz.policyRevision,
-                  }
-                : {}),
+            project,
+            {
+              resourceType: "project",
+              resourceId: project.id,
+              resourceVersion: project.version,
+              action: "read",
+              legacyAllowed: canReadProject(role) && role !== null,
             },
-          });
+          );
+          if (!restoreReadAuthz.allowed || role === null) {
+            await appendOutbox(repos, {
+              workspaceId: project.workspaceId,
+              projectId: project.id,
+              eventType: "project.restore.denied",
+              action: "project.restore",
+              outcome: "denied",
+              actor,
+              targetType: "project",
+              targetId: project.id,
+              reasonCode: restoreReadAuthz.deniedByDualEnforcement
+                ? "ACCESSKIT_DUAL_DENY"
+                : "FORBIDDEN",
+              payload: {
+                projectId: project.id,
+                ...(restoreReadAuthz.deniedByDualEnforcement
+                  ? {
+                      accessKitReasonCode: restoreReadAuthz.reasonCode,
+                      policyRevision: restoreReadAuthz.policyRevision,
+                    }
+                  : {}),
+              },
+            });
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+        } else if (
+          !canReadProject(role) ||
+          role === null ||
+          !canManageProject(role)
+        ) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        const restoreAdminAuthz = await evaluateProjectAuthz(repos, actor, project, {
-          resourceType: "project",
-          resourceId: project.id,
-          resourceVersion: project.version,
-          action: "admin",
-          legacyAllowed: canManageProject(role),
-        });
+        const adminTarget =
+          project.deletedAt !== null ? { ...project, deletedAt: null } : project;
+        const restoreAdminAuthz = await evaluateProjectAuthz(
+          repos,
+          actor,
+          adminTarget,
+          {
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "admin",
+            legacyAllowed: canManageProject(role),
+          },
+        );
         if (!restoreAdminAuthz.allowed) {
-          if (project.deletedAt !== null) {
+          if (project.deletedAt !== null && !canManageProject(role)) {
             return fail(404, "NOT_FOUND", "error.notFound");
           }
           await appendOutbox(repos, {

@@ -181,6 +181,7 @@ export function createCsvUseCases(
     rebalanceSiblingsInOwnTx,
     resolveReadableProjectRefInTx,
     buildProjectTaskListInTx,
+    evaluateProjectAuthz,
   } = runtime;
 
   async function startCsvExport(
@@ -211,7 +212,7 @@ export function createCsvUseCases(
         repos,
         actor,
         projectRef,
-        options,
+        { ...options, resourceType: "task", action: "export" },
       );
       if (!resolved.found) {
         if (resolved.deniedProject && actor.userId !== null) {
@@ -224,8 +225,13 @@ export function createCsvUseCases(
             actor,
             targetType: "project",
             targetId: resolved.deniedProject.id,
-            reasonCode: "FORBIDDEN",
-            payload: { stage: "start" },
+            reasonCode: resolved.dualDenyInfo
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
+            payload: {
+              stage: "start",
+              ...(resolved.dualDenyInfo ?? {}),
+            },
           });
         }
         return resolved.failure;
@@ -308,7 +314,7 @@ export function createCsvUseCases(
           repos,
           actor,
           projectRef,
-          options,
+          { ...options, resourceType: "task", action: "export" },
         );
       if (!resolved.found) {
         if (resolved.deniedProject && actor.userId !== null) {
@@ -329,8 +335,13 @@ export function createCsvUseCases(
               actor,
               targetType: "csv_export",
               targetId: deniedJob.id,
-              reasonCode: "FORBIDDEN",
-              payload: { stage: "generate" },
+              reasonCode: resolved.dualDenyInfo
+                ? "ACCESSKIT_DUAL_DENY"
+                : "FORBIDDEN",
+              payload: {
+                stage: "generate",
+                ...(resolved.dualDenyInfo ?? {}),
+              },
             });
             return fail(403, "FORBIDDEN", "error.forbidden");
           }
@@ -497,7 +508,7 @@ export function createCsvUseCases(
         repos,
         actor,
         projectRef,
-        options,
+        { ...options, resourceType: "task", action: "export" },
       );
       if (!resolved.found) {
         if (resolved.deniedProject && actor.userId !== null) {
@@ -518,8 +529,13 @@ export function createCsvUseCases(
               actor,
               targetType: "csv_export",
               targetId: deniedJob.id,
-              reasonCode: "FORBIDDEN",
-              payload: { stage: "deliver" },
+              reasonCode: resolved.dualDenyInfo
+                ? "ACCESSKIT_DUAL_DENY"
+                : "FORBIDDEN",
+              payload: {
+                stage: "deliver",
+                ...(resolved.dualDenyInfo ?? {}),
+              },
             });
             return fail(403, "FORBIDDEN", "error.forbidden");
           }
@@ -701,7 +717,19 @@ export function createCsvUseCases(
           if (project.deletedAt !== null) {
             return fail(404, "NOT_FOUND", "error.notFound");
           }
-          if (!canWriteProjectTasks(role)) {
+          const csvImportWriteAuthz = await evaluateProjectAuthz(
+            repos,
+            actor,
+            project,
+            {
+              resourceType: "task",
+              resourceId: project.id,
+              resourceVersion: project.version,
+              action: "write",
+              legacyAllowed: canWriteProjectTasks(role),
+            },
+          );
+          if (!csvImportWriteAuthz.allowed) {
             await appendOutbox(repos, {
               workspaceId: project.workspaceId,
               projectId: project.id,
@@ -711,8 +739,18 @@ export function createCsvUseCases(
               actor,
               targetType: "project",
               targetId: project.id,
-              reasonCode: "FORBIDDEN",
-              payload: { rowCount: parsed.rows.length },
+              reasonCode: csvImportWriteAuthz.deniedByDualEnforcement
+                ? "ACCESSKIT_DUAL_DENY"
+                : "FORBIDDEN",
+              payload: {
+                rowCount: parsed.rows.length,
+                ...(csvImportWriteAuthz.deniedByDualEnforcement
+                  ? {
+                      accessKitReasonCode: csvImportWriteAuthz.reasonCode,
+                      policyRevision: csvImportWriteAuthz.policyRevision,
+                    }
+                  : {}),
+              },
             });
             return fail(403, "FORBIDDEN", "error.forbidden");
           }

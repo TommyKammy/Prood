@@ -24,6 +24,7 @@ import {
   type ProjectResponse,
   type ScheduledJobResponse,
   type SearchNotesResponse,
+  type StartCsvExportResponse,
   type TaskListResponse,
   type TaskResponse,
   type TaskSearchResponse,
@@ -946,6 +947,125 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     expect(projectDeleteAudit).toBeDefined();
     expect(projectDeleteAudit?.outcome).toBe("denied");
     expect(projectDeleteAudit?.payload_json).toContain("MANDATORY_DENY");
+
+    // Baseline Dual preserves restoring soft-deleted projects for admins while keeping deleted projects unreadable
+    activeDenies = [];
+    const softDelPrjRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "Restore Deleted Target", visibility: "workspace", kind: "general" },
+    );
+    expect(softDelPrjRes.status).toBe(201);
+    const softDelId = softDelPrjRes.data.project.id;
+
+    const delOk = await httpJson<{ deletedProjectId: string }>(
+      h.app,
+      admin.jar,
+      "DELETE",
+      `/api/v1/projects/${softDelId}`,
+    );
+    expect(delOk.status).toBe(200);
+
+    const readDeleted = await httpJson<ApiErrorResponse>(
+      h.app,
+      admin.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/projects/${softDelId}`,
+    );
+    expect(readDeleted.status).toBe(404);
+
+    const restoreDeletedOk = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${softDelId}/restore`,
+      {},
+    );
+    expect(restoreDeletedOk.status).toBe(200);
+    expect(restoreDeletedOk.data.project.deletedAt).toBeNull();
+
+    // CSV export Dual enforcement: deny task:export blocks start, pre-tokenized generate, and pre-generated download
+    const startedExport = await httpJson<StartCsvExportResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/csv-exports`,
+      { format: "csv" },
+    );
+    expect(startedExport.status).toBe(201);
+    const exportId = startedExport.data.exportJob.id;
+    const downloadToken = startedExport.data.downloadToken;
+
+    const denyTaskExport: Rule[] = [
+      {
+        id: "deny_task_export_freeze",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "export",
+        subjectType: "task",
+        conditions: [],
+      },
+    ];
+    activeDenies = denyTaskExport;
+
+    const exportStartDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/csv-exports`,
+      { format: "csv" },
+    );
+    expect(exportStartDenied.status).toBe(404);
+
+    const exportGenerateDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/csv-exports/${exportId}/generate`,
+      { downloadToken },
+    );
+    expect(exportGenerateDenied.status).toBe(403);
+
+    activeDenies = [];
+    const exportGenerateOk = await httpJson<unknown>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/csv-exports/${exportId}/generate`,
+      { downloadToken },
+    );
+    expect(exportGenerateOk.status).toBe(200);
+
+    activeDenies = denyTaskExport;
+    const exportDownloadDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/csv-exports/${exportId}/download`,
+      { downloadToken },
+    );
+    expect(exportDownloadDenied.status).toBe(403);
+
+    const csvOutboxDenied = await h.db.kysely
+      .selectFrom("outbox_events")
+      .select(["action", "reason_code", "target_id"])
+      .where("workspace_id", "=", wsId)
+      .where("event_type", "=", "csv_export.denied")
+      .where("reason_code", "=", "ACCESSKIT_DUAL_DENY")
+      .execute();
+    expect(csvOutboxDenied.some((ev) => ev.action === "csv_export.start")).toBe(true);
+    expect(
+      csvOutboxDenied.some(
+        (ev) => ev.action === "csv_export.generate" && ev.target_id === exportId,
+      ),
+    ).toBe(true);
+    expect(
+      csvOutboxDenied.some(
+        (ev) => ev.action === "csv_export.deliver" && ev.target_id === exportId,
+      ),
+    ).toBe(true);
   });
 
   it("refills paginated note search results past denied higher-ranked notes (Codex P2)", async () => {
