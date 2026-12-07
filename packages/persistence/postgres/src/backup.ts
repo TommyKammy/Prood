@@ -783,11 +783,22 @@ export async function importPostgresSchemaSnapshot(options: {
           column_name: string;
           seq_name: string;
         }>(
-          `SELECT column_name, pg_get_serial_sequence($1, column_name) AS seq_name
-           FROM information_schema.columns
-           WHERE table_schema = $2
-             AND table_name = $3
-             AND pg_get_serial_sequence($1, column_name) IS NOT NULL`,
+          `WITH cols AS MATERIALIZED (
+             SELECT a.attname AS column_name
+             FROM pg_catalog.pg_attribute a
+             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = $2
+               AND c.relname = $3
+               AND a.attnum > 0
+               AND NOT a.attisdropped
+           )
+           SELECT column_name, seq_name
+           FROM (
+             SELECT column_name, pg_catalog.pg_get_serial_sequence($1, column_name) AS seq_name
+             FROM cols
+           ) s
+           WHERE seq_name IS NOT NULL`,
           [qualifiedTable, schema, table],
         );
         for (const seqCol of seqColumns.rows) {
