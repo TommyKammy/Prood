@@ -1151,7 +1151,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
     expect(okBody.tasks[1]?.taskKind).toBe("milestone");
   });
 
-  it("upgrades cleanly v37 -> v38 and preserves task_recurrences and csv_export_jobs across backup/restore", async () => {
+  it("upgrades cleanly v37 -> v38 and preserves task_recurrences, task_recurrence_runs, and csv_export_jobs across backup/restore", async () => {
     const driver = targetDriver();
     const idGen = createSystemIdGenerator();
     const now = "2026-12-07T02:00:00.000Z";
@@ -1166,7 +1166,10 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
       const wksId = idGen.next("wks");
       const prjId = idGen.next("prj");
       const tskId = idGen.next("tsk");
+      const spawnedTskId = idGen.next("tsk");
       const rcrId = idGen.next("rcr");
+      const runId = idGen.next("rcr");
+      const slotKey = "2026-12-10";
       const cexId = idGen.next("cex");
 
       await db.uow.run(async (repos) => {
@@ -1222,6 +1225,35 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
           enabled: true,
           createdAt: now,
         });
+        await repos.tasks.create({
+          id: spawnedTskId,
+          workspaceId: wksId,
+          projectId: prjId,
+          parentTaskId: null,
+          sectionId: null,
+          title: "Spawned Recurrence Task",
+          description: "",
+          statusId: null,
+          assigneeId: null,
+          startOn: null,
+          dueOn: "2026-12-17",
+          position: 2000,
+          taskKind: "task",
+          progress: 0,
+          sortOrder: "a1",
+          createdBy: null,
+          createdAt: now,
+        });
+        await repos.taskRecurrences.recordRun({
+          id: runId,
+          recurrenceId: rcrId,
+          workspaceId: wksId,
+          projectId: prjId,
+          slotKey,
+          sourceTaskId: tskId,
+          spawnedTaskId: spawnedTskId,
+          createdAt: now,
+        });
         await repos.csvExportJobs.create({
           id: cexId,
           workspaceId: wksId,
@@ -1234,7 +1266,7 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
         });
       });
 
-      return { tskId, cexId };
+      return { tskId, spawnedTskId, rcrId, slotKey, cexId };
     }
 
     if (driver === "sqlite") {
@@ -1269,6 +1301,13 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
           expect(
             (await repos.taskRecurrences.findByTaskId(seeded.tskId))?.frequency,
           ).toBe("weekly");
+          const restoredRun = await repos.taskRecurrences.findRunBySlot(
+            seeded.rcrId,
+            seeded.slotKey,
+          );
+          expect(restoredRun).not.toBeNull();
+          expect(restoredRun?.sourceTaskId).toBe(seeded.tskId);
+          expect(restoredRun?.spawnedTaskId).toBe(seeded.spawnedTskId);
           expect(
             (await repos.csvExportJobs.findById(seeded.cexId))?.status,
           ).toBe("pending");
@@ -1319,6 +1358,13 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
           expect(
             (await repos.taskRecurrences.findByTaskId(seeded.tskId))?.frequency,
           ).toBe("weekly");
+          const restoredRun = await repos.taskRecurrences.findRunBySlot(
+            seeded.rcrId,
+            seeded.slotKey,
+          );
+          expect(restoredRun).not.toBeNull();
+          expect(restoredRun?.sourceTaskId).toBe(seeded.tskId);
+          expect(restoredRun?.spawnedTaskId).toBe(seeded.spawnedTskId);
           expect(
             (await repos.csvExportJobs.findById(seeded.cexId))?.status,
           ).toBe("pending");
