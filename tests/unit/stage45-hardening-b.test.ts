@@ -956,6 +956,20 @@ describe("Stage 4.5 Hardening-4.5b Frontend", () => {
     expect(host.querySelector<HTMLElement>("[data-list-columns-menu]")?.hidden).toBe(true);
     host.querySelector<HTMLButtonElement>("[data-list-columns-toggle]")!.click();
     expect(host.querySelector<HTMLElement>("[data-list-columns-menu]")?.hidden).toBe(false);
+    const colDialog = doc.createElement("dialog");
+    colDialog.setAttribute("open", "");
+    const colDialogBtn = doc.createElement("button");
+    colDialog.appendChild(colDialogBtn);
+    doc.body.appendChild(colDialog);
+    const dlgEsc = new win.KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    }) as unknown as Event;
+    colDialogBtn.dispatchEvent(dlgEsc);
+    expect(dlgEsc.defaultPrevented).toBe(false);
+    expect(host.querySelector<HTMLElement>("[data-list-columns-menu]")?.hidden).toBe(false);
+    colDialog.remove();
     doc.dispatchEvent(
       new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }) as unknown as Event,
     );

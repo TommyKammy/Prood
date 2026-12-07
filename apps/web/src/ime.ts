@@ -65,8 +65,13 @@ export function isEditableEvent(
 const DIALOG_OR_MENU_SELECTOR =
   "dialog, [role='dialog'], [role='menu'], [role='listbox']";
 
-function isDialogOrMenuElement(target: EventTarget | null | undefined): boolean {
-  if (!target || typeof target !== "object") return false;
+function isDialogOrMenuElement(
+  target: EventTarget | null | undefined,
+  exemptRoot?: EventTarget | null,
+): boolean {
+  if (!target || typeof target !== "object" || target === exemptRoot) {
+    return false;
+  }
   const candidate = target as {
     tagName?: unknown;
     getAttribute?: (name: string) => string | null;
@@ -84,21 +89,23 @@ function isDialogOrMenuElement(target: EventTarget | null | undefined): boolean 
     }
   }
   if (typeof candidate.closest === "function") {
-    return candidate.closest(DIALOG_OR_MENU_SELECTOR) !== null;
+    const matched = candidate.closest(DIALOG_OR_MENU_SELECTOR);
+    return matched !== null && matched !== exemptRoot;
   }
   return false;
 }
 
 export function isDialogEvent(
   event: ComposedKeyboardEventLike | null | undefined,
+  exemptRoot?: EventTarget | null,
 ): boolean {
   if (!event) return false;
   if (typeof event.composedPath === "function") {
     for (const node of event.composedPath()) {
-      if (isDialogOrMenuElement(node)) {
+      if (isDialogOrMenuElement(node, exemptRoot)) {
         return true;
       }
     }
   }
-  return isDialogOrMenuElement(event.target);
+  return isDialogOrMenuElement(event.target, exemptRoot);
 }

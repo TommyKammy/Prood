@@ -16,7 +16,7 @@ import {
 } from "@prood/domain";
 import { el } from "../dom.js";
 import type { I18nInstance } from "../i18n/messages.js";
-import { isImeComposing } from "../ime.js";
+import { isDialogEvent, isImeComposing } from "../ime.js";
 import {
   bulkEditProjectTasks,
   loadProjectMembersCached,
@@ -192,7 +192,11 @@ export function buildListToolbar(params: {
         return;
       }
       const kb = event as KeyboardEvent;
-      if (kb.key === "Escape" && !isImeComposing(kb)) {
+      if (
+        kb.key === "Escape" &&
+        !isImeComposing(kb) &&
+        !isDialogEvent(kb, toggleColumnsMenu)
+      ) {
         kb.preventDefault();
         kb.stopPropagation();
         closeColumnsMenu(true);
