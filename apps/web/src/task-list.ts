@@ -799,6 +799,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             change: () => {
               const val = sel.value === "none" ? null : (sel.value as StatusId);
               clearEditModes(state);
+              rerenderContainer();
               void runMutation(() =>
                 updateTask(task.id, {
                   statusId: val,
@@ -815,6 +816,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               }
             },
             blur: () => {
+              if (!sel.isConnected || state.editingStatusTaskId !== task.id) {
+                return;
+              }
               clearEditModes(state);
               rerenderContainer();
             },
@@ -888,6 +892,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           change: () => {
             const val = sel.value === "" ? null : sel.value;
             clearEditModes(state);
+            rerenderContainer();
             void runMutation(() =>
               updateTask(task.id, {
                 assigneeId: val as TaskDto["assigneeId"],
@@ -904,6 +909,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             }
           },
           blur: () => {
+            if (!sel.isConnected || state.editingAssigneeTaskId !== task.id) {
+              return;
+            }
             clearEditModes(state);
             rerenderContainer();
           },
@@ -1005,6 +1013,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           change: () => {
             const val = dateInput.value === "" ? null : dateInput.value;
             clearEditModes(state);
+            rerenderContainer();
             void runMutation(() =>
               updateTask(task.id, {
                 dueOn: val,
@@ -1021,6 +1030,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             }
           },
           blur: () => {
+            if (!dateInput.isConnected || state.editingDueTaskId !== task.id) {
+              return;
+            }
             clearEditModes(state);
             rerenderContainer();
           },
@@ -1078,13 +1090,13 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           committed = true;
           const raw = Number(progressInput.value);
           clearEditModes(state);
+          rerenderContainer();
           if (
             !Number.isInteger(raw) ||
             raw < 0 ||
             raw > 100 ||
             raw === task.progress
           ) {
-            rerenderContainer();
             return;
           }
           void runMutation(() =>
@@ -1119,6 +1131,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               }
             },
             blur: () => {
+              if (!progressInput.isConnected || state.editingProgressTaskId !== task.id) {
+                return;
+              }
               commitProgress();
             },
           },
