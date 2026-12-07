@@ -505,7 +505,9 @@ export function createShellRealtimeController(
         );
       } else if (
         ev.eventType.indexOf("task.") !== 0 &&
-        ev.eventType.indexOf("note.") !== 0
+        ev.eventType.indexOf("note.") !== 0 &&
+        ev.eventType.indexOf("project.section.") !== 0 &&
+        ev.eventType.indexOf("section.") !== 0
       ) {
         if (ev.eventType === "workspace.member.updated") {
           host.refreshSession();

@@ -142,9 +142,11 @@ export class TaskPaneSubtasksSection {
             input.disabled = true;
             button.disabled = true;
             button.textContent = t("taskPane.addingSubtask");
+            const parentSectionId = this.host.getState()?.task.sectionId ?? null;
             void createTask(this.host.getProject().id, {
               title,
               parentTaskId: this.host.opts.taskId,
+              ...(parentSectionId ? { sectionId: parentSectionId } : {}),
             }).then((res) => {
               this.creatingSubtask = false;
               if (this.host.isDestroyed()) return;

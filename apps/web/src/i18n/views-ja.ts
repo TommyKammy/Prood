@@ -332,6 +332,7 @@ export const viewsJaMessages = {
   "filter.assigneeAll": "すべての担当者",
   "filter.assigneeMe": "自分",
   "filter.assigneeUnassigned": "未割り当て",
+  "filter.createdBy": "作成者",
   "filter.dueBucket": "期限",
   "filter.dueAll": "すべての期限",
   "filter.due.overdue": "期限切れ",

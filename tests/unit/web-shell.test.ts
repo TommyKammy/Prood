@@ -1279,7 +1279,21 @@ describe("@prood/web async race regressions", () => {
       doc.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value,
     ).toBe("Unsaved Draft");
 
-    // Pressing Escape on window afterwards closes the TaskPane
+    // Pressing Escape while TaskPane has unsaved draft keeps the pane open (H-7)
+    win.dispatchEvent(
+      new win.KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(doc.querySelector("[data-task-pane]")).not.toBeNull();
+    expect(
+      doc.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value,
+    ).toBe("Unsaved Draft");
+
+    // Discarding the draft clears dirty state, allowing Escape to close the TaskPane
+    doc.querySelector<HTMLButtonElement>("[data-task-pane-discard]")!.click();
     win.dispatchEvent(
       new win.KeyboardEvent("keydown", {
         key: "Escape",

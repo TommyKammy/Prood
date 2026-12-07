@@ -14,7 +14,7 @@ import {
 import { copyTextToClipboard, createCopyControl } from "./clipboard.js";
 import { el, fieldGroup } from "./dom.js";
 import type { MessageKey } from "./i18n/messages.js";
-import { isImeComposing } from "./ime.js";
+import { isDialogEvent, isImeComposing } from "./ime.js";
 import {
   copyTask,
   deleteTask,
@@ -812,6 +812,12 @@ export class TaskPaneController {
     this.moreMenuOpen = true;
     menu.hidden = false;
     trigger.setAttribute("aria-expanded", "true");
+    const getItems = (): HTMLButtonElement[] =>
+      Array.from(
+        menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])'),
+      );
+    const initialItems = getItems();
+    initialItems[0]?.focus();
     if (typeof document !== "undefined") {
       const anchor = trigger.closest(".prood-popover-anchor");
       const onPointerDown = (event: Event) => {
@@ -819,17 +825,50 @@ export class TaskPaneController {
         if (target && anchor?.contains(target)) return;
         this.closeMoreMenu();
       };
+      const onMenuKeyDown = (event: Event) => {
+        const keyboard = event as KeyboardEvent;
+        if (isImeComposing(keyboard)) return;
+        const items = getItems();
+        if (items.length === 0) return;
+        const activeIdx = items.indexOf(
+          document.activeElement as HTMLButtonElement,
+        );
+        if (keyboard.key === "ArrowDown") {
+          keyboard.preventDefault();
+          const nextIdx = activeIdx >= 0 ? (activeIdx + 1) % items.length : 0;
+          items[nextIdx]?.focus();
+        } else if (keyboard.key === "ArrowUp") {
+          keyboard.preventDefault();
+          const nextIdx =
+            activeIdx > 0 ? activeIdx - 1 : items.length - 1;
+          items[nextIdx]?.focus();
+        } else if (keyboard.key === "Home") {
+          keyboard.preventDefault();
+          items[0]?.focus();
+        } else if (keyboard.key === "End") {
+          keyboard.preventDefault();
+          items[items.length - 1]?.focus();
+        } else if (keyboard.key === "Tab") {
+          this.closeMoreMenu(false);
+        }
+      };
       const onKeyDown = (event: Event) => {
         const keyboard = event as KeyboardEvent;
-        if (keyboard.key === "Escape" && !isImeComposing(keyboard)) {
+        if (
+          keyboard.key === "Escape" &&
+          !isImeComposing(keyboard) &&
+          !isDialogEvent(keyboard)
+        ) {
           keyboard.preventDefault();
           keyboard.stopPropagation();
           this.closeMoreMenu(true);
         }
       };
+      menu.addEventListener("keydown", onMenuKeyDown);
       document.addEventListener("pointerdown", onPointerDown);
       document.addEventListener("keydown", onKeyDown, true);
       this.moreMenuCleanup = () => {
+        menu.removeEventListener("keydown", onMenuKeyDown);
         document.removeEventListener("pointerdown", onPointerDown);
         document.removeEventListener("keydown", onKeyDown, true);
       };

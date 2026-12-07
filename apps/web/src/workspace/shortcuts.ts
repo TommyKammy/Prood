@@ -12,12 +12,14 @@ export interface WorkspaceShortcutContext {
   isSpecialRoute: boolean;
   hasActiveWorkspace: boolean;
   hasVisibleTaskPane: boolean;
+  hasUnsavedTaskPane?: boolean;
   hasTaskPane: boolean;
   activeTaskId: TaskPublicId | null;
   getNavigableTasks: () => readonly TaskDto[];
   openSearch: () => void;
   openShortcuts?: () => void;
   closeTaskPane: () => void;
+  onUnsavedTaskPaneEscape?: () => void;
   switchView: (view: ShellView) => void;
   moveTaskSelection: (delta: number) => void;
   openTaskPane: (taskId: TaskPublicId) => void;
@@ -59,7 +61,11 @@ export function handleWorkspaceKeydown(
     ctx.hasVisibleTaskPane
   ) {
     keydown.preventDefault();
-    ctx.closeTaskPane();
+    if (ctx.hasUnsavedTaskPane) {
+      ctx.onUnsavedTaskPaneEscape?.();
+    } else {
+      ctx.closeTaskPane();
+    }
     return;
   }
   if (isEditableEvent(keydown)) return;

@@ -50,9 +50,25 @@ const boardViewState = {
   confirmingDeleteSectionId: null as SectionId | null,
   addSectionOpen: false,
   addSectionDraft: "",
+  busy: false,
   latestBoardElement: null as HTMLElement | null,
   rerenderLatest: null as (() => void) | null,
 };
+
+/** Resets module-scoped board UI drafts and in-flight state on authority/session shifts. */
+export function resetBoardViewState(): void {
+  boardViewState.projectId = "";
+  boardViewState.projectGeneration += 1;
+  boardViewState.drafts = new Map();
+  boardViewState.renamingSectionId = null;
+  boardViewState.sectionRenameDrafts = new Map();
+  boardViewState.confirmingDeleteSectionId = null;
+  boardViewState.addSectionOpen = false;
+  boardViewState.addSectionDraft = "";
+  boardViewState.busy = false;
+  boardViewState.latestBoardElement = null;
+  boardViewState.rerenderLatest = null;
+}
 
 function getBoardState(
   projectId: string,
@@ -68,6 +84,7 @@ function getBoardState(
     boardViewState.confirmingDeleteSectionId = null;
     boardViewState.addSectionOpen = false;
     boardViewState.addSectionDraft = "";
+    boardViewState.busy = false;
   }
   const sectionIds = new Set(sections.map((s) => s.id));
   if (
@@ -225,7 +242,6 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     .filter((task) => task.parentTaskId === null)
     .sort(compareBoardTasks);
   let dragTaskId: TaskPublicId | null = null;
-  let busy = false;
   let boardEl: HTMLElement | null = null;
 
   const conflictText = el("span");
@@ -291,8 +307,8 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       | { ok: false; code: string; messageKey: string; currentVersion?: number }
     >,
   ): Promise<void> {
-    if (busy || !canWrite) return;
-    busy = true;
+    if (boardState.busy || !canWrite) return;
+    boardState.busy = true;
     try {
       const res = await action();
       if (!isCurrentBoardProject()) return;
@@ -310,7 +326,9 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         showError(t("error.generic"));
       }
     } finally {
-      busy = false;
+      if (isCurrentBoardProject()) {
+        boardState.busy = false;
+      }
     }
   }
 
@@ -321,8 +339,8 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     >,
     onSuccess: (data: T) => void,
   ): Promise<void> {
-    if (busy || !canWrite) return;
-    busy = true;
+    if (boardState.busy || !canWrite) return;
+    boardState.busy = true;
     try {
       const res = await action();
       if (!isCurrentBoardProject()) return;
@@ -352,7 +370,9 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         showError(msg === res.messageKey ? t("error.generic") : msg);
       }
     } finally {
-      busy = false;
+      if (isCurrentBoardProject()) {
+        boardState.busy = false;
+      }
     }
   }
 
@@ -383,6 +403,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     direction: "up" | "down",
     groupSectionId: SectionId | null,
   ): void {
+    if (activeGroupBy === "section" && sectionsBlocked) return;
     const colTasks =
       activeGroupBy === "section"
         ? sectionColumnTasksFor(groupSectionId)
@@ -418,7 +439,12 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       ) {
         return patched;
       }
-      return reorderTask(task.id, dropIndex);
+      const reordered = await reorderTask(task.id, dropIndex);
+      if (!reordered.ok && isCurrentBoardProject()) {
+        renderColumns();
+        opts.onRefresh();
+      }
+      return reordered;
     });
   }
 
@@ -466,8 +492,8 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             if (!title) return;
             quickDrafts.set(columnKey, title);
             if (opts.onQuickAddTask) {
-              if (busy) return;
-              busy = true;
+              if (boardState.busy) return;
+              boardState.busy = true;
               void Promise.resolve(opts.onQuickAddTask(title, statusId, sectionId))
                 .then((created) => {
                   if (!isCurrentBoardProject()) return;
@@ -495,7 +521,9 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                   }
                 })
                 .finally(() => {
-                  busy = false;
+                  if (isCurrentBoardProject()) {
+                    boardState.busy = false;
+                  }
                 });
               return;
             }
@@ -579,7 +607,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                 "data-board-move-up": task.id,
                 "aria-label": t("board.card.moveUp"),
               },
-              disabled: index <= 0,
+              disabled: index <= 0 || (activeGroupBy === "section" && sectionsBlocked),
               text: "↑",
               on: {
                 click: () => moveWithinColumn(task, "up", groupSectionId),
@@ -591,7 +619,10 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                 "data-board-move-down": task.id,
                 "aria-label": t("board.card.moveDown"),
               },
-              disabled: index < 0 || index >= columnTasks.length - 1,
+              disabled:
+                index < 0 ||
+                index >= columnTasks.length - 1 ||
+                (activeGroupBy === "section" && sectionsBlocked),
               text: "↓",
               on: {
                 click: () => moveWithinColumn(task, "down", groupSectionId),
@@ -804,12 +835,22 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             val: boardState.sectionRenameDrafts.get(sec.id) ?? sec.name,
             cls: "prood-input prood-input-compact",
             attrs: {
+              maxlength: "80",
               "aria-label": t("board.column.rename"),
               "data-board-rename-input": sec.id,
             },
             on: {
               input: () => {
                 boardState.sectionRenameDrafts.set(sec.id, renameInput.value);
+              },
+              keydown: (event) => {
+                const kb = event as KeyboardEvent;
+                if (kb.key === "Escape" && !isImeComposing(kb)) {
+                  kb.preventDefault();
+                  boardState.sectionRenameDrafts.delete(sec.id);
+                  boardState.renamingSectionId = null;
+                  renderColumns();
+                }
               },
             },
           });
@@ -894,25 +935,44 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                   },
                 }),
                 boardState.confirmingDeleteSectionId === sec.id
-                  ? el("button", {
-                      type: "button",
-                      cls: "prood-btn-danger prood-btn-compact",
-                      attrs: { "data-board-confirm-delete-section": sec.id },
-                      text: t("sections.confirmDelete"),
-                      on: {
-                        click: () => {
-                          boardState.confirmingDeleteSectionId = null;
-                          void runSectionAction(
-                            () => deleteProjectSection(project.id, sec.id),
-                            () => {
-                              sections = sections.filter(
-                                (item) => item.id !== sec.id,
-                              );
-                            },
-                          );
+                  ? el(
+                      "span",
+                      { cls: "prood-board-section-actions" },
+                      el("button", {
+                        type: "button",
+                        cls: "prood-btn-danger prood-btn-compact",
+                        attrs: { "data-board-confirm-delete-section": sec.id },
+                        text: t("sections.confirmDelete"),
+                        on: {
+                          click: () => {
+                            boardState.confirmingDeleteSectionId = null;
+                            void runSectionAction(
+                              () =>
+                                deleteProjectSection(project.id, sec.id, {
+                                  expectedVersion: sec.version,
+                                }),
+                              () => {
+                                sections = sections.filter(
+                                  (item) => item.id !== sec.id,
+                                );
+                              },
+                            );
+                          },
                         },
-                      },
-                    })
+                      }),
+                      el("button", {
+                        type: "button",
+                        cls: "prood-btn-secondary prood-btn-compact",
+                        attrs: { "data-board-cancel-delete-section": sec.id },
+                        text: t("action.cancel"),
+                        on: {
+                          click: () => {
+                            boardState.confirmingDeleteSectionId = null;
+                            renderColumns();
+                          },
+                        },
+                      }),
+                    )
                   : el("button", {
                       type: "button",
                       cls: "prood-icon-btn prood-icon-btn-danger",
@@ -949,7 +1009,9 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             secControls,
           ),
           cardsWrap,
-          canWrite ? quickAddForm(group.key, undefined, group.sectionId) : null,
+          canWrite && !sectionsBlocked
+            ? quickAddForm(group.key, undefined, group.sectionId)
+            : null,
         );
         if (!sectionsBlocked) {
           bindColumnDrop(columnEl, columnTasks, null, group.sectionId);
@@ -980,6 +1042,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             val: boardState.addSectionDraft,
             cls: "prood-input prood-input-compact",
             attrs: {
+              maxlength: "80",
               placeholder: t("sections.namePlaceholder"),
               "aria-label": t("sections.namePlaceholder"),
               "data-board-add-section-input": true,
@@ -987,6 +1050,15 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             on: {
               input: () => {
                 boardState.addSectionDraft = addInput.value;
+              },
+              keydown: (event) => {
+                const kb = event as KeyboardEvent;
+                if (kb.key === "Escape" && !isImeComposing(kb)) {
+                  kb.preventDefault();
+                  boardState.addSectionDraft = "";
+                  boardState.addSectionOpen = false;
+                  renderColumns();
+                }
               },
             },
           });
