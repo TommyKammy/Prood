@@ -10,6 +10,8 @@ export type WorkspaceOperationKey =
   | "projectData"
   | "createProject"
   | "createTask"
+  | "applyTaskTemplate"
+  | "templateMutation"
   | "workspaceSettingsSave"
   | "projectSettingsSave"
   | "viewTabMutation"
@@ -88,6 +90,8 @@ export class WorkspaceGenerationGuard {
     projectData: 0,
     createProject: 0,
     createTask: 0,
+    applyTaskTemplate: 0,
+    templateMutation: 0,
     workspaceSettingsSave: 0,
     projectSettingsSave: 0,
     viewTabMutation: 0,
@@ -171,6 +175,8 @@ export class WorkspaceGenerationGuard {
 
   invalidateProjectMutations(): void {
     this.opSeqs.createTask += 1;
+    this.opSeqs.applyTaskTemplate += 1;
+    this.opSeqs.templateMutation += 1;
     this.opSeqs.projectSettingsSave += 1;
     this.opSeqs.viewTabMutation += 1;
     this.opSeqs.viewTabsLoad += 1;

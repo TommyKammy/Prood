@@ -4299,7 +4299,7 @@ export class ShellWorkspaceRuntime {
     const project = this.projects.find((p) => p.id === this.activeProjectId);
     const workspaceId = this.activeWorkspaceId;
     if (!project || !workspaceId || this.applyingTaskTemplate) return;
-    const token = this.guard.begin("createTask", "authority");
+    const token = this.guard.begin("applyTaskTemplate", "authority");
     this.applyingTaskTemplate = true;
     this.clearFeedback();
     this.render();
@@ -4332,7 +4332,7 @@ export class ShellWorkspaceRuntime {
       this.render();
       return;
     }
-    const token = this.guard.begin("projectSettingsSave", "workspaceAuthority");
+    const token = this.guard.begin("templateMutation", "workspaceAuthority");
     this.savingTemplate = true;
     this.clearFeedback();
     this.render();
@@ -4375,7 +4375,7 @@ export class ShellWorkspaceRuntime {
   ): Promise<void> {
     const workspaceId = this.activeWorkspaceId;
     if (!workspaceId || this.savingTemplate) return;
-    const token = this.guard.begin("projectSettingsSave", "workspaceAuthority");
+    const token = this.guard.begin("templateMutation", "workspaceAuthority");
     this.savingTemplate = true;
     this.clearFeedback();
     this.render();
@@ -4411,7 +4411,7 @@ export class ShellWorkspaceRuntime {
       this.render();
       return;
     }
-    const token = this.guard.begin("projectSettingsSave", "workspaceAuthority");
+    const token = this.guard.begin("templateMutation", "workspaceAuthority");
     this.savingTemplate = true;
     this.clearFeedback();
     this.render();
@@ -4444,7 +4444,7 @@ export class ShellWorkspaceRuntime {
   ): Promise<void> {
     const workspaceId = this.activeWorkspaceId;
     if (!workspaceId || this.savingTemplate) return;
-    const token = this.guard.begin("projectSettingsSave", "workspaceAuthority");
+    const token = this.guard.begin("templateMutation", "workspaceAuthority");
     this.savingTemplate = true;
     this.clearFeedback();
     this.render();

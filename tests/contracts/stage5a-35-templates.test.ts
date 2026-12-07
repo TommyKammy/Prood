@@ -739,6 +739,40 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       },
     );
     expect(oversizedSnapshot.status).toBe(400);
+
+    // Source project containing unsupported grandchild nesting must reject with 400 rather than dropping descendants
+    const nestSrc = (
+      await api<ProjectResponse>(h, admin.jar, "POST", `/api/v1/workspaces/${wsId}/projects`, {
+        name: "Nested Snapshot Src",
+      })
+    ).data.project;
+    const nestRoot = (
+      await api<TaskResponse>(h, admin.jar, "POST", `/api/v1/projects/${nestSrc.id}/tasks`, {
+        title: "Root",
+      })
+    ).data.task;
+    const nestChild = (
+      await api<TaskResponse>(h, admin.jar, "POST", `/api/v1/projects/${nestSrc.id}/tasks`, {
+        title: "Child",
+        parentTaskId: nestRoot.id,
+      })
+    ).data.task;
+    await api<TaskResponse>(h, admin.jar, "POST", `/api/v1/projects/${nestSrc.id}/tasks`, {
+      title: "Grandchild",
+      parentTaskId: nestChild.id,
+    });
+    const nestedSnapshot = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/project-templates`,
+      {
+        name: "Nested Unsupported Snapshot",
+        sourceProjectId: nestSrc.id,
+        includeTasks: true,
+      },
+    );
+    expect(nestedSnapshot.status).toBe(400);
   });
 
   it("exposes list_templates, apply_task_template, and apply_project_template FastMCP tools with scope checks", async () => {

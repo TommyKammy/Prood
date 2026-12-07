@@ -1116,12 +1116,17 @@ export function createTemplateUseCases(
                 childrenByParent.set(task.parentTaskId, list);
               }
             }
+            let serializedCount = 0;
             for (const task of topLevel) {
               const st = task.statusId ? statusById.get(task.statusId) : undefined;
               const sec = task.sectionId ? sectionById.get(task.sectionId) : undefined;
               const children = (childrenByParent.get(task.id) ?? []).sort((a, b) =>
                 compareSortOrder(a.sortOrder, b.sortOrder),
               );
+              if (children.some((child) => childrenByParent.has(child.id))) {
+                return fail(400, "VALIDATION_ERROR", "error.validation");
+              }
+              serializedCount += 1 + children.length;
               const startOffset = clampOffsetDays(task.startOn, baseDate);
               const dueOffset = clampOffsetDays(task.dueOn, baseDate);
               taskSpecs.push({
@@ -1146,6 +1151,9 @@ export function createTemplateUseCases(
                   dueOffsetDays: clampOffsetDays(child.dueOn, baseDate),
                 })),
               });
+            }
+            if (serializedCount !== activeTasks.length) {
+              return fail(400, "VALIDATION_ERROR", "error.validation");
             }
           }
 
