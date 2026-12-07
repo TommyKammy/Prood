@@ -6,7 +6,10 @@ import {
   createRealtimeHub,
   createRealtimeUseCases,
   createSystemIdGenerator,
+  createWorkUseCases,
+  deliverNext,
   type AuthorizationEvaluatorPort,
+  type Delivery,
   type McpTokenVerifier,
 } from "@prood/application";
 import {
@@ -1066,6 +1069,177 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
         (ev) => ev.action === "csv_export.deliver" && ev.target_id === exportId,
       ),
     ).toBe(true);
+
+    // Clone project Dual enforcement: deny project:read and deny task:read (with includeTasks: true)
+    activeDenies = [
+      {
+        id: "deny_project_read_clone",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "read",
+        subjectType: "project",
+        conditions: [],
+      },
+    ];
+    const cloneProjDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/clone`,
+      { name: "Blocked Clone Proj" },
+    );
+    expect(cloneProjDenied.status).toBe(404);
+
+    activeDenies = [
+      {
+        id: "deny_task_read_clone",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "read",
+        subjectType: "task",
+        conditions: [],
+      },
+    ];
+    const cloneTasksDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/clone`,
+      { name: "Blocked Clone With Tasks", includeTasks: true },
+    );
+    expect(cloneTasksDenied.status).toBe(404);
+
+    const projectListAfterDeniedClone = await httpJson<ProjectListResponse>(
+      h.app,
+      admin.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/projects`,
+    );
+    expect(
+      projectListAfterDeniedClone.data.projects.some(
+        (p) => p.name === "Blocked Clone With Tasks",
+      ),
+    ).toBe(false);
+
+    const cloneDeniedOutbox = await h.db.kysely
+      .selectFrom("outbox_events")
+      .select(["event_type", "reason_code", "target_id"])
+      .where("workspace_id", "=", wsId)
+      .where("event_type", "=", "project.clone.denied")
+      .where("reason_code", "=", "ACCESSKIT_DUAL_DENY")
+      .execute();
+    expect(cloneDeniedOutbox.length).toBeGreaterThanOrEqual(2);
+
+    // Automation executeAutomation + HTTP decideAutomation(undo) Dual enforcement
+    activeDenies = [];
+    const autoWork = createWorkUseCases({
+      uow: h.db.uow,
+      idGenerator: h.idGenerator,
+      clock: h.clock,
+      authzEvaluator: h.authzEvaluator,
+    });
+    const pubRes = await autoWork.manageAutomation(
+      { userId: admin.userId, actorType: "user", channel: "web" },
+      prjId,
+      "rule_ak_undo",
+      {
+        op: "publish",
+        revision: 0,
+        delegate: admin.userId,
+        definition: {
+          when: "manual",
+          apply: true,
+          reversible: true,
+          action: { field: "assigneeId", value: admin.userId },
+        },
+      },
+    );
+    expect(pubRes.ok).toBe(true);
+    const manRes = await autoWork.manualAutomation(
+      { userId: admin.userId, actorType: "user", channel: "web" },
+      prjId,
+      "rule_ak_undo",
+      task1Id,
+    );
+    expect(manRes.ok).toBe(true);
+    let delivery: Delivery | null = null;
+    await deliverNext(
+      { uow: h.db.uow, clock: h.clock, idGenerator: h.idGenerator },
+      wsId,
+      async (d) => {
+        delivery = d;
+        return "run_ak_undo_1";
+      },
+    );
+    expect(delivery).not.toBeNull();
+    const execOk = await autoWork.executeAutomation(
+      wsId,
+      delivery!.event,
+      delivery!.rule,
+      "run_ak_undo_1",
+      prjId,
+      delivery!.revision,
+    );
+    expect(execOk.status).toBe("applied");
+
+    // Revoke task:write via AccessKit Dual mode: HTTP undo MUST return 403 and preserve assigneeId
+    activeDenies = [
+      {
+        id: "deny_task_write_auto",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "write",
+        subjectType: "task",
+        conditions: [],
+      },
+    ];
+    const undoDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/automation/rule_ak_undo`,
+      { op: "undo", run: "run_ak_undo_1" },
+    );
+    expect(undoDenied.status).toBe(403);
+
+    // Enqueue a second manual trigger cleanly, then verify executeAutomation is denied when task:write denied
+    activeDenies = [];
+    const manRes2 = await autoWork.manualAutomation(
+      { userId: admin.userId, actorType: "user", channel: "web" },
+      prjId,
+      "rule_ak_undo",
+      task2Id,
+    );
+    expect(manRes2.ok).toBe(true);
+    let delivery2: Delivery | null = null;
+    await deliverNext(
+      { uow: h.db.uow, clock: h.clock, idGenerator: h.idGenerator },
+      wsId,
+      async (d) => {
+        delivery2 = d;
+        return "run_ak_undo_2";
+      },
+    );
+    expect(delivery2).not.toBeNull();
+    activeDenies = [
+      {
+        id: "deny_task_write_auto_exec",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "write",
+        subjectType: "task",
+        conditions: [],
+      },
+    ];
+    const execDenied = await autoWork.executeAutomation(
+      wsId,
+      delivery2!.event,
+      delivery2!.rule,
+      "run_ak_undo_2",
+      prjId,
+      delivery2!.revision,
+    );
+    expect(execDenied.status).toBe("denied");
   });
 
   it("refills paginated note search results past denied higher-ranked notes (Codex P2)", async () => {

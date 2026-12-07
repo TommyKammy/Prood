@@ -108,6 +108,7 @@ export function createAutomationUseCases(
     appendOutbox,
     collectProjectTasksInTx,
     rebalanceSiblingsInOwnTx,
+    evaluateProjectAuthz,
   } = runtime;
 
   async function allowedValue(
@@ -216,6 +217,25 @@ export function createAutomationUseCases(
     const ref = p.definition.action.value;
     const value = ref !== null && typeof ref === "object" ? p.fields[ref.event] : ref;
     const delegateUser = await repos.users.findById(p.delegate);
+    const delegateRole = resolved
+      ? await resolveActorProjectRole(repos, p.delegate, resolved.project)
+      : null;
+    const delegateAuthz =
+      task && resolved
+        ? await evaluateProjectAuthz(
+            repos,
+            { userId: p.delegate, actorType: "user", channel: "automation" },
+            resolved.project,
+            {
+              resourceType: "task",
+              resourceId: task.id,
+              resourceVersion: task.version,
+              action: "write",
+              legacyAllowed: canWriteProjectTasks(delegateRole),
+              ...(lockForWrite ? { entryPoint: "worker" as const } : {}),
+            },
+          )
+        : null;
     const authorized = !!(
       task &&
       resolved &&
@@ -226,9 +246,7 @@ export function createAutomationUseCases(
       sub.actor === p.delegate &&
       delegateUser &&
       delegateUser.disabledAt === null &&
-      canWriteProjectTasks(
-        await resolveActorProjectRole(repos, p.delegate, resolved.project),
-      ) &&
+      delegateAuthz?.allowed &&
       (await visibleFilters(repos, resolved.project, p.definition)) &&
       (await allowedValue(repos, resolved.project, field, value)) &&
       (await validExtraActions(
@@ -1187,15 +1205,29 @@ export function createAutomationUseCases(
           return fail(404, "NOT_FOUND", "error.notFound");
         const task = await repos.tasks.findById(id, true);
         const resolved = task && (await resolveTaskEffectiveProject(repos, task));
-        if (
-          !task ||
-          !resolved ||
-          resolved.project.id !== projectId ||
-          !canWriteProjectTasks(
-            await resolveActorProjectRole(repos, actor.userId, resolved.project),
-          )
-        )
+        if (!task || !resolved || resolved.project.id !== projectId) {
           return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const manualRole = await resolveActorProjectRole(
+          repos,
+          actor.userId,
+          resolved.project,
+        );
+        const manualWriteAuthz = await evaluateProjectAuthz(
+          repos,
+          actor,
+          resolved.project,
+          {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "write",
+            legacyAllowed: canWriteProjectTasks(manualRole),
+          },
+        );
+        if (!manualWriteAuthz.allowed) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
         const sub = (await repos.automation.rules(projectId)).find(
           (r) => r.rule === rule && r.enabled && r.definition.when === "manual",
         );
@@ -1332,17 +1364,34 @@ export function createAutomationUseCases(
             if (prior) {
               if (prior.input !== input)
                 return { response: { status: "conflict" } as const, httpDispatchPlan: null };
-              if (
-                !resolved ||
-                resolved.project.id !== projectId ||
-                !canReadProject(
-                  await resolveActorProjectRole(
+              const replayReadRole = resolved
+                ? await resolveActorProjectRole(
                     repos,
                     d.proposal.delegate,
                     resolved.project,
-                  ),
-                )
-              )
+                  )
+                : null;
+              const replayReadAuthz =
+                task && resolved && resolved.project.id === projectId
+                  ? await evaluateProjectAuthz(
+                      repos,
+                      {
+                        userId: d.proposal.delegate,
+                        actorType: "user",
+                        channel: "automation",
+                      },
+                      resolved.project,
+                      {
+                        resourceType: "task",
+                        resourceId: task.id,
+                        resourceVersion: task.version,
+                        action: "read",
+                        legacyAllowed: canReadProject(replayReadRole),
+                        entryPoint: "worker",
+                      },
+                    )
+                  : null;
+              if (!replayReadAuthz?.allowed)
                 return { response: { status: "denied" } as const, httpDispatchPlan: null };
               return {
                 response: {
@@ -2037,8 +2086,16 @@ export function createAutomationUseCases(
     ) {
       return trackedUow.run(async (repos) => {
         const pr = await repos.projects.findById(project);
-        if (!pr || !canManageProject(await resolveActorProjectRole(repos, actor.userId, pr)))
-          return fail(404, "NOT_FOUND", "error.notFound");
+        if (!pr) return fail(404, "NOT_FOUND", "error.notFound");
+        const adminRole = await resolveActorProjectRole(repos, actor.userId, pr);
+        const adminAuthz = await evaluateProjectAuthz(repos, actor, pr, {
+          resourceType: "project",
+          resourceId: pr.id,
+          resourceVersion: pr.version,
+          action: "admin",
+          legacyAllowed: canManageProject(adminRole),
+        });
+        if (!adminAuthz.allowed) return fail(404, "NOT_FOUND", "error.notFound");
         const effect = await repos.automation.receipt(pr.workspaceId, run);
         if (
           !effect ||
@@ -2051,6 +2108,23 @@ export function createAutomationUseCases(
         if (!d) return fail(404, "NOT_FOUND", "error.notFound");
         const { task, authorized } = await evaluate(repos, d);
         if (!authorized || !task) return fail(403, "FORBIDDEN", "error.forbidden");
+        if (decision === "undo") {
+          const actorUndoWriteAuthz = await evaluateProjectAuthz(
+            repos,
+            actor,
+            pr,
+            {
+              resourceType: "task",
+              resourceId: task.id,
+              resourceVersion: task.version,
+              action: "write",
+              legacyAllowed: canWriteProjectTasks(adminRole),
+            },
+          );
+          if (!actorUndoWriteAuthz.allowed) {
+            return fail(403, "FORBIDDEN", "error.forbidden");
+          }
+        }
         const current = await repos.automation.receipt(pr.workspaceId, run);
         if (current?.decision === decision) return { ok: true as const, data: { decision } };
         if (
