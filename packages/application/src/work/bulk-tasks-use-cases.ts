@@ -330,6 +330,7 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
   ): Promise<{
     lockedSubtree: Map<TaskPublicId, TaskRecord>;
     reachable: Set<TaskPublicId>;
+    detachCrossProjectChildren: TaskRecord[];
   } | null> {
     const requestedSet = new Set<TaskPublicId>(sortedTaskIds);
     const lockedSubtree = new Map<TaskPublicId, TaskRecord>(
@@ -385,7 +386,21 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
         }
       }
 
-      return { lockedSubtree, reachable };
+      const detachCrossProjectChildren: TaskRecord[] = [];
+      for (const row of lockedSubtree.values()) {
+        if (
+          !reachable.has(row.id) &&
+          row.parentTaskId !== null &&
+          reachable.has(row.parentTaskId) &&
+          rootWorkspaceIds.has(row.workspaceId) &&
+          row.projectId !== null &&
+          row.projectId !== projectId
+        ) {
+          detachCrossProjectChildren.push(row);
+        }
+      }
+
+      return { lockedSubtree, reachable, detachCrossProjectChildren };
     }
 
     return null;
@@ -733,6 +748,32 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
               );
               if (!subtree) {
                 throw new StartLockOrderRetryError();
+              }
+
+              if (subtree.detachCrossProjectChildren.length > 0) {
+                await repos.tasks.clearParentTaskIds(
+                  subtree.detachCrossProjectChildren.map((child) => child.id),
+                  nowIso,
+                );
+                for (const detached of subtree.detachCrossProjectChildren) {
+                  await appendOutbox(repos, {
+                    workspaceId: detached.workspaceId,
+                    projectId: detached.projectId,
+                    eventType: "task.updated",
+                    action: "task.update",
+                    outcome: "succeeded",
+                    actor,
+                    targetType: "task",
+                    targetId: detached.id,
+                    reasonCode: null,
+                    payload: {
+                      taskId: detached.id,
+                      taskVersion: detached.version + 1,
+                      projectId: detached.projectId,
+                      changes: { parentTaskId: null },
+                    },
+                  });
+                }
               }
 
               const requestedSet = new Set<TaskPublicId>(taskIds);

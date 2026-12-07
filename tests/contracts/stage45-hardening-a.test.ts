@@ -1261,6 +1261,96 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
     );
   });
 
+  it("M-4b: detaches excluded cross-project children on bulk delete so purging parent never cascades to them", async () => {
+    const h = await createHarness();
+    const owner = await signUpUser(h.app, "m4b-owner@example.com", "Owner");
+    const wsId = await createWorkspace(h, owner, "M4b WS");
+    const prjA = await createProject(h, owner.jar, wsId, "Project A");
+    const prjB = await createProject(h, owner.jar, wsId, "Project B");
+
+    const parentP = (
+      await api<TaskResponse>(h, owner.jar, "POST", `/api/v1/projects/${prjA.id}/tasks`, {
+        title: "Bulk Delete Parent",
+      })
+    ).data.task;
+    const crossX = (
+      await api<TaskResponse>(h, owner.jar, "POST", `/api/v1/projects/${prjB.id}/tasks`, {
+        title: "Cross-Project Child X",
+      })
+    ).data.task;
+    await h.db.kysely
+      .updateTable("tasks")
+      .set({ parent_task_id: parentP.id })
+      .where("id", "=", crossX.id)
+      .execute();
+    const crossGrandX1 = (
+      await api<TaskResponse>(h, owner.jar, "POST", `/api/v1/projects/${prjB.id}/tasks`, {
+        title: "Cross-Project Grandchild X1",
+        parentTaskId: crossX.id,
+      })
+    ).data.task;
+
+    const rtOpenB = await h.realtime.openSubscription(actorForUser(owner.userId), wsId, {
+      projectId: prjB.id,
+    });
+    expect(rtOpenB.ok).toBe(true);
+    if (!rtOpenB.ok) throw new Error("Failed to open prjB realtime subscription");
+
+    const bulkDel = await api<BulkTaskEditResponse>(
+      h,
+      owner.jar,
+      "POST",
+      `/api/v1/projects/${prjA.id}/tasks/bulk`,
+      { action: "delete", taskIds: [parentP.id] },
+    );
+    expect(bulkDel.status).toBe(200);
+
+    const liveX = (
+      await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${crossX.id}`)
+    ).data.task;
+    expect(liveX.parentTaskId).toBeNull();
+    expect(liveX.version).toBe(crossX.version + 1);
+    const liveX1 = (
+      await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${crossGrandX1.id}`)
+    ).data.task;
+    expect(liveX1.parentTaskId).toBe(crossX.id);
+
+    const pollB = await h.realtime.pollSubscription(
+      actorForUser(owner.userId),
+      wsId,
+      rtOpenB.parsedCursor,
+      { projectId: prjB.id, limit: 50 },
+    );
+    expect(pollB.status).toBe("ok");
+    if (pollB.status === "ok") {
+      expect(pollB.items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            eventType: "task.updated",
+            taskId: crossX.id,
+            version: crossX.version + 1,
+            task: expect.objectContaining({ parentTaskId: null }),
+          }),
+        ]),
+      );
+    }
+
+    // Purge soft-deleted parentP from Trash; ON DELETE CASCADE must NOT destroy crossX/crossGrandX1
+    const purgeRes = await h.work.purgeTrashItem(
+      actorForUser(owner.userId),
+      wsId,
+      "task",
+      parentP.id,
+    );
+    expect(purgeRes.ok).toBe(true);
+    expect(
+      (await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${crossX.id}`)).status,
+    ).toBe(200);
+    expect(
+      (await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${crossGrandX1.id}`)).status,
+    ).toBe(200);
+  });
+
   it("M-5 (AC-37): preserves Dashboard-vs-List parity across sections/subtasks and ignores section/createdBy on dashboard baseFilter", async () => {
     const h = await createHarness();
     const owner = await signUpUser(h.app, "m5-owner@example.com", "Owner");
