@@ -140,7 +140,7 @@ export function createSearchUseCases(runtime: WorkRuntime) {
     repos: TransactionRepositories,
     actor: AuditActorContext,
     note: NoteRecord,
-    allowedProjectIds: ReadonlySet<ProjectId>,
+    allowedProjectMap: ReadonlyMap<ProjectId, ProjectRecord>,
   ): Promise<boolean> {
     if (note.deletedAt !== null) return false;
     if (note.projectId === null) {
@@ -151,7 +151,20 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           )) !== null
         : false;
     }
-    return allowedProjectIds.has(note.projectId);
+    const project = allowedProjectMap.get(note.projectId);
+    if (!project) {
+      return false;
+    }
+    const role = await resolveActorProjectRole(repos, actor.userId, project);
+    const noteSearchAuthz = await evaluateProjectAuthz(repos, actor, project, {
+      resourceType: "note",
+      resourceId: note.id,
+      resourceVersion: note.version,
+      action: "search",
+      legacyAllowed: canReadProject(role),
+      entryPoint: "search",
+    });
+    return noteSearchAuthz.allowed;
   }
 
   return {
@@ -218,9 +231,10 @@ export function createSearchUseCases(runtime: WorkRuntime) {
         if (!readableProjects) {
           return { kind: "not_found" as const };
         }
-        const allowedProjectIds = new Set(
-          readableProjects.map((project) => project.id),
+        const allowedProjectMap = new Map(
+          readableProjects.map((project) => [project.id, project]),
         );
+        const allowedProjectIds = new Set(allowedProjectMap.keys());
 
         let scopedProject: ProjectRecord | null = null;
         if (projectFilter !== undefined && projectFilter !== null) {
@@ -282,6 +296,27 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           if (scopedProject && effective.project.id !== scopedProject.id) {
             return null;
           }
+          const role = await resolveActorProjectRole(
+            repos,
+            actor.userId,
+            effective.project,
+          );
+          const taskSearchAuthz = await evaluateProjectAuthz(
+            repos,
+            actor,
+            effective.project,
+            {
+              resourceType: "task",
+              resourceId: task.id,
+              resourceVersion: task.version,
+              action: "search",
+              legacyAllowed: canReadProject(role),
+              entryPoint: "search",
+            },
+          );
+          if (!taskSearchAuthz.allowed) {
+            return null;
+          }
           return {
             entityType: "task",
             id: task.id,
@@ -300,7 +335,7 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           note: NoteRecord,
           matchField: WorkspaceSearchMatchField,
         ): Promise<WorkspaceSearchItemDto | null> => {
-          if (!(await resolveNoteReadable(repos, actor, note, allowedProjectIds))) {
+          if (!(await resolveNoteReadable(repos, actor, note, allowedProjectMap))) {
             return null;
           }
           if (workspaceRootOnly && note.projectId !== null) {
@@ -548,7 +583,10 @@ export function createSearchUseCases(runtime: WorkRuntime) {
         if (!readableProjects) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        const allowedProjectIds = readableProjects.map((project) => project.id);
+        const allowedProjectMap = new Map(
+          readableProjects.map((project) => [project.id, project]),
+        );
+        const allowedProjectIds = Array.from(allowedProjectMap.keys());
         if (
           projectFilter !== undefined &&
           projectFilter !== null &&
@@ -571,8 +609,13 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           limit,
           orderByMatchRank: true,
         });
-        const ranked = rows
-          .filter((row) => row.deletedAt === null)
+        const visibleRows: NoteRecord[] = [];
+        for (const row of rows) {
+          if (await resolveNoteReadable(repos, actor, row, allowedProjectMap)) {
+            visibleRows.push(row);
+          }
+        }
+        const ranked = visibleRows
           .map((row) => ({
             row,
             matchField:

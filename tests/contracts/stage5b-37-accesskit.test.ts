@@ -729,6 +729,32 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     );
     expect(searchScoped.status).toBe(404);
 
+    // Unified workspace search (HTTP + MCP) also enforces subjectType: "task", action: "search"
+    const unifiedSearchHttp = await httpJson<WorkspaceSearchResponse>(
+      h.app,
+      admin.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/search?q=Seed&types=task`,
+    );
+    expect(unifiedSearchHttp.status).toBe(200);
+    expect(unifiedSearchHttp.data.items).toHaveLength(0);
+
+    const adminIdentity = await h.db.kysely
+      .selectFrom("auth_identities")
+      .select("auth_subject")
+      .where("user_id", "=", admin.userId)
+      .executeTakeFirstOrThrow();
+    const unifiedSearchMcp = await callMcpTool(
+      h.app,
+      adminIdentity.auth_subject,
+      "search_workspace",
+      { workspaceId: wsId, query: "Seed", types: ["task"] },
+    );
+    expect(unifiedSearchMcp.status).toBe(200);
+    expect(unifiedSearchMcp.isError).toBeFalsy();
+    const mcpParsed = JSON.parse(unifiedSearchMcp.payloadText!) as WorkspaceSearchResponse;
+    expect(mcpParsed.items).toHaveLength(0);
+
     const copyDenied = await httpJson<ApiErrorResponse>(
       h.app,
       admin.jar,
@@ -746,6 +772,15 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       { afterTaskId: task2Id },
     );
     expect(reorderDenied.status).toBe(403);
+
+    const startDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${task1Id}/start`,
+      {},
+    );
+    expect(startDenied.status).toBe(403);
 
     const deleteProjectDenied = await httpJson<ApiErrorResponse>(
       h.app,
@@ -775,6 +810,14 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
         (ev) =>
           ev.event_type === "task.update.denied" &&
           ev.action === "task.reorder" &&
+          ev.target_id === task1Id,
+      ),
+    ).toBe(true);
+    expect(
+      outboxDenied.some(
+        (ev) =>
+          ev.event_type === "task.start.denied" &&
+          ev.action === "task.start" &&
           ev.target_id === task1Id,
       ),
     ).toBe(true);
