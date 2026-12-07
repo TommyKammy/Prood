@@ -1798,20 +1798,41 @@ export function createTaskUseCases(
           });
         }
 
-        const nextRecurringTask =
-          existing.completedAt === null &&
-          updated.completedAt !== null &&
+        let nextRecurringTask: TaskResponse["nextRecurringTask"] = null;
+        if (
+          existing.deletedAt === null &&
           updated.deletedAt === null &&
           hooks?.onTaskCompletedInTx
-            ? await hooks.onTaskCompletedInTx(
-                repos,
-                actor,
-                targetProject,
-                updated,
-                nowIso,
-                didRebalance,
-              )
-            : null;
+        ) {
+          const prevStatus =
+            existing.statusId !== null
+              ? await repos.statuses.findById(existing.statusId)
+              : null;
+          const nextStatus =
+            updated.statusId === existing.statusId
+              ? prevStatus
+              : updated.statusId !== null
+                ? ((prefetchedTargetStatuses?.find(
+                    (s) => s.id === updated.statusId,
+                  ) ??
+                    (await repos.statuses.findById(updated.statusId))) ??
+                  null)
+                : null;
+          const wasCompleted =
+            existing.completedAt !== null || prevStatus?.category === "done";
+          const isNowCompleted =
+            updated.completedAt !== null || nextStatus?.category === "done";
+          if (!wasCompleted && isNowCompleted) {
+            nextRecurringTask = await hooks.onTaskCompletedInTx(
+              repos,
+              actor,
+              targetProject,
+              updated,
+              nowIso,
+              didRebalance,
+            );
+          }
+        }
 
         const [issueKey, activeNamespace, assigneeNames, approvalStatuses] =
           await Promise.all([

@@ -422,13 +422,20 @@ export class TaskPaneController {
   handleRealtimeEvent(event: RealtimeChangeEventDto): void {
     if (this.destroyed) return;
     if (!this.state) {
-      if (event.eventType.startsWith("task.")) {
+      if (
+        event.eventType.startsWith("task.") ||
+        event.eventType.startsWith("task_recurrence.")
+      ) {
         this.pendingRealtimeEvents.push(event);
       }
       return;
     }
     const collaborationTaskId = event.taskId ?? event.task?.id;
     if (collaborationTaskId === this.opts.taskId) {
+      if (event.eventType.startsWith("task_recurrence.")) {
+        void this.recurrenceSection.load();
+        return;
+      }
       if (event.eventType.startsWith("task.approval.")) {
         void this.approvalsSection.load();
         void this.dueChangeSection.load();

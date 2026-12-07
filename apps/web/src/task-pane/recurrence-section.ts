@@ -67,7 +67,7 @@ export class TaskPaneRecurrenceSection {
   }
 
   async load(): Promise<void> {
-    if (this.host.isDestroyed() || this.host.isDeleted()) return;
+    if (this.host.isDestroyed() || this.host.isDeleted() || this.saving) return;
     const seq = ++this.seq;
     const res = await getTaskRecurrence(this.host.opts.taskId);
     if (this.host.isDestroyed() || seq !== this.seq) return;
@@ -85,12 +85,12 @@ export class TaskPaneRecurrenceSection {
 
   private async handleSave(): Promise<void> {
     if (this.saving || !this.host.canWrite() || this.host.isDeleted()) return;
-    const seq = this.seq;
     if (this.frequencyDraft === "none") {
       if (!this.recurrence) return;
       await this.handleDelete();
       return;
     }
+    const seq = ++this.seq;
 
     const payload: UpsertTaskRecurrenceRequest = {
       frequency: this.frequencyDraft,
@@ -141,7 +141,7 @@ export class TaskPaneRecurrenceSection {
 
   private async handleDelete(): Promise<void> {
     if (this.saving || !this.host.canWrite() || this.host.isDeleted()) return;
-    const seq = this.seq;
+    const seq = ++this.seq;
     this.saving = true;
     this.error = "";
     this.notice = "";

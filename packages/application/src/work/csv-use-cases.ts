@@ -103,6 +103,56 @@ function toCsvExportJobDto(record: CsvExportJobRecord): CsvExportJobDto {
   };
 }
 
+function indexByCaseAwareName<T extends { name: string }>(
+  items: readonly T[],
+): { exact: Map<string, T>; ci: Map<string, T[]> } {
+  const exact = new Map<string, T>();
+  const ci = new Map<string, T[]>();
+  for (const item of items) {
+    const trimmed = item.name.trim();
+    if (!exact.has(trimmed)) {
+      exact.set(trimmed, item);
+    }
+    const lower = trimmed.toLowerCase();
+    const bucket = ci.get(lower);
+    if (bucket) {
+      bucket.push(item);
+    } else {
+      ci.set(lower, [item]);
+    }
+  }
+  return { exact, ci };
+}
+
+function resolveUniqueByName<T extends { name: string }>(
+  rawName: string,
+  index: { exact: Map<string, T>; ci: Map<string, T[]> },
+  kindLabel: string,
+  row: number,
+  field: string,
+): { ok: true; match: T } | { ok: false; error: CsvImportRowError } {
+  const trimmed = rawName.trim();
+  const exactMatch = index.exact.get(trimmed);
+  if (exactMatch) {
+    return { ok: true, match: exactMatch };
+  }
+  const candidates = index.ci.get(trimmed.toLowerCase()) ?? [];
+  if (candidates.length === 1) {
+    return { ok: true, match: candidates[0]! };
+  }
+  return {
+    ok: false,
+    error: {
+      row,
+      field,
+      message:
+        candidates.length > 1
+          ? `Ambiguous ${kindLabel}: ${rawName}`
+          : `Unknown ${kindLabel}: ${rawName}`,
+    },
+  };
+}
+
 /**
  * Builds 3-stage re-authorized CSV export (`SEC-08`/`AC-13`) and bounded atomic
  * CSV import (`SEC-12`/`AC-18`) use cases.
@@ -640,41 +690,49 @@ export function createCsvUseCases(
             repos.statuses.listByProject(project.id),
             repos.sections.listByProject(project.id),
           ]);
-          const statusByName = new Map(
-            statuses.map((s) => [s.name.trim().toLowerCase(), s]),
-          );
-          const sectionByName = new Map(
-            sections
-              .filter((s) => s.deletedAt === null)
-              .map((s) => [s.name.trim().toLowerCase(), s]),
+          const statusIndex = indexByCaseAwareName(statuses);
+          const sectionIndex = indexByCaseAwareName(
+            sections.filter((s) => s.deletedAt === null),
           );
 
           const resolutionErrors: CsvImportRowError[] = [];
+          const resolvedRows: Array<{
+            row: (typeof parsed.rows)[number];
+            statusId?: (typeof statuses)[number]["id"];
+            sectionId?: (typeof sections)[number]["id"];
+          }> = [];
           for (const row of parsed.rows) {
+            let statusId: (typeof statuses)[number]["id"] | undefined;
             if (row.statusName !== null) {
-              const matchedStatus = statusByName.get(
-                row.statusName.trim().toLowerCase(),
+              const res = resolveUniqueByName(
+                row.statusName,
+                statusIndex,
+                "project status",
+                row.rowNumber,
+                "status",
               );
-              if (!matchedStatus) {
-                resolutionErrors.push({
-                  row: row.rowNumber,
-                  field: "status",
-                  message: `Unknown project status: ${row.statusName}`,
-                });
+              if (!res.ok) {
+                resolutionErrors.push(res.error);
+                continue;
               }
+              statusId = res.match.id;
             }
+            let sectionId: (typeof sections)[number]["id"] | undefined;
             if (row.sectionName !== null) {
-              const matchedSection = sectionByName.get(
-                row.sectionName.trim().toLowerCase(),
+              const res = resolveUniqueByName(
+                row.sectionName,
+                sectionIndex,
+                "project section",
+                row.rowNumber,
+                "section",
               );
-              if (!matchedSection) {
-                resolutionErrors.push({
-                  row: row.rowNumber,
-                  field: "section",
-                  message: `Unknown project section: ${row.sectionName}`,
-                });
+              if (!res.ok) {
+                resolutionErrors.push(res.error);
+                continue;
               }
+              sectionId = res.match.id;
             }
+            resolvedRows.push({ row, statusId, sectionId });
           }
           if (resolutionErrors.length > 0) {
             return fail(400, "VALIDATION_ERROR", "error.validation", {
@@ -683,15 +741,7 @@ export function createCsvUseCases(
           }
 
           const createdTasks: TaskDto[] = [];
-          for (const row of parsed.rows) {
-            const matchedStatus =
-              row.statusName !== null
-                ? statusByName.get(row.statusName.trim().toLowerCase())
-                : undefined;
-            const matchedSection =
-              row.sectionName !== null
-                ? sectionByName.get(row.sectionName.trim().toLowerCase())
-                : undefined;
+          for (const { row, statusId, sectionId } of resolvedRows) {
             const createRes = await createTaskInTx(
               repos,
               actor,
@@ -699,8 +749,8 @@ export function createCsvUseCases(
               {
                 title: row.title,
                 description: row.description,
-                ...(matchedStatus ? { statusId: matchedStatus.id } : {}),
-                ...(matchedSection ? { sectionId: matchedSection.id } : {}),
+                ...(statusId ? { statusId } : {}),
+                ...(sectionId ? { sectionId } : {}),
                 taskKind: row.taskKind,
                 progress: row.progress,
                 startOn: row.startOn,

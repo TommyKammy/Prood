@@ -893,6 +893,80 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
           }
 
           if (
+            ev.eventType === "task_recurrence.upserted" ||
+            ev.eventType === "task_recurrence.deleted" ||
+            ev.eventType === "task_recurrence.triggered"
+          ) {
+            const rawTaskId =
+              ev.eventType === "task_recurrence.triggered"
+                ? ev.payload.sourceTaskId
+                : typeof ev.payload.taskId === "string"
+                  ? ev.payload.taskId
+                  : ev.targetType === "task"
+                    ? ev.targetId
+                    : null;
+            const taskId =
+              typeof rawTaskId === "string" && isValidEntityId("tsk", rawTaskId)
+                ? (rawTaskId as TaskPublicId)
+                : undefined;
+
+            let targetProjectId: ProjectId | null = ev.projectId;
+            if (taskId) {
+              const task = await repos.tasks.findById(taskId);
+              if (task && task.workspaceId === workspaceId) {
+                const effective = await resolveTaskEffectiveProject(repos, task);
+                targetProjectId = effective?.project.id ?? null;
+              }
+            }
+            const access = await getProjectAccess(targetProjectId);
+            if (!access.readable || !access.project) {
+              continue;
+            }
+            if (requestedProjectId && access.project.id !== requestedProjectId) {
+              continue;
+            }
+            emitItem(
+              {
+                contractVersion: CONTRACT_VERSION,
+                type: "change",
+                eventId: ev.eventId,
+                eventType: ev.eventType as RealtimeChangeKind,
+                workspaceId,
+                projectId: access.project.id,
+                ...(taskId ? { taskId } : {}),
+                occurredAt: ev.occurredAt,
+                cursor: itemCursor,
+              },
+              runningCursor,
+            );
+            continue;
+          }
+
+          if (ev.eventType === "task.csv_imported") {
+            const access = await getProjectAccess(ev.projectId);
+            if (!access.readable || !access.project) {
+              continue;
+            }
+            if (requestedProjectId && access.project.id !== requestedProjectId) {
+              continue;
+            }
+            emitItem(
+              {
+                contractVersion: CONTRACT_VERSION,
+                type: "change",
+                eventId: ev.eventId,
+                eventType: "task.csv_imported",
+                workspaceId,
+                projectId: access.project.id,
+                occurredAt: ev.occurredAt,
+                cursor: itemCursor,
+              },
+              runningCursor,
+            );
+            continue;
+          }
+
+          if (
             ev.eventType === "inbox.created" ||
             ev.eventType === "inbox.updated"
           ) {

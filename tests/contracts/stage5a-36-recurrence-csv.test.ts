@@ -29,6 +29,7 @@ import {
   CSV_IMPORT_MAX_BYTES,
   CSV_IMPORT_MAX_ROWS,
   type UserId,
+  type WorkspaceId,
 } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
@@ -175,6 +176,7 @@ async function createHarness(): Promise<Harness> {
     auth,
     trustedOrigins: ["http://prood.test"],
     realtimeHub: createRealtimeHub(),
+    realtime: { pollIntervalMs: 40, heartbeatIntervalMs: 15_000 },
   });
 
   const harness: Harness = {
@@ -250,6 +252,121 @@ async function api<T>(
     status: res.status,
     headers: res.headers,
     data: (text ? JSON.parse(text) : {}) as T,
+  };
+}
+
+interface ParsedSseFrame {
+  id: string | null;
+  event: string;
+  data: unknown;
+}
+
+async function connectSse(
+  h: Harness,
+  jar: CookieJar,
+  workspaceId: WorkspaceId,
+) {
+  const controller = new AbortController();
+  const res = await h.app.request(
+    `http://prood.test/api/v1/workspaces/${workspaceId}/events`,
+    {
+      method: "GET",
+      headers: {
+        accept: "text/event-stream",
+        cookie: jar.toHeader(),
+      },
+      signal: controller.signal,
+    },
+  );
+  expect(res.status).toBe(200);
+  expect(res.body).toBeTruthy();
+
+  const frames: ParsedSseFrame[] = [];
+  let closed = false;
+  const waiters: Array<() => void> = [];
+  const notify = () => {
+    for (const waiter of waiters.splice(0)) waiter();
+  };
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  void (async () => {
+    let buffer = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let index: number;
+        while ((index = buffer.indexOf("\n\n")) !== -1) {
+          const block = buffer.slice(0, index);
+          buffer = buffer.slice(index + 2);
+          if (!block.trim() || block.startsWith(":")) continue;
+          let id: string | null = null;
+          let event = "message";
+          const dataLines: string[] = [];
+          for (const line of block.split("\n")) {
+            if (line.startsWith(":")) continue;
+            const colon = line.indexOf(":");
+            const field = colon === -1 ? line : line.slice(0, colon);
+            const rawValue = colon === -1 ? "" : line.slice(colon + 1);
+            const value = rawValue.startsWith(" ")
+              ? rawValue.slice(1)
+              : rawValue;
+            if (field === "id") id = value;
+            else if (field === "event") event = value;
+            else if (field === "data") dataLines.push(value);
+          }
+          if (dataLines.length > 0) {
+            const rawData = dataLines.join("\n");
+            let parsed: unknown = rawData;
+            try {
+              parsed = JSON.parse(rawData);
+            } catch {
+              // keep raw string
+            }
+            frames.push({ id, event, data: parsed });
+            notify();
+          }
+        }
+      }
+    } catch {
+      // expected on abort
+    } finally {
+      closed = true;
+      notify();
+    }
+  })();
+
+  return {
+    frames,
+    async waitForFrame(
+      predicate: (f: ParsedSseFrame) => boolean,
+      label: string,
+      timeoutMs = 8_000,
+    ) {
+      const existing = frames.find(predicate);
+      if (existing) return existing;
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const hit = frames.find(predicate);
+        if (hit) return hit;
+        if (closed) throw new Error(`SSE closed before frame: ${label}`);
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 40);
+          waiters.push(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
+      throw new Error(
+        `Timed out waiting for SSE (${label}). Seen: ${JSON.stringify(frames)}`,
+      );
+    },
+    close() {
+      controller.abort();
+      void reader.cancel().catch(() => {});
+    },
   };
 }
 
@@ -1206,5 +1323,222 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
         await dstDb.close();
       }
     }
+  });
+
+  it("delivers task_recurrence.* SSE events with project isolation, triggers recurrence on done-status transitions (Board & bulk setStatus), and resolves case-distinct CSV status/section names without collision", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h, "admin-p2@example.com", "Admin", true);
+    const otherMember = await signUpUser(
+      h,
+      "member-p2@example.com",
+      "OtherMember",
+    );
+
+    const wsId = (
+      await api<CreateWorkspaceResponse>(h, admin.jar, "POST", "/api/v1/workspaces", {
+        name: "Codex Fixes WS",
+        slug: "codex-fixes-ws",
+      })
+    ).data.workspace.id;
+    await api(h, admin.jar, "POST", `/api/v1/workspaces/${wsId}/members`, {
+      userId: otherMember.userId,
+      role: "member",
+    });
+
+    const privProject = (
+      await api<ProjectResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/workspaces/${wsId}/projects`,
+        { name: "Private Recurrence", visibility: "private" },
+      )
+    ).data.project;
+
+    const doneStatus = privProject.statuses.find((s) => s.category === "done")!;
+    expect(doneStatus).toBeTruthy();
+
+    // 1) SSE realtime delivery of task_recurrence.upserted / triggered / deleted with privacy isolation
+    const adminSse = await connectSse(h, admin.jar, wsId);
+    const memberSse = await connectSse(h, otherMember.jar, wsId);
+    try {
+      await adminSse.waitForFrame((f) => f.event === "ready", "admin ready");
+      await memberSse.waitForFrame((f) => f.event === "ready", "member ready");
+
+      const statusTask = (
+        await api<TaskResponse>(
+          h,
+          admin.jar,
+          "POST",
+          `/api/v1/projects/${privProject.id}/tasks`,
+          { title: "Board Done Recurrence", dueOn: "2026-12-10" },
+        )
+      ).data.task;
+
+      await api(
+        h,
+        admin.jar,
+        "PUT",
+        `/api/v1/tasks/${statusTask.id}/recurrence`,
+        { frequency: "daily", interval: 2 },
+      );
+
+      await adminSse.waitForFrame(
+        (f) =>
+          f.event === "change" &&
+          (f.data as { eventType?: string; taskId?: string }).eventType ===
+            "task_recurrence.upserted" &&
+          (f.data as { taskId?: string }).taskId === statusTask.id,
+        "task_recurrence.upserted",
+      );
+
+      // 2) Transitioning statusId -> done category (without completedAt, matching Board drag) triggers recurrence
+      const movedToDone = await api<TaskResponse>(
+        h,
+        admin.jar,
+        "PATCH",
+        `/api/v1/tasks/${statusTask.id}`,
+        { statusId: doneStatus.id, expectedVersion: statusTask.version },
+      );
+      expect(movedToDone.status).toBe(200);
+      const nextFromStatus = movedToDone.data.nextRecurringTask!;
+      expect(nextFromStatus).toBeTruthy();
+      expect(nextFromStatus.dueOn).toBe("2026-12-12");
+
+      await adminSse.waitForFrame(
+        (f) =>
+          f.event === "change" &&
+          (f.data as { eventType?: string }).eventType ===
+            "task_recurrence.triggered",
+        "task_recurrence.triggered",
+      );
+
+      // Delete recurrence on nextFromStatus -> emits task_recurrence.deleted
+      await api(
+        h,
+        admin.jar,
+        "DELETE",
+        `/api/v1/tasks/${nextFromStatus.id}/recurrence`,
+      );
+      await adminSse.waitForFrame(
+        (f) =>
+          f.event === "change" &&
+          (f.data as { eventType?: string; taskId?: string }).eventType ===
+            "task_recurrence.deleted" &&
+          (f.data as { taskId?: string }).taskId === nextFromStatus.id,
+        "task_recurrence.deleted",
+      );
+
+      // Outsider in workspace must receive ZERO private project recurrence events
+      await new Promise((r) => setTimeout(r, 120));
+      const leakedToOther = memberSse.frames.filter(
+        (f) =>
+          f.event === "change" &&
+          (f.data as { projectId?: string }).projectId === privProject.id,
+      );
+      expect(leakedToOther).toHaveLength(0);
+    } finally {
+      adminSse.close();
+      memberSse.close();
+    }
+
+    // 3) Bulk setStatus -> done category also triggers recurrence
+    const bulkStatusTask = (
+      await api<TaskResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/projects/${privProject.id}/tasks`,
+        { title: "Bulk SetStatus Recurrence", dueOn: "2026-12-20" },
+      )
+    ).data.task;
+    await api(
+      h,
+      admin.jar,
+      "PUT",
+      `/api/v1/tasks/${bulkStatusTask.id}/recurrence`,
+      { frequency: "daily", interval: 1 },
+    );
+    const bulkStatusRes = await api<BulkTaskEditResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${privProject.id}/tasks/bulk`,
+      { action: "setStatus", statusId: doneStatus.id, taskIds: [bulkStatusTask.id] },
+    );
+    expect(bulkStatusRes.status).toBe(200);
+    const tasksAfterBulkStatus = await api<TaskListResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/projects/${privProject.id}/tasks`,
+    );
+    expect(
+      tasksAfterBulkStatus.data.tasks.some(
+        (t) => t.title === "Bulk SetStatus Recurrence" && t.dueOn === "2026-12-21",
+      ),
+    ).toBe(true);
+
+    // 4) Case-distinct status/section names: exact match wins, ambiguous case variant rejects atomically
+    const upperReview = await api<{ status: { id: string; name: string } }>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${privProject.id}/statuses`,
+      { name: "Review", category: "in_progress" },
+    );
+    expect(upperReview.status).toBe(201);
+    const lowerReview = await api<{ status: { id: string; name: string } }>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${privProject.id}/statuses`,
+      { name: "review", category: "in_progress" },
+    );
+    expect(lowerReview.status).toBe(201);
+
+    const exactImportRes = await h.app.request(
+      `http://prood.test/api/v1/projects/${privProject.id}/tasks/import-csv`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "text/csv; charset=utf-8",
+          "x-prood-upload": "1",
+        },
+        body: "title,status\nExact Upper,Review\nExact Lower,review\n",
+      },
+    );
+    expect(exactImportRes.status).toBe(201);
+    const exactImported = (await exactImportRes.json()) as ImportTasksCsvResponse;
+    expect(exactImported.tasks[0]?.statusId).toBe(upperReview.data.status.id);
+    expect(exactImported.tasks[1]?.statusId).toBe(lowerReview.data.status.id);
+
+    const ambiguousRes = await h.app.request(
+      `http://prood.test/api/v1/projects/${privProject.id}/tasks/import-csv`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "text/csv; charset=utf-8",
+          "x-prood-upload": "1",
+        },
+        body: "title,status\nValid Should Rollback,Review\nAmbiguous Row,REVIEW\n",
+      },
+    );
+    expect(ambiguousRes.status).toBe(400);
+    const listAfterAmbiguous = await api<TaskListResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/projects/${privProject.id}/tasks`,
+    );
+    expect(
+      listAfterAmbiguous.data.tasks.some(
+        (t) => t.title === "Valid Should Rollback",
+      ),
+    ).toBe(false);
   });
 });

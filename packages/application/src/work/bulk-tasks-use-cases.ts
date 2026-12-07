@@ -729,7 +729,11 @@ export function createBulkTaskUseCases(
 
             const doneStatusIds = new Set<StatusId>();
             let fallbackOpenStatusId: StatusId | null = null;
-            if (action === "reopen") {
+            if (
+              action === "reopen" ||
+              action === "complete" ||
+              action === "setStatus"
+            ) {
               const statuses = await repos.statuses.listByProject(project.id);
               const sortedStatuses = [...statuses].sort(
                 (a, b) => a.position - b.position,
@@ -948,12 +952,20 @@ export function createBulkTaskUseCases(
                 }
                 updatedById.set(updated.id, updated);
                 if (
-                  action === "complete" &&
-                  existing.completedAt === null &&
-                  updated.completedAt !== null &&
+                  (action === "complete" || action === "setStatus") &&
                   updated.deletedAt === null
                 ) {
-                  newlyCompletedTasks.push(updated);
+                  const wasCompleted =
+                    existing.completedAt !== null ||
+                    (existing.statusId !== null &&
+                      doneStatusIds.has(existing.statusId));
+                  const isNowCompleted =
+                    updated.completedAt !== null ||
+                    (updated.statusId !== null &&
+                      doneStatusIds.has(updated.statusId));
+                  if (!wasCompleted && isNowCompleted) {
+                    newlyCompletedTasks.push(updated);
+                  }
                 }
                 if (
                   existing.statusId !== updated.statusId ||
@@ -1007,7 +1019,7 @@ export function createBulkTaskUseCases(
               );
 
               if (
-                action === "complete" &&
+                (action === "complete" || action === "setStatus") &&
                 triggerTaskRecurrenceOnCompleteInTx &&
                 newlyCompletedTasks.length > 0
               ) {

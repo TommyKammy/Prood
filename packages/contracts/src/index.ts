@@ -913,7 +913,11 @@ export type RealtimeChangeKind =
   | "task.restored"
   | "task.purged"
   | "note.restored"
-  | "note.purged";
+  | "note.purged"
+  | "task_recurrence.upserted"
+  | "task_recurrence.deleted"
+  | "task_recurrence.triggered"
+  | "task.csv_imported";
 
 export interface RealtimeReadyEventDto {
   contractVersion: typeof CONTRACT_VERSION;
