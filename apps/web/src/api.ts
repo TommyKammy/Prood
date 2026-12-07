@@ -1,9 +1,17 @@
 import type {
   ApiErrorResponse,
+  ApplyProjectTemplateRequest,
+  ApplyProjectTemplateResponse,
+  ApplyTaskTemplateRequest,
+  ApplyTaskTemplateResponse,
   CloneProjectRequest,
   CreateProjectRequest,
+  CreateProjectTemplateRequest,
   CreateTaskRequest,
+  CreateTaskTemplateRequest,
   DeleteProjectResponse,
+  DeleteProjectTemplateResponse,
+  DeleteTaskTemplateResponse,
   DeleteUserFavoriteResponse,
   EnableDevProjectRequest,
   EnableDevProjectResponse,
@@ -11,12 +19,18 @@ import type {
   ProjectLifecycleRequest,
   ProjectListResponse,
   ProjectResponse,
+  ProjectTemplateListResponse,
+  ProjectTemplateResponse,
   RecordUserRecentRequest,
   TaskListResponse,
   TaskResponse,
   TaskSearchResponse,
+  TaskTemplateListResponse,
+  TaskTemplateResponse,
   UpdateDevProjectSettingsRequest,
   UpdateProjectRequest,
+  UpdateProjectTemplateRequest,
+  UpdateTaskTemplateRequest,
   UpdateWorkspaceSettingsRequest,
   UpsertUserFavoriteRequest,
   UserFavoriteListResponse,
@@ -28,7 +42,13 @@ import type {
   WorkspaceSearchResponse,
   WorkspaceSettingsResponse,
 } from "@prood/contracts";
-import type { ProjectId, TaskPublicId, WorkspaceId } from "@prood/domain";
+import type {
+  ProjectId,
+  ProjectTemplateId,
+  TaskPublicId,
+  TaskTemplateId,
+  WorkspaceId,
+} from "@prood/domain";
 
 export type ApiCallResult<T> =
   | { ok: true; data: T }
@@ -245,6 +265,103 @@ export const updateDevProjectSettings = (
   prjId: ProjectId,
   body: UpdateDevProjectSettingsRequest,
 ) => req<ProjectDevSettingsResponse>(`/api/v1/projects/${prjId}/dev-settings`, "PATCH", body);
+
+export const listTaskTemplates = (wsId: WorkspaceId, projectId?: ProjectId) => {
+  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : "";
+  return req<TaskTemplateListResponse>(
+    `/api/v1/workspaces/${wsId}/task-templates${qs}`,
+  );
+};
+
+export const createTaskTemplate = (
+  wsId: WorkspaceId,
+  body: CreateTaskTemplateRequest,
+) =>
+  req<TaskTemplateResponse>(
+    `/api/v1/workspaces/${wsId}/task-templates`,
+    "POST",
+    body,
+  );
+
+export const updateTaskTemplate = (
+  tplId: TaskTemplateId,
+  body: UpdateTaskTemplateRequest,
+) => req<TaskTemplateResponse>(`/api/v1/task-templates/${tplId}`, "PATCH", body);
+
+export const deleteTaskTemplate = (
+  tplId: TaskTemplateId,
+  expectedVersion?: number,
+) => {
+  const qs =
+    expectedVersion !== undefined
+      ? `?expectedVersion=${encodeURIComponent(String(expectedVersion))}`
+      : "";
+  return req<DeleteTaskTemplateResponse>(
+    `/api/v1/task-templates/${tplId}${qs}`,
+    "DELETE",
+  );
+};
+
+export const applyTaskTemplate = (
+  prjId: ProjectId,
+  tplId: TaskTemplateId,
+  body: ApplyTaskTemplateRequest,
+) =>
+  req<ApplyTaskTemplateResponse>(
+    `/api/v1/projects/${prjId}/task-templates/${tplId}/apply`,
+    "POST",
+    body,
+  );
+
+export const listProjectTemplates = (wsId: WorkspaceId) =>
+  req<ProjectTemplateListResponse>(
+    `/api/v1/workspaces/${wsId}/project-templates`,
+  );
+
+export const createProjectTemplate = (
+  wsId: WorkspaceId,
+  body: CreateProjectTemplateRequest,
+) =>
+  req<ProjectTemplateResponse>(
+    `/api/v1/workspaces/${wsId}/project-templates`,
+    "POST",
+    body,
+  );
+
+export const updateProjectTemplate = (
+  tplId: ProjectTemplateId,
+  body: UpdateProjectTemplateRequest,
+) =>
+  req<ProjectTemplateResponse>(
+    `/api/v1/project-templates/${tplId}`,
+    "PATCH",
+    body,
+  );
+
+export const deleteProjectTemplate = (
+  tplId: ProjectTemplateId,
+  expectedVersion?: number,
+) => {
+  const qs =
+    expectedVersion !== undefined
+      ? `?expectedVersion=${encodeURIComponent(String(expectedVersion))}`
+      : "";
+  return req<DeleteProjectTemplateResponse>(
+    `/api/v1/project-templates/${tplId}${qs}`,
+    "DELETE",
+  );
+};
+
+export const applyProjectTemplate = (
+  wsId: WorkspaceId,
+  tplId: ProjectTemplateId,
+  body: ApplyProjectTemplateRequest,
+) =>
+  req<ApplyProjectTemplateResponse>(
+    `/api/v1/workspaces/${wsId}/project-templates/${tplId}/apply`,
+    "POST",
+    body,
+  );
 
 /** Low-level JSON request helper reused by lazily loaded task chunks. */
 export { req as apiRequest };

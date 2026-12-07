@@ -693,6 +693,29 @@ describe("@prood/server Web-Standard app", () => {
               executionCount: 0,
             }),
           },
+          taskTemplates: {
+            create: async () => {
+              throw new Error("not implemented");
+            },
+            findById: async () => null,
+            findByIdForUpdate: async () => null,
+            listWorkspaceScoped: async () => [],
+            listForProjectContext: async () => [],
+            countByScope: async () => 0,
+            updateWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
+            deleteById: async () => false,
+          },
+          projectTemplates: {
+            create: async () => {
+              throw new Error("not implemented");
+            },
+            findById: async () => null,
+            findByIdForUpdate: async () => null,
+            listByWorkspace: async () => [],
+            countByWorkspace: async () => 0,
+            updateWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
+            deleteById: async () => false,
+          },
         }),
     };
 

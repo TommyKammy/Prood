@@ -46,6 +46,7 @@ import type {
   ProjectId,
   ProjectKind,
   ProjectRole,
+  ProjectTemplateId,
   ProjectViewKind,
   ProjectViewTabId,
   ProjectVisibility,
@@ -63,6 +64,7 @@ import type {
   SupportedUiLocale,
   TaskApprovalAnswerId,
   TaskApprovalId,
+  TaskTemplateId,
   TaskApprovalReassignmentId,
   TaskApprovalReceiptId,
   TaskApprovalStatus,
@@ -2934,12 +2936,102 @@ export interface AiRepository {
   purgeProposalsBefore?(beforeIso: string, limit?: number): Promise<number>;
 }
 
+export interface TaskTemplateRecord {
+  readonly id: TaskTemplateId;
+  readonly workspaceId: WorkspaceId;
+  readonly projectId: ProjectId | null;
+  readonly name: string;
+  readonly description: string;
+  readonly payloadJson: string;
+  readonly version: number;
+  readonly createdByUserId: UserId | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface ProjectTemplateRecord {
+  readonly id: ProjectTemplateId;
+  readonly workspaceId: WorkspaceId;
+  readonly name: string;
+  readonly description: string;
+  readonly payloadJson: string;
+  readonly version: number;
+  readonly createdByUserId: UserId | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export type UpdateTemplateRecordResult<T> =
+  | { readonly ok: true; readonly record: T }
+  | { readonly ok: false; readonly reason: "VERSION_CONFLICT"; readonly currentVersion: number }
+  | { readonly ok: false; readonly reason: "NOT_FOUND" };
+
+export interface TaskTemplateRepository {
+  create(input: {
+    id: TaskTemplateId;
+    workspaceId: WorkspaceId;
+    projectId: ProjectId | null;
+    name: string;
+    description: string;
+    payloadJson: string;
+    createdByUserId: UserId | null;
+    createdAt: string;
+  }): Promise<TaskTemplateRecord>;
+  findById(id: TaskTemplateId): Promise<TaskTemplateRecord | null>;
+  findByIdForUpdate(id: TaskTemplateId): Promise<TaskTemplateRecord | null>;
+  listWorkspaceScoped(workspaceId: WorkspaceId): Promise<TaskTemplateRecord[]>;
+  listForProjectContext(
+    workspaceId: WorkspaceId,
+    projectId: ProjectId,
+  ): Promise<TaskTemplateRecord[]>;
+  countByScope(
+    workspaceId: WorkspaceId,
+    projectId: ProjectId | null,
+  ): Promise<number>;
+  updateWithVersion(input: {
+    id: TaskTemplateId;
+    expectedVersion: number;
+    name?: string;
+    description?: string;
+    payloadJson?: string;
+    updatedAt: string;
+  }): Promise<UpdateTemplateRecordResult<TaskTemplateRecord>>;
+  deleteById(id: TaskTemplateId): Promise<boolean>;
+}
+
+export interface ProjectTemplateRepository {
+  create(input: {
+    id: ProjectTemplateId;
+    workspaceId: WorkspaceId;
+    name: string;
+    description: string;
+    payloadJson: string;
+    createdByUserId: UserId | null;
+    createdAt: string;
+  }): Promise<ProjectTemplateRecord>;
+  findById(id: ProjectTemplateId): Promise<ProjectTemplateRecord | null>;
+  findByIdForUpdate(id: ProjectTemplateId): Promise<ProjectTemplateRecord | null>;
+  listByWorkspace(workspaceId: WorkspaceId): Promise<ProjectTemplateRecord[]>;
+  countByWorkspace(workspaceId: WorkspaceId): Promise<number>;
+  updateWithVersion(input: {
+    id: ProjectTemplateId;
+    expectedVersion: number;
+    name?: string;
+    description?: string;
+    payloadJson?: string;
+    updatedAt: string;
+  }): Promise<UpdateTemplateRecordResult<ProjectTemplateRecord>>;
+  deleteById(id: ProjectTemplateId): Promise<boolean>;
+}
+
 export interface TransactionRepositories {
   readonly automation: import("./automation.js").AutomationRepository;
   readonly schedules: ScheduledJobRepository;
   readonly publishedRules: PublishedRuleRepository;
   readonly notifications: NotificationRepository;
   readonly ai: AiRepository;
+  readonly taskTemplates: TaskTemplateRepository;
+  readonly projectTemplates: ProjectTemplateRepository;
   readonly driver?: DbDriverKind;
   readonly workspaces: WorkspaceRepository;
   readonly workspaceSettings: WorkspaceSettingsRepository;

@@ -42,10 +42,13 @@ import {
   PROJECT_HEALTH_STATUSES,
   type AuditActorContext,
   type ProjectId,
+  type ProjectTemplateId,
   type ProjectViewKind,
   type ProjectViewTabId,
   type SectionId,
   type StatusId,
+  type TaskPublicId,
+  type TaskTemplateId,
   type UserId,
   type WorkspaceId,
 } from "@prood/domain";
@@ -199,6 +202,9 @@ const TOOL_REQUIRED_SCOPES = new Map<string, readonly string[]>([
   ["list_note_revisions", [MCP_READ_SCOPE]],
   ["restore_note_revision", [MCP_WRITE_SCOPE]],
   ["list_attachments", [MCP_READ_SCOPE]],
+  ["list_templates", [MCP_READ_SCOPE]],
+  ["apply_task_template", [MCP_WRITE_SCOPE]],
+  ["apply_project_template", [MCP_WRITE_SCOPE]],
 ]);
 
 export const MCP_TOOL_REQUIRED_SCOPES: ReadonlyMap<string, readonly string[]> =
@@ -797,6 +803,171 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
           ...(args.expectedVersion !== undefined
             ? { expectedVersion: args.expectedVersion }
             : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "list_templates",
+    description:
+      "List task and/or project templates available in a workspace (optionally filtered with projectId for task templates).",
+    parameters: z
+      .object({
+        workspaceId: z.string().min(1),
+        kind: z.enum(["all", "task", "project"]).optional(),
+        projectId: z.string().min(1).optional(),
+      })
+      .strict(),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "List workspace templates",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      if (!isValidEntityId("wks", args.workspaceId)) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (args.projectId !== undefined && !isValidEntityId("prj", args.projectId)) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const wantKind = args.kind ?? "all";
+      let taskTemplates: unknown[] = [];
+      let projectTemplates: unknown[] = [];
+      if (wantKind === "all" || wantKind === "task") {
+        const res = await workUseCases.listTaskTemplates(
+          actor,
+          args.workspaceId as WorkspaceId,
+          args.projectId ? { projectId: args.projectId as ProjectId } : undefined,
+        );
+        if (!res.ok) unwrapWorkResult(res);
+        taskTemplates = res.ok ? res.data.templates : [];
+      }
+      if (wantKind === "all" || wantKind === "project") {
+        const res = await workUseCases.listProjectTemplates(
+          actor,
+          args.workspaceId as WorkspaceId,
+        );
+        if (!res.ok) unwrapWorkResult(res);
+        projectTemplates = res.ok ? res.data.templates : [];
+      }
+      return JSON.stringify({
+        contractVersion: CONTRACT_VERSION,
+        taskTemplates,
+        projectTemplates,
+      });
+    },
+  });
+
+  server.addTool({
+    name: "apply_task_template",
+    description:
+      "Instantiate a task (and its template subtasks) inside a project from a saved task template via shared createTask semantics.",
+    parameters: z
+      .object({
+        projectId: z.string().min(1),
+        templateId: z.string().min(1),
+        title: z.string().min(1).max(500).optional(),
+        sectionId: z.string().min(1).nullable().optional(),
+        statusId: z.string().min(1).nullable().optional(),
+        assigneeId: z.string().min(1).nullable().optional(),
+        parentTaskId: z.string().min(1).nullable().optional(),
+        baseDate: z.string().min(1).optional(),
+        idempotencyKey: z.string().min(1).max(128).optional(),
+      })
+      .strict(),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      idempotentHint: true,
+      title: "Apply task template",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      if (
+        !isValidEntityId("prj", args.projectId) ||
+        !isValidEntityId("ttm", args.templateId)
+      ) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const result = await workUseCases.applyTaskTemplate(
+        actor,
+        args.projectId as ProjectId,
+        args.templateId as TaskTemplateId,
+        {
+          ...(args.title !== undefined ? { title: args.title } : {}),
+          ...(args.sectionId !== undefined
+            ? { sectionId: args.sectionId as SectionId | null }
+            : {}),
+          ...(args.statusId !== undefined
+            ? { statusId: args.statusId as StatusId | null }
+            : {}),
+          ...(args.assigneeId !== undefined
+            ? { assigneeId: args.assigneeId as UserId | null }
+            : {}),
+          ...(args.parentTaskId !== undefined
+            ? { parentTaskId: args.parentTaskId as TaskPublicId | null }
+            : {}),
+          ...(args.baseDate !== undefined ? { baseDate: args.baseDate } : {}),
+          ...(args.idempotencyKey !== undefined
+            ? { idempotencyKey: args.idempotencyKey }
+            : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "apply_project_template",
+    description:
+      "Create a new project (with statuses, sections, and tasks/subtasks) from a saved workspace project template.",
+    parameters: z
+      .object({
+        workspaceId: z.string().min(1),
+        templateId: z.string().min(1),
+        name: z.string().min(1).max(120),
+        description: z.string().max(4000).optional(),
+        visibility: z.enum(["workspace", "private"]).optional(),
+        color: z.enum(PROJECT_COLORS).nullable().optional(),
+        icon: z.string().max(32).nullable().optional(),
+        projectStatus: z.enum(PROJECT_HEALTH_STATUSES).nullable().optional(),
+        baseDate: z.string().min(1).optional(),
+      })
+      .strict(),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Apply project template",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      if (
+        !isValidEntityId("wks", args.workspaceId) ||
+        !isValidEntityId("ptm", args.templateId)
+      ) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const result = await workUseCases.applyProjectTemplate(
+        actor,
+        args.workspaceId as WorkspaceId,
+        args.templateId as ProjectTemplateId,
+        {
+          name: args.name,
+          ...(args.description !== undefined
+            ? { description: args.description }
+            : {}),
+          ...(args.visibility !== undefined
+            ? { visibility: args.visibility }
+            : {}),
+          ...(args.color !== undefined ? { color: args.color } : {}),
+          ...(args.icon !== undefined ? { icon: args.icon } : {}),
+          ...(args.projectStatus !== undefined
+            ? { projectStatus: args.projectStatus }
+            : {}),
+          ...(args.baseDate !== undefined ? { baseDate: args.baseDate } : {}),
         },
       );
       return unwrapWorkResult(result);

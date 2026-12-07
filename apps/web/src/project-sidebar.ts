@@ -80,6 +80,9 @@ export interface ProjectSidebarOptions {
   onOpenRecent?: (item: UserRecentItemDto) => void;
   onToggleArchivedProjects?: () => void;
   onRestoreArchivedProject?: (projectId: ProjectId) => void;
+  projectTemplates?: import("@prood/contracts").ProjectTemplateDto[];
+  selectedProjectTemplateId?: import("@prood/domain").ProjectTemplateId | "";
+  onProjectTemplateChange?: NewProjectFormOptions["onTemplateChange"];
 }
 
 /**
@@ -158,6 +161,9 @@ export function renderProjectSidebar(
         error: opts.newProjectError,
         pendingDevRetry: opts.pendingDevRetry,
         showDevOptions: opts.workspaceDevEnabled || opts.pendingDevRetry,
+        projectTemplates: opts.projectTemplates,
+        selectedTemplateId: opts.selectedProjectTemplateId,
+        onTemplateChange: opts.onProjectTemplateChange,
         onNameChange: opts.onNameChange,
         onVisibilityChange: opts.onVisibilityChange,
         onDevToggle: opts.onDevToggle,

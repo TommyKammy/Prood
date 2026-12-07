@@ -2077,7 +2077,7 @@ describe(`R2-P1 rule publication: D-R2-4 legacy rules, audit outbox, disabled ad
 
     // 2. Upgrade to v32 and verify backfill of slot_user_id
     const upgraded = await db.migrate();
-    expect(upgraded).toEqual({ appliedVersions: [32, 33, 34, 35, 36], currentVersion: 36 });
+    expect(upgraded).toEqual({ appliedVersions: [32, 33, 34, 35, 36, 37], currentVersion: 37 });
     const migratedAnswer = await db.uow.run((repos) =>
       repos.workflowApprovals.findAnswerByApprovalAndSlot(
         preApprovalId,

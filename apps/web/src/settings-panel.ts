@@ -1,17 +1,22 @@
 import type {
   ProjectDevSettingsResponse,
   ProjectDto,
+  ProjectTemplateDto,
+  TaskTemplateDto,
   WorkspaceSettingsDto,
 } from "@prood/contracts";
 import {
   MAX_PROJECT_DESCRIPTION_LENGTH,
   MAX_PROJECT_NAME_LENGTH,
+  MAX_TEMPLATE_NAME_LENGTH,
   PROJECT_COLORS,
   PROJECT_HEALTH_STATUSES,
   type ProjectColor,
   type ProjectHealthStatus,
+  type ProjectTemplateId,
   type ProjectVisibility,
   type StatusId,
+  type TaskTemplateId,
   type UserId,
   type WorkspaceId,
   type WorkspaceRole,
@@ -76,6 +81,21 @@ export interface SettingsPanelOptions {
   onArmDeleteProject?: () => void;
   onConfirmDeleteProject?: () => void;
   onCancelDeleteProject?: () => void;
+  taskTemplates?: TaskTemplateDto[];
+  projectTemplates?: ProjectTemplateDto[];
+  templateNotice?: string;
+  templateError?: string;
+  savingTemplate?: boolean;
+  taskTemplateNameDraft?: string;
+  taskTemplateTitleDraft?: string;
+  projectTemplateNameDraft?: string;
+  onTaskTemplateNameDraftChange?: (value: string) => void;
+  onTaskTemplateTitleDraftChange?: (value: string) => void;
+  onCreateTaskTemplate?: () => void;
+  onDeleteTaskTemplate?: (id: TaskTemplateId, expectedVersion: number) => void;
+  onProjectTemplateNameDraftChange?: (value: string) => void;
+  onCreateProjectTemplateFromActive?: () => void;
+  onDeleteProjectTemplate?: (id: ProjectTemplateId, expectedVersion: number) => void;
 }
 
 export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
@@ -157,6 +177,254 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
     alertBanner(opts.workspaceError, opts.workspaceNotice),
   );
 
+  const canWriteWsTemplates =
+    opts.workspaceRole !== null && opts.workspaceRole !== "viewer";
+  const canCreateTaskTemplate = opts.project
+    ? opts.project.myRole === "admin" || opts.project.myRole === "member"
+    : canWriteWsTemplates;
+  const taskTemplates = opts.taskTemplates ?? [];
+  const projectTemplates = opts.projectTemplates ?? [];
+  const canDeleteWsTemplate = (createdByUserId: UserId | null): boolean =>
+    opts.workspaceRole === "admin" ||
+    (canWriteWsTemplates &&
+      opts.userId !== undefined &&
+      createdByUserId === opts.userId);
+  const canDeleteTaskTemplate = (tpl: TaskTemplateDto): boolean => {
+    if (tpl.projectId !== null) {
+      return (
+        opts.project?.id === tpl.projectId &&
+        (opts.project.myRole === "admin" ||
+          (opts.project.myRole === "member" &&
+            opts.userId !== undefined &&
+            tpl.createdByUserId === opts.userId))
+      );
+    }
+    return canDeleteWsTemplate(tpl.createdByUserId);
+  };
+
+  const templatesSection = el(
+    "section",
+    {
+      cls: "prood-panel",
+      attrs: { "data-settings-templates": true },
+    },
+    el("h2", { cls: "prood-section-title", text: t("settings.templatesTitle") }),
+    el("h3", {
+      cls: "prood-subheading",
+      text: t("settings.taskTemplatesSubtitle"),
+    }),
+    taskTemplates.length > 0
+      ? el(
+          "ul",
+          {
+            cls: "prood-template-list",
+            attrs: { "data-task-template-list": true },
+          },
+          ...taskTemplates.map((tpl) =>
+            el(
+              "li",
+              {
+                cls: "prood-template-row",
+                attrs: { "data-task-template-item": tpl.id },
+              },
+              el(
+                "div",
+                { cls: "prood-template-row-meta" },
+                el("span", { cls: "prood-template-row-title", text: tpl.name }),
+                el("span", {
+                  cls: "prood-template-row-desc",
+                  text: tpl.payload.title,
+                }),
+              ),
+              canDeleteTaskTemplate(tpl) &&
+                opts.onDeleteTaskTemplate
+                ? el("button", {
+                    type: "button",
+                    cls: "prood-btn-secondary",
+                    disabled: Boolean(opts.savingTemplate),
+                    attrs: { "data-delete-task-template": tpl.id },
+                    text: t("settings.deleteTemplateButton"),
+                    on: {
+                      click: () =>
+                        opts.onDeleteTaskTemplate?.(tpl.id, tpl.version),
+                    },
+                  })
+                : null,
+            ),
+          ),
+        )
+      : el("p", { cls: "prood-muted", text: t("settings.noTemplatesYet") }),
+  );
+
+  if (canCreateTaskTemplate && opts.onCreateTaskTemplate) {
+    const tplNameInput = el("input", {
+      id: "prood-task-tpl-name",
+      type: "text",
+      cls: "prood-input",
+      val: opts.taskTemplateNameDraft ?? "",
+      required: true,
+      disabled: Boolean(opts.savingTemplate),
+      attrs: {
+        maxlength: MAX_TEMPLATE_NAME_LENGTH,
+        "data-task-template-name-input": true,
+      },
+      on: {
+        input: () => opts.onTaskTemplateNameDraftChange?.(tplNameInput.value),
+      },
+    });
+    const tplTitleInput = el("input", {
+      id: "prood-task-tpl-title",
+      type: "text",
+      cls: "prood-input",
+      val: opts.taskTemplateTitleDraft ?? "",
+      required: true,
+      disabled: Boolean(opts.savingTemplate),
+      attrs: { "data-task-template-title-input": true },
+      on: {
+        input: () => opts.onTaskTemplateTitleDraftChange?.(tplTitleInput.value),
+      },
+    });
+    templatesSection.appendChild(
+      el(
+        "form",
+        {
+          cls: "prood-template-form-grid",
+          attrs: { "data-task-template-form": true },
+          on: {
+            submit: (event) => {
+              event.preventDefault();
+              opts.onCreateTaskTemplate?.();
+            },
+          },
+        },
+        fieldGroup(
+          "prood-task-tpl-name",
+          t("settings.taskTemplateName"),
+          tplNameInput,
+        ),
+        fieldGroup(
+          "prood-task-tpl-title",
+          t("settings.taskTemplateTitle"),
+          tplTitleInput,
+        ),
+        el("button", {
+          type: "submit",
+          cls: "prood-btn-primary",
+          disabled: Boolean(opts.savingTemplate),
+          attrs: { "data-task-template-submit": true },
+          text: t("settings.taskTemplateSave"),
+        }),
+      ),
+    );
+  }
+
+  templatesSection.appendChild(
+    el("h3", {
+      cls: "prood-subheading",
+      text: t("settings.projectTemplatesSubtitle"),
+    }),
+  );
+  templatesSection.appendChild(
+    projectTemplates.length > 0
+      ? el(
+          "ul",
+          {
+            cls: "prood-template-list",
+            attrs: { "data-project-template-list": true },
+          },
+          ...projectTemplates.map((tpl) =>
+            el(
+              "li",
+              {
+                cls: "prood-template-row",
+                attrs: { "data-project-template-item": tpl.id },
+              },
+              el(
+                "div",
+                { cls: "prood-template-row-meta" },
+                el("span", { cls: "prood-template-row-title", text: tpl.name }),
+                tpl.description
+                  ? el("span", {
+                      cls: "prood-template-row-desc",
+                      text: tpl.description,
+                    })
+                  : null,
+              ),
+              canDeleteWsTemplate(tpl.createdByUserId) &&
+                opts.onDeleteProjectTemplate
+                ? el("button", {
+                    type: "button",
+                    cls: "prood-btn-secondary",
+                    disabled: Boolean(opts.savingTemplate),
+                    attrs: { "data-delete-project-template": tpl.id },
+                    text: t("settings.deleteTemplateButton"),
+                    on: {
+                      click: () =>
+                        opts.onDeleteProjectTemplate?.(tpl.id, tpl.version),
+                    },
+                  })
+                : null,
+            ),
+          ),
+        )
+      : el("p", { cls: "prood-muted", text: t("settings.noTemplatesYet") }),
+  );
+
+  if (
+    canWriteWsTemplates &&
+    opts.project &&
+    opts.onCreateProjectTemplateFromActive
+  ) {
+    const ptNameInput = el("input", {
+      id: "prood-project-tpl-name",
+      type: "text",
+      cls: "prood-input",
+      val: opts.projectTemplateNameDraft ?? "",
+      required: true,
+      disabled: Boolean(opts.savingTemplate),
+      attrs: {
+        maxlength: MAX_TEMPLATE_NAME_LENGTH,
+        "data-project-template-name-input": true,
+      },
+      on: {
+        input: () => opts.onProjectTemplateNameDraftChange?.(ptNameInput.value),
+      },
+    });
+    templatesSection.appendChild(
+      el(
+        "form",
+        {
+          cls: "prood-template-form-grid",
+          attrs: { "data-project-template-form": true },
+          on: {
+            submit: (event) => {
+              event.preventDefault();
+              opts.onCreateProjectTemplateFromActive?.();
+            },
+          },
+        },
+        fieldGroup(
+          "prood-project-tpl-name",
+          t("settings.projectTemplateName"),
+          ptNameInput,
+        ),
+        el("button", {
+          type: "submit",
+          cls: "prood-btn-primary",
+          disabled: Boolean(opts.savingTemplate),
+          attrs: { "data-project-template-submit": true },
+          text: t("settings.projectTemplateSaveCurrent"),
+        }),
+      ),
+    );
+  }
+
+  const tplBanner = alertBanner(
+    opts.templateError ?? "",
+    opts.templateNotice ?? "",
+  );
+  if (tplBanner) templatesSection.appendChild(tplBanner);
+
   const projSection = el(
     "section",
     { cls: "prood-panel" },
@@ -180,6 +448,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
       wsSection,
       delegationsSection,
       projSection,
+      templatesSection,
       adminSection,
     );
   }
@@ -637,6 +906,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
     wsSection,
     delegationsSection,
     projSection,
+    templatesSection,
     adminSection,
   );
 }

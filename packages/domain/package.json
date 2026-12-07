@@ -53,6 +53,10 @@
       "types": "./dist/task-kind.d.ts",
       "default": "./dist/task-kind.js"
     },
+    "./templates": {
+      "types": "./dist/templates.d.ts",
+      "default": "./dist/templates.js"
+    },
     "./timezone": {
       "types": "./dist/timezone.d.ts",
       "default": "./dist/timezone.js"

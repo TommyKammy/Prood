@@ -498,10 +498,10 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     expect(atV29.currentVersion).toBe(29);
 
     const upgraded = await db.migrate();
-    expect(upgraded).toEqual({ appliedVersions: [30, 31, 32, 33, 34, 35, 36], currentVersion: 36 });
+    expect(upgraded).toEqual({ appliedVersions: [30, 31, 32, 33, 34, 35, 36, 37], currentVersion: 37 });
 
     const again = await db.migrate();
-    expect(again).toEqual({ appliedVersions: [], currentVersion: 36 });
+    expect(again).toEqual({ appliedVersions: [], currentVersion: 37 });
   });
 
   it("enforces admin-only AI settings, encrypts API keys at rest, and never leaks secrets", async () => {

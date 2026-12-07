@@ -4,12 +4,14 @@ import type {
   ProjectSectionDto,
   ProjectViewLayoutDto,
   TaskDto,
+  TaskTemplateDto,
 } from "@prood/contracts";
 import type {
   SectionId,
   StatusId,
   TaskKind,
   TaskPublicId,
+  TaskTemplateId,
 } from "@prood/domain";
 import type { TaskFilterState } from "../api.js";
 import { el } from "../dom.js";
@@ -56,6 +58,11 @@ export interface TaskListViewOptions {
   onFiltersChange?: (filters: TaskFilterState) => void;
   onResetFilters?: () => void;
   onSelectTask?: (taskId: TaskPublicId) => void;
+  taskTemplates?: TaskTemplateDto[];
+  selectedTaskTemplateId?: TaskTemplateId | "";
+  applyingTaskTemplate?: boolean;
+  onTaskTemplateChange?: (templateId: TaskTemplateId | "") => void;
+  onApplyTaskTemplate?: (templateId: TaskTemplateId) => void;
 }
 
 export interface ListViewLocalState {

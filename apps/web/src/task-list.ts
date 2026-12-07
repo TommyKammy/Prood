@@ -10,6 +10,7 @@ import {
   type StatusId,
   type TaskKind,
   type TaskPublicId,
+  type TaskTemplateId,
 } from "@prood/domain";
 import { createTask } from "./api.js";
 import { createCopyControl } from "./clipboard.js";
@@ -341,6 +342,62 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         }),
       ),
     );
+
+    const taskTemplates = opts.taskTemplates ?? [];
+    if (taskTemplates.length > 0 && opts.onApplyTaskTemplate) {
+      const selectedTplId =
+        opts.selectedTaskTemplateId &&
+        taskTemplates.some((tpl) => tpl.id === opts.selectedTaskTemplateId)
+          ? opts.selectedTaskTemplateId
+          : taskTemplates[0]!.id;
+      const tplSelect = el(
+        "select",
+        {
+          cls: "prood-select",
+          disabled: Boolean(opts.applyingTaskTemplate),
+          attrs: {
+            "aria-label": t("tasks.templateSelect"),
+            "data-list-task-template-select": true,
+          },
+        },
+        ...taskTemplates.map((tpl) =>
+          el("option", {
+            val: tpl.id,
+            text: tpl.name,
+            selected: tpl.id === selectedTplId,
+          }),
+        ),
+      );
+      tplSelect.addEventListener("change", () => {
+        opts.onTaskTemplateChange?.(
+          (tplSelect.value as TaskTemplateId | "") || "",
+        );
+      });
+      container.appendChild(
+        el(
+          "div",
+          {
+            cls: "prood-template-apply-row",
+            attrs: { "data-list-task-template-bar": true },
+          },
+          tplSelect,
+          el("button", {
+            type: "button",
+            cls: "prood-btn-secondary",
+            disabled: Boolean(opts.applyingTaskTemplate),
+            attrs: { "data-apply-task-template-btn": true },
+            text: t("tasks.applyTemplate"),
+            on: {
+              click: () => {
+                const targetId = (tplSelect.value ||
+                  selectedTplId) as TaskTemplateId;
+                if (targetId) opts.onApplyTaskTemplate?.(targetId);
+              },
+            },
+          }),
+        ),
+      );
+    }
   } else {
     container.appendChild(
       el("p", {

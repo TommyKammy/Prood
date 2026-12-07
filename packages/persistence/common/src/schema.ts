@@ -198,6 +198,31 @@ export interface UserFavoriteTable {
   created_at: string;
 }
 
+export interface TaskTemplateTable {
+  id: string;
+  workspace_id: string;
+  project_id: string | null;
+  name: string;
+  description: string;
+  payload_json: string;
+  version: number;
+  created_by_user_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectTemplateTable {
+  id: string;
+  workspace_id: string;
+  name: string;
+  description: string;
+  payload_json: string;
+  version: number;
+  created_by_user_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface UserRecentItemTable {
   user_id: string;
   workspace_id: string;
@@ -977,6 +1002,8 @@ export interface ProodDatabase {
   project_statuses: ProjectStatusTable;
   project_view_tabs: ProjectViewTabTable;
   project_sections: ProjectSectionTable;
+  task_templates: TaskTemplateTable;
+  project_templates: ProjectTemplateTable;
   tasks: TaskTable;
   task_dependencies: TaskDependencyTable;
   task_comments: TaskCommentTable;

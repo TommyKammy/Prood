@@ -1,4 +1,5 @@
-import type { ProjectVisibility } from "@prood/domain";
+import type { ProjectTemplateDto } from "@prood/contracts";
+import type { ProjectTemplateId, ProjectVisibility } from "@prood/domain";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
 
@@ -12,6 +13,9 @@ export interface NewProjectFormOptions {
   error: string;
   pendingDevRetry: boolean;
   showDevOptions: boolean;
+  projectTemplates?: ProjectTemplateDto[];
+  selectedTemplateId?: ProjectTemplateId | "";
+  onTemplateChange?: (templateId: ProjectTemplateId | "") => void;
   onNameChange: (name: string) => void;
   onVisibilityChange: (visibility: ProjectVisibility) => void;
   onDevToggle: (enabled: boolean) => void;
@@ -104,6 +108,41 @@ export function renderNewProjectForm(
     );
   }
 
+  let templateRow: HTMLElement | null = null;
+  const projectTemplates = opts.projectTemplates ?? [];
+  if (!isPendingDevRetry && projectTemplates.length > 0 && opts.onTemplateChange) {
+    const selectedTemplateId = opts.selectedTemplateId ?? "";
+    const templateSelect = el(
+      "select",
+      {
+        id: "prood-new-project-template",
+        cls: "prood-select",
+        disabled: opts.creating,
+        attrs: { "data-new-project-template": true },
+      },
+      el("option", {
+        val: "",
+        text: t("newProject.templateNone"),
+        selected: selectedTemplateId === "",
+      }),
+      ...projectTemplates.map((tpl) =>
+        el("option", {
+          val: tpl.id,
+          text: tpl.name,
+          selected: selectedTemplateId === tpl.id,
+        }),
+      ),
+    );
+    templateSelect.addEventListener("change", () => {
+      opts.onTemplateChange?.((templateSelect.value as ProjectTemplateId | "") || "");
+    });
+    templateRow = fieldGroup(
+      "prood-new-project-template",
+      t("newProject.templateLabel"),
+      templateSelect,
+    );
+  }
+
   return el(
     "form",
     {
@@ -122,6 +161,7 @@ export function renderNewProjectForm(
       t("project.visibilityLabel"),
       visSelect,
     ),
+    templateRow,
     devToggleRow,
     prefixRow,
     alertBanner(opts.error),
