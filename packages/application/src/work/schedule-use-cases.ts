@@ -424,9 +424,19 @@ export function createScheduleUseCases(
       const runRead = trackedUow.runReadOnly ?? trackedUow.run;
       return runRead(async (repos) => {
         const project = await repos.projects.findById(projectId);
-        const role =
-          project && (await resolveActorProjectRole(repos, actor.userId, project));
-        if (!project || !canReadProject(role)) {
+        if (!project) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "list",
+        });
+        if (!readAuthz.allowed) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const jobs = await repos.schedules.listByProject(projectId);
@@ -479,12 +489,28 @@ export function createScheduleUseCases(
 
       return trackedUow.run(async (repos) => {
         const project = await repos.projects.findById(projectId);
-        const role =
-          project && (await resolveActorProjectRole(repos, actor.userId, project));
-        if (!project || !canReadProject(role)) {
+        if (!project) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!actor.userId || !canManageProject(role)) {
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+        });
+        if (!readAuthz.allowed) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const adminAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "admin",
+          legacyAllowed: Boolean(actor.userId && canManageProject(role)),
+        });
+        if (!actor.userId || !adminAuthz.allowed) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const lockedProject = await repos.projects.findByIdForUpdate(projectId);
@@ -599,12 +625,28 @@ export function createScheduleUseCases(
 
       return trackedUow.run(async (repos) => {
         const project = await repos.projects.findById(projectId);
-        const role =
-          project && (await resolveActorProjectRole(repos, actor.userId, project));
-        if (!project || !canReadProject(role)) {
+        if (!project) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!actor.userId || !canManageProject(role)) {
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+        });
+        if (!readAuthz.allowed) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const adminAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "admin",
+          legacyAllowed: Boolean(actor.userId && canManageProject(role)),
+        });
+        if (!actor.userId || !adminAuthz.allowed) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const existing = await repos.schedules.findById(jobId);
@@ -755,12 +797,28 @@ export function createScheduleUseCases(
     ): Promise<WorkUseCaseResult<{ deleted: true }>> {
       return trackedUow.run(async (repos) => {
         const project = await repos.projects.findById(projectId);
-        const role =
-          project && (await resolveActorProjectRole(repos, actor.userId, project));
-        if (!project || !canReadProject(role)) {
+        if (!project) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!actor.userId || !canManageProject(role)) {
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+        });
+        if (!readAuthz.allowed) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const adminAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "admin",
+          legacyAllowed: Boolean(actor.userId && canManageProject(role)),
+        });
+        if (!actor.userId || !adminAuthz.allowed) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const existing = await repos.schedules.findById(jobId);
@@ -793,9 +851,19 @@ export function createScheduleUseCases(
       const runRead = trackedUow.runReadOnly ?? trackedUow.run;
       return runRead(async (repos) => {
         const project = await repos.projects.findById(projectId);
-        const role =
-          project && (await resolveActorProjectRole(repos, actor.userId, project));
-        if (!project || !canReadProject(role)) {
+        if (!project) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "list",
+        });
+        if (!readAuthz.allowed) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const job = await repos.schedules.findById(jobId);

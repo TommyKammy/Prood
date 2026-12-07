@@ -700,13 +700,27 @@ export function createAutomationUseCases(
         : trackedUow.run;
       const prepared = await runManagePrep(async (repos) => {
         const project = await repos.projects.findById(projectId);
-        if (
-          !project ||
-          !actor.userId ||
-          !canManageProject(
-            await resolveActorProjectRole(repos, actor.userId, project),
-          )
-        ) {
+        if (!project || !actor.userId) {
+          return fail<never>(404, "NOT_FOUND", "error.notFound");
+        }
+        const manageRole = await resolveActorProjectRole(
+          repos,
+          actor.userId,
+          project,
+        );
+        const manageAdminAuthz = await evaluateProjectAuthz(
+          repos,
+          actor,
+          project,
+          {
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "admin",
+            legacyAllowed: canManageProject(manageRole),
+          },
+        );
+        if (!manageAdminAuthz.allowed) {
           return fail<never>(404, "NOT_FOUND", "error.notFound");
         }
         if (
@@ -1123,13 +1137,27 @@ export function createAutomationUseCases(
       // Tx 2: Re-verify project management permission and commit production rule atomically.
       const committed = await trackedUow.run(async (repos) => {
         const project = await repos.projects.findById(projectId);
-        if (
-          !project ||
-          !actor.userId ||
-          !canManageProject(
-            await resolveActorProjectRole(repos, actor.userId, project),
-          )
-        ) {
+        if (!project || !actor.userId) {
+          return fail<never>(404, "NOT_FOUND", "error.notFound");
+        }
+        const commitRole = await resolveActorProjectRole(
+          repos,
+          actor.userId,
+          project,
+        );
+        const commitAdminAuthz = await evaluateProjectAuthz(
+          repos,
+          actor,
+          project,
+          {
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "admin",
+            legacyAllowed: canManageProject(commitRole),
+          },
+        );
+        if (!commitAdminAuthz.allowed) {
           return fail<never>(404, "NOT_FOUND", "error.notFound");
         }
         if (!(await repos.projects.lockForTaskWrite(projectId))) {
@@ -1703,9 +1731,17 @@ export function createAutomationUseCases(
     async automationOptions(actor: AuditActorContext, projectId: ProjectId) {
       return trackedUow.runReadOnly(async (repos) => {
         const project = await repos.projects.findById(projectId);
-        const role = project && (await resolveActorProjectRole(repos, actor.userId, project));
-        if (!project || !canReadProject(role))
-          return fail(404, "NOT_FOUND", "error.notFound");
+        if (!project) return fail(404, "NOT_FOUND", "error.notFound");
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "list",
+        });
+        if (!readAuthz.allowed) return fail(404, "NOT_FOUND", "error.notFound");
         const members = [];
         for (const u of await repos.automation.members(project.workspaceId))
           if (canReadProject(await resolveActorProjectRole(repos, u.id, project)))
@@ -1725,7 +1761,15 @@ export function createAutomationUseCases(
             ? { httpGrantCheckedAt: r.httpGrantCheckedAt }
             : {}),
         }));
-        const canManage = canManageProject(role);
+        const adminAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "admin",
+          legacyAllowed: canManageProject(role),
+          entryPoint: "list",
+        });
+        const canManage = adminAuthz.allowed;
         const operatorConsoleUrl =
           canManage && deps.draflowPublication?.buildOperatorConsoleUrl
             ? deps.draflowPublication.buildOperatorConsoleUrl({
@@ -1764,13 +1808,17 @@ export function createAutomationUseCases(
       return trackedUow.runReadOnly(async (repos) => {
         const task = await repos.tasks.findById(id, false),
           pr = task && (await resolveTaskEffectiveProject(repos, task))?.project;
-        if (
-          !task ||
-          !pr ||
-          pr.id !== projectId ||
-          !actor.userId ||
-          !canManageProject(await resolveActorProjectRole(repos, actor.userId, pr))
-        )
+        if (!task || !pr || pr.id !== projectId || !actor.userId)
+          return fail(404, "NOT_FOUND", "error.notFound");
+        const simRole = await resolveActorProjectRole(repos, actor.userId, pr);
+        const simAdminAuthz = await evaluateProjectAuthz(repos, actor, pr, {
+          resourceType: "project",
+          resourceId: pr.id,
+          resourceVersion: pr.version,
+          action: "admin",
+          legacyAllowed: canManageProject(simRole),
+        });
+        if (!simAdminAuthz.allowed)
           return fail(404, "NOT_FOUND", "error.notFound");
         const def = parseRule(input);
         if (!def || !(await validCandidates(repos, pr, def, actor.userId)))
@@ -2008,20 +2056,51 @@ export function createAutomationUseCases(
     ) {
       return trackedUow.runReadOnly(async (repos) => {
         const pr = await repos.projects.findById(projectId);
-        const role = pr && (await resolveActorProjectRole(repos, actor.userId, pr));
-        if (!pr || !canReadProject(role)) return fail(404, "NOT_FOUND", "error.notFound");
+        if (!pr) return fail(404, "NOT_FOUND", "error.notFound");
+        const role = await resolveActorProjectRole(repos, actor.userId, pr);
+        const readAuthz = await evaluateProjectAuthz(repos, actor, pr, {
+          resourceType: "project",
+          resourceId: pr.id,
+          resourceVersion: pr.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "list",
+        });
+        if (!readAuthz.allowed) return fail(404, "NOT_FOUND", "error.notFound");
+        const adminAuthz = await evaluateProjectAuthz(repos, actor, pr, {
+          resourceType: "project",
+          resourceId: pr.id,
+          resourceVersion: pr.version,
+          action: "admin",
+          legacyAllowed: canManageProject(role),
+          entryPoint: "list",
+        });
+        const accessKitActive = Boolean(
+          deps.authzEvaluator && deps.authzEvaluator.getMode() !== "off",
+        );
         const entries = [];
         for (const e of await repos.automation.events(projectId, taskId, rule)) {
           if (e.targetType === "task") {
             const t = await repos.tasks.findById(e.targetId as TaskPublicId);
             if (!t || (await resolveTaskEffectiveProject(repos, t))?.project.id !== projectId)
               continue;
+            if (accessKitActive) {
+              const taskReadAuthz = await evaluateProjectAuthz(repos, actor, pr, {
+                resourceType: "task",
+                resourceId: t.id,
+                resourceVersion: t.version,
+                action: "read",
+                legacyAllowed: true,
+                entryPoint: "list",
+              });
+              if (!taskReadAuthz.allowed) continue;
+            }
           }
           const run = typeof e.payload.run === "string" ? e.payload.run : null;
           const receipt = run && (await repos.automation.receipt(pr.workspaceId, run));
           let actions: string[] = [];
           if (
-            canManageProject(role) &&
+            adminAuthz.allowed &&
             receipt &&
             receipt.status === "applied" &&
             !receipt.decision &&

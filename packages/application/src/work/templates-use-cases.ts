@@ -266,7 +266,26 @@ export function createTemplateUseCases(
             return fail(404, "NOT_FOUND", "error.notFound");
           }
           const role = await resolveActorProjectRole(repos, actor.userId, project);
-          if (!canReadProject(role)) {
+          const prjReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+            entryPoint: "list",
+          });
+          if (!prjReadAuthz.allowed) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          const tplListAuthz = await evaluateProjectAuthz(repos, actor, project, {
+            resourceType: "template",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "list",
+            legacyAllowed: canReadProject(role),
+            entryPoint: "list",
+          });
+          if (!tplListAuthz.allowed) {
             return fail(404, "NOT_FOUND", "error.notFound");
           }
           const rows = await repos.taskTemplates.listForProjectContext(
@@ -346,10 +365,29 @@ export function createTemplateUseCases(
             return fail(404, "NOT_FOUND", "error.notFound");
           }
           const role = await resolveActorProjectRole(repos, actor.userId, project);
-          if (!canReadProject(role)) {
+          const prjReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+          });
+          if (!prjReadAuthz.allowed) {
             return fail(404, "NOT_FOUND", "error.notFound");
           }
-          if (!canWriteProjectTasks(role)) {
+          const tplWriteAuthz = await evaluateProjectAuthz(
+            repos,
+            actor,
+            project,
+            {
+              resourceType: "template",
+              resourceId: project.id,
+              resourceVersion: project.version,
+              action: "write",
+              legacyAllowed: canWriteProjectTasks(role),
+            },
+          );
+          if (!tplWriteAuthz.allowed) {
             return fail(403, "FORBIDDEN", "error.forbidden");
           }
         } else if (wsMembership.role === "viewer") {
@@ -473,7 +511,14 @@ export function createTemplateUseCases(
             return fail(404, "NOT_FOUND", "error.notFound");
           }
           const role = await resolveActorProjectRole(repos, actor.userId, project);
-          if (!canReadProject(role)) {
+          const prjReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+          });
+          if (!prjReadAuthz.allowed) {
             return fail(404, "NOT_FOUND", "error.notFound");
           }
           const isCreatorEditor =
@@ -481,6 +526,21 @@ export function createTemplateUseCases(
             actor.userId !== null &&
             existing.createdByUserId === actor.userId;
           if (!canManageProject(role) && !isCreatorEditor) {
+            return fail(403, "FORBIDDEN", "error.forbidden");
+          }
+          const tplWriteAuthz = await evaluateProjectAuthz(
+            repos,
+            actor,
+            project,
+            {
+              resourceType: "template",
+              resourceId: existing.id,
+              resourceVersion: existing.version,
+              action: "write",
+              legacyAllowed: true,
+            },
+          );
+          if (!tplWriteAuthz.allowed) {
             return fail(403, "FORBIDDEN", "error.forbidden");
           }
         } else {
@@ -585,7 +645,14 @@ export function createTemplateUseCases(
             return fail(404, "NOT_FOUND", "error.notFound");
           }
           const role = await resolveActorProjectRole(repos, actor.userId, project);
-          if (!canReadProject(role)) {
+          const prjReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+          });
+          if (!prjReadAuthz.allowed) {
             return fail(404, "NOT_FOUND", "error.notFound");
           }
           const isCreatorEditor =
@@ -593,6 +660,21 @@ export function createTemplateUseCases(
             actor.userId !== null &&
             existing.createdByUserId === actor.userId;
           if (!canManageProject(role) && !isCreatorEditor) {
+            return fail(403, "FORBIDDEN", "error.forbidden");
+          }
+          const tplDeleteAuthz = await evaluateProjectAuthz(
+            repos,
+            actor,
+            project,
+            {
+              resourceType: "template",
+              resourceId: existing.id,
+              resourceVersion: existing.version,
+              action: "delete",
+              legacyAllowed: true,
+            },
+          );
+          if (!tplDeleteAuthz.allowed) {
             return fail(403, "FORBIDDEN", "error.forbidden");
           }
         } else {

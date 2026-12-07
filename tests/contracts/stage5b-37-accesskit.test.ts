@@ -38,6 +38,8 @@ import {
   type ProjectResponse,
   type ProjectSectionResponse,
   type ProjectTemplateResponse,
+  type ProjectViewTabListResponse,
+  type ProjectViewTabResponse,
   type ScheduledJobResponse,
   type SearchNotesResponse,
   type StartCsvExportResponse,
@@ -3811,5 +3813,289 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     expect(noteDeniedIds).not.toContain(mixedDraftProposalId);
     expect(noteDeniedIds).not.toContain(noteOnlyProposalId);
     expect(noteDeniedIds).toContain(taskSummaryProposalId);
+  });
+
+  it("enforces AccessKit policies on task templates, project view tabs, and project membership mutations (Codex P1/P2)", async () => {
+    let activeDenies: Rule[] = [];
+    const h = await createHarness({
+      mode: "dual",
+      extraDeniesForWorkspace: () => activeDenies,
+    });
+    const admin = await signUp(h, "c11-admin@example.com", "C11 Admin", true);
+    const wsRes = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "C11 WS", slug: "c11-ws" },
+    );
+    const wsId = wsRes.data.workspace.id;
+    const prjAdmin = await inviteAndAccept(
+      h,
+      admin.jar,
+      wsId,
+      "c11-prj-admin@example.com",
+      "member",
+    );
+    const targetMember = await inviteAndAccept(
+      h,
+      admin.jar,
+      wsId,
+      "c11-target@example.com",
+      "member",
+    );
+
+    const prjRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "C11 Project", visibility: "private", kind: "general" },
+    );
+    const prjId = prjRes.data.project.id;
+
+    // Make prjAdmin a project admin while allowed
+    const grantPrjAdmin = await httpJson<unknown>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/members`,
+      { userId: prjAdmin.userId, role: "admin" },
+    );
+    expect(grantPrjAdmin.status).toBe(201);
+
+    // 1. Task templates (`project:read` on GET list + `template:write`/`delete` on mutations)
+    const createdTpl = await httpJson<TaskTemplateResponse>(
+      h.app,
+      prjAdmin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/task-templates`,
+      {
+        projectId: prjId,
+        name: "AccessKit Task Template",
+        payload: { title: "Templated Item" },
+      },
+    );
+    expect(createdTpl.status).toBe(201);
+    const tplId = createdTpl.data.template.id;
+
+    activeDenies = [
+      {
+        id: "deny_c11_tpl_delete",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "delete",
+        subjectType: "template",
+        conditions: [],
+      },
+    ];
+    const tplPatched = await httpJson<TaskTemplateResponse>(
+      h.app,
+      prjAdmin.jar,
+      "PATCH",
+      `/api/v1/task-templates/${tplId}`,
+      { name: "Updated Template Name", expectedVersion: createdTpl.data.template.version },
+    );
+    expect(tplPatched.status).toBe(200);
+
+    const tplDeleteDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      prjAdmin.jar,
+      "DELETE",
+      `/api/v1/task-templates/${tplId}`,
+    );
+    expect(tplDeleteDenied.status).toBe(403);
+
+    activeDenies = [
+      {
+        id: "deny_c11_project_read",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "read",
+        subjectType: "project",
+        conditions: [],
+      },
+    ];
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          prjAdmin.jar,
+          "GET",
+          `/api/v1/workspaces/${wsId}/task-templates?projectId=${prjId}`,
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          prjAdmin.jar,
+          "GET",
+          `/api/v1/projects/${prjId}/members`,
+        )
+      ).status,
+    ).toBe(404);
+
+    // 2. Project view tabs (`view_tab:list`, `view_tab:write`, `view_tab:delete`)
+    activeDenies = [];
+    const createdTab = await httpJson<ProjectViewTabResponse>(
+      h.app,
+      prjAdmin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/views`,
+      { name: "Scoped View Tab", viewKind: "list" },
+    );
+    expect(createdTab.status).toBe(201);
+    const tabId = createdTab.data.tab.id;
+
+    activeDenies = [
+      {
+        id: "deny_c11_view_tab_write",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "write",
+        subjectType: "view_tab",
+        conditions: [],
+      },
+    ];
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          prjAdmin.jar,
+          "POST",
+          `/api/v1/projects/${prjId}/views`,
+          { name: "Blocked View Tab", viewKind: "board" },
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          prjAdmin.jar,
+          "PATCH",
+          `/api/v1/projects/${prjId}/views/${tabId}`,
+          { name: "Blocked Rename", expectedVersion: createdTab.data.tab.version },
+        )
+      ).status,
+    ).toBe(403);
+
+    activeDenies = [
+      {
+        id: "deny_c11_view_tab_delete",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "delete",
+        subjectType: "view_tab",
+        conditions: [],
+      },
+    ];
+    const tabPatched = await httpJson<ProjectViewTabResponse>(
+      h.app,
+      prjAdmin.jar,
+      "PATCH",
+      `/api/v1/projects/${prjId}/views/${tabId}`,
+      { name: "Allowed Rename", expectedVersion: createdTab.data.tab.version },
+    );
+    expect(tabPatched.status).toBe(200);
+    expect(
+      (
+        await httpJson<ProjectViewTabListResponse>(
+          h.app,
+          prjAdmin.jar,
+          "GET",
+          `/api/v1/projects/${prjId}/views`,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          prjAdmin.jar,
+          "DELETE",
+          `/api/v1/projects/${prjId}/views/${tabId}`,
+        )
+      ).status,
+    ).toBe(403);
+
+    const viewOutbox = await h.db.kysely
+      .selectFrom("outbox_events")
+      .select(["event_type", "reason_code", "target_id"])
+      .where("workspace_id", "=", wsId)
+      .where("target_id", "=", tabId)
+      .where("reason_code", "=", "ACCESSKIT_DUAL_DENY")
+      .execute();
+    expect(
+      viewOutbox.some((ev) => ev.event_type === "project.view_tab.delete.denied"),
+    ).toBe(true);
+
+    // 3. Project member mutations enforce `project:admin`
+    activeDenies = [];
+    const addedTarget = await httpJson<unknown>(
+      h.app,
+      prjAdmin.jar,
+      "POST",
+      `/api/v1/projects/${prjId}/members`,
+      { userId: targetMember.userId, role: "viewer" },
+    );
+    expect(addedTarget.status).toBe(201);
+
+    activeDenies = [
+      {
+        id: "deny_c11_project_admin",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "admin",
+        subjectType: "project",
+        conditions: [],
+      },
+    ];
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          prjAdmin.jar,
+          "POST",
+          `/api/v1/projects/${prjId}/members`,
+          { userId: targetMember.userId, role: "member" },
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          prjAdmin.jar,
+          "PATCH",
+          `/api/v1/projects/${prjId}/members/${targetMember.userId}`,
+          { role: "member" },
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          prjAdmin.jar,
+          "DELETE",
+          `/api/v1/projects/${prjId}/members/${targetMember.userId}`,
+        )
+      ).status,
+    ).toBe(403);
+
+    const memberOutbox = await h.db.kysely
+      .selectFrom("outbox_events")
+      .select(["event_type", "reason_code", "target_id"])
+      .where("workspace_id", "=", wsId)
+      .where("target_id", "=", prjId)
+      .where("reason_code", "=", "ACCESSKIT_DUAL_DENY")
+      .execute();
+    expect(memberOutbox.length).toBeGreaterThanOrEqual(3);
+    expect(
+      memberOutbox.some((ev) => ev.event_type === "project.member.updated"),
+    ).toBe(true);
   });
 });

@@ -327,7 +327,7 @@ function actorForUser(user: UserRecord): AuditActorContext {
 }
 
 export function createAdminUseCases(runtime: WorkRuntime) {
-  const { deps, trackedUow, appendOutbox } = runtime;
+  const { deps, trackedUow, appendOutbox, evaluateProjectAuthz } = runtime;
 
   function requireAuth(explicit?: AuthPort): AuthPort {
     const auth = explicit ?? deps.auth;
@@ -460,10 +460,24 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       return { ok: false, failure: fail<unknown>(404, "NOT_FOUND", "error.notFound") };
     }
     const role = await resolveActorProjectRole(repos, actor.userId, project);
-    if (!canReadProject(role)) {
+    const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+      resourceType: "project",
+      resourceId: project.id,
+      resourceVersion: project.version,
+      action: "read",
+      legacyAllowed: canReadProject(role),
+    });
+    if (!readAuthz.allowed) {
       return { ok: false, failure: fail<unknown>(404, "NOT_FOUND", "error.notFound") };
     }
-    if (!canManageProject(role)) {
+    const adminAuthz = await evaluateProjectAuthz(repos, actor, project, {
+      resourceType: "project",
+      resourceId: project.id,
+      resourceVersion: project.version,
+      action: "admin",
+      legacyAllowed: canManageProject(role),
+    });
+    if (!adminAuthz.allowed) {
       await appendOutbox(repos, {
         workspaceId: project.workspaceId,
         projectId: project.id,
@@ -473,8 +487,18 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         actor,
         targetType: "project",
         targetId: project.id,
-        reasonCode: "FORBIDDEN",
-        payload: { projectId: project.id },
+        reasonCode: adminAuthz.deniedByDualEnforcement
+          ? "ACCESSKIT_DUAL_DENY"
+          : "FORBIDDEN",
+        payload: {
+          projectId: project.id,
+          ...(adminAuthz.deniedByDualEnforcement
+            ? {
+                accessKitReasonCode: adminAuthz.reasonCode,
+                policyRevision: adminAuthz.policyRevision,
+              }
+            : {}),
+        },
       });
       return { ok: false, failure: fail<unknown>(403, "FORBIDDEN", "error.forbidden") };
     }
@@ -2516,7 +2540,15 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const actorRole = await resolveActorProjectRole(repos, actor.userId, project);
-        if (!canReadProject(actorRole)) {
+        const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(actorRole),
+          entryPoint: "list",
+        });
+        if (!readAuthz.allowed) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const workspaceMemberships =
