@@ -320,6 +320,7 @@ export function createCollaborationUseCases(
     collectProjectTasksInTx,
     buildVisibleProjectDtosInTx,
     resolveTaskRefInTx,
+    evaluateProjectAuthz,
   } = runtime;
 
   function runRead<T>(
@@ -350,6 +351,7 @@ export function createCollaborationUseCases(
             workspaceId: WorkspaceId;
             projectId: ProjectId;
             taskId: TaskPublicId;
+            dualDeny?: { reasonCode?: string; policyRevision?: number };
           };
         }
     >(async (repos) => {
@@ -373,7 +375,19 @@ export function createCollaborationUseCases(
         }
         return { kind: "result", result: resolved.failure };
       }
-      if (!canReadProject(resolved.ctx.role)) {
+      const ctxReadAuthz = await evaluateProjectAuthz(
+        repos,
+        actor,
+        resolved.ctx.effectiveProject,
+        {
+          resourceType: "task",
+          resourceId: resolved.ctx.task.id,
+          resourceVersion: resolved.ctx.task.version,
+          action: "read",
+          legacyAllowed: canReadProject(resolved.ctx.role),
+        },
+      );
+      if (!ctxReadAuthz.allowed) {
         return {
           kind: "denied",
           result: fail(404, "NOT_FOUND", "error.notFound"),
@@ -381,6 +395,14 @@ export function createCollaborationUseCases(
             workspaceId: resolved.ctx.effectiveProject.workspaceId,
             projectId: resolved.ctx.effectiveProject.id,
             taskId: resolved.ctx.task.id,
+            ...(ctxReadAuthz.deniedByDualEnforcement
+              ? {
+                  dualDeny: {
+                    reasonCode: ctxReadAuthz.reasonCode,
+                    policyRevision: ctxReadAuthz.policyRevision,
+                  },
+                }
+              : {}),
           },
         };
       }
@@ -398,6 +420,9 @@ export function createCollaborationUseCases(
           taskId: readResult.denied.taskId,
           eventType,
           action,
+          ...(readResult.denied.dualDeny
+            ? { dualDeny: readResult.denied.dualDeny }
+            : {}),
         });
       });
     }
@@ -444,6 +469,7 @@ export function createCollaborationUseCases(
       taskId: TaskPublicId;
       eventType: string;
       action: string;
+      dualDeny?: { reasonCode?: string; policyRevision?: number };
     },
   ): Promise<void> {
     await appendOutbox(repos, {
@@ -455,10 +481,16 @@ export function createCollaborationUseCases(
       actor,
       targetType: "task",
       targetId: params.taskId,
-      reasonCode: "FORBIDDEN",
+      reasonCode: params.dualDeny ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN",
       payload: {
         taskId: params.taskId,
         projectId: params.projectId,
+        ...(params.dualDeny
+          ? {
+              accessKitReasonCode: params.dualDeny.reasonCode,
+              policyRevision: params.dualDeny.policyRevision,
+            }
+          : {}),
       },
     });
   }
@@ -492,13 +524,33 @@ export function createCollaborationUseCases(
       }
       return { ok: false, result: resolved.failure };
     }
-    if (!canReadProject(resolved.ctx.role)) {
+    const ctxReadAuthz = await evaluateProjectAuthz(
+      repos,
+      actor,
+      resolved.ctx.effectiveProject,
+      {
+        resourceType: "task",
+        resourceId: resolved.ctx.task.id,
+        resourceVersion: resolved.ctx.task.version,
+        action: "read",
+        legacyAllowed: canReadProject(resolved.ctx.role),
+      },
+    );
+    if (!ctxReadAuthz.allowed) {
       await recordDenied(repos, actor, {
         workspaceId: resolved.ctx.effectiveProject.workspaceId,
         projectId: resolved.ctx.effectiveProject.id,
         taskId: resolved.ctx.task.id,
         eventType,
         action,
+        ...(ctxReadAuthz.deniedByDualEnforcement
+          ? {
+              dualDeny: {
+                reasonCode: ctxReadAuthz.reasonCode,
+                policyRevision: ctxReadAuthz.policyRevision,
+              },
+            }
+          : {}),
       });
       return {
         ok: false,
@@ -893,16 +945,40 @@ export function createCollaborationUseCases(
       [];
     for (const project of projects) {
       const role = await resolveActorProjectRole(repos, actor.userId, project);
-      if (canReadProject(role) && role !== null) {
+      const prjReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+        resourceType: "project",
+        resourceId: project.id,
+        resourceVersion: project.version,
+        action: "read",
+        legacyAllowed: canReadProject(role) && role !== null,
+        entryPoint: "list",
+      });
+      if (prjReadAuthz.allowed && role !== null) {
         visibleProjects.push({ project, role });
       }
     }
     const seen = new Set<TaskPublicId>();
     const entries: Array<{ task: TaskRecord; project: ProjectRecord }> = [];
-    for (const { project } of visibleProjects) {
+    for (const { project, role } of visibleProjects) {
       const projectTasks = await collectProjectTasksInTx(repos, project.id);
       for (const task of projectTasks) {
         if (seen.has(task.id) || task.assigneeId !== actor.userId) {
+          continue;
+        }
+        const taskReadAuthz = await evaluateProjectAuthz(
+          repos,
+          actor,
+          project,
+          {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+            entryPoint: "list",
+          },
+        );
+        if (!taskReadAuthz.allowed) {
           continue;
         }
         seen.add(task.id);
@@ -985,7 +1061,14 @@ export function createCollaborationUseCases(
     project: ProjectRecord,
   ): Promise<boolean> {
     const role = await resolveActorProjectRole(repos, actor.userId, project);
-    return canReadProject(role);
+    const prjAuthz = await evaluateProjectAuthz(repos, actor, project, {
+      resourceType: "project",
+      resourceId: project.id,
+      resourceVersion: project.version,
+      action: "read",
+      legacyAllowed: canReadProject(role),
+    });
+    return prjAuthz.allowed;
   }
 
   async function collectReadableApprovalsInTx(
@@ -1049,7 +1132,20 @@ export function createCollaborationUseCases(
         actor.userId,
         resolved.project,
       );
-      if (canReadProject(role)) {
+      const taskAuthz = await evaluateProjectAuthz(
+        repos,
+        actor,
+        resolved.project,
+        {
+          resourceType: "task",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "list",
+        },
+      );
+      if (taskAuthz.allowed) {
         visible.push(record);
       }
     }
@@ -3332,7 +3428,15 @@ export function createCollaborationUseCases(
           }
           projectCache.set(project.id, project);
           const role = await resolveActorProjectRole(repos, actor.userId, project);
-          if (!canReadProject(role) || role === null) {
+          const trashReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "read",
+            legacyAllowed: canReadProject(role) && role !== null,
+            entryPoint: "list",
+          });
+          if (!trashReadAuthz.allowed || role === null) {
             continue;
           }
           visibleTasks.push({ task, project, role });
@@ -3353,6 +3457,14 @@ export function createCollaborationUseCases(
         const items: TrashItemDto[] = [];
         for (const { task, project, role } of visibleTasks) {
           const issueKey = issueKeys.get(task.id) ?? null;
+          const trashWriteAuthz = await evaluateProjectAuthz(repos, actor, project, {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "write",
+            legacyAllowed: canWriteProjectTasks(role),
+            entryPoint: "list",
+          });
           items.push({
             itemType: "task",
             id: task.id,
@@ -3365,8 +3477,8 @@ export function createCollaborationUseCases(
                 ? formatIssueKey(issueKey.currentPrefix, issueKey.issueNumber)
                 : null,
             deletedAt: task.deletedAt!,
-            canRestore: canWriteProjectTasks(role),
-            canPurge: canWriteProjectTasks(role),
+            canRestore: trashWriteAuthz.allowed,
+            canPurge: trashWriteAuthz.allowed,
           });
         }
 
@@ -3386,8 +3498,26 @@ export function createCollaborationUseCases(
               actor.userId,
               project,
             );
-            canRead = canReadProject(role);
-            canWrite = canWriteProjectTasks(role);
+            const noteReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+              resourceType: "note",
+              resourceId: note.id,
+              resourceVersion: note.version,
+              action: "read",
+              legacyAllowed: canReadProject(role),
+              entryPoint: "list",
+            });
+            const noteWriteAuthz = noteReadAuthz.allowed
+              ? await evaluateProjectAuthz(repos, actor, project, {
+                  resourceType: "note",
+                  resourceId: note.id,
+                  resourceVersion: note.version,
+                  action: "write",
+                  legacyAllowed: canWriteProjectTasks(role),
+                  entryPoint: "list",
+                })
+              : { allowed: false };
+            canRead = noteReadAuthz.allowed;
+            canWrite = noteWriteAuthz.allowed;
             projectName = project.name;
           } else {
             const membership = await repos.memberships.findByWorkspaceAndUser(
@@ -3482,8 +3612,24 @@ export function createCollaborationUseCases(
               actor.userId,
               project,
             );
-            canRead = canReadProject(role);
-            canWrite = canWriteProjectTasks(role);
+            const notePurgeReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+              resourceType: "note",
+              resourceId: note.id,
+              resourceVersion: note.version,
+              action: "read",
+              legacyAllowed: canReadProject(role),
+            });
+            const notePurgeWriteAuthz = notePurgeReadAuthz.allowed
+              ? await evaluateProjectAuthz(repos, actor, project, {
+                  resourceType: "note",
+                  resourceId: note.id,
+                  resourceVersion: note.version,
+                  action: "write",
+                  legacyAllowed: canWriteProjectTasks(role),
+                })
+              : { allowed: false };
+            canRead = notePurgeReadAuthz.allowed;
+            canWrite = notePurgeWriteAuthz.allowed;
           } else {
             const membership = await repos.memberships.findByWorkspaceAndUser(
               workspaceId,
@@ -3550,10 +3696,24 @@ export function createCollaborationUseCases(
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const role = await resolveActorProjectRole(repos, actor.userId, project);
-        if (!canReadProject(role)) {
+        const preRestoreReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "task",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+        });
+        if (!preRestoreReadAuthz.allowed) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!canWriteProjectTasks(role)) {
+        const preRestoreWriteAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "task",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "write",
+          legacyAllowed: canWriteProjectTasks(role),
+        });
+        if (!preRestoreWriteAuthz.allowed) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
@@ -3607,10 +3767,34 @@ export function createCollaborationUseCases(
           actor.userId,
           lockedPrimary,
         );
-        if (!canReadProject(lockedRole)) {
+        const lockedRestoreReadAuthz = await evaluateProjectAuthz(
+          repos,
+          actor,
+          lockedPrimary,
+          {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "read",
+            legacyAllowed: canReadProject(lockedRole),
+          },
+        );
+        if (!lockedRestoreReadAuthz.allowed) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!canWriteProjectTasks(lockedRole)) {
+        const lockedRestoreWriteAuthz = await evaluateProjectAuthz(
+          repos,
+          actor,
+          lockedPrimary,
+          {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "write",
+            legacyAllowed: canWriteProjectTasks(lockedRole),
+          },
+        );
+        if (!lockedRestoreWriteAuthz.allowed) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
@@ -3859,8 +4043,24 @@ export function createCollaborationUseCases(
               actor.userId,
               project,
             );
-            canRead = canReadProject(role);
-            canWrite = canWriteProjectTasks(role);
+            const notePurgeReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+              resourceType: "note",
+              resourceId: note.id,
+              resourceVersion: note.version,
+              action: "read",
+              legacyAllowed: canReadProject(role),
+            });
+            const notePurgeWriteAuthz = notePurgeReadAuthz.allowed
+              ? await evaluateProjectAuthz(repos, actor, project, {
+                  resourceType: "note",
+                  resourceId: note.id,
+                  resourceVersion: note.version,
+                  action: "write",
+                  legacyAllowed: canWriteProjectTasks(role),
+                })
+              : { allowed: false };
+            canRead = notePurgeReadAuthz.allowed;
+            canWrite = notePurgeWriteAuthz.allowed;
           } else {
             const membership = await repos.memberships.findByWorkspaceAndUser(
               workspaceId,
@@ -3922,10 +4122,24 @@ export function createCollaborationUseCases(
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const role = await resolveActorProjectRole(repos, actor.userId, project);
-        if (!canReadProject(role)) {
+        const taskPurgeReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "task",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+        });
+        if (!taskPurgeReadAuthz.allowed) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!canWriteProjectTasks(role)) {
+        const taskPurgeWriteAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "task",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "write",
+          legacyAllowed: canWriteProjectTasks(role),
+        });
+        if (!taskPurgeWriteAuthz.allowed) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const purgedAt = deps.clock.now().toISOString();

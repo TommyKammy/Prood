@@ -18,10 +18,13 @@ import {
   MCP_WRITE_SCOPE,
   type AccessKitStatusResponse,
   type ApiErrorResponse,
+  type ApplyTaskTemplateResponse,
   type BulkTaskEditResponse,
   type CreateWorkspaceInvitationResponse,
   type CreateWorkspaceResponse,
+  type HomeSummaryResponse,
   type MeResponse,
+  type MyTasksResponse,
   type ProjectDashboardSummaryResponse,
   type ProjectListResponse,
   type ProjectResponse,
@@ -31,6 +34,7 @@ import {
   type TaskListResponse,
   type TaskResponse,
   type TaskSearchResponse,
+  type TaskTemplateResponse,
   type WorkspaceSearchResponse,
 } from "@prood/contracts";
 import type { ProjectId, UserId, WorkspaceId } from "@prood/domain";
@@ -1240,6 +1244,171 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       delivery2!.revision,
     );
     expect(execDenied.status).toBe("denied");
+  });
+
+  it("enforces task:read on Home & My Tasks and reauthorizes task-template application replays (Codex P1)", async () => {
+    let activeDenies: Rule[] = [];
+    const h = await createHarness({
+      mode: "dual",
+      extraDeniesForWorkspace: () => activeDenies,
+    });
+    const admin = await signUp(h, "home-tpl-admin@example.com", "Home Tpl Admin", true);
+    const wsRes = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "Home Tpl WS", slug: "home-tpl-ws" },
+    );
+    const wsId = wsRes.data.workspace.id;
+    const member = await inviteAndAccept(
+      h,
+      admin.jar,
+      wsId,
+      "home-tpl-member@example.com",
+      "member",
+    );
+
+    const prjARes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "Home Allowed WS", visibility: "workspace", kind: "general" },
+    );
+    const prjBRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "Home Denied Priv", visibility: "private", kind: "general" },
+    );
+    const prjAId = prjARes.data.project.id;
+    const prjBId = prjBRes.data.project.id;
+
+    // Member has ws_member on Project A and prj_viewer on Private Project B
+    const addMemberB = await httpJson<unknown>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjBId}/members`,
+      { userId: member.userId, role: "viewer" },
+    );
+    expect(addMemberB.status).toBe(201);
+
+    const todayIso = h.clock.now().toISOString().slice(0, 10);
+    const allowedTaskRes = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjAId}/tasks`,
+      { title: "My Allowed Task", assigneeId: member.userId, dueOn: todayIso },
+    );
+    const deniedTaskRes = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjBId}/tasks`,
+      { title: "My Denied Task", assigneeId: member.userId, dueOn: todayIso },
+    );
+    expect(allowedTaskRes.status).toBe(201);
+    expect(deniedTaskRes.status).toBe(201);
+    const allowedTaskId = allowedTaskRes.data.task.id;
+    const deniedTaskId = deniedTaskRes.data.task.id;
+
+    // Create task template in Project A and apply idempotently as member, then move root task to Project B
+    const tplRes = await httpJson<TaskTemplateResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/task-templates`,
+      {
+        projectId: prjAId,
+        name: "AK Replay Template",
+        payload: { title: "Templated Root Task" },
+      },
+    );
+    expect(tplRes.status).toBe(201);
+    const tplId = tplRes.data.template.id;
+    const tplKey = "ak-tpl-replay-001";
+    const appliedRes = await httpJson<ApplyTaskTemplateResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/projects/${prjAId}/task-templates/${tplId}/apply`,
+      { idempotencyKey: tplKey },
+    );
+    expect(appliedRes.status).toBe(201);
+    const tplRootId = appliedRes.data.task.id;
+
+    const movedTplRoot = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${tplRootId}/move`,
+      { projectId: prjBId, expectedVersion: appliedRes.data.task.version },
+    );
+    expect(movedTplRoot.status).toBe(200);
+
+    // Enable mandatory deny on task:read for prj_viewer (Project B remains project:read allowed in legacy!)
+    activeDenies = [
+      {
+        id: "deny_prj_viewer_task_read_home_tpl",
+        principalKinds: ["human", "service"],
+        roles: ["prj_viewer"],
+        action: "read",
+        subjectType: "task",
+        conditions: [],
+      },
+    ];
+
+    // My Tasks & Home must omit deniedTaskId in Project B and keep allowedTaskId in Project A
+    const myTasks = await httpJson<MyTasksResponse>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/my-tasks`,
+    );
+    expect(myTasks.status).toBe(200);
+    expect(myTasks.data.tasks.some((t) => t.id === allowedTaskId)).toBe(true);
+    expect(myTasks.data.tasks.some((t) => t.id === deniedTaskId)).toBe(false);
+
+    const homeRes = await httpJson<HomeSummaryResponse>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/home`,
+    );
+    expect(homeRes.status).toBe(200);
+    const homeTaskIds = new Set([
+      ...homeRes.data.myTasksDueSoon.map((t) => t.id),
+      ...homeRes.data.myOverdueTasks.map((t) => t.id),
+    ]);
+    expect(homeTaskIds.has(allowedTaskId)).toBe(true);
+    expect(homeTaskIds.has(deniedTaskId)).toBe(false);
+
+    // Replaying task template application on Project A must reauthorize moved root task in Project B and deny 404
+    const tplReplayDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/projects/${prjAId}/task-templates/${tplId}/apply`,
+      { idempotencyKey: tplKey },
+    );
+    expect(tplReplayDenied.status).toBe(404);
+
+    const tplDeniedAudit = await h.db.kysely
+      .selectFrom("outbox_events")
+      .select(["event_type", "target_id", "reason_code", "project_id"])
+      .where("workspace_id", "=", wsId)
+      .where("target_id", "=", tplRootId)
+      .where("reason_code", "=", "ACCESSKIT_DUAL_DENY")
+      .execute();
+    expect(
+      tplDeniedAudit.some(
+        (ev) => ev.event_type === "task.read.denied" && ev.project_id === prjBId,
+      ),
+    ).toBe(true);
   });
 
   it("refills paginated note search results past denied higher-ranked notes (Codex P2)", async () => {

@@ -1854,35 +1854,63 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
         : deps.uow.run.bind(deps.uow);
 
       return runRead(async (repos) => {
-        const allowedProjectIds = await listReadableProjectIds(
+        const allowedProjectMap = await listSearchableProjectMap(
           repos,
           actor,
           workspaceId,
+          deps.authzEvaluator,
         );
-        if (allowedProjectIds === null) {
+        if (allowedProjectMap === null) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
+        const allowedProjectIds = Array.from(allowedProjectMap.keys());
 
         const noteRows = query
           ? await repos.notes.searchVisible({
               workspaceId,
               allowedProjectIds,
               query,
-              limit,
+              limit: Math.min(Math.max(limit * 4, 50), 200),
             })
           : await repos.notes.listVisible({
               workspaceId,
               allowedProjectIds,
-              limit,
+              limit: Math.min(Math.max(limit * 4, 50), 200),
             });
 
-        const pages: NotePageSuggestionDto[] = noteRows.map((n) => ({
-          id: n.id,
-          title: n.title,
-          ...(n.icon ? { icon: n.icon } : {}),
-          kind: "note",
-          projectId: n.projectId,
-        }));
+        const pages: NotePageSuggestionDto[] = [];
+        for (const n of noteRows) {
+          if (pages.length >= limit) break;
+          if (n.projectId !== null) {
+            const project = allowedProjectMap.get(n.projectId);
+            if (!project) continue;
+            const role = await resolveActorProjectRole(
+              repos,
+              actor.userId,
+              project,
+            );
+            const noteSearchAuthz = await evaluateProjectAuthzInTx({
+              evaluator: deps.authzEvaluator,
+              repos,
+              actor,
+              project,
+              resourceType: "note",
+              resourceId: n.id,
+              resourceVersion: n.version,
+              action: "search",
+              legacyAllowed: canReadProject(role),
+              entryPoint: "search",
+            });
+            if (!noteSearchAuthz.allowed) continue;
+          }
+          pages.push({
+            id: n.id,
+            title: n.title,
+            ...(n.icon ? { icon: n.icon } : {}),
+            kind: "note",
+            projectId: n.projectId,
+          });
+        }
 
         if (allowedProjectIds.length > 0 && pages.length < limit) {
           const seenTasks = new Set<string>();
@@ -1904,18 +1932,33 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
                 if (t.deletedAt !== null || seenTasks.has(t.id)) continue;
                 if (!t.title.normalize("NFC").toLowerCase().includes(needle)) continue;
                 const resolved = await resolveTaskEffectiveProject(repos, t);
-                if (
-                  !resolved ||
-                  !allowedProjectIds.includes(resolved.project.id)
-                ) {
-                  continue;
-                }
+                if (!resolved) continue;
+                const project = allowedProjectMap.get(resolved.project.id);
+                if (!project) continue;
+                const role = await resolveActorProjectRole(
+                  repos,
+                  actor.userId,
+                  project,
+                );
+                const taskSearchAuthz = await evaluateProjectAuthzInTx({
+                  evaluator: deps.authzEvaluator,
+                  repos,
+                  actor,
+                  project,
+                  resourceType: "task",
+                  resourceId: t.id,
+                  resourceVersion: t.version,
+                  action: "search",
+                  legacyAllowed: canReadProject(role),
+                  entryPoint: "search",
+                });
+                if (!taskSearchAuthz.allowed) continue;
                 seenTasks.add(t.id);
                 pages.push({
                   id: t.id,
                   title: t.title,
                   kind: "task",
-                  projectId: resolved.project.id,
+                  projectId: project.id,
                 });
               }
               if (tasks.length < pageSize) break;
@@ -1934,18 +1977,33 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
               if (pages.length >= limit) break;
               if (t.deletedAt !== null || seenTasks.has(t.id)) continue;
               const resolved = await resolveTaskEffectiveProject(repos, t);
-              if (
-                !resolved ||
-                !allowedProjectIds.includes(resolved.project.id)
-              ) {
-                continue;
-              }
+              if (!resolved) continue;
+              const project = allowedProjectMap.get(resolved.project.id);
+              if (!project) continue;
+              const role = await resolveActorProjectRole(
+                repos,
+                actor.userId,
+                project,
+              );
+              const taskSearchAuthz = await evaluateProjectAuthzInTx({
+                evaluator: deps.authzEvaluator,
+                repos,
+                actor,
+                project,
+                resourceType: "task",
+                resourceId: t.id,
+                resourceVersion: t.version,
+                action: "search",
+                legacyAllowed: canReadProject(role),
+                entryPoint: "search",
+              });
+              if (!taskSearchAuthz.allowed) continue;
               seenTasks.add(t.id);
               pages.push({
                 id: t.id,
                 title: t.title,
                 kind: "task",
-                projectId: resolved.project.id,
+                projectId: project.id,
               });
             }
           }
