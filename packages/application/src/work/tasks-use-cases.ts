@@ -534,6 +534,10 @@ export function createTaskUseCases(
 
     let effectiveProject: ProjectRecord;
     let initialRole: ProjectRole | null;
+    let preAuthzDualDeny: {
+      reasonCode: string | undefined;
+      policyRevision: number | undefined;
+    } | null = null;
 
     if (target.kind === "projectId") {
       const loadedProject = await repos.projects.findById(target.projectId);
@@ -554,6 +558,12 @@ export function createTaskUseCases(
         legacyAllowed: canReadProject(initialRole),
       });
       if (!preAuthz.allowed) {
+        if (preAuthz.deniedByDualEnforcement) {
+          preAuthzDualDeny = {
+            reasonCode: preAuthz.reasonCode,
+            policyRevision: preAuthz.policyRevision,
+          };
+        }
         initialRole = null;
       }
     } else {
@@ -764,10 +774,16 @@ export function createTaskUseCases(
             actor,
             targetType: "task",
             targetId: existing.targetId,
-            reasonCode: "FORBIDDEN",
+            reasonCode: preAuthzDualDeny ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN",
             payload: {
               taskId: existing.targetId,
               projectId: effectiveProject.id,
+              ...(preAuthzDualDeny
+                ? {
+                    accessKitReasonCode: preAuthzDualDeny.reasonCode,
+                    policyRevision: preAuthzDualDeny.policyRevision,
+                  }
+                : {}),
             },
           });
           return fail(404, "NOT_FOUND", "error.notFound");
@@ -784,7 +800,19 @@ export function createTaskUseCases(
         if (!liveCtx) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!canReadProject(liveCtx.role)) {
+        const liveReadAuthz = await evaluateProjectAuthz(
+          repos,
+          actor,
+          liveCtx.effectiveProject,
+          {
+            resourceType: "task",
+            resourceId: liveCtx.task.id,
+            resourceVersion: liveCtx.task.version,
+            action: "read",
+            legacyAllowed: canReadProject(liveCtx.role),
+          },
+        );
+        if (!liveReadAuthz.allowed) {
           await appendOutbox(repos, {
             workspaceId: liveCtx.effectiveProject.workspaceId,
             projectId: liveCtx.effectiveProject.id,
@@ -794,10 +822,18 @@ export function createTaskUseCases(
             actor,
             targetType: "task",
             targetId: liveCtx.task.id,
-            reasonCode: "FORBIDDEN",
+            reasonCode: liveReadAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
             payload: {
               taskId: liveCtx.task.id,
               projectId: liveCtx.effectiveProject.id,
+              ...(liveReadAuthz.deniedByDualEnforcement
+                ? {
+                    accessKitReasonCode: liveReadAuthz.reasonCode,
+                    policyRevision: liveReadAuthz.policyRevision,
+                  }
+                : {}),
             },
           });
           return fail(404, "NOT_FOUND", "error.notFound");

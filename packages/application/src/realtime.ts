@@ -560,6 +560,26 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
           return entry;
         }
 
+        async function canReadTaskInProject(
+          project: ProjectRecord,
+          task: { id: TaskPublicId; version: number },
+          legacyAllowed: boolean,
+        ): Promise<boolean> {
+          const taskAuthz = await evaluateProjectAuthzInTx({
+            evaluator: deps.authzEvaluator,
+            repos,
+            actor,
+            project,
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "read",
+            legacyAllowed,
+            entryPoint: "sse",
+          });
+          return taskAuthz.allowed;
+        }
+
         if (requestedProjectId) {
           const scopedAccess = await getProjectAccess(requestedProjectId);
           if (!scopedAccess.readable) {
@@ -1399,6 +1419,15 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
               if (!effective || effective.project.id !== access.project.id) {
                 continue;
               }
+              if (
+                !(await canReadTaskInProject(
+                  access.project,
+                  task,
+                  access.readable,
+                ))
+              ) {
+                continue;
+              }
               visibleRows.push(task);
             }
             if (visibleRows.length === 0) {
@@ -1507,9 +1536,16 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
               ev.eventType === "task.moved" && rawFromProjectId
                 ? await getProjectAccess(rawFromProjectId)
                 : { project: null, readable: false };
+            const targetTaskReadable =
+              targetAccess.readable &&
+              (await canReadTaskInProject(
+                effective.project,
+                task,
+                targetAccess.readable,
+              ));
 
-            if (!targetAccess.readable) {
-              // Task moved (or lives) in an unreadable private project:
+            if (!targetTaskReadable) {
+              // Task moved (or lives) in an unreadable private project or task read is denied by policy:
               // never leak target project details. If subscriber could read `fromProjectId`,
               // emit a sanitized removal for that source project only.
               if (
@@ -1678,11 +1714,38 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
           if (!(await canReadScopedProject(item.projectId))) {
             continue;
           }
-          if (item.eventType === "task.updated" && item.taskId) {
+          if (
+            item.taskId &&
+            (item.eventType === "task.created" ||
+              item.eventType === "task.updated" ||
+              item.eventType === "task.started" ||
+              item.eventType === "task.moved" ||
+              item.task !== undefined)
+          ) {
             const task = await repos.tasks.findById(item.taskId);
             if (!task || task.workspaceId !== workspaceId) continue;
             const effective = await resolveTaskEffectiveProject(repos, task);
             if (!effective || effective.project.id !== item.projectId) {
+              continue;
+            }
+            const effectiveRole = await resolveActorProjectRole(
+              repos,
+              actor.userId,
+              effective.project,
+            );
+            const taskAuthz = await evaluateProjectAuthzInTx({
+              evaluator: deps.authzEvaluator,
+              repos,
+              actor,
+              project: effective.project,
+              resourceType: "task",
+              resourceId: task.id,
+              resourceVersion: task.version,
+              action: "read",
+              legacyAllowed: canReadProject(effectiveRole),
+              entryPoint: "sse",
+            });
+            if (!taskAuthz.allowed) {
               continue;
             }
           }

@@ -878,6 +878,259 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     expect(dualReplay.data.idempotentReplay).toBe(true);
   });
 
+  it("reauthorizes live moved tasks on createTask idempotency replay (Codex P1)", async () => {
+    let activeDenies: Rule[] = [];
+    const h = await createHarness({
+      mode: "dual",
+      extraDeniesForWorkspace: () => activeDenies,
+    });
+    const admin = await signUp(h, "replay-move-admin@example.com", "Replay Admin", true);
+    const wsRes = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "Replay Move WS", slug: "replay-move-ws" },
+    );
+    const wsId = wsRes.data.workspace.id;
+    const member = await inviteAndAccept(
+      h,
+      admin.jar,
+      wsId,
+      "replay-move-member@example.com",
+      "member",
+    );
+
+    const prjARes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "Source WS Project", visibility: "workspace", kind: "general" },
+    );
+    const prjBRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "Target Private Project", visibility: "private", kind: "general" },
+    );
+    expect(prjARes.status).toBe(201);
+    expect(prjBRes.status).toBe(201);
+    const prjAId = prjARes.data.project.id;
+    const prjBId = prjBRes.data.project.id;
+
+    // Grant member legacy viewer access to Private Project B (effective role = prj_viewer)
+    const addMemberB = await httpJson<unknown>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjBId}/members`,
+      { userId: member.userId, role: "viewer" },
+    );
+    expect(addMemberB.status).toBe(201);
+
+    const idemKey = "replay-moved-task-1";
+    const createdA = await httpJson<TaskResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/projects/${prjAId}/tasks`,
+      { title: "Moved Replay Task", idempotencyKey: idemKey },
+    );
+    expect(createdA.status).toBe(201);
+    const taskId = createdA.data.task.id;
+
+    // Move task from Project A to Private Project B (member still has legacy read access to B)
+    const moved = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${taskId}/move`,
+      { projectId: prjBId, expectedVersion: createdA.data.task.version },
+    );
+    expect(moved.status).toBe(200);
+
+    // Deny task:read specifically for prj_viewer (Project A remains readable as ws_member)
+    activeDenies = [
+      {
+        id: "deny_prj_viewer_task_read",
+        principalKinds: ["human", "service"],
+        roles: ["prj_viewer"],
+        action: "read",
+        subjectType: "task",
+        conditions: [],
+      },
+    ];
+
+    const directGet = await httpJson<ApiErrorResponse>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/tasks/${taskId}`,
+    );
+    expect(directGet.status).toBe(404);
+
+    // Replaying creation against Project A must reauthorize live Task in Project B and deny
+    const replayCreate = await httpJson<ApiErrorResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/projects/${prjAId}/tasks`,
+      { title: "Moved Replay Task", idempotencyKey: idemKey },
+    );
+    expect(replayCreate.status).toBe(404);
+
+    const deniedAudit = await h.db.kysely
+      .selectFrom("outbox_events")
+      .select(["event_type", "target_id", "reason_code", "project_id"])
+      .where("workspace_id", "=", wsId)
+      .where("target_id", "=", taskId)
+      .where("reason_code", "=", "ACCESSKIT_DUAL_DENY")
+      .execute();
+    expect(
+      deniedAudit.some(
+        (ev) => ev.event_type === "task.read.denied" && ev.project_id === prjBId,
+      ),
+    ).toBe(true);
+  });
+
+  it("enforces task read policies before emitting or forwarding SSE task DTOs (Codex P1)", async () => {
+    const activeDenies: Rule[] = [
+      {
+        id: "deny_prj_viewer_task_read_sse",
+        principalKinds: ["human", "service"],
+        roles: ["prj_viewer"],
+        action: "read",
+        subjectType: "task",
+        conditions: [],
+      },
+    ];
+    const h = await createHarness({
+      mode: "dual",
+      extraDeniesForWorkspace: () => activeDenies,
+    });
+    const admin = await signUp(h, "sse-task-admin@example.com", "SSE Admin", true);
+    const wsRes = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "SSE Task WS", slug: "sse-task-ws" },
+    );
+    const wsId = wsRes.data.workspace.id;
+    const member = await inviteAndAccept(
+      h,
+      admin.jar,
+      wsId,
+      "sse-task-member@example.com",
+      "member",
+    );
+
+    const prjARes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "SSE Open WS Project", visibility: "workspace", kind: "general" },
+    );
+    const prjBRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "SSE Restricted Private Project", visibility: "private", kind: "general" },
+    );
+    const prjAId = prjARes.data.project.id;
+    const prjBId = prjBRes.data.project.id;
+
+    // project:read is allowed for prj_viewer on Project B, while task:read is denied
+    const addMemberB = await httpJson<unknown>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjBId}/members`,
+      { userId: member.userId, role: "viewer" },
+    );
+    expect(addMemberB.status).toBe(201);
+
+    const realtime = createRealtimeUseCases({
+      uow: h.db.uow,
+      idGenerator: h.idGenerator,
+      clock: h.clock,
+      authzEvaluator: h.authzEvaluator,
+    });
+    const memberActor = {
+      userId: member.userId,
+      actorType: "user" as const,
+      channel: "web" as const,
+    };
+    const sub = await realtime.openSubscription(memberActor, wsId);
+    expect(sub.ok).toBe(true);
+    if (!sub.ok) return;
+
+    const taskBRes = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjBId}/tasks`,
+      { title: "Secret SSE Task B" },
+    );
+    expect(taskBRes.status).toBe(201);
+    const taskBId = taskBRes.data.task.id;
+
+    const bulkBRes = await httpJson<BulkTaskEditResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjBId}/tasks/bulk`,
+      { action: "complete", taskIds: [taskBId] },
+    );
+    expect(bulkBRes.status).toBe(200);
+
+    const taskARes = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjAId}/tasks`,
+      { title: "Allowed SSE Task A" },
+    );
+    expect(taskARes.status).toBe(201);
+    const taskAId = taskARes.data.task.id;
+
+    const polled = await realtime.pollSubscription(
+      memberActor,
+      wsId,
+      sub.parsedCursor,
+    );
+    expect(polled.status).toBe("ok");
+    if (polled.status !== "ok") return;
+
+    const itemA = polled.items.find((ev) => ev.taskId === taskAId);
+    expect(itemA).toBeDefined();
+    expect(polled.items.some((ev) => ev.taskId === taskBId)).toBe(false);
+
+    const syntheticItemB = {
+      ...itemA!,
+      eventId: "evt_synthetic_denied_task_b" as const,
+      eventType: "task.updated" as const,
+      projectId: prjBId,
+      taskId: taskBId,
+      ...(itemA?.task
+        ? { task: { ...itemA.task, id: taskBId, projectId: prjBId } }
+        : {}),
+    };
+    const filtered = await realtime.filterAuthorizedExpansionItems(
+      memberActor,
+      wsId,
+      [itemA!, syntheticItemB],
+    );
+    expect(filtered.status).toBe("ok");
+    if (filtered.status !== "ok") return;
+    expect(filtered.items.some((ev) => ev.taskId === taskAId)).toBe(true);
+    expect(filtered.items.some((ev) => ev.taskId === taskBId)).toBe(false);
+  });
+
   it("produces 100% SQL QueryPlan equivalence between planAccess + plan-kysely/sqliteWhereOf, per-row authorize(), and Prood queries", async () => {
     const h = await createHarness({ mode: "shadow" });
     const admin = await signUp(h, "plan-admin@example.com", "Plan Admin", true);
