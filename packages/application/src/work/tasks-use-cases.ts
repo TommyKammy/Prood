@@ -676,7 +676,19 @@ export function createTaskUseCases(
         }
         return resolvedParent.failure;
       }
-      if (!canReadProject(resolvedParent.ctx.role)) {
+      const parentReadAuthz = await evaluateProjectAuthz(
+        repos,
+        actor,
+        resolvedParent.ctx.effectiveProject,
+        {
+          resourceType: "task",
+          resourceId: resolvedParent.ctx.task.id,
+          resourceVersion: resolvedParent.ctx.task.version,
+          action: "read",
+          legacyAllowed: canReadProject(resolvedParent.ctx.role),
+        },
+      );
+      if (!parentReadAuthz.allowed) {
         await appendOutbox(repos, {
           workspaceId: resolvedParent.ctx.effectiveProject.workspaceId,
           projectId: resolvedParent.ctx.effectiveProject.id,
@@ -686,10 +698,18 @@ export function createTaskUseCases(
           actor,
           targetType: "task",
           targetId: resolvedParent.ctx.task.id,
-          reasonCode: "FORBIDDEN",
+          reasonCode: parentReadAuthz.deniedByDualEnforcement
+            ? "ACCESSKIT_DUAL_DENY"
+            : "FORBIDDEN",
           payload: {
             taskId: resolvedParent.ctx.task.id,
             projectId: resolvedParent.ctx.effectiveProject.id,
+            ...(parentReadAuthz.deniedByDualEnforcement
+              ? {
+                  accessKitReasonCode: parentReadAuthz.reasonCode,
+                  policyRevision: parentReadAuthz.policyRevision,
+                }
+              : {}),
           },
         });
         return fail(404, "NOT_FOUND", "error.notFound");
@@ -1719,7 +1739,19 @@ export function createTaskUseCases(
             actor.userId,
             requestedTarget,
           );
-          if (!canReadProject(targetRole)) {
+          const targetReadAuthz = await evaluateProjectAuthz(
+            repos,
+            actor,
+            requestedTarget,
+            {
+              resourceType: "project",
+              resourceId: requestedTarget.id,
+              resourceVersion: requestedTarget.version,
+              action: "read",
+              legacyAllowed: canReadProject(targetRole),
+            },
+          );
+          if (!targetReadAuthz.allowed) {
             await appendOutbox(repos, {
               workspaceId: requestedTarget.workspaceId,
               projectId: requestedTarget.id,
@@ -1729,8 +1761,19 @@ export function createTaskUseCases(
               actor,
               targetType: "project",
               targetId: requestedTarget.id,
-              reasonCode: "FORBIDDEN",
-              payload: { taskId: existing.id, projectId: requestedTarget.id },
+              reasonCode: targetReadAuthz.deniedByDualEnforcement
+                ? "ACCESSKIT_DUAL_DENY"
+                : "FORBIDDEN",
+              payload: {
+                taskId: existing.id,
+                projectId: requestedTarget.id,
+                ...(targetReadAuthz.deniedByDualEnforcement
+                  ? {
+                      accessKitReasonCode: targetReadAuthz.reasonCode,
+                      policyRevision: targetReadAuthz.policyRevision,
+                    }
+                  : {}),
+              },
             });
             return fail(404, "NOT_FOUND", "error.notFound");
           }
@@ -3088,7 +3131,19 @@ export function createTaskUseCases(
                   actor.userId,
                   neighborProject,
                 );
-                if (!canReadProject(neighborRole)) {
+                const neighborReadAuthz = await evaluateProjectAuthz(
+                  repos,
+                  actor,
+                  neighborProject,
+                  {
+                    resourceType: "task",
+                    resourceId: candidate.id,
+                    resourceVersion: candidate.version,
+                    action: "read",
+                    legacyAllowed: canReadProject(neighborRole),
+                  },
+                );
+                if (!neighborReadAuthz.allowed) {
                   return false;
                 }
               }

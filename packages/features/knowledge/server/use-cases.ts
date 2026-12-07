@@ -203,7 +203,18 @@ async function resolveScopeAccess(
   actor: AuditActorContext,
   workspaceId: WorkspaceId,
   projectId: ProjectId | null,
-): Promise<{ canRead: boolean; canWrite: boolean } | null> {
+  options?: {
+    authzEvaluator?: AuthorizationEvaluatorPort;
+    requireWrite?: boolean;
+    noteResource?: { id: string; version: number };
+  },
+): Promise<{
+  canRead: boolean;
+  canWrite: boolean;
+  writeDualDeny?: boolean;
+  writeReasonCode?: string | null;
+  policyRevision?: number | null;
+} | null> {
   if (!actor.userId) return null;
   if (projectId !== null) {
     const project = await repos.projects.findById(projectId);
@@ -211,9 +222,56 @@ async function resolveScopeAccess(
       return null;
     }
     const role = await resolveActorProjectRole(repos, actor.userId, project);
+    const legacyRead = canReadProject(role);
+    const legacyWrite = canWriteProjectTasks(role);
+    if (!options?.authzEvaluator) {
+      return {
+        canRead: legacyRead,
+        canWrite: legacyWrite,
+      };
+    }
+    const readAuthz = await evaluateProjectAuthzInTx({
+      evaluator: options.authzEvaluator,
+      repos,
+      actor,
+      project,
+      resourceType: options.noteResource ? "note" : "project",
+      resourceId: options.noteResource?.id ?? project.id,
+      resourceVersion: options.noteResource?.version ?? project.version,
+      action: "read",
+      legacyAllowed: legacyRead,
+      entryPoint: "api",
+    });
+    if (!readAuthz.allowed) {
+      return {
+        canRead: false,
+        canWrite: false,
+      };
+    }
+    if (!options.requireWrite) {
+      return {
+        canRead: true,
+        canWrite: legacyWrite,
+      };
+    }
+    const writeAuthz = await evaluateProjectAuthzInTx({
+      evaluator: options.authzEvaluator,
+      repos,
+      actor,
+      project,
+      resourceType: "note",
+      resourceId: options.noteResource?.id ?? project.id,
+      resourceVersion: options.noteResource?.version ?? project.version,
+      action: "write",
+      legacyAllowed: legacyWrite,
+      entryPoint: "api",
+    });
     return {
-      canRead: canReadProject(role),
-      canWrite: canWriteProjectTasks(role),
+      canRead: true,
+      canWrite: writeAuthz.allowed,
+      writeDualDeny: writeAuthz.deniedByDualEnforcement,
+      writeReasonCode: writeAuthz.reasonCode,
+      policyRevision: writeAuthz.policyRevision,
     };
   }
   const membership = await repos.memberships.findByWorkspaceAndUser(
@@ -270,11 +328,12 @@ function computeNoteTitleMatchRank(title: string, queryNorm: string): number {
   return 3;
 }
 
-async function listReadableProjectIds(
+async function listReadableProjectMap(
   repos: TransactionRepositories,
   actor: AuditActorContext,
   workspaceId: WorkspaceId,
-): Promise<ProjectId[] | null> {
+  authzEvaluator?: AuthorizationEvaluatorPort,
+): Promise<Map<ProjectId, ProjectRecord> | null> {
   if (!actor.userId) return null;
   const membership = await repos.memberships.findByWorkspaceAndUser(
     workspaceId,
@@ -282,11 +341,23 @@ async function listReadableProjectIds(
   );
   if (!membership) return null;
   const projects = await repos.projects.listByWorkspace(workspaceId);
-  const allowed: ProjectId[] = [];
+  const allowed = new Map<ProjectId, ProjectRecord>();
   for (const project of projects) {
     const role = await resolveActorProjectRole(repos, actor.userId, project);
-    if (canReadProject(role)) {
-      allowed.push(project.id);
+    const authz = await evaluateProjectAuthzInTx({
+      evaluator: authzEvaluator,
+      repos,
+      actor,
+      project,
+      resourceType: "project",
+      resourceId: project.id,
+      resourceVersion: project.version,
+      action: "read",
+      legacyAllowed: canReadProject(role),
+      entryPoint: "list",
+    });
+    if (authz.allowed) {
+      allowed.set(project.id, project);
     }
   }
   return allowed;
@@ -298,6 +369,7 @@ async function canActorReadAttachment(
   workspaceId: WorkspaceId,
   ownerType: "task" | "note",
   ownerId: string,
+  authzEvaluator?: AuthorizationEvaluatorPort,
 ): Promise<boolean> {
   if (!actor.userId) return false;
   if (ownerType === "task") {
@@ -307,7 +379,19 @@ async function canActorReadAttachment(
     const resolved = await resolveTaskEffectiveProject(repos, task);
     if (!resolved || resolved.project.workspaceId !== workspaceId) return false;
     const role = await resolveActorProjectRole(repos, actor.userId, resolved.project);
-    return canReadProject(role);
+    const taskReadAuthz = await evaluateProjectAuthzInTx({
+      evaluator: authzEvaluator,
+      repos,
+      actor,
+      project: resolved.project,
+      resourceType: "task",
+      resourceId: task.id,
+      resourceVersion: task.version,
+      action: "read",
+      legacyAllowed: canReadProject(role),
+      entryPoint: "api",
+    });
+    return taskReadAuthz.allowed;
   }
   if (ownerType === "note") {
     if (!isValidEntityId("not", ownerId)) return false;
@@ -316,7 +400,26 @@ async function canActorReadAttachment(
       return false;
     }
     const access = await resolveScopeAccess(repos, actor, note.workspaceId, note.projectId);
-    return Boolean(access?.canRead);
+    if (!access?.canRead) return false;
+    if (note.projectId !== null) {
+      const project = await repos.projects.findById(note.projectId);
+      if (!project) return false;
+      const role = await resolveActorProjectRole(repos, actor.userId, project);
+      const noteReadAuthz = await evaluateProjectAuthzInTx({
+        evaluator: authzEvaluator,
+        repos,
+        actor,
+        project,
+        resourceType: "note",
+        resourceId: note.id,
+        resourceVersion: note.version,
+        action: "read",
+        legacyAllowed: canReadProject(role),
+        entryPoint: "api",
+      });
+      return noteReadAuthz.allowed;
+    }
+    return true;
   }
   return false;
 }
@@ -326,6 +429,7 @@ async function validateNewMediaRefs(
   actor: AuditActorContext,
   workspaceId: WorkspaceId,
   newRefs: readonly NoteMediaRefTuple[],
+  authzEvaluator?: AuthorizationEvaluatorPort,
 ): Promise<string | null> {
   if (newRefs.length === 0) return null;
   const attachmentCache = new Map<string, Awaited<ReturnType<TransactionRepositories["attachments"]["findById"]>>>();
@@ -360,6 +464,7 @@ async function validateNewMediaRefs(
         workspaceId,
         record.ownerType,
         record.ownerId,
+        authzEvaluator,
       );
       ownerReadCache.set(ownerKey, readable);
     }
@@ -375,6 +480,7 @@ async function resolveAuthorizedPagesForViewer(
   actor: AuditActorContext,
   workspaceId: WorkspaceId,
   pageIds: readonly string[],
+  authzEvaluator?: AuthorizationEvaluatorPort,
 ): Promise<Map<string, NoteResolvedPageDto>> {
   const authorized = new Map<string, NoteResolvedPageDto>();
   if (!actor.userId || pageIds.length === 0) {
@@ -398,14 +504,37 @@ async function resolveAuthorizedPagesForViewer(
         continue;
       }
       const access = await resolveScopeAccess(repos, actor, note.workspaceId, note.projectId);
-      if (access?.canRead) {
-        authorized.set(note.id, {
-          id: note.id,
-          title: note.title,
-          ...(note.icon ? { icon: note.icon } : {}),
-          kind: "note",
-        });
+      if (!access?.canRead) {
+        continue;
       }
+      if (note.projectId !== null) {
+        const project = await repos.projects.findById(note.projectId);
+        if (!project) {
+          continue;
+        }
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        const noteReadAuthz = await evaluateProjectAuthzInTx({
+          evaluator: authzEvaluator,
+          repos,
+          actor,
+          project,
+          resourceType: "note",
+          resourceId: note.id,
+          resourceVersion: note.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "api",
+        });
+        if (!noteReadAuthz.allowed) {
+          continue;
+        }
+      }
+      authorized.set(note.id, {
+        id: note.id,
+        title: note.title,
+        ...(note.icon ? { icon: note.icon } : {}),
+        kind: "note",
+      });
     }
   }
 
@@ -419,7 +548,19 @@ async function resolveAuthorizedPagesForViewer(
       continue;
     }
     const role = await resolveActorProjectRole(repos, actor.userId, resolved.project);
-    if (canReadProject(role)) {
+    const taskReadAuthz = await evaluateProjectAuthzInTx({
+      evaluator: authzEvaluator,
+      repos,
+      actor,
+      project: resolved.project,
+      resourceType: "task",
+      resourceId: task.id,
+      resourceVersion: task.version,
+      action: "read",
+      legacyAllowed: canReadProject(role),
+      entryPoint: "api",
+    });
+    if (taskReadAuthz.allowed) {
       authorized.set(task.id, {
         id: task.id,
         title: task.title,
@@ -435,6 +576,7 @@ async function buildSanitizedNoteDto(
   repos: TransactionRepositories,
   actor: AuditActorContext,
   record: NoteRecord,
+  authzEvaluator?: AuthorizationEvaluatorPort,
 ): Promise<NoteDto> {
   const doc = parseDoc(record.docJson);
   const pageIds = collectReferencedPageIds(doc);
@@ -443,6 +585,7 @@ async function buildSanitizedNoteDto(
     actor,
     record.workspaceId,
     pageIds,
+    authzEvaluator,
   );
   const sanitizedJson = sanitizeNoteDocJsonForViewer(record.docJson, authorizedMap);
   const resolvedPages: Record<string, NoteResolvedPageDto> = {};
@@ -460,6 +603,7 @@ async function buildSanitizedRevisionDto(
   repos: TransactionRepositories,
   actor: AuditActorContext,
   record: NoteRevisionRecord,
+  authzEvaluator?: AuthorizationEvaluatorPort,
 ): Promise<NoteRevisionDto> {
   const doc = parseDoc(record.docJson);
   const pageIds = collectReferencedPageIds(doc);
@@ -468,6 +612,7 @@ async function buildSanitizedRevisionDto(
     actor,
     record.workspaceId,
     pageIds,
+    authzEvaluator,
   );
   const sanitizedJson = sanitizeNoteDocJsonForViewer(record.docJson, authorizedMap);
   const resolvedPages: Record<string, NoteResolvedPageDto> = {};
@@ -596,11 +741,15 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
                   actor,
                   existingNote.workspaceId,
                   existingNote.projectId,
+                  {
+                    authzEvaluator: deps.authzEvaluator,
+                    noteResource: { id: existingNote.id, version: existingNote.version },
+                  },
                 );
                 if (!access || !access.canRead) {
                   return fail(404, "NOT_FOUND", "error.notFound");
                 }
-                const dto = await buildSanitizedNoteDto(repos, actor, existingNote);
+                const dto = await buildSanitizedNoteDto(repos, actor, existingNote, deps.authzEvaluator);
                 return ok(200, {
                   contractVersion: CONTRACT_VERSION,
                   note: dto,
@@ -614,11 +763,16 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
               actor,
               workspaceId,
               projectId,
+              {
+                authzEvaluator: deps.authzEvaluator,
+                requireWrite: true,
+              },
             );
             if (!access || !access.canRead) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
             if (!access.canWrite) {
+              const reasonCode = access.writeDualDeny ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN";
               await appendOutboxAudit(repos, deps.idGenerator, {
                 workspaceId,
                 projectId,
@@ -627,11 +781,17 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
                 outcome: "denied",
                 actor,
                 targetId: null,
-                reasonCode: "FORBIDDEN",
+                reasonCode,
                 payload: {
                   workspaceId,
                   ...(projectId ? { projectId } : {}),
-                  reasonCode: "FORBIDDEN",
+                  reasonCode,
+                  ...(access.writeDualDeny
+                    ? {
+                        accessKitReasonCode: access.writeReasonCode ?? undefined,
+                        policyRevision: access.policyRevision ?? undefined,
+                      }
+                    : {}),
                 },
                 occurredAt: nowIso,
               });
@@ -643,6 +803,7 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
               actor,
               workspaceId,
               parsedDoc.mediaRefs,
+              deps.authzEvaluator,
             );
             if (mediaViolation) {
               return fail(
@@ -729,7 +890,7 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
               createdAt: nowIso,
             });
 
-            const dto = await buildSanitizedNoteDto(repos, actor, created);
+            const dto = await buildSanitizedNoteDto(repos, actor, created, deps.authzEvaluator);
             notifyWorkspaceId = created.workspaceId;
             return ok(201, {
               contractVersion: CONTRACT_VERSION,
@@ -782,14 +943,16 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
         : deps.uow.run.bind(deps.uow);
 
       return runRead(async (repos) => {
-        const allowedProjectIds = await listReadableProjectIds(
+        const allowedProjectMap = await listReadableProjectMap(
           repos,
           actor,
           workspaceId,
+          deps.authzEvaluator,
         );
-        if (allowedProjectIds === null) {
+        if (allowedProjectMap === null) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
+        const allowedProjectIds = Array.from(allowedProjectMap.keys());
         if (
           projectFilter !== undefined &&
           projectFilter !== null &&
@@ -797,15 +960,39 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
         ) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
+        const requestedLimit = options.limit ?? 200;
         const rows = await repos.notes.listVisible({
           workspaceId,
           allowedProjectIds,
           ...(projectFilter !== undefined ? { projectId: projectFilter } : {}),
-          limit: options.limit ?? 200,
+          limit: deps.authzEvaluator ? Math.max(requestedLimit * 2, 200) : requestedLimit,
         });
+        const visibleRows: NoteRecord[] = [];
+        for (const row of rows) {
+          if (row.projectId !== null && deps.authzEvaluator) {
+            const project = allowedProjectMap.get(row.projectId);
+            if (!project) continue;
+            const role = await resolveActorProjectRole(repos, actor.userId!, project);
+            const noteReadAuthz = await evaluateProjectAuthzInTx({
+              evaluator: deps.authzEvaluator,
+              repos,
+              actor,
+              project,
+              resourceType: "note",
+              resourceId: row.id,
+              resourceVersion: row.version,
+              action: "read",
+              legacyAllowed: canReadProject(role),
+              entryPoint: "list",
+            });
+            if (!noteReadAuthz.allowed) continue;
+          }
+          visibleRows.push(row);
+          if (visibleRows.length >= requestedLimit) break;
+        }
         return ok(200, {
           contractVersion: CONTRACT_VERSION,
-          notes: rows.map(toNoteSummaryDto),
+          notes: visibleRows.map(toNoteSummaryDto),
         });
       });
     },
@@ -961,11 +1148,15 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
           actor,
           record.workspaceId,
           record.projectId,
+          {
+            authzEvaluator: deps.authzEvaluator,
+            noteResource: { id: record.id, version: record.version },
+          },
         );
         if (!access || !access.canRead) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        const dto = await buildSanitizedNoteDto(repos, actor, record);
+        const dto = await buildSanitizedNoteDto(repos, actor, record, deps.authzEvaluator);
         return ok(200, {
           contractVersion: CONTRACT_VERSION,
           note: dto,
@@ -1039,11 +1230,15 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
                   actor,
                   currentNote.workspaceId,
                   currentNote.projectId,
+                  {
+                    authzEvaluator: deps.authzEvaluator,
+                    noteResource: { id: currentNote.id, version: currentNote.version },
+                  },
                 );
                 if (!access || !access.canRead) {
                   return fail(404, "NOT_FOUND", "error.notFound");
                 }
-                const dto = await buildSanitizedNoteDto(repos, actor, currentNote);
+                const dto = await buildSanitizedNoteDto(repos, actor, currentNote, deps.authzEvaluator);
                 return ok(200, {
                   contractVersion: CONTRACT_VERSION,
                   note: dto,
@@ -1062,11 +1257,17 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
               actor,
               existing.workspaceId,
               existing.projectId,
+              {
+                authzEvaluator: deps.authzEvaluator,
+                requireWrite: true,
+                noteResource: { id: existing.id, version: existing.version },
+              },
             );
             if (!access || !access.canRead) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
             if (!access.canWrite) {
+              const reasonCode = access.writeDualDeny ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN";
               await appendOutboxAudit(repos, deps.idGenerator, {
                 workspaceId: existing.workspaceId,
                 projectId: existing.projectId,
@@ -1075,12 +1276,18 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
                 outcome: "denied",
                 actor,
                 targetId: existing.id,
-                reasonCode: "FORBIDDEN",
+                reasonCode,
                 payload: {
                   workspaceId: existing.workspaceId,
                   ...(existing.projectId ? { projectId: existing.projectId } : {}),
                   noteId: existing.id,
-                  reasonCode: "FORBIDDEN",
+                  reasonCode,
+                  ...(access.writeDualDeny
+                    ? {
+                        accessKitReasonCode: access.writeReasonCode ?? undefined,
+                        policyRevision: access.policyRevision ?? undefined,
+                      }
+                    : {}),
                 },
                 occurredAt: nowIso,
               });
@@ -1116,6 +1323,7 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
               actor,
               existing.workspaceId,
               newRefs,
+              deps.authzEvaluator,
             );
             if (mediaViolation) {
               return fail(
@@ -1239,7 +1447,7 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
               createdAt: nowIso,
             });
 
-            const dto = await buildSanitizedNoteDto(repos, actor, updated.record);
+            const dto = await buildSanitizedNoteDto(repos, actor, updated.record, deps.authzEvaluator);
             notifyWorkspaceId = updated.record.workspaceId;
             return ok(200, {
               contractVersion: CONTRACT_VERSION,
@@ -1291,6 +1499,10 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
           actor,
           note.workspaceId,
           note.projectId,
+          {
+            authzEvaluator: deps.authzEvaluator,
+            noteResource: { id: note.id, version: note.version },
+          },
         );
         if (!access || !access.canRead) {
           return fail(404, "NOT_FOUND", "error.notFound");
@@ -1331,6 +1543,10 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
           actor,
           note.workspaceId,
           note.projectId,
+          {
+            authzEvaluator: deps.authzEvaluator,
+            noteResource: { id: note.id, version: note.version },
+          },
         );
         if (!access || !access.canRead) {
           return fail(404, "NOT_FOUND", "error.notFound");
@@ -1339,7 +1555,7 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
         if (!revision) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        const dto = await buildSanitizedRevisionDto(repos, actor, revision);
+        const dto = await buildSanitizedRevisionDto(repos, actor, revision, deps.authzEvaluator);
         return ok(200, {
           contractVersion: CONTRACT_VERSION,
           revision: dto,
@@ -1409,11 +1625,15 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
                   actor,
                   currentNote.workspaceId,
                   currentNote.projectId,
+                  {
+                    authzEvaluator: deps.authzEvaluator,
+                    noteResource: { id: currentNote.id, version: currentNote.version },
+                  },
                 );
                 if (!access || !access.canRead) {
                   return fail(404, "NOT_FOUND", "error.notFound");
                 }
-                const dto = await buildSanitizedNoteDto(repos, actor, currentNote);
+                const dto = await buildSanitizedNoteDto(repos, actor, currentNote, deps.authzEvaluator);
                 return ok(200, {
                   contractVersion: CONTRACT_VERSION,
                   note: dto,
@@ -1431,6 +1651,11 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
               actor,
               existing.workspaceId,
               existing.projectId,
+              {
+                authzEvaluator: deps.authzEvaluator,
+                requireWrite: true,
+                noteResource: { id: existing.id, version: existing.version },
+              },
             );
             if (!access || !access.canRead) {
               return fail(404, "NOT_FOUND", "error.notFound");
@@ -1469,6 +1694,7 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
               actor,
               existing.workspaceId,
               newRefs,
+              deps.authzEvaluator,
             );
             if (mediaViolation) {
               return fail(
@@ -1579,7 +1805,7 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
               createdAt: nowIso,
             });
 
-            const dto = await buildSanitizedNoteDto(repos, actor, updated.record);
+            const dto = await buildSanitizedNoteDto(repos, actor, updated.record, deps.authzEvaluator);
             notifyWorkspaceId = updated.record.workspaceId;
             return ok(200, {
               contractVersion: CONTRACT_VERSION,
@@ -1655,6 +1881,11 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
                   actor,
                   existing.workspaceId,
                   existing.projectId,
+                  {
+                    authzEvaluator: deps.authzEvaluator,
+                    requireWrite: true,
+                    noteResource: { id: existing.id, version: existing.version },
+                  },
                 );
                 if (!access || !access.canRead) {
                   return fail(404, "NOT_FOUND", "error.notFound");
@@ -1684,11 +1915,17 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
               actor,
               current.workspaceId,
               current.projectId,
+              {
+                authzEvaluator: deps.authzEvaluator,
+                requireWrite: true,
+                noteResource: { id: current.id, version: current.version },
+              },
             );
             if (!access || !access.canRead) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
             if (!access.canWrite) {
+              const reasonCode = access.writeDualDeny ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN";
               await appendOutboxAudit(repos, deps.idGenerator, {
                 workspaceId: current.workspaceId,
                 projectId: current.projectId,
@@ -1697,12 +1934,18 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
                 outcome: "denied",
                 actor,
                 targetId: current.id,
-                reasonCode: "FORBIDDEN",
+                reasonCode,
                 payload: {
                   workspaceId: current.workspaceId,
                   ...(current.projectId ? { projectId: current.projectId } : {}),
                   noteId: current.id,
-                  reasonCode: "FORBIDDEN",
+                  reasonCode,
+                  ...(access.writeDualDeny
+                    ? {
+                        accessKitReasonCode: access.writeReasonCode ?? undefined,
+                        policyRevision: access.policyRevision ?? undefined,
+                      }
+                    : {}),
                 },
                 occurredAt: nowIso,
               });

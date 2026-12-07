@@ -23,8 +23,11 @@ import {
   type CreateWorkspaceInvitationResponse,
   type CreateWorkspaceResponse,
   type HomeSummaryResponse,
+  type ListNoteRevisionsResponse,
   type MeResponse,
   type MyTasksResponse,
+  type NoteResponse,
+  type NoteRevisionResponse,
   type ProjectDashboardSummaryResponse,
   type ProjectListResponse,
   type ProjectResponse,
@@ -1409,6 +1412,195 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
         (ev) => ev.event_type === "task.read.denied" && ev.project_id === prjBId,
       ),
     ).toBe(true);
+  });
+
+  it("omits task:read-denied page references in note/revision hydration and blocks denied SSE project subscriptions (Codex P1)", async () => {
+    let activeDenies: Rule[] = [
+      {
+        id: "deny_prj_viewer_task_read_note_ref",
+        principalKinds: ["human", "service"],
+        roles: ["prj_viewer"],
+        action: "read",
+        subjectType: "task",
+        conditions: [],
+      },
+    ];
+    const h = await createHarness({
+      mode: "dual",
+      extraDeniesForWorkspace: () => activeDenies,
+    });
+    const admin = await signUp(h, "note-ref-admin@example.com", "Note Ref Admin", true);
+    const wsRes = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "Note Ref WS", slug: "note-ref-ws" },
+    );
+    const wsId = wsRes.data.workspace.id;
+    const member = await inviteAndAccept(
+      h,
+      admin.jar,
+      wsId,
+      "note-ref-member@example.com",
+      "member",
+    );
+
+    const prjARes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "Allowed Note Ref Project", visibility: "workspace", kind: "general" },
+    );
+    const prjBRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "Denied Note Ref Project", visibility: "private", kind: "general" },
+    );
+    const prjAId = prjARes.data.project.id;
+    const prjBId = prjBRes.data.project.id;
+
+    // Grant member viewer role on Project B (prj_viewer -> task:read denied) while ws_member on Project A
+    const addMemberB = await httpJson<unknown>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjBId}/members`,
+      { userId: member.userId, role: "viewer" },
+    );
+    expect(addMemberB.status).toBe(201);
+
+    const allowedTask = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjAId}/tasks`,
+      { title: "Allowed Hydration Task" },
+    );
+    const deniedTask = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjBId}/tasks`,
+      { title: "Secret Hydration Task" },
+    );
+    expect(allowedTask.status).toBe(201);
+    expect(deniedTask.status).toBe(201);
+    const allowedTaskId = allowedTask.data.task.id;
+    const deniedTaskId = deniedTask.data.task.id;
+
+    const docJson = JSON.stringify({
+      version: 1,
+      id: "doc_hydration_ref",
+      title: "Task Page Ref Note",
+      blocks: [
+        {
+          id: "blk_1",
+          type: "paragraph",
+          text: [
+            {
+              text: "Allowed link",
+              marks: { page: { id: allowedTaskId, title: "Stale Allowed" } },
+            },
+            { text: " and " },
+            {
+              text: "Secret link",
+              marks: { page: { id: deniedTaskId, title: "Secret Hydration Task" } },
+            },
+          ],
+          props: {},
+          children: [],
+        },
+      ],
+    });
+
+    const createdNote = await httpJson<NoteResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/notes`,
+      {
+        projectId: prjAId,
+        title: "Task Page Ref Note",
+        docJson,
+      },
+    );
+    expect(createdNote.status).toBe(201);
+    const noteId = createdNote.data.note.id;
+
+    const patchedNote = await httpJson<NoteResponse>(
+      h.app,
+      admin.jar,
+      "PATCH",
+      `/api/v1/notes/${noteId}`,
+      {
+        expectedVersion: createdNote.data.note.version,
+        title: "Task Page Ref Note v2",
+        docJson,
+      },
+    );
+    expect(patchedNote.status).toBe(200);
+
+    // Member reads note & revision: allowed task resolves, denied task metadata is stripped
+    const memberNote = await httpJson<NoteResponse>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/notes/${noteId}`,
+    );
+    expect(memberNote.status).toBe(200);
+    expect(memberNote.data.note.resolvedPages[allowedTaskId]?.title).toBe(
+      "Allowed Hydration Task",
+    );
+    expect(memberNote.data.note.resolvedPages[deniedTaskId]).toBeUndefined();
+    expect(memberNote.data.note.docJson).toContain("Allowed Hydration Task");
+    expect(memberNote.data.note.docJson).not.toContain("Secret Hydration Task");
+
+    const revisions = await httpJson<ListNoteRevisionsResponse>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/notes/${noteId}/revisions`,
+    );
+    expect(revisions.status).toBe(200);
+    expect(revisions.data.revisions.length).toBeGreaterThanOrEqual(1);
+    const revId = revisions.data.revisions[0]!.id;
+
+    const memberRevision = await httpJson<NoteRevisionResponse>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/notes/${noteId}/revisions/${revId}`,
+    );
+    expect(memberRevision.status).toBe(200);
+    expect(memberRevision.data.revision.resolvedPages[allowedTaskId]?.title).toBe(
+      "Allowed Hydration Task",
+    );
+    expect(memberRevision.data.revision.resolvedPages[deniedTaskId]).toBeUndefined();
+    expect(memberRevision.data.revision.docJson).toContain("Allowed Hydration Task");
+    expect(memberRevision.data.revision.docJson).not.toContain("Secret Hydration Task");
+
+    // Also verify project:read deny blocks SSE project subscription with 404
+    activeDenies = [
+      {
+        id: "deny_prj_viewer_project_read_sse",
+        principalKinds: ["human", "service"],
+        roles: ["prj_viewer"],
+        action: "read",
+        subjectType: "project",
+        conditions: [],
+      },
+    ];
+    const sseDenied = await httpJson<ApiErrorResponse>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/events?projectId=${prjBId}`,
+    );
+    expect(sseDenied.status).toBe(404);
   });
 
   it("refills paginated note search results past denied higher-ranked notes (Codex P2)", async () => {

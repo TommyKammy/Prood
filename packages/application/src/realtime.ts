@@ -267,7 +267,7 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
     actor: AuditActorContext,
     targetType: "workspace" | "project",
     targetId: string,
-    reasonCode: "FORBIDDEN",
+    reasonCode: "FORBIDDEN" | "ACCESSKIT_DUAL_DENY",
   ): Promise<void> {
     const nowIso = deps.clock.now().toISOString();
     await repos.outbox.append({
@@ -333,6 +333,7 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
         projectId: ProjectId | null;
         targetType: "workspace" | "project";
         targetId: string;
+        reasonCode?: "FORBIDDEN" | "ACCESSKIT_DUAL_DENY";
       };
       const inspected = await runRead(
         async (
@@ -401,7 +402,19 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
               actor.userId,
               project,
             );
-            if (!canReadProject(role)) {
+            const readAuthz = await evaluateProjectAuthzInTx({
+              evaluator: deps.authzEvaluator,
+              repos,
+              actor,
+              project,
+              resourceType: "project",
+              resourceId: project.id,
+              resourceVersion: project.version,
+              action: "read",
+              legacyAllowed: canReadProject(role),
+              entryPoint: "sse",
+            });
+            if (!readAuthz.allowed) {
               return {
                 kind: "denied",
                 status: 404,
@@ -412,6 +425,9 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
                   projectId: project.id,
                   targetType: "project",
                   targetId: project.id,
+                  reasonCode: readAuthz.deniedByDualEnforcement
+                    ? ("ACCESSKIT_DUAL_DENY" as const)
+                    : ("FORBIDDEN" as const),
                 },
               };
             }
@@ -431,7 +447,7 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
               actor,
               denial.targetType,
               denial.targetId,
-              "FORBIDDEN",
+              denial.reasonCode ?? "FORBIDDEN",
             ),
           );
         }
