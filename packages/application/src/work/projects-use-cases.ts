@@ -12,6 +12,8 @@ import {
 import {
   canManageProject,
   canReadProject,
+  computeNextCronFireAt,
+  DEFAULT_WORKSPACE_TIMEZONE,
   isProjectColor,
   isProjectHealthStatus,
   isValidEntityId,
@@ -939,6 +941,34 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             return fail(404, "NOT_FOUND", "error.notFound");
           }
           target = updated;
+          // Resume any enabled scheduled jobs whose nextRunAt was cleared to null
+          // by worker ticks while the project was archived or logically deleted.
+          const projectJobs = await repos.schedules.listByProject(updated.id);
+          const pausedEnabledJobs = projectJobs.filter(
+            (job) => job.enabled && (job.nextRunAt === null || job.nextRunAt <= nowIso),
+          );
+          if (pausedEnabledJobs.length > 0) {
+            const wsSettings = await repos.workspaceSettings.findByWorkspaceId(
+              updated.workspaceId,
+            );
+            const timeZone = wsSettings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
+            const nowDate = deps.clock.now();
+            for (const job of pausedEnabledJobs) {
+              const nextRunDate = computeNextCronFireAt(
+                job.cronExpr,
+                nowDate,
+                timeZone,
+              );
+              if (nextRunDate) {
+                await repos.schedules.updateWithVersion({
+                  id: job.id,
+                  expectedVersion: job.version,
+                  nextRunAt: nextRunDate.toISOString(),
+                  updatedAt: nowIso,
+                });
+              }
+            }
+          }
           await appendOutbox(repos, {
             workspaceId: updated.workspaceId,
             projectId: updated.id,

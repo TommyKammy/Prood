@@ -7,6 +7,7 @@ import {
   createRealtimeHub,
   createRealtimeUseCases,
   createSystemIdGenerator,
+  createWorkUseCases,
 } from "@prood/application";
 import type {
   ApiErrorResponse,
@@ -18,6 +19,8 @@ import type {
   ProjectResponse,
   ProjectSectionResponse,
   ProjectViewTabResponse,
+  ScheduledJobListResponse,
+  ScheduledJobResponse,
   TaskListResponse,
   TaskResponse,
   UserFavoriteListResponse,
@@ -578,6 +581,73 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       3,
     );
     expect(mcpRejectedVisibility.isError).toBe(true);
+
+    // Enabled scheduled job whose nextRunAt was nulled out by worker ticks while archived
+    // resumes cleanly when the project is restored.
+    const schedCreate = await api<ScheduledJobResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prj.id}/schedules`,
+      {
+        name: "restore-resume-job",
+        kind: "cron_rule",
+        cronExpr: "*/5 * * * *",
+        config: { eventLabel: "restore-resume" },
+      },
+    );
+    expect(schedCreate.status).toBe(201);
+    const jobId = schedCreate.data.job.id;
+
+    const latestBeforeArchive = (
+      await api<ProjectResponse>(h, admin.jar, "POST", `/api/v1/projects/${prj.id}/archive`, {})
+    );
+    expect(latestBeforeArchive.status).toBe(200);
+
+    const work = createWorkUseCases({
+      uow: h.db.uow,
+      idGenerator: createSystemIdGenerator(),
+      clock: h.clock,
+    });
+    h.clock.advanceMs(6 * 60_000);
+    const tickWhileArchived = await work.runDueScheduledJobOnce({
+      workerId: "wrk-34",
+    });
+    expect(tickWhileArchived).toEqual({
+      claimed: true,
+      jobId,
+      status: "skipped",
+      emittedCount: 0,
+    });
+    const storedAfterSkip = await h.db.uow.run((repos) => repos.schedules.findById(jobId));
+    expect(storedAfterSkip?.nextRunAt).toBeNull();
+
+    const restoredScheduleProj = await api<ProjectResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prj.id}/restore`,
+      {},
+    );
+    expect(restoredScheduleProj.status).toBe(200);
+
+    const jobsAfterRestore = await api<ScheduledJobListResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/projects/${prj.id}/schedules`,
+    );
+    expect(jobsAfterRestore.status).toBe(200);
+    const resumedJob = jobsAfterRestore.data.jobs.find((j) => j.id === jobId);
+    expect(resumedJob?.nextRunAt).toBeTruthy();
+
+    h.clock.advanceMs(6 * 60_000);
+    const tickAfterRestore = await work.runDueScheduledJobOnce({
+      workerId: "wrk-34",
+    });
+    expect(tickAfterRestore.claimed).toBe(true);
+    expect(tickAfterRestore.jobId).toBe(jobId);
+    expect(tickAfterRestore.status).toBe("succeeded");
   });
 
   it("clones sections, view tabs (with remapped status/section filters), and topological tasks cleanly", async () => {

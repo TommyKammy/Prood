@@ -108,6 +108,29 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
     adminPage.locator(`[data-sidebar-recents] [data-recent-item="${project.id}"]`),
   ).toBeVisible();
 
+  // Open task once so it enters Recents, close TaskPane, switch to Settings on same project,
+  // then click recent task item -> must switch back to List and visibly open TaskPane.
+  await adminPage.locator("[data-task-row]", { hasText: "Checklist Task" }).click();
+  await expect(adminPage.locator("[data-task-pane]")).toBeVisible();
+  await expect(
+    adminPage.locator("[data-sidebar-recents] [data-recent-item]", {
+      hasText: "Checklist Task",
+    }),
+  ).toBeVisible();
+  await adminPage.locator("[data-task-pane-close]").click();
+  await expect(adminPage.locator("[data-task-pane]")).toHaveCount(0);
+
+  await adminPage.locator('[data-nav-view="settings"]').click();
+  await expect(adminPage.locator("[data-project-general-form]")).toBeVisible();
+  await adminPage
+    .locator("[data-sidebar-recents] [data-recent-item]", {
+      hasText: "Checklist Task",
+    })
+    .click();
+  await expect(adminPage.locator("[data-task-pane]")).toBeVisible();
+  await expect(adminPage.locator("[data-task-pane-title]")).toHaveValue("Checklist Task");
+  await adminPage.locator("[data-task-pane-close]").click();
+
   // Open Settings -> update project name, color, and health status
   await adminPage.locator('[data-nav-view="settings"]').click();
   await expect(adminPage.locator("[data-project-general-form]")).toBeVisible();

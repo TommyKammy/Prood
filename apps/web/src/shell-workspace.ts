@@ -3833,13 +3833,12 @@ export class ShellWorkspaceRuntime {
   private async handleOpenNavigationItem(
     item: Pick<UserFavoriteItemDto, "targetType" | "targetId" | "projectId">,
   ): Promise<void> {
+    if (this.taskPane?.hasUnsavedChanges()) return;
     if (item.targetType === "project") {
       await this.selectProject(item.projectId, true);
       return;
     }
-    if (item.projectId !== this.activeProjectId) {
-      await this.selectProject(item.projectId, true, true);
-    }
+    await this.selectProject(item.projectId, true, true);
     await this.openTaskPane(item.targetId as TaskPublicId);
   }
 
