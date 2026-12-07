@@ -376,6 +376,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       idGenerator,
       clock,
       ...(options.realtimeHub ? { realtimeHub: options.realtimeHub } : {}),
+      ...(options.authzEvaluator ? { authzEvaluator: options.authzEvaluator } : {}),
     });
 
   const counters: WorkerCounters = {

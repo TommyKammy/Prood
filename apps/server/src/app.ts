@@ -249,6 +249,7 @@ export function createApp(deps: AppDeps): Hono {
             idGenerator: deps.idGenerator!,
             clock: deps.clock,
             realtimeHub: deps.realtimeHub,
+            ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
           })
         : null);
     const rulePublicationUseCases = hasCoreDeps

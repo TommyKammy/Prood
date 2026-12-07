@@ -1526,6 +1526,7 @@ export async function startNodeServer(): Promise<void> {
       idGenerator,
       clock,
       realtimeHub: writeRealtimeHub,
+      authzEvaluator,
     });
 
     mcpHandler = createProodMcpServer({

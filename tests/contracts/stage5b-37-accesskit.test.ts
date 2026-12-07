@@ -6,6 +6,7 @@ import {
   createRealtimeHub,
   createRealtimeUseCases,
   createSystemIdGenerator,
+  createWorkflowApprovalUseCases,
   createWorkUseCases,
   deliverNext,
   type AuthorizationEvaluatorPort,
@@ -2706,5 +2707,272 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       noteDelivery!.revision,
     );
     expect(execCompoundDenied.status).toBe("denied");
+  });
+
+  it("enforces delete on trash purge, task:read on approval responses, and recipient task:read before sending email notifications (Codex P1)", async () => {
+    let activeDenies: Rule[] = [];
+    const h = await createHarness({
+      mode: "dual",
+      extraDeniesForWorkspace: () => activeDenies,
+    });
+    const admin = await signUp(h, "c7-admin@example.com", "C7 Admin", true);
+    const wsRes = await httpJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "C7 WS", slug: "c7-ws" },
+    );
+    const wsId = wsRes.data.workspace.id;
+    const member = await inviteAndAccept(
+      h,
+      admin.jar,
+      wsId,
+      "c7-member@example.com",
+      "member",
+    );
+
+    const prjARes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "C7 Project A", visibility: "workspace", kind: "general" },
+    );
+    const prjBRes = await httpJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "C7 Project B", visibility: "private", kind: "general" },
+    );
+    const prjAId = prjARes.data.project.id;
+    const prjBId = prjBRes.data.project.id;
+
+    // Make member a project viewer on Project B (legacy project:read = true), ws_member on Project A
+    const addMemberB = await httpJson<unknown>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjBId}/members`,
+      { userId: member.userId, role: "viewer" },
+    );
+    expect(addMemberB.status).toBe(201);
+
+    // 1. Trash purge enforces task:delete & note:delete (not just write)
+    const tTrashRes = await httpJson<TaskResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/projects/${prjAId}/tasks`,
+      { title: "Trash Purge Protected Task" },
+    );
+    expect(tTrashRes.status).toBe(201);
+    const trashedTaskId = tTrashRes.data.task.id;
+    expect(
+      (
+        await httpJson<unknown>(
+          h.app,
+          member.jar,
+          "DELETE",
+          `/api/v1/tasks/${trashedTaskId}?expectedVersion=${tTrashRes.data.task.version}`,
+        )
+      ).status,
+    ).toBe(200);
+
+    const nTrashRes = await httpJson<NoteResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/notes`,
+      { projectId: prjAId, title: "Trash Purge Protected Note" },
+    );
+    expect(nTrashRes.status).toBe(201);
+    const trashedNoteId = nTrashRes.data.note.id;
+    expect(
+      (
+        await httpJson<unknown>(
+          h.app,
+          member.jar,
+          "DELETE",
+          `/api/v1/notes/${trashedNoteId}?expectedVersion=${nTrashRes.data.note.version}`,
+        )
+      ).status,
+    ).toBe(200);
+
+    activeDenies = [
+      {
+        id: "deny_trash_purge_task_delete",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "delete",
+        subjectType: "task",
+        conditions: [],
+      },
+      {
+        id: "deny_trash_purge_note_delete",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "delete",
+        subjectType: "note",
+        conditions: [],
+      },
+    ];
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          member.jar,
+          "DELETE",
+          `/api/v1/workspaces/${wsId}/trash/task/${trashedTaskId}`,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          member.jar,
+          "DELETE",
+          `/api/v1/workspaces/${wsId}/trash/note/${trashedNoteId}`,
+        )
+      ).status,
+    ).toBe(403);
+
+    // 2. Workflow approval pending list & detail enforce task:read
+    activeDenies = [];
+    const bTaskRes = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prjBId}/tasks`,
+      { title: "Approval Protected Task" },
+    );
+    expect(bTaskRes.status).toBe(201);
+    const bTaskId = bTaskRes.data.task.id;
+
+    const approvalUseCases = createWorkflowApprovalUseCases({
+      uow: h.db.uow,
+      idGenerator: h.idGenerator,
+      clock: h.clock,
+      authzEvaluator: h.authzEvaluator,
+    });
+    await approvalUseCases.upsertPolicy({
+      workspaceId: wsId,
+      policyId: "pol_c7_due",
+      revision: 1,
+      mode: "single",
+      approvalMs: 86_400_000,
+      approvers: [member.userId],
+    });
+    const dueReq = await httpJson<{ request: { operationId: string } }>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${bTaskId}/due-change-requests?workspaceId=${wsId}`,
+      { requestedDueOn: "2027-03-01" },
+    );
+    expect(dueReq.status).toBe(201);
+    const createdApproval = await approvalUseCases
+      .createApprovalPort(wsId)
+      .create(
+        {
+          tenantId: wsId,
+          operationId: dueReq.data.request.operationId,
+          approvalStepId: "manager",
+          occurrence: 1,
+          policyId: "pol_c7_due",
+          policyRevision: 1,
+          runId: "run_c7_due_1",
+          nodeId: "approve",
+        },
+        "key_c7_due_1",
+        new AbortController().signal,
+      );
+    expect(createdApproval.status).toBe("created");
+    const requestId =
+      createdApproval.status === "created" ? createdApproval.requestId : "";
+
+    // Before AccessKit deny, member sees the pending approval request
+    const listBefore = await httpJson<{ items: Array<{ requestId: string }> }>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/approval-requests?workspaceId=${wsId}&scope=mine`,
+    );
+    expect(listBefore.status).toBe(200);
+    expect(listBefore.data.items.some((i) => i.requestId === requestId)).toBe(true);
+    expect(
+      (
+        await httpJson<unknown>(
+          h.app,
+          member.jar,
+          "GET",
+          `/api/v1/approval-requests/${requestId}?workspaceId=${wsId}`,
+        )
+      ).status,
+    ).toBe(200);
+
+    // 3. Also queue a task_assigned email notification for member on bTask BEFORE denying task:read
+    const assignRes = await httpJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      "PATCH",
+      `/api/v1/tasks/${bTaskId}`,
+      { expectedVersion: bTaskRes.data.task.version, assigneeId: member.userId },
+    );
+    expect(assignRes.status).toBe(200);
+
+    // Enable task:read deny for prj_viewer (Project B)
+    activeDenies = [
+      {
+        id: "deny_c7_prj_viewer_task_read",
+        principalKinds: ["human", "service"],
+        roles: ["prj_viewer"],
+        action: "read",
+        subjectType: "task",
+        conditions: [],
+      },
+    ];
+
+    const listAfter = await httpJson<{ items: Array<{ requestId: string }> }>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/approval-requests?workspaceId=${wsId}&scope=mine`,
+    );
+    expect(listAfter.status).toBe(200);
+    expect(listAfter.data.items.some((i) => i.requestId === requestId)).toBe(false);
+    expect(
+      (
+        await httpJson<ApiErrorResponse>(
+          h.app,
+          member.jar,
+          "GET",
+          `/api/v1/approval-requests/${requestId}?workspaceId=${wsId}`,
+        )
+      ).status,
+    ).toBe(403);
+
+    // Email worker must suppress queued notification for denied task:read recipient without calling sendMail
+    const notifWork = createWorkUseCases({
+      uow: h.db.uow,
+      idGenerator: h.idGenerator,
+      clock: h.clock,
+      authzEvaluator: h.authzEvaluator,
+    });
+    const sentMessages: Array<{ to: string; subject: string }> = [];
+    h.clock.advanceMs(1000);
+    const emailProc = await notifWork.processEmailNotificationsOnce({
+      workerId: "worker_c7_test",
+      transport: {
+        async sendMail(msg) {
+          sentMessages.push({ to: msg.to, subject: msg.subject });
+          return { messageId: `<msg-${sentMessages.length}@test>` };
+        },
+      },
+    });
+    expect(emailProc.suppressed).toBeGreaterThanOrEqual(1);
+    expect(sentMessages).toHaveLength(0);
   });
 });

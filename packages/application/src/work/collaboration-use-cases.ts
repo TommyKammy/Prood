@@ -3619,7 +3619,7 @@ export function createCollaborationUseCases(
               action: "read",
               legacyAllowed: canReadProject(role),
             });
-            const notePurgeWriteAuthz = notePurgeReadAuthz.allowed
+            const noteRestoreWriteAuthz = notePurgeReadAuthz.allowed
               ? await evaluateProjectAuthz(repos, actor, project, {
                   resourceType: "note",
                   resourceId: note.id,
@@ -3629,7 +3629,7 @@ export function createCollaborationUseCases(
                 })
               : { allowed: false };
             canRead = notePurgeReadAuthz.allowed;
-            canWrite = notePurgeWriteAuthz.allowed;
+            canWrite = noteRestoreWriteAuthz.allowed;
           } else {
             const membership = await repos.memberships.findByWorkspaceAndUser(
               workspaceId,
@@ -4050,17 +4050,17 @@ export function createCollaborationUseCases(
               action: "read",
               legacyAllowed: canReadProject(role),
             });
-            const notePurgeWriteAuthz = notePurgeReadAuthz.allowed
+            const notePurgeDeleteAuthz = notePurgeReadAuthz.allowed
               ? await evaluateProjectAuthz(repos, actor, project, {
                   resourceType: "note",
                   resourceId: note.id,
                   resourceVersion: note.version,
-                  action: "write",
+                  action: "delete",
                   legacyAllowed: canWriteProjectTasks(role),
                 })
               : { allowed: false };
             canRead = notePurgeReadAuthz.allowed;
-            canWrite = notePurgeWriteAuthz.allowed;
+            canWrite = notePurgeDeleteAuthz.allowed;
           } else {
             const membership = await repos.memberships.findByWorkspaceAndUser(
               workspaceId,
@@ -4132,14 +4132,14 @@ export function createCollaborationUseCases(
         if (!taskPurgeReadAuthz.allowed) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        const taskPurgeWriteAuthz = await evaluateProjectAuthz(repos, actor, project, {
+        const taskPurgeDeleteAuthz = await evaluateProjectAuthz(repos, actor, project, {
           resourceType: "task",
           resourceId: task.id,
           resourceVersion: task.version,
-          action: "write",
+          action: "delete",
           legacyAllowed: canWriteProjectTasks(role),
         });
-        if (!taskPurgeWriteAuthz.allowed) {
+        if (!taskPurgeDeleteAuthz.allowed) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const purgedAt = deps.clock.now().toISOString();
