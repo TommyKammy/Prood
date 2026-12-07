@@ -82,7 +82,8 @@ export function createTaskUseCases(
     appendOutbox,
     rebalanceSiblingsInOwnTx,
     collectAllDescendantsInTx,
-    propagateSectionToSameProjectDescendantsInTx,
+    collectSameProjectDescendantsInTx,
+    propagateSectionToLockedSameProjectDescendantsInTx,
     lockTaskChainInTx,
     resolveProjectRefInTx,
     resolveReadableProjectRefInTx,
@@ -1282,12 +1283,25 @@ export function createTaskUseCases(
                 await repos.projects.lockForTaskWrite(pid);
               }
 
+              const extraLockIds =
+                patch.sectionId !== undefined &&
+                (patch.projectId === undefined ||
+                  patch.projectId === discovered.ctx.effectiveProject.id)
+                  ? (
+                      await collectSameProjectDescendantsInTx(
+                        repos,
+                        [discovered.ctx.task.id],
+                        discovered.ctx.effectiveProject.id,
+                      )
+                    ).map((d) => d.id)
+                  : undefined;
+
               const locked = await loadTaskContextInTx(
                 repos,
                 actor,
                 discovered.ctx.task.id,
                 options?.workspaceId,
-                { lockForWrite: true },
+                { lockForWrite: true, extraLockIds },
               );
               if (!locked) {
                 return fail(404, "NOT_FOUND", "error.notFound");
@@ -1560,12 +1574,13 @@ export function createTaskUseCases(
           updated.sectionId !== existing.sectionId
         ) {
           propagatedSectionDescendants =
-            await propagateSectionToSameProjectDescendantsInTx(
+            await propagateSectionToLockedSameProjectDescendantsInTx(
               repos,
               [existing.id],
               targetProject.id,
               updated.sectionId,
               nowIso,
+              resolvedCtx.lockedById!,
             );
         }
 
@@ -2416,6 +2431,16 @@ export function createTaskUseCases(
                 lockIds.add(sibling.id);
               }
             }
+            if (input.sectionId !== undefined) {
+              const preDescendants = await collectSameProjectDescendantsInTx(
+                repos,
+                [targetId],
+                projectId,
+              );
+              for (const desc of preDescendants) {
+                lockIds.add(desc.id);
+              }
+            }
 
             const lockedRows = await repos.tasks.lockByIdsForUpdate(
               Array.from(lockIds),
@@ -2747,12 +2772,13 @@ export function createTaskUseCases(
             }
 
             const propagatedSectionDescendants = sectionUpdate?.bumpVersion
-              ? await propagateSectionToSameProjectDescendantsInTx(
+              ? await propagateSectionToLockedSameProjectDescendantsInTx(
                   repos,
                   [updatedTask.id],
                   effectiveProject.id,
                   updatedTask.sectionId,
                   nowIso,
+                  byId,
                 )
               : [];
 

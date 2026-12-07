@@ -183,7 +183,8 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
     trackedUow,
     appendOutbox,
     collectAllDescendantsInTx,
-    propagateSectionToSameProjectDescendantsInTx,
+    collectSameProjectDescendantsInTx,
+    propagateSectionToLockedSameProjectDescendantsInTx,
   } = runtime;
 
   async function buildBulkTaskDtosInTx(
@@ -219,97 +220,106 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
     sortedTaskIds: readonly TaskPublicId[],
     projectId: ProjectId,
     workspaceId: WorkspaceId,
+    options?: { includeSameProjectDescendants?: boolean },
   ): Promise<
     | { ok: true; lockedById: Map<TaskPublicId, TaskRecord>; lockedTasks: TaskRecord[] }
     | { ok: false; retry: boolean }
   > {
     const MAX_PARENT_HOPS = 64;
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const preRows = await repos.tasks.findByIds(sortedTaskIds);
-      const discovered = new Set<TaskPublicId>(sortedTaskIds);
-      const ancestorQueue: TaskRecord[] = [...preRows];
+    const preRows = await repos.tasks.findByIds(sortedTaskIds);
+    const discovered = new Set<TaskPublicId>(sortedTaskIds);
+    const ancestorQueue: TaskRecord[] = [...preRows];
 
-      // Discover all inherited-project ancestors before acquiring FOR UPDATE locks.
-      for (let hop = 0; hop < MAX_PARENT_HOPS && ancestorQueue.length > 0; hop += 1) {
-        const nextParentIds: TaskPublicId[] = [];
-        for (const row of ancestorQueue) {
-          if (
-            row.projectId === null &&
-            row.parentTaskId !== null &&
-            !discovered.has(row.parentTaskId)
-          ) {
-            discovered.add(row.parentTaskId);
-            nextParentIds.push(row.parentTaskId);
-          }
+    // Discover all inherited-project ancestors before acquiring FOR UPDATE locks.
+    for (let hop = 0; hop < MAX_PARENT_HOPS && ancestorQueue.length > 0; hop += 1) {
+      const nextParentIds: TaskPublicId[] = [];
+      for (const row of ancestorQueue) {
+        if (
+          row.projectId === null &&
+          row.parentTaskId !== null &&
+          !discovered.has(row.parentTaskId)
+        ) {
+          discovered.add(row.parentTaskId);
+          nextParentIds.push(row.parentTaskId);
         }
-        ancestorQueue.length = 0;
-        if (nextParentIds.length === 0) break;
-        const parentRows = await repos.tasks.findByIds(nextParentIds);
-        ancestorQueue.push(...parentRows);
       }
+      ancestorQueue.length = 0;
+      if (nextParentIds.length === 0) break;
+      const parentRows = await repos.tasks.findByIds(nextParentIds);
+      ancestorQueue.push(...parentRows);
+    }
 
-      const lockedAll = await repos.tasks.lockByIdsForUpdate(Array.from(discovered));
-      const lockedById = new Map<TaskPublicId, TaskRecord>(
-        lockedAll.map((r) => [r.id, r]),
+    if (options?.includeSameProjectDescendants) {
+      const descendants = await collectSameProjectDescendantsInTx(
+        repos,
+        sortedTaskIds,
+        projectId,
       );
+      for (const desc of descendants) {
+        discovered.add(desc.id);
+      }
+    }
 
-      let stable = true;
-      let valid = true;
-      for (const id of sortedTaskIds) {
-        let cur = lockedById.get(id);
-        if (!cur || cur.workspaceId !== workspaceId) {
+    const lockedAll = await repos.tasks.lockByIdsForUpdate(Array.from(discovered));
+    const lockedById = new Map<TaskPublicId, TaskRecord>(
+      lockedAll.map((r) => [r.id, r]),
+    );
+
+    let stable = true;
+    let valid = true;
+    for (const id of sortedTaskIds) {
+      let cur = lockedById.get(id);
+      if (!cur || cur.workspaceId !== workspaceId) {
+        valid = false;
+        break;
+      }
+      const seen = new Set<TaskPublicId>();
+      for (let hop = 0; hop < MAX_PARENT_HOPS; hop += 1) {
+        if (cur.projectId !== null) {
+          if (cur.projectId !== projectId) {
+            valid = false;
+          }
+          break;
+        }
+        if (!cur.parentTaskId || seen.has(cur.id)) {
           valid = false;
           break;
         }
-        const seen = new Set<TaskPublicId>();
-        for (let hop = 0; hop < MAX_PARENT_HOPS; hop += 1) {
-          if (cur.projectId !== null) {
-            if (cur.projectId !== projectId) {
-              valid = false;
-            }
-            break;
-          }
-          if (!cur.parentTaskId || seen.has(cur.id)) {
+        seen.add(cur.id);
+        const parent = lockedById.get(cur.parentTaskId);
+        if (!parent) {
+          // Either parent disappeared/deleted OR parent changed concurrently before lock acquisition.
+          const liveParent = await repos.tasks.findById(cur.parentTaskId);
+          if (!liveParent) {
             valid = false;
-            break;
+          } else {
+            stable = false;
           }
-          seen.add(cur.id);
-          const parent = lockedById.get(cur.parentTaskId);
-          if (!parent) {
-            // Either parent disappeared/deleted OR parent changed concurrently before lock acquisition.
-            const liveParent = await repos.tasks.findById(cur.parentTaskId);
-            if (!liveParent) {
-              valid = false;
-            } else {
-              stable = false;
-            }
-            break;
-          }
-          if (parent.workspaceId !== workspaceId) {
-            valid = false;
-            break;
-          }
-          cur = parent;
-          if (hop + 1 >= MAX_PARENT_HOPS) {
-            valid = false;
-          }
+          break;
         }
-        if (!valid || !stable) break;
+        if (parent.workspaceId !== workspaceId) {
+          valid = false;
+          break;
+        }
+        cur = parent;
+        if (hop + 1 >= MAX_PARENT_HOPS) {
+          valid = false;
+        }
       }
-
-      if (!valid) {
-        return { ok: false, retry: false };
-      }
-      if (!stable) {
-        continue;
-      }
-      return {
-        ok: true,
-        lockedById,
-        lockedTasks: sortedTaskIds.map((id) => lockedById.get(id)!),
-      };
+      if (!valid || !stable) break;
     }
-    return { ok: false, retry: true };
+
+    if (!valid) {
+      return { ok: false, retry: false };
+    }
+    if (!stable) {
+      return { ok: false, retry: true };
+    }
+    return {
+      ok: true,
+      lockedById,
+      lockedTasks: sortedTaskIds.map((id) => lockedById.get(id)!),
+    };
   }
 
   async function lockDescendantSubtreeForBulkDeleteInTx(
@@ -644,6 +654,7 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
               sortedTaskIds,
               project.id,
               project.workspaceId,
+              { includeSameProjectDescendants: action === "setSection" },
             );
             if (!lockCheck.ok) {
               if (lockCheck.retry) {
@@ -920,12 +931,13 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
               const requestedSet = new Set<TaskPublicId>(taskIds);
               const propagatedSectionTasks =
                 action === "setSection"
-                  ? await propagateSectionToSameProjectDescendantsInTx(
+                  ? await propagateSectionToLockedSameProjectDescendantsInTx(
                       repos,
                       sortedTaskIds,
                       project.id,
                       sectionId ?? null,
                       nowIso,
+                      lockedById,
                       requestedSet,
                     )
                   : [];

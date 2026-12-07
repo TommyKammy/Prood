@@ -880,6 +880,139 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
     expect(bulkEvents.some((e) => e.taskId === crossChild.id)).toBe(false);
   });
 
+  it("H-4b: traverses >16-hop explicit trees, locks descendants canonically against concurrent bulk+anchor races, and revalidates reachability across concurrent child moves", async () => {
+    const h = await createHarness();
+    const owner = await signUpUser(h.app, "h4b-owner@example.com", "Owner");
+    const wsId = await createWorkspace(h, owner, "H4b WS");
+    const prjA = await createProject(h, owner.jar, wsId, "Project A");
+    const prjB = await createProject(h, owner.jar, wsId, "Project B");
+
+    const secA1 = (
+      await api<ProjectSectionResponse>(h, owner.jar, "POST", `/api/v1/projects/${prjA.id}/sections`, {
+        name: "A1",
+      })
+    ).data.section;
+    const secA2 = (
+      await api<ProjectSectionResponse>(h, owner.jar, "POST", `/api/v1/projects/${prjA.id}/sections`, {
+        name: "A2",
+      })
+    ).data.section;
+
+    // 1. >16-hop explicit-project chain (depth 0..17) via inheritParentProject: false
+    let chainHead = (
+      await api<TaskResponse>(h, owner.jar, "POST", `/api/v1/projects/${prjA.id}/tasks`, {
+        title: "Deep Root 0",
+        sectionId: secA1.id,
+        inheritParentProject: false,
+      })
+    ).data.task;
+    const deepRoot = chainHead;
+    for (let depth = 1; depth <= 17; depth += 1) {
+      chainHead = (
+        await api<TaskResponse>(h, owner.jar, "POST", `/api/v1/projects/${prjA.id}/tasks`, {
+          title: `Deep Child ${depth}`,
+          parentTaskId: chainHead.id,
+          sectionId: secA1.id,
+          inheritParentProject: false,
+        })
+      ).data.task;
+    }
+    const deepLeaf = chainHead;
+    const patchDeep = await api<TaskResponse>(
+      h,
+      owner.jar,
+      "PATCH",
+      `/api/v1/tasks/${deepRoot.id}`,
+      { sectionId: secA2.id, expectedVersion: deepRoot.version },
+    );
+    expect(patchDeep.status).toBe(200);
+    expect(
+      (await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${deepLeaf.id}`)).data.task
+        .sectionId,
+    ).toBe(secA2.id);
+
+    // 2. Concurrent reorderTask(P, beforeTaskId: A, sectionId: secA2) vs bulkEditTasks([C, A], complete)
+    for (let i = 0; i < 3; i += 1) {
+      const parentP = (
+        await api<TaskResponse>(h, owner.jar, "POST", `/api/v1/projects/${prjA.id}/tasks`, {
+          title: `Race P ${i}`,
+          sectionId: secA1.id,
+        })
+      ).data.task;
+      const childC = (
+        await api<TaskResponse>(h, owner.jar, "POST", `/api/v1/projects/${prjA.id}/tasks`, {
+          title: `Race C ${i}`,
+          parentTaskId: parentP.id,
+          sectionId: secA1.id,
+        })
+      ).data.task;
+      const anchorA = (
+        await api<TaskResponse>(h, owner.jar, "POST", `/api/v1/projects/${prjA.id}/tasks`, {
+          title: `Race A ${i}`,
+          sectionId: secA2.id,
+        })
+      ).data.task;
+
+      const [reorderRes, bulkRes] = await Promise.all([
+        api<TaskResponse>(h, owner.jar, "POST", `/api/v1/tasks/${parentP.id}/reorder`, {
+          beforeTaskId: anchorA.id,
+          afterTaskId: null,
+          sectionId: secA2.id,
+        }),
+        api<BulkTaskEditResponse>(h, owner.jar, "POST", `/api/v1/projects/${prjA.id}/tasks/bulk`, {
+          action: "complete",
+          taskIds: [childC.id, anchorA.id],
+        }),
+      ]);
+      expect(reorderRes.status).toBe(200);
+      expect(bulkRes.status).toBe(200);
+      const latestC = (
+        await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${childC.id}`)
+      ).data.task;
+      expect(latestC.sectionId).toBe(secA2.id);
+      expect(latestC.completedAt).not.toBeNull();
+    }
+
+    // 3. Concurrent explicit child C move (+ inherited grandchild G) to prjB vs parent P section update
+    for (let i = 0; i < 3; i += 1) {
+      const pTask = (
+        await api<TaskResponse>(h, owner.jar, "POST", `/api/v1/projects/${prjA.id}/tasks`, {
+          title: `MoveRace P ${i}`,
+          sectionId: secA1.id,
+        })
+      ).data.task;
+      const cTask = (
+        await api<TaskResponse>(h, owner.jar, "POST", `/api/v1/projects/${prjA.id}/tasks`, {
+          title: `MoveRace C ${i}`,
+          parentTaskId: pTask.id,
+          sectionId: secA1.id,
+          inheritParentProject: false,
+        })
+      ).data.task;
+      const gTask = (
+        await api<TaskResponse>(h, owner.jar, "POST", `/api/v1/projects/${prjA.id}/tasks`, {
+          title: `MoveRace G ${i}`,
+          parentTaskId: cTask.id,
+          sectionId: secA1.id,
+          inheritParentProject: true,
+        })
+      ).data.task;
+
+      const ownerActor = actorForUser(owner.userId);
+      const [patchRes, moveRes] = await Promise.all([
+        h.work.updateTask(ownerActor, pTask.id, { sectionId: secA2.id }),
+        h.work.updateTask(ownerActor, cTask.id, { projectId: prjB.id }),
+      ]);
+      expect(patchRes.ok).toBe(true);
+      expect(moveRes.ok).toBe(true);
+      const latestG = (
+        await api<TaskResponse>(h, owner.jar, "GET", `/api/v1/tasks/${gTask.id}`)
+      ).data.task;
+      expect(latestG.effectiveProjectId).toBe(prjB.id);
+      expect(latestG.sectionId).toBeNull();
+    }
+  });
+
   it("M-1 (.strict() MCP) & L-1 (>100 filter tokens / >4096B filter_json): rejects oversized or unknown-key payloads", async () => {
     const h = await createHarness();
     const owner = await signUpUser(h.app, "ml-owner@example.com", "Owner");
@@ -1006,7 +1139,8 @@ describe("Stage 4.5 Hardening-a Backend Security, Concurrency & Parity", () => {
       }),
     );
     const strictBody = await strictReject.text();
-    expect(strictBody).toContain("error");
+    expect(strictBody.toLowerCase()).toContain("error");
+    expect(strictBody).toMatch(/unrecognized key|unexpectedKey/i);
     await mcp.close?.();
   });
 
