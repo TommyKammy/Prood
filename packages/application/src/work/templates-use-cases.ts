@@ -68,6 +68,7 @@ import type {
 import {
   resolveActorProjectRole,
   resolveAssigneeDisplayNames,
+  resolveTaskEffectiveProject,
   toTaskDto,
 } from "../work-helpers.js";
 import {
@@ -740,22 +741,53 @@ export function createTemplateUseCases(
                 if (!rootTask || rootTask.deletedAt !== null) {
                   return fail(404, "NOT_FOUND", "error.notFound");
                 }
+                const resolvedLive = await resolveTaskEffectiveProject(
+                  repos,
+                  rootTask,
+                );
+                if (!resolvedLive) {
+                  return fail(404, "NOT_FOUND", "error.notFound");
+                }
+                const liveProject = resolvedLive.project;
+                const liveRole = await resolveActorProjectRole(
+                  repos,
+                  actor.userId,
+                  liveProject,
+                );
+                if (!canReadProject(liveRole)) {
+                  await appendOutbox(repos, {
+                    workspaceId: liveProject.workspaceId,
+                    projectId: liveProject.id,
+                    eventType: "task.read.denied",
+                    action: "task.read",
+                    outcome: "denied",
+                    actor,
+                    targetType: "task",
+                    targetId: rootTask.id,
+                    reasonCode: "FORBIDDEN",
+                    payload: {
+                      taskId: rootTask.id,
+                      projectId: liveProject.id,
+                    },
+                  });
+                  return fail(404, "NOT_FOUND", "error.notFound");
+                }
                 const existingChildren = await repos.tasks.listSubtasks(rootTask.id);
                 const allTasks = [rootTask, ...existingChildren];
                 const [taskKeys, activeNs, assigneeNames, approvalStatuses] =
                   await Promise.all([
                     repos.issueKeys.findByTaskIds(allTasks.map((t) => t.id)),
-                    repos.issueKeys.findNamespaceByProjectId(project.id),
+                    repos.issueKeys.findNamespaceByProjectId(liveProject.id),
                     resolveAssigneeDisplayNames(repos, allTasks),
                     repos.taskApprovals.latestStatusByTaskIds(
-                      project.workspaceId,
+                      liveProject.workspaceId,
                       allTasks.map((t) => t.id),
                     ),
                   ]);
                 const toLiveTaskDto = (taskRec: TaskRecord): TaskDto =>
                   toTaskDto(
                     taskRec,
-                    project.id,
+                    liveProject.id,
                     taskKeys.get(taskRec.id) ?? null,
                     activeNs !== null,
                     taskRec.assigneeId
@@ -1107,7 +1139,7 @@ export function createTemplateUseCases(
                     ? dueOffset
                     : startOffset,
                 dueOffsetDays: dueOffset,
-                subtasks: children.slice(0, 30).map((child) => ({
+                subtasks: children.map((child) => ({
                   title: child.title,
                   description: child.description,
                   taskKind: child.taskKind,

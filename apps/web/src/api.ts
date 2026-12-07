@@ -291,16 +291,12 @@ export const updateTaskTemplate = (
 export const deleteTaskTemplate = (
   tplId: TaskTemplateId,
   expectedVersion?: number,
-) => {
-  const qs =
-    expectedVersion !== undefined
-      ? `?expectedVersion=${encodeURIComponent(String(expectedVersion))}`
-      : "";
-  return req<DeleteTaskTemplateResponse>(
-    `/api/v1/task-templates/${tplId}${qs}`,
+) =>
+  req<DeleteTaskTemplateResponse>(
+    `/api/v1/task-templates/${tplId}`,
     "DELETE",
+    expectedVersion !== undefined ? { expectedVersion } : undefined,
   );
-};
 
 export const applyTaskTemplate = (
   prjId: ProjectId,
@@ -341,16 +337,12 @@ export const updateProjectTemplate = (
 export const deleteProjectTemplate = (
   tplId: ProjectTemplateId,
   expectedVersion?: number,
-) => {
-  const qs =
-    expectedVersion !== undefined
-      ? `?expectedVersion=${encodeURIComponent(String(expectedVersion))}`
-      : "";
-  return req<DeleteProjectTemplateResponse>(
-    `/api/v1/project-templates/${tplId}${qs}`,
+) =>
+  req<DeleteProjectTemplateResponse>(
+    `/api/v1/project-templates/${tplId}`,
     "DELETE",
+    expectedVersion !== undefined ? { expectedVersion } : undefined,
   );
-};
 
 export const applyProjectTemplate = (
   wsId: WorkspaceId,

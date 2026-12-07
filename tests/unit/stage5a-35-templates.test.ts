@@ -23,6 +23,10 @@ import { shellEnMessages } from "../../apps/web/src/i18n/shell-en.js";
 import { shellJaMessages } from "../../apps/web/src/i18n/shell-ja.js";
 import { viewsEnMessages } from "../../apps/web/src/i18n/views-en.js";
 import { viewsJaMessages } from "../../apps/web/src/i18n/views-ja.js";
+import {
+  deleteProjectTemplate,
+  deleteTaskTemplate,
+} from "../../apps/web/src/api.js";
 import { renderNewProjectForm } from "../../apps/web/src/project-form.js";
 import { renderSettingsPanel } from "../../apps/web/src/settings-panel.js";
 import { renderTaskListView } from "../../apps/web/src/task-list.js";
@@ -365,5 +369,39 @@ describe("Stage 5A PR 35: Template domain validation & Web UI", () => {
     expect(
       wsAdminButProjMemberPanel.querySelector(`[data-delete-project-template="${PTM_1}"]`),
     ).not.toBeNull();
+  });
+
+  it("sends expectedVersion in the JSON body for deleteTaskTemplate and deleteProjectTemplate", async () => {
+    const calls: Array<{ url: string; method?: string; body?: string }> = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        url: String(input),
+        method: init?.method,
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
+      return new Response(JSON.stringify({ deleted: true, templateId: TTM_1 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+    try {
+      await deleteTaskTemplate(TTM_1, 3);
+      await deleteProjectTemplate(PTM_1, 4);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+    expect(calls).toEqual([
+      {
+        url: `/api/v1/task-templates/${TTM_1}`,
+        method: "DELETE",
+        body: JSON.stringify({ expectedVersion: 3 }),
+      },
+      {
+        url: `/api/v1/project-templates/${PTM_1}`,
+        method: "DELETE",
+        body: JSON.stringify({ expectedVersion: 4 }),
+      },
+    ]);
   });
 });

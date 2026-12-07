@@ -501,15 +501,63 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     expect(listRes.status).toBe(200);
     expect(listRes.data.templates.some((x) => x.id === tpl.id)).toBe(true);
 
-    // Delete template
+    // Delete template rejects stale expectedVersion via JSON body and deletes cleanly on matching version
+    const staleDelRes = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "DELETE",
+      `/api/v1/task-templates/${tpl.id}`,
+      { expectedVersion: 99 },
+    );
+    expect(staleDelRes.status).toBe(409);
+
     const delRes = await api<DeleteTaskTemplateResponse>(
       h,
       admin.jar,
       "DELETE",
-      `/api/v1/task-templates/${tpl.id}?expectedVersion=2`,
+      `/api/v1/task-templates/${tpl.id}`,
+      { expectedVersion: 2 },
     );
     expect(delRes.status).toBe(200);
     expect(delRes.data.deleted).toBe(true);
+
+    // Moving a template-applied task into a private project blocks idempotent replay for a non-member
+    const privMemberTpl = (
+      await api<TaskTemplateResponse>(
+        h,
+        member.jar,
+        "POST",
+        `/api/v1/workspaces/${wsId}/task-templates`,
+        { name: "Move isolation", payload: { title: "Moved Secret" } },
+      )
+    ).data.template;
+    const memberApplied = await api<ApplyTaskTemplateResponse>(
+      h,
+      member.jar,
+      "POST",
+      `/api/v1/projects/${devProject.id}/task-templates/${privMemberTpl.id}/apply`,
+      { idempotencyKey: "member-move-isolation" },
+    );
+    expect(memberApplied.status).toBe(201);
+    const moveRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/tasks/${memberApplied.data.task.id}/move`,
+      {
+        projectId: privProject.id,
+        expectedVersion: memberApplied.data.task.version,
+      },
+    );
+    expect(moveRes.status).toBe(200);
+    const replayAfterPrivateMove = await api<ApiErrorResponse>(
+      h,
+      member.jar,
+      "POST",
+      `/api/v1/projects/${devProject.id}/task-templates/${privMemberTpl.id}/apply`,
+      { idempotencyKey: "member-move-isolation" },
+    );
+    expect(replayAfterPrivateMove.status).toBe(404);
   });
 
   it("snapshots projects (including Dev project inherited subtasks -> general template) and applies ProjectTemplate cleanly", async () => {
@@ -652,14 +700,45 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     );
     expect(listRes.data.templates.some((x) => x.id === pt.id)).toBe(true);
 
+    // Delete project template rejects stale version in JSON body and succeeds on matching version
+    const staleDelPt = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "DELETE",
+      `/api/v1/project-templates/${pt.id}`,
+      { expectedVersion: 99 },
+    );
+    expect(staleDelPt.status).toBe(409);
+
     const delPt = await api<DeleteProjectTemplateResponse>(
       h,
       admin.jar,
       "DELETE",
-      `/api/v1/project-templates/${pt.id}?expectedVersion=1`,
+      `/api/v1/project-templates/${pt.id}`,
+      { expectedVersion: 1 },
     );
     expect(delPt.status).toBe(200);
     expect(delPt.data.deleted).toBe(true);
+
+    // Oversized subtask snapshot (>30 subtasks under 1 parent) must reject with 400 rather than truncating
+    for (let i = 0; i < 30; i += 1) {
+      await api<TaskResponse>(h, admin.jar, "POST", `/api/v1/projects/${devSrc.id}/tasks`, {
+        title: `Extra Sub ${i}`,
+        parentTaskId: rootTask.id,
+      });
+    }
+    const oversizedSnapshot = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/project-templates`,
+      {
+        name: "Oversized Subtask Snapshot",
+        sourceProjectId: devSrc.id,
+        includeTasks: true,
+      },
+    );
+    expect(oversizedSnapshot.status).toBe(400);
   });
 
   it("exposes list_templates, apply_task_template, and apply_project_template FastMCP tools with scope checks", async () => {

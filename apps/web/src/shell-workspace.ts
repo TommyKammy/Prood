@@ -2592,6 +2592,8 @@ export class ShellWorkspaceRuntime {
     this.liveNotice = "";
     this.creatingTask = false;
     this.creatingProject = false;
+    this.applyingTaskTemplate = false;
+    this.savingTemplate = false;
     this.savingWorkspaceSettings = false;
     this.savingProjectSettings = false;
     this.viewTabSubmitting = false;
@@ -2605,6 +2607,8 @@ export class ShellWorkspaceRuntime {
   private cancelPendingProjectMutations(): void {
     this.guard.invalidateProjectMutations();
     this.creatingTask = false;
+    this.applyingTaskTemplate = false;
+    this.savingTemplate = false;
     this.savingProjectSettings = false;
     this.viewTabSubmitting = false;
     this.viewTabsLoading = false;
