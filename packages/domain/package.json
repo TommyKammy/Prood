@@ -37,6 +37,10 @@
       "types": "./dist/note.d.ts",
       "default": "./dist/note.js"
     },
+    "./project-lifecycle": {
+      "types": "./dist/project-lifecycle.d.ts",
+      "default": "./dist/project-lifecycle.js"
+    },
     "./schedule": {
       "types": "./dist/schedule.d.ts",
       "default": "./dist/schedule.js"

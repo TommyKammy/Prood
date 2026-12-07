@@ -1294,7 +1294,7 @@ describe(`Stage 4 PR 27 Exit Verification [${targetDb}]`, () => {
         encryptionKey: backupKey,
       });
       expect(backupRes.encrypted).toBe(true);
-      expect(backupRes.schemaVersion).toBe(35);
+      expect(backupRes.schemaVersion).toBe(36);
 
       const restoredPath = join(h.iso.dir, "stage4-restored.sqlite");
       await restoreSqliteDatabase({
@@ -1314,7 +1314,7 @@ describe(`Stage 4 PR 27 Exit Verification [${targetDb}]`, () => {
         encryptionKey: backupKey,
       });
       expect(exportRes.encrypted).toBe(true);
-      expect(exportRes.schemaVersion).toBe(35);
+      expect(exportRes.schemaVersion).toBe(36);
 
       const restoredSchema = `prood_27_restored_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       await importPostgresSchemaSnapshot({

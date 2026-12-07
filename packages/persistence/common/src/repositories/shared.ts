@@ -1,4 +1,4 @@
-import type { Kysely, Transaction } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
 import type { OutboxEventRecord } from "@prood/application";
 import type { DbDriverKind } from "@prood/contracts";
 import type {
@@ -116,4 +116,46 @@ export async function runQuery<T>(
   } catch (error) {
     return mapError(error);
   }
+}
+
+const lifecycleColumnPresentCache = new WeakSet<DbExecutor>();
+
+/**
+ * Checks whether the `projects` table includes the v36 `deleted_at` lifecycle
+ * column so pre-v36 migration tests remain compatible until `v36` runs.
+ */
+export async function hasProjectLifecycleColumns(
+  ctx: KyselyRepoContext,
+): Promise<boolean> {
+  if (lifecycleColumnPresentCache.has(ctx.executor)) {
+    return true;
+  }
+  const present = await runQuery(
+    async () => {
+      if (ctx.driver === "postgres") {
+        const res = await sql<{ present: string | null }>`
+          SELECT column_name AS present
+          FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = 'projects'
+            AND column_name = 'deleted_at'
+          LIMIT 1
+        `.execute(ctx.executor);
+        return Boolean(res.rows[0]?.present);
+      }
+      const res = await sql<{ name: string | null }>`
+        SELECT name
+        FROM pragma_table_info('projects')
+        WHERE name = 'deleted_at'
+        LIMIT 1
+      `.execute(ctx.executor);
+      return Boolean(res.rows[0]?.name);
+    },
+    ctx.mapError,
+    ctx.assertActive,
+  );
+  if (present) {
+    lifecycleColumnPresentCache.add(ctx.executor);
+  }
+  return present;
 }

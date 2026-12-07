@@ -517,7 +517,11 @@ export function createShellRealtimeController(
             host.reloadWorkspace(wsId);
           }
         }
-        if (typeof document !== "undefined") {
+        if (
+          typeof document !== "undefined" &&
+          ev.eventType !== "project.archived" &&
+          ev.eventType !== "project.deleted"
+        ) {
           const EventCtor = document.defaultView?.Event ?? Event;
           document.dispatchEvent(new EventCtor("prood:admin-refresh"));
         }

@@ -1,0 +1,177 @@
+import {
+  expect,
+  test,
+  type Browser,
+  type BrowserContext,
+  type Page,
+} from "@playwright/test";
+import type { ProjectDto } from "@prood/contracts";
+import {
+  ADMIN_EMAIL,
+  ADMIN_PASSWORD,
+  bootstrapAdmin,
+  createProject,
+  createTask,
+  createWorkspace,
+  startE2EServer,
+  type CookieJar,
+  type E2EServer,
+} from "./helpers.js";
+
+test.describe.configure({ mode: "serial" });
+
+let server: E2EServer;
+let adminJar: CookieJar;
+let workspaceId = "";
+let project: ProjectDto;
+let adminContext: BrowserContext;
+let adminPage: Page;
+
+const cspViolations: string[] = [];
+const pageErrors: string[] = [];
+const consoleErrors: string[] = [];
+
+async function trackPage(page: Page): Promise<void> {
+  await page.exposeBinding("__proodPr34Csp", (_src, message: string) => {
+    cspViolations.push(message);
+  });
+  await page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (event) => {
+      (
+        window as unknown as { __proodPr34Csp?: (m: string) => void }
+      ).__proodPr34Csp?.(`${event.violatedDirective} ${event.blockedURI}`);
+    });
+  });
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+}
+
+async function loginBrowser(
+  browser: Browser,
+  email: string,
+  password: string,
+): Promise<{ context: BrowserContext; page: Page }> {
+  const context = await browser.newContext({ baseURL: server.baseURL });
+  const page = await context.newPage();
+  await trackPage(page);
+  await page.goto("/");
+  await page.locator("[data-login-form]").waitFor();
+  await page.fill('input[name="email"]', email);
+  await page.fill('input[name="password"]', password);
+  await page.click('[data-login-form] button[type="submit"]');
+  await page.locator('[data-nav-view="list"]').waitFor();
+  return { context, page };
+}
+
+test.beforeAll(async ({ browser }) => {
+  server = await startE2EServer();
+  adminJar = await bootstrapAdmin(server);
+  const ws = await createWorkspace(
+    server,
+    adminJar,
+    "Stage5A PR34 WS",
+    `s5a-34-${Date.now().toString(36)}`,
+  );
+  workspaceId = ws.id;
+  project = await createProject(
+    server,
+    adminJar,
+    workspaceId,
+    "Lifecycle Launch",
+    "workspace",
+  );
+  await createTask(server, adminJar, project.id, { title: "Checklist Task" });
+  const a = await loginBrowser(browser, ADMIN_EMAIL, ADMIN_PASSWORD);
+  adminContext = a.context;
+  adminPage = a.page;
+});
+
+test.afterAll(async () => {
+  await adminContext?.close();
+  await server?.close();
+});
+
+test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, clone, archive/restore, and logical delete", async () => {
+  await adminPage.goto(`/?workspace=${workspaceId}&project=${project.id}&view=list`);
+  await expect(adminPage.locator(`[data-project-id="${project.id}"]`)).toBeVisible();
+
+  // Favorite toggle in sidebar
+  await adminPage.locator(`[data-project-favorite-toggle="${project.id}"]`).click();
+  await expect(
+    adminPage.locator(`[data-sidebar-favorites] [data-favorite-item="${project.id}"]`),
+  ).toBeVisible();
+
+  // Recents populated automatically when project opens
+  await expect(
+    adminPage.locator(`[data-sidebar-recents] [data-recent-item="${project.id}"]`),
+  ).toBeVisible();
+
+  // Open Settings -> update project name, color, and health status
+  await adminPage.locator('[data-nav-view="settings"]').click();
+  await expect(adminPage.locator("[data-project-general-form]")).toBeVisible();
+  await adminPage.locator("[data-proj-edit-name]").fill("Lifecycle Launch V2");
+  await adminPage.locator("[data-proj-edit-color]").selectOption("emerald");
+  await adminPage.locator("[data-proj-edit-status]").selectOption("on_track");
+  await adminPage.locator("[data-proj-edit-save]").click();
+
+  await expect(
+    adminPage.locator(`[data-project-id="${project.id}"] [data-project-color="emerald"]`),
+  ).toBeVisible();
+  await expect(
+    adminPage.locator(`[data-project-id="${project.id}"]`),
+  ).toContainText("Lifecycle Launch V2");
+
+  // Switch back to List and verify header badge persists across reload
+  await adminPage.locator('[data-nav-view="list"]').click();
+  await expect(
+    adminPage.locator('[data-project-status-badge][data-project-status="on_track"]'),
+  ).toBeVisible();
+  await adminPage.reload();
+  await expect(
+    adminPage.locator('[data-project-status-badge][data-project-status="on_track"]'),
+  ).toBeVisible();
+
+  // Clone project with tasks
+  await adminPage.locator('[data-nav-view="settings"]').click();
+  await adminPage.locator("[data-proj-clone-include-tasks]").check();
+  await adminPage.locator("[data-proj-clone-btn]").click();
+  const clonedBtn = adminPage.locator("[data-project-id]", {
+    hasText: "Lifecycle Launch V2 (Copy)",
+  });
+  await expect(clonedBtn).toBeVisible();
+  const clonedId = (await clonedBtn.getAttribute("data-project-id"))!;
+
+  // Switch to List on cloned project -> copied task is visible
+  await adminPage.locator('[data-nav-view="list"]').click();
+  await expect(adminPage.locator("[data-task-row]", { hasText: "Checklist Task" })).toBeVisible();
+
+  // Archive original project, then restore it from sidebar Archived list
+  await adminPage.locator(`[data-project-id="${project.id}"]`).click();
+  await adminPage.locator('[data-nav-view="settings"]').click();
+  await expect(adminPage.locator("[data-proj-edit-name]")).toHaveValue("Lifecycle Launch V2");
+  await adminPage.locator("[data-proj-archive-btn]").click();
+  await expect(adminPage.locator(`[data-project-id="${project.id}"]`)).toHaveCount(0);
+
+  await adminPage.locator("[data-toggle-archived-projects]").click();
+  await expect(adminPage.locator(`[data-archived-project-id="${project.id}"]`)).toBeVisible();
+  await adminPage.locator(`[data-restore-project="${project.id}"]`).click();
+  await expect(adminPage.locator(`[data-project-id="${project.id}"]`)).toBeVisible();
+
+  // Logically delete the cloned project via 2-step confirmation
+  await adminPage.locator(`[data-project-id="${clonedId}"]`).click();
+  await expect(adminPage.locator("[data-proj-edit-name]")).toHaveValue(
+    "Lifecycle Launch V2 (Copy)",
+  );
+  await adminPage.locator("[data-proj-delete-btn]").click();
+  await adminPage.locator("[data-proj-delete-confirm]").click();
+  await expect(adminPage.locator(`[data-project-id="${clonedId}"]`)).toHaveCount(0);
+
+  expect(cspViolations).toEqual([]);
+  expect(pageErrors).toEqual([]);
+  const unexpectedConsoleErrors = consoleErrors.filter(
+    (entry) => !/401 \(Unauthorized\)/.test(entry),
+  );
+  expect(unexpectedConsoleErrors).toEqual([]);
+});

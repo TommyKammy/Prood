@@ -1,22 +1,34 @@
 import type {
   ApiErrorResponse,
+  CloneProjectRequest,
   CreateProjectRequest,
   CreateTaskRequest,
+  DeleteProjectResponse,
+  DeleteUserFavoriteResponse,
   EnableDevProjectRequest,
   EnableDevProjectResponse,
   ProjectDevSettingsResponse,
+  ProjectLifecycleRequest,
   ProjectListResponse,
   ProjectResponse,
+  RecordUserRecentRequest,
   TaskListResponse,
   TaskResponse,
   TaskSearchResponse,
   UpdateDevProjectSettingsRequest,
+  UpdateProjectRequest,
   UpdateWorkspaceSettingsRequest,
+  UpsertUserFavoriteRequest,
+  UserFavoriteListResponse,
+  UserFavoriteResponse,
+  UserFavoriteTargetType,
+  UserRecentListResponse,
+  UserRecentResponse,
   WorkspaceSearchEntityType,
   WorkspaceSearchResponse,
   WorkspaceSettingsResponse,
 } from "@prood/contracts";
-import type { ProjectId, WorkspaceId } from "@prood/domain";
+import type { ProjectId, TaskPublicId, WorkspaceId } from "@prood/domain";
 
 export type ApiCallResult<T> =
   | { ok: true; data: T }
@@ -82,11 +94,85 @@ async function req<T>(
   }
 }
 
-export const listProjects = (wsId: WorkspaceId) =>
-  req<ProjectListResponse>(`/api/v1/workspaces/${wsId}/projects`);
+export const listProjects = (
+  wsId: WorkspaceId,
+  options?: { includeArchived?: boolean; includeDeleted?: boolean },
+) => {
+  const q = new URLSearchParams();
+  if (options?.includeArchived) q.set("includeArchived", "true");
+  if (options?.includeDeleted) q.set("includeDeleted", "true");
+  const query = q.toString();
+  return req<ProjectListResponse>(
+    `/api/v1/workspaces/${wsId}/projects${query ? `?${query}` : ""}`,
+  );
+};
 
 export const createProject = (wsId: WorkspaceId, body: CreateProjectRequest) =>
   req<ProjectResponse>(`/api/v1/workspaces/${wsId}/projects`, "POST", body);
+
+export const updateProject = (prjId: ProjectId, body: UpdateProjectRequest) =>
+  req<ProjectResponse>(`/api/v1/projects/${prjId}`, "PATCH", body);
+
+export const archiveProject = (
+  prjId: ProjectId,
+  body?: ProjectLifecycleRequest,
+) => req<ProjectResponse>(`/api/v1/projects/${prjId}/archive`, "POST", body);
+
+export const restoreProject = (
+  prjId: ProjectId,
+  body?: ProjectLifecycleRequest,
+) => req<ProjectResponse>(`/api/v1/projects/${prjId}/restore`, "POST", body);
+
+export const deleteProject = (
+  prjId: ProjectId,
+  body?: ProjectLifecycleRequest,
+) =>
+  req<DeleteProjectResponse>(
+    `/api/v1/projects/${prjId}`,
+    "DELETE",
+    body,
+  );
+
+export const cloneProject = (prjId: ProjectId, body?: CloneProjectRequest) =>
+  req<ProjectResponse>(`/api/v1/projects/${prjId}/clone`, "POST", body ?? {});
+
+export const listUserFavorites = (wsId: WorkspaceId) =>
+  req<UserFavoriteListResponse>(`/api/v1/workspaces/${wsId}/me/favorites`);
+
+export const addUserFavorite = (
+  wsId: WorkspaceId,
+  body: UpsertUserFavoriteRequest,
+) =>
+  req<UserFavoriteResponse>(
+    `/api/v1/workspaces/${wsId}/me/favorites`,
+    "PUT",
+    body,
+  );
+
+export const removeUserFavorite = (
+  wsId: WorkspaceId,
+  targetType: UserFavoriteTargetType,
+  targetId: ProjectId | TaskPublicId,
+) =>
+  req<DeleteUserFavoriteResponse>(
+    `/api/v1/workspaces/${wsId}/me/favorites/${targetType}/${targetId}`,
+    "DELETE",
+  );
+
+export const listUserRecents = (wsId: WorkspaceId, limit = 15) =>
+  req<UserRecentListResponse>(
+    `/api/v1/workspaces/${wsId}/me/recents?limit=${encodeURIComponent(String(limit))}`,
+  );
+
+export const recordUserRecent = (
+  wsId: WorkspaceId,
+  body: RecordUserRecentRequest,
+) =>
+  req<UserRecentResponse>(
+    `/api/v1/workspaces/${wsId}/me/recents`,
+    "POST",
+    body,
+  );
 
 export const listProjectTasks = (
   prjId: ProjectId,

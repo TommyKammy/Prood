@@ -56,6 +56,10 @@ export const REALTIME_EVENT_TYPES = new Set<string>([
   "task.bulk_updated",
   "task.bulk_deleted",
   "project.created",
+  "project.updated",
+  "project.archived",
+  "project.restored",
+  "project.deleted",
   "project.dev_enabled",
   "project.dev_settings.updated",
   "project.status.created",
@@ -670,6 +674,10 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
 
           if (
             ev.eventType === "project.created" ||
+            ev.eventType === "project.updated" ||
+            ev.eventType === "project.archived" ||
+            ev.eventType === "project.restored" ||
+            ev.eventType === "project.deleted" ||
             ev.eventType === "project.dev_enabled" ||
             ev.eventType === "project.dev_settings.updated" ||
             ev.eventType === "project.status.created" ||
@@ -685,7 +693,28 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             ev.eventType === "project.section.reordered" ||
             ev.eventType === "project.section.deleted"
           ) {
-            const access = await getProjectAccess(ev.projectId);
+            const isLifecycleEvent =
+              ev.eventType === "project.updated" ||
+              ev.eventType === "project.archived" ||
+              ev.eventType === "project.restored" ||
+              ev.eventType === "project.deleted";
+            let access = await getProjectAccess(ev.projectId);
+            if (!access.readable && isLifecycleEvent && ev.projectId) {
+              const lifecycleProject = await repos.projects.findByIdIncludingLifecycle(
+                ev.projectId,
+              );
+              if (lifecycleProject && lifecycleProject.workspaceId === workspaceId) {
+                const role = await resolveActorProjectRole(
+                  repos,
+                  actor.userId,
+                  lifecycleProject,
+                );
+                access = {
+                  project: lifecycleProject,
+                  readable: canReadProject(role),
+                };
+              }
+            }
             if (!access.readable || !access.project) {
               if (
                 ev.eventType === "project.member.updated" &&

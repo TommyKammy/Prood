@@ -1,4 +1,4 @@
-import { type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, buildSqliteFtsMatch, computeTextMatchRank, escapeSqlLikePattern, escapeSqlPrefixPattern, runQuery } from "./shared.js";
+import { type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, buildSqliteFtsMatch, computeTextMatchRank, escapeSqlLikePattern, escapeSqlPrefixPattern, hasProjectLifecycleColumns, runQuery } from "./shared.js";
 import { sql } from "kysely";
 import type {
   CreateIssueKeyNamespaceInput,
@@ -1287,9 +1287,10 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
       workspaceId: WorkspaceId,
       prefix: string,
     ): Promise<ProjectId | null> {
+      const hasLifecycle = await hasProjectLifecycleColumns(ctx);
       const row = await runQuery(
-        () =>
-          executor
+        () => {
+          let query = executor
             .selectFrom("issue_key_prefixes")
             .innerJoin(
               "issue_key_namespaces",
@@ -1304,8 +1305,12 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
             .select("issue_key_namespaces.project_id")
             .where("issue_key_prefixes.workspace_id", "=", workspaceId)
             .where("issue_key_prefixes.prefix", "=", prefix)
-            .where("projects.archived_at", "is", null)
-            .executeTakeFirst(),
+            .where("projects.archived_at", "is", null);
+          if (hasLifecycle) {
+            query = query.where("projects.deleted_at", "is", null);
+          }
+          return query.executeTakeFirst();
+        },
         mapError,
         assertActive,
       );
@@ -1320,13 +1325,14 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
       if (uniqueWorkspaceIds.length === 0) {
         return [];
       }
+      const hasLifecycle = await hasProjectLifecycleColumns(ctx);
       const results: Array<{ workspaceId: WorkspaceId; projectId: ProjectId }> =
         [];
       for (let i = 0; i < uniqueWorkspaceIds.length; i += IN_CLAUSE_BATCH_SIZE) {
         const chunk = uniqueWorkspaceIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
         const rows = await runQuery(
-          () =>
-            executor
+          () => {
+            let query = executor
               .selectFrom("issue_key_prefixes")
               .innerJoin(
                 "issue_key_namespaces",
@@ -1344,8 +1350,12 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
               ])
               .where("issue_key_prefixes.workspace_id", "in", chunk)
               .where("issue_key_prefixes.prefix", "=", prefix)
-              .where("projects.archived_at", "is", null)
-              .execute(),
+              .where("projects.archived_at", "is", null);
+            if (hasLifecycle) {
+              query = query.where("projects.deleted_at", "is", null);
+            }
+            return query.execute();
+          },
           mapError,
           assertActive,
         );

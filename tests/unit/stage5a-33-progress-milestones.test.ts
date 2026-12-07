@@ -49,6 +49,12 @@ function makeProject(): ProjectDto {
     visibility: "workspace",
     name: "Release",
     description: "",
+    color: null,
+    icon: null,
+    projectStatus: null,
+    archivedAt: null,
+    deletedAt: null,
+    version: 1,
     statuses: [
       { id: STS_TODO, projectId: PRJ_ID, name: "Todo", category: "todo", position: 0 },
     ],

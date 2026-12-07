@@ -1376,4 +1376,35 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS tasks_project_kind_idx ON tasks (project_id, task_kind, deleted_at)`,
     ],
   },
+  {
+    version: 36,
+    name: "stage5a_project_lifecycle",
+    statements: [
+      `ALTER TABLE projects ADD COLUMN IF NOT EXISTS color TEXT CHECK (color IS NULL OR color IN ('slate', 'blue', 'indigo', 'violet', 'emerald', 'amber', 'rose', 'cyan'))`,
+      `ALTER TABLE projects ADD COLUMN IF NOT EXISTS icon TEXT`,
+      `ALTER TABLE projects ADD COLUMN IF NOT EXISTS project_status TEXT CHECK (project_status IS NULL OR project_status IN ('on_track', 'at_risk', 'off_track', 'on_hold', 'complete', 'dropped'))`,
+      `ALTER TABLE projects ADD COLUMN IF NOT EXISTS deleted_at TEXT`,
+      `ALTER TABLE projects ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1)`,
+      `CREATE INDEX IF NOT EXISTS projects_workspace_lifecycle_idx ON projects (workspace_id, deleted_at, archived_at, created_at, id)`,
+      `CREATE TABLE IF NOT EXISTS user_favorites (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        target_type TEXT NOT NULL CHECK (target_type IN ('project', 'task')),
+        target_id TEXT NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, workspace_id, target_type, target_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS user_favorites_user_ws_pos_idx ON user_favorites (user_id, workspace_id, position, created_at)`,
+      `CREATE TABLE IF NOT EXISTS user_recent_items (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        target_type TEXT NOT NULL CHECK (target_type IN ('project', 'task')),
+        target_id TEXT NOT NULL,
+        last_opened_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, workspace_id, target_type, target_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS user_recent_items_user_ws_opened_idx ON user_recent_items (user_id, workspace_id, last_opened_at DESC, target_id)`,
+    ],
+  },
 ];

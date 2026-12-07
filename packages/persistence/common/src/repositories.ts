@@ -38,7 +38,7 @@ export function createKyselyRepositories(
     passwordResetTokens,
   } = createWorkspacesAndAdminRepositories(ctx);
 
-  const { projects, statuses, sections, projectViewTabs } =
+  const { projects, statuses, sections, projectViewTabs, userFavorites, userRecentItems } =
     createProjectRepositories(ctx);
 
   const { tasks, taskDependencies, issueKeys, dashboard } =
@@ -83,6 +83,8 @@ export function createKyselyRepositories(
     workspaceSettings,
     users,
     userUiPreferences,
+    userFavorites,
+    userRecentItems,
     memberships,
     projects,
     statuses,

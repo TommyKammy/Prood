@@ -3258,3 +3258,90 @@ dialog.prood-shortcuts-dialog::backdrop {
   border-left: 3px solid var(--prood-accent);
   font-weight: 600;
 }
+
+.prood-project-row {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.prood-project-row > .prood-project-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.prood-project-color-dot {
+  display: inline-block;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  background: var(--prood-proj-slate);
+}
+
+.prood-project-color-dot[data-project-color="slate"] { background: var(--prood-proj-slate); }
+.prood-project-color-dot[data-project-color="blue"] { background: var(--prood-proj-blue); }
+.prood-project-color-dot[data-project-color="indigo"] { background: var(--prood-proj-indigo); }
+.prood-project-color-dot[data-project-color="violet"] { background: var(--prood-proj-violet); }
+.prood-project-color-dot[data-project-color="emerald"] { background: var(--prood-proj-emerald); }
+.prood-project-color-dot[data-project-color="amber"] { background: var(--prood-proj-amber); }
+.prood-project-color-dot[data-project-color="rose"] { background: var(--prood-proj-rose); }
+.prood-project-color-dot[data-project-color="cyan"] { background: var(--prood-proj-cyan); }
+
+.prood-favorite-btn {
+  flex: 0 0 auto;
+  padding: 0.15rem 0.35rem;
+  font-size: 0.78rem;
+  color: var(--prood-muted);
+}
+
+.prood-favorite-btn.is-favorited {
+  color: var(--prood-warning);
+}
+
+.prood-sidebar-subsection {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin-block: 0.35rem;
+}
+
+.prood-project-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.45rem;
+  font-size: 0.75rem;
+  border-radius: 999px;
+  border: 1px solid var(--prood-border-strong);
+  color: var(--prood-fg-secondary);
+  background: var(--prood-surface-subtle);
+}
+
+.prood-project-status-badge[data-project-status="on_track"],
+.prood-project-status-badge[data-project-status="complete"] {
+  border-color: var(--prood-success-border);
+  background: var(--prood-success-bg);
+  color: var(--prood-success);
+}
+
+.prood-project-status-badge[data-project-status="at_risk"],
+.prood-project-status-badge[data-project-status="on_hold"] {
+  border-color: var(--prood-warning-border);
+  background: var(--prood-warning-bg);
+  color: var(--prood-warning);
+}
+
+.prood-project-status-badge[data-project-status="off_track"],
+.prood-project-status-badge[data-project-status="dropped"] {
+  border-color: var(--prood-danger-border);
+  background: var(--prood-danger-bg);
+  color: var(--prood-danger);
+}
+
+.prood-project-lifecycle-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-block: 0.65rem 0.25rem;
+}

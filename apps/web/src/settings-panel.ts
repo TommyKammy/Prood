@@ -3,7 +3,19 @@ import type {
   ProjectDto,
   WorkspaceSettingsDto,
 } from "@prood/contracts";
-import type { StatusId, UserId, WorkspaceId, WorkspaceRole } from "@prood/domain";
+import {
+  MAX_PROJECT_DESCRIPTION_LENGTH,
+  MAX_PROJECT_NAME_LENGTH,
+  PROJECT_COLORS,
+  PROJECT_HEALTH_STATUSES,
+  type ProjectColor,
+  type ProjectHealthStatus,
+  type ProjectVisibility,
+  type StatusId,
+  type UserId,
+  type WorkspaceId,
+  type WorkspaceRole,
+} from "@prood/domain";
 import { renderAdminSettingsSection } from "./admin-settings-section.js";
 import { renderApprovalDelegationsSection } from "./approval-delegations-section.js";
 import { alertBanner, el, fieldGroup } from "./dom.js";
@@ -38,6 +50,32 @@ export interface SettingsPanelOptions {
     prefix: string,
     startStatusId: StatusId | null,
   ) => void;
+  projectGeneralDraft?: {
+    name: string;
+    description: string;
+    color: ProjectColor | "";
+    icon: string;
+    visibility: ProjectVisibility;
+    projectStatus: ProjectHealthStatus | "";
+  };
+  onProjectGeneralDraftChange?: (patch: {
+    name?: string;
+    description?: string;
+    color?: ProjectColor | "";
+    icon?: string;
+    visibility?: ProjectVisibility;
+    projectStatus?: ProjectHealthStatus | "";
+  }) => void;
+  onUpdateProjectGeneral?: () => void;
+  cloneIncludeTasks?: boolean;
+  onCloneIncludeTasksChange?: (includeTasks: boolean) => void;
+  onCloneProject?: () => void;
+  onArchiveProject?: () => void;
+  onRestoreProject?: () => void;
+  deleteConfirmArmed?: boolean;
+  onArmDeleteProject?: () => void;
+  onConfirmDeleteProject?: () => void;
+  onCancelDeleteProject?: () => void;
 }
 
 export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
@@ -150,7 +188,310 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
   const canManage =
     devInfo.canManage ??
     (opts.workspaceRole === "admin" || opts.project.myRole === "admin");
+  const canClone =
+    opts.workspaceRole !== null &&
+    opts.workspaceRole !== "viewer" &&
+    !opts.savingProject &&
+    opts.project.archivedAt == null &&
+    opts.project.deletedAt == null;
   const editable = devInfo.allowed && canManage && !opts.savingProject;
+  const generalEditable =
+    canManage &&
+    !opts.savingProject &&
+    opts.project.archivedAt == null &&
+    opts.project.deletedAt == null;
+
+  if (opts.onUpdateProjectGeneral) {
+    const draft = opts.projectGeneralDraft ?? {
+      name: opts.project.name,
+      description: opts.project.description,
+      color: opts.project.color ?? "",
+      icon: opts.project.icon ?? "",
+      visibility: opts.project.visibility,
+      projectStatus: opts.project.projectStatus ?? "",
+    };
+    const nameInput = el("input", {
+      id: "prood-proj-edit-name",
+      type: "text",
+      cls: "prood-input",
+      required: true,
+      disabled: !generalEditable,
+      val: draft.name,
+      attrs: {
+        maxlength: MAX_PROJECT_NAME_LENGTH,
+        "data-proj-edit-name": true,
+      },
+      on: {
+        input: () =>
+          opts.onProjectGeneralDraftChange?.({ name: nameInput.value }),
+      },
+    });
+    const descInput = el("textarea", {
+      id: "prood-proj-edit-description",
+      cls: "prood-input",
+      disabled: !generalEditable,
+      attrs: {
+        rows: 2,
+        maxlength: MAX_PROJECT_DESCRIPTION_LENGTH,
+        "data-proj-edit-description": true,
+      },
+      val: draft.description,
+      on: {
+        input: () =>
+          opts.onProjectGeneralDraftChange?.({
+            description: descInput.value,
+          }),
+      },
+    });
+    const colorSelect = el(
+      "select",
+      {
+        id: "prood-proj-edit-color",
+        cls: "prood-select",
+        disabled: !generalEditable,
+        attrs: { "data-proj-edit-color": true },
+      },
+      el("option", {
+        val: "",
+        text: t("project.color.none"),
+        selected: draft.color === "",
+      }),
+      ...PROJECT_COLORS.map((color) =>
+        el("option", {
+          val: color,
+          text: t(`project.color.${color}`),
+          selected: draft.color === color,
+        }),
+      ),
+    );
+    colorSelect.value = draft.color;
+    colorSelect.addEventListener("change", () =>
+      opts.onProjectGeneralDraftChange?.({
+        color: colorSelect.value as ProjectColor | "",
+      }),
+    );
+
+    const iconInput = el("input", {
+      id: "prood-proj-edit-icon",
+      type: "text",
+      cls: "prood-input",
+      disabled: !generalEditable,
+      placeholder: t("settings.projectIconPlaceholder"),
+      val: draft.icon,
+      attrs: { maxlength: 32, "data-proj-edit-icon": true },
+      on: {
+        input: () =>
+          opts.onProjectGeneralDraftChange?.({ icon: iconInput.value }),
+      },
+    });
+
+    const visibilitySelect = el(
+      "select",
+      {
+        id: "prood-proj-edit-visibility",
+        cls: "prood-select",
+        disabled: !generalEditable,
+        attrs: { "data-proj-edit-visibility": true },
+      },
+      el("option", {
+        val: "workspace",
+        text: t("project.visibility.workspace"),
+        selected: draft.visibility === "workspace",
+      }),
+      el("option", {
+        val: "private",
+        text: t("project.visibility.private"),
+        selected: draft.visibility === "private",
+      }),
+    );
+    visibilitySelect.value = draft.visibility;
+    visibilitySelect.addEventListener("change", () =>
+      opts.onProjectGeneralDraftChange?.({
+        visibility: visibilitySelect.value as ProjectVisibility,
+      }),
+    );
+
+    const statusSelect = el(
+      "select",
+      {
+        id: "prood-proj-edit-status",
+        cls: "prood-select",
+        disabled: !generalEditable,
+        attrs: { "data-proj-edit-status": true },
+      },
+      el("option", {
+        val: "",
+        text: t("project.status.none"),
+        selected: draft.projectStatus === "",
+      }),
+      ...PROJECT_HEALTH_STATUSES.map((st) =>
+        el("option", {
+          val: st,
+          text: t(`project.status.${st}`),
+          selected: draft.projectStatus === st,
+        }),
+      ),
+    );
+    statusSelect.value = draft.projectStatus;
+    statusSelect.addEventListener("change", () =>
+      opts.onProjectGeneralDraftChange?.({
+        projectStatus: statusSelect.value as ProjectHealthStatus | "",
+      }),
+    );
+
+    const includeTasksBox = el("input", {
+      type: "checkbox",
+      checked: opts.cloneIncludeTasks === true,
+      disabled: !canClone,
+      attrs: { "data-proj-clone-include-tasks": true },
+      on: {
+        change: () =>
+          opts.onCloneIncludeTasksChange?.(includeTasksBox.checked),
+      },
+    });
+
+    const lifecycleBar = el(
+      "div",
+      {
+        cls: "prood-project-lifecycle-bar",
+        attrs: { "data-project-lifecycle-actions": true },
+      },
+      opts.onCloneProject
+        ? el(
+            "label",
+            { cls: "prood-checkbox-row" },
+            includeTasksBox,
+            el("span", { text: t("settings.projectCloneIncludeTasks") }),
+          )
+        : null,
+      opts.onCloneProject
+        ? el("button", {
+            type: "button",
+            cls: "prood-btn-secondary",
+            disabled: !canClone,
+            attrs: { "data-proj-clone-btn": true },
+            text: t("settings.projectCloneButton"),
+            on: { click: () => opts.onCloneProject?.() },
+          })
+        : null,
+      canManage &&
+        opts.project.archivedAt == null &&
+        opts.project.deletedAt == null &&
+        opts.onArchiveProject
+        ? el("button", {
+            type: "button",
+            cls: "prood-btn-secondary",
+            disabled: opts.savingProject,
+            attrs: { "data-proj-archive-btn": true },
+            text: t("settings.projectArchiveButton"),
+            on: { click: () => opts.onArchiveProject?.() },
+          })
+        : null,
+      canManage &&
+        (opts.project.archivedAt != null || opts.project.deletedAt != null) &&
+        opts.onRestoreProject
+        ? el("button", {
+            type: "button",
+            cls: "prood-btn-secondary",
+            disabled: opts.savingProject,
+            attrs: { "data-proj-restore-btn": true },
+            text: t("settings.projectRestoreButton"),
+            on: { click: () => opts.onRestoreProject?.() },
+          })
+        : null,
+      canManage && opts.project.deletedAt == null && opts.onConfirmDeleteProject
+        ? opts.deleteConfirmArmed
+          ? el(
+              "span",
+              { cls: "prood-project-lifecycle-bar" },
+              el("button", {
+                type: "button",
+                cls: "prood-btn-danger",
+                disabled: opts.savingProject,
+                attrs: { "data-proj-delete-confirm": true },
+                text: t("settings.projectDeleteConfirm"),
+                on: { click: () => opts.onConfirmDeleteProject?.() },
+              }),
+              el("button", {
+                type: "button",
+                cls: "prood-btn-secondary",
+                disabled: opts.savingProject,
+                attrs: { "data-proj-delete-cancel": true },
+                text: t("settings.projectDeleteCancel"),
+                on: { click: () => opts.onCancelDeleteProject?.() },
+              }),
+            )
+          : el("button", {
+              type: "button",
+              cls: "prood-btn-danger",
+              disabled: opts.savingProject,
+              attrs: { "data-proj-delete-btn": true },
+              text: t("settings.projectDeleteButton"),
+              on: { click: () => opts.onArmDeleteProject?.() },
+            })
+        : null,
+    );
+
+    projSection.append(
+      el("h3", {
+        cls: "prood-section-heading",
+        text: t("settings.projectGeneralTitle"),
+      }),
+      el(
+        "form",
+        {
+          cls: "prood-settings-form",
+          attrs: { "data-project-general-form": true },
+          on: {
+            submit: (e) => {
+              e.preventDefault();
+              if (generalEditable) opts.onUpdateProjectGeneral?.();
+            },
+          },
+        },
+        fieldGroup(
+          "prood-proj-edit-name",
+          t("settings.projectNameLabel"),
+          nameInput,
+        ),
+        fieldGroup(
+          "prood-proj-edit-description",
+          t("settings.projectDescriptionLabel"),
+          descInput,
+        ),
+        fieldGroup(
+          "prood-proj-edit-color",
+          t("settings.projectColorLabel"),
+          colorSelect,
+        ),
+        fieldGroup(
+          "prood-proj-edit-icon",
+          t("settings.projectIconLabel"),
+          iconInput,
+        ),
+        fieldGroup(
+          "prood-proj-edit-visibility",
+          t("settings.projectVisibilityLabel"),
+          visibilitySelect,
+        ),
+        fieldGroup(
+          "prood-proj-edit-status",
+          t("settings.projectHealthStatusLabel"),
+          statusSelect,
+        ),
+        el("button", {
+          type: "submit",
+          cls: "prood-btn-primary",
+          disabled: !generalEditable,
+          attrs: { "data-proj-edit-save": true },
+          text: opts.savingProject
+            ? t("settings.saving")
+            : t("settings.projectGeneralSave"),
+        }),
+      ),
+      lifecycleBar,
+    );
+  }
 
   if (!devInfo.allowed) {
     projSection.appendChild(

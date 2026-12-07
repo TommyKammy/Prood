@@ -225,7 +225,9 @@ class AdminSettingsSection {
         ? listWorkspaceInvitations(workspaceId)
         : Promise.resolve(null),
       isInstanceAdmin ? getSignupPolicy() : Promise.resolve(null),
-      project ? listProjectMembers(project.id) : Promise.resolve(null),
+      project && project.archivedAt == null && project.deletedAt == null
+        ? listProjectMembers(project.id)
+        : Promise.resolve(null),
     ]);
     if (seq !== this.loadSeq) return;
 

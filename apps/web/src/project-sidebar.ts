@@ -1,5 +1,15 @@
-import type { ProjectDto } from "@prood/contracts";
-import type { ProjectId, ProjectVisibility, WorkspaceRole } from "@prood/domain";
+import type {
+  ProjectDto,
+  UserFavoriteItemDto,
+  UserRecentItemDto,
+} from "@prood/contracts";
+import type {
+  ProjectId,
+  ProjectVisibility,
+  TaskPublicId,
+  UserFavoriteTargetType,
+  WorkspaceRole,
+} from "@prood/domain";
 import { clampSidebarWidth } from "@prood/domain";
 import { el } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
@@ -57,6 +67,19 @@ export interface ProjectSidebarOptions {
   onToggleSidebar?: () => void;
   onSidebarWidthChange?: (width: number) => void;
   onSidebarWidthCommit?: (width: number) => void;
+  favorites?: UserFavoriteItemDto[];
+  recents?: UserRecentItemDto[];
+  archivedProjects?: ProjectDto[];
+  showArchivedProjects?: boolean;
+  onToggleFavorite?: (
+    targetType: UserFavoriteTargetType,
+    targetId: ProjectId | TaskPublicId,
+    currentlyFavorited: boolean,
+  ) => void;
+  onOpenFavorite?: (item: UserFavoriteItemDto) => void;
+  onOpenRecent?: (item: UserRecentItemDto) => void;
+  onToggleArchivedProjects?: () => void;
+  onRestoreArchivedProject?: (projectId: ProjectId) => void;
 }
 
 /**
@@ -145,6 +168,112 @@ export function renderProjectSidebar(
     );
   }
 
+  if (opts.favorites && opts.favorites.length > 0 && opts.onOpenFavorite) {
+    body.appendChild(
+      el(
+        "div",
+        {
+          cls: "prood-sidebar-subsection",
+          attrs: { "data-sidebar-favorites": true },
+        },
+        el("span", {
+          cls: "prood-sidebar-section-label",
+          text: t("sidebar.favorites"),
+        }),
+        el(
+          "ul",
+          { cls: "prood-project-list" },
+          ...opts.favorites.map((fav) =>
+            el(
+              "li",
+              { cls: "prood-project-row" },
+              el(
+                "button",
+                {
+                  type: "button",
+                  cls: "prood-project-btn",
+                  attrs: {
+                    "data-favorite-item": fav.targetId,
+                    "data-favorite-type": fav.targetType,
+                  },
+                  on: { click: () => opts.onOpenFavorite?.(fav) },
+                },
+                fav.color
+                  ? el("span", {
+                      cls: "prood-project-color-dot",
+                      attrs: { "data-project-color": fav.color },
+                    })
+                  : null,
+                el("span", {
+                  cls: "prood-project-name",
+                  text: fav.issueKey
+                    ? `${fav.issueKey} ${fav.title}`
+                    : fav.title,
+                }),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  if (opts.recents && opts.recents.length > 0 && opts.onOpenRecent) {
+    body.appendChild(
+      el(
+        "div",
+        {
+          cls: "prood-sidebar-subsection",
+          attrs: { "data-sidebar-recents": true },
+        },
+        el("span", {
+          cls: "prood-sidebar-section-label",
+          text: t("sidebar.recents"),
+        }),
+        el(
+          "ul",
+          { cls: "prood-project-list" },
+          ...opts.recents.map((rec) =>
+            el(
+              "li",
+              { cls: "prood-project-row" },
+              el(
+                "button",
+                {
+                  type: "button",
+                  cls: "prood-project-btn",
+                  attrs: {
+                    "data-recent-item": rec.targetId,
+                    "data-recent-type": rec.targetType,
+                  },
+                  on: { click: () => opts.onOpenRecent?.(rec) },
+                },
+                rec.color
+                  ? el("span", {
+                      cls: "prood-project-color-dot",
+                      attrs: { "data-project-color": rec.color },
+                    })
+                  : null,
+                el("span", {
+                  cls: "prood-project-name",
+                  text: rec.issueKey
+                    ? `${rec.issueKey} ${rec.title}`
+                    : rec.title,
+                }),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  const favoriteProjectIds = new Set(
+    (opts.favorites ?? [])
+      .filter((f) => f.targetType === "project")
+      .map((f) => f.targetId),
+  );
+
   if (opts.projects.length === 0) {
     body.appendChild(
       el("p", { cls: "prood-count", text: t("project.empty") }),
@@ -156,9 +285,10 @@ export function renderProjectSidebar(
         { cls: "prood-project-list" },
         ...opts.projects.map((proj) => {
           const isSelected = proj.id === opts.activeProjectId;
+          const isFavorited = favoriteProjectIds.has(proj.id);
           return el(
             "li",
-            {},
+            { cls: "prood-project-row" },
             el(
               "button",
               {
@@ -172,20 +302,117 @@ export function renderProjectSidebar(
                 },
                 on: { click: () => opts.onSelectProject(proj.id) },
               },
+              proj.color
+                ? el("span", {
+                    cls: "prood-project-color-dot",
+                    attrs: { "data-project-color": proj.color },
+                  })
+                : null,
               el("span", { cls: "prood-project-name", text: proj.name }),
               el("span", {
                 cls: "prood-project-meta",
                 text: proj.devSettings
                   ? proj.devSettings.prefix
-                  : t(
-                      proj.kind === "development"
-                        ? "project.kind.development"
-                        : "project.kind.general",
-                    ),
+                  : proj.projectStatus
+                    ? t(`project.status.${proj.projectStatus}`)
+                    : t(
+                        proj.kind === "development"
+                          ? "project.kind.development"
+                          : "project.kind.general",
+                      ),
               }),
             ),
+            opts.onToggleFavorite
+              ? el("button", {
+                  type: "button",
+                  cls: isFavorited
+                    ? "prood-icon-btn prood-favorite-btn is-favorited"
+                    : "prood-icon-btn prood-favorite-btn",
+                  attrs: {
+                    "data-project-favorite-toggle": proj.id,
+                    "aria-pressed": String(isFavorited),
+                    "aria-label": t(
+                      isFavorited
+                        ? "sidebar.favoriteRemove"
+                        : "sidebar.favoriteAdd",
+                      { name: proj.name },
+                    ),
+                    title: t(
+                      isFavorited
+                        ? "sidebar.favoriteRemove"
+                        : "sidebar.favoriteAdd",
+                      { name: proj.name },
+                    ),
+                  },
+                  text: isFavorited ? "★" : "☆",
+                  on: {
+                    click: (e) => {
+                      e.stopPropagation();
+                      opts.onToggleFavorite?.("project", proj.id, isFavorited);
+                    },
+                  },
+                })
+              : null,
           );
         }),
+      ),
+    );
+  }
+
+  if (opts.onToggleArchivedProjects) {
+    const showArchived = opts.showArchivedProjects === true;
+    const archivedList = opts.archivedProjects ?? [];
+    body.appendChild(
+      el(
+        "div",
+        { cls: "prood-sidebar-subsection" },
+        el("button", {
+          type: "button",
+          cls: "prood-btn-secondary prood-btn-compact",
+          attrs: {
+            "data-toggle-archived-projects": true,
+            "aria-expanded": String(showArchived),
+          },
+          text: showArchived
+            ? t("sidebar.hideArchived")
+            : t("sidebar.archivedProjects"),
+          on: { click: () => opts.onToggleArchivedProjects?.() },
+        }),
+        showArchived
+          ? archivedList.length === 0
+            ? el("p", { cls: "prood-count", text: t("project.empty") })
+            : el(
+                "ul",
+                {
+                  cls: "prood-project-list",
+                  attrs: { "data-archived-project-list": true },
+                },
+                ...archivedList.map((proj) => {
+                  const canRestore =
+                    opts.role === "admin" || proj.myRole === "admin";
+                  return el(
+                    "li",
+                    {
+                      cls: "prood-project-row",
+                      attrs: { "data-archived-project-id": proj.id },
+                    },
+                    el("span", { cls: "prood-project-name", text: proj.name }),
+                    canRestore && opts.onRestoreArchivedProject
+                      ? el("button", {
+                          type: "button",
+                          cls: "prood-btn-secondary prood-btn-compact",
+                          attrs: { "data-restore-project": proj.id },
+                          text: t("sidebar.restoreProject"),
+                          on: {
+                            click: () =>
+                              opts.onRestoreArchivedProject?.(proj.id),
+                          },
+                        })
+                      : null,
+                  );
+                }),
+              )
+          : null,
       ),
     );
   }

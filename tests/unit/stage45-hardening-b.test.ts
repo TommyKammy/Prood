@@ -74,6 +74,12 @@ function makeProject(myRole: ProjectDto["myRole"] = "member"): ProjectDto {
     visibility: "workspace",
     name: "Hardening UI",
     description: "",
+    color: null,
+    icon: null,
+    projectStatus: null,
+    archivedAt: null,
+    deletedAt: null,
+    version: 1,
     statuses: [
       { id: STS_1, projectId: PRJ_1, name: "Todo", category: "todo", position: 10 },
       { id: STS_2, projectId: PRJ_1, name: "Done", category: "done", position: 20 },
