@@ -1,4 +1,8 @@
-import { type KyselyRepoContext, runQuery } from "./shared.js";
+import {
+  hasProjectLifecycleColumns,
+  type KyselyRepoContext,
+  runQuery,
+} from "./shared.js";
 import { sql, type Selectable } from "kysely";
 import type {
   CreateProjectInput,
@@ -15,11 +19,16 @@ import type {
   ProjectStatusRepository,
   ProjectViewTabRecord,
   ProjectViewTabRepository,
+  UpdateProjectInput,
   UpdateProjectSectionInput,
   UpdateProjectStatusInput,
   UpdateProjectViewTabInput,
   UpdateProjectViewTabResult,
   UpsertProjectMembershipInput,
+  UserFavoriteRecord,
+  UserFavoriteRepository,
+  UserRecentItemRecord,
+  UserRecentItemRepository,
 } from "@prood/application";
 import type {
   ProjectViewLayoutDto,
@@ -32,6 +41,8 @@ import {
   TASK_DUE_BUCKETS,
   TASK_KINDS,
   type MembershipId,
+  type ProjectColor,
+  type ProjectHealthStatus,
   type ProjectId,
   type ProjectKind,
   type ProjectRole,
@@ -43,6 +54,8 @@ import {
   type TaskCompletionFilter,
   type TaskDueBucket,
   type TaskKind,
+  type TaskPublicId,
+  type UserFavoriteTargetType,
   type UserId,
   type WorkspaceId,
 } from "@prood/domain";
@@ -52,9 +65,11 @@ import type {
   ProjectStatusTable,
   ProjectTable,
   ProjectViewTabTable,
+  UserFavoriteTable,
+  UserRecentItemTable,
 } from "../schema.js";
 
-function toProjectRecord(row: ProjectTable): ProjectRecord {
+function toProjectRecord(row: Selectable<ProjectTable>): ProjectRecord {
   return {
     id: row.id as ProjectId,
     workspaceId: row.workspace_id as WorkspaceId,
@@ -62,9 +77,39 @@ function toProjectRecord(row: ProjectTable): ProjectRecord {
     visibility: row.visibility as ProjectVisibility,
     name: row.name,
     description: row.description,
+    color: (row.color as ProjectColor | null) ?? null,
+    icon: row.icon ?? null,
+    projectStatus: (row.project_status as ProjectHealthStatus | null) ?? null,
     archivedAt: row.archived_at,
+    deletedAt: row.deleted_at ?? null,
+    version: Number(row.version ?? 1),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function toUserFavoriteRecord(
+  row: Selectable<UserFavoriteTable>,
+): UserFavoriteRecord {
+  return {
+    userId: row.user_id as UserId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    targetType: row.target_type as UserFavoriteTargetType,
+    targetId: row.target_id as ProjectId | TaskPublicId,
+    position: Number(row.position),
+    createdAt: row.created_at,
+  };
+}
+
+function toUserRecentItemRecord(
+  row: Selectable<UserRecentItemTable>,
+): UserRecentItemRecord {
+  return {
+    userId: row.user_id as UserId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    targetType: row.target_type as UserFavoriteTargetType,
+    targetId: row.target_id as ProjectId | TaskPublicId,
+    lastOpenedAt: row.last_opened_at,
   };
 }
 
@@ -232,6 +277,11 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
               visibility: input.visibility,
               name: input.name,
               description: input.description,
+              ...(input.color !== undefined ? { color: input.color } : {}),
+              ...(input.icon !== undefined ? { icon: input.icon } : {}),
+              ...(input.projectStatus !== undefined
+                ? { project_status: input.projectStatus }
+                : {}),
               archived_at: null,
               created_at: input.createdAt,
               updated_at: input.createdAt,
@@ -245,21 +295,7 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
     },
 
     async findById(id: ProjectId): Promise<ProjectRecord | null> {
-      const row = await runQuery(
-        () =>
-          executor
-            .selectFrom("projects")
-            .selectAll()
-            .where("id", "=", id)
-            .where("archived_at", "is", null)
-            .executeTakeFirst(),
-        mapError,
-        assertActive,
-      );
-      return row ? toProjectRecord(row) : null;
-    },
-
-    async findByIdForUpdate(id: ProjectId): Promise<ProjectRecord | null> {
+      const hasLifecycle = await hasProjectLifecycleColumns(ctx);
       const row = await runQuery(
         () => {
           let query = executor
@@ -267,6 +303,29 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
             .selectAll()
             .where("id", "=", id)
             .where("archived_at", "is", null);
+          if (hasLifecycle) {
+            query = query.where("deleted_at", "is", null);
+          }
+          return query.executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? toProjectRecord(row) : null;
+    },
+
+    async findByIdForUpdate(id: ProjectId): Promise<ProjectRecord | null> {
+      const hasLifecycle = await hasProjectLifecycleColumns(ctx);
+      const row = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("projects")
+            .selectAll()
+            .where("id", "=", id)
+            .where("archived_at", "is", null);
+          if (hasLifecycle) {
+            query = query.where("deleted_at", "is", null);
+          }
           if (driver === "postgres") {
             query = query.forUpdate();
           }
@@ -278,7 +337,29 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
       return row ? toProjectRecord(row) : null;
     },
 
+    async findByIdIncludingLifecycle(
+      id: ProjectId,
+      forUpdate = false,
+    ): Promise<ProjectRecord | null> {
+      const row = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("projects")
+            .selectAll()
+            .where("id", "=", id);
+          if (forUpdate && driver === "postgres") {
+            query = query.forUpdate();
+          }
+          return query.executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? toProjectRecord(row) : null;
+    },
+
     async lockForTaskWrite(id: ProjectId): Promise<boolean> {
+      const hasLifecycle = await hasProjectLifecycleColumns(ctx);
       const row = await runQuery(
         () => {
           let query = executor
@@ -286,6 +367,9 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
             .select("id")
             .where("id", "=", id)
             .where("archived_at", "is", null);
+          if (hasLifecycle) {
+            query = query.where("deleted_at", "is", null);
+          }
           if (driver === "postgres") {
             query = query.forKeyShare();
           }
@@ -302,13 +386,54 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
       kind: ProjectKind,
       updatedAt: string,
     ): Promise<ProjectRecord | null> {
+      const hasLifecycle = await hasProjectLifecycleColumns(ctx);
+      const row = await runQuery(
+        () => {
+          let query = executor
+            .updateTable("projects")
+            .set({
+              kind,
+              updated_at: updatedAt,
+              ...(hasLifecycle ? { version: sql<number>`version + 1` } : {}),
+            })
+            .where("id", "=", id)
+            .where("archived_at", "is", null);
+          if (hasLifecycle) {
+            query = query.where("deleted_at", "is", null);
+          }
+          return query.returningAll().executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? toProjectRecord(row) : null;
+    },
+
+    async update(
+      id: ProjectId,
+      input: UpdateProjectInput,
+    ): Promise<ProjectRecord | null> {
+      const patch: Record<string, unknown> = {
+        updated_at: input.updatedAt,
+        version: sql<number>`version + 1`,
+      };
+      if (input.name !== undefined) patch.name = input.name;
+      if (input.description !== undefined) patch.description = input.description;
+      if (input.visibility !== undefined) patch.visibility = input.visibility;
+      if (input.color !== undefined) patch.color = input.color;
+      if (input.icon !== undefined) patch.icon = input.icon;
+      if (input.projectStatus !== undefined) {
+        patch.project_status = input.projectStatus;
+      }
+      if (input.archivedAt !== undefined) patch.archived_at = input.archivedAt;
+      if (input.deletedAt !== undefined) patch.deleted_at = input.deletedAt;
+
       const row = await runQuery(
         () =>
           executor
             .updateTable("projects")
-            .set({ kind, updated_at: updatedAt })
+            .set(patch as never)
             .where("id", "=", id)
-            .where("archived_at", "is", null)
             .returningAll()
             .executeTakeFirst(),
         mapError,
@@ -317,17 +442,25 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
       return row ? toProjectRecord(row) : null;
     },
 
-    async listByWorkspace(workspaceId: WorkspaceId): Promise<ProjectRecord[]> {
+    async listByWorkspace(
+      workspaceId: WorkspaceId,
+      options?: { includeArchived?: boolean; includeDeleted?: boolean },
+    ): Promise<ProjectRecord[]> {
+      const hasLifecycle = await hasProjectLifecycleColumns(ctx);
       const rows = await runQuery(
-        () =>
-          executor
+        () => {
+          let query = executor
             .selectFrom("projects")
             .selectAll()
-            .where("workspace_id", "=", workspaceId)
-            .where("archived_at", "is", null)
-            .orderBy("created_at", "asc")
-            .orderBy("id", "asc")
-            .execute(),
+            .where("workspace_id", "=", workspaceId);
+          if (!options?.includeArchived) {
+            query = query.where("archived_at", "is", null);
+          }
+          if (hasLifecycle && !options?.includeDeleted) {
+            query = query.where("deleted_at", "is", null);
+          }
+          return query.orderBy("created_at", "asc").orderBy("id", "asc").execute();
+        },
         mapError,
         assertActive,
       );
@@ -911,10 +1044,226 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
     },
   };
 
+  const userFavorites: UserFavoriteRepository = {
+    async listByUserAndWorkspace(
+      userId: UserId,
+      workspaceId: WorkspaceId,
+    ): Promise<UserFavoriteRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("user_favorites")
+            .selectAll()
+            .where("user_id", "=", userId)
+            .where("workspace_id", "=", workspaceId)
+            .orderBy("position", "asc")
+            .orderBy("created_at", "asc")
+            .orderBy("target_id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toUserFavoriteRecord);
+    },
+
+    async countByUserAndWorkspace(
+      userId: UserId,
+      workspaceId: WorkspaceId,
+    ): Promise<number> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("user_favorites")
+            .select(sql<number>`COUNT(*)`.as("cnt"))
+            .where("user_id", "=", userId)
+            .where("workspace_id", "=", workspaceId)
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return Number(row.cnt);
+    },
+
+    async find(
+      userId: UserId,
+      workspaceId: WorkspaceId,
+      targetType: UserFavoriteTargetType,
+      targetId: ProjectId | TaskPublicId,
+    ): Promise<UserFavoriteRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("user_favorites")
+            .selectAll()
+            .where("user_id", "=", userId)
+            .where("workspace_id", "=", workspaceId)
+            .where("target_type", "=", targetType)
+            .where("target_id", "=", targetId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toUserFavoriteRecord(row) : null;
+    },
+
+    async upsert(input: UserFavoriteRecord): Promise<UserFavoriteRecord> {
+      await runQuery(
+        () =>
+          executor
+            .insertInto("user_favorites")
+            .values({
+              user_id: input.userId,
+              workspace_id: input.workspaceId,
+              target_type: input.targetType,
+              target_id: input.targetId,
+              position: input.position,
+              created_at: input.createdAt,
+            })
+            .onConflict((oc) =>
+              oc
+                .columns(["user_id", "workspace_id", "target_type", "target_id"])
+                .doNothing(),
+            )
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("user_favorites")
+            .selectAll()
+            .where("user_id", "=", input.userId)
+            .where("workspace_id", "=", input.workspaceId)
+            .where("target_type", "=", input.targetType)
+            .where("target_id", "=", input.targetId)
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toUserFavoriteRecord(row);
+    },
+
+    async delete(
+      userId: UserId,
+      workspaceId: WorkspaceId,
+      targetType: UserFavoriteTargetType,
+      targetId: ProjectId | TaskPublicId,
+    ): Promise<boolean> {
+      const result = await runQuery(
+        () =>
+          executor
+            .deleteFrom("user_favorites")
+            .where("user_id", "=", userId)
+            .where("workspace_id", "=", workspaceId)
+            .where("target_type", "=", targetType)
+            .where("target_id", "=", targetId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(result.numDeletedRows) > 0;
+    },
+  };
+
+  const userRecentItems: UserRecentItemRepository = {
+    async listByUserAndWorkspace(
+      userId: UserId,
+      workspaceId: WorkspaceId,
+      limit: number,
+    ): Promise<UserRecentItemRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("user_recent_items")
+            .selectAll()
+            .where("user_id", "=", userId)
+            .where("workspace_id", "=", workspaceId)
+            .orderBy("last_opened_at", "desc")
+            .orderBy("target_id", "desc")
+            .limit(Math.max(1, limit))
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toUserRecentItemRecord);
+    },
+
+    async upsert(input: UserRecentItemRecord): Promise<UserRecentItemRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("user_recent_items")
+            .values({
+              user_id: input.userId,
+              workspace_id: input.workspaceId,
+              target_type: input.targetType,
+              target_id: input.targetId,
+              last_opened_at: input.lastOpenedAt,
+            })
+            .onConflict((oc) =>
+              oc
+                .columns(["user_id", "workspace_id", "target_type", "target_id"])
+                .doUpdateSet({
+                  last_opened_at: input.lastOpenedAt,
+                }),
+            )
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toUserRecentItemRecord(row);
+    },
+
+    async pruneOldest(
+      userId: UserId,
+      workspaceId: WorkspaceId,
+      keepCount: number,
+    ): Promise<number> {
+      const safeKeep = Math.max(0, keepCount);
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("user_recent_items")
+            .select(["target_type", "target_id"])
+            .where("user_id", "=", userId)
+            .where("workspace_id", "=", workspaceId)
+            .orderBy("last_opened_at", "desc")
+            .orderBy("target_id", "desc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      if (rows.length <= safeKeep) {
+        return 0;
+      }
+      let deleted = 0;
+      for (const stale of rows.slice(safeKeep)) {
+        const res = await runQuery(
+          () =>
+            executor
+              .deleteFrom("user_recent_items")
+              .where("user_id", "=", userId)
+              .where("workspace_id", "=", workspaceId)
+              .where("target_type", "=", stale.target_type)
+              .where("target_id", "=", stale.target_id)
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+        deleted += Number(res.numDeletedRows);
+      }
+      return deleted;
+    },
+  };
+
   return {
     projects,
     statuses,
     sections,
     projectViewTabs,
+    userFavorites,
+    userRecentItems,
   };
 }

@@ -239,14 +239,28 @@ describe("@prood/server Web-Standard app", () => {
             updateRole: async () => null,
             countActiveAdmins: async () => 0,
           },
+          userFavorites: {
+            listByUserAndWorkspace: async () => [],
+            countByUserAndWorkspace: async () => 0,
+            find: async () => null,
+            upsert: async (input) => input,
+            delete: async () => false,
+          },
+          userRecentItems: {
+            listByUserAndWorkspace: async () => [],
+            upsert: async (input) => input,
+            pruneOldest: async () => 0,
+          },
           projects: {
             create: async () => {
               throw new Error("not implemented");
             },
             findById: async () => null,
             findByIdForUpdate: async () => null,
+            findByIdIncludingLifecycle: async () => null,
             lockForTaskWrite: async () => false,
             updateKind: async () => null,
+            update: async () => null,
             listByWorkspace: async () => [],
             upsertMembership: async () => {
               throw new Error("not implemented");

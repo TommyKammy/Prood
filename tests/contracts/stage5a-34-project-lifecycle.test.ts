@@ -1,0 +1,1193 @@
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createRealtimeHub,
+  createRealtimeUseCases,
+  createSystemIdGenerator,
+  createWorkUseCases,
+} from "@prood/application";
+import type {
+  ApiErrorResponse,
+  CreateWorkspaceResponse,
+  DbDriverKind,
+  DeleteProjectResponse,
+  DeleteUserFavoriteResponse,
+  ProjectListResponse,
+  ProjectResponse,
+  ProjectSectionResponse,
+  ProjectViewTabResponse,
+  ScheduledJobListResponse,
+  ScheduledJobResponse,
+  TaskListResponse,
+  TaskResponse,
+  UserFavoriteListResponse,
+  UserFavoriteResponse,
+  UserRecentListResponse,
+  UserRecentResponse,
+} from "@prood/contracts";
+import type { ProjectId, SectionId, TaskPublicId, UserId } from "@prood/domain";
+import { createBetterAuthAdapter } from "@prood/integration-better-auth";
+import { createProodMcpServer } from "@prood/integration-fastmcp";
+import {
+  parseBackupKeyMaterial,
+  type KyselyBackedDatabaseClient,
+} from "@prood/persistence-common";
+import {
+  createPostgresDatabase,
+  createPostgresSchema,
+  dropPostgresSchema,
+  exportPostgresSchemaSnapshot,
+  importPostgresSchemaSnapshot,
+} from "@prood/persistence-postgres";
+import {
+  backupSqliteDatabase,
+  createSqliteDatabase,
+  restoreSqliteDatabase,
+} from "@prood/persistence-sqlite";
+import { createApp } from "@prood/server";
+
+const AUTH_SECRET = "prood-stage5a-34-lifecycle-secret32";
+
+function targetDriver(): DbDriverKind {
+  const value = process.env.PROOD_TEST_DB;
+  if (value !== "sqlite" && value !== "postgres") {
+    throw new Error(
+      `PROOD_TEST_DB must be "sqlite" or "postgres" (received: ${String(value)})`,
+    );
+  }
+  return value;
+}
+
+class CookieJar {
+  private readonly cookies = new Map<string, string>();
+  updateFrom(res: Response): void {
+    for (const header of res.headers.getSetCookie()) {
+      const first = header.split(";")[0];
+      if (!first) continue;
+      const eq = first.indexOf("=");
+      if (eq <= 0) continue;
+      const name = first.slice(0, eq).trim();
+      const val = first.slice(eq + 1).trim();
+      if (!val) this.cookies.delete(name);
+      else this.cookies.set(name, val);
+    }
+  }
+  toHeader(): string {
+    return Array.from(this.cookies.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join("; ");
+  }
+}
+
+interface Harness {
+  driver: DbDriverKind;
+  db: KyselyBackedDatabaseClient;
+  app: ReturnType<typeof createApp>;
+  clock: { now: () => Date; advanceMs: (ms: number) => void };
+  close(): Promise<void>;
+}
+
+const activeHarnesses: Harness[] = [];
+const extraTempDirs: string[] = [];
+const extraSchemas: string[] = [];
+
+afterEach(async () => {
+  while (activeHarnesses.length > 0) {
+    await activeHarnesses.pop()!.close();
+  }
+  while (extraTempDirs.length > 0) {
+    rmSync(extraTempDirs.pop()!, { recursive: true, force: true });
+  }
+  if (targetDriver() === "postgres" && process.env.DATABASE_URL) {
+    while (extraSchemas.length > 0) {
+      await dropPostgresSchema(process.env.DATABASE_URL, extraSchemas.pop()!);
+    }
+  }
+});
+
+async function createHarness(): Promise<Harness> {
+  const driver = targetDriver();
+  let currentMs = Date.parse("2026-12-07T02:00:00.000Z");
+  const clock = {
+    now: () => new Date(currentMs),
+    advanceMs: (ms: number) => {
+      currentMs += ms;
+    },
+  };
+
+  let db: KyselyBackedDatabaseClient;
+  let tempDir: string | null = null;
+  let schemaName: string | null = null;
+
+  if (driver === "sqlite") {
+    tempDir = mkdtempSync(join(tmpdir(), "prood-5a-34-sqlite-"));
+    db = createSqliteDatabase({ filePath: join(tempDir, "prood.sqlite") });
+  } else {
+    const databaseUrl = process.env.DATABASE_URL;
+    if (!databaseUrl) {
+      throw new Error("DATABASE_URL is required for PROOD_TEST_DB=postgres");
+    }
+    schemaName = `prood_5a_34_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    await createPostgresSchema(databaseUrl, schemaName);
+    db = createPostgresDatabase({
+      connectionString: databaseUrl,
+      schema: schemaName,
+    });
+  }
+
+  await db.migrate();
+  await db.uow.run(async (repos) => {
+    await repos.instanceSettings.update({
+      signupMode: "allowed_domains",
+      allowedDomains: ["example.com"],
+      updatedAt: clock.now().toISOString(),
+    });
+  });
+
+  const idGenerator = createSystemIdGenerator();
+  const auth = createBetterAuthAdapter({
+    db,
+    baseURL: "http://prood.test",
+    secret: AUTH_SECRET,
+    trustedOrigins: ["http://prood.test"],
+  });
+  const app = createApp({
+    clock,
+    dbHealth: { driver, ping: () => db.ping() },
+    uow: db.uow,
+    idGenerator,
+    auth,
+    trustedOrigins: ["http://prood.test"],
+    realtimeHub: createRealtimeHub(),
+  });
+
+  const harness: Harness = {
+    driver,
+    db,
+    app,
+    clock,
+    async close() {
+      await db.close();
+      if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+      if (schemaName && process.env.DATABASE_URL) {
+        await dropPostgresSchema(process.env.DATABASE_URL, schemaName);
+      }
+    },
+  };
+  activeHarnesses.push(harness);
+  return harness;
+}
+
+async function signUpUser(
+  h: Harness,
+  email: string,
+  name: string,
+  isInstanceAdmin = false,
+): Promise<{ jar: CookieJar; userId: UserId }> {
+  const jar = new CookieJar();
+  const res = await h.app.request("http://prood.test/api/auth/sign-up/email", {
+    method: "POST",
+    headers: {
+      origin: "http://prood.test",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ email, password: "Password123!", name }),
+  });
+  expect(res.status).toBe(200);
+  jar.updateFrom(res);
+  const me = await h.app.request("http://prood.test/api/v1/me", {
+    headers: { cookie: jar.toHeader() },
+  });
+  expect(me.status).toBe(200);
+  const body = (await me.json()) as { user: { id: UserId } };
+  if (isInstanceAdmin) {
+    await h.db.kysely
+      .updateTable("users")
+      .set({ is_instance_admin: 1 })
+      .where("id", "=", body.user.id)
+      .execute();
+  }
+  return { jar, userId: body.user.id };
+}
+
+async function api<T>(
+  h: Harness,
+  jar: CookieJar | null,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<{ status: number; data: T }> {
+  const res = await h.app.request(`http://prood.test${path}`, {
+    method,
+    headers: {
+      origin: "http://prood.test",
+      ...(jar ? { cookie: jar.toHeader() } : {}),
+      ...(body !== undefined ? { "content-type": "application/json" } : {}),
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  return { status: res.status, data: (await res.json()) as T };
+}
+
+async function callMcpTool(
+  h: Harness,
+  userId: UserId,
+  email: string,
+  name: string,
+  args: Record<string, unknown>,
+  requestId: number,
+): Promise<{ isError: boolean; payload: Record<string, unknown> }> {
+  const identityRow = await h.db.kysely
+    .selectFrom("auth_identities")
+    .select("auth_subject")
+    .where("user_id", "=", userId)
+    .executeTakeFirstOrThrow();
+
+  const server = createProodMcpServer({
+    resource: "http://prood.test/mcp",
+    trustedOrigins: ["http://prood.test"],
+    uow: h.db.uow,
+    idGenerator: createSystemIdGenerator(),
+    clock: h.clock,
+    tokenVerifier: {
+      verifyBearerToken: async () => ({
+        ok: true as const,
+        token: {
+          subject: identityRow.auth_subject,
+          clientId: "mcp-34-client",
+          scopes: ["prood:read", "prood:write", "prood:whoami"],
+          audience: "http://prood.test/mcp",
+          issuer: "http://prood.test",
+          expiresAt: Math.floor(h.clock.now().getTime() / 1000) + 3600,
+          email,
+          emailVerified: true,
+          name: email,
+        },
+      }),
+      getProtectedResourceMetadata: () => ({}),
+      getAuthorizationServerMetadata: async () => ({}),
+    },
+  });
+
+  const initRes = await server.handleRequest(
+    new Request("http://prood.test/mcp", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-token",
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "test", version: "1.0" },
+        },
+      }),
+    }),
+  );
+  expect(initRes.status).toBe(200);
+  const sessionId = initRes.headers.get("mcp-session-id")!;
+
+  const res = await server.handleRequest(
+    new Request("http://prood.test/mcp", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-token",
+        "mcp-session-id": sessionId,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: requestId,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }),
+    }),
+  );
+  const raw = await res.text();
+  const dataLine = raw.split("\n").find((line) => line.startsWith("data: "));
+  const rpc = JSON.parse(dataLine ? dataLine.slice(6) : raw) as {
+    error?: { message?: string };
+    result?: { isError?: boolean; content?: Array<{ text?: string }> };
+  };
+  if (rpc.error) {
+    return { isError: true, payload: { error: rpc.error.message } };
+  }
+  const text = rpc.result?.content?.[0]?.text ?? "{}";
+  let payload: Record<string, unknown>;
+  try {
+    payload = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    payload = { rawText: text };
+  }
+  return {
+    isError: Boolean(rpc.result?.isError),
+    payload,
+  };
+}
+
+describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () => {
+  it("PATCH, archive/restore, logical delete, and optimistic concurrency enforce permissions & existence hiding", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h, "admin@example.com", "Admin", true);
+    const member = await signUpUser(h, "member@example.com", "Member");
+    const viewer = await signUpUser(h, "viewer@example.com", "Viewer");
+
+    const wsRes = await api<CreateWorkspaceResponse>(
+      h,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "Lifecycle WS", slug: "lifecycle-ws" },
+    );
+    expect(wsRes.status).toBe(201);
+    const wsId = wsRes.data.workspace.id;
+
+    await api(h, admin.jar, "POST", `/api/v1/workspaces/${wsId}/members`, {
+      userId: member.userId,
+      role: "member",
+    });
+    await api(h, admin.jar, "POST", `/api/v1/workspaces/${wsId}/members`, {
+      userId: viewer.userId,
+      role: "viewer",
+    });
+
+    const created = await api<ProjectResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "Alpha Project", description: "Initial", color: "blue", icon: "rocket" },
+    );
+    expect(created.status).toBe(201);
+    const prj = created.data.project;
+    expect(prj.color).toBe("blue");
+    expect(prj.icon).toBe("rocket");
+    expect(prj.projectStatus).toBeNull();
+    expect(prj.version).toBe(1);
+
+    // Non-admin member cannot PATCH or archive workspace project (403)
+    const memberPatch = await api<ApiErrorResponse>(
+      h,
+      member.jar,
+      "PATCH",
+      `/api/v1/projects/${prj.id}`,
+      { name: "Hijack" },
+    );
+    expect(memberPatch.status).toBe(403);
+
+    // Closed DTO / invalid inputs return 400
+    const badColor = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/projects/${prj.id}`,
+      { color: "#ff0000" },
+    );
+    expect(badColor.status).toBe(400);
+    const unknownKey = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/projects/${prj.id}`,
+      { name: "Okay", unknownField: 1 },
+    );
+    expect(unknownKey.status).toBe(400);
+
+    // Valid PATCH with expectedVersion succeeds and increments version
+    const patched = await api<ProjectResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/projects/${prj.id}`,
+      {
+        name: "Alpha Launch",
+        description: "Updated plan",
+        color: "emerald",
+        icon: "flag",
+        projectStatus: "on_track",
+        visibility: "private",
+        expectedVersion: 1,
+      },
+    );
+    expect(patched.status).toBe(200);
+    expect(patched.data.project.version).toBe(2);
+    expect(patched.data.project.color).toBe("emerald");
+    expect(patched.data.project.projectStatus).toBe("on_track");
+    expect(patched.data.project.visibility).toBe("private");
+
+    // Stale expectedVersion returns 409 VERSION_CONFLICT
+    const stalePatch = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/projects/${prj.id}`,
+      { name: "Stale", expectedVersion: 1 },
+    );
+    expect(stalePatch.status).toBe(409);
+    expect(stalePatch.data.error.code).toBe("VERSION_CONFLICT");
+
+    // Private non-member gets 404 (no existence leak!) on PATCH / archive / delete
+    const memberPrivatePatch = await api<ApiErrorResponse>(
+      h,
+      member.jar,
+      "PATCH",
+      `/api/v1/projects/${prj.id}`,
+      { name: "Private Leak Test" },
+    );
+    expect(memberPrivatePatch.status).toBe(404);
+
+    // Create a task before archiving
+    const taskRes = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prj.id}/tasks`,
+      { title: "Survives archive and logical delete" },
+    );
+    expect(taskRes.status).toBe(201);
+
+    // Archive project -> hidden from default list, visible with includeArchived=true, blocks new tasks
+    const archived = await api<ProjectResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prj.id}/archive`,
+      { expectedVersion: 2 },
+    );
+    expect(archived.status).toBe(200);
+    expect(archived.data.project.archivedAt).not.toBeNull();
+
+    const defaultList = await api<ProjectListResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/projects`,
+    );
+    expect(defaultList.data.projects.map((p) => p.id)).not.toContain(prj.id);
+
+    const archivedList = await api<ProjectListResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/projects?includeArchived=true`,
+    );
+    expect(archivedList.data.projects.map((p) => p.id)).toContain(prj.id);
+
+    const taskWhileArchived = await api<ApiErrorResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prj.id}/tasks`,
+      { title: "Should fail" },
+    );
+    expect(taskWhileArchived.status).toBe(404);
+
+    // Restore from archive -> active again
+    const restored = await api<ProjectResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prj.id}/restore`,
+      { expectedVersion: 3 },
+    );
+    expect(restored.status).toBe(200);
+    expect(restored.data.project.archivedAt).toBeNull();
+    expect(restored.data.project.version).toBe(4);
+
+    // Logical delete -> hidden from default & includeArchived, visible only to admins with includeDeleted=true
+    const deleted = await api<DeleteProjectResponse>(
+      h,
+      admin.jar,
+      "DELETE",
+      `/api/v1/projects/${prj.id}?expectedVersion=4`,
+    );
+    expect(deleted.status).toBe(200);
+    expect(deleted.data.deletedProjectId).toBe(prj.id);
+
+    // Make member a project member wouldn't expose deleted project; check viewer also sees nothing
+    const viewerDeletedList = await api<ProjectListResponse>(
+      h,
+      viewer.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/projects?includeDeleted=true`,
+    );
+    expect(viewerDeletedList.data.projects.map((p) => p.id)).not.toContain(prj.id);
+
+    const adminDeletedList = await api<ProjectListResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/projects?includeDeleted=true`,
+    );
+    expect(adminDeletedList.data.projects.map((p) => p.id)).toContain(prj.id);
+
+    // Restore logically deleted project -> tasks preserved!
+    const restoredDeleted = await api<ProjectResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prj.id}/restore`,
+      { expectedVersion: 5 },
+    );
+    expect(restoredDeleted.status).toBe(200);
+    expect(restoredDeleted.data.project.deletedAt).toBeNull();
+
+    const tasksAfterRestore = await api<TaskListResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/projects/${prj.id}/tasks`,
+    );
+    expect(tasksAfterRestore.data.tasks.map((t) => t.id)).toContain(taskRes.data.task.id);
+
+    // MCP update_project tool works for allowed metadata fields and rejects visibility
+    const mcpOk = await callMcpTool(
+      h,
+      admin.userId,
+      "admin@example.com",
+      "update_project",
+      {
+        projectId: prj.id,
+        color: "violet",
+        projectStatus: "at_risk",
+        expectedVersion: restoredDeleted.data.project.version,
+      },
+      2,
+    );
+    expect(mcpOk.isError).toBe(false);
+    expect((mcpOk.payload.project as { color: string }).color).toBe("violet");
+    expect((mcpOk.payload.project as { projectStatus: string }).projectStatus).toBe(
+      "at_risk",
+    );
+
+    const mcpRejectedVisibility = await callMcpTool(
+      h,
+      admin.userId,
+      "admin@example.com",
+      "update_project",
+      {
+        projectId: prj.id,
+        visibility: "workspace",
+      },
+      3,
+    );
+    expect(mcpRejectedVisibility.isError).toBe(true);
+
+    // Enabled scheduled job whose nextRunAt was nulled out by worker ticks while archived
+    // resumes cleanly when the project is restored.
+    const schedCreate = await api<ScheduledJobResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prj.id}/schedules`,
+      {
+        name: "restore-resume-job",
+        kind: "cron_rule",
+        cronExpr: "*/5 * * * *",
+        config: { eventLabel: "restore-resume" },
+      },
+    );
+    expect(schedCreate.status).toBe(201);
+    const jobId = schedCreate.data.job.id;
+
+    const latestBeforeArchive = (
+      await api<ProjectResponse>(h, admin.jar, "POST", `/api/v1/projects/${prj.id}/archive`, {})
+    );
+    expect(latestBeforeArchive.status).toBe(200);
+
+    const work = createWorkUseCases({
+      uow: h.db.uow,
+      idGenerator: createSystemIdGenerator(),
+      clock: h.clock,
+    });
+    h.clock.advanceMs(6 * 60_000);
+    const tickWhileArchived = await work.runDueScheduledJobOnce({
+      workerId: "wrk-34",
+    });
+    expect(tickWhileArchived).toEqual({
+      claimed: true,
+      jobId,
+      status: "skipped",
+      emittedCount: 0,
+    });
+    const storedAfterSkip = await h.db.uow.run((repos) => repos.schedules.findById(jobId));
+    expect(storedAfterSkip?.nextRunAt).toBeNull();
+
+    const restoredScheduleProj = await api<ProjectResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prj.id}/restore`,
+      {},
+    );
+    expect(restoredScheduleProj.status).toBe(200);
+
+    const jobsAfterRestore = await api<ScheduledJobListResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/projects/${prj.id}/schedules`,
+    );
+    expect(jobsAfterRestore.status).toBe(200);
+    const resumedJob = jobsAfterRestore.data.jobs.find((j) => j.id === jobId);
+    expect(resumedJob?.nextRunAt).toBeTruthy();
+
+    h.clock.advanceMs(6 * 60_000);
+    const tickAfterRestore = await work.runDueScheduledJobOnce({
+      workerId: "wrk-34",
+    });
+    expect(tickAfterRestore.claimed).toBe(true);
+    expect(tickAfterRestore.jobId).toBe(jobId);
+    expect(tickAfterRestore.status).toBe("succeeded");
+  });
+
+  it("clones sections, view tabs (with remapped status/section filters), and topological tasks cleanly", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h, "admin@example.com", "Admin", true);
+    const viewer = await signUpUser(h, "viewer@example.com", "Viewer");
+    const wsRes = await api<CreateWorkspaceResponse>(
+      h,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "Clone WS", slug: "clone-ws" },
+    );
+    const wsId = wsRes.data.workspace.id;
+    await api(h, admin.jar, "POST", `/api/v1/workspaces/${wsId}/members`, {
+      userId: viewer.userId,
+      role: "viewer",
+    });
+
+    const srcRes = await api<ProjectResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/projects`,
+      { name: "Template Source", color: "amber", projectStatus: "on_track" },
+    );
+    const src = srcRes.data.project;
+    const todoStatus = src.statuses[0]!;
+
+    const secRes = await api<ProjectSectionResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${src.id}/sections`,
+      { name: "Phase 1" },
+    );
+    expect(secRes.status).toBe(201);
+    const secId = secRes.data.section.id as SectionId;
+
+    const tabRes = await api<ProjectViewTabResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${src.id}/views`,
+      {
+        name: "Phase 1 View",
+        viewKind: "list",
+        filters: { section: [secId], status: [todoStatus.id] },
+        layout: { groupBy: "section", sortBy: "manual" },
+      },
+    );
+    expect(tabRes.status).toBe(201);
+
+    const parentTask = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${src.id}/tasks`,
+      {
+        title: "Parent",
+        sectionId: secId,
+        statusId: todoStatus.id,
+        assigneeId: admin.userId,
+        progress: 75,
+      },
+    );
+    expect(parentTask.status).toBe(201);
+    const childTask = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${src.id}/tasks`,
+      {
+        title: "Child",
+        parentTaskId: parentTask.data.task.id,
+        progress: 40,
+      },
+    );
+    expect(childTask.status).toBe(201);
+
+    // Viewer cannot clone (403)
+    const viewerClone = await api<ApiErrorResponse>(
+      h,
+      viewer.jar,
+      "POST",
+      `/api/v1/projects/${src.id}/clone`,
+      {},
+    );
+    expect(viewerClone.status).toBe(403);
+
+    const clonedRes = await api<ProjectResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${src.id}/clone`,
+      { includeSections: true, includeTasks: true, includeViewTabs: true },
+    );
+    expect(clonedRes.status).toBe(201);
+    const cloned = clonedRes.data.project;
+    expect(cloned.id).not.toBe(src.id);
+    expect(cloned.name).toBe("Template Source (Copy)");
+    expect(cloned.color).toBe("amber");
+    expect(cloned.projectStatus).toBeNull();
+
+    const clonedSections = await api<{ sections: Array<{ id: SectionId; name: string }> }>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/projects/${cloned.id}/sections`,
+    );
+    expect(clonedSections.data.sections).toHaveLength(1);
+    const clonedSecId = clonedSections.data.sections[0]!.id;
+    expect(clonedSecId).not.toBe(secId);
+
+    const clonedTabs = await api<{
+      tabs: Array<{ filters: { section?: string[]; status?: string[] } }>;
+    }>(h, admin.jar, "GET", `/api/v1/projects/${cloned.id}/views`);
+    const copiedTab = clonedTabs.data.tabs.find((t) => t.filters.section?.length);
+    expect(copiedTab?.filters.section).toEqual([clonedSecId]);
+    expect(copiedTab?.filters.status).not.toContain(todoStatus.id);
+
+    const clonedTasks = await api<TaskListResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/projects/${cloned.id}/tasks`,
+    );
+    expect(clonedTasks.data.tasks).toHaveLength(2);
+    const clonedParent = clonedTasks.data.tasks.find((t) => t.title === "Parent")!;
+    const clonedChild = clonedTasks.data.tasks.find((t) => t.title === "Child")!;
+    expect(clonedParent.sectionId).toBe(clonedSecId);
+    expect(clonedParent.assigneeId).toBeNull();
+    expect(clonedParent.progress).toBe(0);
+    expect(clonedChild.parentTaskId).toBe(clonedParent.id);
+    expect(clonedChild.progress).toBe(0);
+  });
+
+  it("enforces user isolation, live re-authorization, and recents cap on Favorites & Recents", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h, "admin@example.com", "Admin", true);
+    const member = await signUpUser(h, "member@example.com", "Member");
+    const wsRes = await api<CreateWorkspaceResponse>(
+      h,
+      admin.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { name: "Nav WS", slug: "nav-ws" },
+    );
+    const wsId = wsRes.data.workspace.id;
+    await api(h, admin.jar, "POST", `/api/v1/workspaces/${wsId}/members`, {
+      userId: member.userId,
+      role: "member",
+    });
+
+    const pubProj = (
+      await api<ProjectResponse>(h, admin.jar, "POST", `/api/v1/workspaces/${wsId}/projects`, {
+        name: "Public Proj",
+        color: "cyan",
+      })
+    ).data.project;
+    const privProj = (
+      await api<ProjectResponse>(h, admin.jar, "POST", `/api/v1/workspaces/${wsId}/projects`, {
+        name: "Secret Proj",
+        visibility: "private",
+      })
+    ).data.project;
+
+    const privTask = (
+      await api<TaskResponse>(h, admin.jar, "POST", `/api/v1/projects/${privProj.id}/tasks`, {
+        title: "Secret Task",
+      })
+    ).data.task;
+
+    // Non-member cannot favorite or record recent on private project (404, no existence leak)
+    expect(
+      (
+        await api<ApiErrorResponse>(
+          h,
+          member.jar,
+          "PUT",
+          `/api/v1/workspaces/${wsId}/me/favorites`,
+          { targetType: "project", targetId: privProj.id },
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await api<ApiErrorResponse>(
+          h,
+          member.jar,
+          "POST",
+          `/api/v1/workspaces/${wsId}/me/recents`,
+          { targetType: "task", targetId: privTask.id },
+        )
+      ).status,
+    ).toBe(404);
+
+    // Member favorites & records recent on open workspace project -> isolated from admin
+    const favPut = await api<UserFavoriteResponse>(
+      h,
+      member.jar,
+      "PUT",
+      `/api/v1/workspaces/${wsId}/me/favorites`,
+      { targetType: "project", targetId: pubProj.id },
+    );
+    expect(favPut.status).toBe(200);
+    expect(favPut.data.favorite.title).toBe("Public Proj");
+
+    // Re-putting same favorite is idempotent
+    const favPutAgain = await api<UserFavoriteResponse>(
+      h,
+      member.jar,
+      "PUT",
+      `/api/v1/workspaces/${wsId}/me/favorites`,
+      { targetType: "project", targetId: pubProj.id },
+    );
+    expect(favPutAgain.status).toBe(200);
+
+    const recPost = await api<UserRecentResponse>(
+      h,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/me/recents`,
+      { targetType: "project", targetId: pubProj.id },
+    );
+    expect(recPost.status).toBe(200);
+
+    // Admin does not see member's favorites/recents
+    const adminFavs = await api<UserFavoriteListResponse>(
+      h,
+      admin.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/me/favorites`,
+    );
+    expect(adminFavs.data.favorites).toHaveLength(0);
+
+    // Switching pubProj to private immediately revokes it from member's live favorites & recents
+    // AND emits a payload-free workspace invalidation (`projectId: null`) to workspace subscribers
+    // without leaking subsequent private project edits.
+    const realtime = createRealtimeUseCases({
+      uow: h.db.uow,
+      idGenerator: createSystemIdGenerator(),
+      clock: h.clock,
+    });
+    const memberActor = {
+      userId: member.userId,
+      actorType: "user" as const,
+      channel: "web" as const,
+    };
+    const subOpen = await realtime.openSubscription(memberActor, wsId);
+    expect(subOpen.ok).toBe(true);
+    if (!subOpen.ok) throw new Error("Failed to open realtime subscription");
+
+    await api(h, admin.jar, "PATCH", `/api/v1/projects/${pubProj.id}`, {
+      visibility: "private",
+    });
+    const revokePoll = await realtime.pollSubscription(
+      memberActor,
+      wsId,
+      subOpen.parsedCursor,
+    );
+    expect(revokePoll.status).toBe("ok");
+    if (revokePoll.status !== "ok") throw new Error("Expected ok poll result");
+    expect(
+      revokePoll.items.some(
+        (item) => item.eventType === "project.updated" && item.projectId === null,
+      ),
+    ).toBe(true);
+
+    // Subsequent edits to now-private project must NOT be emitted to non-member subscriber
+    await api(h, admin.jar, "PATCH", `/api/v1/projects/${pubProj.id}`, {
+      name: "Secret Rename",
+    });
+    const afterRenamePoll = await realtime.pollSubscription(
+      memberActor,
+      wsId,
+      revokePoll.nextCursor,
+    );
+    expect(afterRenamePoll.status).toBe("ok");
+    if (afterRenamePoll.status !== "ok") throw new Error("Expected ok poll result");
+    expect(afterRenamePoll.items).toHaveLength(0);
+
+    const memberFavsAfterPrivate = await api<UserFavoriteListResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/me/favorites`,
+    );
+    expect(memberFavsAfterPrivate.data.favorites).toHaveLength(0);
+
+    const memberRecentsAfterPrivate = await api<UserRecentListResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/me/recents`,
+    );
+    expect(memberRecentsAfterPrivate.data.recents).toHaveLength(0);
+
+    // Restore visibility & verify DELETE favorite
+    await api(h, admin.jar, "PATCH", `/api/v1/projects/${pubProj.id}`, {
+      visibility: "workspace",
+    });
+    const delFav = await api<DeleteUserFavoriteResponse>(
+      h,
+      member.jar,
+      "DELETE",
+      `/api/v1/workspaces/${wsId}/me/favorites/project/${pubProj.id}`,
+    );
+    expect(delFav.status).toBe(200);
+    expect(delFav.data.removed).toBe(true);
+
+    // Prune recents at MAX_USER_RECENT_ITEMS_PER_WORKSPACE (50) using tasks
+    const taskIds: TaskPublicId[] = [];
+    for (let i = 0; i < 52; i += 1) {
+      const createdTask = (
+        await api<TaskResponse>(h, admin.jar, "POST", `/api/v1/projects/${pubProj.id}/tasks`, {
+          title: `Recent Task ${i}`,
+        })
+      ).data.task;
+      taskIds.push(createdTask.id);
+      h.clock.advanceMs(1000);
+      const r = await api<UserRecentResponse>(
+        h,
+        member.jar,
+        "POST",
+        `/api/v1/workspaces/${wsId}/me/recents`,
+        { targetType: "task", targetId: createdTask.id },
+      );
+      expect(r.status).toBe(200);
+    }
+    const recents50 = await api<UserRecentListResponse>(
+      h,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/me/recents?limit=50`,
+    );
+    expect(recents50.data.recents).toHaveLength(50);
+    expect(recents50.data.recents[0]!.targetId).toBe(taskIds[51]);
+    expect(recents50.data.recents.map((r) => r.targetId)).not.toContain(taskIds[0]);
+  });
+
+  it("upgrades v35 -> v36 safely and survives encrypted backup/restore across active driver", async () => {
+    const keyMaterial = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
+    const idGen = createSystemIdGenerator();
+
+    async function seedPreV36(db: KyselyBackedDatabaseClient) {
+      const nowIso = "2026-12-07T02:00:00.000Z";
+      const wksId = idGen.next("wks");
+      const usrId = idGen.next("usr");
+      const prjId = idGen.next("prj");
+      await db.uow.run(async (repos) => {
+        await repos.users.create({
+          id: usrId,
+          email: "v35-user@example.com",
+          displayName: "V35 User",
+          createdAt: nowIso,
+        });
+        await repos.workspaces.create({
+          id: wksId,
+          slug: "v35-ws",
+          name: "V35 WS",
+          createdAt: nowIso,
+        });
+        await repos.memberships.create({
+          id: idGen.next("mbr"),
+          workspaceId: wksId,
+          userId: usrId,
+          role: "admin",
+          createdAt: nowIso,
+        });
+      });
+      // Insert pre-v36 project row directly without v36 columns
+      await db.kysely
+        .insertInto("projects")
+        .values({
+          id: prjId,
+          workspace_id: wksId,
+          kind: "general",
+          visibility: "workspace",
+          name: "Legacy V35 Project",
+          description: "",
+          archived_at: null,
+          created_at: nowIso,
+          updated_at: nowIso,
+        } as never)
+        .execute();
+      return { wksId, usrId, prjId };
+    }
+
+    async function verifyAfterV36(
+      db: KyselyBackedDatabaseClient,
+      seeded: { wksId: string; usrId: UserId; prjId: ProjectId },
+    ) {
+      const nowIso = "2026-12-07T02:10:00.000Z";
+      await db.uow.run(async (repos) => {
+        const legacy = await repos.projects.findById(seeded.prjId);
+        expect(legacy?.version).toBe(1);
+        expect(legacy?.color).toBeNull();
+        expect(legacy?.deletedAt).toBeNull();
+
+        const updated = await repos.projects.update(seeded.prjId, {
+          color: "rose",
+          projectStatus: "complete",
+          updatedAt: nowIso,
+        });
+        expect(updated?.color).toBe("rose");
+        expect(updated?.projectStatus).toBe("complete");
+        expect(updated?.version).toBe(2);
+
+        await repos.userFavorites.upsert({
+          userId: seeded.usrId,
+          workspaceId: seeded.wksId as never,
+          targetType: "project",
+          targetId: seeded.prjId,
+          position: 0,
+          createdAt: nowIso,
+        });
+        await repos.userRecentItems.upsert({
+          userId: seeded.usrId,
+          workspaceId: seeded.wksId as never,
+          targetType: "project",
+          targetId: seeded.prjId,
+          lastOpenedAt: nowIso,
+        });
+      });
+    }
+
+    if (targetDriver() === "sqlite") {
+      const dir = mkdtempSync(join(tmpdir(), "prood-34-mig-bak-"));
+      extraTempDirs.push(dir);
+      const srcPath = join(dir, "src.sqlite");
+      const dstPath = join(dir, "dst.sqlite");
+      const bakPath = join(dir, "bak.enc");
+
+      const srcDb = createSqliteDatabase({ filePath: srcPath });
+      await srcDb.migrate({ targetVersion: 35 });
+      const seeded = await seedPreV36(srcDb);
+
+      const upgraded = await srcDb.migrate();
+      expect(upgraded).toEqual({ appliedVersions: [36], currentVersion: 36 });
+      const rerun = await srcDb.migrate();
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 36 });
+
+      await verifyAfterV36(srcDb, seeded);
+
+      const bak = await backupSqliteDatabase({
+        sourcePath: srcPath,
+        outputPath: bakPath,
+        encryptionKey: keyMaterial,
+        nextEpoch: idGen.next("epc"),
+      });
+      expect(bak.schemaVersion).toBe(36);
+      await srcDb.close();
+
+      await restoreSqliteDatabase({
+        inputPath: bakPath,
+        targetPath: dstPath,
+        decryptionKey: keyMaterial,
+        overwrite: true,
+      });
+      const dstDb = createSqliteDatabase({ filePath: dstPath });
+      try {
+        await dstDb.uow.run(async (repos) => {
+          const restored = await repos.projects.findById(seeded.prjId);
+          expect(restored?.color).toBe("rose");
+          expect(restored?.projectStatus).toBe("complete");
+          const favs = await repos.userFavorites.listByUserAndWorkspace(
+            seeded.usrId,
+            seeded.wksId as never,
+          );
+          expect(favs).toHaveLength(1);
+          const recs = await repos.userRecentItems.listByUserAndWorkspace(
+            seeded.usrId,
+            seeded.wksId as never,
+            10,
+          );
+          expect(recs).toHaveLength(1);
+        });
+      } finally {
+        await dstDb.close();
+      }
+    } else {
+      const databaseUrl = process.env.DATABASE_URL!;
+      const srcSchema = `prood_34_src_${Date.now()}_${Math.floor(Math.random() * 1e5)}`;
+      const dstSchema = `prood_34_dst_${Date.now()}_${Math.floor(Math.random() * 1e5)}`;
+      extraSchemas.push(srcSchema, dstSchema);
+      await createPostgresSchema(databaseUrl, srcSchema);
+      await createPostgresSchema(databaseUrl, dstSchema);
+
+      const srcDb = createPostgresDatabase({ connectionString: databaseUrl, schema: srcSchema });
+      await srcDb.migrate({ targetVersion: 35 });
+      const seeded = await seedPreV36(srcDb);
+
+      const upgraded = await srcDb.migrate();
+      expect(upgraded).toEqual({ appliedVersions: [36], currentVersion: 36 });
+      const rerun = await srcDb.migrate();
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 36 });
+
+      await verifyAfterV36(srcDb, seeded);
+
+      const pgDir = mkdtempSync(join(tmpdir(), "prood-34-pg-bak-"));
+      extraTempDirs.push(pgDir);
+      const bakPath = join(pgDir, "snap.enc");
+      const exported = await exportPostgresSchemaSnapshot({
+        connectionString: databaseUrl,
+        schema: srcSchema,
+        outputPath: bakPath,
+        encryptionKey: keyMaterial,
+      });
+      expect(exported.schemaVersion).toBe(36);
+      await srcDb.close();
+
+      const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });
+      await dstDb.migrate();
+      await importPostgresSchemaSnapshot({
+        connectionString: databaseUrl,
+        schema: dstSchema,
+        inputPath: bakPath,
+        decryptionKey: keyMaterial,
+      });
+      try {
+        await dstDb.uow.run(async (repos) => {
+          const restored = await repos.projects.findById(seeded.prjId);
+          expect(restored?.color).toBe("rose");
+          expect(restored?.projectStatus).toBe("complete");
+          const favs = await repos.userFavorites.listByUserAndWorkspace(
+            seeded.usrId,
+            seeded.wksId as never,
+          );
+          expect(favs).toHaveLength(1);
+          const recs = await repos.userRecentItems.listByUserAndWorkspace(
+            seeded.usrId,
+            seeded.wksId as never,
+            10,
+          );
+          expect(recs).toHaveLength(1);
+        });
+      } finally {
+        await dstDb.close();
+      }
+    }
+  });
+});

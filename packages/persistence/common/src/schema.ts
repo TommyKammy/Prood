@@ -179,9 +179,31 @@ export interface ProjectTable {
   visibility: string;
   name: string;
   description: string;
+  color: import("kysely").Generated<string | null>;
+  icon: import("kysely").Generated<string | null>;
+  project_status: import("kysely").Generated<string | null>;
   archived_at: string | null;
+  deleted_at: import("kysely").Generated<string | null>;
+  version: import("kysely").Generated<number>;
   created_at: string;
   updated_at: string;
+}
+
+export interface UserFavoriteTable {
+  user_id: string;
+  workspace_id: string;
+  target_type: string;
+  target_id: string;
+  position: number;
+  created_at: string;
+}
+
+export interface UserRecentItemTable {
+  user_id: string;
+  workspace_id: string;
+  target_type: string;
+  target_id: string;
+  last_opened_at: string;
 }
 
 export interface ProjectMembershipTable {
@@ -938,6 +960,8 @@ export interface ProodDatabase {
   users: UserTable;
   auth_identities: AuthIdentityTable;
   user_ui_preferences: UserUiPreferencesTable;
+  user_favorites: UserFavoriteTable;
+  user_recent_items: UserRecentItemTable;
   workspace_memberships: WorkspaceMembershipTable;
   auth_user: AuthUserTable;
   auth_session: AuthSessionTable;

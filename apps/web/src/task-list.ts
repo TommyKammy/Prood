@@ -194,6 +194,16 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           : "project.visibility.workspace",
       ),
     }),
+    project.projectStatus
+      ? el("span", {
+          cls: "prood-project-status-badge",
+          attrs: {
+            "data-project-status-badge": true,
+            "data-project-status": project.projectStatus,
+          },
+          text: t(`project.status.${project.projectStatus}`),
+        })
+      : null,
     project.devSettings
       ? el("code", {
           cls: "prood-key-badge",

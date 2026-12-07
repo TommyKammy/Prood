@@ -619,10 +619,10 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
 
     const seedPostUpgradeAndVerify = async (db: KyselyBackedDatabaseClient) => {
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [33, 34, 35], currentVersion: 35 });
+      expect(upgraded).toEqual({ appliedVersions: [33, 34, 35, 36], currentVersion: 36 });
       expect(await db.migrate()).toEqual({
         appliedVersions: [],
-        currentVersion: 35,
+        currentVersion: 36,
       });
 
       await db.uow.run(async (repos) => {
@@ -699,7 +699,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
         nextEpoch: idGen.next("epc"),
       });
       expect(backup.encrypted).toBe(true);
-      expect(backup.schemaVersion).toBe(35);
+      expect(backup.schemaVersion).toBe(36);
       await srcDb.close();
 
       const restored = await restoreSqliteDatabase({
@@ -741,7 +741,7 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
         encryptionKey: keyMaterial,
       });
       expect(exported.encrypted).toBe(true);
-      expect(exported.schemaVersion).toBe(35);
+      expect(exported.schemaVersion).toBe(36);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({

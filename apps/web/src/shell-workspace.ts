@@ -7,6 +7,8 @@ import type {
   ProjectViewTabDto,
   TaskDto,
   UpdateUserUiPreferencesRequest,
+  UserFavoriteItemDto,
+  UserRecentItemDto,
   UserUiPreferencesDto,
   WorkspaceSearchItemDto,
   WorkspaceSettingsDto,
@@ -17,6 +19,8 @@ import {
   clampSidebarWidth,
   normalizeDevPrefix,
   type NoteId,
+  type ProjectColor,
+  type ProjectHealthStatus,
   type ProjectId,
   type ProjectViewKind,
   type ProjectViewTabId,
@@ -25,19 +29,30 @@ import {
   type StatusId,
   type SupportedUiLocale,
   type TaskPublicId,
+  type UserFavoriteTargetType,
   type UserId,
   type WorkspaceId,
   type WorkspaceRole,
 } from "@prood/domain";
 import {
+  addUserFavorite,
+  archiveProject,
+  cloneProject,
   createProject,
   createTask,
+  deleteProject,
   enableDevProject,
   getProjectDevSettings,
   getWorkspaceSettings,
   listProjectTasks,
   listProjects,
+  listUserFavorites,
+  listUserRecents,
+  recordUserRecent,
+  removeUserFavorite,
+  restoreProject,
   updateDevProjectSettings,
+  updateProject,
   updateWorkspaceSettings,
   type TaskFilterState,
 } from "./api.js";
@@ -212,6 +227,29 @@ export class ShellWorkspaceRuntime {
   private devStartStatusDraft: StatusId | "" = "";
   private devPrefixDirty = false;
   private devStartStatusDirty = false;
+  private projEditDraft: {
+    name: string;
+    description: string;
+    color: ProjectColor | "";
+    icon: string;
+    visibility: ProjectVisibility;
+    projectStatus: ProjectHealthStatus | "";
+  } = {
+    name: "",
+    description: "",
+    color: "",
+    icon: "",
+    visibility: "workspace",
+    projectStatus: "",
+  };
+  private projEditDirty = false;
+  private cloneIncludeTasks = false;
+  private deleteProjectConfirmArmed = false;
+  private favorites: UserFavoriteItemDto[] = [];
+  private recents: UserRecentItemDto[] = [];
+  private lastRecordedRecentProjectId: ProjectId | null = null;
+  private archivedProjects: ProjectDto[] = [];
+  private showArchivedProjects = false;
 
   private searchPalette: SearchPaletteController | null = null;
   private searchPalettePromise: Promise<SearchPaletteController | null> | null =
@@ -328,6 +366,20 @@ export class ShellWorkspaceRuntime {
           }
         }
         this.taskPane?.handleRealtimeEvent(event);
+        if (
+          event.eventType === "task.deleted" ||
+          event.eventType === "task.removed"
+        ) {
+          this.removeTaskFromNavigationCache(
+            event.taskId ?? null,
+            this.activeWorkspaceId,
+          );
+        } else if (
+          event.eventType === "task.restored" &&
+          this.activeWorkspaceId
+        ) {
+          void this.refreshUserNavigation(this.activeWorkspaceId);
+        }
         if (willReloadActiveProject) {
           return "reload";
         }
@@ -998,6 +1050,53 @@ export class ShellWorkspaceRuntime {
                   prefix,
                   startStatusId,
                 ),
+              projectGeneralDraft: activeProject
+                ? this.projEditDirty
+                  ? this.projEditDraft
+                  : {
+                      name: activeProject.name,
+                      description: activeProject.description,
+                      color: activeProject.color ?? "",
+                      icon: activeProject.icon ?? "",
+                      visibility: activeProject.visibility,
+                      projectStatus: activeProject.projectStatus ?? "",
+                    }
+                : undefined,
+              onProjectGeneralDraftChange: (patch) => {
+                if (!this.projEditDirty && activeProject) {
+                  this.projEditDraft = {
+                    name: activeProject.name,
+                    description: activeProject.description,
+                    color: activeProject.color ?? "",
+                    icon: activeProject.icon ?? "",
+                    visibility: activeProject.visibility,
+                    projectStatus: activeProject.projectStatus ?? "",
+                  };
+                }
+                this.projEditDraft = { ...this.projEditDraft, ...patch };
+                this.projEditDirty = true;
+              },
+              onUpdateProjectGeneral: () => void this.submitProjectGeneralUpdate(),
+              cloneIncludeTasks: this.cloneIncludeTasks,
+              onCloneIncludeTasksChange: (include) => {
+                this.cloneIncludeTasks = include;
+              },
+              onCloneProject: () => void this.handleCloneActiveProject(),
+              onArchiveProject: () => void this.handleArchiveActiveProject(),
+              onRestoreProject: () =>
+                activeProject
+                  ? void this.handleRestoreProject(activeProject.id)
+                  : undefined,
+              deleteConfirmArmed: this.deleteProjectConfirmArmed,
+              onArmDeleteProject: () => {
+                this.deleteProjectConfirmArmed = true;
+                this.render();
+              },
+              onConfirmDeleteProject: () => void this.handleDeleteActiveProject(),
+              onCancelDeleteProject: () => {
+                this.deleteProjectConfirmArmed = false;
+                this.render();
+              },
             }),
           );
         }
@@ -1415,6 +1514,17 @@ export class ShellWorkspaceRuntime {
       onToggleSidebar: () => this.toggleSidebar(),
       onSidebarWidthChange: (width) => this.applySidebarWidthChange(width),
       onSidebarWidthCommit: (width) => this.commitSidebarWidth(width),
+      favorites: this.favorites,
+      recents: this.recents,
+      archivedProjects: this.archivedProjects,
+      showArchivedProjects: this.showArchivedProjects,
+      onToggleFavorite: (targetType, targetId, currentlyFavorited) =>
+        void this.handleToggleFavorite(targetType, targetId, currentlyFavorited),
+      onOpenFavorite: (item) => void this.handleOpenNavigationItem(item),
+      onOpenRecent: (item) => void this.handleOpenNavigationItem(item),
+      onToggleArchivedProjects: () => void this.handleToggleArchivedProjects(),
+      onRestoreArchivedProject: (projectId) =>
+        void this.handleRestoreProject(projectId),
     });
   }
 
@@ -1918,6 +2028,9 @@ export class ShellWorkspaceRuntime {
       this.syncUrlState();
       this.render();
     }
+    if (this.activeWorkspaceId) {
+      void this.recordUserRecentItem(this.activeWorkspaceId, "task", taskId);
+    }
     await this.ensureTaskPane(taskId);
   }
 
@@ -2061,7 +2174,57 @@ export class ShellWorkspaceRuntime {
     await this.openTaskPane(task.id);
   }
 
+  private removeTaskFromNavigationCache(
+    taskId: TaskPublicId | null,
+    workspaceId: WorkspaceId | null,
+  ): void {
+    const hadTaskNav =
+      this.favorites.some((item) => item.targetType === "task") ||
+      this.recents.some((item) => item.targetType === "task");
+    if (!hadTaskNav) return;
+
+    let changed = false;
+    if (taskId) {
+      const removedIds = new Set<string>([taskId]);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const t of this.tasks) {
+          if (
+            t.parentTaskId &&
+            removedIds.has(t.parentTaskId) &&
+            !removedIds.has(t.id)
+          ) {
+            removedIds.add(t.id);
+            grew = true;
+          }
+        }
+      }
+      const nextFavs = this.favorites.filter(
+        (item) => !(item.targetType === "task" && removedIds.has(item.targetId)),
+      );
+      const nextRecs = this.recents.filter(
+        (item) => !(item.targetType === "task" && removedIds.has(item.targetId)),
+      );
+      if (
+        nextFavs.length !== this.favorites.length ||
+        nextRecs.length !== this.recents.length
+      ) {
+        this.favorites = nextFavs;
+        this.recents = nextRecs;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.render();
+    }
+    if (workspaceId) {
+      void this.refreshUserNavigation(workspaceId);
+    }
+  }
+
   private async handlePaneTaskDeleted(taskId: TaskPublicId): Promise<void> {
+    this.removeTaskFromNavigationCache(taskId, this.activeWorkspaceId);
     this.tasks = this.tasks.filter(
       (task) => task.id !== taskId && task.parentTaskId !== taskId,
     );
@@ -2415,6 +2578,17 @@ export class ShellWorkspaceRuntime {
     this.devStartStatusDraft = "";
     this.devPrefixDirty = false;
     this.devStartStatusDirty = false;
+    this.projEditDirty = false;
+    this.projEditDraft = {
+      name: "",
+      description: "",
+      color: "",
+      icon: "",
+      visibility: "workspace",
+      projectStatus: "",
+    };
+    this.cloneIncludeTasks = false;
+    this.deleteProjectConfirmArmed = false;
   }
 
   private resetNewProjectDraft(): void {
@@ -2460,6 +2634,11 @@ export class ShellWorkspaceRuntime {
     this.taskKindDraft = "task";
     this.highlightedTaskId = null;
     this.wsDevEnabledDraft = null;
+    this.favorites = [];
+    this.recents = [];
+    this.lastRecordedRecentProjectId = null;
+    this.archivedProjects = [];
+    this.showArchivedProjects = false;
     this.resetDevSettingsDrafts();
     this.clearFeedback();
     this.liveNotice = "";
@@ -2679,28 +2858,50 @@ export class ShellWorkspaceRuntime {
         wsSettingsRes.messageKey,
       );
     }
-    if (!this.projects.some((project) => project.id === this.activeProjectId)) {
-      this.cancelPendingProjectMutations();
-      if (this.activeProjectId !== null) {
-        this.disposeTaskPane();
-        this.activeTaskId = null;
-        this.activeCustomViewTabId = null;
-      }
-      this.activeProjectId = this.projects[0]?.id ?? null;
-      this.clearProjectViewTabs();
-      this.tasks = [];
-      this.activeDevSettings = null;
-      this.taskLoadError = "";
-      this.resetDevSettingsDrafts();
-    }
     const supersededByNewerProjectOp =
       silent && this.guard.getOpSeq("projectData") !== projectSeqBefore;
+    let projectSwitched = false;
+    if (!this.projects.some((project) => project.id === this.activeProjectId)) {
+      projectSwitched = true;
+      if (this.activeProjectId !== null) {
+        this.resetProjectScopedState();
+      } else {
+        this.cancelPendingProjectMutations();
+        this.clearProjectViewTabs();
+        this.tasks = [];
+        this.visibleTaskIds = null;
+        this.activeDevSettings = null;
+        this.taskLoadError = "";
+        this.resetDevSettingsDrafts();
+      }
+      this.activeProjectId = this.projects[0]?.id ?? null;
+    }
     const authorityChanged = this.syncAuthorityState();
     this.syncUrlState();
     this.render();
 
-    if (!authorityChanged && supersededByNewerProjectOp) {
+    if (!authorityChanged && !projectSwitched && supersededByNewerProjectOp) {
       return;
+    }
+    if (
+      this.activeProjectId &&
+      this.lastRecordedRecentProjectId !== this.activeProjectId
+    ) {
+      this.lastRecordedRecentProjectId = this.activeProjectId;
+      void this.recordUserRecentItem(
+        workspaceId,
+        "project",
+        this.activeProjectId,
+      ).then(() => {
+        if (this.activeWorkspaceId === workspaceId) {
+          void this.refreshUserNavigation(workspaceId);
+        }
+      });
+    } else {
+      void this.refreshUserNavigation(workspaceId);
+    }
+    if (this.showArchivedProjects) {
+      void this.refreshArchivedProjects(workspaceId);
     }
     this.viewTabsLoadedFor = null;
     if (this.activeProjectId) {
@@ -2924,6 +3125,47 @@ export class ShellWorkspaceRuntime {
     await this.loadWorkspaceData(workspaceId);
   }
 
+  private resetProjectScopedState(options?: {
+    switchToList?: boolean;
+    preserveHighlight?: boolean;
+    keepFilters?: boolean;
+    preserveView?: boolean;
+    customViewTabId?: ProjectViewTabId | null;
+  }): void {
+    const switchToList = options?.switchToList ?? false;
+    const preserveHighlight = options?.preserveHighlight ?? false;
+    const keepFilters = options?.keepFilters ?? false;
+    const preserveView = options?.preserveView ?? false;
+    const customViewTabId = options?.customViewTabId ?? null;
+    this.cancelPendingProjectMutations();
+    this.guard.invalidateProject();
+    this.clearProjectViewTabs();
+    this.tasks = [];
+    this.visibleTaskIds = null;
+    this.activeDevSettings = null;
+    this.taskLoadError = "";
+    this.liveNotice = "";
+    this.searchPalette?.reset();
+    this.resetDevSettingsDrafts();
+    this.disposeTaskPane();
+    this.activeTaskId = null;
+    this.activeCustomViewTabId = customViewTabId;
+    this.defaultAppliedForProject = null;
+    if (
+      (this.taskFilters.status !== "" || (this.taskFilters.section ?? "") !== "") &&
+      !keepFilters
+    ) {
+      const { section: _clearedSection, ...restFilters } = this.taskFilters;
+      this.taskFilters = { ...restFilters, status: "" };
+    }
+    if (!preserveHighlight) this.highlightedTaskId = null;
+    this.allowDefaultViewTab =
+      !preserveView && !switchToList && !keepFilters && customViewTabId === null;
+    if (!preserveView) {
+      this.routeExplicitView = false;
+    }
+  }
+
   private async selectProject(
     projectId: ProjectId,
     switchToList = false,
@@ -2933,30 +3175,12 @@ export class ShellWorkspaceRuntime {
   ): Promise<void> {
     if (projectId !== this.activeProjectId) {
       if (this.taskPane?.hasUnsavedChanges()) return;
-      this.cancelPendingProjectMutations();
-      this.guard.invalidateProject();
-      this.clearProjectViewTabs();
-      this.tasks = [];
-      this.activeDevSettings = null;
-      this.taskLoadError = "";
-      this.liveNotice = "";
-      this.searchPalette?.reset();
-      this.resetDevSettingsDrafts();
-      this.disposeTaskPane();
-      this.activeTaskId = null;
-      this.activeCustomViewTabId = customViewTabId;
-      this.defaultAppliedForProject = null;
-      if (
-        (this.taskFilters.status !== "" || (this.taskFilters.section ?? "") !== "") &&
-        !keepFilters
-      ) {
-        const { section: _clearedSection, ...restFilters } = this.taskFilters;
-        this.taskFilters = { ...restFilters, status: "" };
-      }
-      if (!preserveHighlight) this.highlightedTaskId = null;
-      this.allowDefaultViewTab =
-        !switchToList && !keepFilters && customViewTabId === null;
-      this.routeExplicitView = false;
+      this.resetProjectScopedState({
+        switchToList,
+        preserveHighlight,
+        keepFilters,
+        customViewTabId,
+      });
     }
     this.activeProjectId = projectId;
     if (switchToList) {
@@ -2970,6 +3194,10 @@ export class ShellWorkspaceRuntime {
     this.syncUrlState();
     this.syncRealtime();
     this.render();
+    if (this.activeWorkspaceId) {
+      this.lastRecordedRecentProjectId = projectId;
+      void this.recordUserRecentItem(this.activeWorkspaceId, "project", projectId);
+    }
     await this.loadProjectData(projectId);
   }
 
@@ -3570,6 +3798,349 @@ export class ShellWorkspaceRuntime {
             count: res.data.keyedCount,
           })
         : this.host.i18n.t("settings.saved");
+    await this.loadWorkspaceData(workspaceId);
+  }
+
+  private async refreshUserNavigation(workspaceId: WorkspaceId): Promise<void> {
+    const token = this.guard.capture("workspaceData", "workspace");
+    const [favRes, recRes] = await Promise.all([
+      listUserFavorites(workspaceId),
+      listUserRecents(workspaceId, 10),
+    ]);
+    if (
+      !this.guard.isCurrent(token) ||
+      this.activeWorkspaceId !== workspaceId
+    ) {
+      return;
+    }
+    let changed = false;
+    if (favRes.ok && Array.isArray(favRes.data?.favorites)) {
+      this.favorites = favRes.data.favorites;
+      changed = true;
+    }
+    if (recRes.ok && Array.isArray(recRes.data?.recents)) {
+      this.recents = recRes.data.recents;
+      changed = true;
+    }
+    if (changed) {
+      this.render();
+    }
+  }
+
+  private async refreshArchivedProjects(workspaceId: WorkspaceId): Promise<void> {
+    const token = this.guard.capture("workspaceData", "workspace");
+    const res = await listProjects(workspaceId, { includeArchived: true });
+    if (
+      !this.guard.isCurrent(token) ||
+      this.activeWorkspaceId !== workspaceId
+    ) {
+      return;
+    }
+    if (res.ok && Array.isArray(res.data?.projects)) {
+      this.archivedProjects = res.data.projects.filter(
+        (proj) => proj.archivedAt != null,
+      );
+      this.render();
+    }
+  }
+
+  private async recordUserRecentItem(
+    workspaceId: WorkspaceId,
+    targetType: UserFavoriteTargetType,
+    targetId: ProjectId | TaskPublicId,
+  ): Promise<void> {
+    const token = this.guard.capture("workspaceData", "workspace");
+    const res = await recordUserRecent(workspaceId, { targetType, targetId });
+    if (
+      !this.guard.isCurrent(token) ||
+      this.activeWorkspaceId !== workspaceId ||
+      !res.ok ||
+      !res.data?.recent
+    ) {
+      return;
+    }
+    const next = res.data.recent;
+    this.recents = [
+      next,
+      ...this.recents.filter(
+        (item) =>
+          !(
+            item.targetType === next.targetType &&
+            item.targetId === next.targetId
+          ),
+      ),
+    ].slice(0, 10);
+    this.render();
+  }
+
+  private async handleToggleFavorite(
+    targetType: UserFavoriteTargetType,
+    targetId: ProjectId | TaskPublicId,
+    currentlyFavorited: boolean,
+  ): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
+    if (!workspaceId) return;
+    const token = this.guard.capture("workspaceData", "workspace");
+    const res = currentlyFavorited
+      ? await removeUserFavorite(workspaceId, targetType, targetId)
+      : await addUserFavorite(workspaceId, { targetType, targetId });
+    if (
+      !this.guard.isCurrent(token) ||
+      this.activeWorkspaceId !== workspaceId ||
+      !res.ok
+    ) {
+      return;
+    }
+    await this.refreshUserNavigation(workspaceId);
+  }
+
+  private async handleOpenNavigationItem(
+    item: Pick<UserFavoriteItemDto, "targetType" | "targetId" | "projectId">,
+  ): Promise<void> {
+    if (this.taskPane?.hasUnsavedChanges()) return;
+    if (item.targetType === "project") {
+      await this.selectProject(item.projectId, true);
+      return;
+    }
+    const startWorkspaceId = this.activeWorkspaceId;
+    const selectPromise = this.selectProject(item.projectId, true, true);
+    const navToken = this.guard.capture("routeNavigation", "project");
+    const taskPaneSeqBefore = this.guard.getOpSeq("taskPane");
+    await selectPromise;
+    if (
+      !this.host.isConnected ||
+      this.activeWorkspaceId !== startWorkspaceId ||
+      this.activeProjectId !== item.projectId ||
+      !this.guard.isCurrent(navToken) ||
+      this.guard.getOpSeq("taskPane") !== taskPaneSeqBefore
+    ) {
+      return;
+    }
+    await this.openTaskPane(item.targetId as TaskPublicId);
+  }
+
+  private async handleToggleArchivedProjects(): Promise<void> {
+    this.showArchivedProjects = !this.showArchivedProjects;
+    this.render();
+    if (this.showArchivedProjects && this.activeWorkspaceId) {
+      await this.refreshArchivedProjects(this.activeWorkspaceId);
+    }
+  }
+
+  private async submitProjectGeneralUpdate(): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
+    const project = this.projects.find((p) => p.id === this.activeProjectId);
+    if (!workspaceId || !project || this.savingProjectSettings) return;
+    const token = this.guard.begin("projectSettingsSave", "authority");
+    const sourceDraft: {
+      name: string;
+      description: string;
+      color: ProjectColor | "";
+      icon: string;
+      visibility: ProjectVisibility;
+      projectStatus: ProjectHealthStatus | "";
+    } = this.projEditDirty
+      ? this.projEditDraft
+      : {
+          name: project.name,
+          description: project.description,
+          color: project.color ?? "",
+          icon: project.icon ?? "",
+          visibility: project.visibility,
+          projectStatus: project.projectStatus ?? "",
+        };
+    this.savingProjectSettings = true;
+    this.clearFeedback();
+    this.render();
+
+    const res = await updateProject(project.id, {
+      name: sourceDraft.name.trim(),
+      description: sourceDraft.description,
+      visibility: sourceDraft.visibility,
+      color: sourceDraft.color === "" ? null : sourceDraft.color,
+      icon: sourceDraft.icon.trim() === "" ? null : sourceDraft.icon.trim(),
+      projectStatus:
+        sourceDraft.projectStatus === "" ? null : sourceDraft.projectStatus,
+      expectedVersion: project.version,
+    });
+    if (
+      !this.guard.isCurrent(token) ||
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeProjectId !== project.id
+    ) {
+      return;
+    }
+    this.savingProjectSettings = false;
+    if (!res.ok) {
+      this.projectSettingsError = translateApiError(
+        this.host.i18n,
+        res.messageKey,
+      );
+      this.render();
+      return;
+    }
+    this.guard.bumpOp("projectData");
+    this.projEditDirty = false;
+    this.projectSettingsNotice = this.host.i18n.t(
+      "settings.projectGeneralSaved",
+    );
+    await this.loadWorkspaceData(workspaceId);
+  }
+
+  private async handleCloneActiveProject(): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
+    const project = this.projects.find((p) => p.id === this.activeProjectId);
+    if (!workspaceId || !project || this.savingProjectSettings) return;
+    const token = this.guard.begin("projectSettingsSave", "workspaceAuthority");
+    this.savingProjectSettings = true;
+    this.clearFeedback();
+    this.render();
+
+    const res = await cloneProject(project.id, {
+      includeSections: true,
+      includeViewTabs: true,
+      includeTasks: this.cloneIncludeTasks,
+    });
+    if (
+      !this.guard.isCurrent(token) ||
+      this.activeWorkspaceId !== workspaceId
+    ) {
+      return;
+    }
+    this.savingProjectSettings = false;
+    if (!res.ok) {
+      this.projectSettingsError = translateApiError(
+        this.host.i18n,
+        res.messageKey,
+      );
+      this.render();
+      return;
+    }
+    this.guard.bumpOp("workspaceData");
+    const hasUnsavedTaskDraft = this.taskPane?.hasUnsavedChanges() ?? false;
+    if (!hasUnsavedTaskDraft) {
+      this.resetProjectScopedState({ preserveView: true });
+      this.activeProjectId = res.data.project.id;
+    }
+    this.projectSettingsNotice = this.host.i18n.t("settings.projectCloned");
+    await this.loadWorkspaceData(workspaceId);
+  }
+
+  private async handleArchiveActiveProject(): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
+    const project = this.projects.find((p) => p.id === this.activeProjectId);
+    if (
+      !workspaceId ||
+      !project ||
+      this.savingProjectSettings ||
+      this.taskPane?.hasUnsavedChanges()
+    ) {
+      return;
+    }
+    const token = this.guard.begin("projectSettingsSave", "authority");
+    this.savingProjectSettings = true;
+    this.clearFeedback();
+    this.render();
+
+    const res = await archiveProject(project.id, {
+      expectedVersion: project.version,
+    });
+    if (
+      !this.guard.isCurrent(token) ||
+      this.activeWorkspaceId !== workspaceId
+    ) {
+      return;
+    }
+    this.savingProjectSettings = false;
+    if (!res.ok) {
+      this.projectSettingsError = translateApiError(
+        this.host.i18n,
+        res.messageKey,
+      );
+      this.render();
+      return;
+    }
+    this.guard.bumpOp("workspaceData");
+    this.resetProjectScopedState({ preserveView: true });
+    this.projects = this.projects.filter((p) => p.id !== project.id);
+    this.activeProjectId = this.projects[0]?.id ?? null;
+    this.projectSettingsNotice = this.host.i18n.t("settings.projectArchived");
+    await this.loadWorkspaceData(workspaceId);
+  }
+
+  private async handleRestoreProject(projectId: ProjectId): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
+    if (!workspaceId || this.savingProjectSettings) return;
+    const token = this.guard.begin("projectSettingsSave", "workspaceAuthority");
+    this.savingProjectSettings = true;
+    this.clearFeedback();
+    this.render();
+
+    const res = await restoreProject(projectId);
+    if (
+      !this.guard.isCurrent(token) ||
+      this.activeWorkspaceId !== workspaceId
+    ) {
+      return;
+    }
+    this.savingProjectSettings = false;
+    if (!res.ok) {
+      this.projectSettingsError = translateApiError(
+        this.host.i18n,
+        res.messageKey,
+      );
+      this.render();
+      return;
+    }
+    this.guard.bumpOp("workspaceData");
+    const hasUnsavedTaskDraft = this.taskPane?.hasUnsavedChanges() ?? false;
+    if (!hasUnsavedTaskDraft) {
+      this.resetProjectScopedState({ preserveView: true });
+      this.activeProjectId = res.data.project.id;
+    }
+    this.projectSettingsNotice = this.host.i18n.t("settings.projectRestored");
+    await this.loadWorkspaceData(workspaceId);
+  }
+
+  private async handleDeleteActiveProject(): Promise<void> {
+    const workspaceId = this.activeWorkspaceId;
+    const project = this.projects.find((p) => p.id === this.activeProjectId);
+    if (
+      !workspaceId ||
+      !project ||
+      this.savingProjectSettings ||
+      this.taskPane?.hasUnsavedChanges()
+    ) {
+      return;
+    }
+    const token = this.guard.begin("projectSettingsSave", "authority");
+    this.savingProjectSettings = true;
+    this.clearFeedback();
+    this.render();
+
+    const res = await deleteProject(project.id, {
+      expectedVersion: project.version,
+    });
+    if (
+      !this.guard.isCurrent(token) ||
+      this.activeWorkspaceId !== workspaceId
+    ) {
+      return;
+    }
+    this.savingProjectSettings = false;
+    if (!res.ok) {
+      this.projectSettingsError = translateApiError(
+        this.host.i18n,
+        res.messageKey,
+      );
+      this.render();
+      return;
+    }
+    this.guard.bumpOp("workspaceData");
+    this.resetProjectScopedState({ preserveView: true });
+    this.projects = this.projects.filter((p) => p.id !== project.id);
+    this.activeProjectId = this.projects[0]?.id ?? null;
+    this.projectSettingsNotice = this.host.i18n.t("settings.projectDeleted");
     await this.loadWorkspaceData(workspaceId);
   }
 

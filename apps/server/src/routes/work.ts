@@ -2,6 +2,7 @@ import type { Hono, MiddlewareHandler } from "hono";
 import type { createWorkUseCases } from "@prood/application";
 import type {
   BulkTaskEditRequest,
+  CloneProjectRequest,
   CopyTaskRequest,
   CreateProjectRequest,
   CreateProjectSectionRequest,
@@ -11,14 +12,18 @@ import type {
   DeleteProjectStatusRequest,
   EnableDevProjectRequest,
   MoveTaskRequest,
+  ProjectLifecycleRequest,
+  RecordUserRecentRequest,
   ReorderProjectSectionRequest,
   ReorderTaskRequest,
   StartTaskRequest,
   UpdateDevProjectSettingsRequest,
+  UpdateProjectRequest,
   UpdateProjectSectionRequest,
   UpdateProjectStatusRequest,
   UpdateTaskRequest,
   UpdateWorkspaceSettingsRequest,
+  UpsertUserFavoriteRequest,
 } from "@prood/contracts";
 import {
   isValidEntityId,
@@ -116,6 +121,18 @@ export function registerWorkRoutes(
       if (!isValidEntityId("wks", workspaceId)) {
         return c.json(errorBody("FORBIDDEN", "error.forbidden"), 403);
       }
+      const includeArchivedRaw = c.req.query("includeArchived");
+      const includeDeletedRaw = c.req.query("includeDeleted");
+      if (
+        (includeArchivedRaw !== undefined &&
+          includeArchivedRaw !== "true" &&
+          includeArchivedRaw !== "false") ||
+        (includeDeletedRaw !== undefined &&
+          includeDeletedRaw !== "true" &&
+          includeDeletedRaw !== "false")
+      ) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
       const actorResult = await resolveActorOrRespond(c, c.get("session"));
       if (!actorResult.ok) {
         return actorResult.response;
@@ -123,6 +140,10 @@ export function registerWorkRoutes(
       const result = await workUseCases!.listProjects(
         actorResult.actor,
         workspaceId,
+        {
+          includeArchived: includeArchivedRaw === "true",
+          includeDeleted: includeDeletedRaw === "true",
+        },
       );
       return sendWorkResult(c, result);
     },
@@ -1048,6 +1069,285 @@ export function registerWorkRoutes(
         actorResult.actor,
         projectId,
         sectionId,
+        body,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  // Stage 5A PR 34 — Project lifecycle & user favorites/recents --------------
+
+  app.patch(
+    "/api/v1/projects/:projectId",
+    requireSessionWithCore,
+    async (c) => {
+      const projectId = c.req.param("projectId");
+      if (!isValidEntityId("prj", projectId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseJsonBody<
+        UpdateProjectRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.updateProject(
+        actorResult.actor,
+        projectId,
+        body,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/projects/:projectId/archive",
+    requireSessionWithCore,
+    async (c) => {
+      const projectId = c.req.param("projectId");
+      if (!isValidEntityId("prj", projectId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseOptionalJsonBody<
+        ProjectLifecycleRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.archiveProject(
+        actorResult.actor,
+        projectId,
+        Object.keys(body).length > 0 ? body : undefined,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/projects/:projectId/restore",
+    requireSessionWithCore,
+    async (c) => {
+      const projectId = c.req.param("projectId");
+      if (!isValidEntityId("prj", projectId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseOptionalJsonBody<
+        ProjectLifecycleRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.restoreProject(
+        actorResult.actor,
+        projectId,
+        Object.keys(body).length > 0 ? body : undefined,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.delete(
+    "/api/v1/projects/:projectId",
+    requireSessionWithCore,
+    async (c) => {
+      const projectId = c.req.param("projectId");
+      if (!isValidEntityId("prj", projectId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseOptionalJsonBody<
+        ProjectLifecycleRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const queryVersion = c.req.query("expectedVersion");
+      if (queryVersion !== undefined && queryVersion !== "") {
+        const parsedVersion = Number(queryVersion);
+        if (!Number.isSafeInteger(parsedVersion) || parsedVersion < 1) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        if (
+          body.expectedVersion !== undefined &&
+          body.expectedVersion !== parsedVersion
+        ) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        body.expectedVersion = parsedVersion;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.deleteProject(
+        actorResult.actor,
+        projectId,
+        Object.keys(body).length > 0 ? body : undefined,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/projects/:projectId/clone",
+    requireSessionWithCore,
+    async (c) => {
+      const projectId = c.req.param("projectId");
+      if (!isValidEntityId("prj", projectId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseOptionalJsonBody<
+        CloneProjectRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.cloneProject(
+        actorResult.actor,
+        projectId,
+        Object.keys(body).length > 0 ? body : undefined,
+      );
+      return sendWorkResult(c, result, 201);
+    },
+  );
+
+  app.get(
+    "/api/v1/workspaces/:workspaceId/me/favorites",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      if (!isValidEntityId("wks", workspaceId)) {
+        return c.json(errorBody("FORBIDDEN", "error.forbidden"), 403);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.listUserFavorites(
+        actorResult.actor,
+        workspaceId,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.put(
+    "/api/v1/workspaces/:workspaceId/me/favorites",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      if (!isValidEntityId("wks", workspaceId)) {
+        return c.json(errorBody("FORBIDDEN", "error.forbidden"), 403);
+      }
+      const body = await parseJsonBody<
+        UpsertUserFavoriteRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.addUserFavorite(
+        actorResult.actor,
+        workspaceId,
+        body,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.delete(
+    "/api/v1/workspaces/:workspaceId/me/favorites/:targetType/:targetId",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      const targetType = c.req.param("targetType");
+      const targetId = c.req.param("targetId");
+      if (!isValidEntityId("wks", workspaceId)) {
+        return c.json(errorBody("FORBIDDEN", "error.forbidden"), 403);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.removeUserFavorite(
+        actorResult.actor,
+        workspaceId,
+        targetType,
+        targetId,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.get(
+    "/api/v1/workspaces/:workspaceId/me/recents",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      if (!isValidEntityId("wks", workspaceId)) {
+        return c.json(errorBody("FORBIDDEN", "error.forbidden"), 403);
+      }
+      const limitRaw = c.req.query("limit");
+      let limit: number | undefined;
+      if (limitRaw !== undefined && limitRaw !== "") {
+        const parsed = Number(limitRaw);
+        if (!Number.isFinite(parsed) || parsed < 1) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        limit = parsed;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.listUserRecents(
+        actorResult.actor,
+        workspaceId,
+        limit !== undefined ? { limit } : undefined,
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/workspaces/:workspaceId/me/recents",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      if (!isValidEntityId("wks", workspaceId)) {
+        return c.json(errorBody("FORBIDDEN", "error.forbidden"), 403);
+      }
+      const body = await parseJsonBody<
+        RecordUserRecentRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.recordUserRecent(
+        actorResult.actor,
+        workspaceId,
         body,
       );
       return sendWorkResult(c, result);

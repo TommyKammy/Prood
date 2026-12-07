@@ -54,6 +54,12 @@ function makeProject(myRole: ProjectDto["myRole"] = "member"): ProjectDto {
     visibility: "workspace",
     name: "Inbox Redesign",
     description: "",
+    color: null,
+    icon: null,
+    projectStatus: null,
+    archivedAt: null,
+    deletedAt: null,
+    version: 1,
     statuses: [
       { id: STS_TODO, projectId: PRJ_ID, name: "Todo", category: "todo", position: 10 },
       { id: STS_DONE, projectId: PRJ_ID, name: "Done", category: "done", position: 20 },

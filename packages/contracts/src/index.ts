@@ -12,6 +12,8 @@ import type {
   NoteId,
   OutboxId,
   PasswordResetTokenId,
+  ProjectColor,
+  ProjectHealthStatus,
   ProjectId,
   ProjectKind,
   ProjectRole,
@@ -26,6 +28,7 @@ import type {
   TaskKind,
   TaskApprovalStatus,
   TaskPublicId,
+  UserFavoriteTargetType,
   UserId,
   WorkspaceId,
   WorkspaceRole,
@@ -69,8 +72,11 @@ export * from "./workbench-ui.js";
 
 export type {
   BulkTaskAction,
+  ProjectColor,
+  ProjectHealthStatus,
   TaskCompletionFilter,
   TaskDueBucket,
+  UserFavoriteTargetType,
 } from "@prood/domain";
 
 export type DbDriverKind = "postgres" | "sqlite";
@@ -415,6 +421,12 @@ export interface ProjectDto {
   visibility: ProjectVisibility;
   name: string;
   description: string;
+  color: ProjectColor | null;
+  icon: string | null;
+  projectStatus: ProjectHealthStatus | null;
+  archivedAt: string | null;
+  deletedAt: string | null;
+  version: number;
   statuses: ProjectStatusDto[];
   devSettings: DevProjectSettingsDto | null;
   myRole?: ProjectRole;
@@ -481,6 +493,100 @@ export interface CreateProjectRequest {
   description?: string;
   kind?: ProjectKind;
   visibility?: ProjectVisibility;
+  color?: ProjectColor | null;
+  icon?: string | null;
+  projectStatus?: ProjectHealthStatus | null;
+}
+
+export interface UpdateProjectRequest {
+  name?: string;
+  description?: string;
+  visibility?: ProjectVisibility;
+  color?: ProjectColor | null;
+  icon?: string | null;
+  projectStatus?: ProjectHealthStatus | null;
+  expectedVersion?: number;
+}
+
+export interface ProjectLifecycleRequest {
+  expectedVersion?: number;
+}
+
+export interface CloneProjectRequest {
+  name?: string;
+  description?: string;
+  visibility?: ProjectVisibility;
+  includeSections?: boolean;
+  includeTasks?: boolean;
+  includeViewTabs?: boolean;
+}
+
+export interface DeleteProjectResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  deletedProjectId: ProjectId;
+  deletedAt: string;
+}
+
+export interface UserFavoriteItemDto {
+  targetType: UserFavoriteTargetType;
+  targetId: ProjectId | TaskPublicId;
+  projectId: ProjectId;
+  title: string;
+  color: ProjectColor | null;
+  icon: string | null;
+  projectStatus: ProjectHealthStatus | null;
+  issueKey: string | null;
+  position: number;
+  createdAt: string;
+}
+
+export interface UserFavoriteListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  workspaceId: WorkspaceId;
+  favorites: UserFavoriteItemDto[];
+}
+
+export interface UpsertUserFavoriteRequest {
+  targetType: UserFavoriteTargetType;
+  targetId: ProjectId | TaskPublicId;
+}
+
+export interface UserFavoriteResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  favorite: UserFavoriteItemDto;
+}
+
+export interface DeleteUserFavoriteResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  removed: boolean;
+}
+
+export interface UserRecentItemDto {
+  targetType: UserFavoriteTargetType;
+  targetId: ProjectId | TaskPublicId;
+  projectId: ProjectId;
+  title: string;
+  color: ProjectColor | null;
+  icon: string | null;
+  projectStatus: ProjectHealthStatus | null;
+  issueKey: string | null;
+  lastOpenedAt: string;
+}
+
+export interface UserRecentListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  workspaceId: WorkspaceId;
+  recents: UserRecentItemDto[];
+}
+
+export interface RecordUserRecentRequest {
+  targetType: UserFavoriteTargetType;
+  targetId: ProjectId | TaskPublicId;
+}
+
+export interface UserRecentResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  recent: UserRecentItemDto;
 }
 
 export interface TaskDto {
@@ -762,6 +868,10 @@ export type RealtimeChangeKind =
   | "task.deleted"
   | "task.removed"
   | "project.created"
+  | "project.updated"
+  | "project.archived"
+  | "project.restored"
+  | "project.deleted"
   | "project.dev_enabled"
   | "project.dev_settings.updated"
   | "project.status.created"

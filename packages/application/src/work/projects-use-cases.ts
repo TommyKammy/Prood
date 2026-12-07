@@ -1,22 +1,44 @@
 import {
   CONTRACT_VERSION,
+  type CloneProjectRequest,
   type CreateProjectRequest,
+  type DeleteProjectResponse,
+  type ProjectLifecycleRequest,
   type ProjectListResponse,
   type ProjectResponse,
+  type ProjectViewTabFilterDto,
+  type UpdateProjectRequest,
 } from "@prood/contracts";
 import {
+  canManageProject,
   canReadProject,
+  computeNextCronFireAt,
+  DEFAULT_WORKSPACE_TIMEZONE,
+  isProjectColor,
+  isProjectHealthStatus,
   isValidEntityId,
+  isValidProjectIcon,
   isValidProjectKind,
   isValidProjectVisibility,
+  MAX_CLONE_PROJECT_TASKS,
+  MAX_PROJECT_DESCRIPTION_LENGTH,
+  MAX_PROJECT_NAME_LENGTH,
   type AuditActorContext,
   type EventChannel,
+  type ProjectColor,
+  type ProjectHealthStatus,
   type ProjectId,
   type ProjectRole,
-  type StatusCategory,
+  type SectionId,
+  type StatusId,
+  type TaskPublicId,
   type WorkspaceId,
 } from "@prood/domain";
-import type { ProjectRecord, ProjectStatusRecord } from "../persistence.js";
+import type {
+  ProjectRecord,
+  ProjectStatusRecord,
+  TaskRecord,
+} from "../persistence.js";
 import { resolveActorProjectRole } from "../work-helpers.js";
 import {
   fail,
@@ -26,6 +48,146 @@ import {
   type WorkRuntime,
   type WorkUseCaseResult,
 } from "./shared.js";
+
+const CREATE_PROJECT_KEYS = new Set([
+  "name",
+  "description",
+  "kind",
+  "visibility",
+  "color",
+  "icon",
+  "projectStatus",
+]);
+
+const UPDATE_PROJECT_KEYS = new Set([
+  "name",
+  "description",
+  "visibility",
+  "color",
+  "icon",
+  "projectStatus",
+  "expectedVersion",
+]);
+
+const LIFECYCLE_PROJECT_KEYS = new Set(["expectedVersion"]);
+
+const CLONE_PROJECT_KEYS = new Set([
+  "name",
+  "description",
+  "visibility",
+  "includeSections",
+  "includeTasks",
+  "includeViewTabs",
+]);
+
+function hasUnknownKeys(
+  obj: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+): boolean {
+  return Object.keys(obj).some((key) => !allowed.has(key));
+}
+
+function parseOptionalExpectedVersion(
+  value: unknown,
+): { ok: true; value: number | undefined } | { ok: false } {
+  if (value === undefined) {
+    return { ok: true, value: undefined };
+  }
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+    return { ok: false };
+  }
+  return { ok: true, value };
+}
+
+function parseOptionalNullableColor(
+  value: unknown,
+): { ok: true; value: ProjectColor | null | undefined } | { ok: false } {
+  if (value === undefined) return { ok: true, value: undefined };
+  if (value === null) return { ok: true, value: null };
+  if (isProjectColor(value)) return { ok: true, value };
+  return { ok: false };
+}
+
+function parseOptionalNullableIcon(
+  value: unknown,
+): { ok: true; value: string | null | undefined } | { ok: false } {
+  if (value === undefined) return { ok: true, value: undefined };
+  if (value === null) return { ok: true, value: null };
+  if (typeof value !== "string") return { ok: false };
+  const trimmed = value.trim();
+  if (!trimmed) return { ok: true, value: null };
+  return isValidProjectIcon(trimmed)
+    ? { ok: true, value: trimmed }
+    : { ok: false };
+}
+
+function parseOptionalNullableProjectStatus(
+  value: unknown,
+): { ok: true; value: ProjectHealthStatus | null | undefined } | { ok: false } {
+  if (value === undefined) return { ok: true, value: undefined };
+  if (value === null) return { ok: true, value: null };
+  if (isProjectHealthStatus(value)) return { ok: true, value };
+  return { ok: false };
+}
+
+function topologicallyOrderCloneTasks(tasks: readonly TaskRecord[]): TaskRecord[] {
+  const byId = new Map<TaskPublicId, TaskRecord>(tasks.map((t) => [t.id, t]));
+  const ordered: TaskRecord[] = [];
+  const visiting = new Set<TaskPublicId>();
+  const visited = new Set<TaskPublicId>();
+
+  const visit = (task: TaskRecord) => {
+    if (visited.has(task.id) || visiting.has(task.id)) return;
+    visiting.add(task.id);
+    if (task.parentTaskId) {
+      const parent = byId.get(task.parentTaskId);
+      if (parent) {
+        visit(parent);
+      }
+    }
+    visiting.delete(task.id);
+    visited.add(task.id);
+    ordered.push(task);
+  };
+
+  for (const task of tasks) {
+    visit(task);
+  }
+  return ordered;
+}
+
+function remapClonedViewTabFilters(
+  filters: ProjectViewTabFilterDto,
+  statusMap: ReadonlyMap<StatusId, StatusId>,
+  sectionMap: ReadonlyMap<SectionId, SectionId>,
+): ProjectViewTabFilterDto {
+  const next: ProjectViewTabFilterDto = { ...filters };
+  if (filters.status) {
+    const mapped = filters.status
+      .map((entry) =>
+        isValidEntityId("sts", entry) ? statusMap.get(entry) : entry,
+      )
+      .filter((entry): entry is string => typeof entry === "string");
+    if (mapped.length > 0) {
+      next.status = mapped;
+    } else {
+      delete next.status;
+    }
+  }
+  if (filters.section) {
+    const mapped = filters.section
+      .map((entry) =>
+        isValidEntityId("sec", entry) ? sectionMap.get(entry) : entry,
+      )
+      .filter((entry): entry is string => typeof entry === "string");
+    if (mapped.length > 0) {
+      next.section = mapped;
+    } else {
+      delete next.section;
+    }
+  }
+  return next;
+}
 
 export function createProjectUseCases(runtime: WorkRuntime) {
   const {
@@ -72,11 +234,11 @@ export function createProjectUseCases(runtime: WorkRuntime) {
       workspaceId: WorkspaceId,
       input: CreateProjectRequest,
     ): Promise<WorkUseCaseResult<ProjectResponse>> {
-      if (!isPlainObject(input)) {
+      if (!isPlainObject(input) || hasUnknownKeys(input, CREATE_PROJECT_KEYS)) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const name = typeof input.name === "string" ? input.name.trim() : "";
-      if (!name) {
+      if (!name || name.length > MAX_PROJECT_NAME_LENGTH) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const kind = input.kind ?? "general";
@@ -92,6 +254,17 @@ export function createProjectUseCases(runtime: WorkRuntime) {
       }
       const description =
         typeof input.description === "string" ? input.description.trim() : "";
+      if (description.length > MAX_PROJECT_DESCRIPTION_LENGTH) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const colorParsed = parseOptionalNullableColor(input.color);
+      const iconParsed = parseOptionalNullableIcon(input.icon);
+      const statusParsed = parseOptionalNullableProjectStatus(
+        input.projectStatus,
+      );
+      if (!colorParsed.ok || !iconParsed.ok || !statusParsed.ok) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
 
       return trackedUow.run(async (repos) => {
         const workspace = await repos.workspaces.findById(workspaceId);
@@ -125,6 +298,15 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           visibility,
           name,
           description,
+          ...(colorParsed.value !== undefined
+            ? { color: colorParsed.value }
+            : {}),
+          ...(iconParsed.value !== undefined
+            ? { icon: iconParsed.value }
+            : {}),
+          ...(statusParsed.value !== undefined
+            ? { projectStatus: statusParsed.value }
+            : {}),
           createdAt: nowIso,
         });
 
@@ -187,6 +369,7 @@ export function createProjectUseCases(runtime: WorkRuntime) {
     async listProjects(
       actor: AuditActorContext,
       workspaceId: WorkspaceId,
+      options?: { includeArchived?: boolean; includeDeleted?: boolean },
     ): Promise<WorkUseCaseResult<ProjectListResponse>> {
       return trackedUow.run(async (repos) => {
         const wsMembership = actor.userId
@@ -208,13 +391,20 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
-        const allProjects = await repos.projects.listByWorkspace(workspaceId);
+        const allProjects = await repos.projects.listByWorkspace(workspaceId, {
+          includeArchived: options?.includeArchived === true,
+          includeDeleted: options?.includeDeleted === true,
+        });
         const visibleProjects: Array<{ project: ProjectRecord; role: ProjectRole }> = [];
         for (const project of allProjects) {
           const role = await resolveActorProjectRole(repos, actor.userId, project);
-          if (canReadProject(role) && role !== null) {
-            visibleProjects.push({ project, role });
+          if (!canReadProject(role) || role === null) {
+            continue;
           }
+          if (project.deletedAt !== null && !canManageProject(role)) {
+            continue;
+          }
+          visibleProjects.push({ project, role });
         }
 
         const visible = await buildVisibleProjectDtosInTx(repos, visibleProjects);
@@ -334,6 +524,874 @@ export function createProjectUseCases(runtime: WorkRuntime) {
               ns ? toDevProjectSettingsDto(ns, prefixes) : null,
               role,
             ),
+          },
+        };
+      });
+    },
+
+    async updateProject(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      input: UpdateProjectRequest,
+    ): Promise<WorkUseCaseResult<ProjectResponse>> {
+      if (!isValidEntityId("prj", projectId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (!isPlainObject(input) || hasUnknownKeys(input, UPDATE_PROJECT_KEYS)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const expectedVersionParsed = parseOptionalExpectedVersion(
+        input.expectedVersion,
+      );
+      if (!expectedVersionParsed.ok) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const hasMutationField =
+        input.name !== undefined ||
+        input.description !== undefined ||
+        input.visibility !== undefined ||
+        input.color !== undefined ||
+        input.icon !== undefined ||
+        input.projectStatus !== undefined;
+      if (!hasMutationField) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      let nextName: string | undefined;
+      if (input.name !== undefined) {
+        if (typeof input.name !== "string") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        nextName = input.name.trim();
+        if (!nextName || nextName.length > MAX_PROJECT_NAME_LENGTH) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+      let nextDescription: string | undefined;
+      if (input.description !== undefined) {
+        if (typeof input.description !== "string") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        nextDescription = input.description.trim();
+        if (nextDescription.length > MAX_PROJECT_DESCRIPTION_LENGTH) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+      let nextVisibility: ProjectRecord["visibility"] | undefined;
+      if (input.visibility !== undefined) {
+        if (
+          typeof input.visibility !== "string" ||
+          !isValidProjectVisibility(input.visibility)
+        ) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        nextVisibility = input.visibility;
+      }
+      const colorParsed = parseOptionalNullableColor(input.color);
+      const iconParsed = parseOptionalNullableIcon(input.icon);
+      const statusParsed = parseOptionalNullableProjectStatus(
+        input.projectStatus,
+      );
+      if (!colorParsed.ok || !iconParsed.ok || !statusParsed.ok) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      return trackedUow.run(async (repos) => {
+        const project = await repos.projects.findByIdIncludingLifecycle(
+          projectId,
+          true,
+        );
+        if (!project) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        if (!canReadProject(role) || role === null) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            eventType: "project.update.denied",
+            action: "project.update",
+            outcome: "denied",
+            actor,
+            targetType: "project",
+            targetId: project.id,
+            reasonCode: "FORBIDDEN",
+            payload: { projectId: project.id },
+          });
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (!canManageProject(role)) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            eventType: "project.update.denied",
+            action: "project.update",
+            outcome: "denied",
+            actor,
+            targetType: "project",
+            targetId: project.id,
+            reasonCode: "FORBIDDEN",
+            payload: { projectId: project.id },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        if (project.deletedAt !== null) {
+          return fail(409, "CONFLICT", "error.projectDeleted");
+        }
+        if (project.archivedAt !== null) {
+          return fail(409, "CONFLICT", "error.projectArchived");
+        }
+        if (
+          expectedVersionParsed.value !== undefined &&
+          project.version !== expectedVersionParsed.value
+        ) {
+          return fail(409, "VERSION_CONFLICT", "error.conflict", {
+            currentVersion: project.version,
+          });
+        }
+
+        const nowIso = deps.clock.now().toISOString();
+        const updated = await repos.projects.update(project.id, {
+          ...(nextName !== undefined ? { name: nextName } : {}),
+          ...(nextDescription !== undefined
+            ? { description: nextDescription }
+            : {}),
+          ...(nextVisibility !== undefined
+            ? { visibility: nextVisibility }
+            : {}),
+          ...(colorParsed.value !== undefined
+            ? { color: colorParsed.value }
+            : {}),
+          ...(iconParsed.value !== undefined ? { icon: iconParsed.value } : {}),
+          ...(statusParsed.value !== undefined
+            ? { projectStatus: statusParsed.value }
+            : {}),
+          updatedAt: nowIso,
+        });
+        if (!updated) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        const changes: string[] = [];
+        if (nextName !== undefined && nextName !== project.name) changes.push("name");
+        if (
+          nextDescription !== undefined &&
+          nextDescription !== project.description
+        ) {
+          changes.push("description");
+        }
+        if (
+          nextVisibility !== undefined &&
+          nextVisibility !== project.visibility
+        ) {
+          changes.push("visibility");
+        }
+        if (colorParsed.value !== undefined && colorParsed.value !== project.color) {
+          changes.push("color");
+        }
+        if (iconParsed.value !== undefined && iconParsed.value !== project.icon) {
+          changes.push("icon");
+        }
+        if (
+          statusParsed.value !== undefined &&
+          statusParsed.value !== project.projectStatus
+        ) {
+          changes.push("projectStatus");
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: updated.workspaceId,
+          projectId: updated.id,
+          eventType: "project.updated",
+          action: "project.update",
+          outcome: "succeeded",
+          actor,
+          targetType: "project",
+          targetId: updated.id,
+          reasonCode: null,
+          payload: {
+            projectId: updated.id,
+            changes,
+            version: updated.version,
+            visibility: updated.visibility,
+            color: updated.color,
+            icon: updated.icon,
+            projectStatus: updated.projectStatus,
+          },
+        });
+
+        const statuses = await repos.statuses.listByProject(updated.id);
+        const ns = await repos.issueKeys.findNamespaceByProjectId(updated.id);
+        const prefixes = ns
+          ? await repos.issueKeys.listPrefixesByNamespace(ns.id)
+          : [];
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            project: toProjectDto(
+              updated,
+              statuses,
+              ns ? toDevProjectSettingsDto(ns, prefixes) : null,
+              role,
+            ),
+          },
+        };
+      });
+    },
+
+    async archiveProject(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      input?: ProjectLifecycleRequest,
+    ): Promise<WorkUseCaseResult<ProjectResponse>> {
+      if (!isValidEntityId("prj", projectId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        input !== undefined &&
+        (!isPlainObject(input) || hasUnknownKeys(input, LIFECYCLE_PROJECT_KEYS))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const expectedVersionParsed = parseOptionalExpectedVersion(
+        input?.expectedVersion,
+      );
+      if (!expectedVersionParsed.ok) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      return trackedUow.run(async (repos) => {
+        const project = await repos.projects.findByIdIncludingLifecycle(
+          projectId,
+          true,
+        );
+        if (!project) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        if (!canReadProject(role) || role === null) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            eventType: "project.archive.denied",
+            action: "project.archive",
+            outcome: "denied",
+            actor,
+            targetType: "project",
+            targetId: project.id,
+            reasonCode: "FORBIDDEN",
+            payload: { projectId: project.id },
+          });
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (!canManageProject(role)) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            eventType: "project.archive.denied",
+            action: "project.archive",
+            outcome: "denied",
+            actor,
+            targetType: "project",
+            targetId: project.id,
+            reasonCode: "FORBIDDEN",
+            payload: { projectId: project.id },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        if (project.deletedAt !== null) {
+          return fail(409, "CONFLICT", "error.projectDeleted");
+        }
+        if (
+          expectedVersionParsed.value !== undefined &&
+          project.version !== expectedVersionParsed.value
+        ) {
+          return fail(409, "VERSION_CONFLICT", "error.conflict", {
+            currentVersion: project.version,
+          });
+        }
+
+        let target = project;
+        if (project.archivedAt === null) {
+          const nowIso = deps.clock.now().toISOString();
+          const updated = await repos.projects.update(project.id, {
+            archivedAt: nowIso,
+            updatedAt: nowIso,
+          });
+          if (!updated) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          target = updated;
+          await appendOutbox(repos, {
+            workspaceId: updated.workspaceId,
+            projectId: updated.id,
+            eventType: "project.archived",
+            action: "project.archive",
+            outcome: "succeeded",
+            actor,
+            targetType: "project",
+            targetId: updated.id,
+            reasonCode: null,
+            payload: {
+              projectId: updated.id,
+              archivedAt: updated.archivedAt,
+              version: updated.version,
+            },
+          });
+        }
+
+        const statuses = await repos.statuses.listByProject(target.id);
+        const ns = await repos.issueKeys.findNamespaceByProjectId(target.id);
+        const prefixes = ns
+          ? await repos.issueKeys.listPrefixesByNamespace(ns.id)
+          : [];
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            project: toProjectDto(
+              target,
+              statuses,
+              ns ? toDevProjectSettingsDto(ns, prefixes) : null,
+              role,
+            ),
+          },
+        };
+      });
+    },
+
+    async restoreProject(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      input?: ProjectLifecycleRequest,
+    ): Promise<WorkUseCaseResult<ProjectResponse>> {
+      if (!isValidEntityId("prj", projectId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        input !== undefined &&
+        (!isPlainObject(input) || hasUnknownKeys(input, LIFECYCLE_PROJECT_KEYS))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const expectedVersionParsed = parseOptionalExpectedVersion(
+        input?.expectedVersion,
+      );
+      if (!expectedVersionParsed.ok) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      return trackedUow.run(async (repos) => {
+        const project = await repos.projects.findByIdIncludingLifecycle(
+          projectId,
+          true,
+        );
+        if (!project) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        if (!canReadProject(role) || role === null) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            eventType: "project.restore.denied",
+            action: "project.restore",
+            outcome: "denied",
+            actor,
+            targetType: "project",
+            targetId: project.id,
+            reasonCode: "FORBIDDEN",
+            payload: { projectId: project.id },
+          });
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (!canManageProject(role)) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            eventType: "project.restore.denied",
+            action: "project.restore",
+            outcome: "denied",
+            actor,
+            targetType: "project",
+            targetId: project.id,
+            reasonCode: "FORBIDDEN",
+            payload: { projectId: project.id },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        if (
+          expectedVersionParsed.value !== undefined &&
+          project.version !== expectedVersionParsed.value
+        ) {
+          return fail(409, "VERSION_CONFLICT", "error.conflict", {
+            currentVersion: project.version,
+          });
+        }
+
+        let target = project;
+        if (project.archivedAt !== null || project.deletedAt !== null) {
+          const nowIso = deps.clock.now().toISOString();
+          const updated = await repos.projects.update(project.id, {
+            archivedAt: null,
+            deletedAt: null,
+            updatedAt: nowIso,
+          });
+          if (!updated) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          target = updated;
+          // Resume any enabled scheduled jobs whose nextRunAt was cleared to null
+          // by worker ticks while the project was archived or logically deleted.
+          const projectJobs = await repos.schedules.listByProject(updated.id);
+          const pausedEnabledJobs = projectJobs.filter(
+            (job) => job.enabled && (job.nextRunAt === null || job.nextRunAt <= nowIso),
+          );
+          if (pausedEnabledJobs.length > 0) {
+            const wsSettings = await repos.workspaceSettings.findByWorkspaceId(
+              updated.workspaceId,
+            );
+            const timeZone = wsSettings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
+            const nowDate = deps.clock.now();
+            for (const job of pausedEnabledJobs) {
+              const nextRunDate = computeNextCronFireAt(
+                job.cronExpr,
+                nowDate,
+                timeZone,
+              );
+              if (nextRunDate) {
+                await repos.schedules.updateWithVersion({
+                  id: job.id,
+                  expectedVersion: job.version,
+                  nextRunAt: nextRunDate.toISOString(),
+                  updatedAt: nowIso,
+                });
+              }
+            }
+          }
+          await appendOutbox(repos, {
+            workspaceId: updated.workspaceId,
+            projectId: updated.id,
+            eventType: "project.restored",
+            action: "project.restore",
+            outcome: "succeeded",
+            actor,
+            targetType: "project",
+            targetId: updated.id,
+            reasonCode: null,
+            payload: {
+              projectId: updated.id,
+              version: updated.version,
+            },
+          });
+        }
+
+        const statuses = await repos.statuses.listByProject(target.id);
+        const ns = await repos.issueKeys.findNamespaceByProjectId(target.id);
+        const prefixes = ns
+          ? await repos.issueKeys.listPrefixesByNamespace(ns.id)
+          : [];
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            project: toProjectDto(
+              target,
+              statuses,
+              ns ? toDevProjectSettingsDto(ns, prefixes) : null,
+              role,
+            ),
+          },
+        };
+      });
+    },
+
+    async deleteProject(
+      actor: AuditActorContext,
+      projectId: ProjectId,
+      input?: ProjectLifecycleRequest,
+    ): Promise<WorkUseCaseResult<DeleteProjectResponse>> {
+      if (!isValidEntityId("prj", projectId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        input !== undefined &&
+        (!isPlainObject(input) || hasUnknownKeys(input, LIFECYCLE_PROJECT_KEYS))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const expectedVersionParsed = parseOptionalExpectedVersion(
+        input?.expectedVersion,
+      );
+      if (!expectedVersionParsed.ok) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      return trackedUow.run(async (repos) => {
+        const project = await repos.projects.findByIdIncludingLifecycle(
+          projectId,
+          true,
+        );
+        if (!project || project.deletedAt !== null) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        if (!canReadProject(role) || role === null) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            eventType: "project.delete.denied",
+            action: "project.delete",
+            outcome: "denied",
+            actor,
+            targetType: "project",
+            targetId: project.id,
+            reasonCode: "FORBIDDEN",
+            payload: { projectId: project.id },
+          });
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (!canManageProject(role)) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            eventType: "project.delete.denied",
+            action: "project.delete",
+            outcome: "denied",
+            actor,
+            targetType: "project",
+            targetId: project.id,
+            reasonCode: "FORBIDDEN",
+            payload: { projectId: project.id },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        if (
+          expectedVersionParsed.value !== undefined &&
+          project.version !== expectedVersionParsed.value
+        ) {
+          return fail(409, "VERSION_CONFLICT", "error.conflict", {
+            currentVersion: project.version,
+          });
+        }
+
+        const nowIso = deps.clock.now().toISOString();
+        const updated = await repos.projects.update(project.id, {
+          deletedAt: nowIso,
+          updatedAt: nowIso,
+        });
+        if (!updated) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: updated.workspaceId,
+          projectId: updated.id,
+          eventType: "project.deleted",
+          action: "project.delete",
+          outcome: "succeeded",
+          actor,
+          targetType: "project",
+          targetId: updated.id,
+          reasonCode: null,
+          payload: {
+            projectId: updated.id,
+            deletedAt: nowIso,
+            version: updated.version,
+          },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            deletedProjectId: updated.id,
+            deletedAt: nowIso,
+          },
+        };
+      });
+    },
+
+    async cloneProject(
+      actor: AuditActorContext,
+      sourceProjectId: ProjectId,
+      input?: CloneProjectRequest,
+    ): Promise<WorkUseCaseResult<ProjectResponse>> {
+      if (!isValidEntityId("prj", sourceProjectId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        input !== undefined &&
+        (!isPlainObject(input) || hasUnknownKeys(input, CLONE_PROJECT_KEYS))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      let customNameInput: string | undefined;
+      if (input?.name !== undefined) {
+        if (typeof input.name !== "string") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        customNameInput = input.name.trim();
+        if (!customNameInput || customNameInput.length > MAX_PROJECT_NAME_LENGTH) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+      let customDescriptionInput: string | undefined;
+      if (input?.description !== undefined) {
+        if (typeof input.description !== "string") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        customDescriptionInput = input.description.trim();
+        if (customDescriptionInput.length > MAX_PROJECT_DESCRIPTION_LENGTH) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+      let customVisibilityInput: ProjectRecord["visibility"] | undefined;
+      if (input?.visibility !== undefined) {
+        if (
+          typeof input.visibility !== "string" ||
+          !isValidProjectVisibility(input.visibility)
+        ) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        customVisibilityInput = input.visibility;
+      }
+      if (
+        (input?.includeSections !== undefined &&
+          typeof input.includeSections !== "boolean") ||
+        (input?.includeTasks !== undefined &&
+          typeof input.includeTasks !== "boolean") ||
+        (input?.includeViewTabs !== undefined &&
+          typeof input.includeViewTabs !== "boolean")
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      const includeSections = input?.includeSections ?? true;
+      const includeTasks = input?.includeTasks ?? false;
+      const includeViewTabs = input?.includeViewTabs ?? true;
+
+      return trackedUow.run(async (repos) => {
+        const source = await repos.projects.findByIdIncludingLifecycle(
+          sourceProjectId,
+          false,
+        );
+        if (!source || source.deletedAt !== null) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const role = await resolveActorProjectRole(repos, actor.userId, source);
+        if (!canReadProject(role) || role === null) {
+          await appendOutbox(repos, {
+            workspaceId: source.workspaceId,
+            projectId: source.id,
+            eventType: "project.clone.denied",
+            action: "project.clone",
+            outcome: "denied",
+            actor,
+            targetType: "project",
+            targetId: source.id,
+            reasonCode: "FORBIDDEN",
+            payload: { projectId: source.id },
+          });
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const wsMembership = actor.userId
+          ? await repos.memberships.findByWorkspaceAndUser(
+              source.workspaceId,
+              actor.userId,
+            )
+          : null;
+        if (!wsMembership || wsMembership.role === "viewer") {
+          await appendOutbox(repos, {
+            workspaceId: source.workspaceId,
+            projectId: source.id,
+            eventType: "project.clone.denied",
+            action: "project.clone",
+            outcome: "denied",
+            actor,
+            targetType: "project",
+            targetId: source.id,
+            reasonCode: "FORBIDDEN",
+            payload: { projectId: source.id },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        if (source.archivedAt !== null) {
+          return fail(409, "CONFLICT", "error.projectArchived");
+        }
+
+        const clonedName =
+          customNameInput ??
+          `${source.name} (Copy)`.slice(0, MAX_PROJECT_NAME_LENGTH);
+        if (clonedName.length > MAX_PROJECT_NAME_LENGTH) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        const clonedDescription =
+          customDescriptionInput !== undefined
+            ? customDescriptionInput
+            : source.description;
+        if (clonedDescription.length > MAX_PROJECT_DESCRIPTION_LENGTH) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        const clonedVisibility = customVisibilityInput ?? source.visibility;
+
+        const sourceTasks = includeTasks
+          ? await runtime.collectProjectTasksInTx(repos, source.id)
+          : [];
+        if (sourceTasks.length > MAX_CLONE_PROJECT_TASKS) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+
+        const nowIso = deps.clock.now().toISOString();
+        const cloned = await repos.projects.create({
+          id: deps.idGenerator.next("prj"),
+          workspaceId: source.workspaceId,
+          kind: "general",
+          visibility: clonedVisibility,
+          name: clonedName,
+          description: clonedDescription,
+          color: source.color,
+          icon: source.icon,
+          projectStatus: null,
+          createdAt: nowIso,
+        });
+
+        await repos.projects.upsertMembership({
+          id: deps.idGenerator.next("mbr"),
+          projectId: cloned.id,
+          userId: actor.userId!,
+          role: "admin",
+          createdAt: nowIso,
+        });
+
+        const sourceStatuses = await repos.statuses.listByProject(source.id);
+        const clonedStatuses: ProjectStatusRecord[] = [];
+        const statusMap = new Map<StatusId, StatusId>();
+        for (const st of sourceStatuses) {
+          const createdStatus = await repos.statuses.create({
+            id: deps.idGenerator.next("sts"),
+            workspaceId: source.workspaceId,
+            projectId: cloned.id,
+            name: st.name,
+            category: st.category,
+            position: st.position,
+            createdAt: nowIso,
+          });
+          clonedStatuses.push(createdStatus);
+          statusMap.set(st.id, createdStatus.id);
+        }
+
+        const sectionMap = new Map<SectionId, SectionId>();
+        if (includeSections) {
+          const sourceSections = await repos.sections.listByProject(source.id);
+          for (const sec of sourceSections) {
+            const createdSection = await repos.sections.create({
+              id: deps.idGenerator.next("sec"),
+              workspaceId: source.workspaceId,
+              projectId: cloned.id,
+              name: sec.name,
+              sortOrder: sec.sortOrder,
+              createdBy: actor.userId,
+              createdAt: nowIso,
+            });
+            sectionMap.set(sec.id, createdSection.id);
+          }
+        }
+
+        let clonedTasksCount = 0;
+        if (includeTasks && sourceTasks.length > 0) {
+          const orderedTasks = topologicallyOrderCloneTasks(sourceTasks);
+          const taskMap = new Map<TaskPublicId, TaskPublicId>();
+          for (const task of orderedTasks) {
+            const mappedParentId = task.parentTaskId
+              ? (taskMap.get(task.parentTaskId) ?? null)
+              : null;
+            const mappedStatusId = task.statusId
+              ? (statusMap.get(task.statusId) ?? null)
+              : null;
+            const mappedSectionId = task.sectionId
+              ? (sectionMap.get(task.sectionId) ?? null)
+              : null;
+            const createdTask = await repos.tasks.create({
+              id: deps.idGenerator.next("tsk"),
+              workspaceId: source.workspaceId,
+              projectId:
+                task.projectId !== null || mappedParentId === null
+                  ? cloned.id
+                  : null,
+              parentTaskId: mappedParentId,
+              statusId: mappedStatusId,
+              sectionId: mappedSectionId,
+              title: task.title,
+              description: task.description,
+              assigneeId: null,
+              createdBy: actor.userId,
+              startOn: task.startOn,
+              dueOn: task.dueOn,
+              position: task.position,
+              sortOrder: task.sortOrder,
+              taskKind: task.taskKind,
+              progress: 0,
+              createdAt: nowIso,
+            });
+            taskMap.set(task.id, createdTask.id);
+            clonedTasksCount += 1;
+          }
+        }
+
+        let clonedViewTabsCount = 0;
+        if (includeViewTabs) {
+          const sourceTabs = await repos.projectViewTabs.listByProject(source.id);
+          for (const tab of sourceTabs) {
+            await repos.projectViewTabs.create({
+              id: deps.idGenerator.next("vtb"),
+              workspaceId: source.workspaceId,
+              projectId: cloned.id,
+              name: tab.name,
+              viewKind: tab.viewKind,
+              filters: remapClonedViewTabFilters(
+                tab.filters,
+                statusMap,
+                sectionMap,
+              ),
+              icon: tab.icon,
+              layout: tab.layout,
+              position: tab.position,
+              isDefault: tab.isDefault,
+              createdBy: actor.userId,
+              createdAt: nowIso,
+            });
+            clonedViewTabsCount += 1;
+          }
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: source.workspaceId,
+          projectId: cloned.id,
+          eventType: "project.created",
+          action: "project.clone",
+          outcome: "succeeded",
+          actor,
+          targetType: "project",
+          targetId: cloned.id,
+          reasonCode: null,
+          payload: {
+            projectId: cloned.id,
+            clonedFromProjectId: source.id,
+            kind: cloned.kind,
+            visibility: cloned.visibility,
+            name: cloned.name,
+            includedSectionsCount: sectionMap.size,
+            includedTasksCount: clonedTasksCount,
+            includedViewTabsCount: clonedViewTabsCount,
+          },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            project: toProjectDto(cloned, clonedStatuses, null, "admin"),
           },
         };
       });

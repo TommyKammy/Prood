@@ -41,6 +41,8 @@ import type {
   NoteRevisionId,
   OutboxId,
   PasswordResetTokenId,
+  ProjectColor,
+  ProjectHealthStatus,
   ProjectId,
   ProjectKind,
   ProjectRole,
@@ -70,6 +72,7 @@ import type {
   TaskKind,
   TaskPublicId,
   UiTheme,
+  UserFavoriteTargetType,
   UserId,
   WorkflowApprovalAnswerValue,
   WorkflowApprovalMode,
@@ -152,9 +155,31 @@ export interface ProjectRecord {
   visibility: ProjectVisibility;
   name: string;
   description: string;
+  color: ProjectColor | null;
+  icon: string | null;
+  projectStatus: ProjectHealthStatus | null;
   archivedAt: string | null;
+  deletedAt: string | null;
+  version: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface UserFavoriteRecord {
+  userId: UserId;
+  workspaceId: WorkspaceId;
+  targetType: UserFavoriteTargetType;
+  targetId: ProjectId | TaskPublicId;
+  position: number;
+  createdAt: string;
+}
+
+export interface UserRecentItemRecord {
+  userId: UserId;
+  workspaceId: WorkspaceId;
+  targetType: UserFavoriteTargetType;
+  targetId: ProjectId | TaskPublicId;
+  lastOpenedAt: string;
 }
 
 export interface ProjectMembershipRecord {
@@ -829,7 +854,22 @@ export interface CreateProjectInput {
   visibility: ProjectVisibility;
   name: string;
   description: string;
+  color?: ProjectColor | null;
+  icon?: string | null;
+  projectStatus?: ProjectHealthStatus | null;
   createdAt: string;
+}
+
+export interface UpdateProjectInput {
+  name?: string;
+  description?: string;
+  visibility?: ProjectVisibility;
+  color?: ProjectColor | null;
+  icon?: string | null;
+  projectStatus?: ProjectHealthStatus | null;
+  archivedAt?: string | null;
+  deletedAt?: string | null;
+  updatedAt: string;
 }
 
 export interface UpsertProjectMembershipInput {
@@ -1094,13 +1134,24 @@ export interface ProjectRepository {
   create(input: CreateProjectInput): Promise<ProjectRecord>;
   findById(id: ProjectId): Promise<ProjectRecord | null>;
   findByIdForUpdate(id: ProjectId): Promise<ProjectRecord | null>;
+  findByIdIncludingLifecycle(
+    id: ProjectId,
+    forUpdate?: boolean,
+  ): Promise<ProjectRecord | null>;
   lockForTaskWrite(id: ProjectId): Promise<boolean>;
   updateKind(
     id: ProjectId,
     kind: ProjectKind,
     updatedAt: string,
   ): Promise<ProjectRecord | null>;
-  listByWorkspace(workspaceId: WorkspaceId): Promise<ProjectRecord[]>;
+  update(
+    id: ProjectId,
+    input: UpdateProjectInput,
+  ): Promise<ProjectRecord | null>;
+  listByWorkspace(
+    workspaceId: WorkspaceId,
+    options?: { includeArchived?: boolean; includeDeleted?: boolean },
+  ): Promise<ProjectRecord[]>;
   upsertMembership(
     input: UpsertProjectMembershipInput,
   ): Promise<ProjectMembershipRecord>;
@@ -1113,6 +1164,44 @@ export interface ProjectRepository {
   deleteMembershipsForUserInWorkspace(
     workspaceId: WorkspaceId,
     userId: UserId,
+  ): Promise<number>;
+}
+
+export interface UserFavoriteRepository {
+  listByUserAndWorkspace(
+    userId: UserId,
+    workspaceId: WorkspaceId,
+  ): Promise<UserFavoriteRecord[]>;
+  countByUserAndWorkspace(
+    userId: UserId,
+    workspaceId: WorkspaceId,
+  ): Promise<number>;
+  find(
+    userId: UserId,
+    workspaceId: WorkspaceId,
+    targetType: UserFavoriteTargetType,
+    targetId: ProjectId | TaskPublicId,
+  ): Promise<UserFavoriteRecord | null>;
+  upsert(input: UserFavoriteRecord): Promise<UserFavoriteRecord>;
+  delete(
+    userId: UserId,
+    workspaceId: WorkspaceId,
+    targetType: UserFavoriteTargetType,
+    targetId: ProjectId | TaskPublicId,
+  ): Promise<boolean>;
+}
+
+export interface UserRecentItemRepository {
+  listByUserAndWorkspace(
+    userId: UserId,
+    workspaceId: WorkspaceId,
+    limit: number,
+  ): Promise<UserRecentItemRecord[]>;
+  upsert(input: UserRecentItemRecord): Promise<UserRecentItemRecord>;
+  pruneOldest(
+    userId: UserId,
+    workspaceId: WorkspaceId,
+    keepCount: number,
   ): Promise<number>;
 }
 
@@ -2856,6 +2945,8 @@ export interface TransactionRepositories {
   readonly workspaceSettings: WorkspaceSettingsRepository;
   readonly users: UserRepository;
   readonly userUiPreferences: UserUiPreferencesRepository;
+  readonly userFavorites: UserFavoriteRepository;
+  readonly userRecentItems: UserRecentItemRepository;
   readonly memberships: WorkspaceMembershipRepository;
   readonly projects: ProjectRepository;
   readonly statuses: ProjectStatusRepository;

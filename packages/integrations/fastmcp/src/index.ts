@@ -38,6 +38,8 @@ import {
 } from "@prood/contracts";
 import {
   isValidEntityId,
+  PROJECT_COLORS,
+  PROJECT_HEALTH_STATUSES,
   type AuditActorContext,
   type ProjectId,
   type ProjectViewKind,
@@ -154,6 +156,7 @@ const TOOL_REQUIRED_SCOPES = new Map<string, readonly string[]>([
   ["update_project_view", [MCP_WRITE_SCOPE]],
   ["reorder_project_views", [MCP_WRITE_SCOPE]],
   ["delete_project_view", [MCP_WRITE_SCOPE]],
+  ["update_project", [MCP_WRITE_SCOPE]],
   ["list_project_sections", [MCP_READ_SCOPE]],
   ["create_project_section", [MCP_WRITE_SCOPE]],
   ["update_project_section", [MCP_WRITE_SCOPE]],
@@ -748,6 +751,53 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
       const result = await workUseCases.listProjectSections(
         actor,
         args.projectId as ProjectId,
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "update_project",
+    description:
+      "Update a project's metadata (name, description, color, icon, projectStatus) with optional optimistic concurrency.",
+    parameters: z
+      .object({
+        projectId: z.string().min(1),
+        name: z.string().min(1).max(120).optional(),
+        description: z.string().max(4000).optional(),
+        color: z.enum(PROJECT_COLORS).nullable().optional(),
+        icon: z.string().max(32).nullable().optional(),
+        projectStatus: z.enum(PROJECT_HEALTH_STATUSES).nullable().optional(),
+        expectedVersion: z.number().int().positive().optional(),
+      })
+      .strict(),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Update project metadata",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      if (!isValidEntityId("prj", args.projectId)) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const result = await workUseCases.updateProject(
+        actor,
+        args.projectId as ProjectId,
+        {
+          ...(args.name !== undefined ? { name: args.name } : {}),
+          ...(args.description !== undefined
+            ? { description: args.description }
+            : {}),
+          ...(args.color !== undefined ? { color: args.color } : {}),
+          ...(args.icon !== undefined ? { icon: args.icon } : {}),
+          ...(args.projectStatus !== undefined
+            ? { projectStatus: args.projectStatus }
+            : {}),
+          ...(args.expectedVersion !== undefined
+            ? { expectedVersion: args.expectedVersion }
+            : {}),
+        },
       );
       return unwrapWorkResult(result);
     },

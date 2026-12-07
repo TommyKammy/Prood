@@ -98,7 +98,12 @@ function makeProject(
     visibility,
     name: id,
     description: "",
+    color: null,
+    icon: null,
+    projectStatus: null,
     archivedAt: null,
+    deletedAt: null,
+    version: 1,
     createdAt: NOW_ISO,
     updatedAt: NOW_ISO,
   };

@@ -39,6 +39,14 @@
   --prood-danger-border: #fecaca;
   --prood-danger-ring: rgb(185 28 28 / 25%);
   --prood-focus: #4f46e5;
+  --prood-proj-slate: #64748b;
+  --prood-proj-blue: #2563eb;
+  --prood-proj-indigo: #4f46e5;
+  --prood-proj-violet: #7c3aed;
+  --prood-proj-emerald: #059669;
+  --prood-proj-amber: #d97706;
+  --prood-proj-rose: #e11d48;
+  --prood-proj-cyan: #0891b2;
   --prood-overlay: rgb(15 23 42 / 42%);
   --prood-shadow: rgb(15 23 42 / 14%);
   --prood-radius-sm: 6px;
@@ -83,6 +91,14 @@
   --prood-danger-border: #5c2429;
   --prood-danger-ring: rgb(252 165 165 / 28%);
   --prood-focus: #818cf8;
+  --prood-proj-slate: #94a3b8;
+  --prood-proj-blue: #60a5fa;
+  --prood-proj-indigo: #818cf8;
+  --prood-proj-violet: #a78bfa;
+  --prood-proj-emerald: #34d399;
+  --prood-proj-amber: #fbbf24;
+  --prood-proj-rose: #fb7185;
+  --prood-proj-cyan: #22d3ee;
   --prood-overlay: rgb(0 0 0 / 64%);
   --prood-shadow: rgb(0 0 0 / 50%);
 }

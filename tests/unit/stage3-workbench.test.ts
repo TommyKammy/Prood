@@ -73,6 +73,12 @@ function project(): ProjectDto {
     visibility: "workspace",
     name: "Core",
     description: "",
+    color: null,
+    icon: null,
+    projectStatus: null,
+    archivedAt: null,
+    deletedAt: null,
+    version: 1,
     statuses: [
       {
         id: stsId,

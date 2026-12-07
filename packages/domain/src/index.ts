@@ -15,6 +15,7 @@ export * from "./idempotency.js";
 export * from "./identity.js";
 export * from "./locale.js";
 export * from "./notifications.js";
+export * from "./project-lifecycle.js";
 export * from "./project-sections.js";
 export * from "./schedule.js";
 export * from "./search.js";
