@@ -1,3 +1,7 @@
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   expect,
   test,
@@ -9,9 +13,21 @@ import type {
   MeResponse,
   ProjectDashboardSummaryResponse,
   ProjectDto,
-  ProjectResponse,
   TaskDto,
 } from "@prood/contracts";
+import { parseBackupKeyMaterial } from "@prood/persistence-common";
+import {
+  createPostgresDatabase,
+  dropPostgresSchema,
+  exportPostgresSchemaSnapshot,
+  importPostgresSchemaSnapshot,
+} from "@prood/persistence-postgres";
+import {
+  backupSqliteDatabase,
+  createSqliteDatabase,
+  restoreSqliteDatabase,
+} from "@prood/persistence-sqlite";
+import { runRestoreCli } from "@prood/server";
 import {
   ADMIN_EMAIL,
   ADMIN_PASSWORD,
@@ -209,7 +225,25 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   });
   const task2Id = (await row2.getAttribute("data-task-row"))!;
 
-  // 3. Switch to Board and move task 1 to Doing via card select/move or quick check, then return to List and Bulk Edit
+  // 2b. List inline title edit round-trip
+  await adminPage.locator(`[data-inline-edit-title="${task1Id}"]`).click();
+  await adminPage
+    .locator(`[data-inline-title-input="${task1Id}"]`)
+    .fill("Exit Task One Edited");
+  await adminPage.locator(`[data-inline-title-input="${task1Id}"]`).press("Enter");
+  await expect(
+    adminPage.locator(`[data-task-row="${task1Id}"]`),
+  ).toContainText("Exit Task One Edited");
+  await adminPage.locator(`[data-inline-edit-title="${task1Id}"]`).click();
+  await adminPage
+    .locator(`[data-inline-title-input="${task1Id}"]`)
+    .fill("Exit Task One");
+  await adminPage.locator(`[data-inline-title-input="${task1Id}"]`).press("Enter");
+  await expect(
+    adminPage.locator(`[data-task-row="${task1Id}"]`),
+  ).toContainText("Exit Task One");
+
+  // 3. Switch to Board and move task 1 to Doing via card control, then return to List and Bulk Edit task 2 into Doing
   await adminPage.locator('[data-nav-view="board"]').click();
   await expect(
     adminPage.locator(`[data-board-column="${backlogSec.id}"]`),
@@ -217,15 +251,32 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   await expect(
     adminPage.locator(`[data-board-column="${doingSec.id}"]`),
   ).toBeVisible();
+  await expect(
+    adminPage.locator(
+      `[data-board-column="${backlogSec.id}"] [data-board-card="${task1Id}"]`,
+    ),
+  ).toBeVisible();
+  await adminPage
+    .locator(`[data-board-move-section="${task1Id}"]`)
+    .selectOption(doingSec.id);
+  await expect(
+    adminPage.locator(
+      `[data-board-column="${doingSec.id}"] [data-board-card="${task1Id}"]`,
+    ),
+  ).toBeVisible();
 
   await adminPage.locator('[data-nav-view="list"]').click();
-  await adminPage.locator(`[data-task-select="${task1Id}"]`).check();
+  await expect(
+    adminPage.locator(
+      `[data-task-row="${task1Id}"][data-task-section-id="${doingSec.id}"]`,
+    ),
+  ).toBeVisible();
   await adminPage.locator(`[data-task-select="${task2Id}"]`).check();
   await expect(adminPage.locator("[data-bulk-bar]")).toBeVisible();
   await adminPage.locator("[data-bulk-section]").selectOption(doingSec.id);
   await expect(
     adminPage.locator(
-      `[data-task-row="${task1Id}"][data-task-section-id="${doingSec.id}"]`,
+      `[data-task-row="${task2Id}"][data-task-section-id="${doingSec.id}"]`,
     ),
   ).toBeVisible();
 
@@ -305,13 +356,23 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   await expect(adminPage.locator("aside[data-task-pane]")).toHaveCount(0);
   await expect(adminPage.locator(`[data-task-row="${task1Id}"]`)).toBeFocused();
 
-  // 5. Role downgrade (UI-01): member starts dirty edit, admin demotes member to viewer -> UI transitions read-only safely
+  // 5. Role downgrade (UI-01) & dirty Escape guard (H-7): member enters real dirty draft, Escape is blocked, admin demotes -> read-only & draft discarded
   await memberPage.locator("[data-workspace-select]").selectOption(workspaceId);
   await memberPage.locator(`[data-project-id="${devProject.id}"]`).click();
   await memberPage.locator(`[data-task-row="${task2Id}"] th[scope="row"]`).click();
   const memberPane = memberPage.locator("aside[data-task-pane]");
   await memberPane.locator("[data-task-pane-title]").waitFor();
   await expect(memberPane.locator("[data-task-pane-save]")).toBeVisible();
+
+  await memberPane
+    .locator("[data-task-pane-description]")
+    .fill("Member unsaved draft");
+  await expect(memberPane.locator("[data-task-pane-dirty-indicator]")).toBeVisible();
+  await memberPage.keyboard.press("Escape");
+  await expect(memberPane).toBeVisible();
+  await expect(memberPane.locator("[data-task-pane-description]")).toHaveValue(
+    "Member unsaved draft",
+  );
 
   const demoteRes = await api(
     server.baseURL,
@@ -326,6 +387,10 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   await expect(memberPane.locator("[data-task-pane-viewer]")).toBeVisible({
     timeout: 10_000,
   });
+  await expect(memberPane.locator("[data-task-pane-save]")).toHaveCount(0);
+  await expect(memberPane.locator("[data-task-pane-description]")).not.toHaveValue(
+    "Member unsaved draft",
+  );
 
   // 6. Dashboard count parity
   await adminPage.locator('[data-nav-view="dashboard"]').click();
@@ -353,6 +418,104 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   await expect(adminPage.locator('[data-dashboard-kpi="total"]')).toContainText(
     String(expectedUiTotal),
   );
+
+  // 7. Encrypted backup, separate DB restore & finalize -> verify Stage 4.5 project_sections & tasks.section_id
+  const backupDir = mkdtempSync(join(tmpdir(), "prood-stage45-e2e-restore-"));
+  try {
+    const key = parseBackupKeyMaterial(randomBytes(32));
+    const archivePath = join(backupDir, `stage45-${server.driver}.bak`);
+    const verifyRestored = async (
+      clonedKysely: ReturnType<typeof createSqliteDatabase>["kysely"],
+    ) => {
+      const restoredSections = await clonedKysely
+        .selectFrom("project_sections")
+        .select(["id", "name"])
+        .where("project_id", "=", devProject.id)
+        .execute();
+      expect(restoredSections.some((s) => s.id === backlogSec.id && s.name === "Backlog")).toBe(true);
+      expect(restoredSections.some((s) => s.id === doingSec.id && s.name === "Doing")).toBe(true);
+
+      const restoredTask1 = await clonedKysely
+        .selectFrom("tasks")
+        .select(["id", "section_id", "description"])
+        .where("id", "=", task1Id)
+        .executeTakeFirstOrThrow();
+      expect(restoredTask1.section_id).toBe(backlogSec.id);
+      expect(restoredTask1.description).toBe("Verified exit spec");
+
+      const restoredTask2 = await clonedKysely
+        .selectFrom("tasks")
+        .select(["id", "section_id"])
+        .where("id", "=", task2Id)
+        .executeTakeFirstOrThrow();
+      expect(restoredTask2.section_id).toBe(doingSec.id);
+    };
+
+    if (server.driver === "sqlite") {
+      await backupSqliteDatabase({
+        sourcePath: server.sqliteFilePath!,
+        outputPath: archivePath,
+        encryptionKey: key,
+      });
+      const clonedSqlitePath = join(backupDir, "cloned-stage45.sqlite");
+      await restoreSqliteDatabase({
+        inputPath: archivePath,
+        targetPath: clonedSqlitePath,
+        decryptionKey: key,
+      });
+      const clonedDb = createSqliteDatabase({ filePath: clonedSqlitePath });
+      try {
+        const out: string[] = [];
+        const code = await runRestoreCli(["restore", "finalize"], {
+          db: clonedDb,
+          writeLine: (l) => out.push(l),
+        });
+        expect(code).toBe(0);
+        await verifyRestored(clonedDb.kysely);
+      } finally {
+        await clonedDb.close();
+      }
+    } else {
+      await exportPostgresSchemaSnapshot({
+        connectionString: server.pgConnectionString!,
+        schema: server.pgSchema!,
+        outputPath: archivePath,
+        encryptionKey: key,
+      });
+      const clonedSchema = `e2e_s45_restored_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        await importPostgresSchemaSnapshot({
+          connectionString: server.pgConnectionString!,
+          schema: clonedSchema,
+          inputPath: archivePath,
+          decryptionKey: key,
+        });
+        const clonedDb = createPostgresDatabase({
+          connectionString: server.pgConnectionString!,
+          schema: clonedSchema,
+        });
+        try {
+          const out: string[] = [];
+          const code = await runRestoreCli(["restore", "finalize"], {
+            db: clonedDb,
+            writeLine: (l) => out.push(l),
+          });
+          expect(code).toBe(0);
+          await verifyRestored(
+            clonedDb.kysely as unknown as ReturnType<
+              typeof createSqliteDatabase
+            >["kysely"],
+          );
+        } finally {
+          await clonedDb.close();
+        }
+      } finally {
+        await dropPostgresSchema(server.pgConnectionString!, clonedSchema);
+      }
+    }
+  } finally {
+    rmSync(backupDir, { recursive: true, force: true });
+  }
 
   expect(cspViolations, "zero CSP violations").toEqual([]);
   expect(pageErrors, "zero page errors").toEqual([]);

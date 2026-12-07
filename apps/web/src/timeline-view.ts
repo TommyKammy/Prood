@@ -1,4 +1,4 @@
-import type { ProjectDto, TaskDto } from "@prood/contracts";
+import type { ProjectDto, ProjectSectionDto, TaskDto } from "@prood/contracts";
 import type { TaskPublicId } from "@prood/domain";
 import { el } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
@@ -11,6 +11,7 @@ export interface ScheduleViewOptions {
   mode: ScheduleViewMode;
   project: ProjectDto;
   tasks: readonly TaskDto[];
+  sections?: ProjectSectionDto[];
   workspaceTimezone: string;
   canWrite: boolean;
   i18n: I18nInstance;
@@ -160,6 +161,7 @@ export function renderTimelineView(options: ScheduleViewOptions): HTMLElement {
   observeCriticalPath(controller.element, options.i18n);
   const filterBar = renderFilterBar({
     project: options.project,
+    sections: options.sections,
     i18n: options.i18n,
     filters: options.filters,
     onFiltersChange: options.onFiltersChange,
