@@ -736,6 +736,7 @@ describe("@prood/server Web-Standard app", () => {
             findByIdForUpdate: async () => null,
             markReady: async () => null,
             consumeForDelivery: async () => null,
+            purgeExpiredBefore: async () => 0,
           },
         }),
     };

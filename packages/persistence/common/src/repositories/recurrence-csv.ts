@@ -382,6 +382,7 @@ export function createRecurrenceCsvRepositories(ctx: KyselyRepoContext): {
             .set({
               status: "delivered",
               downloaded_at: input.downloadedAt,
+              csv_payload: null,
             })
             .where("id", "=", input.id)
             .where("status", "=", "ready")
@@ -393,6 +394,40 @@ export function createRecurrenceCsvRepositories(ctx: KyselyRepoContext): {
         assertActive,
       );
       return row ? mapCsvExportJobRow(row) : null;
+    },
+
+    async purgeExpiredBefore(beforeIso: string, limit: number): Promise<number> {
+      if (limit <= 0) {
+        return 0;
+      }
+      const candidates = await runQuery(
+        () =>
+          executor
+            .selectFrom("csv_export_jobs")
+            .select(["id"])
+            .where("expires_at", "<=", beforeIso)
+            .orderBy("expires_at", "asc")
+            .orderBy("id", "asc")
+            .limit(limit)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      if (candidates.length === 0) {
+        return 0;
+      }
+      const ids = candidates.map((row) => row.id);
+      const deletedRows = await runQuery(
+        () =>
+          executor
+            .deleteFrom("csv_export_jobs")
+            .where("id", "in", ids)
+            .returning("id")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return deletedRows.length;
     },
   };
 

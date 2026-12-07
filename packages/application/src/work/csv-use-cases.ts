@@ -228,6 +228,7 @@ export function createCsvUseCases(
 
       const now = deps.clock.now();
       const nowIso = now.toISOString();
+      await repos.csvExportJobs.purgeExpiredBefore?.(nowIso, 50);
       const expiresAt = new Date(now.getTime() + CSV_EXPORT_TTL_MS).toISOString();
       const job = await repos.csvExportJobs.create({
         id: deps.idGenerator.next("cex"),

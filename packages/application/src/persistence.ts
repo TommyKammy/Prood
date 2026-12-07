@@ -3170,6 +3170,7 @@ export interface CsvExportJobRepository {
     downloadedAt: string;
     nowIso: string;
   }): Promise<CsvExportJobRecord | null>;
+  purgeExpiredBefore?(beforeIso: string, limit: number): Promise<number>;
 }
 
 export interface TransactionRepositories {

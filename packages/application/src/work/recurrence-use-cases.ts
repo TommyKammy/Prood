@@ -157,11 +157,10 @@ export function createRecurrenceUseCases(
       const defaultStatus =
         statuses.find((s) => s.category === "todo") ??
         statuses.find((s) => s.category !== "done") ??
-        statuses[0] ??
         null;
 
       let resolvedSectionId: TaskRecord["sectionId"] = null;
-      if (completedTask.parentTaskId === null && completedTask.sectionId !== null) {
+      if (completedTask.sectionId !== null) {
         const sec = await repos.sections.findById(completedTask.sectionId);
         if (sec && sec.projectId === project.id && sec.deletedAt === null) {
           resolvedSectionId = sec.id;
@@ -207,9 +206,7 @@ export function createRecurrenceUseCases(
           title: completedTask.title,
           description: completedTask.description,
           statusId: defaultStatus ? defaultStatus.id : null,
-          ...(completedTask.parentTaskId === null
-            ? { sectionId: resolvedSectionId }
-            : {}),
+          sectionId: resolvedSectionId,
           assigneeId: resolvedAssigneeId,
           startOn: nextDates.startOn,
           dueOn: nextDates.dueOn,

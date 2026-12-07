@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createRealtimeHub,
+  createRetentionPurgeUseCase,
   createSystemIdGenerator,
   type McpTokenVerifier,
 } from "@prood/application";
@@ -1540,5 +1541,235 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
         (t) => t.title === "Valid Should Rollback",
       ),
     ).toBe(false);
+
+    // 5) CSV payload is reclaimed on delivery (csv_payload = null) and expired jobs purge via retention & startCsvExport
+    const dlStart = await api<StartCsvExportResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${privProject.id}/csv-exports`,
+      {},
+    );
+    expect(dlStart.status).toBe(201);
+    await api<GenerateCsvExportResponse>(
+      h,
+      admin.jar,
+      "POST",
+      dlStart.data.generatePath,
+      { downloadToken: dlStart.data.downloadToken },
+    );
+    const readyRow = await h.db.kysely
+      .selectFrom("csv_export_jobs")
+      .select(["csv_payload", "status"])
+      .where("id", "=", dlStart.data.exportJob.id)
+      .executeTakeFirstOrThrow();
+    expect(readyRow.status).toBe("ready");
+    expect(readyRow.csv_payload).toBeTruthy();
+
+    const deliveredDlRes = await h.app.request(
+      `http://prood.test${dlStart.data.downloadPath}`,
+      {
+        method: "POST",
+        headers: {
+          origin: "http://prood.test",
+          cookie: admin.jar.toHeader(),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ downloadToken: dlStart.data.downloadToken }),
+      },
+    );
+    expect(deliveredDlRes.status).toBe(200);
+    const deliveredRow = await h.db.kysely
+      .selectFrom("csv_export_jobs")
+      .select(["csv_payload", "status"])
+      .where("id", "=", dlStart.data.exportJob.id)
+      .executeTakeFirstOrThrow();
+    expect(deliveredRow.status).toBe("delivered");
+    expect(deliveredRow.csv_payload).toBeNull();
+
+    // Advance past 5m TTL so both delivered and abandoned ready jobs become expired & get purged by retention
+    const abandoned = await api<StartCsvExportResponse>(
+      h,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${privProject.id}/csv-exports`,
+      {},
+    );
+    await api<GenerateCsvExportResponse>(
+      h,
+      admin.jar,
+      "POST",
+      abandoned.data.generatePath,
+      { downloadToken: abandoned.data.downloadToken },
+    );
+    h.clock.advanceMs(6 * 60 * 1000);
+    const purgeRes = await createRetentionPurgeUseCase({
+      uow: h.db.uow,
+      clock: h.clock,
+    }).purge();
+    expect(purgeRes.csvExportJobsPurged).toBeGreaterThanOrEqual(2);
+    const remainingAbandoned = await h.db.kysely
+      .selectFrom("csv_export_jobs")
+      .select("id")
+      .where("id", "=", abandoned.data.exportJob.id)
+      .executeTakeFirst();
+    expect(remainingAbandoned).toBeUndefined();
+
+    // 6) Subtask recurrence preserves the subtask's own section (distinct or explicit null) vs parent section
+    const secA = (
+      await api<ProjectSectionResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/projects/${privProject.id}/sections`,
+        { name: "Parent Section A" },
+      )
+    ).data.section;
+    const secB = (
+      await api<ProjectSectionResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/projects/${privProject.id}/sections`,
+        { name: "Subtask Section B" },
+      )
+    ).data.section;
+
+    const parentTask = (
+      await api<TaskResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/projects/${privProject.id}/tasks`,
+        { title: "Parent Task", sectionId: secA.id },
+      )
+    ).data.task;
+    const subInB = (
+      await api<TaskResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/projects/${privProject.id}/tasks`,
+        {
+          parentTaskId: parentTask.id,
+          title: "Subtask Own B",
+          sectionId: secB.id,
+          dueOn: "2026-12-10",
+        },
+      )
+    ).data.task;
+    await api(h, admin.jar, "PUT", `/api/v1/tasks/${subInB.id}/recurrence`, {
+      frequency: "daily",
+      interval: 1,
+    });
+    const subBCompleted = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/tasks/${subInB.id}`,
+      {
+        completedAt: "2026-12-10T09:00:00.000Z",
+        expectedVersion: subInB.version,
+      },
+    );
+    expect(subBCompleted.data.nextRecurringTask?.sectionId).toBe(secB.id);
+
+    const subUnsectioned = (
+      await api<TaskResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/projects/${privProject.id}/tasks`,
+        {
+          parentTaskId: parentTask.id,
+          title: "Subtask Explicit Null",
+          sectionId: null,
+          dueOn: "2026-12-10",
+        },
+      )
+    ).data.task;
+    await api(
+      h,
+      admin.jar,
+      "PUT",
+      `/api/v1/tasks/${subUnsectioned.id}/recurrence`,
+      { frequency: "daily", interval: 1 },
+    );
+    const subNullCompleted = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/tasks/${subUnsectioned.id}`,
+      {
+        completedAt: "2026-12-10T09:00:00.000Z",
+        expectedVersion: subUnsectioned.version,
+      },
+    );
+    expect(subNullCompleted.data.nextRecurringTask?.sectionId).toBeNull();
+
+    // 7) Done-only project leaves spawned occurrence unstatused (null) so it starts incomplete and chains cleanly
+    const doneOnlyProject = (
+      await api<ProjectResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/workspaces/${wsId}/projects`,
+        { name: "Done-Only Project", visibility: "workspace" },
+      )
+    ).data.project;
+    for (const st of doneOnlyProject.statuses) {
+      if (st.category !== "done") {
+        const delSt = await api(
+          h,
+          admin.jar,
+          "DELETE",
+          `/api/v1/projects/${doneOnlyProject.id}/statuses/${st.id}`,
+        );
+        expect(delSt.status).toBe(200);
+      }
+    }
+    const doneOnlyTask = (
+      await api<TaskResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/projects/${doneOnlyProject.id}/tasks`,
+        { title: "Unstatused Spawn", statusId: null, dueOn: "2026-12-15" },
+      )
+    ).data.task;
+    await api(
+      h,
+      admin.jar,
+      "PUT",
+      `/api/v1/tasks/${doneOnlyTask.id}/recurrence`,
+      { frequency: "daily", interval: 2 },
+    );
+    const doneOnlyCompleted = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/tasks/${doneOnlyTask.id}`,
+      {
+        completedAt: "2026-12-15T10:00:00.000Z",
+        expectedVersion: doneOnlyTask.version,
+      },
+    );
+    const spawnedUnstatused = doneOnlyCompleted.data.nextRecurringTask!;
+    expect(spawnedUnstatused).toBeTruthy();
+    expect(spawnedUnstatused.statusId).toBeNull();
+    expect(spawnedUnstatused.completedAt).toBeNull();
+
+    // Completing spawnedUnstatused chains cleanly into the 3rd occurrence
+    const doneOnlySecond = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/tasks/${spawnedUnstatused.id}`,
+      {
+        completedAt: "2026-12-17T10:00:00.000Z",
+        expectedVersion: spawnedUnstatused.version,
+      },
+    );
+    expect(doneOnlySecond.data.nextRecurringTask?.dueOn).toBe("2026-12-19");
   });
 });
