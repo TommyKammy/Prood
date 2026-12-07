@@ -56,6 +56,7 @@ import {
   toAppliedTaskFilterDto,
   toTaskDto,
 } from "../work-helpers.js";
+import type { Delivery } from "../automation.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
 import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
 import type { TriggerTaskRecurrenceOnCompleteFn } from "./recurrence-use-cases.js";
@@ -100,7 +101,7 @@ export type CreateTaskInTxFn = (
   actor: AuditActorContext,
   target: CreateTaskTarget,
   input: CreateTaskRequest,
-  options?: { didRebalance?: boolean },
+  options?: { didRebalance?: boolean; automationCause?: Delivery },
 ) => Promise<WorkUseCaseResult<TaskResponse>>;
 
 export function createTaskUseCases(
@@ -361,10 +362,11 @@ export function createTaskUseCases(
   function validateCreateTaskInput(
     actor: AuditActorContext,
     input: CreateTaskRequest,
+    allowAutomationChannel = false,
   ):
     | { ok: true; value: ValidatedCreateTaskInput }
     | { ok: false; failure: WorkUseCaseResult<TaskResponse> } {
-    if (actor.channel === "automation") {
+    if (actor.channel === "automation" && !allowAutomationChannel) {
       return { ok: false, failure: fail(403, "FORBIDDEN", "error.forbidden") };
     }
     if (!isPlainObject(input)) {
@@ -491,6 +493,7 @@ export function createTaskUseCases(
     target: CreateTaskTarget,
     validated: ValidatedCreateTaskInput,
     didRebalance: boolean,
+    automationCause?: Delivery,
   ): Promise<WorkUseCaseResult<TaskResponse>> {
     const {
       title,
@@ -892,6 +895,7 @@ export function createTaskUseCases(
       ...(input.progress !== undefined ? { progress: input.progress } : {}),
       creationKind: resolvedParentTaskId ? "subtask" : "create",
       rebalanced: didRebalance,
+      ...(automationCause ? { automationCause } : {}),
     });
 
     if (assigneeId && assigneeId !== actor.userId) {
@@ -955,9 +959,13 @@ export function createTaskUseCases(
     actor: AuditActorContext,
     target: CreateTaskTarget,
     input: CreateTaskRequest,
-    options?: { didRebalance?: boolean },
+    options?: { didRebalance?: boolean; automationCause?: Delivery },
   ): Promise<WorkUseCaseResult<TaskResponse>> {
-    const validated = validateCreateTaskInput(actor, input);
+    const validated = validateCreateTaskInput(
+      actor,
+      input,
+      options?.automationCause !== undefined,
+    );
     if (!validated.ok) {
       return validated.failure;
     }
@@ -967,6 +975,7 @@ export function createTaskUseCases(
       target,
       validated.value,
       options?.didRebalance ?? false,
+      options?.automationCause,
     );
   }
 

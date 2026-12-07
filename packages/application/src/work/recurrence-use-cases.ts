@@ -16,6 +16,7 @@ import {
   type AuditActorContext,
   type WorkspaceId,
 } from "@prood/domain";
+import type { Delivery } from "../automation.js";
 import type {
   ProjectRecord,
   TaskRecord,
@@ -77,6 +78,7 @@ export type TriggerTaskRecurrenceOnCompleteFn = (
   completedTask: TaskRecord,
   nowIso: string,
   didRebalance?: boolean,
+  automationCause?: Delivery,
 ) => Promise<TaskDto | null>;
 
 /**
@@ -96,6 +98,7 @@ export function createRecurrenceUseCases(
       completedTask,
       nowIso,
       didRebalance = false,
+      automationCause,
     ): Promise<TaskDto | null> => {
       if (
         completedTask.deletedAt !== null ||
@@ -213,7 +216,10 @@ export function createRecurrenceUseCases(
           taskKind: completedTask.taskKind,
           progress: 0,
         },
-        { didRebalance },
+        {
+          didRebalance,
+          ...(automationCause ? { automationCause } : {}),
+        },
       );
       if (!createdRes.ok) {
         throw new RollbackWorkResultError(createdRes);
@@ -250,23 +256,28 @@ export function createRecurrenceUseCases(
         );
       }
 
-      await appendOutbox(repos, {
-        workspaceId: project.workspaceId,
-        projectId: project.id,
-        eventType: "task_recurrence.triggered",
-        action: "task_recurrence.trigger",
-        outcome: "succeeded",
-        actor,
-        targetType: "task_recurrence",
-        targetId: rule.id,
-        reasonCode: null,
-        payload: {
-          recurrenceId: rule.id,
-          sourceTaskId: completedTask.id,
-          spawnedTaskId: spawnedTask.id,
-          occurrenceNumber: transferred.occurrencesCreated,
+      await appendOutbox(
+        repos,
+        {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          eventType: "task_recurrence.triggered",
+          action: "task_recurrence.trigger",
+          outcome: "succeeded",
+          actor,
+          targetType: "task_recurrence",
+          targetId: rule.id,
+          reasonCode: null,
+          payload: {
+            recurrenceId: rule.id,
+            sourceTaskId: completedTask.id,
+            spawnedTaskId: spawnedTask.id,
+            occurrenceNumber: transferred.occurrencesCreated,
+          },
         },
-      });
+        undefined,
+        automationCause,
+      );
 
       return spawnedTask;
     };

@@ -7,7 +7,10 @@ import {
   createRealtimeHub,
   createRetentionPurgeUseCase,
   createSystemIdGenerator,
+  createWorkUseCases,
+  deliverNext,
   type McpTokenVerifier,
+  type RuleDefinition,
 } from "@prood/application";
 import {
   MCP_READ_SCOPE,
@@ -1771,5 +1774,200 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
       },
     );
     expect(doneOnlySecond.data.nextRecurringTask?.dueOn).toBe("2026-12-19");
+
+    // 8. Automation completing a recurring task spawns the next occurrence transactionally,
+    //    stays idempotent on replay, and undo restores status without re-triggering.
+    const autoProject = (
+      await api<ProjectResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/workspaces/${wsId}/projects`,
+        { name: "Auto Recurrence Project", visibility: "workspace" },
+      )
+    ).data.project;
+    const autoTodoStatus = autoProject.statuses.find(
+      (s) => s.category === "todo",
+    )!;
+    const autoDoneStatus = autoProject.statuses.find(
+      (s) => s.category === "done",
+    )!;
+    const autoTask = (
+      await api<TaskResponse>(
+        h,
+        admin.jar,
+        "POST",
+        `/api/v1/projects/${autoProject.id}/tasks`,
+        {
+          title: "Auto Recurring Task",
+          statusId: autoTodoStatus.id,
+          dueOn: "2026-12-20",
+        },
+      )
+    ).data.task;
+    await api(
+      h,
+      admin.jar,
+      "PUT",
+      `/api/v1/tasks/${autoTask.id}/recurrence`,
+      { frequency: "daily", interval: 3 },
+    );
+
+    const workDeps = {
+      uow: h.db.uow,
+      idGenerator: h.idGenerator,
+      clock: h.clock,
+    };
+    const workUseCases = createWorkUseCases(workDeps);
+    const adminActor = {
+      userId: admin.userId,
+      actorType: "user" as const,
+      channel: "web" as const,
+    };
+    const completeRuleDef: RuleDefinition = {
+      when: "assignee.changed",
+      apply: true,
+      reversible: true,
+      action: { field: "statusId", value: autoDoneStatus.id },
+    };
+    const publishAutoRule = await workUseCases.manageAutomation(
+      adminActor,
+      autoProject.id,
+      "complete_on_assign",
+      {
+        op: "publish",
+        revision: 0,
+        delegate: admin.userId,
+        definition: completeRuleDef,
+      },
+    );
+    expect(publishAutoRule.ok).toBe(true);
+
+    // Assigning admin emits task.updated -> automation delivery moves autoTask to done
+    const triggerAssign = await api<TaskResponse>(
+      h,
+      admin.jar,
+      "PATCH",
+      `/api/v1/tasks/${autoTask.id}`,
+      { assigneeId: admin.userId, expectedVersion: autoTask.version },
+    );
+    expect(triggerAssign.status).toBe(200);
+
+    let nextRunIdx = 0;
+    const didDeliver = await deliverNext(
+      workDeps,
+      wsId,
+      () => `auto_rcr_run_${++nextRunIdx}`,
+    );
+    expect(didDeliver).toBe(true);
+
+    const outboxEvents = await h.db.uow.run((repos) =>
+      repos.outbox.listByWorkspace(wsId),
+    );
+    const assignEvent = outboxEvents
+      .filter(
+        (ev) =>
+          ev.eventType === "task.updated" &&
+          ev.targetId === autoTask.id &&
+          ev.channel === "web",
+      )
+      .at(-1)!;
+    const intent = await h.db.uow.run((repos) =>
+      repos.automation.intent(wsId, assignEvent.eventId, "complete_on_assign"),
+    );
+    expect(intent).toBeTruthy();
+
+    const receiptBeforeExec = await h.db.uow.run((repos) =>
+      repos.automation.lookup(wsId, "auto_rcr_run_1"),
+    );
+    expect(receiptBeforeExec).toBeTruthy();
+
+    const execRes = await workUseCases.executeAutomation(
+      wsId,
+      assignEvent.eventId,
+      "complete_on_assign",
+      "auto_rcr_run_1",
+      autoProject.id,
+      1,
+    );
+    expect(execRes.status).toBe("applied");
+
+    // Verify next occurrence was spawned and recurrence transferred atomically
+    const autoListAfter = (
+      await api<TaskListResponse>(
+        h,
+        admin.jar,
+        "GET",
+        `/api/v1/projects/${autoProject.id}/tasks`,
+      )
+    ).data.tasks;
+    const spawnedFromAuto = autoListAfter.find(
+      (t) => t.id !== autoTask.id && t.title === "Auto Recurring Task",
+    )!;
+    expect(spawnedFromAuto).toBeTruthy();
+    expect(spawnedFromAuto.dueOn).toBe("2026-12-23");
+    expect(spawnedFromAuto.statusId).toBe(autoTodoStatus.id);
+
+    const ruleAfterAuto = (
+      await api<TaskRecurrenceResponse>(
+        h,
+        admin.jar,
+        "GET",
+        `/api/v1/tasks/${spawnedFromAuto.id}/recurrence`,
+      )
+    ).data.recurrence!;
+    expect(ruleAfterAuto.occurrencesCreated).toBe(1);
+    const oldRuleAfterAuto = (
+      await api<TaskRecurrenceResponse>(
+        h,
+        admin.jar,
+        "GET",
+        `/api/v1/tasks/${autoTask.id}/recurrence`,
+      )
+    ).data.recurrence;
+    expect(oldRuleAfterAuto).toBeNull();
+
+    // Idempotent replay of executeAutomation does not spawn a duplicate
+    const replayExecRes = await workUseCases.executeAutomation(
+      wsId,
+      assignEvent.eventId,
+      "complete_on_assign",
+      "auto_rcr_run_1",
+      autoProject.id,
+      1,
+    );
+    expect(replayExecRes.status).toBe("applied");
+    const autoListAfterReplay = (
+      await api<TaskListResponse>(
+        h,
+        admin.jar,
+        "GET",
+        `/api/v1/projects/${autoProject.id}/tasks`,
+      )
+    ).data.tasks;
+    expect(autoListAfterReplay).toHaveLength(2);
+
+    // Undo restores status back to todo without triggering another occurrence
+    const undoRes = await workUseCases.decideAutomation(
+      adminActor,
+      autoProject.id,
+      "complete_on_assign",
+      "auto_rcr_run_1",
+      "undo",
+    );
+    expect(undoRes.ok).toBe(true);
+    const autoTaskAfterUndo = (
+      await api<TaskResponse>(h, admin.jar, "GET", `/api/v1/tasks/${autoTask.id}`)
+    ).data.task;
+    expect(autoTaskAfterUndo.statusId).toBe(autoTodoStatus.id);
+    const autoListAfterUndo = (
+      await api<TaskListResponse>(
+        h,
+        admin.jar,
+        "GET",
+        `/api/v1/projects/${autoProject.id}/tasks`,
+      )
+    ).data.tasks;
+    expect(autoListAfterUndo).toHaveLength(2);
   });
 });
