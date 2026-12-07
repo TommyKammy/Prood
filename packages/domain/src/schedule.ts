@@ -1,4 +1,5 @@
 import { isValidIsoDate } from "./iso-date.js";
+import type { TaskKind } from "./task-kind.js";
 
 const MS_PER_DAY = 86_400_000;
 
@@ -127,6 +128,7 @@ export interface SchedulableTaskNode {
   id: string;
   startOn: string | null;
   dueOn: string | null;
+  taskKind?: TaskKind;
 }
 
 export interface CriticalPathResult {
@@ -149,11 +151,24 @@ export function dependencyEdgeKey(
 
 /**
  * Resolves a task's inclusive `[startDay, endDay]` bar span in epoch days, or
- * `null` when neither `startOn` nor `dueOn` is set.
+ * `null` when neither `startOn` nor `dueOn` is set. Milestones collapse to the
+ * single anchor date `dueOn ?? startOn` with duration 1 day.
  */
 export function resolveTaskSpanDays(
-  task: Pick<SchedulableTaskNode, "startOn" | "dueOn">,
+  task: Pick<SchedulableTaskNode, "startOn" | "dueOn" | "taskKind">,
 ): { startDay: number; endDay: number; durationDays: number } | null {
+  if (task.taskKind === "milestone") {
+    const anchorIso = task.dueOn ?? task.startOn;
+    if (!anchorIso) {
+      return null;
+    }
+    const anchorDay = isoDateToDayNumber(anchorIso);
+    return {
+      startDay: anchorDay,
+      endDay: anchorDay,
+      durationDays: 1,
+    };
+  }
   const startIso = task.startOn ?? task.dueOn;
   const endIso = task.dueOn ?? task.startOn;
   if (!startIso || !endIso) {

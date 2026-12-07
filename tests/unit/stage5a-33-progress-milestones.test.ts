@@ -2,10 +2,12 @@ import { Window } from "happy-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectDto, ProjectViewTabDto, TaskDto } from "@prood/contracts";
 import {
+  computeCriticalPath,
   isTaskKind,
   isValidTaskProgress,
   matchesTaskFilter,
   resolveTaskFilter,
+  resolveTaskSpanDays,
   type ProjectId,
   type ProjectViewTabId,
   type StatusId,
@@ -352,6 +354,25 @@ describe("Stage 5A PR 33 unit: taskKind, progress, filter, sort, routing, UI", (
       ),
     ).toBeNull();
     cal.destroy();
+
+    // Critical path & dependency violation use single-date milestone anchor (dueOn ?? startOn)
+    expect(resolveTaskSpanDays(rangedMilestone)).toEqual({
+      startDay: resolveTaskSpanDays({ startOn: "2026-12-12", dueOn: "2026-12-12" })!.startDay,
+      endDay: resolveTaskSpanDays({ startOn: "2026-12-12", dueOn: "2026-12-12" })!.endDay,
+      durationDays: 1,
+    });
+    const blockerTask = makeTask({
+      id: "tsk_00000000000000000000000004",
+      title: "Predecessor",
+      startOn: "2026-12-08",
+      dueOn: "2026-12-10",
+    });
+    const cp = computeCriticalPath(
+      [blockerTask, rangedMilestone],
+      [{ blockerTaskId: blockerTask.id, blockedTaskId: rangedMilestone.id }],
+    );
+    expect(cp.violatedEdgeKeys.size).toBe(0);
+    expect(cp.totalDurationDays).toBe(4); // 3d predecessor + 1d milestone
   });
 
   it("edits taskKind and progress in TaskPaneController and marks dirty/saves cleanly", async () => {
