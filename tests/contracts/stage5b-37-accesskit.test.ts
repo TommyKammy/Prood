@@ -20,6 +20,7 @@ import {
   MCP_WRITE_SCOPE,
   type AccessKitStatusResponse,
   type AiGenerationResponse,
+  type AiProposalListResponse,
   type ApiErrorResponse,
   type ApplyTaskTemplateResponse,
   type BulkTaskEditResponse,
@@ -3587,7 +3588,11 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
         enabled: true,
         providerKind: "litellm",
         baseUrl: "http://127.0.0.1:4000",
-        models: { search_assist: "gpt-4o-mini" },
+        models: {
+          search_assist: "gpt-4o-mini",
+          task_summary: "gpt-4o-mini",
+          note_draft: "gpt-4o-mini",
+        },
         timeoutMs: 10_000,
       },
     );
@@ -3703,5 +3708,108 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
       { projectId: prjId, query: "Quantum" },
     );
     expect(scopedProjectSearchDenied.status).toBe(404);
+
+    // 3. GET /api/v1/workspaces/:wsId/ai/proposals reauthorizes source tasks and notes
+    activeDenies = [];
+    const summaryProposalRes = await httpJson<AiGenerationResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/ai/task-summary`,
+      { taskId: secretTask.data.task.id, saveAsNewNote: false },
+    );
+    expect(summaryProposalRes.status).toBe(201);
+    const taskSummaryProposalId = summaryProposalRes.data.proposal.id;
+
+    const mixedNoteDraftRes = await httpJson<AiGenerationResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/ai/note-draft`,
+      {
+        projectId: prjId,
+        title: "Mixed Source Draft",
+        prompt: "Summarize task and note together.",
+        sourceTaskIds: [secretTask.data.task.id],
+        sourceNoteIds: [secretNote.data.note.id],
+        saveAsNewNote: false,
+      },
+    );
+    expect(mixedNoteDraftRes.status).toBe(201);
+    const mixedDraftProposalId = mixedNoteDraftRes.data.proposal.id;
+
+    const noteOnlyDraftRes = await httpJson<AiGenerationResponse>(
+      h.app,
+      member.jar,
+      "POST",
+      `/api/v1/workspaces/${wsId}/ai/note-draft`,
+      {
+        projectId: prjId,
+        title: "Note-Only Source Draft",
+        prompt: "Summarize note only.",
+        sourceNoteIds: [secretNote.data.note.id],
+        saveAsNewNote: false,
+      },
+    );
+    expect(noteOnlyDraftRes.status).toBe(201);
+    const noteOnlyProposalId = noteOnlyDraftRes.data.proposal.id;
+
+    const proposalsAllowed = await httpJson<AiProposalListResponse>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/ai/proposals`,
+    );
+    expect(proposalsAllowed.status).toBe(200);
+    const allowedIds = proposalsAllowed.data.proposals.map((p) => p.id);
+    expect(allowedIds).toContain(taskSummaryProposalId);
+    expect(allowedIds).toContain(mixedDraftProposalId);
+    expect(allowedIds).toContain(noteOnlyProposalId);
+
+    // Deny task:read while keeping project:read allowed -> hides task-referencing proposals
+    activeDenies = [
+      {
+        id: "deny_c10_proposals_task_read",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "read",
+        subjectType: "task",
+        conditions: [],
+      },
+    ];
+    const proposalsTaskDenied = await httpJson<AiProposalListResponse>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/ai/proposals`,
+    );
+    expect(proposalsTaskDenied.status).toBe(200);
+    const taskDeniedIds = proposalsTaskDenied.data.proposals.map((p) => p.id);
+    expect(taskDeniedIds).not.toContain(taskSummaryProposalId);
+    expect(taskDeniedIds).not.toContain(mixedDraftProposalId);
+    expect(taskDeniedIds).toContain(noteOnlyProposalId);
+
+    // Deny note:read while keeping project:read allowed -> hides note-referencing proposals too
+    activeDenies = [
+      {
+        id: "deny_c10_proposals_note_read",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "read",
+        subjectType: "note",
+        conditions: [],
+      },
+    ];
+    const proposalsNoteDenied = await httpJson<AiProposalListResponse>(
+      h.app,
+      member.jar,
+      "GET",
+      `/api/v1/workspaces/${wsId}/ai/proposals`,
+    );
+    expect(proposalsNoteDenied.status).toBe(200);
+    const noteDeniedIds = proposalsNoteDenied.data.proposals.map((p) => p.id);
+    expect(noteDeniedIds).not.toContain(mixedDraftProposalId);
+    expect(noteDeniedIds).not.toContain(noteOnlyProposalId);
+    expect(noteDeniedIds).toContain(taskSummaryProposalId);
   });
 });

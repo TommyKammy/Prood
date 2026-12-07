@@ -16,6 +16,7 @@ import {
   type AuditActorContext,
   type NoteId,
   type ProjectId,
+  type ProjectRole,
   type TaskPublicId,
   type WorkspaceId,
 } from "@prood/domain";
@@ -114,11 +115,17 @@ export function createSearchUseCases(runtime: WorkRuntime) {
       : deps.uow.run(fn);
   }
 
+  function isAccessKitActive(): boolean {
+    return Boolean(
+      deps.authzEvaluator && deps.authzEvaluator.getMode() !== "off",
+    );
+  }
+
   async function listReadableProjects(
     repos: TransactionRepositories,
     actor: AuditActorContext,
     workspaceId: WorkspaceId,
-  ): Promise<ProjectRecord[] | null> {
+  ): Promise<Array<{ project: ProjectRecord; role: ProjectRole | null }> | null> {
     if (!actor.userId) return null;
     const membership = await repos.memberships.findByWorkspaceAndUser(
       workspaceId,
@@ -126,7 +133,8 @@ export function createSearchUseCases(runtime: WorkRuntime) {
     );
     if (!membership) return null;
     const projects = await repos.projects.listByWorkspace(workspaceId);
-    const readable: ProjectRecord[] = [];
+    const readable: Array<{ project: ProjectRecord; role: ProjectRole | null }> =
+      [];
     for (const project of projects) {
       const role = await resolveActorProjectRole(repos, actor.userId, project);
       const authz = await evaluateProjectAuthz(repos, actor, project, {
@@ -138,7 +146,7 @@ export function createSearchUseCases(runtime: WorkRuntime) {
         entryPoint: "search",
       });
       if (authz.allowed) {
-        readable.push(project);
+        readable.push({ project, role });
       }
     }
     return readable;
@@ -147,31 +155,39 @@ export function createSearchUseCases(runtime: WorkRuntime) {
   async function resolveNoteReadable(
     repos: TransactionRepositories,
     actor: AuditActorContext,
+    workspaceId: WorkspaceId,
     note: NoteRecord,
-    allowedProjectMap: ReadonlyMap<ProjectId, ProjectRecord>,
+    allowedProjectMap: ReadonlyMap<
+      ProjectId,
+      { project: ProjectRecord; role: ProjectRole | null }
+    >,
   ): Promise<boolean> {
-    if (note.deletedAt !== null) return false;
-    if (note.projectId === null) {
-      return actor.userId
-        ? (await repos.memberships.findByWorkspaceAndUser(
-            note.workspaceId,
-            actor.userId,
-          )) !== null
-        : false;
-    }
-    const project = allowedProjectMap.get(note.projectId);
-    if (!project) {
+    if (note.deletedAt !== null || note.workspaceId !== workspaceId) {
       return false;
     }
-    const role = await resolveActorProjectRole(repos, actor.userId, project);
-    const noteSearchAuthz = await evaluateProjectAuthz(repos, actor, project, {
-      resourceType: "note",
-      resourceId: note.id,
-      resourceVersion: note.version,
-      action: "search",
-      legacyAllowed: canReadProject(role),
-      entryPoint: "search",
-    });
+    if (note.projectId === null) {
+      return true;
+    }
+    const entry = allowedProjectMap.get(note.projectId);
+    if (!entry) {
+      return false;
+    }
+    if (!isAccessKitActive()) {
+      return true;
+    }
+    const noteSearchAuthz = await evaluateProjectAuthz(
+      repos,
+      actor,
+      entry.project,
+      {
+        resourceType: "note",
+        resourceId: note.id,
+        resourceVersion: note.version,
+        action: "search",
+        legacyAllowed: canReadProject(entry.role),
+        entryPoint: "search",
+      },
+    );
     return noteSearchAuthz.allowed;
   }
 
@@ -240,15 +256,12 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           return { kind: "not_found" as const };
         }
         const allowedProjectMap = new Map(
-          readableProjects.map((project) => [project.id, project]),
+          readableProjects.map((entry) => [entry.project.id, entry]),
         );
-        const allowedProjectIds = new Set(allowedProjectMap.keys());
 
         let scopedProject: ProjectRecord | null = null;
         if (projectFilter !== undefined && projectFilter !== null) {
-          const candidate = readableProjects.find(
-            (project) => project.id === projectFilter,
-          );
+          const candidate = allowedProjectMap.get(projectFilter)?.project ?? null;
           if (!candidate) {
             const denied = await repos.projects.findById(projectFilter);
             return {
@@ -264,12 +277,13 @@ export function createSearchUseCases(runtime: WorkRuntime) {
         }
 
         const workspaceRootOnly = projectFilter === null;
+        const accessKitActive = isAccessKitActive();
         const queryNorm = normalizeSearchText(trimmedQuery);
         const searchableProjectIds = workspaceRootOnly
           ? []
           : scopedProject !== null
             ? [scopedProject.id]
-            : readableProjects.map((project) => project.id);
+            : readableProjects.map((entry) => entry.project.id);
         const activeNamespaces =
           searchableProjectIds.length > 0
             ? await repos.issueKeys.findNamespacesByProjectIds(
@@ -298,37 +312,37 @@ export function createSearchUseCases(runtime: WorkRuntime) {
             return null;
           }
           const effective = await resolveTaskEffectiveProject(repos, task);
-          if (!effective || !allowedProjectIds.has(effective.project.id)) {
+          const entry = effective
+            ? allowedProjectMap.get(effective.project.id)
+            : undefined;
+          if (!entry) {
             return null;
           }
-          if (scopedProject && effective.project.id !== scopedProject.id) {
+          if (scopedProject && entry.project.id !== scopedProject.id) {
             return null;
           }
-          const role = await resolveActorProjectRole(
-            repos,
-            actor.userId,
-            effective.project,
-          );
-          const taskSearchAuthz = await evaluateProjectAuthz(
-            repos,
-            actor,
-            effective.project,
-            {
-              resourceType: "task",
-              resourceId: task.id,
-              resourceVersion: task.version,
-              action: "search",
-              legacyAllowed: canReadProject(role),
-              entryPoint: "search",
-            },
-          );
-          if (!taskSearchAuthz.allowed) {
-            return null;
+          if (accessKitActive) {
+            const taskSearchAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              entry.project,
+              {
+                resourceType: "task",
+                resourceId: task.id,
+                resourceVersion: task.version,
+                action: "search",
+                legacyAllowed: canReadProject(entry.role),
+                entryPoint: "search",
+              },
+            );
+            if (!taskSearchAuthz.allowed) {
+              return null;
+            }
           }
           return {
             entityType: "task",
             id: task.id,
-            projectId: effective.project.id,
+            projectId: entry.project.id,
             title: task.title,
             snippet: buildNoteSearchSnippet(
               task.description || task.title,
@@ -343,7 +357,15 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           note: NoteRecord,
           matchField: WorkspaceSearchMatchField,
         ): Promise<WorkspaceSearchItemDto | null> => {
-          if (!(await resolveNoteReadable(repos, actor, note, allowedProjectMap))) {
+          if (
+            !(await resolveNoteReadable(
+              repos,
+              actor,
+              workspaceId,
+              note,
+              allowedProjectMap,
+            ))
+          ) {
             return null;
           }
           if (workspaceRootOnly && note.projectId !== null) {
@@ -615,7 +637,7 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const allowedProjectMap = new Map(
-          readableProjects.map((project) => [project.id, project]),
+          readableProjects.map((entry) => [entry.project.id, entry]),
         );
         const allowedProjectIds = Array.from(allowedProjectMap.keys());
         if (
@@ -652,7 +674,15 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           for (const row of rows) {
             if (visibleRows.length >= limit) break;
             if (seenNoteIds.has(row.id)) continue;
-            if (await resolveNoteReadable(repos, actor, row, allowedProjectMap)) {
+            if (
+              await resolveNoteReadable(
+                repos,
+                actor,
+                workspaceId,
+                row,
+                allowedProjectMap,
+              )
+            ) {
               seenNoteIds.add(row.id);
               visibleRows.push(row);
             }

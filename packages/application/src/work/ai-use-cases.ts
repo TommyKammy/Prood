@@ -188,29 +188,103 @@ function computeSearchCandidateRank(
   return 4;
 }
 
-function extractProposalReferencedProjectIds(
+function extractProposalReferencedSources(
+  row: AiProposalRecord,
   content: Record<string, unknown>,
-): ProjectId[] {
-  const referenced = new Set<ProjectId>();
+): {
+  projectIds: ProjectId[];
+  taskIds: TaskPublicId[];
+  noteIds: NoteId[];
+  taskProjectHints: Map<TaskPublicId, ProjectId>;
+  noteProjectHints: Map<NoteId, ProjectId>;
+} {
+  const projectIds = new Set<ProjectId>();
+  const taskIds = new Set<TaskPublicId>();
+  const noteIds = new Set<NoteId>();
+  const taskProjectHints = new Map<TaskPublicId, ProjectId>();
+  const noteProjectHints = new Map<NoteId, ProjectId>();
+
+  if (row.projectId !== null) {
+    projectIds.add(row.projectId);
+  }
+  if (row.sourceType === "project" && isValidEntityId("prj", row.sourceId)) {
+    projectIds.add(row.sourceId as ProjectId);
+  } else if (row.sourceType === "task" && isValidEntityId("tsk", row.sourceId)) {
+    taskIds.add(row.sourceId as TaskPublicId);
+  } else if (row.sourceType === "note" && isValidEntityId("not", row.sourceId)) {
+    noteIds.add(row.sourceId as NoteId);
+  }
+  if (row.savedNoteId !== null && isValidEntityId("not", row.savedNoteId)) {
+    noteIds.add(row.savedNoteId);
+  }
+
+  if (typeof content.taskId === "string" && isValidEntityId("tsk", content.taskId)) {
+    taskIds.add(content.taskId as TaskPublicId);
+  }
+  if (Array.isArray(content.sourceTaskIds)) {
+    for (const raw of content.sourceTaskIds) {
+      if (typeof raw === "string" && isValidEntityId("tsk", raw)) {
+        taskIds.add(raw as TaskPublicId);
+      }
+    }
+  }
+  if (Array.isArray(content.sourceNoteIds)) {
+    for (const raw of content.sourceNoteIds) {
+      if (typeof raw === "string" && isValidEntityId("not", raw)) {
+        noteIds.add(raw as NoteId);
+      }
+    }
+  }
   if (Array.isArray(content.sourceProjectIds)) {
     for (const raw of content.sourceProjectIds) {
       if (typeof raw === "string" && isValidEntityId("prj", raw)) {
-        referenced.add(raw as ProjectId);
+        projectIds.add(raw as ProjectId);
       }
     }
   }
   if (Array.isArray(content.citations)) {
     for (const item of content.citations) {
+      if (!isPlainObject(item)) {
+        continue;
+      }
+      const citationProjectId =
+        typeof item.projectId === "string" && isValidEntityId("prj", item.projectId)
+          ? (item.projectId as ProjectId)
+          : null;
+      if (citationProjectId) {
+        projectIds.add(citationProjectId);
+      }
       if (
-        isPlainObject(item) &&
-        typeof item.projectId === "string" &&
-        isValidEntityId("prj", item.projectId)
+        item.entityType === "task" &&
+        typeof item.id === "string" &&
+        isValidEntityId("tsk", item.id)
       ) {
-        referenced.add(item.projectId as ProjectId);
+        const tid = item.id as TaskPublicId;
+        taskIds.add(tid);
+        if (citationProjectId) {
+          taskProjectHints.set(tid, citationProjectId);
+        }
+      } else if (
+        item.entityType === "note" &&
+        typeof item.id === "string" &&
+        isValidEntityId("not", item.id)
+      ) {
+        const nid = item.id as NoteId;
+        noteIds.add(nid);
+        if (citationProjectId) {
+          noteProjectHints.set(nid, citationProjectId);
+        }
       }
     }
   }
-  return Array.from(referenced);
+
+  return {
+    projectIds: Array.from(projectIds),
+    taskIds: Array.from(taskIds),
+    noteIds: Array.from(noteIds),
+    taskProjectHints,
+    noteProjectHints,
+  };
 }
 
 function listConfiguredPurposes(models: AiModelsConfig): AiPurpose[] {
@@ -982,19 +1056,25 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
     };
   }
 
-  async function listReadableProjectIdsInTx(
+  async function listReadableProjectsInTx(
     repos: TransactionRepositories,
-    userId: UserId,
+    actor: AuditActorContext,
     workspaceId: WorkspaceId,
-  ): Promise<Set<ProjectId>> {
+  ): Promise<Map<ProjectId, { project: ProjectRecord; role: ProjectRole | null }>> {
+    const allowed = new Map<
+      ProjectId,
+      { project: ProjectRecord; role: ProjectRole | null }
+    >();
+    if (!actor.userId) {
+      return allowed;
+    }
     const projects = await repos.projects.listByWorkspace(workspaceId);
-    const allowed = new Set<ProjectId>();
     for (const project of projects) {
-      const role = await resolveActorProjectRole(repos, userId, project);
+      const role = await resolveActorProjectRole(repos, actor.userId, project);
       const prjReadAuthz = await evaluateProjectAuthzInTx({
         evaluator: deps.authzEvaluator,
         repos,
-        actor: { userId, actorType: "user", channel: "api" },
+        actor,
         project,
         resourceType: "project",
         resourceId: project.id,
@@ -1004,7 +1084,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         entryPoint: "list",
       });
       if (prjReadAuthz.allowed) {
-        allowed.add(project.id);
+        allowed.set(project.id, { project, role });
       }
     }
     return allowed;
@@ -3206,12 +3286,251 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
 
-        const readableProjects = await listReadableProjectIdsInTx(
+        const readableProjectMap = await listReadableProjectsInTx(
           repos,
-          actorUserId,
+          actor,
           workspaceId,
         );
-        const allowedProjectIds = Array.from(readableProjects);
+        const allowedProjectIds = Array.from(readableProjectMap.keys());
+        const accessKitActive = Boolean(
+          deps.authzEvaluator && deps.authzEvaluator.getMode() !== "off",
+        );
+
+        const canReadProposalSourcesInTx = async (
+          row: AiProposalRecord,
+          content: Record<string, unknown>,
+        ): Promise<boolean> => {
+          const refs = extractProposalReferencedSources(row, content);
+          for (const pid of refs.projectIds) {
+            const cachedProject = readableProjectMap.get(pid);
+            if (!cachedProject) {
+              return false;
+            }
+            if (accessKitActive && row.purpose === "search_assist") {
+              const prjSearchAuthz = await evaluateProjectAuthzInTx({
+                evaluator: deps.authzEvaluator,
+                repos,
+                actor,
+                project: cachedProject.project,
+                resourceType: "project",
+                resourceId: pid,
+                resourceVersion: cachedProject.project.version,
+                action: "search",
+                legacyAllowed: canReadProject(cachedProject.role),
+                entryPoint: "list",
+              });
+              if (!prjSearchAuthz.allowed) {
+                return false;
+              }
+            }
+            if (accessKitActive && row.purpose === "automation_rule_draft") {
+              const prjAdminAuthz = await evaluateProjectAuthzInTx({
+                evaluator: deps.authzEvaluator,
+                repos,
+                actor,
+                project: cachedProject.project,
+                resourceType: "project",
+                resourceId: pid,
+                resourceVersion: cachedProject.project.version,
+                action: "admin",
+                legacyAllowed: canManageProject(cachedProject.role),
+                entryPoint: "list",
+              });
+              if (!prjAdminAuthz.allowed) {
+                return false;
+              }
+            }
+          }
+
+          for (const taskId of refs.taskIds) {
+            const task = await repos.tasks.findById(taskId);
+            if (task) {
+              if (task.workspaceId !== workspaceId) {
+                return false;
+              }
+              const effective = await resolveTaskEffectiveProject(repos, task);
+              const effectiveProjectId =
+                effective?.project.id ?? task.projectId;
+              const cachedProject =
+                effectiveProjectId !== null
+                  ? readableProjectMap.get(effectiveProjectId)
+                  : undefined;
+              if (!cachedProject) {
+                return false;
+              }
+              if (accessKitActive) {
+                const taskReadAuthz = await evaluateProjectAuthzInTx({
+                  evaluator: deps.authzEvaluator,
+                  repos,
+                  actor,
+                  project: cachedProject.project,
+                  resourceType: "task",
+                  resourceId: task.id,
+                  resourceVersion: task.version,
+                  action: "read",
+                  legacyAllowed: canReadProject(cachedProject.role),
+                  entryPoint: "list",
+                });
+                if (!taskReadAuthz.allowed) {
+                  return false;
+                }
+                if (row.purpose === "search_assist") {
+                  const taskSearchAuthz = await evaluateProjectAuthzInTx({
+                    evaluator: deps.authzEvaluator,
+                    repos,
+                    actor,
+                    project: cachedProject.project,
+                    resourceType: "task",
+                    resourceId: task.id,
+                    resourceVersion: task.version,
+                    action: "search",
+                    legacyAllowed: canReadProject(cachedProject.role),
+                    entryPoint: "list",
+                  });
+                  if (!taskSearchAuthz.allowed) {
+                    return false;
+                  }
+                }
+              }
+            } else if (accessKitActive) {
+              const fallbackProjectId =
+                refs.taskProjectHints.get(taskId) ?? row.projectId;
+              const fallbackProject =
+                fallbackProjectId !== null
+                  ? readableProjectMap.get(fallbackProjectId)
+                  : undefined;
+              if (!fallbackProject) {
+                return false;
+              }
+              const taskReadAuthz = await evaluateProjectAuthzInTx({
+                evaluator: deps.authzEvaluator,
+                repos,
+                actor,
+                project: fallbackProject.project,
+                resourceType: "task",
+                resourceId: taskId,
+                resourceVersion: 1,
+                action: "read",
+                legacyAllowed: canReadProject(fallbackProject.role),
+                entryPoint: "list",
+              });
+              if (!taskReadAuthz.allowed) {
+                return false;
+              }
+              if (row.purpose === "search_assist") {
+                const taskSearchAuthz = await evaluateProjectAuthzInTx({
+                  evaluator: deps.authzEvaluator,
+                  repos,
+                  actor,
+                  project: fallbackProject.project,
+                  resourceType: "task",
+                  resourceId: taskId,
+                  resourceVersion: 1,
+                  action: "search",
+                  legacyAllowed: canReadProject(fallbackProject.role),
+                  entryPoint: "list",
+                });
+                if (!taskSearchAuthz.allowed) {
+                  return false;
+                }
+              }
+            }
+          }
+
+          for (const noteId of refs.noteIds) {
+            const note = await repos.notes.findById(noteId);
+            if (note) {
+              if (note.workspaceId !== workspaceId) {
+                return false;
+              }
+              if (note.projectId !== null) {
+                const cachedProject = readableProjectMap.get(note.projectId);
+                if (!cachedProject) {
+                  return false;
+                }
+                if (accessKitActive) {
+                  const noteReadAuthz = await evaluateProjectAuthzInTx({
+                    evaluator: deps.authzEvaluator,
+                    repos,
+                    actor,
+                    project: cachedProject.project,
+                    resourceType: "note",
+                    resourceId: note.id,
+                    resourceVersion: note.version,
+                    action: "read",
+                    legacyAllowed: canReadProject(cachedProject.role),
+                    entryPoint: "list",
+                  });
+                  if (!noteReadAuthz.allowed) {
+                    return false;
+                  }
+                  if (row.purpose === "search_assist") {
+                    const noteSearchAuthz = await evaluateProjectAuthzInTx({
+                      evaluator: deps.authzEvaluator,
+                      repos,
+                      actor,
+                      project: cachedProject.project,
+                      resourceType: "note",
+                      resourceId: note.id,
+                      resourceVersion: note.version,
+                      action: "search",
+                      legacyAllowed: canReadProject(cachedProject.role),
+                      entryPoint: "list",
+                    });
+                    if (!noteSearchAuthz.allowed) {
+                      return false;
+                    }
+                  }
+                }
+              }
+            } else if (accessKitActive) {
+              const fallbackProjectId =
+                refs.noteProjectHints.get(noteId) ?? row.projectId;
+              if (fallbackProjectId !== null) {
+                const fallbackProject =
+                  readableProjectMap.get(fallbackProjectId);
+                if (!fallbackProject) {
+                  return false;
+                }
+                const noteReadAuthz = await evaluateProjectAuthzInTx({
+                  evaluator: deps.authzEvaluator,
+                  repos,
+                  actor,
+                  project: fallbackProject.project,
+                  resourceType: "note",
+                  resourceId: noteId,
+                  resourceVersion: 1,
+                  action: "read",
+                  legacyAllowed: canReadProject(fallbackProject.role),
+                  entryPoint: "list",
+                });
+                if (!noteReadAuthz.allowed) {
+                  return false;
+                }
+                if (row.purpose === "search_assist") {
+                  const noteSearchAuthz = await evaluateProjectAuthzInTx({
+                    evaluator: deps.authzEvaluator,
+                    repos,
+                    actor,
+                    project: fallbackProject.project,
+                    resourceType: "note",
+                    resourceId: noteId,
+                    resourceVersion: 1,
+                    action: "search",
+                    legacyAllowed: canReadProject(fallbackProject.role),
+                    entryPoint: "list",
+                  });
+                  if (!noteSearchAuthz.allowed) {
+                    return false;
+                  }
+                }
+              }
+            }
+          }
+
+          return true;
+        };
+
         const requestedLimit = Math.max(
           1,
           Math.min(200, Math.trunc(options.limit ?? 50)),
@@ -3238,13 +3557,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           }
           for (const row of rows) {
             const dto = toProposalDto(row);
-            const referencedProjects = extractProposalReferencedProjectIds(
-              dto.content,
-            );
-            const allSourcesReadable = referencedProjects.every((pid) =>
-              readableProjects.has(pid),
-            );
-            if (!allSourcesReadable) {
+            if (!(await canReadProposalSourcesInTx(row, dto.content))) {
               continue;
             }
             proposals.push(dto);
@@ -3296,7 +3609,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         const allowedProjectIds = isAdmin
           ? undefined
           : Array.from(
-              await listReadableProjectIdsInTx(repos, actorUserId, workspaceId),
+              (await listReadableProjectsInTx(repos, actor, workspaceId)).keys(),
             );
         const visible = await repos.ai.listExecutionLogs({
           workspaceId,
