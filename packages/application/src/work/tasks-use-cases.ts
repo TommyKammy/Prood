@@ -56,8 +56,10 @@ import {
   toAppliedTaskFilterDto,
   toTaskDto,
 } from "../work-helpers.js";
+import type { Delivery } from "../automation.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
 import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
+import type { TriggerTaskRecurrenceOnCompleteFn } from "./recurrence-use-cases.js";
 import {
   fail,
   IdempotencyRaceRollbackError,
@@ -99,12 +101,15 @@ export type CreateTaskInTxFn = (
   actor: AuditActorContext,
   target: CreateTaskTarget,
   input: CreateTaskRequest,
-  options?: { didRebalance?: boolean },
+  options?: { didRebalance?: boolean; automationCause?: Delivery },
 ) => Promise<WorkUseCaseResult<TaskResponse>>;
 
 export function createTaskUseCases(
   runtime: WorkRuntime,
   issueKeyHelpers: IssueKeyHelpers,
+  hooks?: {
+    onTaskCompletedInTx?: TriggerTaskRecurrenceOnCompleteFn;
+  },
 ) {
   const {
     deps,
@@ -357,10 +362,11 @@ export function createTaskUseCases(
   function validateCreateTaskInput(
     actor: AuditActorContext,
     input: CreateTaskRequest,
+    allowAutomationChannel = false,
   ):
     | { ok: true; value: ValidatedCreateTaskInput }
     | { ok: false; failure: WorkUseCaseResult<TaskResponse> } {
-    if (actor.channel === "automation") {
+    if (actor.channel === "automation" && !allowAutomationChannel) {
       return { ok: false, failure: fail(403, "FORBIDDEN", "error.forbidden") };
     }
     if (!isPlainObject(input)) {
@@ -487,6 +493,7 @@ export function createTaskUseCases(
     target: CreateTaskTarget,
     validated: ValidatedCreateTaskInput,
     didRebalance: boolean,
+    automationCause?: Delivery,
   ): Promise<WorkUseCaseResult<TaskResponse>> {
     const {
       title,
@@ -888,6 +895,7 @@ export function createTaskUseCases(
       ...(input.progress !== undefined ? { progress: input.progress } : {}),
       creationKind: resolvedParentTaskId ? "subtask" : "create",
       rebalanced: didRebalance,
+      ...(automationCause ? { automationCause } : {}),
     });
 
     if (assigneeId && assigneeId !== actor.userId) {
@@ -951,9 +959,13 @@ export function createTaskUseCases(
     actor: AuditActorContext,
     target: CreateTaskTarget,
     input: CreateTaskRequest,
-    options?: { didRebalance?: boolean },
+    options?: { didRebalance?: boolean; automationCause?: Delivery },
   ): Promise<WorkUseCaseResult<TaskResponse>> {
-    const validated = validateCreateTaskInput(actor, input);
+    const validated = validateCreateTaskInput(
+      actor,
+      input,
+      options?.automationCause !== undefined,
+    );
     if (!validated.ok) {
       return validated.failure;
     }
@@ -963,6 +975,7 @@ export function createTaskUseCases(
       target,
       validated.value,
       options?.didRebalance ?? false,
+      options?.automationCause,
     );
   }
 
@@ -1794,6 +1807,44 @@ export function createTaskUseCases(
           });
         }
 
+        let nextRecurringTask: TaskResponse["nextRecurringTask"] = null;
+        if (
+          existing.deletedAt === null &&
+          updated.deletedAt === null &&
+          existing.completedAt === null &&
+          (updated.completedAt !== null ||
+            (updated.statusId !== null &&
+              updated.statusId !== existing.statusId)) &&
+          hooks?.onTaskCompletedInTx
+        ) {
+          let isNowCompleted = updated.completedAt !== null;
+          if (!isNowCompleted && updated.statusId !== null) {
+            const nextStatus =
+              prefetchedTargetStatuses?.find(
+                (s) => s.id === updated.statusId,
+              ) ?? (await repos.statuses.findById(updated.statusId));
+            isNowCompleted = nextStatus?.category === "done";
+          }
+          if (isNowCompleted) {
+            const prevStatus =
+              existing.statusId !== null
+                ? (prefetchedTargetStatuses?.find(
+                    (s) => s.id === existing.statusId,
+                  ) ?? (await repos.statuses.findById(existing.statusId)))
+                : null;
+            if (prevStatus?.category !== "done") {
+              nextRecurringTask = await hooks.onTaskCompletedInTx(
+                repos,
+                actor,
+                targetProject,
+                updated,
+                nowIso,
+                didRebalance,
+              );
+            }
+          }
+        }
+
         const [issueKey, activeNamespace, assigneeNames, approvalStatuses] =
           await Promise.all([
             repos.issueKeys.findByTaskId(updated.id),
@@ -1818,10 +1869,14 @@ export function createTaskUseCases(
                 : undefined,
               approvalStatuses.get(updated.id),
             ),
+            ...(nextRecurringTask !== null ? { nextRecurringTask } : {}),
           },
         };
           });
         } catch (error) {
+          if (error instanceof RollbackWorkResultError) {
+            return error.result as WorkUseCaseResult<TaskResponse>;
+          }
           if (error instanceof StartLockOrderRetryError) {
             continue;
           }

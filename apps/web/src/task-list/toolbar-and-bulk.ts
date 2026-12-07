@@ -17,10 +17,15 @@ import {
 import { el } from "../dom.js";
 import type { I18nInstance } from "../i18n/messages.js";
 import { isDialogEvent, isImeComposing } from "../ime.js";
+import type { MessageKey } from "../i18n/messages.js";
 import {
   bulkEditProjectTasks,
+  downloadCsvExport,
+  generateCsvExport,
+  importTasksCsv,
   loadProjectMembersCached,
   peekProjectMembersCached,
+  startCsvExport,
 } from "../task-api.js";
 import {
   advanceMutationVersions,
@@ -31,18 +36,132 @@ import {
   type TaskListViewOptions,
 } from "./state.js";
 
-/** Renders the List toolbar (`groupBy`, `sortBy`, subtasks expand/collapse, Columns, `?`) and binds popover dismiss. */
+/** Renders the List toolbar (`groupBy`, `sortBy`, subtasks expand/collapse, Columns, CSV, `?`) and binds popover dismiss. */
 export function buildListToolbar(params: {
   state: ListViewLocalState;
+  project?: ProjectDto;
+  canWrite?: boolean;
   layout: Required<Pick<ProjectViewLayoutDto, "groupBy" | "sortBy" | "sortDir" | "subtasksExpanded">> &
     ProjectViewLayoutDto;
   hiddenColumns: ReadonlySet<ProjectViewColumnId>;
   t: I18nInstance["t"];
   emitLayout: (patch: Partial<ProjectViewLayoutDto>) => void;
   rerenderContainer: () => void;
+  onRefresh?: () => void;
   onOpenShortcuts?: () => void;
 }): HTMLElement {
-  const { state, layout, hiddenColumns, t, emitLayout, rerenderContainer } = params;
+  const { state, project, canWrite, layout, hiddenColumns, t, emitLayout, rerenderContainer, onRefresh } = params;
+  const rerenderNow = () => (state.rerenderLatest ?? rerenderContainer)();
+
+  async function runCsvExport(): Promise<void> {
+    if (!project || state.csvBusy) return;
+    state.csvBusy = true;
+    state.csvNotice = "";
+    state.csvError = "";
+    rerenderNow();
+
+    const startRes = await startCsvExport(project.id);
+    if (!isListStateCurrent(state)) return;
+    if (!startRes.ok) {
+      state.csvBusy = false;
+      state.csvError = t(startRes.messageKey as MessageKey);
+      rerenderNow();
+      return;
+    }
+
+    const { exportJob, downloadToken } = startRes.data;
+    const genRes = await generateCsvExport(project.id, exportJob.id, downloadToken);
+    if (!isListStateCurrent(state)) return;
+    if (!genRes.ok) {
+      state.csvBusy = false;
+      state.csvError = t(genRes.messageKey as MessageKey);
+      rerenderNow();
+      return;
+    }
+
+    const dlRes = await downloadCsvExport(project.id, exportJob.id, downloadToken);
+    if (!isListStateCurrent(state)) return;
+    state.csvBusy = false;
+    if (!dlRes.ok) {
+      state.csvError = t(dlRes.messageKey as MessageKey);
+      rerenderNow();
+      return;
+    }
+
+    if (typeof document !== "undefined" && typeof URL.createObjectURL === "function") {
+      const url = URL.createObjectURL(dlRes.data.blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = dlRes.data.filename;
+      link.className = "prood-sr-only-input";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    state.csvNotice = t("list.csv.exported", {
+      count: genRes.data.exportJob.rowCount,
+    });
+    rerenderNow();
+  }
+
+  let importControl: Node | null = null;
+  if (project && canWrite && project.archivedAt === null) {
+    const fileInput = el("input", {
+      type: "file",
+      cls: "prood-sr-only-input",
+      attrs: {
+        accept: ".csv,text/csv",
+        "aria-label": t("list.csv.import"),
+        "data-list-csv-import-input": true,
+      },
+    });
+    fileInput.addEventListener("change", () => {
+      const selectedFile = fileInput.files?.[0];
+      fileInput.value = "";
+      if (!selectedFile || state.csvBusy) return;
+      void (async () => {
+        state.csvBusy = true;
+        state.csvNotice = "";
+        state.csvError = "";
+        rerenderNow();
+        const res = await importTasksCsv(project.id, selectedFile);
+        if (!isListStateCurrent(state)) return;
+        state.csvBusy = false;
+        if (!res.ok) {
+          const detailErrors = Array.isArray(res.details?.errors)
+            ? (res.details.errors as Array<{ row?: number; field?: string; message?: string }>)
+            : [];
+          const firstDetail = detailErrors[0];
+          const reason = firstDetail?.message
+            ? `row ${firstDetail.row ?? 1} (${firstDetail.field ?? "csv"}): ${firstDetail.message}`
+            : t(res.messageKey as MessageKey);
+          state.csvError = t("list.csv.importError", { message: reason });
+          rerenderNow();
+          return;
+        }
+        state.csvNotice = t("list.csv.imported", {
+          count: res.data.importedCount,
+        });
+        rerenderNow();
+        onRefresh?.();
+      })();
+    });
+    importControl = el(
+      "span",
+      { cls: "prood-toolbar-item" },
+      el("button", {
+        type: "button",
+        cls: "prood-btn-secondary prood-btn-compact",
+        disabled: state.csvBusy,
+        attrs: { "data-list-csv-import": true },
+        text: state.csvBusy ? t("list.csv.importing") : t("list.csv.import"),
+        on: { click: () => fileInput.click() },
+      }),
+      fileInput,
+    );
+  }
 
   const groupSelect = el(
     "select",
@@ -260,6 +379,17 @@ export function buildListToolbar(params: {
       },
     }),
     columnsWrap,
+    project
+      ? el("button", {
+          type: "button",
+          cls: "prood-btn-secondary prood-btn-compact",
+          disabled: state.csvBusy,
+          attrs: { "data-list-csv-export": true },
+          text: state.csvBusy ? t("list.csv.exporting") : t("list.csv.export"),
+          on: { click: () => void runCsvExport() },
+        })
+      : null,
+    importControl,
     params.onOpenShortcuts
       ? el("button", {
           type: "button",

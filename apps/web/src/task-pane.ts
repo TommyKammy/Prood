@@ -31,6 +31,7 @@ import { TaskPaneAttachmentsSection } from "./task-pane/attachments-section.js";
 import { TaskPaneCommentsSection } from "./task-pane/comments-section.js";
 import { TaskPaneDependenciesSection } from "./task-pane/dependencies-section.js";
 import { TaskPaneDueChangeSection } from "./task-pane/due-change-section.js";
+import { TaskPaneRecurrenceSection } from "./task-pane/recurrence-section.js";
 import { TaskPaneSubtasksSection } from "./task-pane/subtasks-section.js";
 import type {
   TaskPaneOptions,
@@ -159,6 +160,7 @@ export class TaskPaneController {
   private readonly commentsSection: TaskPaneCommentsSection;
   private readonly approvalsSection: TaskPaneApprovalsSection;
   private readonly dueChangeSection: TaskPaneDueChangeSection;
+  private readonly recurrenceSection: TaskPaneRecurrenceSection;
   private readonly subtasksSection: TaskPaneSubtasksSection;
 
   constructor(options: TaskPaneOptions) {
@@ -199,6 +201,7 @@ export class TaskPaneController {
     this.commentsSection = new TaskPaneCommentsSection(host);
     this.approvalsSection = new TaskPaneApprovalsSection(host);
     this.dueChangeSection = new TaskPaneDueChangeSection(host);
+    this.recurrenceSection = new TaskPaneRecurrenceSection(host);
     this.subtasksSection = new TaskPaneSubtasksSection(host);
 
     this.renderLoading();
@@ -264,6 +267,7 @@ export class TaskPaneController {
     }
     if (!this.destroyed && !this.deleted) {
       this.refreshSections(true);
+      void this.recurrenceSection.load();
       void this.dependenciesSection.load();
       void this.approvalsSection.load();
       void this.dueChangeSection.load();
@@ -418,13 +422,20 @@ export class TaskPaneController {
   handleRealtimeEvent(event: RealtimeChangeEventDto): void {
     if (this.destroyed) return;
     if (!this.state) {
-      if (event.eventType.startsWith("task.")) {
+      if (
+        event.eventType.startsWith("task.") ||
+        event.eventType.startsWith("task_recurrence.")
+      ) {
         this.pendingRealtimeEvents.push(event);
       }
       return;
     }
     const collaborationTaskId = event.taskId ?? event.task?.id;
     if (collaborationTaskId === this.opts.taskId) {
+      if (event.eventType.startsWith("task_recurrence.")) {
+        void this.recurrenceSection.load();
+        return;
+      }
       if (event.eventType.startsWith("task.approval.")) {
         void this.approvalsSection.load();
         void this.dueChangeSection.load();
@@ -582,6 +593,7 @@ export class TaskPaneController {
     this.renderForm();
     void this.subtasksSection.load();
     void this.attachmentsSection.load();
+    void this.recurrenceSection.load();
     void this.dependenciesSection.load();
     void this.approvalsSection.load();
     void this.dueChangeSection.load();
@@ -1760,6 +1772,15 @@ export class TaskPaneController {
         { cls: "prood-task-pane-section" },
         el("h2", {
           cls: "prood-view-subtitle",
+          text: this.t("taskPane.recurrence.title"),
+        }),
+        el("div", { attrs: { "data-task-pane-recurrence": true } }),
+      ),
+      el(
+        "section",
+        { cls: "prood-task-pane-section" },
+        el("h2", {
+          cls: "prood-view-subtitle",
           text: this.t("taskPane.dependencies"),
         }),
         el("div", { attrs: { "data-task-pane-deps": true } }),
@@ -1814,6 +1835,7 @@ export class TaskPaneController {
       ...formNodes.filter((node): node is Node => node !== null),
     );
     this.renderBanners();
+    this.recurrenceSection.render();
     this.dependenciesSection.render();
     this.subtasksSection.render();
     this.attachmentsSection.render();
@@ -2094,11 +2116,19 @@ export class TaskPaneController {
     this.draftDirty = hasPostSubmitEdits;
     this.remoteUpdate = hasPostSubmitEdits && newerRemote !== null;
     this.conflictVersion = null;
-    this.notice = this.t("taskPane.saved");
+    this.notice = res.data.nextRecurringTask
+      ? this.t("taskPane.recurrence.nextSpawned", {
+          title: res.data.nextRecurringTask.title,
+        })
+      : this.t("taskPane.saved");
     this.opts.onTaskSaved(
       effectiveTask,
       effectiveTask.effectiveProjectId !== prevProjectId,
     );
+    if (res.data.nextRecurringTask) {
+      void this.recurrenceSection.load();
+      this.opts.onNextRecurringTaskCreated?.(res.data.nextRecurringTask);
+    }
     if (this.destroyed) return true;
     if (hasPostSubmitEdits) {
       if (activeSaveButton) {

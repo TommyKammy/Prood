@@ -12,12 +12,15 @@ import type {
   CreateTaskTemplateRequest,
   DeleteProjectSectionRequest,
   DeleteProjectStatusRequest,
+  DownloadCsvExportRequest,
   EnableDevProjectRequest,
+  GenerateCsvExportRequest,
   MoveTaskRequest,
   ProjectLifecycleRequest,
   RecordUserRecentRequest,
   ReorderProjectSectionRequest,
   ReorderTaskRequest,
+  StartCsvExportRequest,
   StartTaskRequest,
   UpdateDevProjectSettingsRequest,
   UpdateProjectRequest,
@@ -27,11 +30,13 @@ import type {
   UpdateTaskRequest,
   UpdateTaskTemplateRequest,
   UpdateWorkspaceSettingsRequest,
+  UpsertTaskRecurrenceRequest,
   UpsertUserFavoriteRequest,
   ApplyProjectTemplateRequest,
   ApplyTaskTemplateRequest,
 } from "@prood/contracts";
 import {
+  CSV_IMPORT_MAX_BYTES,
   isValidEntityId,
   type ProjectId,
   type RawTaskFilterInput,
@@ -43,6 +48,7 @@ import {
   parseJsonBody,
   parseOptionalJsonBody,
   parseWorkspaceQueryParam,
+  readBoundedRawBytes,
   sendWorkResult,
   type AppContext,
   type AppEnv,
@@ -1627,6 +1633,173 @@ export function registerWorkRoutes(
         workspaceId,
         templateId,
         body,
+      );
+      return sendWorkResult(c, result, 201);
+    },
+  );
+
+  app.get("/api/v1/tasks/:taskId/recurrence", requireSessionWithCore, async (c) => {
+    const ws = parseWorkspaceQueryParam(c);
+    if (!ws.ok) return ws.response;
+    const actorResult = await resolveActorOrRespond(c, c.get("session"));
+    if (!actorResult.ok) return actorResult.response;
+    const result = await workUseCases!.getTaskRecurrence(
+      actorResult.actor,
+      c.req.param("taskId"),
+      { workspaceId: ws.workspaceId },
+    );
+    return sendWorkResult(c, result);
+  });
+
+  app.put("/api/v1/tasks/:taskId/recurrence", requireSessionWithCore, async (c) => {
+    const ws = parseWorkspaceQueryParam(c);
+    if (!ws.ok) return ws.response;
+    const body = await parseJsonBody<
+      UpsertTaskRecurrenceRequest & Record<string, unknown>
+    >(c);
+    if (!body) {
+      return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+    }
+    const actorResult = await resolveActorOrRespond(c, c.get("session"));
+    if (!actorResult.ok) return actorResult.response;
+    const result = await workUseCases!.upsertTaskRecurrence(
+      actorResult.actor,
+      c.req.param("taskId"),
+      body,
+      { workspaceId: ws.workspaceId },
+    );
+    return sendWorkResult(c, result);
+  });
+
+  app.delete(
+    "/api/v1/tasks/:taskId/recurrence",
+    requireSessionWithCore,
+    async (c) => {
+      const ws = parseWorkspaceQueryParam(c);
+      if (!ws.ok) return ws.response;
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) return actorResult.response;
+      const result = await workUseCases!.deleteTaskRecurrence(
+        actorResult.actor,
+        c.req.param("taskId"),
+        { workspaceId: ws.workspaceId },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/projects/:projectId/csv-exports",
+    requireSessionWithCore,
+    async (c) => {
+      const ws = parseWorkspaceQueryParam(c);
+      if (!ws.ok) return ws.response;
+      const body = await parseOptionalJsonBody<
+        StartCsvExportRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) return actorResult.response;
+      const result = await workUseCases!.startCsvExport(
+        actorResult.actor,
+        c.req.param("projectId"),
+        body,
+        { workspaceId: ws.workspaceId },
+      );
+      return sendWorkResult(c, result, 201);
+    },
+  );
+
+  app.post(
+    "/api/v1/projects/:projectId/csv-exports/:exportId/generate",
+    requireSessionWithCore,
+    async (c) => {
+      const ws = parseWorkspaceQueryParam(c);
+      if (!ws.ok) return ws.response;
+      const body = await parseJsonBody<
+        GenerateCsvExportRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) return actorResult.response;
+      const result = await workUseCases!.generateCsvExport(
+        actorResult.actor,
+        c.req.param("projectId"),
+        c.req.param("exportId"),
+        body,
+        { workspaceId: ws.workspaceId },
+      );
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/projects/:projectId/csv-exports/:exportId/download",
+    requireSessionWithCore,
+    async (c) => {
+      const ws = parseWorkspaceQueryParam(c);
+      if (!ws.ok) return ws.response;
+      const body = await parseJsonBody<
+        DownloadCsvExportRequest & Record<string, unknown>
+      >(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) return actorResult.response;
+      const result = await workUseCases!.downloadCsvExport(
+        actorResult.actor,
+        c.req.param("projectId"),
+        c.req.param("exportId"),
+        body,
+        { workspaceId: ws.workspaceId },
+      );
+      if (!result.ok) {
+        return sendWorkResult(c, result);
+      }
+      c.header("Content-Type", "text/csv; charset=utf-8");
+      c.header(
+        "Content-Disposition",
+        `attachment; filename="${result.data.filename}"`,
+      );
+      c.header("X-Content-Type-Options", "nosniff");
+      c.header("Cache-Control", "no-store");
+      return c.body(result.data.csvPayload, 200);
+    },
+  );
+
+  app.post(
+    "/api/v1/projects/:projectId/tasks/import-csv",
+    requireSessionWithCore,
+    bulkRateLimit,
+    async (c) => {
+      const rawContentType = c.req.header("content-type") ?? "";
+      const mediaType =
+        rawContentType.split(";")[0]?.trim().toLowerCase() ?? "";
+      if (
+        mediaType !== "text/csv" ||
+        c.req.header("x-prood-upload")?.trim() !== "1"
+      ) {
+        c.header("Cache-Control", "no-store");
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const ws = parseWorkspaceQueryParam(c);
+      if (!ws.ok) return ws.response;
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) return actorResult.response;
+      const bounded = await readBoundedRawBytes(c, CSV_IMPORT_MAX_BYTES);
+      if (!bounded.ok) {
+        return bounded.response;
+      }
+      const result = await workUseCases!.importProjectTasksCsv(
+        actorResult.actor,
+        c.req.param("projectId"),
+        bounded.bytes,
+        { workspaceId: ws.workspaceId },
       );
       return sendWorkResult(c, result, 201);
     },

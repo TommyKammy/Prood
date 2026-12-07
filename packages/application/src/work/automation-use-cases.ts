@@ -48,6 +48,7 @@ import {
 } from "../work-helpers.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
 import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
+import type { TriggerTaskRecurrenceOnCompleteFn } from "./recurrence-use-cases.js";
 import {
   fail,
   RebalanceRequiredRetryError,
@@ -98,6 +99,7 @@ function buildAutomationNoteDocJson(
 export function createAutomationUseCases(
   runtime: WorkRuntime,
   issueKeys: IssueKeyHelpers,
+  triggerTaskRecurrenceOnCompleteInTx?: TriggerTaskRecurrenceOnCompleteFn,
 ) {
   const {
     deps,
@@ -467,17 +469,26 @@ export function createAutomationUseCases(
   async function change(
     repos: TransactionRepositories,
     d: Delivery,
+    project: ProjectRecord,
     task: TaskRecord,
     field: TaskField,
     value: string | null,
     run: string,
     undo: boolean,
+    didRebalance = false,
   ) {
+    const nowIso = deps.clock.now().toISOString();
+    const automationActor: AuditActorContext = {
+      actorType: "user",
+      userId: d.proposal.delegate,
+      channel: "automation",
+      parentRun: run,
+    };
     const updated = await repos.tasks.update(task.id, {
       ...(field === "assigneeId"
         ? { assigneeId: value as UserId | null }
         : { statusId: value as StatusId | null }),
-      updatedAt: deps.clock.now().toISOString(),
+      updatedAt: nowIso,
     });
     if (!updated) throw Error("Task disappeared during operation");
     const updateEvent = await appendOutbox(
@@ -488,12 +499,7 @@ export function createAutomationUseCases(
         eventType: "task.updated",
         action: "task.update",
         outcome: "succeeded",
-        actor: {
-          actorType: "user",
-          userId: d.proposal.delegate,
-          channel: "automation",
-          parentRun: run,
-        },
+        actor: automationActor,
         targetType: "task",
         targetId: task.id,
         reasonCode: null,
@@ -529,6 +535,35 @@ export function createAutomationUseCases(
         sourceEventId: updateEvent.eventId,
         taskId: task.id,
       });
+    }
+    if (
+      !undo &&
+      field === "statusId" &&
+      task.deletedAt === null &&
+      updated.deletedAt === null &&
+      task.completedAt === null &&
+      updated.statusId !== null &&
+      updated.statusId !== task.statusId &&
+      triggerTaskRecurrenceOnCompleteInTx
+    ) {
+      const nextStatus = await repos.statuses.findById(updated.statusId);
+      if (nextStatus?.category === "done") {
+        const prevStatus =
+          task.statusId !== null
+            ? await repos.statuses.findById(task.statusId)
+            : null;
+        if (prevStatus?.category !== "done") {
+          await triggerTaskRecurrenceOnCompleteInTx(
+            repos,
+            automationActor,
+            project,
+            updated,
+            nowIso,
+            didRebalance,
+            d,
+          );
+        }
+      }
     }
     return updated.version;
   }
@@ -1395,7 +1430,17 @@ export function createAutomationUseCases(
                   : "applied";
             const version =
               outcome === "applied" && primaryChanges
-                ? await change(repos, d, task!, field, value, run, false)
+                ? await change(
+                    repos,
+                    d,
+                    resolved!.project,
+                    task!,
+                    field,
+                    value,
+                    run,
+                    false,
+                    attempt > 0,
+                  )
                 : (task?.version ?? 0);
             let effects: AutomationCompoundEffectSummary | undefined;
             let httpDispatchPlan: HttpDispatchPlan | null = null;
@@ -2012,7 +2057,17 @@ export function createAutomationUseCases(
         if (!(await repos.automation.decide(pr.workspaceId, run, decision)))
           return fail(409, "CONFLICT", "error.conflict");
         if (decision === "undo")
-          await change(repos, d, task, effect.field, effect.before, run, true);
+          await change(
+            repos,
+            d,
+            pr,
+            task,
+            effect.field,
+            effect.before,
+            run,
+            true,
+            false,
+          );
         await appendOutbox(repos, {
           workspaceId: pr.workspaceId,
           projectId: project,

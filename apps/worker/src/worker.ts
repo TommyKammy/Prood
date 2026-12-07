@@ -259,6 +259,7 @@ function emptyRetentionResult(nowIso: string): RetentionPurgeResult {
     scheduledJobRunsPurged: 0,
     aiExecutionLogsPurged: 0,
     aiProposalsPurged: 0,
+    csvExportJobsPurged: 0,
   };
 }
 

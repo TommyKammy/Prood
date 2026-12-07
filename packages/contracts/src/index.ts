@@ -2,6 +2,7 @@ import type {
   ActorType,
   BootstrapTokenId,
   BulkTaskAction,
+  CsvExportId,
   EventChannel,
   EventId,
   EventOutcome,
@@ -20,6 +21,8 @@ import type {
   ProjectTemplateId,
   ProjectTemplatePayload,
   ProjectVisibility,
+  RecurrenceEndMode,
+  RecurrenceFrequency,
   SectionId,
   SignupMode,
   StatusCategory,
@@ -30,6 +33,7 @@ import type {
   TaskKind,
   TaskApprovalStatus,
   TaskPublicId,
+  TaskRecurrenceId,
   TaskTemplateId,
   TaskTemplatePayload,
   UserFavoriteTargetType,
@@ -687,6 +691,7 @@ export interface TaskResponse {
   contractVersion: typeof CONTRACT_VERSION;
   task: TaskDto;
   idempotentReplay?: boolean;
+  nextRecurringTask?: TaskDto | null;
 }
 
 export interface TaskListResponse {
@@ -908,7 +913,11 @@ export type RealtimeChangeKind =
   | "task.restored"
   | "task.purged"
   | "note.restored"
-  | "note.purged";
+  | "note.purged"
+  | "task_recurrence.upserted"
+  | "task_recurrence.deleted"
+  | "task_recurrence.triggered"
+  | "task.csv_imported";
 
 export interface RealtimeReadyEventDto {
   contractVersion: typeof CONTRACT_VERSION;
@@ -1080,4 +1089,103 @@ export interface ApplyProjectTemplateResponse {
   project: ProjectDto;
   createdSectionCount: number;
   createdTaskCount: number;
+}
+
+export interface TaskRecurrenceDto {
+  id: TaskRecurrenceId;
+  taskId: TaskPublicId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  frequency: RecurrenceFrequency;
+  interval: number;
+  daysOfWeek: number[];
+  dayOfMonth: number | null;
+  endMode: RecurrenceEndMode;
+  endDate: string | null;
+  maxOccurrences: number | null;
+  occurrencesCreated: number;
+  enabled: boolean;
+  lastTriggeredAt: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertTaskRecurrenceRequest {
+  frequency: RecurrenceFrequency;
+  interval?: number;
+  daysOfWeek?: number[];
+  dayOfMonth?: number | null;
+  endMode?: RecurrenceEndMode;
+  endDate?: string | null;
+  maxOccurrences?: number | null;
+  enabled?: boolean;
+  expectedVersion?: number;
+}
+
+export interface TaskRecurrenceResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  recurrence: TaskRecurrenceDto | null;
+}
+
+export interface DeleteTaskRecurrenceResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  deleted: boolean;
+  taskId: TaskPublicId;
+}
+
+export type CsvExportFormat = "csv";
+export type CsvExportJobStatus = "pending" | "ready" | "delivered";
+
+export interface CsvExportJobDto {
+  id: CsvExportId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  requestedByUserId: UserId | null;
+  status: CsvExportJobStatus;
+  format: CsvExportFormat;
+  rowCount: number;
+  byteCount: number;
+  expiresAt: string;
+  generatedAt: string | null;
+  downloadedAt: string | null;
+  createdAt: string;
+}
+
+export interface StartCsvExportRequest {
+  format?: CsvExportFormat;
+}
+
+export interface StartCsvExportResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  exportJob: CsvExportJobDto;
+  downloadToken: string;
+  generatePath: string;
+  downloadPath: string;
+}
+
+export interface GenerateCsvExportRequest {
+  downloadToken: string;
+}
+
+export interface GenerateCsvExportResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  exportJob: CsvExportJobDto;
+}
+
+export interface DownloadCsvExportRequest {
+  downloadToken: string;
+}
+
+export interface CsvImportRowErrorDto {
+  row: number;
+  field: string;
+  message: string;
+}
+
+export interface ImportTasksCsvResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  projectId: ProjectId;
+  importedCount: number;
+  tasks: TaskDto[];
 }

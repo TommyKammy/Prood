@@ -17,6 +17,10 @@
       "types": "./dist/collaboration.d.ts",
       "default": "./dist/collaboration.js"
     },
+    "./csv": {
+      "types": "./dist/csv.d.ts",
+      "default": "./dist/csv.js"
+    },
     "./dev-projects": {
       "types": "./dist/dev-projects.d.ts",
       "default": "./dist/dev-projects.js"
@@ -40,6 +44,10 @@
     "./project-lifecycle": {
       "types": "./dist/project-lifecycle.d.ts",
       "default": "./dist/project-lifecycle.js"
+    },
+    "./recurrence": {
+      "types": "./dist/recurrence.d.ts",
+      "default": "./dist/recurrence.js"
     },
     "./schedule": {
       "types": "./dist/schedule.d.ts",

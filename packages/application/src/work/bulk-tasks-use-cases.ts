@@ -30,11 +30,14 @@ import {
   toTaskDto,
 } from "../work-helpers.js";
 import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
+import type { TriggerTaskRecurrenceOnCompleteFn } from "./recurrence-use-cases.js";
 import {
   fail,
   IdempotencyRaceRollbackError,
   isPlainObject,
   MAX_IDEMPOTENCY_RACE_RETRIES,
+  RebalanceRequiredRetryError,
+  RollbackWorkResultError,
   StartLockOrderRetryError,
   type WorkRuntime,
   type WorkUseCaseResult,
@@ -177,11 +180,15 @@ function validateAndNormalizeBulkInput(
  * `setSection`, `setStatus`, `setAssignee`, `delete`) with single-TX
  * re-authorization, idempotency replay, aggregate audit, and per-task SSE emission.
  */
-export function createBulkTaskUseCases(runtime: WorkRuntime) {
+export function createBulkTaskUseCases(
+  runtime: WorkRuntime,
+  triggerTaskRecurrenceOnCompleteInTx?: TriggerTaskRecurrenceOnCompleteFn,
+) {
   const {
     deps,
     trackedUow,
     appendOutbox,
+    rebalanceSiblingsInOwnTx,
     collectAllDescendantsInTx,
     collectSameProjectDescendantsInTx,
     propagateSectionToLockedSameProjectDescendantsInTx,
@@ -444,6 +451,7 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
       const sortedTaskIds = [...taskIds].sort((a, b) =>
         a < b ? -1 : a > b ? 1 : 0,
       );
+      let didRebalance = false;
 
       for (
         let attempt = 0;
@@ -721,7 +729,11 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
 
             const doneStatusIds = new Set<StatusId>();
             let fallbackOpenStatusId: StatusId | null = null;
-            if (action === "reopen") {
+            if (
+              action === "reopen" ||
+              action === "complete" ||
+              action === "setStatus"
+            ) {
               const statuses = await repos.statuses.listByProject(project.id);
               const sortedStatuses = [...statuses].sort(
                 (a, b) => a.position - b.position,
@@ -890,6 +902,7 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
               const updatedById = new Map<TaskPublicId, TaskRecord>();
               const newlyAssignedIds: Array<{ id: TaskPublicId; version: number }> =
                 [];
+              const newlyCompletedTasks: TaskRecord[] = [];
               const automationChanges: Array<{
                 taskId: TaskPublicId;
                 taskVersion: number;
@@ -938,6 +951,22 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
                   );
                 }
                 updatedById.set(updated.id, updated);
+                if (
+                  (action === "complete" || action === "setStatus") &&
+                  updated.deletedAt === null
+                ) {
+                  const wasCompleted =
+                    existing.completedAt !== null ||
+                    (existing.statusId !== null &&
+                      doneStatusIds.has(existing.statusId));
+                  const isNowCompleted =
+                    updated.completedAt !== null ||
+                    (updated.statusId !== null &&
+                      doneStatusIds.has(updated.statusId));
+                  if (!wasCompleted && isNowCompleted) {
+                    newlyCompletedTasks.push(updated);
+                  }
+                }
                 if (
                   existing.statusId !== updated.statusId ||
                   existing.assigneeId !== updated.assigneeId
@@ -988,6 +1017,23 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
                 taskIds,
                 orderedRecords,
               );
+
+              if (
+                (action === "complete" || action === "setStatus") &&
+                triggerTaskRecurrenceOnCompleteInTx &&
+                newlyCompletedTasks.length > 0
+              ) {
+                for (const completedTask of newlyCompletedTasks) {
+                  await triggerTaskRecurrenceOnCompleteInTx(
+                    repos,
+                    actor,
+                    project,
+                    completedTask,
+                    nowIso,
+                    didRebalance,
+                  );
+                }
+              }
 
               const changes: Record<string, unknown> =
                 action === "setSection"
@@ -1095,6 +1141,14 @@ export function createBulkTaskUseCases(runtime: WorkRuntime) {
             return { ok: true, data: response };
           });
         } catch (error) {
+          if (error instanceof RollbackWorkResultError) {
+            return error.result as WorkUseCaseResult<BulkTaskEditResponse>;
+          }
+          if (error instanceof RebalanceRequiredRetryError) {
+            didRebalance = true;
+            await rebalanceSiblingsInOwnTx(error.projectId, error.parentTaskId);
+            continue;
+          }
           if (
             error instanceof IdempotencyRaceRollbackError ||
             error instanceof StartLockOrderRetryError

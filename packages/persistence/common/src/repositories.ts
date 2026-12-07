@@ -6,6 +6,7 @@ import { createCollaborationRepositories } from "./repositories/collaboration.js
 import { createNotificationAndAiRepositories } from "./repositories/notifications-and-ai.js";
 import { createOutboxAndRealtimeRepositories } from "./repositories/outbox-and-realtime.js";
 import { createProjectRepositories } from "./repositories/projects.js";
+import { createRecurrenceCsvRepositories } from "./repositories/recurrence-csv.js";
 import type { DbExecutor, KyselyRepoContext } from "./repositories/shared.js";
 import { createTaskRepositories } from "./repositories/tasks.js";
 import { createTemplateRepositories } from "./repositories/templates.js";
@@ -74,6 +75,7 @@ export function createKyselyRepositories(
   const { notifications, ai } = createNotificationAndAiRepositories(ctx);
 
   const { taskTemplates, projectTemplates } = createTemplateRepositories(ctx);
+  const { taskRecurrences, csvExportJobs } = createRecurrenceCsvRepositories(ctx);
 
   return {
     automation,
@@ -83,6 +85,8 @@ export function createKyselyRepositories(
     ai,
     taskTemplates,
     projectTemplates,
+    taskRecurrences,
+    csvExportJobs,
     driver,
     workspaces,
     workspaceSettings,

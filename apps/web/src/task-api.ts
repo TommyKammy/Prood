@@ -12,8 +12,11 @@ import type {
   DeleteProjectSectionRequest,
   DeleteProjectSectionResponse,
   DeleteTaskDependencyResponse,
+  DeleteTaskRecurrenceResponse,
   DeleteTaskResponse,
   DueChangeRequestResponse,
+  GenerateCsvExportResponse,
+  ImportTasksCsvResponse,
   ListAttachmentsResponse,
   ListDueChangeRequestsResponse,
   MoveTaskRequest,
@@ -24,6 +27,7 @@ import type {
   ReorderProjectSectionRequest,
   ReorderTaskRequest,
   RequestTaskApprovalRequest,
+  StartCsvExportResponse,
   TaskActivityResponse,
   TaskApprovalListResponse,
   TaskApprovalResponse,
@@ -31,11 +35,13 @@ import type {
   TaskCommentResponse,
   TaskDependenciesResponse,
   TaskDependencyResponse,
+  TaskRecurrenceResponse,
   TaskResponse,
   UpdateProjectSectionRequest,
   UpdateTaskCommentRequest,
   UpdateTaskRequest,
   UploadAttachmentResponse,
+  UpsertTaskRecurrenceRequest,
   WithdrawDueChangeRequestBody,
 } from "@prood/contracts";
 import type {
@@ -447,4 +453,156 @@ export function loadProjectMembersCached(
   entry.promise = loading;
   memberCache.set(projectId, entry);
   return loading;
+}
+
+export const getTaskRecurrence = (taskId: TaskPublicId) =>
+  apiRequest<TaskRecurrenceResponse>(`${taskPath(taskId)}/recurrence`);
+
+export const upsertTaskRecurrence = (
+  taskId: TaskPublicId,
+  body: UpsertTaskRecurrenceRequest,
+) =>
+  apiRequest<TaskRecurrenceResponse>(
+    `${taskPath(taskId)}/recurrence`,
+    "PUT",
+    body,
+  );
+
+export const deleteTaskRecurrence = (taskId: TaskPublicId) =>
+  apiRequest<DeleteTaskRecurrenceResponse>(
+    `${taskPath(taskId)}/recurrence`,
+    "DELETE",
+  );
+
+export const startCsvExport = (projectId: ProjectId) =>
+  apiRequest<StartCsvExportResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/csv-exports`,
+    "POST",
+    { format: "csv" },
+  );
+
+export const generateCsvExport = (
+  projectId: ProjectId,
+  exportId: string,
+  downloadToken: string,
+) =>
+  apiRequest<GenerateCsvExportResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/csv-exports/${encodeURIComponent(exportId)}/generate`,
+    "POST",
+    { downloadToken },
+  );
+
+export async function downloadCsvExport(
+  projectId: ProjectId,
+  exportId: string,
+  downloadToken: string,
+): Promise<ApiCallResult<{ blob: Blob; filename: string }>> {
+  if (typeof fetch === "undefined") {
+    return {
+      ok: false,
+      status: 0,
+      code: "NETWORK_ERROR",
+      messageKey: "auth.networkError",
+    };
+  }
+  try {
+    const res = await fetch(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/csv-exports/${encodeURIComponent(exportId)}/download`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ downloadToken }),
+      },
+    );
+    if (!res.ok) {
+      const parsed = (await res.json().catch(() => null)) as
+        | ApiErrorResponse
+        | null;
+      const err = parsed?.error;
+      return {
+        ok: false,
+        status: res.status,
+        code: err?.code ?? "HTTP_ERROR",
+        messageKey: err?.messageKey ?? "error.generic",
+      };
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get("content-disposition") ?? "";
+    const match = disposition.match(/filename="([^"]+)"/i);
+    return {
+      ok: true,
+      data: {
+        blob,
+        filename: match?.[1] ?? "project-tasks.csv",
+      },
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      code: "NETWORK_ERROR",
+      messageKey: "auth.networkError",
+    };
+  }
+}
+
+export type CsvImportCallResult =
+  | { ok: true; data: ImportTasksCsvResponse }
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      messageKey: string;
+      details?: Record<string, unknown>;
+    };
+
+export async function importTasksCsv(
+  projectId: ProjectId,
+  file: Blob,
+): Promise<CsvImportCallResult> {
+  if (typeof fetch === "undefined") {
+    return {
+      ok: false,
+      status: 0,
+      code: "NETWORK_ERROR",
+      messageKey: "auth.networkError",
+    };
+  }
+  try {
+    const res = await fetch(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/tasks/import-csv`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "X-Prood-Upload": "1",
+          Accept: "application/json",
+        },
+        body: file,
+      },
+    );
+    const parsed = (await res.json().catch(() => null)) as
+      | (ImportTasksCsvResponse & ApiErrorResponse)
+      | null;
+    if (res.ok && parsed && "importedCount" in parsed) {
+      return { ok: true, data: parsed as ImportTasksCsvResponse };
+    }
+    const err = parsed?.error;
+    return {
+      ok: false,
+      status: res.status,
+      code: err?.code ?? "HTTP_ERROR",
+      messageKey: err?.messageKey ?? "error.generic",
+      ...(err?.details ? { details: err.details } : {}),
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      code: "NETWORK_ERROR",
+      messageKey: "auth.networkError",
+    };
+  }
 }

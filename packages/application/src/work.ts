@@ -20,6 +20,11 @@ import {
 import { createTaskStartUseCase } from "./work/task-start-use-case.js";
 import { createTaskUseCases } from "./work/tasks-use-cases.js";
 import { createBulkTaskUseCases } from "./work/bulk-tasks-use-cases.js";
+import { createCsvUseCases } from "./work/csv-use-cases.js";
+import {
+  createRecurrenceUseCases,
+  type TriggerTaskRecurrenceOnCompleteFn,
+} from "./work/recurrence-use-cases.js";
 import { createTemplateUseCases } from "./work/templates-use-cases.js";
 import { createUiPreferencesUseCases } from "./work/ui-preferences-use-cases.js";
 import { createUserNavigationUseCases } from "./work/user-navigation-use-cases.js";
@@ -48,13 +53,28 @@ export function createWorkUseCases(deps: WorkUseCaseDeps) {
   const runtime = createWorkRuntime(deps);
   const issueKeyHelpers = createIssueKeyHelpers(runtime);
 
+  const recurrenceHooks: {
+    onTaskCompletedInTx?: TriggerTaskRecurrenceOnCompleteFn;
+  } = {};
+
   const { createTaskInTx, ...taskUseCases } = createTaskUseCases(
     runtime,
     issueKeyHelpers,
+    recurrenceHooks,
   );
 
+  const { triggerTaskRecurrenceOnCompleteInTx, ...recurrenceUseCases } =
+    createRecurrenceUseCases(runtime, createTaskInTx);
+  recurrenceHooks.onTaskCompletedInTx = triggerTaskRecurrenceOnCompleteInTx;
+
+  const csvUseCases = createCsvUseCases(runtime, createTaskInTx);
+
   return {
-    ...createAutomationUseCases(runtime, issueKeyHelpers),
+    ...createAutomationUseCases(
+      runtime,
+      issueKeyHelpers,
+      triggerTaskRecurrenceOnCompleteInTx,
+    ),
     ...createScheduleUseCases(runtime, issueKeyHelpers),
     ...createNotificationUseCases(runtime),
     ...createAdminUseCases(runtime),
@@ -63,7 +83,9 @@ export function createWorkUseCases(deps: WorkUseCaseDeps) {
     ...createSearchUseCases(runtime),
     ...taskUseCases,
     ...createTemplateUseCases(runtime, createTaskInTx),
-    ...createBulkTaskUseCases(runtime),
+    ...recurrenceUseCases,
+    ...csvUseCases,
+    ...createBulkTaskUseCases(runtime, triggerTaskRecurrenceOnCompleteInTx),
     ...createTaskDependencyUseCases(runtime),
     ...createIssueKeyUseCases(runtime),
     ...createTaskStartUseCase(runtime),

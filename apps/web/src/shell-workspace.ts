@@ -362,7 +362,9 @@ export class ShellWorkspaceRuntime {
           event.eventType === "project.section.deleted" ||
           (event.eventType as string) === "section.deleted";
         const willReloadActiveProject =
-          (isSectionEvent || event.eventType.indexOf("task.approval.") === 0) &&
+          (isSectionEvent ||
+            event.eventType.indexOf("task.approval.") === 0 ||
+            event.eventType === "task.csv_imported") &&
           isForActiveProject &&
           Boolean(this.activeProjectId) &&
           (this.activeView === "list" ||
@@ -2043,6 +2045,9 @@ export class ShellWorkspaceRuntime {
       onOpenTask: (nextId) => void this.openTaskPane(nextId),
       onCopyCreated: (task) => void this.handlePaneCopyCreated(task),
       onSubtaskCreated: () => {
+        if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
+      },
+      onNextRecurringTaskCreated: () => {
         if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
       },
     });

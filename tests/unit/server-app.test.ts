@@ -716,6 +716,28 @@ describe("@prood/server Web-Standard app", () => {
             updateWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
             deleteById: async () => false,
           },
+          taskRecurrences: {
+            findByTaskId: async () => null,
+            findByTaskIdForUpdate: async () => null,
+            create: async () => {
+              throw new Error("not implemented");
+            },
+            updateWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
+            transferToTask: async () => null,
+            deleteByTaskId: async () => false,
+            findRunBySlot: async () => null,
+            recordRun: async () => null,
+          },
+          csvExportJobs: {
+            create: async () => {
+              throw new Error("not implemented");
+            },
+            findById: async () => null,
+            findByIdForUpdate: async () => null,
+            markReady: async () => null,
+            consumeForDelivery: async () => null,
+            purgeExpiredBefore: async () => 0,
+          },
         }),
     };
 

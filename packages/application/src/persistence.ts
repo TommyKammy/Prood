@@ -1,4 +1,6 @@
 import type {
+  CsvExportFormat,
+  CsvExportJobStatus,
   DbDriverKind,
   ProjectViewLayoutDto,
   ProjectViewTabFilterDto,
@@ -21,6 +23,7 @@ import type {
   AttachmentOwnerType,
   AttachmentUploadStatus,
   BootstrapTokenId,
+  CsvExportId,
   EmailContentPolicy,
   EmailDeliveryMode,
   EmailDeliveryStatus,
@@ -51,6 +54,8 @@ import type {
   ProjectViewTabId,
   ProjectVisibility,
   PublishedRuleRevisionId,
+  RecurrenceEndMode,
+  RecurrenceFrequency,
   ResolvedTaskFilter,
   ScheduledJobId,
   ScheduledJobKind,
@@ -73,6 +78,7 @@ import type {
   TaskDueBucket,
   TaskKind,
   TaskPublicId,
+  TaskRecurrenceId,
   UiTheme,
   UserFavoriteTargetType,
   UserId,
@@ -3024,6 +3030,149 @@ export interface ProjectTemplateRepository {
   deleteById(id: ProjectTemplateId): Promise<boolean>;
 }
 
+export interface TaskRecurrenceRecord {
+  id: TaskRecurrenceId;
+  taskId: TaskPublicId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  frequency: RecurrenceFrequency;
+  interval: number;
+  daysOfWeekJson: string;
+  dayOfMonth: number | null;
+  endMode: RecurrenceEndMode;
+  endDate: string | null;
+  maxOccurrences: number | null;
+  occurrencesCreated: number;
+  enabled: boolean;
+  lastTriggeredAt: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TaskRecurrenceRunRecord {
+  id: string;
+  recurrenceId: TaskRecurrenceId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  slotKey: string;
+  sourceTaskId: TaskPublicId;
+  spawnedTaskId: TaskPublicId | null;
+  createdAt: string;
+}
+
+export interface CsvExportJobRecord {
+  id: CsvExportId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  requestedByUserId: UserId | null;
+  tokenHash: string;
+  status: CsvExportJobStatus;
+  format: CsvExportFormat;
+  rowCount: number;
+  byteCount: number;
+  csvPayload: string | null;
+  expiresAt: string;
+  generatedAt: string | null;
+  downloadedAt: string | null;
+  createdAt: string;
+}
+
+export type UpdateTaskRecurrenceResult =
+  | { ok: true; record: TaskRecurrenceRecord }
+  | {
+      ok: false;
+      reason: "NOT_FOUND" | "VERSION_CONFLICT";
+      currentVersion?: number;
+    };
+
+export interface TaskRecurrenceRepository {
+  findByTaskId(taskId: TaskPublicId): Promise<TaskRecurrenceRecord | null>;
+  findByTaskIdForUpdate(
+    taskId: TaskPublicId,
+  ): Promise<TaskRecurrenceRecord | null>;
+  create(input: {
+    id: TaskRecurrenceId;
+    taskId: TaskPublicId;
+    workspaceId: WorkspaceId;
+    projectId: ProjectId;
+    frequency: RecurrenceFrequency;
+    interval: number;
+    daysOfWeekJson: string;
+    dayOfMonth: number | null;
+    endMode: RecurrenceEndMode;
+    endDate: string | null;
+    maxOccurrences: number | null;
+    enabled: boolean;
+    createdAt: string;
+  }): Promise<TaskRecurrenceRecord>;
+  updateWithVersion(input: {
+    id: TaskRecurrenceId;
+    expectedVersion: number;
+    frequency: RecurrenceFrequency;
+    interval: number;
+    daysOfWeekJson: string;
+    dayOfMonth: number | null;
+    endMode: RecurrenceEndMode;
+    endDate: string | null;
+    maxOccurrences: number | null;
+    enabled: boolean;
+    updatedAt: string;
+  }): Promise<UpdateTaskRecurrenceResult>;
+  transferToTask(input: {
+    id: TaskRecurrenceId;
+    expectedVersion: number;
+    nextTaskId: TaskPublicId;
+    occurrencesCreated: number;
+    lastTriggeredAt: string;
+    updatedAt: string;
+  }): Promise<TaskRecurrenceRecord | null>;
+  deleteByTaskId(taskId: TaskPublicId): Promise<boolean>;
+  findRunBySlot(
+    recurrenceId: TaskRecurrenceId,
+    slotKey: string,
+  ): Promise<TaskRecurrenceRunRecord | null>;
+  recordRun(input: {
+    id: string;
+    recurrenceId: TaskRecurrenceId;
+    workspaceId: WorkspaceId;
+    projectId: ProjectId;
+    slotKey: string;
+    sourceTaskId: TaskPublicId;
+    spawnedTaskId: TaskPublicId | null;
+    createdAt: string;
+  }): Promise<TaskRecurrenceRunRecord | null>;
+}
+
+export interface CsvExportJobRepository {
+  create(input: {
+    id: CsvExportId;
+    workspaceId: WorkspaceId;
+    projectId: ProjectId;
+    requestedByUserId: UserId | null;
+    tokenHash: string;
+    format: CsvExportFormat;
+    expiresAt: string;
+    createdAt: string;
+  }): Promise<CsvExportJobRecord>;
+  findById(id: CsvExportId): Promise<CsvExportJobRecord | null>;
+  findByIdForUpdate(id: CsvExportId): Promise<CsvExportJobRecord | null>;
+  markReady(input: {
+    id: CsvExportId;
+    rowCount: number;
+    byteCount: number;
+    csvPayload: string;
+    generatedAt: string;
+    nowIso: string;
+  }): Promise<CsvExportJobRecord | null>;
+  consumeForDelivery(input: {
+    id: CsvExportId;
+    downloadedAt: string;
+    nowIso: string;
+  }): Promise<CsvExportJobRecord | null>;
+  purgeExpiredBefore?(beforeIso: string, limit: number): Promise<number>;
+}
+
 export interface TransactionRepositories {
   readonly automation: import("./automation.js").AutomationRepository;
   readonly schedules: ScheduledJobRepository;
@@ -3032,6 +3181,8 @@ export interface TransactionRepositories {
   readonly ai: AiRepository;
   readonly taskTemplates: TaskTemplateRepository;
   readonly projectTemplates: ProjectTemplateRepository;
+  readonly taskRecurrences: TaskRecurrenceRepository;
+  readonly csvExportJobs: CsvExportJobRepository;
   readonly driver?: DbDriverKind;
   readonly workspaces: WorkspaceRepository;
   readonly workspaceSettings: WorkspaceSettingsRepository;

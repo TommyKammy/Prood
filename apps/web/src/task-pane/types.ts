@@ -49,6 +49,7 @@ export interface TaskPaneOptions {
   onOpenTask: (taskId: TaskPublicId) => void;
   onCopyCreated: (task: TaskDto) => void;
   onSubtaskCreated: (task: TaskDto) => void;
+  onNextRecurringTaskCreated?: (task: TaskDto) => void;
 }
 
 export interface TaskPaneSectionHost {

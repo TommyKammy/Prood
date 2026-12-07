@@ -49,6 +49,7 @@ export interface RetentionPurgeResult {
   scheduledJobRunsPurged: number;
   aiExecutionLogsPurged: number;
   aiProposalsPurged: number;
+  csvExportJobsPurged: number;
 }
 
 const DEFAULT_WINDOWS: Required<RetentionWindows> = {
@@ -237,6 +238,13 @@ export function createRetentionPurgeUseCase(deps: RetentionPurgeDeps) {
             return repos.ai.purgeProposalsBefore(aiProposalsBefore, limit);
           });
 
+    const csvExportJobsPurged = await deps.uow.run(async (repos) => {
+      if (!repos.csvExportJobs?.purgeExpiredBefore) {
+        return 0;
+      }
+      return repos.csvExportJobs.purgeExpiredBefore(nowIso, limit ?? 500);
+    });
+
     return {
       nowIso,
       outboxDeliveredPurged,
@@ -247,6 +255,7 @@ export function createRetentionPurgeUseCase(deps: RetentionPurgeDeps) {
       scheduledJobRunsPurged,
       aiExecutionLogsPurged,
       aiProposalsPurged,
+      csvExportJobsPurged,
     };
   }
 

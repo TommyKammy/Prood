@@ -1048,4 +1048,55 @@ export interface ProodDatabase {
   workspace_ai_settings: WorkspaceAiSettingsTable;
   ai_proposals: AiProposalTable;
   ai_execution_logs: AiExecutionLogTable;
+  task_recurrences: TaskRecurrenceTable;
+  task_recurrence_runs: TaskRecurrenceRunTable;
+  csv_export_jobs: CsvExportJobTable;
+}
+
+export interface TaskRecurrenceTable {
+  id: string;
+  task_id: string;
+  workspace_id: string;
+  project_id: string;
+  frequency: string;
+  interval: number;
+  days_of_week_json: string;
+  day_of_month: number | null;
+  end_mode: string;
+  end_date: string | null;
+  max_occurrences: number | null;
+  occurrences_created: number;
+  enabled: number;
+  last_triggered_at: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskRecurrenceRunTable {
+  id: string;
+  recurrence_id: string;
+  workspace_id: string;
+  project_id: string;
+  slot_key: string;
+  source_task_id: string;
+  spawned_task_id: string | null;
+  created_at: string;
+}
+
+export interface CsvExportJobTable {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  requested_by_user_id: string | null;
+  token_hash: string;
+  status: string;
+  format: string;
+  row_count: number;
+  byte_count: number;
+  csv_payload: string | null;
+  expires_at: string;
+  generated_at: string | null;
+  downloaded_at: string | null;
+  created_at: string;
 }

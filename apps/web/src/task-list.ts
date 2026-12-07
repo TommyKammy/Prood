@@ -230,14 +230,35 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
 
   const toolbar = buildListToolbar({
     state,
+    project: opts.project,
+    canWrite: opts.project.myRole !== "viewer",
     layout,
     hiddenColumns,
     t,
     emitLayout,
     rerenderContainer,
+    onRefresh: opts.onRefresh,
     onOpenShortcuts: opts.onOpenShortcuts,
   });
-  container.append(toolbar, renderFilterBar(opts));
+  container.append(toolbar);
+  if (state.csvError) {
+    container.appendChild(
+      el("p", {
+        cls: "prood-error",
+        attrs: { role: "alert", "data-list-csv-error": true },
+        text: state.csvError,
+      }),
+    );
+  } else if (state.csvNotice) {
+    container.appendChild(
+      el("p", {
+        cls: "prood-notice",
+        attrs: { role: "status", "data-list-csv-notice": true },
+        text: state.csvNotice,
+      }),
+    );
+  }
+  container.append(renderFilterBar(opts));
   const chipsEl = renderActiveFilterChips(opts);
   if (chipsEl) container.appendChild(chipsEl);
 
