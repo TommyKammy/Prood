@@ -2409,6 +2409,7 @@ export class ShellWorkspaceRuntime {
 
   private clearWorkspaceScopedData(): void {
     this.guard.bumpOp("noteNavigation");
+    this.guard.bumpOp("routeNavigation");
     this.guard.bumpOp("projectData");
     this.auditViewer?.destroy();
     this.auditViewer = null;
@@ -2484,6 +2485,7 @@ export class ShellWorkspaceRuntime {
     const previousView = this.activeView;
     const previousTaskId = this.activeTaskId;
     this.guard.bumpOp("noteNavigation");
+    this.guard.bumpOp("routeNavigation");
     this.activeView = route.view;
     this.taskFilters = route.filters;
     this.activeTaskId = route.taskId;
@@ -2501,12 +2503,15 @@ export class ShellWorkspaceRuntime {
         !route.explicitView && route.customViewTabId === null;
       this.defaultAppliedForProject = null;
       const taskToOpen = route.taskId;
-      const routeToken = this.guard.capture("workspaceData", "session");
-      void this.loadWorkspaceData(targetWs).then(() => {
+      const loadPromise = this.loadWorkspaceData(targetWs);
+      const routeToken = this.guard.begin("routeNavigation", "workspace");
+      void loadPromise.then(() => {
         if (
           taskToOpen &&
           this.guard.isCurrent(routeToken) &&
-          this.activeTaskId === taskToOpen
+          this.activeWorkspaceId === targetWs &&
+          this.activeTaskId === taskToOpen &&
+          !this.taskPane
         ) {
           void this.openTaskPane(taskToOpen);
         }
@@ -2523,19 +2528,22 @@ export class ShellWorkspaceRuntime {
       this.allowDefaultViewTab =
         !route.explicitView && route.customViewTabId === null;
       this.defaultAppliedForProject = null;
-      const routeToken = this.guard.capture("projectData", "workspace");
-      void this.selectProject(
+      const selectPromise = this.selectProject(
         route.projectId,
         false,
         false,
         true,
         route.customViewTabId,
-      ).then(() => {
+      );
+      const routeToken = this.guard.begin("routeNavigation", "project");
+      void selectPromise.then(() => {
         if (
           taskToOpen &&
           this.guard.isCurrent(routeToken) &&
-          this.activeTaskId === taskToOpen
+          this.activeProjectId === route.projectId &&
+          !this.taskPane
         ) {
+          this.activeTaskId = taskToOpen;
           void this.openTaskPane(taskToOpen);
         }
       });
@@ -2929,6 +2937,7 @@ export class ShellWorkspaceRuntime {
     this.activeProjectId = projectId;
     if (switchToList) {
       this.guard.bumpOp("noteNavigation");
+      this.guard.bumpOp("routeNavigation");
       this.activeView = "list";
       this.activeCustomViewTabId = null;
       this.allowDefaultViewTab = false;
@@ -2952,6 +2961,7 @@ export class ShellWorkspaceRuntime {
       ) ??
         false);
     this.guard.bumpOp("noteNavigation");
+    this.guard.bumpOp("routeNavigation");
     this.activeView = view;
     this.activeCustomViewTabId = null;
     this.activeViewLayout = {};
@@ -2987,6 +2997,7 @@ export class ShellWorkspaceRuntime {
   private selectBuiltinView(kind: BuiltinProjectTabView): void {
     if (this.activeView === kind && this.activeCustomViewTabId === null) return;
     this.guard.bumpOp("noteNavigation");
+    this.guard.bumpOp("routeNavigation");
     this.activeView = kind;
     this.activeCustomViewTabId = null;
     this.activeViewLayout = {};
@@ -3004,6 +3015,7 @@ export class ShellWorkspaceRuntime {
     if (this.taskPane?.hasUnsavedChanges()) return;
     if (tab.projectId !== this.activeProjectId) return;
     this.guard.bumpOp("noteNavigation");
+    this.guard.bumpOp("routeNavigation");
     this.activeView = tab.viewKind;
     this.taskFilters = viewTabFiltersToTaskFilters(tab.filters);
     this.activeViewLayout = this.resolveTabLayout(tab);
@@ -3132,6 +3144,7 @@ export class ShellWorkspaceRuntime {
       this.render();
       return;
     }
+    this.viewTabsLoading = false;
     this.guard.bumpOp("viewTabsLoad");
     this.viewTabsLoadedFor = projectId;
     this.viewTabs = sortViewTabs(res.data.tabs);
@@ -3564,6 +3577,7 @@ export class ShellWorkspaceRuntime {
     const myLoopId = (this.nextLayoutSaveLoopId += 1);
     this.layoutSaveLoopId = myLoopId;
     const layoutToken = this.guard.begin("viewLayoutSave", "authority");
+    let invalidatedInFlightTabsLoad = false;
     try {
       while (this.pendingLayoutSaves.size > 0) {
         if (
@@ -3607,6 +3621,11 @@ export class ShellWorkspaceRuntime {
           break;
         }
         if (res.ok) {
+          const clearedLoading = this.viewTabsLoading;
+          if (clearedLoading) {
+            invalidatedInFlightTabsLoad = true;
+            this.viewTabsLoading = false;
+          }
           this.guard.bumpOp("viewTabsLoad");
           this.viewTabs = sortViewTabs(
             this.viewTabs.map((item) =>
@@ -3614,11 +3633,12 @@ export class ShellWorkspaceRuntime {
             ),
           );
           this.inFlightLayoutSave = null;
-          if (this.viewTabsError !== "") {
+          if (this.viewTabsError !== "" || clearedLoading) {
             this.viewTabsError = "";
             this.render();
           }
         } else if (res.status === 409) {
+          invalidatedInFlightTabsLoad = false;
           this.inFlightLayoutSave = null;
           this.pendingLayoutSaves.delete(nextTabId);
           await this.reloadViewTabs(true);
@@ -3656,6 +3676,14 @@ export class ShellWorkspaceRuntime {
         this.inFlightLayoutSave = null;
         this.layoutSaveLoopId = 0;
       }
+    }
+    if (
+      invalidatedInFlightTabsLoad &&
+      this.activeWorkspaceId === workspaceId &&
+      this.activeProjectId === projectId &&
+      this.guard.isCurrent(layoutToken)
+    ) {
+      void this.reloadViewTabs(true);
     }
     if (
       this.layoutSaveLoopId === 0 &&

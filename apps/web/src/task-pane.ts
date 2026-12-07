@@ -14,7 +14,7 @@ import {
 import { copyTextToClipboard, createCopyControl } from "./clipboard.js";
 import { el, fieldGroup } from "./dom.js";
 import type { MessageKey } from "./i18n/messages.js";
-import { isDialogEvent, isImeComposing } from "./ime.js";
+import { isImeComposing } from "./ime.js";
 import {
   copyTask,
   deleteTask,
@@ -852,12 +852,49 @@ export class TaskPaneController {
           this.closeMoreMenu(false);
         }
       };
+      const isExternalOverlayEvent = (keyboard: KeyboardEvent): boolean => {
+        const nodes: EventTarget[] =
+          typeof keyboard.composedPath === "function"
+            ? keyboard.composedPath()
+            : keyboard.target
+              ? [keyboard.target]
+              : [];
+        for (const node of nodes) {
+          if (!node || typeof node !== "object") continue;
+          const el = node as {
+            tagName?: unknown;
+            getAttribute?: (name: string) => string | null;
+            closest?: (selector: string) => Element | null;
+          };
+          const tag =
+            typeof el.tagName === "string" ? el.tagName.toUpperCase() : "";
+          const role =
+            typeof el.getAttribute === "function" ? el.getAttribute("role") : null;
+          if (
+            tag === "DIALOG" ||
+            role === "dialog" ||
+            role === "listbox" ||
+            (role === "menu" && node !== menu)
+          ) {
+            return true;
+          }
+          if (typeof el.closest === "function") {
+            const matched = el.closest(
+              "dialog, [role='dialog'], [role='listbox'], [role='menu']",
+            );
+            if (matched !== null && matched !== menu) {
+              return true;
+            }
+          }
+        }
+        return false;
+      };
       const onKeyDown = (event: Event) => {
         const keyboard = event as KeyboardEvent;
         if (
           keyboard.key === "Escape" &&
           !isImeComposing(keyboard) &&
-          !isDialogEvent(keyboard)
+          !isExternalOverlayEvent(keyboard)
         ) {
           keyboard.preventDefault();
           keyboard.stopPropagation();

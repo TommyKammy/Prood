@@ -13,6 +13,7 @@ import type {
   AttachmentId,
   MembershipId,
   ProjectId,
+  ProjectViewTabId,
   SectionId,
   StatusId,
   TaskDependencyId,
@@ -790,6 +791,10 @@ describe("Stage 4.5 Hardening-4.5b Frontend", () => {
     );
     expect(menu.hidden).toBe(false);
     openDialog.remove();
+    items[0]!.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }) as unknown as Event,
+    );
+    expect(menu.hidden).toBe(true);
 
     const subInput = pane.element.querySelector<HTMLInputElement>("[data-task-pane-subtask-title]")!;
     subInput.value = "Sub With Section";
@@ -996,5 +1001,222 @@ describe("Stage 4.5 Hardening-4.5b Frontend", () => {
       beforeTaskId: null,
       afterTaskId: TSK_1,
     });
+  });
+
+  it("Codex P2 follow-ups: Escape inside More menu closes menu, failed dep/att deletes re-enable controls, cross-project route opens task, and layout save reconciles invalidated reloadViewTabs", async () => {
+    const { win, doc } = setupDom();
+    const i18n = makeI18n();
+    const dep: TaskDependencyDto = {
+      id: "dep_00000000000000000000000002" as TaskDependencyId,
+      workspaceId: WS_1,
+      blockerTaskId: TSK_2,
+      blockedTaskId: TSK_1,
+      blockerTitle: "Blocker",
+      blockedTitle: "Parent Task",
+      blockerIssueKey: null,
+      blockedIssueKey: null,
+      createdBy: USR_1,
+      createdAt: "2026-12-01T00:00:00.000Z",
+    };
+    const att: AttachmentDto = {
+      id: "att_00000000000000000000000002" as AttachmentId,
+      workspaceId: WS_1,
+      projectId: PRJ_1,
+      ownerType: "task",
+      ownerId: TSK_1,
+      filename: "fail.txt",
+      mimeType: "text/plain",
+      sizeBytes: 12,
+      sha256: "0".repeat(64),
+      isInlineImage: false,
+      url: "/att/fail.txt",
+      uploadedBy: USR_1,
+      version: 1,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      deletedAt: null,
+    };
+
+    let tabGetCount = 0;
+    let resolveInFlightTabsGet: ((res: Response) => void) | null = null;
+    const savedTab = {
+      id: "vtb_00000000000000000000000001" as ProjectViewTabId,
+      projectId: PRJ_1,
+      workspaceId: WS_1,
+      name: "Custom",
+      viewKind: "list" as const,
+      filters: {
+        status: "",
+        assignee: "",
+        dueBucket: "",
+        completion: "all" as const,
+        includeSubtasks: true,
+        asOfDate: "",
+      },
+      layout: { groupBy: "section" as const },
+      isDefault: false,
+      position: 0,
+      version: 1,
+      createdBy: USR_1,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url.endsWith(`/api/v1/tasks/${TSK_1}`) && method === "GET") {
+          return Promise.resolve(
+            jsonResponse({ contractVersion: CONTRACT_VERSION, task: makeTask({ id: TSK_1, title: "Parent" }) }),
+          );
+        }
+        if (url.includes("/dependencies") && method === "GET") {
+          return Promise.resolve(
+            jsonResponse({ contractVersion: CONTRACT_VERSION, blockers: [dep], blocking: [] }),
+          );
+        }
+        if (url.includes(`/dependencies/${dep.id}`) && method === "DELETE") {
+          return Promise.resolve(
+            jsonResponse({ contractVersion: CONTRACT_VERSION, error: "fail" }, 500),
+          );
+        }
+        if (url.includes("/attachments") && method === "GET") {
+          return Promise.resolve(
+            jsonResponse({ contractVersion: CONTRACT_VERSION, attachments: [att] }),
+          );
+        }
+        if (url.endsWith(`/api/v1/attachments/${att.id}`) && method === "DELETE") {
+          return Promise.resolve(
+            jsonResponse({ contractVersion: CONTRACT_VERSION, error: "fail" }, 500),
+          );
+        }
+        if (url.endsWith(`/api/v1/projects/${PRJ_1}/tasks`) && method === "GET") {
+          return Promise.resolve(jsonResponse({ contractVersion: CONTRACT_VERSION, tasks: [] }));
+        }
+        if (url.endsWith(`/api/v1/projects/${PRJ_2}/tasks`) && method === "GET") {
+          return Promise.resolve(
+            jsonResponse({ contractVersion: CONTRACT_VERSION, tasks: [makeTask({ id: TSK_2, projectId: PRJ_2, title: "Task Two" })] }),
+          );
+        }
+        if (url.endsWith(`/api/v1/projects/${PRJ_1}/views`) && method === "GET") {
+          tabGetCount += 1;
+          if (tabGetCount === 1) {
+            return new Promise<Response>((r) => {
+              resolveInFlightTabsGet = r;
+            });
+          }
+          return Promise.resolve(
+            jsonResponse({
+              contractVersion: CONTRACT_VERSION,
+              tabs: [{ ...savedTab, version: 2, name: "Renamed Elsewhere" }],
+            }),
+          );
+        }
+        if (url.endsWith(`/api/v1/projects/${PRJ_1}/views/${savedTab.id}`) && method === "PATCH") {
+          return Promise.resolve(
+            jsonResponse({ contractVersion: CONTRACT_VERSION, tab: { ...savedTab, version: 2 } }),
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({
+            contractVersion: CONTRACT_VERSION,
+            sections: [],
+            approvals: [],
+            requests: [],
+            items: [],
+            comments: [],
+            members: [],
+            tabs: [],
+            devSettings: null,
+          }),
+        );
+      }),
+    );
+
+    // 1. Failed dependency and attachment DELETE re-enables buttons for retry
+    const pane = new TaskPaneController({
+      taskId: TSK_1,
+      project: makeProject("member"),
+      projects: [makeProject("member")],
+      getSections: () => makeSections(),
+      i18n,
+      canWrite: true,
+      onClose: () => {},
+      onTaskSaved: () => {},
+      onTaskDeleted: () => {},
+      onOpenTask: () => {},
+      onCopyCreated: () => {},
+      onSubtaskCreated: () => {},
+    });
+    doc.body.appendChild(pane.element);
+    await new Promise((r) => setTimeout(r, 25));
+
+    pane.element.querySelector<HTMLButtonElement>(`[data-task-pane-dep-remove="${dep.id}"]`)!.click();
+    pane.element.querySelector<HTMLButtonElement>(`[data-attachment-delete="${att.id}"]`)!.click();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(
+      pane.element.querySelector<HTMLButtonElement>(`[data-task-pane-dep-remove="${dep.id}"]`)?.disabled,
+    ).toBe(false);
+    expect(
+      pane.element.querySelector<HTMLButtonElement>(`[data-attachment-delete="${att.id}"]`)?.disabled,
+    ).toBe(false);
+    pane.destroy();
+
+    // 2. Layout save invalidating in-flight reloadViewTabs resets loading & triggers reconciliation reload
+    const runtime = makeRuntimeStub(doc, i18n) as unknown as {
+      host: { sessionProfile: MeResponse | null };
+      activeWorkspaceId: WorkspaceId | null;
+      activeProjectId: ProjectId | null;
+      activeCustomViewTabId: ProjectViewTabId | null;
+      projects: ProjectDto[];
+      viewTabs: Array<typeof savedTab>;
+      viewTabsLoading: boolean;
+      applyRouteFromLocation: () => void;
+      selectProject: (pid: ProjectId, s?: boolean, p?: boolean, k?: boolean, tab?: ProjectViewTabId | null) => Promise<void>;
+      openTaskPane: (taskId: TaskPublicId) => Promise<void>;
+      reloadViewTabs: (force?: boolean) => Promise<void>;
+      handleViewLayoutChange: (layout: Record<string, unknown>) => Promise<void>;
+    };
+    runtime.host.sessionProfile = {
+      contractVersion: CONTRACT_VERSION,
+      user: { id: USR_1, email: "u1@example.com", displayName: "U1" },
+      memberships: [
+        {
+          membershipId: "mem_00000000000000000000000001" as MembershipId,
+          workspaceId: WS_1,
+          workspaceSlug: "ws1",
+          workspaceName: "WS1",
+          role: "member",
+        },
+      ],
+    };
+    runtime.activeWorkspaceId = WS_1;
+    runtime.activeProjectId = PRJ_1;
+    runtime.projects = [
+      makeProject("member"),
+      { ...makeProject("member"), id: PRJ_2, name: "Project Two" },
+    ];
+    runtime.viewTabs = [savedTab];
+    runtime.activeCustomViewTabId = savedTab.id;
+
+    const reloadPromise = runtime.reloadViewTabs(true);
+    expect(runtime.viewTabsLoading).toBe(true);
+    await runtime.handleViewLayoutChange({ groupBy: "status" });
+    (resolveInFlightTabsGet as ((r: Response) => void) | null)?.(
+      jsonResponse({ contractVersion: CONTRACT_VERSION, tabs: [savedTab] }),
+    );
+    await reloadPromise;
+    await new Promise((r) => setTimeout(r, 25));
+    expect(tabGetCount).toBeGreaterThanOrEqual(2);
+    expect(runtime.viewTabsLoading).toBe(false);
+    expect(runtime.viewTabs[0]?.name).toBe("Renamed Elsewhere");
+
+    // 3. Cross-project browser history navigation preserves and opens routed taskId
+    const openSpy = vi.spyOn(runtime, "openTaskPane").mockResolvedValue(undefined);
+    win.history.pushState({}, "", `/?workspace=${WS_1}&project=${PRJ_2}&task=${TSK_2}`);
+    runtime.applyRouteFromLocation();
+    await new Promise((r) => setTimeout(r, 35));
+    expect(openSpy).toHaveBeenCalledWith(TSK_2);
   });
 });

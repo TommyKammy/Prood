@@ -251,6 +251,7 @@ export class TaskPaneAttachmentsSection {
         attachment.version,
         idempotencyKey(),
       );
+      this.deletingAttachmentIds.delete(attachment.id);
       if (this.host.isDestroyed()) return;
       if (!res.ok) {
         this.attachmentError = this.host.t("taskPane.attachmentError");
@@ -265,7 +266,12 @@ export class TaskPaneAttachmentsSection {
       this.render();
       void this.load();
     } finally {
-      this.deletingAttachmentIds.delete(attachment.id);
+      if (
+        this.deletingAttachmentIds.delete(attachment.id) &&
+        !this.host.isDestroyed()
+      ) {
+        this.render();
+      }
     }
   }
 }

@@ -225,6 +225,7 @@ export class TaskPaneDependenciesSection {
     this.render();
     try {
       const res = await deleteTaskDependency(this.host.opts.taskId, dependencyId);
+      this.removingDepIds.delete(dependencyId);
       if (this.host.isDestroyed()) return;
       if (!res.ok) {
         this.depError = this.host.t("error.generic");
@@ -233,7 +234,12 @@ export class TaskPaneDependenciesSection {
       }
       await this.load();
     } finally {
-      this.removingDepIds.delete(dependencyId);
+      if (
+        this.removingDepIds.delete(dependencyId) &&
+        !this.host.isDestroyed()
+      ) {
+        this.render();
+      }
     }
   }
 }
