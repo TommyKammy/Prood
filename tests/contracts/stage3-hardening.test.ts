@@ -33,7 +33,7 @@ import type {
 } from "@prood/domain";
 import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
-import { createProodMcpServer } from "@prood/integration-fastmcp";
+import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import { createLocalFsAttachmentStorage } from "@prood/integration-storage";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
 import {

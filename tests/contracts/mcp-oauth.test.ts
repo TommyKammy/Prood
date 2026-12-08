@@ -16,7 +16,7 @@ import {
 } from "@prood/contracts";
 import { isValidEntityId } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
-import { createProodMcpServer } from "@prood/integration-fastmcp";
+import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import { sleep, type KyselyBackedDatabaseClient } from "@prood/persistence-common";
 import { enableExampleDomainSignups, insertLegacyUser } from "./v12-helpers.js";
 import {

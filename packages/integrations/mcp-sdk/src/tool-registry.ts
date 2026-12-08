@@ -697,8 +697,8 @@ function buildToolMetadata(input: {
 }
 
 /**
- * Shared, transport-independent Prood MCP Tool Registry used by both FastMCP
- * and the official @modelcontextprotocol/sdk evaluation adapter.
+ * Shared, transport-independent Prood MCP Tool Registry backed by the official
+ * `@modelcontextprotocol/sdk` transport integration.
  */
 export function createProodMcpToolRegistry(
   deps: ProodMcpServerDeps,

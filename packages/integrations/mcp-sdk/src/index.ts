@@ -2,23 +2,69 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { McpHttpHandler } from "@prood/application";
 import {
+  buildUnauthorizedResponse,
   createProodMcpHttpHandler,
+  jsonRpcErrorResponse,
+  sanitizeHeaderValue,
+  type McpSessionTransportHandle,
+  type McpTransportDriver,
+} from "./http-session-guard.js";
+import {
   createProodMcpToolRegistry,
+  MCP_TOOL_CATALOG,
+  MCP_TOOL_REQUIRED_SCOPES,
+  MCP_WITHHELD_TOOLS,
+} from "./tool-registry.js";
+import {
   McpToolExecutionError,
+  type AttachmentMcpPort,
+  type KnowledgeMcpPort,
+  type McpOptionalCapability,
+  type McpPortResult,
+  type McpToolAnnotations,
+  type McpToolMetadata,
+  type McpToolRiskLevel,
+  type McpWithheldToolMetadata,
   type ProodMcpServerDeps,
   type ProodMcpSessionAuth,
-} from "@prood/integration-fastmcp";
+  type ProodMcpToolRegistry,
+  type RegisteredMcpTool,
+} from "./types.js";
 
 const MAX_TOOL_INPUT_ELEMENTS = 10_000;
 
+export {
+  buildUnauthorizedResponse,
+  createProodMcpHttpHandler,
+  createProodMcpToolRegistry,
+  jsonRpcErrorResponse,
+  MCP_TOOL_CATALOG,
+  MCP_TOOL_REQUIRED_SCOPES,
+  MCP_WITHHELD_TOOLS,
+  McpToolExecutionError,
+  sanitizeHeaderValue,
+  type AttachmentMcpPort,
+  type KnowledgeMcpPort,
+  type McpOptionalCapability,
+  type McpPortResult,
+  type McpSessionTransportHandle,
+  type McpToolAnnotations,
+  type McpToolMetadata,
+  type McpToolRiskLevel,
+  type McpTransportDriver,
+  type McpWithheldToolMetadata,
+  type ProodMcpServerDeps,
+  type ProodMcpSessionAuth,
+  type ProodMcpToolRegistry,
+  type RegisteredMcpTool,
+};
+
 /**
- * Evaluation MCP handler powered by the official `@modelcontextprotocol/sdk`
- * (`McpServer` + `WebStandardStreamableHTTPServerTransport`) backed by the
- * exact same shared Prood Tool Registry and HTTP/session guard as FastMCP.
+ * Creates a production MCP server backed by the official `@modelcontextprotocol/sdk`
+ * (`McpServer` + `WebStandardStreamableHTTPServerTransport`) over the shared Prood
+ * Tool Registry and Web-Standard HTTP/session boundary guard.
  */
-export function createOfficialSdkMcpServer(
-  deps: ProodMcpServerDeps,
-): McpHttpHandler {
+export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
   const registry = createProodMcpToolRegistry(deps);
 
   return createProodMcpHttpHandler(deps, {
@@ -31,20 +77,21 @@ export function createOfficialSdkMcpServer(
         { maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS },
       );
 
+      const registerTool = mcpServer.registerTool.bind(mcpServer) as unknown as (
+        name: string,
+        config: {
+          title?: string;
+          description?: string;
+          inputSchema?: unknown;
+          annotations?: unknown;
+        },
+        cb: (args: Record<string, unknown>) => Promise<{
+          isError?: boolean;
+          content: Array<{ type: "text"; text: string }>;
+        }>,
+      ) => void;
+
       for (const registered of registry.tools) {
-        const registerTool = mcpServer.registerTool.bind(mcpServer) as unknown as (
-          name: string,
-          config: {
-            title?: string;
-            description?: string;
-            inputSchema?: unknown;
-            annotations?: unknown;
-          },
-          cb: (args: Record<string, unknown>) => Promise<{
-            isError?: boolean;
-            content: Array<{ type: "text"; text: string }>;
-          }>,
-        ) => void;
         registerTool(
           registered.meta.name,
           {
@@ -69,7 +116,15 @@ export function createOfficialSdkMcpServer(
                   content: [{ type: "text" as const, text: error.message }],
                 };
               }
-              throw error;
+              const masked = new McpToolExecutionError(
+                500,
+                "INTERNAL_ERROR",
+                "error.generic",
+              );
+              return {
+                isError: true,
+                content: [{ type: "text" as const, text: masked.message }],
+              };
             }
           },
         );

@@ -33,7 +33,7 @@ import {
   resolveDraflowOperatorConsoleUrlFromEnv,
 } from "@prood/integration-draflow";
 import { createSmtpEmailTransportFromEnv } from "@prood/integration-email";
-import { createProodMcpServer } from "@prood/integration-fastmcp";
+import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import {
   createAiSecretCipherFromEnv,
   createOpenAiCompatibleLlmClient,

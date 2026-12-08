@@ -28,7 +28,7 @@ import {
   type TaskSearchResponse,
 } from "@prood/contracts";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
-import { createProodMcpServer } from "@prood/integration-fastmcp";
+import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
 import { enableExampleDomainSignups, insertLegacyUser } from "./v12-helpers.js";
 import {

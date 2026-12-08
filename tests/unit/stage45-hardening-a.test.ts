@@ -14,7 +14,7 @@ import {
 import {
   createProodMcpServer,
   MCP_TOOL_REQUIRED_SCOPES,
-} from "@prood/integration-fastmcp";
+} from "@prood/integration-mcp-sdk";
 
 function createMcpTestHarness(nowMsRef: { value: number }) {
   const tokenVerifier: McpTokenVerifier = {
@@ -72,7 +72,7 @@ async function parseMcpJsonOrSse(res: Response): Promise<Record<string, unknown>
 }
 
 describe("Stage 4.5 Hardening-a unit guards", () => {
-  it("keeps MCP_TOOL_REQUIRED_SCOPES in 1:1 parity with all registered FastMCP tools (M-1)", async () => {
+  it("keeps MCP_TOOL_REQUIRED_SCOPES in 1:1 parity with all registered MCP SDK tools (M-1)", async () => {
     const nowMs = { value: 1_795_000_000_000 };
     const handler = createMcpTestHarness(nowMs);
 

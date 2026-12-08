@@ -30,7 +30,7 @@ import {
 } from "@prood/domain";
 import { createProodAccessKitEvaluator, type Rule } from "@prood/integration-accesskit";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
-import { createProodMcpServer } from "@prood/integration-fastmcp";
+import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import { parseBackupKeyMaterial, type KyselyBackedDatabaseClient } from "@prood/persistence-common";
 import {
   createPostgresDatabase,

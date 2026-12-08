@@ -1,10 +1,9 @@
-# MCP OAuth 2.1 Interoperability Record (PR 04 & Phase 0 Hardening)
+# MCP OAuth 2.1 Interoperability Record (PR 04, Phase 0 & Stage 5C `5C-01b`)
 
 ## 1. Selected Package Versions (from `pnpm-lock.yaml`)
 - `better-auth`: `1.7.28` (`^1.7.28`)
 - `@better-auth/oauth-provider`: `1.7.28` (`^1.7.28`)
-- `fastmcp`: `4.30.0` (`^4.30.0`)
-- `@modelcontextprotocol/sdk`: `1.32.2` (`^1.32.2`)
+- `@modelcontextprotocol/sdk`: `1.32.2` (`^1.32.2`, production `/mcp` server via `@prood/integration-mcp-sdk` & evaluation/contract client; `fastmcp` removed in PR 42b / `5C-01b`)
 - `jose`: `6.2.18` (`^6.0.0`)
 - `zod`: `4.1.13` (`^4.1.13`)
 
@@ -20,6 +19,11 @@
 ## 3. Token Verification & Security Guarantees
 - Every request to `/mcp` validates the `Origin` header (when `trustedOrigins` is configured and `Origin` is present) and verifies `Authorization: Bearer <jwt>` against cached Better Auth JWKS (`createLocalJWKSet`, refreshed on key miss / TTL) with strict `issuer`, `audience` inclusion (`mcpResource`), `typ: "at+jwt"`, and required `exp`/`sub` claims.
 - DPoP-bound tokens (`cnf` claim), disabled OAuth clients, deleted `auth_user` subjects, and revoked/expired `auth_session` IDs (`sid`) fail with HTTP `401 invalid_token` and sanitized `WWW-Authenticate: Bearer resource_metadata="..."`.
-- Valid tokens lacking `prood:read` fail before touching session activity or mutating session auth with HTTP `403 insufficient_scope`.
-- Active MCP sessions bind `ownerSubject` + `ownerClientId` to reject cross-user/cross-client session access (`403`), serialize in-session POST handling, cap sessions per principal as well as globally, and clean up `FastMCPSession` + transport on `DELETE /mcp`, idle TTL, token expiration, and graceful shutdown.
+- Valid tokens lacking `prood:read` or tool-required scopes fail in `createProodMcpHttpHandler` before dispatching to `McpServer` or mutating session auth, returning HTTP `403 insufficient_scope`.
+- Active MCP sessions bind `ownerSubject` + `ownerClientId` to reject cross-user/cross-client session access (`403`), serialize in-session POST handling, cap sessions per principal (`20`) as well as globally (`1000`), and clean up `McpServer` + `WebStandardStreamableHTTPServerTransport` on `DELETE /mcp`, idle TTL, token expiration, and graceful shutdown.
 - Verified MCP calls resolve `sub` -> `users` (`usr_*`) through `createMcpIdentityUseCase`, returning the same Prood user ID as Web `GET /api/v1/me` across both SQLite and PostgreSQL without allowing unverified email auto-linking to pre-existing accounts.
+
+## 4. Release Notes (`5C-01b`: Official `@modelcontextprotocol/sdk` Production Switch)
+- **Input Validation Error Wording (Known Wire Text Difference)**: Invalid tool input (`.strict()` unknown key or Zod type mismatch) continues to return HTTP `200` with JSON-RPC `result.isError: true`, now formatted by `@modelcontextprotocol/sdk` as `"MCP error -32602: Input validation error: Invalid arguments for tool <name>: ..."` instead of `fastmcp`'s `"Tool '<name>' parameter validation failed: ..."`.
+- **`DELETE /mcp` Response Code**: Explicit session teardown (`DELETE /mcp`) returns HTTP `200` (previously `204` under `fastmcp`); subsequent reuse of the deleted `mcp-session-id` returns `404` as before.
+- See [`docs/adr-0013-mcp-sdk-evaluation.md`](./adr-0013-mcp-sdk-evaluation.md) and [`docs/deployment-and-recovery.md`](./deployment-and-recovery.md) for BEFORE-removal OTel span parity evidence and rollback steps.

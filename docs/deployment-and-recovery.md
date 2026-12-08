@@ -334,3 +334,19 @@ Prood evaluates authorization across HTTP, MCP, Approvals, Dev Flow, and Custom 
    - `GET /api/v1/admin/accesskit/status` is strictly restricted to authenticated **instance administrators** (`403 FORBIDDEN` for workspace admins, members, and viewers; verified in `Hardening-5Ba`).
    - Safe staged rollout: start with `PROOD_ACCESSKIT_MODE=shadow` -> soak representative HTTP/MCP traffic while checking `GET /api/v1/admin/accesskit/status` for `mismatches === 0` and `errors === 0` -> promote to `PROOD_ACCESSKIT_MODE=dual`.
    - Rollback: switch `PROOD_ACCESSKIT_MODE=shadow` (or `off`) and restart `prood-server` if an unexpected policy mismatch occurs while preserving audit/outbox continuity.
+
+---
+
+## 11. Stage 5C MCP Transport Migration (`5C-01b`: Official `@modelcontextprotocol/sdk`) Release Notes & Rollback
+
+Per [`docs/adr-0013-mcp-sdk-evaluation.md`](./adr-0013-mcp-sdk-evaluation.md), `PR 42b` switched production `/mcp` from `fastmcp` to `@prood/integration-mcp-sdk` (`@modelcontextprotocol/sdk 1.32.2`, `McpServer` + `WebStandardStreamableHTTPServerTransport`) while preserving the shared 76-tool registry, OAuth 2.1 JWKS/scope verification, `ownerSubject` + `ownerClientId` session binding, bounded session eviction, and `OTel` span/scrubbing behavior.
+
+1. **Release Notes (Known Client-Visible Wire Differences)**:
+   - **Input Validation Error Prefix**: `.strict()` / Zod input errors still return HTTP `200` + JSON-RPC `result.isError: true`, with text prefixed `"MCP error -32602: Input validation error: Invalid arguments for tool <name>: ..."` (replacing `fastmcp`'s `"Tool '<name>' parameter validation failed: ..."`).
+   - **`DELETE /mcp` HTTP Status**: Explicit session teardown (`DELETE /mcp`) returns HTTP `200` (previously `204` under `fastmcp`); subsequent reuse returns `404` as before.
+
+2. **Zero-Migration Rollback Runbook**:
+   - Because `apps/server/src/app.ts` (`McpHttpHandler`), `@prood/application`, and database schema (`v44`) were unchanged:
+     1. Revert the `5C-01b` merge commit (`git revert -m 1 <merge_sha>`) or repoint `apps/server/src/index.ts` back to the pre-`5C-01b` `fastmcp` handler commit (`f1b9fc8`), then run `pnpm install --frozen-lockfile && pnpm build`.
+     2. Restart `prood-server` (no DB restore or OAuth client re-registration required).
+     3. Verify `GET /.well-known/oauth-protected-resource`, `POST /mcp` (`initialize` + `whoami`), and `GET /api/v1/admin/accesskit/status`.
