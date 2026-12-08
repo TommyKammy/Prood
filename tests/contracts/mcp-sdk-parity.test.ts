@@ -1131,7 +1131,18 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
 
     activeCid = "cid-s5c";
     failOnUowRunCountdown = 2;
-    expect((await adminClient.callTool({ name: "get_my_profile", arguments: { workspaceId: wsId } })).isError).toBe(true);
+    const s5cRes = await adminClient.callTool({
+      name: "get_my_profile",
+      arguments: { workspaceId: wsId },
+    });
+    expect(s5cRes.isError).toBe(true);
+    const s5cRawResponse = JSON.stringify(s5cRes);
+    assertClean(s5cRawResponse);
+    expect(s5cRawResponse).not.toContain("unexpected db crash");
+    const s5cErr = parseToolText<McpToolErrorPayload>(s5cRes as never);
+    expect(s5cErr.error.status).toBe(500);
+    expect(s5cErr.error.code).toBe("INTERNAL_ERROR");
+    expect(s5cErr.error.messageKey).toBe("error.generic");
     const s5c = await drain();
     assertClean(s5c.rawJson);
     expect(s5c.spans).toHaveLength(2);

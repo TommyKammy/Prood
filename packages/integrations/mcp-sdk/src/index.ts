@@ -116,7 +116,15 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
                   content: [{ type: "text" as const, text: error.message }],
                 };
               }
-              throw error;
+              const masked = new McpToolExecutionError(
+                500,
+                "INTERNAL_ERROR",
+                "error.generic",
+              );
+              return {
+                isError: true,
+                content: [{ type: "text" as const, text: masked.message }],
+              };
             }
           },
         );
