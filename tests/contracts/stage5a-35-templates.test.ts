@@ -1008,9 +1008,9 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
 
     async function seedAndVerifyTemplates(db: KyselyBackedDatabaseClient) {
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [37, 38, 39, 40, 41], currentVersion: 41 });
+      expect(upgraded).toEqual({ appliedVersions: [37, 38, 39, 40, 41, 42], currentVersion: 42 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 41 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 42 });
 
       const wksId = idGen.next("wks");
       const usrId = idGen.next("usr");
@@ -1091,7 +1091,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(41);
+      expect(bak.schemaVersion).toBe(42);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -1137,7 +1137,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(41);
+      expect(exported.schemaVersion).toBe(42);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({

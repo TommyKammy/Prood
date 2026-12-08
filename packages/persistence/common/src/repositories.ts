@@ -14,6 +14,7 @@ import type {
 } from "./repositories/shared.js";
 export type { KyselySchemaCapabilities };
 import { createCustomFieldRepositories } from "./repositories/custom-fields.js";
+import { createDevFlowRepositories } from "./repositories/dev-flow.js";
 import { createPortfolioRepositories } from "./repositories/portfolios.js";
 import { createTaskRepositories } from "./repositories/tasks.js";
 import { createTemplateRepositories } from "./repositories/templates.js";
@@ -87,6 +88,7 @@ export function createKyselyRepositories(
   const { taskRecurrences, csvExportJobs } = createRecurrenceCsvRepositories(ctx);
   const { customFields } = createCustomFieldRepositories(ctx);
   const { portfolios } = createPortfolioRepositories(ctx);
+  const { devFlow } = createDevFlowRepositories(ctx);
 
   return {
     automation,
@@ -100,6 +102,7 @@ export function createKyselyRepositories(
     csvExportJobs,
     customFields,
     portfolios,
+    devFlow,
     driver,
     workspaces,
     workspaceSettings,

@@ -86,6 +86,7 @@ export type TriggerTaskRecurrenceOnCompleteFn = (
   nowIso: string,
   didRebalance?: boolean,
   automationCause?: Delivery,
+  recurrenceOptions?: { bypassWriteAuthz?: boolean },
 ) => Promise<TaskDto | null>;
 
 /**
@@ -112,6 +113,7 @@ export function createRecurrenceUseCases(
       nowIso,
       didRebalance = false,
       automationCause,
+      recurrenceOptions,
     ): Promise<TaskDto | null> => {
       if (
         completedTask.deletedAt !== null ||
@@ -294,6 +296,9 @@ export function createRecurrenceUseCases(
           didRebalance,
           skipRequiredCustomFields: true,
           ...(automationCause ? { automationCause } : {}),
+          ...(recurrenceOptions?.bypassWriteAuthz
+            ? { bypassWriteAuthz: true }
+            : {}),
         },
       );
       if (!createdRes.ok) {

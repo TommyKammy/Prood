@@ -301,6 +301,12 @@ export interface TaskTable {
   sort_order: import("kysely").Generated<string>;
   task_kind: import("kysely").Generated<import("@prood/domain").TaskKind>;
   progress: import("kysely").Generated<number>;
+  cycle_id: import("kysely").Generated<string | null>;
+  triage_state: import("kysely").Generated<import("@prood/domain").TaskTriageState>;
+  triage_snoozed_until: import("kysely").Generated<string | null>;
+  triage_merged_into_task_id: import("kysely").Generated<string | null>;
+  triage_decided_by: import("kysely").Generated<string | null>;
+  triage_decided_at: import("kysely").Generated<string | null>;
   search_title_norm: import("kysely").Generated<string>;
   search_body_norm: import("kysely").Generated<string>;
   deleted_at: import("kysely").Generated<string | null>;
@@ -1057,6 +1063,10 @@ export interface ProodDatabase {
   portfolios: PortfolioTable;
   portfolio_projects: PortfolioProjectTable;
   user_capacities: UserCapacityTable;
+  project_cycles: ProjectCycleTable;
+  project_github_webhooks: ProjectGithubWebhookTable;
+  github_webhook_deliveries: GithubWebhookDeliveryTable;
+  task_github_links: TaskGithubLinkTable;
 }
 
 export interface TaskRecurrenceTable {
@@ -1174,6 +1184,79 @@ export interface UserCapacityTable {
   default_task_hours: number;
   version: number;
   updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectCycleTable {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  number: number;
+  name: string;
+  description: string;
+  starts_on: string;
+  ends_on: string;
+  status: string;
+  completed_at: string | null;
+  version: number;
+  deleted_at: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectGithubWebhookTable {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  repository_full_name: string;
+  secret_encrypted: string;
+  secret_hint: string;
+  enabled: number;
+  pr_opened_status_id: string | null;
+  pr_merged_status_id: string | null;
+  issue_closed_status_id: string | null;
+  triage_new_issues: number;
+  version: number;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GithubWebhookDeliveryTable {
+  id: string;
+  webhook_id: string;
+  workspace_id: string;
+  project_id: string;
+  delivery_id: string;
+  event_name: string;
+  action: string | null;
+  repository_full_name: string | null;
+  payload_sha256: string;
+  outcome: string;
+  matched_task_ids_json: string;
+  transitioned_task_ids_json: string;
+  created_task_id: string | null;
+  summary: string | null;
+  received_at: string;
+  processed_at: string | null;
+}
+
+export interface TaskGithubLinkTable {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  task_id: string;
+  kind: string;
+  repository_full_name: string;
+  number: number;
+  title: string;
+  state: string;
+  url: string | null;
+  branch_name: string | null;
+  last_event_at: string;
   created_at: string;
   updated_at: string;
 }

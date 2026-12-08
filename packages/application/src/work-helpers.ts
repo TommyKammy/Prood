@@ -4,15 +4,19 @@ import {
   formatIssueKey,
   resolveEffectiveProjectRole,
   TASK_ASSIGNEE_UNASSIGNED_TOKEN,
+  TASK_CYCLE_NONE_TOKEN,
   TASK_SECTION_NONE_TOKEN,
   TASK_STATUS_NONE_TOKEN,
   type AuditActorContext,
   type CustomFieldId,
   type CustomFieldValue,
+  type CycleId,
   type ProjectId,
   type ProjectRole,
   type ResolvedTaskFilter,
+  type SectionId,
   type TaskPublicId,
+  type TaskTriageState,
   type UserId,
 } from "@prood/domain";
 import type {
@@ -118,6 +122,10 @@ export function toTaskDto(
     parentTaskId: task.parentTaskId,
     statusId: task.statusId,
     sectionId: task.sectionId,
+    cycleId: task.cycleId,
+    triageState: task.triageState,
+    triageSnoozedUntil: task.triageSnoozedUntil,
+    triageMergedIntoTaskId: task.triageMergedIntoTaskId,
     issueKey: visibleKey
       ? formatIssueKey(visibleKey.currentPrefix, visibleKey.issueNumber)
       : null,
@@ -258,6 +266,17 @@ export function toAppliedTaskFilterDto(
     dueBucket: [...filter.dueBuckets],
     ...(filter.taskKinds.length > 0
       ? { taskKind: [...filter.taskKinds] }
+      : {}),
+    ...(filter.cycle
+      ? {
+          cycle: [
+            ...filter.cycle.cycleIds,
+            ...(filter.cycle.includeNoCycle ? [TASK_CYCLE_NONE_TOKEN] : []),
+          ],
+        }
+      : {}),
+    ...(filter.triageStates && filter.triageStates.length > 0
+      ? { triage: [...filter.triageStates] }
       : {}),
     ...(filter.section
       ? {

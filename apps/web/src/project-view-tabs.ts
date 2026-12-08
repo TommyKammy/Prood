@@ -151,7 +151,7 @@ export function taskFiltersToViewTabFilters(
   };
 }
 
-export type BuiltinProjectTabView = ProjectViewKind | "automation";
+export type BuiltinProjectTabView = ProjectViewKind | "automation" | "dev-flow";
 
 export interface ProjectViewTabsOptions {
   i18n: I18nInstance;
@@ -247,6 +247,15 @@ export function renderProjectViewTabs(
       opts.activeView === "automation" && opts.activeCustomTabId === null,
       { "data-builtin-view-tab": "automation" },
       () => opts.onSelectBuiltin("automation"),
+    ),
+  );
+
+  list.appendChild(
+    tabButton(
+      t("nav.dev-flow"),
+      opts.activeView === "dev-flow" && opts.activeCustomTabId === null,
+      { "data-builtin-view-tab": "dev-flow" },
+      () => opts.onSelectBuiltin("dev-flow"),
     ),
   );
 

@@ -32,6 +32,7 @@ import {
   parseIssueKey,
   resolveTaskFilter,
   type AuditActorContext,
+  type CycleId,
   type ProjectId,
   type ProjectRole,
   type RawTaskFilterInput,
@@ -89,6 +90,8 @@ interface ValidatedCreateTaskInput {
   readonly explicitParentTaskRef: string | null;
   readonly statusId: StatusId | null | undefined;
   readonly sectionId: SectionId | null | undefined;
+  readonly cycleId: CycleId | null | undefined;
+  readonly triageState: "none" | "pending" | undefined;
   readonly assigneeId: UserId | null | undefined;
   readonly startOn: string | null | undefined;
   readonly dueOn: string | null | undefined;
@@ -111,6 +114,7 @@ export type CreateTaskInTxFn = (
     didRebalance?: boolean;
     automationCause?: Delivery;
     skipRequiredCustomFields?: boolean;
+    bypassWriteAuthz?: boolean;
   },
 ) => Promise<WorkUseCaseResult<TaskResponse>>;
 
@@ -446,6 +450,21 @@ export function createTaskUseCases(
       return { ok: false, failure: fail(400, "VALIDATION_ERROR", "error.validation") };
     }
     if (
+      input.cycleId !== undefined &&
+      input.cycleId !== null &&
+      (typeof input.cycleId !== "string" ||
+        !isValidEntityId("cyc", input.cycleId))
+    ) {
+      return { ok: false, failure: fail(400, "VALIDATION_ERROR", "error.validation") };
+    }
+    if (
+      input.triageState !== undefined &&
+      input.triageState !== "none" &&
+      input.triageState !== "pending"
+    ) {
+      return { ok: false, failure: fail(400, "VALIDATION_ERROR", "error.validation") };
+    }
+    if (
       input.assigneeId !== undefined &&
       input.assigneeId !== null &&
       (typeof input.assigneeId !== "string" ||
@@ -511,6 +530,8 @@ export function createTaskUseCases(
             : null,
         statusId: input.statusId,
         sectionId: input.sectionId,
+        cycleId: input.cycleId,
+        triageState: input.triageState,
         assigneeId: input.assigneeId,
         startOn: input.startOn,
         dueOn: input.dueOn,
@@ -530,6 +551,7 @@ export function createTaskUseCases(
     didRebalance: boolean,
     automationCause?: Delivery,
     skipRequiredCustomFields = false,
+    bypassWriteAuthz = false,
   ): Promise<WorkUseCaseResult<TaskResponse>> {
     const {
       title,
@@ -539,6 +561,8 @@ export function createTaskUseCases(
       explicitParentTaskRef,
       statusId,
       sectionId,
+      cycleId,
+      triageState,
       assigneeId: inputAssigneeId,
       startOn,
       dueOn,
@@ -553,6 +577,8 @@ export function createTaskUseCases(
       inheritParentProject,
       statusId,
       sectionId,
+      cycleId,
+      triageState,
       assigneeId: inputAssigneeId,
       startOn,
       dueOn,
@@ -585,7 +611,7 @@ export function createTaskUseCases(
         action: "read",
         legacyAllowed: canReadProject(initialRole),
       });
-      if (!preAuthz.allowed) {
+      if (!preAuthz.allowed && !bypassWriteAuthz) {
         if (preAuthz.deniedByDualEnforcement) {
           preAuthzDualDeny = {
             reasonCode: preAuthz.reasonCode,
@@ -791,6 +817,12 @@ export function createTaskUseCases(
             ...(input.sectionId !== undefined
               ? { sectionId: input.sectionId }
               : {}),
+            ...(input.cycleId !== undefined
+              ? { cycleId: input.cycleId }
+              : {}),
+            ...(input.triageState !== undefined
+              ? { triageState: input.triageState }
+              : {}),
             assigneeId: input.assigneeId ?? null,
             ...(input.startOn !== undefined && input.startOn !== null
               ? { startOn: input.startOn }
@@ -937,38 +969,45 @@ export function createTaskUseCases(
       return fail(400, "VALIDATION_ERROR", "error.validation");
     }
 
-    const writeAuthz = await evaluateProjectAuthz(repos, actor, effectiveProject, {
-      resourceType: "task",
-      resourceId: effectiveProject.id,
-      resourceVersion: effectiveProject.version,
-      action: "write",
-      legacyAllowed: canWriteProjectTasks(initialRole),
-    });
-    if (!writeAuthz.allowed) {
-      await appendOutbox(repos, {
-        workspaceId: effectiveProject.workspaceId,
-        projectId: effectiveProject.id,
-        eventType: "task.create.denied",
-        action: "task.create",
-        outcome: "denied",
+    if (!bypassWriteAuthz) {
+      const writeAuthz = await evaluateProjectAuthz(
+        repos,
         actor,
-        targetType: "project",
-        targetId: effectiveProject.id,
-        reasonCode: writeAuthz.deniedByDualEnforcement
-          ? "ACCESSKIT_DUAL_DENY"
-          : "FORBIDDEN",
-        payload: {
-          title,
-          parentTaskId: resolvedParentTaskId,
-          ...(writeAuthz.deniedByDualEnforcement
-            ? {
-                accessKitReasonCode: writeAuthz.reasonCode,
-                policyRevision: writeAuthz.policyRevision,
-              }
-            : {}),
+        effectiveProject,
+        {
+          resourceType: "task",
+          resourceId: effectiveProject.id,
+          resourceVersion: effectiveProject.version,
+          action: "write",
+          legacyAllowed: canWriteProjectTasks(initialRole),
         },
-      });
-      return fail(403, "FORBIDDEN", "error.forbidden");
+      );
+      if (!writeAuthz.allowed) {
+        await appendOutbox(repos, {
+          workspaceId: effectiveProject.workspaceId,
+          projectId: effectiveProject.id,
+          eventType: "task.create.denied",
+          action: "task.create",
+          outcome: "denied",
+          actor,
+          targetType: "project",
+          targetId: effectiveProject.id,
+          reasonCode: writeAuthz.deniedByDualEnforcement
+            ? "ACCESSKIT_DUAL_DENY"
+            : "FORBIDDEN",
+          payload: {
+            title,
+            parentTaskId: resolvedParentTaskId,
+            ...(writeAuthz.deniedByDualEnforcement
+              ? {
+                  accessKitReasonCode: writeAuthz.reasonCode,
+                  policyRevision: writeAuthz.policyRevision,
+                }
+              : {}),
+          },
+        });
+        return fail(403, "FORBIDDEN", "error.forbidden");
+      }
     }
 
     let resolvedStatusId: CreateTaskRequest["statusId"] = input.statusId ?? null;
@@ -999,6 +1038,19 @@ export function createTaskUseCases(
       }
     }
 
+    if (cycleId !== undefined && cycleId !== null) {
+      const cycle = await repos.devFlow.findCycleById(cycleId, {
+        forUpdate: true,
+      });
+      if (
+        !cycle ||
+        cycle.projectId !== effectiveProject.id ||
+        cycle.status === "completed"
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+    }
+
     const assigneeId = input.assigneeId ?? null;
     if (assigneeId) {
       const assigneeMembership = await repos.memberships.findByWorkspaceAndUser(
@@ -1017,6 +1069,8 @@ export function createTaskUseCases(
       parentTaskId: resolvedParentTaskId,
       statusId: resolvedStatusId,
       ...(resolvedSectionId !== undefined ? { sectionId: resolvedSectionId } : {}),
+      ...(cycleId !== undefined ? { cycleId } : {}),
+      ...(triageState !== undefined ? { triageState } : {}),
       title,
       description,
       assigneeId,
@@ -1114,6 +1168,7 @@ export function createTaskUseCases(
       didRebalance?: boolean;
       automationCause?: Delivery;
       skipRequiredCustomFields?: boolean;
+      bypassWriteAuthz?: boolean;
     },
   ): Promise<WorkUseCaseResult<TaskResponse>> {
     const validated = validateCreateTaskInput(
@@ -1132,6 +1187,7 @@ export function createTaskUseCases(
       options?.didRebalance ?? false,
       options?.automationCause,
       options?.skipRequiredCustomFields ?? false,
+      options?.bypassWriteAuthz ?? false,
     );
   }
 
@@ -1563,6 +1619,13 @@ export function createTaskUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       if (
+        patch.cycleId !== undefined &&
+        patch.cycleId !== null &&
+        (typeof patch.cycleId !== "string" || !isValidEntityId("cyc", patch.cycleId))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
         patch.assigneeId !== undefined &&
         patch.assigneeId !== null &&
         (typeof patch.assigneeId !== "string" || !isValidEntityId("usr", patch.assigneeId))
@@ -1601,6 +1664,7 @@ export function createTaskUseCases(
       const needsStatusOrProjectLock =
         patch.statusId !== undefined ||
         patch.sectionId !== undefined ||
+        patch.cycleId !== undefined ||
         patch.projectId !== undefined ||
         patch.completedAt !== undefined;
 
@@ -1958,6 +2022,26 @@ export function createTaskUseCases(
           resolvedSectionId = null;
         }
 
+        let resolvedCycleId: CycleId | null | undefined = patch.cycleId;
+        if (patch.cycleId !== undefined && patch.cycleId !== null) {
+          const cycle = await repos.devFlow.findCycleById(patch.cycleId, {
+            forUpdate: true,
+          });
+          if (
+            !cycle ||
+            cycle.projectId !== targetProject.id ||
+            cycle.status === "completed"
+          ) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+        } else if (
+          isMovingProject &&
+          patch.cycleId === undefined &&
+          existing.cycleId !== null
+        ) {
+          resolvedCycleId = null;
+        }
+
         if (patch.assigneeId !== undefined && patch.assigneeId !== null) {
           const assigneeMembership = await repos.memberships.findByWorkspaceAndUser(
             targetProject.workspaceId,
@@ -2010,6 +2094,17 @@ export function createTaskUseCases(
             : {}),
           ...(resolvedSectionId !== undefined
             ? { sectionId: resolvedSectionId }
+            : {}),
+          ...(resolvedCycleId !== undefined
+            ? { cycleId: resolvedCycleId }
+            : {}),
+          ...(isMovingProject && existing.triageMergedIntoTaskId !== null
+            ? {
+                triageMergedIntoTaskId: null,
+                ...(existing.triageState === "merged"
+                  ? { triageState: "none" as const }
+                  : {}),
+              }
             : {}),
           ...(patch.assigneeId !== undefined
             ? { assigneeId: patch.assigneeId }
@@ -2075,6 +2170,26 @@ export function createTaskUseCases(
             ...movingInheritedDescendants.map((d) => d.id),
           ]) {
             await repos.customFields.deleteAllValuesForTask(movedTaskId);
+          }
+          for (const desc of movingInheritedDescendants) {
+            if (
+              desc.cycleId !== null ||
+              desc.triageMergedIntoTaskId !== null ||
+              desc.triageState === "merged"
+            ) {
+              await repos.tasks.update(desc.id, {
+                ...(desc.cycleId !== null ? { cycleId: null } : {}),
+                ...(desc.triageMergedIntoTaskId !== null
+                  ? {
+                      triageMergedIntoTaskId: null,
+                      ...(desc.triageState === "merged"
+                        ? { triageState: "none" as const }
+                        : {}),
+                    }
+                  : {}),
+                updatedAt: nowIso,
+              });
+            }
           }
         } else if (
           resolvedSectionId !== undefined &&

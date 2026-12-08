@@ -1,5 +1,6 @@
 import type {
   CustomFieldValueDto,
+  ProjectCycleDto,
   ProjectDto,
   RealtimeChangeEventDto,
   TaskDto,
@@ -8,6 +9,7 @@ import {
   isTaskKind,
   isValidIsoTimestamp,
   isValidTaskProgress,
+  type CycleId,
   type ProjectId,
   type SectionId,
   type StatusId,
@@ -24,6 +26,7 @@ import {
   copyTask,
   deleteTask,
   getTask,
+  listProjectCycles,
   loadProjectMembersCached,
   moveTask,
   updateTask,
@@ -32,6 +35,7 @@ import { TaskPaneApprovalsSection } from "./task-pane/approvals-section.js";
 import { TaskPaneAttachmentsSection } from "./task-pane/attachments-section.js";
 import { TaskPaneCommentsSection } from "./task-pane/comments-section.js";
 import { TaskPaneDependenciesSection } from "./task-pane/dependencies-section.js";
+import { TaskPaneDevFlowSection } from "./task-pane/dev-flow-section.js";
 import { TaskPaneDueChangeSection } from "./task-pane/due-change-section.js";
 import { TaskPaneCustomFieldsSection } from "./task-pane/custom-fields-section.js";
 import { TaskPaneRecurrenceSection } from "./task-pane/recurrence-section.js";
@@ -147,6 +151,7 @@ interface PaneFields {
   title: HTMLInputElement;
   description: HTMLTextAreaElement;
   section: HTMLSelectElement;
+  cycle: HTMLSelectElement;
   status: HTMLSelectElement;
   assignee: HTMLSelectElement;
   start: HTMLInputElement;
@@ -190,9 +195,13 @@ export class TaskPaneController {
   private sectionsLoadedFor: ProjectId | null = null;
   private sectionsLoadingFor: ProjectId | null = null;
   private sectionsLoadSeq = 0;
+  private cyclesByProject = new Map<ProjectId, ProjectCycleDto[]>();
+  private cyclesLoadedFor: ProjectId | null = null;
+  private cyclesLoadSeq = 0;
   private destroyed = false;
 
   private readonly dependenciesSection: TaskPaneDependenciesSection;
+  private readonly devFlowSection: TaskPaneDevFlowSection;
   private readonly attachmentsSection: TaskPaneAttachmentsSection;
   private readonly commentsSection: TaskPaneCommentsSection;
   private readonly approvalsSection: TaskPaneApprovalsSection;
@@ -271,6 +280,7 @@ export class TaskPaneController {
       },
     };
     this.dependenciesSection = new TaskPaneDependenciesSection(host);
+    this.devFlowSection = new TaskPaneDevFlowSection(host);
     this.attachmentsSection = new TaskPaneAttachmentsSection(host);
     this.commentsSection = new TaskPaneCommentsSection(host);
     this.approvalsSection = new TaskPaneApprovalsSection(host);
@@ -365,6 +375,8 @@ export class TaskPaneController {
       void this.customFieldsSection.load(true);
       void this.recurrenceSection.load();
       void this.dependenciesSection.load();
+      void this.devFlowSection.load();
+      this.ensureCyclesLoaded(true);
       void this.approvalsSection.load();
       void this.dueChangeSection.load();
       this.commentsSection.refresh();
@@ -550,6 +562,12 @@ export class TaskPaneController {
       }
       return;
     }
+    if (event.eventType.startsWith("project.cycle.")) {
+      this.ensureCyclesLoaded(true);
+    }
+    if (event.eventType === "github.webhook.processed") {
+      void this.devFlowSection.load();
+    }
     if (event.eventType.startsWith("project.custom_field.")) {
       void this.refreshCustomFieldsFromServer();
       return;
@@ -734,6 +752,8 @@ export class TaskPaneController {
     void this.customFieldsSection.load();
     void this.recurrenceSection.load();
     void this.dependenciesSection.load();
+    void this.devFlowSection.load();
+    this.ensureCyclesLoaded();
     void this.approvalsSection.load();
     void this.dueChangeSection.load();
     void this.commentsSection.mount();
@@ -1098,6 +1118,69 @@ export class TaskPaneController {
     select.value = currentSectionId ?? "";
   }
 
+  private populateCycleSelect(
+    select: HTMLSelectElement,
+    currentCycleId: CycleId | null,
+  ): void {
+    const projectCycles = this.cyclesByProject.get(this.project.id) ?? [];
+    const options: HTMLOptionElement[] = [
+      el("option", {
+        val: "",
+        text: this.t("taskPane.cycleNone"),
+        selected: currentCycleId === null,
+      }),
+    ];
+    let found = currentCycleId === null;
+    for (const c of projectCycles) {
+      if (c.status === "completed" && c.id !== currentCycleId) continue;
+      if (c.id === currentCycleId) found = true;
+      options.push(
+        el("option", {
+          val: c.id,
+          text: `#${c.number} · ${c.name}`,
+          selected: c.id === currentCycleId,
+        }),
+      );
+    }
+    if (currentCycleId !== null && !found) {
+      options.push(
+        el("option", {
+          val: currentCycleId,
+          text: currentCycleId,
+          selected: true,
+        }),
+      );
+    }
+    select.replaceChildren(...options);
+    select.value = currentCycleId ?? "";
+  }
+
+  private ensureCyclesLoaded(force = false): void {
+    if (this.destroyed || this.deleted) return;
+    const projectId = this.project.id;
+    if (!force && this.cyclesLoadedFor === projectId) return;
+    const seq = ++this.cyclesLoadSeq;
+    void listProjectCycles(projectId).then((res) => {
+      if (
+        this.destroyed ||
+        seq !== this.cyclesLoadSeq ||
+        this.project.id !== projectId
+      ) {
+        return;
+      }
+      if (res.ok) {
+        this.cyclesByProject.set(projectId, res.data.cycles);
+        this.cyclesLoadedFor = projectId;
+        if (this.fields?.cycle && this.state) {
+          const selected = this.draftDirty
+            ? ((this.fields.cycle.value || null) as CycleId | null)
+            : this.state.task.cycleId;
+          this.populateCycleSelect(this.fields.cycle, selected);
+        }
+      }
+    });
+  }
+
   /** Refreshes the Section selector options when project sections load or invalidate. */
   refreshSections(forceReload = false): void {
     if (this.destroyed) return;
@@ -1197,6 +1280,14 @@ export class TaskPaneController {
       on: { focus: () => this.ensureSectionsLoaded() },
     });
     this.populateSectionSelect(section, task.sectionId);
+    const cycle = el("select", {
+      id: "prood-task-pane-cycle",
+      cls: "prood-select",
+      disabled: fieldsLocked,
+      attrs: { "data-task-pane-cycle": true },
+      on: { focus: () => this.ensureCyclesLoaded() },
+    });
+    this.populateCycleSelect(cycle, task.cycleId);
     const status = el(
       "select",
       {
@@ -1333,6 +1424,7 @@ export class TaskPaneController {
       title,
       description,
       section,
+      cycle,
       status,
       assignee,
       start,
@@ -1346,6 +1438,7 @@ export class TaskPaneController {
       title,
       description,
       section,
+      cycle,
       status,
       assignee,
       start,
@@ -1714,7 +1807,14 @@ export class TaskPaneController {
               copyKind: "id",
             }),
           ),
-          this.versionEl(),
+          task.triageState !== "none"
+          ? el("span", {
+              cls: "prood-triage-badge",
+              attrs: { "data-task-pane-triage-badge": task.triageState },
+              text: this.t(`devFlow.triage.state.${task.triageState}`),
+            })
+          : null,
+        this.versionEl(),
         ),
       ),
       el(
@@ -1835,6 +1935,7 @@ export class TaskPaneController {
         "div",
         { cls: "prood-task-pane-grid prood-task-pane-prop-grid" },
         fieldGroup("prood-task-pane-section", this.t("taskPane.section"), section),
+        fieldGroup("prood-task-pane-cycle", this.t("taskPane.cycle"), cycle),
         fieldGroup("prood-task-pane-status", this.t("taskPane.status"), status),
         fieldGroup(
           "prood-task-pane-assignee",
@@ -1936,6 +2037,24 @@ export class TaskPaneController {
       el(
         "section",
         { cls: "prood-task-pane-section" },
+        el("h2", {
+          cls: "prood-view-subtitle",
+          text: this.t("taskPane.devFlow.githubLinks"),
+        }),
+        el("div", { attrs: { "data-task-pane-github-links": true } }),
+      ),
+      el(
+        "section",
+        { cls: "prood-task-pane-section" },
+        el("h2", {
+          cls: "prood-view-subtitle",
+          text: this.t("taskPane.devFlow.similarIssues"),
+        }),
+        el("div", { attrs: { "data-task-pane-similar-tasks": true } }),
+      ),
+      el(
+        "section",
+        { cls: "prood-task-pane-section" },
         el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.subtasks") }),
         subtaskList,
         subtaskForm,
@@ -1986,6 +2105,7 @@ export class TaskPaneController {
     this.customFieldsSection.render();
     this.recurrenceSection.render();
     this.dependenciesSection.render();
+    this.devFlowSection.render();
     this.subtasksSection.render();
     this.attachmentsSection.render();
     this.attachmentsSection.renderUploadSlot();
@@ -2207,11 +2327,15 @@ export class TaskPaneController {
     }
     const nextAssigneeId = (this.fields.assignee.value || null) as UserId | null;
     const nextSectionId = (this.fields.section.value || null) as SectionId | null;
+    const nextCycleId = (this.fields.cycle.value || null) as CycleId | null;
     const res = await updateTask(this.opts.taskId, {
       title: this.fields.title.value,
       description: this.fields.description.value,
       ...(nextSectionId !== this.state.task.sectionId
         ? { sectionId: nextSectionId }
+        : {}),
+      ...(nextCycleId !== this.state.task.cycleId
+        ? { cycleId: nextCycleId }
         : {}),
       statusId: (this.fields.status.value || null) as StatusId | null,
       ...(nextAssigneeId !== this.state.task.assigneeId

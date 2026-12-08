@@ -33,6 +33,7 @@ import {
 } from "@prood/domain";
 import type { IdGenerator } from "../id.js";
 import type { Clock } from "../index.js";
+import type { AiSecretCipherPort } from "../ai-ports.js";
 import type { AuditLogReaderPort } from "../audit.js";
 import type { AuthPort } from "../auth.js";
 import type {
@@ -86,6 +87,7 @@ export interface WorkUseCaseDeps {
   draflowPublication?: DraflowPublicationPort;
   automationHttpExecutor?: AutomationHttpExecutorPort;
   authzEvaluator?: AuthorizationEvaluatorPort;
+  secretCipher?: AiSecretCipherPort;
 }
 
 export const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;

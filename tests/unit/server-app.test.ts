@@ -317,6 +317,7 @@ describe("@prood/server Web-Standard app", () => {
             listSubtasks: async () => [],
             listSubtasksByParentIds: async () => [],
             searchInWorkspace: async () => [],
+            listSimilarTaskCandidates: async () => [],
             update: async () => null,
             updateSortOrder: async () => null,
             bulkUpdateSortOrders: async () => {},
@@ -775,6 +776,41 @@ describe("@prood/server Web-Standard app", () => {
               throw new Error("not implemented");
             },
             aggregateProjectsTasks: async () => [],
+          },
+          devFlow: {
+            listCyclesByProject: async () => [],
+            findCycleById: async () => null,
+            findActiveCycleByProject: async () => null,
+            countActiveCyclesByProject: async () => 0,
+            allocateNextCycleNumber: async () => 1,
+            createCycle: async () => {
+              throw new Error("not implemented");
+            },
+            updateCycle: async () => ({ kind: "not_found" }),
+            softDeleteCycle: async () => ({ kind: "not_found" }),
+            countCycleTaskStats: async () => new Map(),
+            clearCycleOnTasks: async () => 0,
+            listIncompleteTasksInCycle: async () => [],
+            moveTasksToCycle: async () => 0,
+            listTriageTasks: async () => [],
+            countTriageQueue: async () => ({
+              pending: 0,
+              snoozed: 0,
+              totalQueue: 0,
+            }),
+            findWebhookById: async () => null,
+            findWebhookByProject: async () => null,
+            upsertWebhook: async () => ({ kind: "secret_required" }),
+            deleteWebhook: async () => "not_found",
+            findDeliveryByWebhookAndDeliveryId: async () => null,
+            tryInsertDelivery: async () => null,
+            updateDeliveryOutcome: async () => undefined,
+            listDeliveriesByProject: async () => [],
+            upsertTaskGithubLink: async () => {
+              throw new Error("not implemented");
+            },
+            listTaskGithubLinks: async () => [],
+            findLinkedTaskIdsByGithubRef: async () => [],
           },
         }),
     };

@@ -70,6 +70,7 @@ import {
   type TaskFilterState,
 } from "./api.js";
 import type { AuditViewerController } from "./audit-viewer.js";
+import type { DevFlowViewController } from "./dev-flow-view.js";
 import type { PortfoliosViewController } from "./portfolios-view.js";
 import type {
   disposeAutomationView,
@@ -294,6 +295,7 @@ export class ShellWorkspaceRuntime {
   private renderSettingsFn: typeof renderSettingsPanel | null = null;
   private auditViewer: AuditViewerController | null = null;
   private portfoliosCtrl: PortfoliosViewController | null = null;
+  private devFlowCtrl: DevFlowViewController | null = null;
   private renderTaskListFn: typeof renderTaskListView | null = null;
   private resetTaskListStateFn: (() => void) | null = null;
   private renderBoardFn: typeof renderBoardView | null = null;
@@ -501,6 +503,8 @@ export class ShellWorkspaceRuntime {
     this.auditViewer = null;
     this.portfoliosCtrl?.destroy();
     this.portfoliosCtrl = null;
+    this.devFlowCtrl?.destroy();
+    this.devFlowCtrl = null;
     this.host.loginFormEl = null;
   }
 
@@ -595,6 +599,8 @@ export class ShellWorkspaceRuntime {
     this.auditViewer = null;
     this.portfoliosCtrl?.destroy();
     this.portfoliosCtrl = null;
+    this.devFlowCtrl?.destroy();
+    this.devFlowCtrl = null;
     this.viewTabs = [];
     this.viewTabsLoadedFor = null;
     this.viewTabsError = "";
@@ -1279,6 +1285,12 @@ export class ShellWorkspaceRuntime {
           );
         } else {
           this.disposeAutomationFn?.();
+        }
+      } else if (this.activeView === "dev-flow") {
+        if (activeProject && this.activeWorkspaceId) {
+          content.appendChild(
+            this.mountDevFlowView(activeProject, user.id) ?? loadingEl(t),
+          );
         }
       } else if (this.activeView === "dashboard") {
         if (activeProject && !this.renderDashboardFn) {
@@ -2017,6 +2029,7 @@ export class ShellWorkspaceRuntime {
     if (view === "settings") return this.ensureSettingsPanel();
     if (view === "audit") return this.ensureAuditViewer();
     if (view === "portfolios") return this.ensurePortfoliosView();
+    if (view === "dev-flow") return this.ensureDevFlowView();
     if (view === "board") return this.ensureBoard();
     if (view === "automation") return this.ensureAutomation();
     if (view === "dashboard") return this.ensureDashboard();
@@ -2525,6 +2538,70 @@ export class ShellWorkspaceRuntime {
     return this.portfoliosCtrl.element;
   }
 
+  private ensureDevFlowView(): Promise<void> {
+    if (this.devFlowCtrl) {
+      const proj =
+        this.projects.find((p) => p.id === this.activeProjectId) ?? null;
+      if (
+        this.activeWorkspaceId &&
+        proj &&
+        this.host.sessionProfile
+      ) {
+        this.devFlowCtrl.setContext({
+          workspaceId: this.activeWorkspaceId,
+          project: proj,
+          userId: this.host.sessionProfile.user.id,
+        });
+        this.devFlowCtrl.refresh();
+      }
+      return Promise.resolve();
+    }
+    return this.loadLazy("df", async () => {
+      const [mod] = await Promise.all([
+        import("./dev-flow-view.js"),
+        this.host.ensureViewMessages(),
+      ]);
+      ensureViewsStylesheet();
+      const proj =
+        this.projects.find((p) => p.id === this.activeProjectId) ?? null;
+      if (
+        this.activeView !== "dev-flow" ||
+        !this.activeWorkspaceId ||
+        !proj ||
+        !this.host.sessionProfile ||
+        this.devFlowCtrl
+      ) {
+        return;
+      }
+      this.devFlowCtrl = mod.renderDevFlowView({
+        i18n: this.host.i18n,
+        workspaceId: this.activeWorkspaceId,
+        project: proj,
+        userId: this.host.sessionProfile.user.id,
+        onOpenTask: (taskId) => void this.openTaskPane(taskId),
+      });
+    });
+  }
+
+  private mountDevFlowView(
+    project: ProjectDto,
+    userId: UserId,
+  ): HTMLElement | null {
+    if (!this.devFlowCtrl) {
+      void this.ensureDevFlowView();
+      return null;
+    }
+    if (this.activeWorkspaceId) {
+      this.devFlowCtrl.setContext({
+        workspaceId: this.activeWorkspaceId,
+        project,
+        userId,
+      });
+    }
+    this.devFlowCtrl.setI18n(this.host.i18n);
+    return this.devFlowCtrl.element;
+  }
+
   private async selectSearchNote(item: WorkspaceSearchItemDto): Promise<void> {
     if (this.taskPane?.hasUnsavedChanges()) return;
     this.disposeTaskPane();
@@ -2852,6 +2929,8 @@ export class ShellWorkspaceRuntime {
     this.auditViewer = null;
     this.portfoliosCtrl?.destroy();
     this.portfoliosCtrl = null;
+    this.devFlowCtrl?.destroy();
+    this.devFlowCtrl = null;
     this.disposeTaskPane();
     this.activeTaskId = null;
     this.taskFilters = { ...DEFAULT_TASK_FILTERS };

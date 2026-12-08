@@ -404,6 +404,13 @@ function dispatchPortfoliosRefresh(): void {
   }
 }
 
+function dispatchDevFlowRefresh(): void {
+  if (typeof window !== "undefined") {
+    const EventCtor = window.Event ?? Event;
+    window.dispatchEvent(new EventCtor("prood:dev-flow-refresh"));
+  }
+}
+
 function dispatchTemplatesRefresh(): void {
   if (typeof window !== "undefined") {
     const EventCtor = window.Event ?? Event;
@@ -495,6 +502,7 @@ export function createShellRealtimeController(
         dispatchTimelineRefresh();
         dispatchAutomationRefresh();
         dispatchPortfoliosRefresh();
+        dispatchDevFlowRefresh();
       }
     },
     onChange: (ev) => {
@@ -526,11 +534,22 @@ export function createShellRealtimeController(
         return;
       }
       if (
+        ev.eventType.startsWith("project.cycle.") ||
+        ev.eventType.startsWith("project.github_webhook.") ||
+        ev.eventType === "github.webhook.processed" ||
+        ev.eventType === "task.triage.decided"
+      ) {
+        dispatchDevFlowRefresh();
+      }
+      if (
         ev.eventType.startsWith("task.") ||
         ev.eventType.startsWith("project.") ||
         ev.eventType.startsWith("workspace.member.")
       ) {
         dispatchPortfoliosRefresh();
+        if (ev.eventType.startsWith("task.")) {
+          dispatchDevFlowRefresh();
+        }
       }
       if (shouldRefreshWorkbench(ev.eventType)) {
         dispatchWorkbenchRefresh();
@@ -599,6 +618,7 @@ export function createShellRealtimeController(
       dispatchViewTabsRefresh();
       dispatchAutomationRefresh();
       dispatchPortfoliosRefresh();
+      dispatchDevFlowRefresh();
       if (typeof document !== "undefined") {
         const EventCtor = document.defaultView?.Event ?? Event;
         document.dispatchEvent(new EventCtor("prood:admin-refresh"));

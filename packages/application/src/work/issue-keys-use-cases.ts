@@ -26,6 +26,7 @@ import {
   needsRebalance,
   normalizeDevPrefix,
   type AuditActorContext,
+  type CycleId,
   type LocaleCode,
   type ProjectId,
   type SectionId,
@@ -33,6 +34,7 @@ import {
   type StatusId,
   type TaskKind,
   type TaskPublicId,
+  type TaskTriageState,
   type UserId,
   type WorkspaceId,
 } from "@prood/domain";
@@ -211,6 +213,8 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       parentTaskId: TaskPublicId | null;
       statusId: StatusId | null;
       sectionId?: SectionId | null;
+      cycleId?: CycleId | null;
+      triageState?: TaskTriageState;
       title: string;
       description: string;
       assigneeId: UserId | null;
@@ -270,6 +274,10 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       parentTaskId: params.parentTaskId,
       statusId: params.statusId,
       ...(params.sectionId !== undefined ? { sectionId: params.sectionId } : {}),
+      ...(params.cycleId !== undefined ? { cycleId: params.cycleId } : {}),
+      ...(params.triageState !== undefined
+        ? { triageState: params.triageState }
+        : {}),
       title: params.title,
       description: params.description,
       assigneeId: params.assigneeId,
