@@ -920,13 +920,18 @@ export class PortfoliosViewController {
               el(
                 "td",
                 {},
-                el("button", {
-                  cls: "prood-portfolios-project-link",
-                  text: row.name,
-                  on: {
-                    click: () => this.onSelectProject?.(row.projectId),
-                  },
-                }),
+                row.archivedAt !== null
+                  ? el("span", {
+                      cls: "prood-muted",
+                      text: row.name,
+                    })
+                  : el("button", {
+                      cls: "prood-portfolios-project-link",
+                      text: row.name,
+                      on: {
+                        click: () => this.onSelectProject?.(row.projectId),
+                      },
+                    }),
               ),
               el(
                 "td",

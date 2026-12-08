@@ -981,6 +981,21 @@ describe("Stage 5B PR 39 — PortfoliosViewController lazy UI", () => {
       ).not.toBeNull();
     });
 
+    // Active row has clickable drill-down button; archived row does not
+    expect(
+      ctrl.element.querySelector(
+        '[data-project-id="prj_01"] .prood-portfolios-project-link',
+      ),
+    ).not.toBeNull();
+    expect(
+      ctrl.element.querySelector(
+        '[data-project-id="prj_arch"] .prood-portfolios-project-link',
+      ),
+    ).toBeNull();
+    expect(
+      ctrl.element.querySelector('[data-project-id="prj_arch"]')?.textContent,
+    ).toContain("Archived Legacy");
+
     ctrl.element
       .querySelector<HTMLButtonElement>(".prood-portfolios-detail-actions button")!
       .click();
