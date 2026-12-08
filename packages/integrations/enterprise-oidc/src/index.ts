@@ -16,6 +16,7 @@ import {
   type McpTokenVerificationResult,
   type McpTokenVerifier,
   type UnitOfWork,
+  type UserRecord,
 } from "@prood/application";
 import { normalizeEmail, type UserId } from "@prood/domain";
 import {
@@ -1211,6 +1212,83 @@ export function createEnterpriseOidcAdapter(
     );
   }
 
+  async function resolveVerifiedSession(headers: Headers): Promise<{
+    session: AuthSessionInfo;
+    iatMs: number;
+    user: UserRecord;
+  } | null> {
+    const cookies = parseCookieHeader(headers.get("cookie"));
+    const rawSession = cookies.get(ENT_SESSION_COOKIE_NAME);
+    if (!rawSession) return null;
+
+    let payload: Record<string, unknown>;
+    try {
+      const key = await sessionKeyPromise;
+      const verified = await jwtVerify(rawSession, key, {
+        algorithms: ["HS256"],
+        currentDate: clock.now(),
+        requiredClaims: ["sub", "exp"],
+      });
+      payload = verified.payload as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+
+    const sid = typeof payload.sid === "string" ? payload.sid : "";
+    const authProvider =
+      typeof payload.provider === "string" ? payload.provider : "";
+    const authSubject = typeof payload.sub === "string" ? payload.sub : "";
+    const email = typeof payload.email === "string" ? payload.email : "";
+    const name = typeof payload.name === "string" ? payload.name : email;
+    const exp = typeof payload.exp === "number" ? payload.exp : 0;
+    const iatMs = typeof payload.iatMs === "number" ? payload.iatMs : 0;
+    const isBreakGlass = payload.bg === true;
+
+    if (
+      !sid ||
+      revokedSessionIds.has(sid) ||
+      !authProvider ||
+      !authSubject ||
+      !email
+    ) {
+      return null;
+    }
+
+    const user = await uow.run((repos) =>
+      repos.users.findByAuthIdentity(authProvider, authSubject),
+    );
+    if (!user) {
+      return null;
+    }
+    if (user.disabledAt != null) {
+      return null;
+    }
+    if (isBreakGlass && !user.isInstanceAdmin) {
+      return null;
+    }
+    if (user.tokensValidAfter != null) {
+      const validAfterMs = Date.parse(user.tokensValidAfter);
+      if (!Number.isFinite(validAfterMs) || iatMs <= validAfterMs) {
+        return null;
+      }
+    }
+
+    return {
+      session: {
+        sessionId: sid,
+        authProvider,
+        authSubject,
+        email: user.email,
+        emailVerified: payload.emailVerified === true,
+        name: user.displayName || name,
+        expiresAt: new Date(exp * 1000).toISOString(),
+        ...(isBreakGlass ? { isBreakGlass: true } : {}),
+      },
+      iatMs,
+      user,
+    };
+  }
+
   return {
     async handler(request: Request): Promise<Response> {
       const url = new URL(request.url);
@@ -1234,32 +1312,25 @@ export function createEnterpriseOidcAdapter(
         return handleBreakGlass(request);
       }
       if (method === "POST" && path === "/api/auth/sign-out") {
-        const current = await this.getSession(request.headers);
-        if (current) {
+        const resolved = await resolveVerifiedSession(request.headers);
+        if (resolved) {
           trackBoundedSet(
             revokedSessionIds,
-            current.sessionId,
+            resolved.session.sessionId,
             MAX_REVOKED_SIDS,
           );
-          const dbUser = await uow.run((repos) =>
-            repos.users.findByAuthIdentity(
-              current.authProvider,
-              current.authSubject,
-            ),
+          const existingMs = resolved.user.tokensValidAfter
+            ? Date.parse(resolved.user.tokensValidAfter)
+            : 0;
+          const revokeMs = Math.max(
+            clock.now().getTime(),
+            Number.isFinite(existingMs) ? existingMs : 0,
+            Number.isFinite(resolved.iatMs) ? resolved.iatMs : 0,
           );
-          if (dbUser) {
-            const existingMs = dbUser.tokensValidAfter
-              ? Date.parse(dbUser.tokensValidAfter)
-              : 0;
-            const revokeMs = Math.max(
-              clock.now().getTime(),
-              Number.isFinite(existingMs) ? existingMs : 0,
-            );
-            const revokeIso = new Date(revokeMs).toISOString();
-            await uow.run((repos) =>
-              repos.users.setTokensValidAfter(dbUser.id, revokeIso, revokeIso),
-            );
-          }
+          const revokeIso = new Date(revokeMs).toISOString();
+          await uow.run((repos) =>
+            repos.users.setTokensValidAfter(resolved.user.id, revokeIso, revokeIso),
+          );
         }
         return new Response(JSON.stringify({ success: true }), {
           status: 200,
@@ -1284,72 +1355,8 @@ export function createEnterpriseOidcAdapter(
     },
 
     async getSession(headers: Headers): Promise<AuthSessionInfo | null> {
-      const cookies = parseCookieHeader(headers.get("cookie"));
-      const rawSession = cookies.get(ENT_SESSION_COOKIE_NAME);
-      if (!rawSession) return null;
-
-      let payload: Record<string, unknown>;
-      try {
-        const key = await sessionKeyPromise;
-        const verified = await jwtVerify(rawSession, key, {
-          algorithms: ["HS256"],
-          currentDate: clock.now(),
-          requiredClaims: ["sub", "exp"],
-        });
-        payload = verified.payload as Record<string, unknown>;
-      } catch {
-        return null;
-      }
-
-      const sid = typeof payload.sid === "string" ? payload.sid : "";
-      const authProvider =
-        typeof payload.provider === "string" ? payload.provider : "";
-      const authSubject = typeof payload.sub === "string" ? payload.sub : "";
-      const email = typeof payload.email === "string" ? payload.email : "";
-      const name = typeof payload.name === "string" ? payload.name : email;
-      const exp = typeof payload.exp === "number" ? payload.exp : 0;
-      const iatMs = typeof payload.iatMs === "number" ? payload.iatMs : 0;
-      const isBreakGlass = payload.bg === true;
-
-      if (
-        !sid ||
-        revokedSessionIds.has(sid) ||
-        !authProvider ||
-        !authSubject ||
-        !email
-      ) {
-        return null;
-      }
-
-      const user = await uow.run((repos) =>
-        repos.users.findByAuthIdentity(authProvider, authSubject),
-      );
-      if (!user) {
-        return null;
-      }
-      if (user.disabledAt != null) {
-        return null;
-      }
-      if (isBreakGlass && !user.isInstanceAdmin) {
-        return null;
-      }
-      if (user.tokensValidAfter != null) {
-        const validAfterMs = Date.parse(user.tokensValidAfter);
-        if (!Number.isFinite(validAfterMs) || iatMs <= validAfterMs) {
-          return null;
-        }
-      }
-
-      return {
-        sessionId: sid,
-        authProvider,
-        authSubject,
-        email: user.email,
-        emailVerified: payload.emailVerified === true,
-        name: user.displayName || name,
-        expiresAt: new Date(exp * 1000).toISOString(),
-        ...(isBreakGlass ? { isBreakGlass: true } : {}),
-      };
+      const resolved = await resolveVerifiedSession(headers);
+      return resolved?.session ?? null;
     },
 
     async revokeUserSessions(target: AuthUserTarget): Promise<void> {

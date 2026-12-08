@@ -1203,6 +1203,22 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
       headers: { cookie: reLoginJar.toHeader() },
     });
     expect(reLoginMe.status).toBe(200);
+
+    // Second consecutive sign-out under the same clock instant revokes the iatMs-bumped session durably too
+    const reCookieHeader = reLoginJar.toHeader();
+    const reSignOutRes = await fetch(`${server.baseURL}/api/auth/sign-out`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        cookie: reCookieHeader,
+        origin: server.baseURL,
+      },
+      body: "{}",
+    });
+    expect(reSignOutRes.status).toBe(200);
+    expect(
+      await restartedAdapter.getSession(new Headers({ cookie: reCookieHeader })),
+    ).toBeNull();
   });
 
   it("preserves trailing-slash OIDC issuer identifiers, supports client_secret_basic & return_to deep links, and bounds unknown-kid JWKS refreshes", async () => {
