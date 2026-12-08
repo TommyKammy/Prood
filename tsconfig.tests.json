@@ -16,6 +16,7 @@
     { "path": "packages/integrations/accesskit" },
     { "path": "packages/integrations/better-auth" },
     { "path": "packages/integrations/draflow" },
+    { "path": "packages/integrations/enterprise-oidc" },
     { "path": "packages/integrations/mcp-sdk" },
     { "path": "packages/integrations/otel" },
     { "path": "packages/integrations/retraced" },

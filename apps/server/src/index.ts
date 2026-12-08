@@ -26,7 +26,16 @@ import {
   type TelemetryPort,
 } from "@prood/application";
 import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
-import { createBetterAuthAdapter } from "@prood/integration-better-auth";
+import {
+  createBetterAuthAdapter,
+  createBetterAuthBreakGlassVerifier,
+} from "@prood/integration-better-auth";
+import {
+  createEnterpriseOidcAdapter,
+  resolveAuthProfileFromEnv,
+  resolveEnterpriseOidcConfigFromEnv,
+  type EnterpriseOidcConfig,
+} from "@prood/integration-enterprise-oidc";
 import { createProodAccessKitEvaluatorFromEnv } from "@prood/integration-accesskit";
 import {
   createDraflowOperatorClientFromEnv,
@@ -1364,6 +1373,11 @@ export async function shutdownServerResources(
 
 export async function startNodeServer(): Promise<void> {
   const config = resolveServerConfig();
+  const authProfile = resolveAuthProfileFromEnv(process.env);
+  const enterpriseOidcConfig: EnterpriseOidcConfig | null =
+    authProfile === "enterprise"
+      ? resolveEnterpriseOidcConfigFromEnv(process.env, config)
+      : null;
   const db = selectDatabaseClient();
 
   let postgresRealtimeListener:
@@ -1420,33 +1434,71 @@ export async function startNodeServer(): Promise<void> {
       }
     }
 
-    const auth = createBetterAuthAdapter({
-      db,
-      secret: config.secret,
-      baseURL: config.baseURL,
-      trustedOrigins: [origin],
-      mcpResource: config.mcpResource,
-      clock,
-      dcrPolicy: {
-        ...(parseOptionalPositiveInt(
-          process.env.PROOD_DCR_MAX_UNAUTH_CLIENTS,
-        ) !== undefined
-          ? {
-              maxUnauthenticatedClients: parseOptionalPositiveInt(
+    let enterpriseAuthFailureHook:
+      | ((info: { path: string; reasonCode: string; detail?: string }) => Promise<void>)
+      | undefined;
+    let enterpriseBreakGlassHook:
+      | ((info: {
+          outcome: "allowed" | "denied";
+          path: string;
+          reasonCode: string;
+          userId?: UserId | null;
+          detail?: string;
+        }) => Promise<void>)
+      | undefined;
+
+    const auth =
+      authProfile === "enterprise" && enterpriseOidcConfig
+        ? createEnterpriseOidcAdapter({
+            config: enterpriseOidcConfig,
+            secret: config.secret,
+            baseURL: config.baseURL,
+            uow: db.uow,
+            idGenerator,
+            clock,
+            onAuthFailure: (info) =>
+              enterpriseAuthFailureHook
+                ? enterpriseAuthFailureHook(info)
+                : Promise.resolve(),
+            onBreakGlassEvent: (info) =>
+              enterpriseBreakGlassHook
+                ? enterpriseBreakGlassHook(info)
+                : Promise.resolve(),
+            ...(enterpriseOidcConfig.breakGlass.enabled
+              ? {
+                  breakGlassCredentialVerifier:
+                    createBetterAuthBreakGlassVerifier(db),
+                }
+              : {}),
+          })
+        : createBetterAuthAdapter({
+            db,
+            secret: config.secret,
+            baseURL: config.baseURL,
+            trustedOrigins: [origin],
+            mcpResource: config.mcpResource,
+            clock,
+            dcrPolicy: {
+              ...(parseOptionalPositiveInt(
                 process.env.PROOD_DCR_MAX_UNAUTH_CLIENTS,
-              )!,
-            }
-          : {}),
-        ...(parseOptionalPositiveInt(process.env.PROOD_DCR_UNUSED_TTL_MS) !==
-        undefined
-          ? {
-              unusedClientTtlMs: parseOptionalPositiveInt(
+              ) !== undefined
+                ? {
+                    maxUnauthenticatedClients: parseOptionalPositiveInt(
+                      process.env.PROOD_DCR_MAX_UNAUTH_CLIENTS,
+                    )!,
+                  }
+                : {}),
+              ...(parseOptionalPositiveInt(
                 process.env.PROOD_DCR_UNUSED_TTL_MS,
-              )!,
-            }
-          : {}),
-      },
-    });
+              ) !== undefined
+                ? {
+                    unusedClientTtlMs: parseOptionalPositiveInt(
+                      process.env.PROOD_DCR_UNUSED_TTL_MS,
+                    )!,
+                  }
+                : {}),
+            },
+          });
 
     const realtimeHub = createRealtimeHub();
     realtimeShutdown = new AbortController();
@@ -1492,6 +1544,15 @@ export async function startNodeServer(): Promise<void> {
       auth,
       authzEvaluator,
     });
+    enterpriseAuthFailureHook = (info) =>
+      workUseCases.recordEntryAuthFailure({
+        channel: "web",
+        path: info.path,
+        reasonCode: info.reasonCode,
+        detail: info.detail,
+      });
+    enterpriseBreakGlassHook = (info) =>
+      workUseCases.recordBreakGlassEvent(info);
 
     const operatorConsoleUrl = resolveDraflowOperatorConsoleUrlFromEnv(
       process.env,
@@ -1578,6 +1639,10 @@ export async function startNodeServer(): Promise<void> {
       ...(draflowPublication ? { draflowPublication } : {}),
       clock,
       dbHealth: db,
+      authProfile,
+      enterpriseBreakGlassEnabled: Boolean(
+        enterpriseOidcConfig?.breakGlass.enabled,
+      ),
       auth,
       uow: db.uow,
       idGenerator,

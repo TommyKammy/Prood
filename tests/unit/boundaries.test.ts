@@ -593,3 +593,52 @@ describe("@prood/integration-mcp-sdk and @modelcontextprotocol/sdk boundaries", 
     expect(text).not.toContain("apps/server/src/index.ts");
   });
 });
+
+describe("@prood/integration-enterprise-oidc boundaries", () => {
+  it("blocks enterprise-oidc imports in application, portable server, and browser layers while allowing apps/server/src/index.ts", () => {
+    const rootDir = createMetafileFixture(
+      {
+        inputs: {
+          "src/index.ts": { bytes: 1, imports: [] },
+          "../../packages/integrations/enterprise-oidc/src/index.ts": {
+            bytes: 1,
+            imports: [],
+          },
+        },
+        outputs: {
+          "dist/shell.js": {
+            entryPoint: "src/index.ts",
+            inputs: { "src/index.ts": { bytesInOutput: 1 } },
+          },
+        },
+      },
+      {
+        "packages/application/src/oidc-leak.ts":
+          'import "@prood/integration-enterprise-oidc";\nexport const leak = 1;\n',
+        "apps/web/src/oidc-leak.ts":
+          'import "@prood/integration-enterprise-oidc";\nexport const webLeak = 1;\n',
+        "apps/server/src/app.ts":
+          'import "@prood/integration-enterprise-oidc";\nexport const portable = 1;\n',
+        "apps/server/src/index.ts":
+          'import "@prood/integration-enterprise-oidc";\nexport const nodeEntry = 1;\n',
+      },
+    );
+
+    const { errors } = runCheck(rootDir);
+    const text = errorText(errors);
+
+    expect(text).toContain(
+      '[application] Forbidden import "@prood/integration-enterprise-oidc" in packages/application/src/oidc-leak.ts',
+    );
+    expect(text).toContain(
+      '[web-src] Forbidden import "@prood/integration-enterprise-oidc" in apps/web/src/oidc-leak.ts',
+    );
+    expect(text).toContain(
+      '[server-portable] Forbidden import "@prood/integration-enterprise-oidc" in apps/server/src/app.ts',
+    );
+    expect(text).toContain(
+      '[web-metafile] Forbidden bundled module "../../packages/integrations/enterprise-oidc/src/index.ts"',
+    );
+    expect(text).not.toContain("apps/server/src/index.ts");
+  });
+});

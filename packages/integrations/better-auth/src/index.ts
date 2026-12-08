@@ -1,5 +1,5 @@
 import { betterAuth } from "better-auth";
-import { hashPassword } from "better-auth/crypto";
+import { hashPassword, verifyPassword } from "better-auth/crypto";
 import { jwt } from "better-auth/plugins";
 import {
   oauthProvider,
@@ -915,5 +915,51 @@ export function createBetterAuthAdapter(
         },
       };
     },
+  };
+}
+
+/**
+ * Verifies local credential passwords for Enterprise break-glass instance-admin
+ * authentication against `auth_user` + `auth_account` (`providerId = "credential"`).
+ */
+export function createBetterAuthBreakGlassVerifier(
+  db: KyselyBackedDatabaseClient,
+) {
+  return async (
+    email: string,
+    password: string,
+  ): Promise<
+    { ok: true; authSubject: string; displayName?: string } | { ok: false }
+  > => {
+    const normalized = normalizeCredentialEmail(email);
+    const authUser = await db.kysely
+      .selectFrom("auth_user")
+      .select(["id", "name"])
+      .where("email", "=", normalized)
+      .executeTakeFirst();
+    if (!authUser) {
+      return { ok: false };
+    }
+    const account = await db.kysely
+      .selectFrom("auth_account")
+      .select(["password"])
+      .where("userId", "=", authUser.id)
+      .where("providerId", "=", "credential")
+      .executeTakeFirst();
+    if (!account?.password) {
+      return { ok: false };
+    }
+    const matched = await verifyPassword({
+      hash: account.password,
+      password,
+    });
+    if (!matched) {
+      return { ok: false };
+    }
+    return {
+      ok: true,
+      authSubject: authUser.id,
+      displayName: authUser.name,
+    };
   };
 }

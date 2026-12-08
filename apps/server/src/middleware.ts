@@ -2,6 +2,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import {
   createIdentityUseCases,
   isEmailVerificationRequiredError,
+  isIdentityConflictError,
   isUserDisabledError,
   type AuthPort,
   type AuthSessionInfo,
@@ -255,6 +256,16 @@ export function createActorResolver(
           ok: false,
           response: c.json(
             errorBody("FORBIDDEN", "error.emailVerificationRequired"),
+            403,
+          ),
+        };
+      }
+      if (isIdentityConflictError(error)) {
+        await recordAuthFailure(c.req.path, "IDENTITY_CONFLICT");
+        return {
+          ok: false,
+          response: c.json(
+            errorBody("FORBIDDEN", "error.identityConflict"),
             403,
           ),
         };

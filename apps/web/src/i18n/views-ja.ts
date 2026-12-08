@@ -1277,4 +1277,12 @@ export const viewsJaMessages = {
   "settings.ooo.status.scheduled": "予定済み",
   "settings.ooo.status.active": "不在中",
   "settings.ooo.status.expired": "終了",
+  "error.identityConflict":
+    "このメールアドレスは別の ID プロバイダに紐づいています。",
+  "error.enterpriseAuthOnly":
+    "エンタープライズモードではローカルのメール・パスワード認証は無効です。組織の ID プロバイダでサインインしてください。",
+  "error.enterpriseOAuthDisabled":
+    "エンタープライズモードではローカル OAuth 認可サーバーのエンドポイントは無効です。",
+  "error.breakGlassDisabled":
+    "緊急管理者（Break-Glass）ログインは無効です。",
 } satisfies Record<ViewMessageKey, string>;

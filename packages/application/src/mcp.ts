@@ -10,6 +10,7 @@ import type { Clock } from "./index.js";
 import type { UnitOfWork, UserRecord } from "./persistence.js";
 
 export interface McpVerifiedToken {
+  authProvider?: string;
   subject: string;
   clientId: string;
   scopes: string[];
@@ -64,9 +65,10 @@ export function createMcpIdentityUseCase(deps: McpIdentityUseCaseDeps) {
     token: McpVerifiedToken,
     includeWorkspaces: boolean,
   ): Promise<{ user: UserRecord; workspaces: WorkspaceMembershipSummary[] }> {
+    const authProvider = token.authProvider?.trim() || "better-auth";
     const existing = await deps.uow.run(async (repos) => {
       const user = await repos.users.findByAuthIdentity(
-        "better-auth",
+        authProvider,
         token.subject,
       );
       if (!user) {
@@ -93,7 +95,7 @@ export function createMcpIdentityUseCase(deps: McpIdentityUseCaseDeps) {
 
     const profile = await identityUseCases.getCurrentUserProfile({
       sessionId: `mcp:${token.clientId}`,
-      authProvider: "better-auth",
+      authProvider,
       authSubject: token.subject,
       email: token.email,
       emailVerified: token.emailVerified,

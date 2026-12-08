@@ -350,3 +350,19 @@ Per [`docs/adr-0013-mcp-sdk-evaluation.md`](./adr-0013-mcp-sdk-evaluation.md), `
      1. Revert the `5C-01b` merge commit (`git revert -m 1 <merge_sha>`) or repoint `apps/server/src/index.ts` back to the pre-`5C-01b` `fastmcp` handler commit (`f1b9fc8`), then run `pnpm install --frozen-lockfile && pnpm build`.
      2. Restart `prood-server` (no DB restore or OAuth client re-registration required).
      3. Verify `GET /.well-known/oauth-protected-resource`, `POST /mcp` (`initialize` + `whoami`), and `GET /api/v1/admin/accesskit/status`.
+
+---
+
+## 12. Stage 5C Enterprise IdP Separation & Break-Glass Runbook (`5C-02` / `ADR-0014`)
+
+1. **Auth Profile Selection (`PROOD_AUTH_PROFILE`)**:
+   - `standalone` (**default**): Enables local Better Auth email/password login, local DCR, and embedded OAuth 2.1 AS (`/api/auth`).
+   - `enterprise`: Delegates Web login to an external OIDC Provider (`GET /api/auth/enterprise/login` with PKCE `S256` + `state` + `nonce`), configures `/mcp` as a strict OAuth 2.1 Resource Server against the external IdP's JWKS (`/.well-known/oauth-protected-resource` pointing to `PROOD_OIDC_ISSUER`, `/.well-known/oauth-authorization-server*` & `/api/auth/jwks` returning `404`), and blocks local sign-up, local sign-in, local DCR (`/api/auth/oauth2/*`), bootstrap, unauthenticated invite accept, and password reset (`403` + `auth.failed` audit events).
+   - Required env in Enterprise mode: `PROOD_OIDC_ISSUER` (`https://` in production) and `PROOD_OIDC_CLIENT_ID`; optional `PROOD_OIDC_CLIENT_SECRET`, `PROOD_OIDC_PROVIDER_ID`, `PROOD_OIDC_MCP_AUDIENCE`, `PROOD_OIDC_REQUIRED_ACR_VALUES`, `PROOD_OIDC_REQUIRED_AMR_VALUES`, `PROOD_OIDC_SESSION_TTL_SECONDS`.
+   - Identity conflict protection: verified email matches NEVER auto-link across different IdPs/subjects (`403 error.identityConflict` / MCP `401` + `IDENTITY_CONFLICT` audit), and unverified external emails are rejected.
+
+2. **Emergency Break-Glass Administrator Runbook (`OD-03`)**:
+   - **Disabled by default** (`PROOD_ENTERPRISE_BREAK_GLASS_ENABLED=false`, returning `403` + `auth.break_glass.denied`).
+   - **Emergency activation**: Set `PROOD_ENTERPRISE_BREAK_GLASS_ENABLED=true`, list pre-seeded instance-admin email(s) in `PROOD_ENTERPRISE_BREAK_GLASS_EMAILS` (startup fails closed if empty), optionally tighten `PROOD_ENTERPRISE_BREAK_GLASS_SESSION_TTL_SECONDS` (default `1800`, max `14400`), and restart `prood-server`.
+   - Authenticate via `POST /api/auth/enterprise/break-glass` (CSRF-guarded via `Origin` / `Sec-Fetch-Site`; enforces allowlist, `disabled_at IS NULL`, `is_instance_admin = true`, and matching `"better-auth"` credential binding).
+   - **Immediate revocation & post-incident cleanup**: Set `PROOD_ENTERPRISE_BREAK_GLASS_ENABLED=false` and restart `prood-server`, revoke active admin sessions (updating `users.tokens_valid_after`), and audit every `auth.break_glass.succeeded` and `auth.break_glass.denied` event in `outbox_events` / Retraced.

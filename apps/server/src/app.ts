@@ -11,12 +11,15 @@ import {
   createWorkUseCases,
   createWorkflowApprovalUseCases,
   isEmailVerificationRequiredError,
+  isIdentityConflictError,
   isUserDisabledError,
   type AiNoteCreatorPort,
   type AiSecretCipherPort,
   type AttachmentStoragePort,
   type AuditLogReaderPort,
   type AuthPort,
+  type AuthProfile,
+  type AuthProfileInfo,
   type AuthorizationEvaluatorPort,
   type AutomationHttpExecutorPort,
   type Clock,
@@ -32,6 +35,7 @@ import {
   type UnitOfWork,
   type WorkflowApprovalUseCases,
 } from "@prood/application";
+import { CONTRACT_VERSION } from "@prood/contracts";
 import { createDashboardUseCases } from "@prood/feature-dashboard/server";
 import {
   createKnowledgeUseCases,
@@ -93,6 +97,8 @@ export interface AppDeps {
   clock: Clock;
   dbHealth: DatabaseHealthPort;
   locale?: LocaleCode;
+  authProfile?: AuthProfile;
+  enterpriseBreakGlassEnabled?: boolean;
   auth?: AuthPort;
   uow?: UnitOfWork;
   idGenerator?: IdGenerator;
@@ -251,6 +257,24 @@ export function createApp(deps: AppDeps): Hono {
     return c.json(health);
   });
 
+  const authProfile: AuthProfile = deps.authProfile ?? "standalone";
+  const enterpriseBreakGlassEnabled = Boolean(
+    deps.enterpriseBreakGlassEnabled,
+  );
+  app.get("/api/v1/auth/profile", (c) => {
+    c.header("Cache-Control", "no-store");
+    const info: AuthProfileInfo = {
+      contractVersion: CONTRACT_VERSION,
+      profile: authProfile,
+      localPasswordLoginEnabled: authProfile === "standalone",
+      oidcLoginPath:
+        authProfile === "enterprise" ? "/api/auth/enterprise/login" : null,
+      breakGlassEnabled:
+        authProfile === "enterprise" && enterpriseBreakGlassEnabled,
+    };
+    return c.json(info, 200);
+  });
+
   if (deps.mcpAuth) {
     const mcpAuth = deps.mcpAuth;
     app.get("/.well-known/oauth-protected-resource", (c) =>
@@ -259,12 +283,14 @@ export function createApp(deps: AppDeps): Hono {
     app.get("/.well-known/oauth-protected-resource/mcp", (c) =>
       c.json(mcpAuth.getProtectedResourceMetadata()),
     );
-    app.get("/.well-known/oauth-authorization-server", async (c) =>
-      c.json(await mcpAuth.getAuthorizationServerMetadata()),
-    );
-    app.get("/.well-known/oauth-authorization-server/api/auth", async (c) =>
-      c.json(await mcpAuth.getAuthorizationServerMetadata()),
-    );
+    if (authProfile === "standalone") {
+      app.get("/.well-known/oauth-authorization-server", async (c) =>
+        c.json(await mcpAuth.getAuthorizationServerMetadata()),
+      );
+      app.get("/.well-known/oauth-authorization-server/api/auth", async (c) =>
+        c.json(await mcpAuth.getAuthorizationServerMetadata()),
+      );
+    }
   }
 
   if (deps.mcpHandler) {
@@ -445,10 +471,19 @@ export function createApp(deps: AppDeps): Hono {
       deps.trustedOrigins,
       recordAuthFailure,
     );
+    const mutatingApiGuard = createMutatingApiGuardMiddleware(recordAuthFailure);
     if (trustedOriginMiddleware) {
       api.use("/api/v1/*", trustedOriginMiddleware);
+      if (authProfile === "enterprise") {
+        api.use("/api/auth/enterprise/break-glass", trustedOriginMiddleware);
+        api.use("/api/auth/sign-out", trustedOriginMiddleware);
+      }
     }
-    api.use("/api/v1/*", createMutatingApiGuardMiddleware(recordAuthFailure));
+    api.use("/api/v1/*", mutatingApiGuard);
+    if (authProfile === "enterprise") {
+      api.use("/api/auth/enterprise/break-glass", mutatingApiGuard);
+      api.use("/api/auth/sign-out", mutatingApiGuard);
+    }
 
     async function readClonedJsonBody(
       request: Request,
@@ -467,6 +502,36 @@ export function createApp(deps: AppDeps): Hono {
     api.all("/api/auth/*", async (c) => {
       const method = c.req.method.toUpperCase();
       const path = c.req.path;
+
+      if (authProfile === "enterprise") {
+        if (path === "/api/auth/sign-up/email") {
+          await recordAuthFailure(path, "LOCAL_SIGNUP_DISABLED_IN_ENTERPRISE");
+          return c.json(errorBody("FORBIDDEN", "error.enterpriseAuthOnly"), 403);
+        }
+        if (path === "/api/auth/sign-in/email") {
+          await recordAuthFailure(path, "LOCAL_SIGNIN_DISABLED_IN_ENTERPRISE");
+          return c.json(errorBody("FORBIDDEN", "error.enterpriseAuthOnly"), 403);
+        }
+        if (path.startsWith("/api/auth/oauth2/") || path === "/api/auth/oauth2") {
+          await recordAuthFailure(path, "LOCAL_OAUTH_DISABLED_IN_ENTERPRISE");
+          return c.json(
+            errorBody("FORBIDDEN", "error.enterpriseOAuthDisabled"),
+            403,
+          );
+        }
+        if (path === "/api/auth/jwks") {
+          return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+        }
+        if (path === "/api/auth/enterprise/break-glass" && !enterpriseBreakGlassEnabled) {
+          await workUseCases?.recordBreakGlassEvent({
+            outcome: "denied",
+            path,
+            reasonCode: "BREAK_GLASS_DISABLED",
+          });
+          return c.json(errorBody("FORBIDDEN", "error.breakGlassDisabled"), 403);
+        }
+        return auth.handler(c.req.raw);
+      }
 
       if (method === "POST" && path === "/api/auth/sign-up/email") {
         if (!workUseCases) {
@@ -656,6 +721,13 @@ export function createApp(deps: AppDeps): Hono {
             403,
           );
         }
+        if (isIdentityConflictError(error)) {
+          await recordAuthFailure(c.req.path, "IDENTITY_CONFLICT");
+          return c.json(
+            errorBody("FORBIDDEN", "error.identityConflict"),
+            403,
+          );
+        }
         throw error;
       }
     });
@@ -689,6 +761,13 @@ export function createApp(deps: AppDeps): Hono {
             await recordAuthFailure(c.req.path, "EMAIL_VERIFICATION_REQUIRED");
             return c.json(
               errorBody("FORBIDDEN", "error.emailVerificationRequired"),
+              403,
+            );
+          }
+          if (isIdentityConflictError(error)) {
+            await recordAuthFailure(c.req.path, "IDENTITY_CONFLICT");
+            return c.json(
+              errorBody("FORBIDDEN", "error.identityConflict"),
               403,
             );
           }
@@ -843,6 +922,8 @@ export function createApp(deps: AppDeps): Hono {
       workUseCases,
       identityUseCases,
       auth,
+      authProfile,
+      recordAuthFailure,
       requireSessionWithCore,
       resolveActorOrRespond,
     });
