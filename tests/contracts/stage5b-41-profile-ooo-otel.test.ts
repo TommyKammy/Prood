@@ -677,6 +677,80 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
     expect(bobAnswer.status).toBe(200);
     expect(bobAnswer.data.result).toBe("approved");
 
+    // 4b. Multi-workspace OOO window synchronization:
+    // Alice links Dave in wsB, then updates global OOO window from wsB without naming wsId/bob ->
+    // wsId's linked delegation to Bob must atomically revoke & recreate with the new window
+    // while keeping Charlie's manual delegation untouched.
+    const dave = await signUpUser(harness, "dave-v43@example.com", "Dave Kato");
+    const wsBRes = await httpJson<CreateWorkspaceResponse>(
+      harness.app,
+      alice.jar,
+      "POST",
+      "/api/v1/workspaces",
+      { slug: "ws-b-v43", name: "Workspace B V43" },
+    );
+    expect(wsBRes.status).toBe(201);
+    const wsBId = wsBRes.data.workspace.id;
+    await httpJson(
+      harness.app,
+      alice.jar,
+      "POST",
+      `/api/v1/workspaces/${wsBId}/members`,
+      { userId: dave.userId, role: "member" },
+    );
+    const oooWsB = await httpJson<UpdateUserOutOfOfficeResponse>(
+      harness.app,
+      alice.jar,
+      "PUT",
+      "/api/v1/me/out-of-office",
+      {
+        enabled: true,
+        startsAt: oooStart,
+        endsAt: oooEnd,
+        message: "On PTO this afternoon",
+        workspaceId: wsBId,
+        delegateApprovalsToUserId: dave.userId,
+      },
+    );
+    expect(oooWsB.status).toBe(200);
+    const wsBInitialDelegId = oooWsB.data.delegationId!;
+
+    const oooStart2 = new Date(harness.clock.now().getTime() - 30_000).toISOString();
+    const oooEnd2 = new Date(harness.clock.now().getTime() + 5400_000).toISOString();
+    const oooExtend = await httpJson<UpdateUserOutOfOfficeResponse>(
+      harness.app,
+      alice.jar,
+      "PUT",
+      "/api/v1/me/out-of-office",
+      {
+        enabled: true,
+        startsAt: oooStart2,
+        endsAt: oooEnd2,
+        message: "Extended PTO window",
+        workspaceId: wsBId,
+      },
+    );
+    expect(oooExtend.status).toBe(200);
+    expect(oooExtend.data.delegationId).toBeTruthy();
+    expect(oooExtend.data.delegationId).not.toBe(wsBInitialDelegId);
+    expect(oooExtend.data.delegatedToUserId).toBe(dave.userId);
+
+    const wsAAfterExtend = await httpJson<ListApprovalDelegationsResponse>(
+      harness.app,
+      alice.jar,
+      "GET",
+      `/api/v1/approval-delegations?workspaceId=${wsId}`,
+    );
+    expect(wsAAfterExtend.status).toBe(200);
+    const oldWsAOoo = wsAAfterExtend.data.granted.find((d) => d.id === oooDelegationId);
+    expect(oldWsAOoo?.status).toBe("revoked");
+    const newWsAOoo = wsAAfterExtend.data.granted.find(
+      (d) => d.toUserId === bob.userId && d.status === "active",
+    );
+    expect(newWsAOoo).toBeDefined();
+    expect(newWsAOoo!.startsAt).toBe(oooStart2);
+    expect(newWsAOoo!.endsAt).toBe(oooEnd2);
+
     // 5. Turning OOO OFF revokes ONLY the OOO-linked delegation while leaving Charlie's manual delegation intact
     const oooOff = await httpJson<UpdateUserOutOfOfficeResponse>(
       harness.app,
@@ -696,9 +770,19 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
     );
     expect(delegList.status).toBe(200);
     const oooDelegRow = delegList.data.granted.find((d) => d.id === oooDelegationId);
+    const updatedWsAOooRow = delegList.data.granted.find((d) => d.id === newWsAOoo!.id);
     const manualDelegRow = delegList.data.granted.find((d) => d.id === manualDelegationId);
     expect(oooDelegRow?.status).toBe("revoked");
+    expect(updatedWsAOooRow?.status).toBe("revoked");
     expect(manualDelegRow?.status).toBe("active");
+
+    const wsBAfterOff = await httpJson<ListApprovalDelegationsResponse>(
+      harness.app,
+      alice.jar,
+      "GET",
+      `/api/v1/approval-delegations?workspaceId=${wsBId}`,
+    );
+    expect(wsBAfterOff.data.granted.every((d) => d.status === "revoked")).toBe(true);
   });
 
   it("propagates correlation IDs / traceparent, exports OTLP HTTP telemetry, keeps Collector outages isolated, and survives backup/restore", async () => {

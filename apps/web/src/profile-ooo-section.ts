@@ -155,7 +155,7 @@ class ProfileOooSection {
     void this.load();
   }
 
-  private syncDraftsFromProfile(profile: UserProfileDto): void {
+  private syncProfileDraftsFromProfile(profile: UserProfileDto): void {
     this.profile = profile;
     this.displayNameDraft = profile.displayName;
     this.titleDraft = profile.title ?? "";
@@ -163,12 +163,20 @@ class ProfileOooSection {
     this.bioDraft = profile.bio ?? "";
     this.timezoneDraft = profile.timezone ?? "";
     this.avatarColorDraft = profile.avatarColor ?? "";
+  }
 
+  private syncOooDraftsFromProfile(profile: UserProfileDto): void {
+    this.profile = profile;
     this.oooEnabledDraft = profile.outOfOffice.enabled;
     this.oooStartsAtDraft = isoToLocalInput(profile.outOfOffice.startsAt);
     this.oooEndsAtDraft = isoToLocalInput(profile.outOfOffice.endsAt);
     this.oooMessageDraft = profile.outOfOffice.message ?? "";
     this.oooDelegateToDraft = profile.outOfOffice.delegatedToUserId ?? "";
+  }
+
+  private syncDraftsFromProfile(profile: UserProfileDto): void {
+    this.syncProfileDraftsFromProfile(profile);
+    this.syncOooDraftsFromProfile(profile);
   }
 
   private async load(): Promise<void> {
@@ -243,7 +251,7 @@ class ProfileOooSection {
       this.render();
       return;
     }
-    this.syncDraftsFromProfile(res.data.profile);
+    this.syncProfileDraftsFromProfile(res.data.profile);
     this.notice = this.t("settings.profile.saved");
     this.options.onRefreshSession?.();
     this.dispatchWorkspaceRefresh();
@@ -311,7 +319,7 @@ class ProfileOooSection {
       this.render();
       return;
     }
-    this.syncDraftsFromProfile(res.data.profile);
+    this.syncOooDraftsFromProfile(res.data.profile);
     this.notice = this.t("settings.ooo.saved");
     this.options.onRefreshSession?.();
     this.dispatchWorkspaceRefresh();

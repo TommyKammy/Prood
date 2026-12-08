@@ -256,8 +256,17 @@ export function createOtelTelemetry(config: OtelTelemetryConfig): TelemetryPort 
     if (!enabled) return;
 
     if (tracesEndpoint && spanQueue.length > 0) {
-      while (spanQueue.length > 0) {
-        const batch = spanQueue.splice(0, DEFAULT_TRACE_BATCH_SIZE);
+      // Bound trace drain per flush to the initial snapshot so sustained span
+      // arrivals cannot starve metric export indefinitely.
+      const maxSpansToDrain = spanQueue.length;
+      let drainedSpans = 0;
+      while (drainedSpans < maxSpansToDrain && spanQueue.length > 0) {
+        const batchSize = Math.min(
+          DEFAULT_TRACE_BATCH_SIZE,
+          maxSpansToDrain - drainedSpans,
+        );
+        const batch = spanQueue.splice(0, batchSize);
+        drainedSpans += batch.length;
         const res = await postOtlpJson({
           endpoint: tracesEndpoint,
           headers,

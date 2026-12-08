@@ -38,6 +38,7 @@ afterEach(async () => {
 async function startMockOtlpCollector(options?: {
   statusCode?: number;
   delayMs?: number;
+  onRequest?: (url: string) => void;
 }): Promise<{
   baseUrl: string;
   requests: CapturedOtlpRequest[];
@@ -59,6 +60,7 @@ async function startMockOtlpCollector(options?: {
         headers: req.headers,
         body: parsed,
       });
+      options?.onRequest?.(req.url ?? "/");
       const finish = () => {
         res.statusCode = options?.statusCode ?? 200;
         res.setHeader("content-type", "application/json");
@@ -330,5 +332,53 @@ describe("Stage 5B PR 41 — Domain profile/OOO & OpenTelemetry telemetry", () =
     sampledOut.recordOutboxDispatch({ outcome: "delivered", durationMs: 3 });
     await expect(sampledOut.flush!()).resolves.toBeUndefined();
     expect(sampledOut.getHealthSnapshot!().exportErrors).toBeGreaterThanOrEqual(1);
+  });
+
+  it("bounds trace draining per flush() so sustained span arrivals cannot starve /v1/metrics export", async () => {
+    let otelBounded: ReturnType<typeof createOtelTelemetry>;
+    let injectedLateSpan = false;
+    const collector = await startMockOtlpCollector({
+      onRequest(url) {
+        if (url === "/v1/traces" && !injectedLateSpan) {
+          injectedLateSpan = true;
+          const late = otelBounded.startSpan({ name: "late_arrival_span" });
+          late.end("ok");
+        }
+      },
+    });
+    otelBounded = createOtelTelemetry({
+      enabled: true,
+      serviceName: "prood-bounded-flush",
+      tracesEndpoint: `${collector.baseUrl}/v1/traces`,
+      metricsEndpoint: `${collector.baseUrl}/v1/metrics`,
+      exportIntervalMs: 60_000,
+      sampleRate: 1,
+    });
+    cleanups.push(() => otelBounded.shutdown!());
+
+    const initial1 = otelBounded.startSpan({ name: "initial_span_1" });
+    initial1.end("ok");
+    const initial2 = otelBounded.startSpan({ name: "initial_span_2" });
+    initial2.end("ok");
+    otelBounded.recordHttpRequest({
+      method: "GET",
+      route: "/api/v1/me/profile",
+      statusCode: 200,
+      durationMs: 5,
+    });
+
+    await otelBounded.flush!();
+
+    // Metrics must export in the first flush even though a new span arrived mid-trace-export
+    expect(collector.requests.some((r) => r.url === "/v1/metrics")).toBe(true);
+    const firstFlushTraces = collector.requests.filter((r) => r.url === "/v1/traces");
+    expect(firstFlushTraces).toHaveLength(1);
+    expect(otelBounded.getHealthSnapshot!().queuedSpans).toBe(1);
+
+    await otelBounded.flush!();
+    const allTraces = collector.requests.filter((r) => r.url === "/v1/traces");
+    expect(allTraces).toHaveLength(2);
+    expect(JSON.stringify(allTraces[1]!.body)).toContain("late_arrival_span");
+    expect(otelBounded.getHealthSnapshot!().queuedSpans).toBe(0);
   });
 });

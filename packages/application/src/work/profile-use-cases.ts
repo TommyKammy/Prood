@@ -164,6 +164,63 @@ export function createProfileUseCases(runtime: WorkRuntime) {
     return revokedAny;
   }
 
+  async function createAndLinkDelegationInTx(
+    repos: TransactionRepositories,
+    workspaceId: WorkspaceId,
+    fromUserId: UserId,
+    toUserId: UserId,
+    startsAtMs: number,
+    endsAtMs: number,
+    actor: AuditActorContext,
+    nowIso: string,
+  ): Promise<ApprovalDelegationId> {
+    const delegationId = deps.idGenerator.next("adg");
+    await repos.workflowApprovals.createDelegation({
+      id: delegationId,
+      workspaceId,
+      fromUserId,
+      toUserId,
+      startsAtMs,
+      endsAtMs,
+      requestKey: deps.idGenerator.next("evt"),
+      createdAt: nowIso,
+    });
+    await repos.outbox.append({
+      id: deps.idGenerator.next("out"),
+      eventId: deps.idGenerator.next("evt"),
+      schemaVersion: OUTBOX_SCHEMA_VERSION,
+      workspaceId,
+      projectId: null,
+      eventType: "approval.delegation.created",
+      action: "approval.delegation.create",
+      outcome: "succeeded",
+      actorUserId: fromUserId,
+      actorType: actor.actorType,
+      channel: actor.channel,
+      targetType: "approval_delegation",
+      targetId: delegationId,
+      reasonCode: null,
+      payload: {
+        delegationId,
+        from: fromUserId,
+        to: toUserId,
+        startsAt: startsAtMs,
+        endsAt: endsAtMs,
+        source: "out_of_office",
+      },
+      occurredAt: nowIso,
+    });
+    if (repos.users.upsertOooDelegationLink) {
+      await repos.users.upsertOooDelegationLink({
+        workspaceId,
+        userId: fromUserId,
+        delegationId,
+        updatedAt: nowIso,
+      });
+    }
+    return delegationId;
+  }
+
   return {
     async getMyProfile(
       actor: AuditActorContext,
@@ -536,50 +593,16 @@ export function createProfileUseCases(runtime: WorkRuntime) {
                   nowIso,
                 );
               }
-              const delegationId = deps.idGenerator.next("adg");
-              await repos.workflowApprovals.createDelegation({
-                id: delegationId,
+              const delegationId = await createAndLinkDelegationInTx(
+                repos,
                 workspaceId,
-                fromUserId: user.id,
-                toUserId: delegateTo,
-                startsAtMs: delegStartsMs,
-                endsAtMs: delegEndsMs,
-                requestKey: deps.idGenerator.next("evt"),
-                createdAt: nowIso,
-              });
-              await repos.outbox.append({
-                id: deps.idGenerator.next("out"),
-                eventId: deps.idGenerator.next("evt"),
-                schemaVersion: OUTBOX_SCHEMA_VERSION,
-                workspaceId,
-                projectId: null,
-                eventType: "approval.delegation.created",
-                action: "approval.delegation.create",
-                outcome: "succeeded",
-                actorUserId: user.id,
-                actorType: actor.actorType,
-                channel: actor.channel,
-                targetType: "approval_delegation",
-                targetId: delegationId,
-                reasonCode: null,
-                payload: {
-                  delegationId,
-                  from: user.id,
-                  to: delegateTo,
-                  startsAt: delegStartsMs,
-                  endsAt: delegEndsMs,
-                  source: "out_of_office",
-                },
-                occurredAt: nowIso,
-              });
-              if (repos.users.upsertOooDelegationLink) {
-                await repos.users.upsertOooDelegationLink({
-                  workspaceId,
-                  userId: user.id,
-                  delegationId,
-                  updatedAt: nowIso,
-                });
-              }
+                user.id,
+                delegateTo,
+                delegStartsMs,
+                delegEndsMs,
+                actor,
+                nowIso,
+              );
               resultDelegationId = delegationId;
               resultDelegatedToUserId = delegateTo;
               delegationSummary = {
@@ -625,7 +648,101 @@ export function createProfileUseCases(runtime: WorkRuntime) {
             if (revoked) {
               notifiedWorkspaces.add(workspaceId);
             }
-          } else if (workspaceId && input.enabled && delegateTo === undefined) {
+          }
+
+          if (input.enabled && repos.users.listOooDelegationLinksByUser) {
+            const syncStartsMs = windowRes.startsAtMs ?? nowMs;
+            const syncEndsMs =
+              windowRes.endsAtMs ?? nowMs + MAX_OOO_DURATION_MS;
+            const hasBoundedWindow =
+              windowRes.startsAtMs !== null || windowRes.endsAtMs !== null;
+            const wasBoundedOrDisabled =
+              user.oooStartsAt !== null ||
+              user.oooEndsAt !== null ||
+              !user.oooEnabled;
+
+            const links = await repos.users.listOooDelegationLinksByUser(user.id);
+            for (const link of links) {
+              if (
+                workspaceId &&
+                delegateTo !== undefined &&
+                link.workspaceId === workspaceId
+              ) {
+                continue;
+              }
+              const existing =
+                await repos.workflowApprovals.findDelegationByWorkspaceAndIdForUpdate(
+                  link.workspaceId,
+                  link.delegationId,
+                );
+              if (
+                !existing ||
+                existing.revokedAtMs !== null ||
+                existing.fromUserId !== user.id
+              ) {
+                if (repos.users.deleteOooDelegationLink) {
+                  await repos.users.deleteOooDelegationLink(
+                    link.workspaceId,
+                    user.id,
+                  );
+                }
+                continue;
+              }
+
+              const windowNeedsSync = hasBoundedWindow
+                ? existing.startsAtMs !== syncStartsMs ||
+                  existing.endsAtMs !== syncEndsMs
+                : wasBoundedOrDisabled;
+              if (!windowNeedsSync) {
+                continue;
+              }
+
+              const [fromMembership, toMembership, delegateUser] =
+                await Promise.all([
+                  repos.memberships.findByWorkspaceAndUser(
+                    link.workspaceId,
+                    user.id,
+                  ),
+                  repos.memberships.findByWorkspaceAndUser(
+                    link.workspaceId,
+                    existing.toUserId,
+                  ),
+                  repos.users.findById(existing.toUserId),
+                ]);
+
+              const revoked = await revokeLinkedDelegationInTx(
+                repos,
+                link.workspaceId,
+                user.id,
+                actor,
+                nowMs,
+                nowIso,
+              );
+              if (
+                syncEndsMs > nowMs &&
+                fromMembership &&
+                toMembership &&
+                delegateUser &&
+                delegateUser.disabledAt === null
+              ) {
+                await createAndLinkDelegationInTx(
+                  repos,
+                  link.workspaceId,
+                  user.id,
+                  existing.toUserId,
+                  syncStartsMs,
+                  syncEndsMs,
+                  actor,
+                  nowIso,
+                );
+                notifiedWorkspaces.add(link.workspaceId);
+              } else if (revoked) {
+                notifiedWorkspaces.add(link.workspaceId);
+              }
+            }
+          }
+
+          if (workspaceId && input.enabled && delegateTo === undefined) {
             delegationSummary = await resolveWorkspaceOooDelegationSummary(
               repos,
               workspaceId,
