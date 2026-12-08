@@ -104,7 +104,7 @@ function assertValidExternalUrl(
   rawUrl: string,
   envName: string,
   allowInsecureHttp: boolean,
-  options: { preserveExact?: boolean } = {},
+  options: { preserveExact?: boolean; rejectQueryOrHash?: boolean } = {},
 ): string {
   const trimmed = rawUrl.trim();
   let parsed: URL;
@@ -126,12 +126,12 @@ function assertValidExternalUrl(
       `${envName} must use https:// (got "${rawUrl}")`,
     );
   }
+  if (options.rejectQueryOrHash && (parsed.search || parsed.hash)) {
+    throw new Error(
+      `${envName} must not contain query or fragment components (got "${rawUrl}")`,
+    );
+  }
   if (options.preserveExact) {
-    if (parsed.search || parsed.hash) {
-      throw new Error(
-        `${envName} must not contain query or fragment components (got "${rawUrl}")`,
-      );
-    }
     return trimmed;
   }
   return parsed.toString().replace(/\/+$/, "");
@@ -181,7 +181,7 @@ export function resolveEnterpriseOidcConfigFromEnv(
     rawIssuer,
     "PROOD_OIDC_ISSUER",
     allowInsecureHttp,
-    { preserveExact: true },
+    { preserveExact: true, rejectQueryOrHash: true },
   );
 
   const clientId = env.PROOD_OIDC_CLIENT_ID?.trim();
@@ -219,6 +219,7 @@ export function resolveEnterpriseOidcConfigFromEnv(
         env.PROOD_OIDC_DISCOVERY_URL.trim(),
         "PROOD_OIDC_DISCOVERY_URL",
         allowInsecureHttp,
+        { preserveExact: true },
       )
     : `${issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`;
 
@@ -227,6 +228,7 @@ export function resolveEnterpriseOidcConfigFromEnv(
         env.PROOD_OIDC_AUTHORIZATION_ENDPOINT.trim(),
         "PROOD_OIDC_AUTHORIZATION_ENDPOINT",
         allowInsecureHttp,
+        { preserveExact: true },
       )
     : undefined;
   const tokenEndpoint = env.PROOD_OIDC_TOKEN_ENDPOINT?.trim()
@@ -234,6 +236,7 @@ export function resolveEnterpriseOidcConfigFromEnv(
         env.PROOD_OIDC_TOKEN_ENDPOINT.trim(),
         "PROOD_OIDC_TOKEN_ENDPOINT",
         allowInsecureHttp,
+        { preserveExact: true },
       )
     : undefined;
   const jwksUri = env.PROOD_OIDC_JWKS_URI?.trim()
@@ -241,6 +244,7 @@ export function resolveEnterpriseOidcConfigFromEnv(
         env.PROOD_OIDC_JWKS_URI.trim(),
         "PROOD_OIDC_JWKS_URI",
         allowInsecureHttp,
+        { preserveExact: true },
       )
     : undefined;
   const userinfoEndpoint = env.PROOD_OIDC_USERINFO_ENDPOINT?.trim()
@@ -248,6 +252,7 @@ export function resolveEnterpriseOidcConfigFromEnv(
         env.PROOD_OIDC_USERINFO_ENDPOINT.trim(),
         "PROOD_OIDC_USERINFO_ENDPOINT",
         allowInsecureHttp,
+        { preserveExact: true },
       )
     : undefined;
 

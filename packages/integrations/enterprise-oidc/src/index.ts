@@ -895,7 +895,7 @@ export function createEnterpriseOidcAdapter(
         });
         if (uiRes.ok) {
           const ui = (await uiRes.json()) as Record<string, unknown>;
-          if (typeof ui.sub === "string" && ui.sub !== sub) {
+          if (typeof ui.sub !== "string" || ui.sub !== sub) {
             await recordFailure(path, "OIDC_USERINFO_SUBJECT_MISMATCH");
             return failWithTxClear(401, "UNAUTHORIZED", "error.unauthorized");
           }

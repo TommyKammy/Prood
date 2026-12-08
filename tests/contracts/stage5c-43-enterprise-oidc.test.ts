@@ -209,6 +209,7 @@ interface MockOidcUserSpec {
   omitEmailFromIdToken?: boolean;
   omitEmailVerifiedFromIdToken?: boolean;
   userInfoEmailOverride?: string;
+  omitUserInfoSub?: boolean;
 }
 
 async function readNodeRequestBody(req: IncomingMessage): Promise<string> {
@@ -428,7 +429,7 @@ async function startLocalOidcServer(
         return sendNodeJson(res, 401, { error: "invalid_token" });
       }
       return sendNodeJson(res, 200, {
-        sub: spec.sub,
+        ...(spec.omitUserInfoSub ? {} : { sub: spec.sub }),
         email: spec.userInfoEmailOverride ?? spec.email,
         email_verified: spec.email_verified ?? false,
         name: spec.name ?? spec.email,
@@ -1552,6 +1553,31 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
       headers: { cookie: divJar.toHeader() },
     });
     expect(divCb.status).toBe(403);
+
+    // UserInfo response omitting `sub` MUST be rejected with 401 OIDC_USERINFO_SUBJECT_MISMATCH
+    oidc.setNextAuthSpec({
+      sub: "missing_ui_sub",
+      email: "victim@example.com",
+      email_verified: true,
+      omitEmailFromIdToken: true,
+      omitUserInfoSub: true,
+      acr: "urn:mfa:2fa",
+      amr: ["pwd", "mfa"],
+    });
+    const uiMissingStart = await fetch(
+      `${server.baseURL}/api/auth/enterprise/login`,
+      { redirect: "manual" },
+    );
+    const uiMissingJar = new CookieJar();
+    uiMissingJar.updateFrom(uiMissingStart);
+    const uiMissingIdp = await fetch(uiMissingStart.headers.get("location")!, {
+      redirect: "manual",
+    });
+    const uiMissingCb = await fetch(uiMissingIdp.headers.get("location")!, {
+      redirect: "manual",
+      headers: { cookie: uiMissingJar.toHeader() },
+    });
+    expect(uiMissingCb.status).toBe(401);
 
     // 4. Valid MFA user logs in -> test session revocation (tokens_valid_after) & user disablement (disabled_at)
     oidc.setNextAuthSpec({

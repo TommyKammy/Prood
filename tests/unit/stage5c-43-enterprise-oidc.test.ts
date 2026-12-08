@@ -124,6 +124,11 @@ describe("Stage 5C PR 43 Enterprise OIDC config validation", () => {
         PROOD_OIDC_CLIENT_ID: "prood-web",
         PROOD_OIDC_CLIENT_SECRET: "super-secret",
         PROOD_OIDC_PROVIDER_ID: "okta-prod",
+        PROOD_OIDC_DISCOVERY_URL: "https://idp.example.com/custom/",
+        PROOD_OIDC_AUTHORIZATION_ENDPOINT: "https://idp.example.com/oauth2/authorize/",
+        PROOD_OIDC_TOKEN_ENDPOINT: "https://idp.example.com/oauth2/token/",
+        PROOD_OIDC_JWKS_URI: "https://idp.example.com/oauth2/keys/",
+        PROOD_OIDC_USERINFO_ENDPOINT: "https://idp.example.com/oauth2/userinfo/",
         PROOD_OIDC_SCOPES: "openid profile",
         PROOD_OIDC_MCP_SCOPES: "prood:read prood:write",
         PROOD_OIDC_TOKEN_ENDPOINT_AUTH_METHOD: "client_secret_basic",
@@ -140,6 +145,15 @@ describe("Stage 5C PR 43 Enterprise OIDC config validation", () => {
     );
 
     expect(cfg.providerId).toBe("okta-prod");
+    expect(cfg.discoveryUrl).toBe("https://idp.example.com/custom/");
+    expect(cfg.authorizationEndpoint).toBe(
+      "https://idp.example.com/oauth2/authorize/",
+    );
+    expect(cfg.tokenEndpoint).toBe("https://idp.example.com/oauth2/token/");
+    expect(cfg.jwksUri).toBe("https://idp.example.com/oauth2/keys/");
+    expect(cfg.userinfoEndpoint).toBe(
+      "https://idp.example.com/oauth2/userinfo/",
+    );
     expect(cfg.clientSecret).toBe("super-secret");
     expect(cfg.scopes).toEqual(["openid", "profile"]);
     expect(cfg.mcpScopes).toEqual(["prood:read", "prood:write"]);
