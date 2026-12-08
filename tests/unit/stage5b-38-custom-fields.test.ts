@@ -146,6 +146,15 @@ describe("Stage 5B PR 38 — Custom fields domain helpers", () => {
       ok: true,
       tokens: [{ fieldId: cfd1, rawValue: "__empty__" }],
     });
+    expect(parseCustomFieldFilterTokens(`${cfd1}: padded `)).toEqual({
+      ok: true,
+      tokens: [{ fieldId: cfd1, rawValue: " padded " }],
+    });
+    expect(parseCustomFieldFilterTokens(`${cfd1}:   `)).toEqual({
+      ok: true,
+      tokens: [{ fieldId: cfd1, rawValue: "   " }],
+    });
+    expect(parseCustomFieldFilterTokens(`${cfd1}:`)).toEqual({ ok: false });
     expect(parseCustomFieldFilterTokens("bad_id:foo")).toEqual({ ok: false });
     expect(
       parseCustomFieldFilterTokens(

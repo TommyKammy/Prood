@@ -429,16 +429,18 @@ export function parseCustomFieldFilterTokens(
     if (typeof entry !== "string") {
       return { ok: false };
     }
-    const trimmed = entry.trim();
-    if (trimmed.length === 0) {
+    if (entry.length === 0) {
       continue;
     }
-    const sepIndex = trimmed.indexOf(":");
+    const sepIndex = entry.indexOf(":");
+    if (sepIndex === -1 && entry.trim().length === 0) {
+      continue;
+    }
     if (sepIndex <= 0) {
       return { ok: false };
     }
-    const fieldId = trimmed.slice(0, sepIndex).trim();
-    const rawValue = trimmed.slice(sepIndex + 1).trim();
+    const fieldId = entry.slice(0, sepIndex).trim();
+    const rawValue = entry.slice(sepIndex + 1);
     if (!isValidEntityId("cfd", fieldId) || rawValue.length === 0) {
       return { ok: false };
     }

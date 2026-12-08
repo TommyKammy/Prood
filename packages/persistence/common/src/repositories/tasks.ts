@@ -421,7 +421,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
               "tasks.status_id",
             )
             .selectAll("tasks")
-            .where(buildTaskFilterCondition(filter))
+            .where(buildTaskFilterCondition(filter, driver))
             .where(
               buildProjectTaskScopeCondition(
                 projectId,
@@ -1660,7 +1660,7 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
         filter.includeSubtasks,
         driver,
       );
-      const baseCondition = buildTaskFilterCondition(baseFilter);
+      const baseCondition = buildTaskFilterCondition(baseFilter, driver);
       const completionExpr = buildTaskCompletionCaseSql();
       const dueBucketExpr = buildTaskDueBucketCaseSql(filter.asOfDate);
 

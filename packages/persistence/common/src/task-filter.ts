@@ -89,6 +89,7 @@ function dueBucketConditions(
  */
 export function buildTaskFilterCondition(
   filter: ResolvedTaskFilter,
+  driver?: DbDriverKind,
 ): RawBuilder<SqlBool> {
   const conditions: RawBuilder<unknown>[] = [
     sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.deleted_at`)} IS NULL`,
@@ -227,12 +228,21 @@ export function buildTaskFilterCondition(
       switch (clause.fieldType) {
         case "text":
           conditions.push(
-            sql`EXISTS (
-              SELECT 1 FROM task_custom_field_values cfv
-              WHERE cfv.task_id = ${taskIdRef}
-                AND cfv.field_id = ${clause.fieldId}
-                AND cfv.text_value = ${clause.textValue ?? ""}
-            )`,
+            driver === "postgres"
+              ? sql`EXISTS (
+                  SELECT 1 FROM task_custom_field_values cfv
+                  WHERE cfv.task_id = ${taskIdRef}
+                    AND cfv.field_id = ${clause.fieldId}
+                    AND cfv.text_value IS NOT NULL
+                    AND md5(cfv.text_value) = md5(${clause.textValue ?? ""})
+                    AND cfv.text_value = ${clause.textValue ?? ""}
+                )`
+              : sql`EXISTS (
+                  SELECT 1 FROM task_custom_field_values cfv
+                  WHERE cfv.task_id = ${taskIdRef}
+                    AND cfv.field_id = ${clause.fieldId}
+                    AND cfv.text_value = ${clause.textValue ?? ""}
+                )`,
           );
           break;
         case "number":

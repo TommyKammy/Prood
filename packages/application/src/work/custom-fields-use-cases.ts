@@ -326,7 +326,14 @@ export async function resolveCustomFieldFiltersInTx(
         break;
       }
       case "number": {
-        const parsedNumber = Number(token.rawValue);
+        const normalized = token.rawValue.trim();
+        if (normalized.length === 0) {
+          return {
+            ok: false,
+            failure: fail(400, "VALIDATION_ERROR", "error.validation"),
+          };
+        }
+        const parsedNumber = Number(normalized);
         if (!Number.isFinite(parsedNumber)) {
           return {
             ok: false,
@@ -341,7 +348,8 @@ export async function resolveCustomFieldFiltersInTx(
         break;
       }
       case "date": {
-        if (!isValidIsoDate(token.rawValue)) {
+        const normalized = token.rawValue.trim();
+        if (normalized.length === 0 || !isValidIsoDate(normalized)) {
           return {
             ok: false,
             failure: fail(400, "VALIDATION_ERROR", "error.validation"),
@@ -350,12 +358,13 @@ export async function resolveCustomFieldFiltersInTx(
         resolved.push({
           fieldId: def.id,
           fieldType: "date",
-          dateValue: token.rawValue,
+          dateValue: normalized,
         });
         break;
       }
       case "user": {
-        if (!isValidEntityId("usr", token.rawValue)) {
+        const normalized = token.rawValue.trim();
+        if (normalized.length === 0 || !isValidEntityId("usr", normalized)) {
           return {
             ok: false,
             failure: fail(400, "VALIDATION_ERROR", "error.validation"),
@@ -364,12 +373,13 @@ export async function resolveCustomFieldFiltersInTx(
         resolved.push({
           fieldId: def.id,
           fieldType: "user",
-          userValue: token.rawValue as UserId,
+          userValue: normalized as UserId,
         });
         break;
       }
       case "boolean": {
-        if (token.rawValue !== "true" && token.rawValue !== "false") {
+        const normalized = token.rawValue.trim();
+        if (normalized !== "true" && normalized !== "false") {
           return {
             ok: false,
             failure: fail(400, "VALIDATION_ERROR", "error.validation"),
@@ -378,15 +388,17 @@ export async function resolveCustomFieldFiltersInTx(
         resolved.push({
           fieldId: def.id,
           fieldType: "boolean",
-          boolValue: token.rawValue === "true",
+          boolValue: normalized === "true",
         });
         break;
       }
       case "single_select":
       case "multi_select": {
+        const normalized = token.rawValue.trim();
         if (
-          !isValidEntityId("cfo", token.rawValue) ||
-          !def.options.some((opt) => opt.id === token.rawValue)
+          normalized.length === 0 ||
+          !isValidEntityId("cfo", normalized) ||
+          !def.options.some((opt) => opt.id === normalized)
         ) {
           return {
             ok: false,
@@ -396,7 +408,7 @@ export async function resolveCustomFieldFiltersInTx(
         resolved.push({
           fieldId: def.id,
           fieldType: def.fieldType,
-          optionId: token.rawValue as CustomFieldOptionId,
+          optionId: normalized as CustomFieldOptionId,
         });
         break;
       }

@@ -1068,6 +1068,87 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
         ?.customFields?.[reqFieldB.id],
     ).toBe("REQ-42");
 
+    // 1,000-char incompressible multibyte UTF-8 text (~3,000 bytes > PG B-tree entry limit) writes & filters cleanly
+    const longMultibyte = Array.from({ length: 1000 }, (_, idx) =>
+      String.fromCodePoint(0x4e00 + idx),
+    ).join("");
+    const longTask = await reqJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/projects/${projectB}/tasks`,
+      {
+        method: "POST",
+        body: {
+          title: "Long Multibyte CF Task",
+          customFields: {
+            [reqFieldB.id]: longMultibyte,
+            [reqFieldB2.id]: "ok",
+          },
+        },
+      },
+    );
+    expect(longTask.status).toBe(201);
+    expect(longTask.data.task.customFields?.[reqFieldB.id]).toBe(longMultibyte);
+
+    const longFiltered = await reqJson<TaskListResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/projects/${projectB}/tasks?cf=${encodeURIComponent(`${reqFieldB.id}:${longMultibyte}`)}`,
+    );
+    expect(longFiltered.status).toBe(200);
+    expect(longFiltered.data.tasks.map((t) => t.id)).toEqual([longTask.data.task.id]);
+
+    // Text filter preserves leading/trailing whitespace, while whitespace-only number filter returns 400
+    const paddedTask = await reqJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/projects/${projectB}/tasks`,
+      {
+        method: "POST",
+        body: {
+          title: "Padded Text Task",
+          customFields: {
+            [reqFieldB.id]: " padded value ",
+            [reqFieldB2.id]: "ok",
+          },
+        },
+      },
+    );
+    expect(paddedTask.status).toBe(201);
+    const unpaddedTask = await reqJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/projects/${projectB}/tasks`,
+      {
+        method: "POST",
+        body: {
+          title: "Unpadded Text Task",
+          customFields: {
+            [reqFieldB.id]: "padded value",
+            [reqFieldB2.id]: "ok",
+          },
+        },
+      },
+    );
+    expect(unpaddedTask.status).toBe(201);
+
+    const paddedFiltered = await reqJson<TaskListResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/projects/${projectB}/tasks?cf=${encodeURIComponent(`${reqFieldB.id}: padded value `)}`,
+    );
+    expect(paddedFiltered.status).toBe(200);
+    expect(paddedFiltered.data.tasks.map((t) => t.id)).toEqual([
+      paddedTask.data.task.id,
+    ]);
+
+    const whitespaceNumberFilter = await reqJson(
+      h.app,
+      admin.jar,
+      `/api/v1/projects/${projectB}/tasks?cf=${encodeURIComponent(`${mcpCreated.field.id}:   `)}`,
+    );
+    expect(whitespaceNumberFilter.status).toBe(400);
+
     expect(t2.customFields?.[fNum.id]).toBe(-3.5);
     expect(denyAdminForUser.size).toBe(0);
   });

@@ -1538,7 +1538,7 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
         updated_at TEXT NOT NULL,
         PRIMARY KEY (task_id, field_id)
       )`,
-      `CREATE INDEX IF NOT EXISTS tcfv_field_text_idx ON task_custom_field_values (field_id, text_value, task_id)`,
+      `CREATE INDEX IF NOT EXISTS tcfv_field_text_idx ON task_custom_field_values (field_id, md5(text_value), task_id) WHERE text_value IS NOT NULL`,
       `CREATE INDEX IF NOT EXISTS tcfv_field_num_idx ON task_custom_field_values (field_id, number_value, task_id)`,
       `CREATE INDEX IF NOT EXISTS tcfv_field_date_idx ON task_custom_field_values (field_id, date_value, task_id)`,
       `CREATE INDEX IF NOT EXISTS tcfv_field_user_idx ON task_custom_field_values (field_id, user_value, task_id)`,

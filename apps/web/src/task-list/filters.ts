@@ -341,9 +341,12 @@ export function renderFilterBar(
       on: {
         click: () => {
           const fieldId = cfFieldSelect.value;
-          const rawVal = cfValueInput.value.trim();
-          if (!fieldId || !rawVal) return;
           const def = customFieldDefs.find((d) => d.id === fieldId);
+          const rawVal =
+            def?.fieldType === "text"
+              ? cfValueInput.value
+              : cfValueInput.value.trim();
+          if (!fieldId || rawVal.length === 0) return;
           let resolvedTokenVal = rawVal;
           if (
             def &&
