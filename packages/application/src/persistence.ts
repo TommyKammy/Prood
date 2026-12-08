@@ -1165,6 +1165,11 @@ export interface UserRepository {
     tokensValidAfter: string | null,
     updatedAt: string,
   ): Promise<UserRecord | null>;
+  advanceTokensValidAfter?(
+    id: UserId,
+    minTokensValidAfter: string,
+    updatedAt: string,
+  ): Promise<UserRecord | null>;
   setInstanceAdmin(
     id: UserId,
     isInstanceAdmin: boolean,

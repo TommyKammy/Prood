@@ -194,12 +194,24 @@ async function deriveHmacKey(secret: string, purpose: string): Promise<Uint8Arra
 
 function sanitizeReturnTo(raw: string | null | undefined): string {
   if (!raw || typeof raw !== "string") return "/";
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return "/";
   const trimmed = raw.trim();
   if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\\")) {
     return "/";
   }
-  if (/[\r\n\0]/.test(trimmed)) return "/";
-  return trimmed;
+  try {
+    const parsed = new URL(trimmed, "https://prood.local");
+    if (
+      parsed.origin !== "https://prood.local" ||
+      !parsed.pathname.startsWith("/") ||
+      parsed.pathname.startsWith("//")
+    ) {
+      return "/";
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return "/";
+  }
 }
 
 function jsonError(
@@ -1319,18 +1331,31 @@ export function createEnterpriseOidcAdapter(
             resolved.session.sessionId,
             MAX_REVOKED_SIDS,
           );
-          const existingMs = resolved.user.tokensValidAfter
-            ? Date.parse(resolved.user.tokensValidAfter)
-            : 0;
-          const revokeMs = Math.max(
+          const candidateMs = Math.max(
             clock.now().getTime(),
-            Number.isFinite(existingMs) ? existingMs : 0,
             Number.isFinite(resolved.iatMs) ? resolved.iatMs : 0,
           );
-          const revokeIso = new Date(revokeMs).toISOString();
-          await uow.run((repos) =>
-            repos.users.setTokensValidAfter(resolved.user.id, revokeIso, revokeIso),
-          );
+          const candidateIso = new Date(candidateMs).toISOString();
+          await uow.run(async (repos) => {
+            if (repos.users.advanceTokensValidAfter) {
+              await repos.users.advanceTokensValidAfter(
+                resolved.user.id,
+                candidateIso,
+                candidateIso,
+              );
+              return;
+            }
+            const latestUser = await repos.users.findById(resolved.user.id);
+            const existingMs = latestUser?.tokensValidAfter
+              ? Date.parse(latestUser.tokensValidAfter)
+              : 0;
+            const revokeMs = Math.max(
+              candidateMs,
+              Number.isFinite(existingMs) ? existingMs : 0,
+            );
+            const revokeIso = new Date(revokeMs).toISOString();
+            await repos.users.setTokensValidAfter(resolved.user.id, revokeIso, revokeIso);
+          });
         }
         return new Response(JSON.stringify({ success: true }), {
           status: 200,
@@ -1362,7 +1387,20 @@ export function createEnterpriseOidcAdapter(
     async revokeUserSessions(target: AuthUserTarget): Promise<void> {
       const nowIso = clock.now().toISOString();
       await uow.run(async (repos) => {
-        await repos.users.setTokensValidAfter(target.userId, nowIso, nowIso);
+        if (repos.users.advanceTokensValidAfter) {
+          await repos.users.advanceTokensValidAfter(target.userId, nowIso, nowIso);
+          return;
+        }
+        const latestUser = await repos.users.findById(target.userId);
+        const existingMs = latestUser?.tokensValidAfter
+          ? Date.parse(latestUser.tokensValidAfter)
+          : 0;
+        const revokeMs = Math.max(
+          clock.now().getTime(),
+          Number.isFinite(existingMs) ? existingMs : 0,
+        );
+        const revokeIso = new Date(revokeMs).toISOString();
+        await repos.users.setTokensValidAfter(target.userId, revokeIso, revokeIso);
       });
       await options.breakGlassRevoker?.revokeUserSessions?.(target);
     },

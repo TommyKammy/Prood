@@ -661,6 +661,34 @@ export function createWorkspacesAndAdminRepositories(ctx: KyselyRepoContext) {
       return row ? toUserRecord(row) : null;
     },
 
+    async advanceTokensValidAfter(
+      id: UserId,
+      minTokensValidAfter: string,
+      updatedAt: string,
+    ): Promise<UserRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("users")
+            .set({
+              tokens_valid_after: minTokensValidAfter,
+              updated_at: updatedAt,
+            })
+            .where("id", "=", id)
+            .where((eb) =>
+              eb.or([
+                eb("tokens_valid_after", "is", null),
+                eb("tokens_valid_after", "<", minTokensValidAfter),
+              ]),
+            )
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toUserRecord(row) : await this.findById(id);
+    },
+
     async setInstanceAdmin(
       id: UserId,
       isInstanceAdmin: boolean,

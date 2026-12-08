@@ -736,6 +736,7 @@ async function startProodHost(
 async function performEnterpriseOidcLogin(
   baseURL: string,
   returnTo = "/",
+  expectedLocation = returnTo,
 ): Promise<CookieJar> {
   const jar = new CookieJar();
   const startRes = await fetch(
@@ -758,7 +759,7 @@ async function performEnterpriseOidcLogin(
     headers: { cookie: jar.toHeader() },
   });
   expect(cbRes.status).toBe(302);
-  expect(cbRes.headers.get("location")).toBe(returnTo);
+  expect(cbRes.headers.get("location")).toBe(expectedLocation);
   jar.updateFrom(cbRes);
   expect(jar.has("prood_ent_session")).toBe(true);
   return jar;
@@ -1219,6 +1220,28 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
     expect(
       await restartedAdapter.getSession(new Headers({ cookie: reCookieHeader })),
     ).toBeNull();
+
+    // Out-of-order / concurrent older cutoff cannot regress durable tokens_valid_after
+    const signedOutUser = await db.uow.run((repos) =>
+      repos.users.findByEmail("alice.oidc@example.com"),
+    );
+    expect(signedOutUser?.tokensValidAfter).toBeTruthy();
+    const durableCutoff = signedOutUser!.tokensValidAfter!;
+    const olderCutoffIso = new Date(Date.parse(durableCutoff) - 60_000).toISOString();
+    await db.uow.run((repos) =>
+      repos.users.advanceTokensValidAfter!(
+        signedOutUser!.id,
+        olderCutoffIso,
+        olderCutoffIso,
+      ),
+    );
+    const afterOlderAttempt = await db.uow.run((repos) =>
+      repos.users.findById(signedOutUser!.id),
+    );
+    expect(afterOlderAttempt?.tokensValidAfter).toBe(durableCutoff);
+    expect(
+      await restartedAdapter.getSession(new Headers({ cookie: reCookieHeader })),
+    ).toBeNull();
   });
 
   it("preserves trailing-slash OIDC issuer identifiers, supports client_secret_basic & return_to deep links, and bounds unknown-kid JWKS refreshes", async () => {
@@ -1261,6 +1284,17 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
     });
     const deepLink = "/invite?token=inv_deep_link_123";
     const jar = await performEnterpriseOidcLogin(server.baseURL, deepLink);
+    // Embedded tab / triple-slash open-redirect smuggle is rejected back to "/"
+    await performEnterpriseOidcLogin(
+      server.baseURL,
+      "/\t/attacker.example",
+      "/",
+    );
+    await performEnterpriseOidcLogin(
+      server.baseURL,
+      "///attacker.example",
+      "/",
+    );
     const meRes = await fetch(`${server.baseURL}/api/v1/me`, {
       headers: { cookie: jar.toHeader() },
     });
