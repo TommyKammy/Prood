@@ -690,6 +690,11 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
       legacyAllowed: boolean;
       entryPoint?: AuthzEntryPoint;
       expectedAccessEpoch?: string;
+      preloadedContext?: {
+        readonly actorActive: boolean;
+        readonly workspaceRole: import("@prood/domain").WorkspaceRole | null;
+        readonly projectMembershipRole: ProjectRole | null;
+      };
     },
   ) {
     return evaluateProjectAuthzInTx({
@@ -1153,7 +1158,18 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
       actor.userId,
       parentProject,
     );
-    if (!canReadProject(parentRole)) {
+    const parentAuthz = await evaluateProjectAuthz(
+      repos,
+      actor,
+      parentProject,
+      {
+        resourceType: "task",
+        resourceId: parentTaskId,
+        action: "read",
+        legacyAllowed: canReadProject(parentRole),
+      },
+    );
+    if (!parentAuthz.allowed) {
       await appendOutbox(repos, {
         workspaceId: parentProject.workspaceId,
         projectId: parentProject.id,
@@ -1163,10 +1179,18 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
         actor,
         targetType: "task",
         targetId: parentTaskId,
-        reasonCode: "FORBIDDEN",
+        reasonCode: parentAuthz.deniedByDualEnforcement
+          ? "ACCESSKIT_DUAL_DENY"
+          : "FORBIDDEN",
         payload: {
           taskId: parentTaskId,
           projectId: parentProject.id,
+          ...(parentAuthz.deniedByDualEnforcement
+            ? {
+                accessKitReasonCode: parentAuthz.reasonCode,
+                policyRevision: parentAuthz.policyRevision,
+              }
+            : {}),
         },
       });
       return fail(404, "NOT_FOUND", "error.notFound");

@@ -25,6 +25,7 @@ import {
   MAX_PORTFOLIOS_PER_WORKSPACE,
   MAX_PROJECTS_PER_PORTFOLIO,
   PROJECT_HEALTH_STATUSES,
+  resolveEffectiveProjectRole,
   resolveTaskFilter,
   validatePortfolioDescription,
   validatePortfolioName,
@@ -37,6 +38,7 @@ import {
   type TaskDueBucket,
   type UserId,
   type WorkspaceId,
+  type WorkspaceRole,
 } from "@prood/domain";
 import type {
   PortfolioRecord,
@@ -137,13 +139,48 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
       readonly liveProjectIdsOut?: Set<ProjectId>;
     },
   ): Promise<Map<ProjectId, ProjectRecord>> {
-    const candidates = await repos.projects.listByWorkspace(workspaceId, {
-      includeArchived: options?.includeArchived ?? false,
-    });
+    const [candidates, actorUser, wsMembership, projectMembershipsMap] =
+      await Promise.all([
+        repos.projects.listByWorkspace(workspaceId, {
+          includeArchived: options?.includeArchived ?? false,
+        }),
+        actor.userId ? repos.users.findById(actor.userId) : Promise.resolve(null),
+        actor.userId
+          ? repos.memberships.findByWorkspaceAndUser(workspaceId, actor.userId)
+          : Promise.resolve(null),
+        actor.userId && repos.projects.listMembershipsForUserInWorkspace
+          ? repos.projects.listMembershipsForUserInWorkspace(
+              workspaceId,
+              actor.userId,
+            )
+          : Promise.resolve(null),
+      ]);
+
+    const actorActive = Boolean(actorUser && actorUser.disabledAt == null);
+    const workspaceRole = actorActive ? (wsMembership?.role ?? null) : null;
     const readableMap = new Map<ProjectId, ProjectRecord>();
     for (const project of candidates) {
       options?.liveProjectIdsOut?.add(project.id);
-      const role = await resolveActorProjectRole(repos, actor.userId, project);
+      const pm =
+        actorActive && actor.userId
+          ? projectMembershipsMap
+            ? (projectMembershipsMap.get(project.id) ?? null)
+            : await repos.projects.findMembership(project.id, actor.userId)
+          : null;
+      const projectMembershipRole = pm?.role ?? null;
+      const role = actorActive
+        ? resolveEffectiveProjectRole({
+            workspaceRole,
+            projectVisibility: project.visibility,
+            projectMembershipRole,
+          })
+        : null;
+      const preloadedContext = {
+        actorActive,
+        workspaceRole,
+        projectMembershipRole,
+      };
+
       const projAuthz = await evaluateProjectAuthzInTx({
         evaluator: deps.authzEvaluator,
         repos,
@@ -155,6 +192,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         action: "aggregate",
         legacyAllowed: canReadProject(role),
         entryPoint: "aggregate",
+        preloadedContext,
       });
       if (!projAuthz.allowed) continue;
 
@@ -169,6 +207,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         action: "aggregate",
         legacyAllowed: true,
         entryPoint: "aggregate",
+        preloadedContext,
       });
       if (!taskAuthz.allowed) continue;
 
@@ -185,7 +224,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
     | {
         ok: true;
         workspaceId: WorkspaceId;
-        role: "owner" | "admin" | "member" | "viewer";
+        role: WorkspaceRole;
       }
     | { ok: false; failure: WorkUseCaseResult<T> }
   > {
@@ -193,11 +232,12 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
       return { ok: false, failure: fail(404, "NOT_FOUND", "error.notFound") };
     }
     const workspaceId = workspaceIdRaw as WorkspaceId;
-    const [workspace, membership] = await Promise.all([
+    const [workspace, user, membership] = await Promise.all([
       repos.workspaces.findById(workspaceId),
+      repos.users.findById(actor.userId),
       repos.memberships.findByWorkspaceAndUser(workspaceId, actor.userId),
     ]);
-    if (!workspace || !membership) {
+    if (!workspace || !user || user.disabledAt !== null || !membership) {
       return { ok: false, failure: fail(404, "NOT_FOUND", "error.notFound") };
     }
     return { ok: true, workspaceId, role: membership.role };
@@ -378,6 +418,10 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
             payload: { workspaceId: wsCtx.workspaceId },
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        if (repos.workspaces.findByIdForUpdate) {
+          await repos.workspaces.findByIdForUpdate(wsCtx.workspaceId);
         }
 
         const activeCount =
@@ -718,6 +762,43 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
+        if (wsCtx.role !== "admin") {
+          let denyDelete =
+            existing.ownerUserId !== null &&
+            existing.ownerUserId !== params.actor.userId;
+          if (!denyDelete) {
+            const currentLinks =
+              await repos.portfolios.listPortfolioProjectLinks([existing.id]);
+            if (currentLinks.length > 0) {
+              const liveProjectIds = new Set<ProjectId>();
+              const readable = await resolveReadableAggregateProjectsInTx(
+                repos,
+                params.actor,
+                wsCtx.workspaceId,
+                { includeArchived: true, liveProjectIdsOut: liveProjectIds },
+              );
+              denyDelete = currentLinks.some(
+                (l) => liveProjectIds.has(l.projectId) && !readable.has(l.projectId),
+              );
+            }
+          }
+          if (denyDelete) {
+            await appendOutbox(repos, {
+              workspaceId: wsCtx.workspaceId,
+              projectId: null,
+              eventType: "portfolio.delete",
+              action: "portfolio.delete",
+              outcome: "denied",
+              actor: params.actor,
+              targetType: "portfolio",
+              targetId: existing.id,
+              reasonCode: "FORBIDDEN",
+              payload: { workspaceId: wsCtx.workspaceId, portfolioId: existing.id },
+            });
+            return fail(403, "FORBIDDEN", "error.forbidden");
+          }
+        }
+
         const nowIso = deps.clock.now().toISOString();
         const deleted = await repos.portfolios.softDeletePortfolio(
           existing.id,
@@ -856,10 +937,16 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
               liveProjectIds.has(l.projectId) && !readableProjects.has(l.projectId),
           )
           .map((l) => l.projectId);
-        const mergedIds = [...requestedIds, ...hiddenPreservedIds];
-        if (mergedIds.length > MAX_PROJECTS_PER_PORTFOLIO) {
+        // Enforce MAX_PROJECTS_PER_PORTFOLIO against visible requestedIds only (when
+        // hidden private projects are preserved), preventing an exact hidden-count oracle.
+        if (
+          requestedIds.length > MAX_PROJECTS_PER_PORTFOLIO ||
+          (hiddenPreservedIds.length === 0 &&
+            requestedIds.length > MAX_PROJECTS_PER_PORTFOLIO)
+        ) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
+        const mergedIds = [...requestedIds, ...hiddenPreservedIds];
 
         const nowIso = deps.clock.now().toISOString();
         const replaced = await repos.portfolios.replacePortfolioProjects(
@@ -902,7 +989,8 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           payload: {
             workspaceId: wsCtx.workspaceId,
             portfolioId: existing.id,
-            projectCount: mergedIds.length,
+            projectCount:
+              wsCtx.role === "admin" ? mergedIds.length : requestedIds.length,
           },
         });
 
@@ -1215,8 +1303,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         }
         const targetUserId = params.targetUserId as UserId;
 
-        const isWorkspaceAdmin =
-          wsCtx.role === "owner" || wsCtx.role === "admin";
+        const isWorkspaceAdmin = wsCtx.role === "admin";
         const isSelfNonViewer =
           wsCtx.role !== "viewer" && params.actor.userId === targetUserId;
         if (!isWorkspaceAdmin && !isSelfNonViewer) {

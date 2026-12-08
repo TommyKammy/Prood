@@ -536,6 +536,30 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
       return rows.map(toProjectMembershipRecord);
     },
 
+    async listMembershipsForUserInWorkspace(
+      workspaceId: WorkspaceId,
+      userId: UserId,
+    ): Promise<Map<ProjectId, ProjectMembershipRecord>> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("project_memberships as pm")
+            .innerJoin("projects as p", "p.id", "pm.project_id")
+            .selectAll("pm")
+            .where("p.workspace_id", "=", workspaceId)
+            .where("pm.user_id", "=", userId)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      const map = new Map<ProjectId, ProjectMembershipRecord>();
+      for (const row of rows) {
+        const mapped = toProjectMembershipRecord(row);
+        map.set(mapped.projectId, mapped);
+      }
+      return map;
+    },
+
     async deleteMembershipsForUserInWorkspace(
       workspaceId: WorkspaceId,
       userId: UserId,

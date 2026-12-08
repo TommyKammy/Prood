@@ -146,6 +146,43 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
       return mapped;
     },
 
+    async listDefinitionsByProjectIds(
+      projectIds: readonly ProjectId[],
+      options?: { readonly includeDeleted?: boolean },
+    ): Promise<CustomFieldDefinitionRecord[]> {
+      const uniqueProjectIds = Array.from(new Set(projectIds));
+      if (uniqueProjectIds.length === 0 || !(await hasCustomFieldTables(ctx))) {
+        return [];
+      }
+      const mapped: CustomFieldDefinitionRecord[] = [];
+      for (let i = 0; i < uniqueProjectIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueProjectIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () => {
+            let query = executor
+              .selectFrom("custom_field_definitions")
+              .selectAll()
+              .where("project_id", "in", chunk);
+            if (!options?.includeDeleted) {
+              query = query.where("deleted_at", "is", null);
+            }
+            return query
+              .orderBy("project_id", "asc")
+              .orderBy("position", "asc")
+              .orderBy("created_at", "asc")
+              .orderBy("id", "asc")
+              .execute();
+          },
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          mapped.push(mapDefinitionRow(row));
+        }
+      }
+      return mapped;
+    },
+
     async findDefinitionById(
       fieldId: CustomFieldId,
       options?: { readonly forUpdate?: boolean; readonly includeDeleted?: boolean },
@@ -567,6 +604,7 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
       }
       const removedSet = new Set<string>(uniqueRemoved);
 
+      const affectedTaskIdSet = new Set<TaskPublicId>();
       for (let i = 0; i < uniqueRemoved.length; i += IN_CLAUSE_BATCH_SIZE) {
         const chunk = uniqueRemoved.slice(i, i + IN_CLAUSE_BATCH_SIZE);
         await runQuery(
@@ -579,63 +617,82 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
           mapError,
           assertActive,
         );
-        await runQuery(
+        const deletedMulti = await runQuery(
           () =>
             executor
               .deleteFrom("task_custom_field_multi_options")
               .where("field_id", "=", fieldId)
               .where("option_id", "in", chunk)
+              .returning("task_id")
               .execute(),
           mapError,
           assertActive,
         );
+        for (const r of deletedMulti) {
+          affectedTaskIdSet.add(r.task_id as TaskPublicId);
+        }
       }
 
-      const multiRows = await runQuery(
-        () =>
-          executor
-            .selectFrom("task_custom_field_values")
-            .select(["task_id", "multi_option_ids_json"])
-            .where("field_id", "=", fieldId)
-            .where("multi_option_ids_json", "is not", null)
-            .execute(),
-        mapError,
-        assertActive,
-      );
+      const affectedTaskIds = Array.from(affectedTaskIdSet);
+      if (affectedTaskIds.length === 0) {
+        return;
+      }
 
-      for (const row of multiRows) {
-        const existing = parseMultiOptionIdsJson(row.multi_option_ids_json) ?? [];
-        const remaining = existing.filter((id) => !removedSet.has(id));
-        if (remaining.length === existing.length) {
-          continue;
+      const toDeleteTaskIds: TaskPublicId[] = [];
+      for (let i = 0; i < affectedTaskIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = affectedTaskIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const multiRows = await runQuery(
+          () =>
+            executor
+              .selectFrom("task_custom_field_values")
+              .select(["task_id", "multi_option_ids_json"])
+              .where("field_id", "=", fieldId)
+              .where("task_id", "in", chunk)
+              .where("multi_option_ids_json", "is not", null)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+
+        for (const row of multiRows) {
+          const existing = parseMultiOptionIdsJson(row.multi_option_ids_json) ?? [];
+          const remaining = existing.filter((id) => !removedSet.has(id));
+          if (remaining.length === existing.length) {
+            continue;
+          }
+          if (remaining.length === 0) {
+            toDeleteTaskIds.push(row.task_id as TaskPublicId);
+          } else {
+            await runQuery(
+              () =>
+                executor
+                  .updateTable("task_custom_field_values")
+                  .set({
+                    multi_option_ids_json: JSON.stringify(remaining),
+                    updated_at: updatedAt,
+                  })
+                  .where("task_id", "=", row.task_id)
+                  .where("field_id", "=", fieldId)
+                  .execute(),
+              mapError,
+              assertActive,
+            );
+          }
         }
-        if (remaining.length === 0) {
-          await runQuery(
-            () =>
-              executor
-                .deleteFrom("task_custom_field_values")
-                .where("task_id", "=", row.task_id)
-                .where("field_id", "=", fieldId)
-                .execute(),
-            mapError,
-            assertActive,
-          );
-        } else {
-          await runQuery(
-            () =>
-              executor
-                .updateTable("task_custom_field_values")
-                .set({
-                  multi_option_ids_json: JSON.stringify(remaining),
-                  updated_at: updatedAt,
-                })
-                .where("task_id", "=", row.task_id)
-                .where("field_id", "=", fieldId)
-                .execute(),
-            mapError,
-            assertActive,
-          );
-        }
+      }
+
+      for (let i = 0; i < toDeleteTaskIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = toDeleteTaskIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        await runQuery(
+          () =>
+            executor
+              .deleteFrom("task_custom_field_values")
+              .where("field_id", "=", fieldId)
+              .where("task_id", "in", chunk)
+              .execute(),
+          mapError,
+          assertActive,
+        );
       }
     },
   };

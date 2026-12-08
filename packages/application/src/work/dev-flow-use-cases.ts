@@ -49,6 +49,7 @@ import {
   MAX_GITHUB_WEBHOOK_SECRET_LENGTH,
   MIN_GITHUB_WEBHOOK_SECRET_LENGTH,
   normalizeGithubRepository,
+  resolveEffectiveProjectRole,
   scoreSimilarTask,
   SIMILAR_TASKS_CANDIDATE_CAP,
   SIMILAR_TASKS_DEFAULT_LIMIT,
@@ -96,6 +97,8 @@ import {
   fail,
   isPlainObject,
   MAX_START_LOCK_RETRIES,
+  RollbackWorkResultError,
+  runWorkTx,
   StartLockOrderRetryError,
   type WorkRuntime,
   type WorkUseCaseResult,
@@ -251,6 +254,74 @@ export function createDevFlowUseCases(
     fn: (repos: TransactionRepositories) => Promise<T>,
   ): Promise<T> {
     return deps.uow.runReadOnly ? deps.uow.runReadOnly(fn) : deps.uow.run(fn);
+  }
+
+  async function resolveSimilarTasksAllowedProjectsInTx(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    workspaceId: WorkspaceId,
+    candidateProjects: readonly ProjectRecord[],
+  ): Promise<Map<ProjectId, ProjectRecord>> {
+    const [actorUser, wsMembership, projectMembershipsMap] = await Promise.all([
+      actor.userId ? repos.users.findById(actor.userId) : Promise.resolve(null),
+      actor.userId
+        ? repos.memberships.findByWorkspaceAndUser(workspaceId, actor.userId)
+        : Promise.resolve(null),
+      actor.userId && repos.projects.listMembershipsForUserInWorkspace
+        ? repos.projects.listMembershipsForUserInWorkspace(
+            workspaceId,
+            actor.userId,
+          )
+        : Promise.resolve(null),
+    ]);
+    const actorActive = Boolean(actorUser && actorUser.disabledAt == null);
+    const workspaceRole = actorActive ? (wsMembership?.role ?? null) : null;
+    const allowedProjects = new Map<ProjectId, ProjectRecord>();
+    for (const project of candidateProjects) {
+      if (project.deletedAt !== null) continue;
+      const pm =
+        actorActive && actor.userId
+          ? projectMembershipsMap
+            ? (projectMembershipsMap.get(project.id) ?? null)
+            : await repos.projects.findMembership(project.id, actor.userId)
+          : null;
+      const projectMembershipRole = pm?.role ?? null;
+      const projRole = actorActive
+        ? resolveEffectiveProjectRole({
+            workspaceRole,
+            projectVisibility: project.visibility,
+            projectMembershipRole,
+          })
+        : null;
+      const preloadedContext = {
+        actorActive,
+        workspaceRole,
+        projectMembershipRole,
+      };
+      const pAuthz = await evaluateProjectAuthz(repos, actor, project, {
+        resourceType: "project",
+        resourceId: project.id,
+        resourceVersion: project.version,
+        action: "search",
+        legacyAllowed: canReadProject(projRole),
+        entryPoint: "search",
+        preloadedContext,
+      });
+      if (!pAuthz.allowed) continue;
+      const tAuthz = await evaluateProjectAuthz(repos, actor, project, {
+        resourceType: "task",
+        resourceId: project.id,
+        resourceVersion: project.version,
+        action: "search",
+        legacyAllowed: canReadProject(projRole),
+        entryPoint: "search",
+        preloadedContext,
+      });
+      if (tAuthz.allowed) {
+        allowedProjects.set(project.id, project);
+      }
+    }
+    return allowedProjects;
   }
 
   async function hydrateTaskDtosInTx(
@@ -719,7 +790,7 @@ export function createDevFlowUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
 
-      return trackedUow.run(async (repos) => {
+      return runWorkTx(trackedUow, async (repos) => {
         const writable =
           await resolveWritableProjectInTx<CompleteProjectCycleResponse>(
             repos,
@@ -778,15 +849,43 @@ export function createDevFlowUseCases(
             existing.id,
           );
           if (incomplete.length > 0) {
-            await repos.tasks.lockByIdsForUpdate(
-              incomplete.map((t) => t.id),
+            const [lockedTasks, statuses] = await Promise.all([
+              repos.tasks.lockByIdsForUpdate(incomplete.map((t) => t.id)),
+              repos.statuses.listByProject(project.id),
+            ]);
+            const statusCategoryById = new Map(
+              statuses.map((s) => [s.id, s.category] as const),
             );
-            carriedOverTaskIds = incomplete.map((t) => t.id);
-            await repos.devFlow.moveTasksToCycle(
-              carriedOverTaskIds,
-              targetCycle.id,
-              nowIso,
-            );
+            const verifiedCarryOverIds = lockedTasks
+              .filter(
+                (t) =>
+                  t.deletedAt === null &&
+                  t.cycleId === existing.id &&
+                  !isTaskCompleted(
+                    t,
+                    t.statusId
+                      ? (statusCategoryById.get(t.statusId) ?? null)
+                      : null,
+                  ),
+              )
+              .map((t) => t.id);
+            if (verifiedCarryOverIds.length > 0) {
+              if (repos.devFlow.moveTasksToCycleWithIds) {
+                carriedOverTaskIds = await repos.devFlow.moveTasksToCycleWithIds({
+                  taskIds: verifiedCarryOverIds,
+                  fromCycleId: existing.id,
+                  toCycleId: targetCycle.id,
+                  updatedAt: nowIso,
+                });
+              } else {
+                carriedOverTaskIds = verifiedCarryOverIds;
+                await repos.devFlow.moveTasksToCycle(
+                  carriedOverTaskIds,
+                  targetCycle.id,
+                  nowIso,
+                );
+              }
+            }
           }
         }
 
@@ -797,7 +896,9 @@ export function createDevFlowUseCases(
           updatedAt: nowIso,
         });
         if (updated.kind !== "updated") {
-          return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+          throw new RollbackWorkResultError(
+            fail(409, "VERSION_CONFLICT", "error.versionConflict"),
+          );
         }
 
         const statsMap = await repos.devFlow.countCycleTaskStats(project.id, [
@@ -878,7 +979,7 @@ export function createDevFlowUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
 
-      return trackedUow.run(async (repos) => {
+      return runWorkTx(trackedUow, async (repos) => {
         const writable =
           await resolveWritableProjectInTx<DeleteProjectCycleResponse>(
             repos,
@@ -925,7 +1026,9 @@ export function createDevFlowUseCases(
           nowIso,
         );
         if (deleted.kind !== "updated") {
-          return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+          throw new RollbackWorkResultError(
+            fail(409, "VERSION_CONFLICT", "error.versionConflict"),
+          );
         }
 
         await appendOutbox(repos, {
@@ -1147,11 +1250,30 @@ export function createDevFlowUseCases(
               return writable.failure;
             }
             const project = writable.project;
-            await repos.projects.lockForTaskWrite(project.id);
+            const projectLocked = await repos.projects.lockForTaskWrite(
+              project.id,
+            );
+            if (!projectLocked) {
+              return fail(409, "CONFLICT", "error.projectArchived");
+            }
 
             const extraLockSet = new Set<TaskPublicId>();
             if (input.decision === "merge" && input.duplicateOfTaskId) {
-              extraLockSet.add(input.duplicateOfTaskId as TaskPublicId);
+              // Validate same-workspace & same-project membership BEFORE locking
+              // so callers cannot acquire row locks across tenants or private projects.
+              const preTarget = await repos.tasks.findById(
+                input.duplicateOfTaskId as TaskPublicId,
+                true,
+              );
+              if (preTarget && preTarget.workspaceId === project.workspaceId) {
+                const preEff = await resolveTaskEffectiveProject(
+                  repos,
+                  preTarget,
+                );
+                if (preEff?.project.id === project.id) {
+                  extraLockSet.add(preTarget.id);
+                }
+              }
             }
             if (input.sectionId !== undefined) {
               const descendants = await collectSameProjectDescendantsInTx(
@@ -1214,6 +1336,44 @@ export function createDevFlowUseCases(
               });
               return fail(404, "NOT_FOUND", "error.notFound");
             }
+            const taskWriteAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              ctx.effectiveProject,
+              {
+                resourceType: "task",
+                resourceId: existing.id,
+                resourceVersion: existing.version,
+                action: "write",
+                legacyAllowed: canWriteProjectTasks(ctx.role),
+              },
+            );
+            if (!taskWriteAuthz.allowed) {
+              await appendOutbox(repos, {
+                workspaceId: project.workspaceId,
+                projectId: project.id,
+                eventType: "task.triage.decide.denied",
+                action: "task.triage.decide",
+                outcome: "denied",
+                actor,
+                targetType: "task",
+                targetId: existing.id,
+                reasonCode: taskWriteAuthz.deniedByDualEnforcement
+                  ? "ACCESSKIT_DUAL_DENY"
+                  : "FORBIDDEN",
+                payload: {
+                  taskId: existing.id,
+                  projectId: project.id,
+                  ...(taskWriteAuthz.deniedByDualEnforcement
+                    ? {
+                        accessKitReasonCode: taskWriteAuthz.reasonCode,
+                        policyRevision: taskWriteAuthz.policyRevision,
+                      }
+                    : {}),
+                },
+              });
+              return fail(403, "FORBIDDEN", "error.forbidden");
+            }
             if (existing.version !== input.expectedVersion) {
               return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
                 currentVersion: existing.version,
@@ -1265,11 +1425,14 @@ export function createDevFlowUseCases(
             }
             if (input.assigneeId !== undefined) {
               if (input.assigneeId !== null) {
-                const member = await repos.memberships.findByWorkspaceAndUser(
-                  project.workspaceId,
-                  input.assigneeId,
-                );
-                if (!member) {
+                const [member, assigneeUser] = await Promise.all([
+                  repos.memberships.findByWorkspaceAndUser(
+                    project.workspaceId,
+                    input.assigneeId,
+                  ),
+                  repos.users.findById(input.assigneeId),
+                ]);
+                if (!member || !assigneeUser || assigneeUser.disabledAt !== null) {
                   return fail(400, "VALIDATION_ERROR", "error.validation");
                 }
               }
@@ -1317,19 +1480,15 @@ export function createDevFlowUseCases(
                 const targetTask =
                   ctx.lockedById?.get(targetId) ??
                   (await repos.tasks.findById(targetId, true));
-                if (!targetTask) {
+                if (!targetTask || targetTask.workspaceId !== project.workspaceId) {
                   return fail(404, "NOT_FOUND", "error.notFound");
                 }
                 const targetEff = await resolveTaskEffectiveProject(
                   repos,
                   targetTask,
                 );
-                if (
-                  !targetEff ||
-                  targetEff.project.id !== project.id ||
-                  targetTask.triageState === "merged"
-                ) {
-                  return fail(400, "VALIDATION_ERROR", "error.validation");
+                if (!targetEff || targetEff.project.id !== project.id) {
+                  return fail(404, "NOT_FOUND", "error.notFound");
                 }
                 const targetRole = await resolveActorProjectRole(
                   repos,
@@ -1350,6 +1509,9 @@ export function createDevFlowUseCases(
                 );
                 if (!targetReadAuthz.allowed) {
                   return fail(404, "NOT_FOUND", "error.notFound");
+                }
+                if (targetTask.triageState === "merged") {
+                  return fail(400, "VALIDATION_ERROR", "error.validation");
                 }
                 nextTriageState = "merged";
                 nextMergedInto = targetTask.id;
@@ -1596,35 +1758,12 @@ export function createDevFlowUseCases(
           scope === "workspace"
             ? await repos.projects.listByWorkspace(sourceProject.workspaceId)
             : [sourceProject];
-        const allowedProjects = new Map<ProjectId, ProjectRecord>();
-        for (const project of candidateProjects) {
-          if (project.deletedAt !== null) continue;
-          const projRole = await resolveActorProjectRole(
-            repos,
-            actor.userId,
-            project,
-          );
-          const pAuthz = await evaluateProjectAuthz(repos, actor, project, {
-            resourceType: "project",
-            resourceId: project.id,
-            resourceVersion: project.version,
-            action: "search",
-            legacyAllowed: canReadProject(projRole),
-            entryPoint: "search",
-          });
-          if (!pAuthz.allowed) continue;
-          const tAuthz = await evaluateProjectAuthz(repos, actor, project, {
-            resourceType: "task",
-            resourceId: project.id,
-            resourceVersion: project.version,
-            action: "search",
-            legacyAllowed: canReadProject(projRole),
-            entryPoint: "search",
-          });
-          if (tAuthz.allowed) {
-            allowedProjects.set(project.id, project);
-          }
-        }
+        const allowedProjects = await resolveSimilarTasksAllowedProjectsInTx(
+          repos,
+          actor,
+          sourceProject.workspaceId,
+          candidateProjects,
+        );
         if (allowedProjects.size === 0) {
           return {
             ok: true,
@@ -1747,35 +1886,12 @@ export function createDevFlowUseCases(
           scope === "workspace"
             ? await repos.projects.listByWorkspace(sourceProject.workspaceId)
             : [sourceProject];
-        const allowedProjects = new Map<ProjectId, ProjectRecord>();
-        for (const project of candidateProjects) {
-          if (project.deletedAt !== null) continue;
-          const projRole = await resolveActorProjectRole(
-            repos,
-            actor.userId,
-            project,
-          );
-          const pAuthz = await evaluateProjectAuthz(repos, actor, project, {
-            resourceType: "project",
-            resourceId: project.id,
-            resourceVersion: project.version,
-            action: "search",
-            legacyAllowed: canReadProject(projRole),
-            entryPoint: "search",
-          });
-          if (!pAuthz.allowed) continue;
-          const tAuthz = await evaluateProjectAuthz(repos, actor, project, {
-            resourceType: "task",
-            resourceId: project.id,
-            resourceVersion: project.version,
-            action: "search",
-            legacyAllowed: canReadProject(projRole),
-            entryPoint: "search",
-          });
-          if (tAuthz.allowed) {
-            allowedProjects.set(project.id, project);
-          }
-        }
+        const allowedProjects = await resolveSimilarTasksAllowedProjectsInTx(
+          repos,
+          actor,
+          sourceProject.workspaceId,
+          candidateProjects,
+        );
         if (allowedProjects.size === 0) {
           return {
             ok: true,
@@ -1931,46 +2047,7 @@ export function createDevFlowUseCases(
         }
       }
 
-      const precheck = await runRead(async (repos) => {
-        if (!isValidEntityId("prj", projectIdRaw)) {
-          return null;
-        }
-        const project = await repos.projects.findById(projectIdRaw as ProjectId);
-        if (!project) return null;
-        const existing = await repos.devFlow.findWebhookByProject(project.id);
-        return { project, hasExisting: existing !== null };
-      });
-      if (!precheck) {
-        return fail(404, "NOT_FOUND", "error.notFound");
-      }
-
-      let rawPlainSecretToReturn: string | undefined;
-      let secretEncrypted: string | undefined;
-      let secretHint: string | undefined;
-
-      if (typeof input.secret === "string") {
-        const cleaned = input.secret.trim();
-        secretEncrypted = await deps.secretCipher.encrypt(
-          cleaned,
-          githubWebhookSecretAad(
-            precheck.project.workspaceId,
-            precheck.project.id,
-          ),
-        );
-        secretHint = buildGithubSecretHint(cleaned);
-      } else if (!precheck.hasExisting || input.rotateSecret === true) {
-        rawPlainSecretToReturn = generateWebhookSecret();
-        secretEncrypted = await deps.secretCipher.encrypt(
-          rawPlainSecretToReturn,
-          githubWebhookSecretAad(
-            precheck.project.workspaceId,
-            precheck.project.id,
-          ),
-        );
-        secretHint = buildGithubSecretHint(rawPlainSecretToReturn);
-      }
-
-      return trackedUow.run(async (repos) => {
+      return runWorkTx(trackedUow, async (repos) => {
         const writable =
           await resolveWritableProjectInTx<ProjectGithubWebhookResponse>(
             repos,
@@ -2006,11 +2083,20 @@ export function createDevFlowUseCases(
           project.id,
           { forUpdate: true },
         );
-        if (!existingInTx && !secretEncrypted) {
+        let rawPlainSecretToReturn: string | undefined;
+        let secretEncrypted: string | undefined;
+        let secretHint: string | undefined;
+        const aad = githubWebhookSecretAad(project.workspaceId, project.id);
+
+        if (typeof input.secret === "string") {
+          const cleaned = input.secret.trim();
+          secretEncrypted = await deps.secretCipher!.encrypt(cleaned, aad);
+          secretHint = buildGithubSecretHint(cleaned);
+        } else if (!existingInTx || input.rotateSecret === true) {
           rawPlainSecretToReturn = generateWebhookSecret();
           secretEncrypted = await deps.secretCipher!.encrypt(
             rawPlainSecretToReturn,
-            githubWebhookSecretAad(project.workspaceId, project.id),
+            aad,
           );
           secretHint = buildGithubSecretHint(rawPlainSecretToReturn);
         }
@@ -2045,12 +2131,16 @@ export function createDevFlowUseCases(
           nowIso,
         });
         if (res.kind === "version_conflict") {
-          return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
-            currentVersion: existingInTx?.version,
-          });
+          throw new RollbackWorkResultError(
+            fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+              currentVersion: existingInTx?.version,
+            }),
+          );
         }
         if (res.kind === "secret_required") {
-          return fail(400, "VALIDATION_ERROR", "error.validation");
+          throw new RollbackWorkResultError(
+            fail(400, "VALIDATION_ERROR", "error.validation"),
+          );
         }
 
         await appendOutbox(repos, {
@@ -2375,18 +2465,35 @@ export function createDevFlowUseCases(
         clientId: `github-webhook:${preloaded.webhook.id}`,
       };
 
-      return trackedUow.run(async (repos) => {
+      return runWorkTx<GithubWebhookReceiveResponse>(trackedUow, async (repos) => {
+        // Strict lock order: `projects` BEFORE `project_github_webhooks`
+        // (matches upsert/deleteProjectGithubWebhook and deleteProjectStatus).
+        const project = await repos.projects.findByIdForUpdate(
+          preloaded.project.id,
+        );
+        if (!project || project.deletedAt !== null || project.archivedAt !== null) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
         const webhook = await repos.devFlow.findWebhookById(
           preloaded.webhook.id,
           { forUpdate: true },
         );
-        if (!webhook || !webhook.enabled) {
+        if (!webhook || !webhook.enabled || webhook.projectId !== project.id) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        const project = await repos.projects.findByIdForUpdate(webhook.projectId);
-        if (!project || project.deletedAt !== null || project.archivedAt !== null) {
-          return fail(404, "NOT_FOUND", "error.notFound");
+        if (webhook.secretEncrypted !== preloaded.webhook.secretEncrypted) {
+          return fail(401, "UNAUTHORIZED", "error.unauthorized");
         }
+
+        const prObj =
+          eventName === "pull_request" && isPlainObject(parsedBody.pull_request)
+            ? parsedBody.pull_request
+            : null;
+        const issueObj =
+          eventName === "issues" && isPlainObject(parsedBody.issue)
+            ? parsedBody.issue
+            : null;
+        const entityObj = prObj ?? issueObj;
 
         const nowIso = deps.clock.now().toISOString();
         const deliveryRecordId = deps.idGenerator.next("ghd");
@@ -2420,6 +2527,12 @@ export function createDevFlowUseCases(
           }
           if (existingDelivery.payloadSha256 !== payloadSha256) {
             return fail(409, "IDEMPOTENCY_CONFLICT", "error.idempotencyConflict");
+          }
+          if (
+            existingDelivery.outcome !== "processed" &&
+            existingDelivery.outcome !== "ignored"
+          ) {
+            return fail(409, "CONFLICT", "error.conflict");
           }
           return {
             ok: true,
@@ -2519,17 +2632,15 @@ export function createDevFlowUseCases(
           };
         }
 
-        const prObj =
-          eventName === "pull_request" && isPlainObject(parsedBody.pull_request)
-            ? parsedBody.pull_request
-            : null;
-        const issueObj =
-          eventName === "issues" && isPlainObject(parsedBody.issue)
-            ? parsedBody.issue
-            : null;
-        const entityObj = prObj ?? issueObj;
-        if (!entityObj || typeof entityObj.number !== "number" || entityObj.number < 1) {
-          return fail(400, "VALIDATION_ERROR", "error.validation");
+        if (
+          !entityObj ||
+          typeof entityObj.number !== "number" ||
+          !Number.isSafeInteger(entityObj.number) ||
+          entityObj.number < 1
+        ) {
+          throw new RollbackWorkResultError(
+            fail(400, "VALIDATION_ERROR", "error.validation"),
+          );
         }
 
         const ghNumber = Math.trunc(entityObj.number);

@@ -370,6 +370,12 @@ export function createPostgresDatabase(
             if (currentVersion >= 36) {
               schemaCapabilities.hasProjectLifecycleColumns = true;
             }
+            if (currentVersion >= 40) {
+              schemaCapabilities.hasCustomFieldTables = true;
+            }
+            if (currentVersion >= 41) {
+              schemaCapabilities.hasPortfolioTables = true;
+            }
             return {
               appliedVersions: newlyApplied,
               currentVersion,

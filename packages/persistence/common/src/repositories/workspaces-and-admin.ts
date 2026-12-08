@@ -1,4 +1,4 @@
-import { type KyselyRepoContext, runQuery, isMissingRelationError } from "./shared.js";
+import { type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, runQuery, isMissingRelationError } from "./shared.js";
 import { sql } from "kysely";
 import type {
   AuthIdentityRecord,
@@ -485,22 +485,22 @@ export function createWorkspacesAndAdminRepositories(ctx: KyselyRepoContext) {
     async findByIds(ids: readonly UserId[]): Promise<Map<UserId, UserRecord>> {
       const uniqueIds = Array.from(new Set(ids));
       const result = new Map<UserId, UserRecord>();
-      if (uniqueIds.length === 0) {
-        return result;
-      }
-      const rows = await runQuery(
-        () =>
-          executor
-            .selectFrom("users")
-            .selectAll()
-            .where("id", "in", uniqueIds)
-            .execute(),
-        mapError,
-        assertActive,
-      );
-      for (const row of rows) {
-        const record = toUserRecord(row);
-        result.set(record.id, record);
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .selectFrom("users")
+              .selectAll()
+              .where("id", "in", chunk)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          const record = toUserRecord(row);
+          result.set(record.id, record);
+        }
       }
       return result;
     },
@@ -842,6 +842,47 @@ export function createWorkspacesAndAdminRepositories(ctx: KyselyRepoContext) {
         assertActive,
       );
       return Number(deleted?.numDeletedRows ?? 0) > 0;
+    },
+
+    async deleteOooDelegationLinksByUser(
+      userId: UserId,
+      workspaceId?: WorkspaceId,
+    ): Promise<number> {
+      const deleted = await runQuery(
+        () => {
+          let query = executor
+            .deleteFrom("user_workspace_ooo_delegations")
+            .where("user_id", "=", userId);
+          if (workspaceId !== undefined) {
+            query = query.where("workspace_id", "=", workspaceId);
+          }
+          return query.executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return Number(deleted?.numDeletedRows ?? 0);
+    },
+
+    async deleteOooDelegationLinksByDelegationIds(
+      delegationIds: readonly ApprovalDelegationId[],
+    ): Promise<number> {
+      const uniqueIds = Array.from(new Set(delegationIds));
+      let totalDeleted = 0;
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const deleted = await runQuery(
+          () =>
+            executor
+              .deleteFrom("user_workspace_ooo_delegations")
+              .where("delegation_id", "in", chunk)
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+        totalDeleted += Number(deleted?.numDeletedRows ?? 0);
+      }
+      return totalDeleted;
     },
   };
 

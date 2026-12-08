@@ -1941,14 +1941,22 @@ export function createWorkflowApprovalUseCases(
                     mutated: false,
                   };
                 }
-                const hasDelegation =
-                  await repos.workflowApprovals.hasActiveDelegation({
+                const [hasDelegation, delegatorActive] = await Promise.all([
+                  repos.workflowApprovals.hasActiveDelegation({
                     workspaceId: input.workspaceId,
                     fromUserId: input.onBehalfOfUserId,
                     toUserId: input.actorUserId,
                     nowMs,
-                  });
-                if (!hasDelegation) {
+                  }),
+                  isUserActiveForOperation(
+                    repos,
+                    input.workspaceId,
+                    input.onBehalfOfUserId,
+                    linkedOperation,
+                    approval.taskId,
+                  ),
+                ]);
+                if (!hasDelegation || !delegatorActive) {
                   return {
                     result: {
                       status: "denied" as const,
@@ -2599,6 +2607,9 @@ export function createWorkflowApprovalUseCases(
           delegationId: delegation.id,
           revokedAtMs: nowMs,
         });
+        await repos.users.deleteOooDelegationLinksByDelegationIds?.([
+          delegation.id,
+        ]);
 
         await repos.outbox.append({
           id: deps.idGenerator.next("out"),

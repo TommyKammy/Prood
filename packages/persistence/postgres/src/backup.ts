@@ -443,47 +443,6 @@ function topologicalSortTables(
   return ordered;
 }
 
-function sortSelfReferencingRows(
-  rows: ReadonlyArray<Record<string, unknown>>,
-  idCol: string,
-  parentCol: string,
-): Array<Record<string, unknown>> {
-  const byId = new Map<string, Record<string, unknown>>();
-  for (const row of rows) {
-    const id = row[idCol];
-    if (typeof id === "string") {
-      byId.set(id, row);
-    }
-  }
-  const visited = new Set<string>();
-  const sorted: Array<Record<string, unknown>> = [];
-
-  function visit(row: Record<string, unknown>): void {
-    const id = row[idCol];
-    if (typeof id !== "string") {
-      sorted.push(row);
-      return;
-    }
-    if (visited.has(id)) {
-      return;
-    }
-    visited.add(id);
-    const parentId = row[parentCol];
-    if (typeof parentId === "string" && parentId !== id) {
-      const parent = byId.get(parentId);
-      if (parent) {
-        visit(parent);
-      }
-    }
-    sorted.push(row);
-  }
-
-  for (const row of rows) {
-    visit(row);
-  }
-  return sorted;
-}
-
 function serializeSnapshotValue(value: unknown): unknown {
   if (value instanceof Date) {
     return value.toISOString();
@@ -745,19 +704,45 @@ export async function importPostgresSchemaSnapshot(options: {
           continue;
         }
         const jsonCols = jsonColumnsByTable.get(table);
-        const orderedRows =
-          table === "tasks"
-            ? sortSelfReferencingRows(rawRows, "id", "parent_task_id")
-            : rawRows;
+        const deferredTaskRefs: Array<{
+          id: unknown;
+          parentTaskId: unknown;
+          triageMergedIntoTaskId: unknown;
+        }> = [];
 
-        for (const row of orderedRows) {
+        for (const row of rawRows) {
           const columns = Object.keys(row);
           if (columns.length === 0) {
             continue;
           }
+          const isTaskRow = table === "tasks";
+          const rawParentId = isTaskRow ? row["parent_task_id"] : undefined;
+          const rawMergedIntoId = isTaskRow
+            ? row["triage_merged_into_task_id"]
+            : undefined;
+          if (
+            isTaskRow &&
+            (rawParentId != null || rawMergedIntoId != null) &&
+            row["id"] !== undefined
+          ) {
+            deferredTaskRefs.push({
+              id: deserializeSnapshotValue(row["id"]),
+              parentTaskId: deserializeSnapshotValue(rawParentId ?? null),
+              triageMergedIntoTaskId: deserializeSnapshotValue(
+                rawMergedIntoId ?? null,
+              ),
+            });
+          }
+
           const colList = columns.map(quoteIdent).join(", ");
           const placeholders = columns.map((_, idx) => `$${idx + 1}`).join(", ");
           const values = columns.map((col) => {
+            if (
+              isTaskRow &&
+              (col === "parent_task_id" || col === "triage_merged_into_task_id")
+            ) {
+              return null;
+            }
             const val = deserializeSnapshotValue(row[col]);
             if (jsonCols?.has(col) && val !== null && val !== undefined) {
               return JSON.stringify(val);
@@ -771,6 +756,15 @@ export async function importPostgresSchemaSnapshot(options: {
             values,
           );
           rowCount += 1;
+        }
+
+        if (deferredTaskRefs.length > 0) {
+          for (const ref of deferredTaskRefs) {
+            await client.query(
+              `UPDATE ${quoteIdent(schema)}.${quoteIdent("tasks")} SET parent_task_id = $1, triage_merged_into_task_id = $2 WHERE id = $3`,
+              [ref.parentTaskId, ref.triageMergedIntoTaskId, ref.id],
+            );
+          }
         }
       }
 
