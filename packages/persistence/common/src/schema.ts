@@ -1051,6 +1051,9 @@ export interface ProodDatabase {
   task_recurrences: TaskRecurrenceTable;
   task_recurrence_runs: TaskRecurrenceRunTable;
   csv_export_jobs: CsvExportJobTable;
+  custom_field_definitions: CustomFieldDefinitionTable;
+  task_custom_field_values: TaskCustomFieldValueTable;
+  task_custom_field_multi_options: TaskCustomFieldMultiOptionTable;
 }
 
 export interface TaskRecurrenceTable {
@@ -1099,4 +1102,41 @@ export interface CsvExportJobTable {
   generated_at: string | null;
   downloaded_at: string | null;
   created_at: string;
+}
+
+export interface CustomFieldDefinitionTable {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  name: string;
+  description: string;
+  field_type: string;
+  required: number;
+  options_json: string;
+  position: number;
+  version: number;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskCustomFieldValueTable {
+  task_id: string;
+  field_id: string;
+  workspace_id: string;
+  project_id: string;
+  text_value: string | null;
+  number_value: number | null;
+  date_value: string | null;
+  user_value: string | null;
+  bool_value: number | null;
+  option_id: string | null;
+  multi_option_ids_json: string | null;
+  updated_at: string;
+}
+
+export interface TaskCustomFieldMultiOptionTable {
+  task_id: string;
+  field_id: string;
+  option_id: string;
 }

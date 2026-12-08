@@ -85,6 +85,7 @@ export function registerWorkRoutes(
     const asOfDate = c.req.queries("asOfDate");
     const completion = c.req.queries("completion");
     const includeSubtasks = c.req.queries("includeSubtasks");
+    const cf = c.req.queries("cf");
     const filter: RawTaskFilterInput = {
       ...(status !== undefined ? { status } : {}),
       ...(assignee !== undefined ? { assignee } : {}),
@@ -95,6 +96,7 @@ export function registerWorkRoutes(
       ...(asOfDate !== undefined ? { asOfDate } : {}),
       ...(completion !== undefined ? { completion } : {}),
       ...(includeSubtasks !== undefined ? { includeSubtasks } : {}),
+      ...(cf !== undefined ? { cf } : {}),
     };
     return Object.keys(filter).length > 0 ? filter : undefined;
   }
@@ -1806,6 +1808,191 @@ export function registerWorkRoutes(
         { workspaceId: ws.workspaceId },
       );
       return sendWorkResult(c, result, 201);
+    },
+  );
+
+  app.get(
+    "/api/v1/projects/:projectId/custom-fields",
+    requireSessionWithCore,
+    async (c) => {
+      const ws = parseWorkspaceQueryParam(c);
+      if (!ws.ok) return ws.response;
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) return actorResult.response;
+      const rawIncludeDeleted = c.req.query("includeDeleted");
+      const includeDeleted =
+        rawIncludeDeleted === "1" || rawIncludeDeleted === "true";
+      const result = await workUseCases!.listCustomFields({
+        actor: actorResult.actor,
+        workspaceId: ws.workspaceId,
+        projectId: c.req.param("projectId"),
+        includeDeleted,
+      });
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/projects/:projectId/custom-fields",
+    requireSessionWithCore,
+    async (c) => {
+      const ws = parseWorkspaceQueryParam(c);
+      if (!ws.ok) return ws.response;
+      const body = await parseJsonBody<Record<string, unknown>>(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) return actorResult.response;
+      const result = await workUseCases!.createCustomField({
+        actor: actorResult.actor,
+        workspaceId: ws.workspaceId,
+        projectId: c.req.param("projectId"),
+        input: body,
+      });
+      return sendWorkResult(c, result, 201);
+    },
+  );
+
+  app.put(
+    "/api/v1/projects/:projectId/custom-fields/reorder",
+    requireSessionWithCore,
+    async (c) => {
+      const ws = parseWorkspaceQueryParam(c);
+      if (!ws.ok) return ws.response;
+      const body = await parseJsonBody<Record<string, unknown>>(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) return actorResult.response;
+      const result = await workUseCases!.reorderCustomFields({
+        actor: actorResult.actor,
+        workspaceId: ws.workspaceId,
+        projectId: c.req.param("projectId"),
+        input: body,
+      });
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.patch(
+    "/api/v1/projects/:projectId/custom-fields/:fieldId",
+    requireSessionWithCore,
+    async (c) => {
+      const ws = parseWorkspaceQueryParam(c);
+      if (!ws.ok) return ws.response;
+      const body = await parseJsonBody<Record<string, unknown>>(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) return actorResult.response;
+      const result = await workUseCases!.updateCustomField({
+        actor: actorResult.actor,
+        workspaceId: ws.workspaceId,
+        projectId: c.req.param("projectId"),
+        fieldId: c.req.param("fieldId"),
+        input: body,
+      });
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.delete(
+    "/api/v1/projects/:projectId/custom-fields/:fieldId",
+    requireSessionWithCore,
+    async (c) => {
+      const ws = parseWorkspaceQueryParam(c);
+      if (!ws.ok) return ws.response;
+      const body = await parseOptionalJsonBody<{ expectedVersion?: unknown }>(c);
+      if (body === null) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const rawQueryVersion = c.req.query("expectedVersion");
+      let expectedVersion: number | undefined;
+      if (body?.expectedVersion !== undefined) {
+        if (
+          typeof body.expectedVersion !== "number" ||
+          !Number.isInteger(body.expectedVersion) ||
+          body.expectedVersion < 1
+        ) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        expectedVersion = body.expectedVersion;
+      } else if (rawQueryVersion !== undefined) {
+        const parsed = Number(rawQueryVersion);
+        if (!Number.isInteger(parsed) || parsed < 1) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        expectedVersion = parsed;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) return actorResult.response;
+      const result = await workUseCases!.deleteCustomField({
+        actor: actorResult.actor,
+        workspaceId: ws.workspaceId,
+        projectId: c.req.param("projectId"),
+        fieldId: c.req.param("fieldId"),
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+      });
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/projects/:projectId/custom-fields/:fieldId/restore",
+    requireSessionWithCore,
+    async (c) => {
+      const ws = parseWorkspaceQueryParam(c);
+      if (!ws.ok) return ws.response;
+      const body = await parseOptionalJsonBody<{ expectedVersion?: unknown }>(c);
+      if (body === null) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      let expectedVersion: number | undefined;
+      if (body?.expectedVersion !== undefined) {
+        if (
+          typeof body.expectedVersion !== "number" ||
+          !Number.isInteger(body.expectedVersion) ||
+          body.expectedVersion < 1
+        ) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        expectedVersion = body.expectedVersion;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) return actorResult.response;
+      const result = await workUseCases!.restoreCustomField({
+        actor: actorResult.actor,
+        workspaceId: ws.workspaceId,
+        projectId: c.req.param("projectId"),
+        fieldId: c.req.param("fieldId"),
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+      });
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.put(
+    "/api/v1/tasks/:taskId/custom-fields",
+    requireSessionWithCore,
+    async (c) => {
+      const ws = parseWorkspaceQueryParam(c);
+      if (!ws.ok) return ws.response;
+      const body = await parseJsonBody<Record<string, unknown>>(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) return actorResult.response;
+      const result = await workUseCases!.setTaskCustomFieldValues({
+        actor: actorResult.actor,
+        workspaceId: ws.workspaceId,
+        taskId: c.req.param("taskId"),
+        input: body,
+      });
+      return sendWorkResult(c, result);
     },
   );
 }

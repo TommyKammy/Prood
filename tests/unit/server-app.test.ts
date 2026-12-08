@@ -738,6 +738,26 @@ describe("@prood/server Web-Standard app", () => {
             consumeForDelivery: async () => null,
             purgeExpiredBefore: async () => 0,
           },
+          customFields: {
+            listDefinitionsByProject: async () => [],
+            findDefinitionById: async () => null,
+            countActiveDefinitionsByProject: async () => 0,
+            maxPositionByProject: async () => -1,
+            createDefinition: async () => {
+              throw new Error("not implemented");
+            },
+            updateDefinition: async () => ({ kind: "not_found" }),
+            softDeleteDefinition: async () => ({ kind: "not_found" }),
+            restoreDefinition: async () => ({ kind: "not_found" }),
+            reorderDefinitions: async () => [],
+            listValuesByTaskIds: async () => [],
+            upsertTaskFieldValue: async () => {
+              throw new Error("not implemented");
+            },
+            deleteTaskFieldValue: async () => undefined,
+            deleteAllValuesForTask: async () => undefined,
+            deleteOptionValuesForRemovedOptions: async () => undefined,
+          },
         }),
     };
 

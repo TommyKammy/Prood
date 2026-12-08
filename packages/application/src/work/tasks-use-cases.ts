@@ -49,6 +49,7 @@ import type {
   TransactionRepositories,
 } from "../persistence.js";
 import {
+  hydrateTasksCustomFieldsInTx,
   MAX_PARENT_HOPS,
   resolveActorProjectRole,
   resolveAssigneeDisplayNames,
@@ -57,6 +58,10 @@ import {
   toTaskDto,
 } from "../work-helpers.js";
 import type { Delivery } from "../automation.js";
+import {
+  applyTaskCustomFieldsInTx,
+  resolveCustomFieldFiltersInTx,
+} from "./custom-fields-use-cases.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
 import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
 import type { TriggerTaskRecurrenceOnCompleteFn } from "./recurrence-use-cases.js";
@@ -89,6 +94,7 @@ interface ValidatedCreateTaskInput {
   readonly dueOn: string | null | undefined;
   readonly taskKind: CreateTaskRequest["taskKind"];
   readonly progress: number | undefined;
+  readonly customFields: CreateTaskRequest["customFields"];
   readonly idempotencyKey: string | null;
 }
 
@@ -101,7 +107,11 @@ export type CreateTaskInTxFn = (
   actor: AuditActorContext,
   target: CreateTaskTarget,
   input: CreateTaskRequest,
-  options?: { didRebalance?: boolean; automationCause?: Delivery },
+  options?: {
+    didRebalance?: boolean;
+    automationCause?: Delivery;
+    skipRequiredCustomFields?: boolean;
+  },
 ) => Promise<WorkUseCaseResult<TaskResponse>>;
 
 export function createTaskUseCases(
@@ -338,17 +348,25 @@ export function createTaskUseCases(
       cursor = { updatedAt: last.updatedAt, id: last.id };
     }
 
-    const [issueKeysByTaskId, assigneeNames] = await Promise.all([
-      repos.issueKeys.findByTaskIds(selected.map((s) => s.task.id)),
-      resolveAssigneeDisplayNames(
-        repos,
-        selected.map((s) => s.task),
-      ),
-    ]);
-    const approvalStatuses = await repos.taskApprovals.latestStatusByTaskIds(
-      workspaceId,
-      selected.map((s) => s.task.id),
-    );
+    const [issueKeysByTaskId, assigneeNames, approvalStatuses, customFieldsByTaskId] =
+      await Promise.all([
+        repos.issueKeys.findByTaskIds(selected.map((s) => s.task.id)),
+        resolveAssigneeDisplayNames(
+          repos,
+          selected.map((s) => s.task),
+        ),
+        repos.taskApprovals.latestStatusByTaskIds(
+          workspaceId,
+          selected.map((s) => s.task.id),
+        ),
+        hydrateTasksCustomFieldsInTx(
+          repos,
+          selected.map((s) => ({
+            id: s.task.id,
+            effectiveProjectId: s.effectiveProjectId,
+          })),
+        ),
+      ]);
 
     return {
       ok: true,
@@ -363,6 +381,7 @@ export function createTaskUseCases(
             ? (assigneeNames.get(entry.task.assigneeId) ?? null)
             : undefined,
           approvalStatuses.get(entry.task.id),
+          customFieldsByTaskId.get(entry.task.id),
         ),
       })),
     };
@@ -471,6 +490,12 @@ export function createTaskUseCases(
         return { ok: false, failure: fail(400, "VALIDATION_ERROR", "error.validation") };
       }
     }
+    if (
+      input.customFields !== undefined &&
+      !isPlainObject(input.customFields)
+    ) {
+      return { ok: false, failure: fail(400, "VALIDATION_ERROR", "error.validation") };
+    }
 
     return {
       ok: true,
@@ -491,6 +516,7 @@ export function createTaskUseCases(
         dueOn: input.dueOn,
         taskKind: input.taskKind,
         progress: input.progress,
+        customFields: input.customFields,
         idempotencyKey,
       },
     };
@@ -503,6 +529,7 @@ export function createTaskUseCases(
     validated: ValidatedCreateTaskInput,
     didRebalance: boolean,
     automationCause?: Delivery,
+    skipRequiredCustomFields = false,
   ): Promise<WorkUseCaseResult<TaskResponse>> {
     const {
       title,
@@ -517,6 +544,7 @@ export function createTaskUseCases(
       dueOn,
       taskKind,
       progress,
+      customFields,
       idempotencyKey,
     } = validated;
     const input = {
@@ -774,6 +802,7 @@ export function createTaskUseCases(
             ...(input.progress !== undefined
               ? { progress: input.progress }
               : {}),
+            ...(customFields !== undefined ? { customFields } : {}),
           })
         : null;
 
@@ -859,18 +888,26 @@ export function createTaskUseCases(
           return fail(404, "NOT_FOUND", "error.notFound");
         }
 
-        const [liveIssueKey, liveActiveNamespace, assigneeNames, approvalStatuses] =
-          await Promise.all([
-            repos.issueKeys.findByTaskId(liveCtx.task.id),
-            repos.issueKeys.findNamespaceByProjectId(
-              liveCtx.effectiveProject.id,
-            ),
-            resolveAssigneeDisplayNames(repos, [liveCtx.task]),
-            repos.taskApprovals.latestStatusByTaskIds(
-              liveCtx.task.workspaceId,
-              [liveCtx.task.id],
-            ),
-          ]);
+        const [
+          liveIssueKey,
+          liveActiveNamespace,
+          assigneeNames,
+          approvalStatuses,
+          customFieldsByTaskId,
+        ] = await Promise.all([
+          repos.issueKeys.findByTaskId(liveCtx.task.id),
+          repos.issueKeys.findNamespaceByProjectId(liveCtx.effectiveProject.id),
+          resolveAssigneeDisplayNames(repos, [liveCtx.task]),
+          repos.taskApprovals.latestStatusByTaskIds(liveCtx.task.workspaceId, [
+            liveCtx.task.id,
+          ]),
+          hydrateTasksCustomFieldsInTx(repos, [
+            {
+              id: liveCtx.task.id,
+              effectiveProjectId: liveCtx.effectiveProject.id,
+            },
+          ]),
+        ]);
         return {
           ok: true,
           data: {
@@ -884,6 +921,7 @@ export function createTaskUseCases(
                 ? (assigneeNames.get(liveCtx.task.assigneeId) ?? null)
                 : undefined,
               approvalStatuses.get(liveCtx.task.id),
+              customFieldsByTaskId.get(liveCtx.task.id),
             ),
             idempotentReplay: true,
           },
@@ -991,6 +1029,19 @@ export function createTaskUseCases(
       ...(automationCause ? { automationCause } : {}),
     });
 
+    const cfApplied = await applyTaskCustomFieldsInTx(repos, {
+      workspaceId: effectiveProject.workspaceId,
+      projectId: effectiveProject.id,
+      taskId: task.id,
+      values: customFields,
+      enforceAllRequired:
+        automationCause === undefined && !skipRequiredCustomFields,
+      nowIso: task.createdAt,
+    });
+    if (!cfApplied.ok) {
+      throw new RollbackWorkResultError(cfApplied.failure);
+    }
+
     if (assigneeId && assigneeId !== actor.userId) {
       await enqueueEmailNotificationInTx(repos, deps, {
         workspaceId: effectiveProject.workspaceId,
@@ -1003,13 +1054,20 @@ export function createTaskUseCases(
       });
     }
 
-    const assigneeNames = await resolveAssigneeDisplayNames(repos, [task]);
+    const [assigneeNames, customFieldsByTaskId] = await Promise.all([
+      resolveAssigneeDisplayNames(repos, [task]),
+      hydrateTasksCustomFieldsInTx(repos, [
+        { id: task.id, effectiveProjectId: effectiveProject.id },
+      ]),
+    ]);
     const taskDto = toTaskDto(
       task,
       effectiveProject.id,
       issueKey,
       true,
       task.assigneeId ? (assigneeNames.get(task.assigneeId) ?? null) : undefined,
+      undefined,
+      customFieldsByTaskId.get(task.id),
     );
     const responsePayload: TaskResponse = {
       contractVersion: CONTRACT_VERSION,
@@ -1052,7 +1110,11 @@ export function createTaskUseCases(
     actor: AuditActorContext,
     target: CreateTaskTarget,
     input: CreateTaskRequest,
-    options?: { didRebalance?: boolean; automationCause?: Delivery },
+    options?: {
+      didRebalance?: boolean;
+      automationCause?: Delivery;
+      skipRequiredCustomFields?: boolean;
+    },
   ): Promise<WorkUseCaseResult<TaskResponse>> {
     const validated = validateCreateTaskInput(
       actor,
@@ -1069,6 +1131,7 @@ export function createTaskUseCases(
       validated.value,
       options?.didRebalance ?? false,
       options?.automationCause,
+      options?.skipRequiredCustomFields ?? false,
     );
   }
 
@@ -1090,6 +1153,9 @@ export function createTaskUseCases(
           executeCreateTaskInTx(repos, actor, target, validated.value, didRebalance),
         );
       } catch (error) {
+        if (error instanceof RollbackWorkResultError) {
+          return error.result as WorkUseCaseResult<TaskResponse>;
+        }
         if (error instanceof IdempotencyRaceRollbackError) {
           continue;
         }
@@ -1123,25 +1189,50 @@ export function createTaskUseCases(
       return fail(400, "VALIDATION_ERROR", "error.validation");
     }
 
+    const cfFilterResult = await resolveCustomFieldFiltersInTx(repos, {
+      workspaceId: project.workspaceId,
+      scopedProjectId: project.id,
+      rawCf: rawFilter.cf,
+    });
+    if (!cfFilterResult.ok) {
+      return cfFilterResult.failure;
+    }
+
+    const filterWithCustomFields =
+      cfFilterResult.resolved.length > 0
+        ? { ...resolvedFilter.filter, customFields: cfFilterResult.resolved }
+        : resolvedFilter.filter;
+
     const filteredTasks = await repos.tasks.listFilteredByProject(
       project.id,
-      resolvedFilter.filter,
+      filterWithCustomFields,
     );
     const activeNamespace = await repos.issueKeys.findNamespaceByProjectId(
       project.id,
     );
     const showKeys = activeNamespace !== null;
-    const issueKeysByTaskId = showKeys
-      ? await repos.issueKeys.findByTaskIds(filteredTasks.map((t) => t.id))
-      : new Map<TaskPublicId, TaskIssueKeyView>();
-    const assigneeNames = await resolveAssigneeDisplayNames(
-      repos,
-      filteredTasks,
-    );
-    const approvalStatuses = await repos.taskApprovals.latestStatusByTaskIds(
-      project.workspaceId,
-      filteredTasks.map((task) => task.id),
-    );
+    const [
+      issueKeysByTaskId,
+      assigneeNames,
+      approvalStatuses,
+      customFieldsByTaskId,
+    ] = await Promise.all([
+      showKeys
+        ? repos.issueKeys.findByTaskIds(filteredTasks.map((t) => t.id))
+        : Promise.resolve(new Map<TaskPublicId, TaskIssueKeyView>()),
+      resolveAssigneeDisplayNames(repos, filteredTasks),
+      repos.taskApprovals.latestStatusByTaskIds(
+        project.workspaceId,
+        filteredTasks.map((task) => task.id),
+      ),
+      hydrateTasksCustomFieldsInTx(
+        repos,
+        filteredTasks.map((task) => ({
+          id: task.id,
+          effectiveProjectId: project.id,
+        })),
+      ),
+    ]);
 
     return {
       ok: true,
@@ -1157,9 +1248,10 @@ export function createTaskUseCases(
               ? (assigneeNames.get(t.assigneeId) ?? null)
               : undefined,
             approvalStatuses.get(t.id),
+            customFieldsByTaskId.get(t.id),
           ),
         ),
-        filter: toAppliedTaskFilterDto(resolvedFilter.filter),
+        filter: toAppliedTaskFilterDto(filterWithCustomFields),
       },
     };
   }
@@ -1264,15 +1356,23 @@ export function createTaskUseCases(
           return fail(404, "NOT_FOUND", "error.notFound");
         }
 
-        const [issueKey, activeNamespace, assigneeNames] = await Promise.all([
+        const [
+          issueKey,
+          activeNamespace,
+          assigneeNames,
+          approvalStatuses,
+          customFieldsByTaskId,
+        ] = await Promise.all([
           repos.issueKeys.findByTaskId(task.id),
           repos.issueKeys.findNamespaceByProjectId(effectiveProject.id),
           resolveAssigneeDisplayNames(repos, [task]),
+          repos.taskApprovals.latestStatusByTaskIds(task.workspaceId, [
+            task.id,
+          ]),
+          hydrateTasksCustomFieldsInTx(repos, [
+            { id: task.id, effectiveProjectId: effectiveProject.id },
+          ]),
         ]);
-        const approvalStatuses = await repos.taskApprovals.latestStatusByTaskIds(
-          task.workspaceId,
-          [task.id],
-        );
 
         return {
           ok: true,
@@ -1283,8 +1383,11 @@ export function createTaskUseCases(
               effectiveProject.id,
               issueKey,
               activeNamespace !== null,
-              task.assigneeId ? (assigneeNames.get(task.assigneeId) ?? null) : undefined,
+              task.assigneeId
+                ? (assigneeNames.get(task.assigneeId) ?? null)
+                : undefined,
               approvalStatuses.get(task.id),
+              customFieldsByTaskId.get(task.id),
             ),
           },
         };
@@ -1410,6 +1513,12 @@ export function createTaskUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       if ("id" in patch && patch.id !== undefined) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (
+        patch.customFields !== undefined &&
+        !isPlainObject(patch.customFields)
+      ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       if (patch.expectedVersion !== undefined) {
@@ -1961,6 +2070,12 @@ export function createTaskUseCases(
             targetProject.id,
             nowIso,
           );
+          for (const movedTaskId of [
+            updated.id,
+            ...movingInheritedDescendants.map((d) => d.id),
+          ]) {
+            await repos.customFields.deleteAllValuesForTask(movedTaskId);
+          }
         } else if (
           resolvedSectionId !== undefined &&
           updated.sectionId !== existing.sectionId
@@ -1974,6 +2089,20 @@ export function createTaskUseCases(
               nowIso,
               resolvedCtx.lockedById!,
             );
+        }
+
+        if (patch.customFields !== undefined) {
+          const cfApplied = await applyTaskCustomFieldsInTx(repos, {
+            workspaceId: targetProject.workspaceId,
+            projectId: targetProject.id,
+            taskId: updated.id,
+            values: patch.customFields,
+            enforceAllRequired: false,
+            nowIso,
+          });
+          if (!cfApplied.ok) {
+            throw new RollbackWorkResultError(cfApplied.failure);
+          }
         }
 
         const updateOutboxEvent = await appendOutbox(repos, {
@@ -2089,15 +2218,23 @@ export function createTaskUseCases(
           }
         }
 
-        const [issueKey, activeNamespace, assigneeNames, approvalStatuses] =
-          await Promise.all([
-            repos.issueKeys.findByTaskId(updated.id),
-            repos.issueKeys.findNamespaceByProjectId(targetProject.id),
-            resolveAssigneeDisplayNames(repos, [updated]),
-            repos.taskApprovals.latestStatusByTaskIds(updated.workspaceId, [
-              updated.id,
-            ]),
-          ]);
+        const [
+          issueKey,
+          activeNamespace,
+          assigneeNames,
+          approvalStatuses,
+          customFieldsByTaskId,
+        ] = await Promise.all([
+          repos.issueKeys.findByTaskId(updated.id),
+          repos.issueKeys.findNamespaceByProjectId(targetProject.id),
+          resolveAssigneeDisplayNames(repos, [updated]),
+          repos.taskApprovals.latestStatusByTaskIds(updated.workspaceId, [
+            updated.id,
+          ]),
+          hydrateTasksCustomFieldsInTx(repos, [
+            { id: updated.id, effectiveProjectId: targetProject.id },
+          ]),
+        ]);
 
         return {
           ok: true,
@@ -2112,6 +2249,7 @@ export function createTaskUseCases(
                 ? (assigneeNames.get(updated.assigneeId) ?? null)
                 : undefined,
               approvalStatuses.get(updated.id),
+              customFieldsByTaskId.get(updated.id),
             ),
             ...(nextRecurringTask !== null ? { nextRecurringTask } : {}),
           },
@@ -2746,7 +2884,12 @@ export function createTaskUseCases(
           });
         }
 
-        const assigneeNames = await resolveAssigneeDisplayNames(repos, [task]);
+        const [assigneeNames, customFieldsByTaskId] = await Promise.all([
+          resolveAssigneeDisplayNames(repos, [task]),
+          hydrateTasksCustomFieldsInTx(repos, [
+            { id: task.id, effectiveProjectId: targetProject.id },
+          ]),
+        ]);
         return {
           ok: true,
           data: {
@@ -2757,6 +2900,8 @@ export function createTaskUseCases(
               issueKey,
               true,
               task.assigneeId ? (assigneeNames.get(task.assigneeId) ?? null) : undefined,
+              undefined,
+              customFieldsByTaskId.get(task.id),
             ),
           },
         };
@@ -3382,16 +3527,24 @@ export function createTaskUseCases(
               sectionId: updatedTask.sectionId,
             });
 
-            const [issueKey, activeNamespace, assigneeNames, approvalStatuses] =
-              await Promise.all([
-                repos.issueKeys.findByTaskId(updatedTask.id),
-                repos.issueKeys.findNamespaceByProjectId(effectiveProject.id),
-                resolveAssigneeDisplayNames(repos, [updatedTask]),
-                repos.taskApprovals.latestStatusByTaskIds(
-                  updatedTask.workspaceId,
-                  [updatedTask.id],
-                ),
-              ]);
+            const [
+              issueKey,
+              activeNamespace,
+              assigneeNames,
+              approvalStatuses,
+              customFieldsByTaskId,
+            ] = await Promise.all([
+              repos.issueKeys.findByTaskId(updatedTask.id),
+              repos.issueKeys.findNamespaceByProjectId(effectiveProject.id),
+              resolveAssigneeDisplayNames(repos, [updatedTask]),
+              repos.taskApprovals.latestStatusByTaskIds(
+                updatedTask.workspaceId,
+                [updatedTask.id],
+              ),
+              hydrateTasksCustomFieldsInTx(repos, [
+                { id: updatedTask.id, effectiveProjectId: effectiveProject.id },
+              ]),
+            ]);
 
             return {
               ok: true,
@@ -3406,6 +3559,7 @@ export function createTaskUseCases(
                     ? (assigneeNames.get(updatedTask.assigneeId) ?? null)
                     : undefined,
                   approvalStatuses.get(updatedTask.id),
+                  customFieldsByTaskId.get(updatedTask.id),
                 ),
               },
             };

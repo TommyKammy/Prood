@@ -81,6 +81,7 @@ import type {
   TransactionRepositories,
 } from "../persistence.js";
 import {
+  hydrateTasksCustomFieldsInTx,
   resolveActorProjectRole,
   resolveAssigneeDisplayNames,
   resolveTaskEffectiveProject,
@@ -925,16 +926,28 @@ export function createCollaborationUseCases(
     const projectIds = Array.from(
       new Set(entries.map((entry) => entry.project.id)),
     );
-    const [issueKeys, namespaces, assigneeNames, approvalStatuses] =
-      await Promise.all([
-        repos.issueKeys.findByTaskIds(taskIds),
-        repos.issueKeys.findNamespacesByProjectIds(projectIds),
-        resolveAssigneeDisplayNames(
-          repos,
-          entries.map((entry) => entry.task),
-        ),
-        repos.taskApprovals.latestStatusByTaskIds(workspaceId, taskIds),
-      ]);
+    const [
+      issueKeys,
+      namespaces,
+      assigneeNames,
+      approvalStatuses,
+      customFieldsByTaskId,
+    ] = await Promise.all([
+      repos.issueKeys.findByTaskIds(taskIds),
+      repos.issueKeys.findNamespacesByProjectIds(projectIds),
+      resolveAssigneeDisplayNames(
+        repos,
+        entries.map((entry) => entry.task),
+      ),
+      repos.taskApprovals.latestStatusByTaskIds(workspaceId, taskIds),
+      hydrateTasksCustomFieldsInTx(
+        repos,
+        entries.map((entry) => ({
+          id: entry.task.id,
+          effectiveProjectId: entry.project.id,
+        })),
+      ),
+    ]);
     const namespaceByProject = new Map<ProjectId, boolean>();
     for (const namespace of namespaces) {
       if (namespace.projectId) {
@@ -951,6 +964,7 @@ export function createCollaborationUseCases(
           ? (assigneeNames.get(entry.task.assigneeId) ?? null)
           : undefined,
         approvalStatuses.get(entry.task.id),
+        customFieldsByTaskId.get(entry.task.id),
       ),
     );
   }

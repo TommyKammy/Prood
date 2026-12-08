@@ -13,6 +13,7 @@ import type {
   KyselySchemaCapabilities,
 } from "./repositories/shared.js";
 export type { KyselySchemaCapabilities };
+import { createCustomFieldRepositories } from "./repositories/custom-fields.js";
 import { createTaskRepositories } from "./repositories/tasks.js";
 import { createTemplateRepositories } from "./repositories/templates.js";
 import { createWorkspacesAndAdminRepositories } from "./repositories/workspaces-and-admin.js";
@@ -83,6 +84,7 @@ export function createKyselyRepositories(
 
   const { taskTemplates, projectTemplates } = createTemplateRepositories(ctx);
   const { taskRecurrences, csvExportJobs } = createRecurrenceCsvRepositories(ctx);
+  const { customFields } = createCustomFieldRepositories(ctx);
 
   return {
     automation,
@@ -94,6 +96,7 @@ export function createKyselyRepositories(
     projectTemplates,
     taskRecurrences,
     csvExportJobs,
+    customFields,
     driver,
     workspaces,
     workspaceSettings,

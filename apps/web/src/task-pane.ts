@@ -1,4 +1,5 @@
 import type {
+  CustomFieldValueDto,
   ProjectDto,
   RealtimeChangeEventDto,
   TaskDto,
@@ -32,6 +33,7 @@ import { TaskPaneAttachmentsSection } from "./task-pane/attachments-section.js";
 import { TaskPaneCommentsSection } from "./task-pane/comments-section.js";
 import { TaskPaneDependenciesSection } from "./task-pane/dependencies-section.js";
 import { TaskPaneDueChangeSection } from "./task-pane/due-change-section.js";
+import { TaskPaneCustomFieldsSection } from "./task-pane/custom-fields-section.js";
 import { TaskPaneRecurrenceSection } from "./task-pane/recurrence-section.js";
 import { TaskPaneSubtasksSection } from "./task-pane/subtasks-section.js";
 import type {
@@ -69,6 +71,31 @@ function isNewerTaskSnapshot(candidate: TaskDto, current: TaskDto): boolean {
   );
 }
 
+function areTaskCustomFieldsEqual(
+  a?: Record<string, CustomFieldValueDto>,
+  b?: Record<string, CustomFieldValueDto>,
+): boolean {
+  const keysA = a ? Object.keys(a) : [];
+  const keysB = b ? Object.keys(b) : [];
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!b || !Object.prototype.hasOwnProperty.call(b, key)) return false;
+    const va = a![key];
+    const vb = b[key];
+    if (Array.isArray(va) || Array.isArray(vb)) {
+      if (!Array.isArray(va) || !Array.isArray(vb) || va.length !== vb.length) {
+        return false;
+      }
+      for (let i = 0; i < va.length; i += 1) {
+        if (va[i] !== vb[i]) return false;
+      }
+    } else if (va !== vb) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Applies a realtime task event to pane state. Clean panes accept the latest
  * task and version; dirty panes keep both the draft and `baseVersion` intact
@@ -86,11 +113,19 @@ export function applyTaskPaneRealtimeState(
   if (
     event.eventType !== "task.updated" &&
     event.eventType !== "task.started" &&
-    event.eventType !== "task.moved"
+    event.eventType !== "task.moved" &&
+    event.eventType !== "task.custom_fields.updated"
   ) {
     return state;
   }
   if (state.isDirty) {
+    if (
+      event.task &&
+      event.task.id === taskId &&
+      event.task.version <= state.baseVersion
+    ) {
+      return state;
+    }
     return state.remoteUpdate ? state : { ...state, remoteUpdate: true };
   }
   if (!event.task || event.task.id !== taskId) return state;
@@ -138,6 +173,7 @@ export class TaskPaneController {
   private draftDirty = false;
   private editSeq = 0;
   private syncSeq = 0;
+  private customFieldsSyncSeq = 0;
   private remoteUpdate = false;
   private deleted = false;
   private conflictVersion: number | null = null;
@@ -161,6 +197,7 @@ export class TaskPaneController {
   private readonly commentsSection: TaskPaneCommentsSection;
   private readonly approvalsSection: TaskPaneApprovalsSection;
   private readonly dueChangeSection: TaskPaneDueChangeSection;
+  private readonly customFieldsSection: TaskPaneCustomFieldsSection;
   private readonly recurrenceSection: TaskPaneRecurrenceSection;
   private readonly subtasksSection: TaskPaneSubtasksSection;
 
@@ -196,12 +233,49 @@ export class TaskPaneController {
       renderBanners: () => this.renderBanners(),
       refreshTimeline: () => this.commentsSection.refresh(),
       syncFromServer: () => this.syncFromServer(),
+      applyCustomFieldsSaved: (
+        submittedTaskVersion,
+        nextTaskVersion,
+        customFields,
+      ) => {
+        if (this.destroyed || this.deleted || !this.state) return;
+        const nextTask: TaskDto = {
+          ...this.state.task,
+          version: nextTaskVersion,
+          customFields,
+        };
+        this.recordObservedTask(nextTask);
+        if (this.draftDirty) {
+          if (this.state.baseVersion === submittedTaskVersion) {
+            this.state = {
+              ...this.state,
+              baseVersion: nextTaskVersion,
+              task: nextTask,
+            };
+          } else {
+            this.state = {
+              ...this.state,
+              task: {
+                ...this.state.task,
+                customFields,
+              },
+            };
+          }
+          return;
+        }
+        this.state = {
+          ...this.state,
+          baseVersion: nextTaskVersion,
+          task: nextTask,
+        };
+      },
     };
     this.dependenciesSection = new TaskPaneDependenciesSection(host);
     this.attachmentsSection = new TaskPaneAttachmentsSection(host);
     this.commentsSection = new TaskPaneCommentsSection(host);
     this.approvalsSection = new TaskPaneApprovalsSection(host);
     this.dueChangeSection = new TaskPaneDueChangeSection(host);
+    this.customFieldsSection = new TaskPaneCustomFieldsSection(host);
     this.recurrenceSection = new TaskPaneRecurrenceSection(host);
     this.subtasksSection = new TaskPaneSubtasksSection(host);
 
@@ -225,6 +299,7 @@ export class TaskPaneController {
       this.subtasksSection.hasUnsavedChanges() ||
       this.commentsSection.hasUnsavedChanges() ||
       this.approvalsSection.hasUnsavedChanges() ||
+      this.customFieldsSection.hasUnsavedChanges() ||
       this.recurrenceSection.hasUnsavedChanges()
     );
   }
@@ -244,6 +319,24 @@ export class TaskPaneController {
       cursor = byId.get(cursor)?.parentTaskId ?? null;
     }
     return false;
+  }
+
+  private async refreshCustomFieldsFromServer(): Promise<void> {
+    if (this.destroyed || this.deleted || !this.state) return;
+    const seq = ++this.customFieldsSyncSeq;
+    const res = await getTask(this.opts.taskId);
+    if (
+      this.destroyed ||
+      this.deleted ||
+      !this.state ||
+      seq !== this.customFieldsSyncSeq
+    ) {
+      return;
+    }
+    if (res.ok) {
+      this.applyReconciledTask(res.data.task);
+    }
+    await this.customFieldsSection.load(true);
   }
 
   /** Reconciles an open pane from a fresh server fetch (e.g. after SSE resync). */
@@ -269,6 +362,7 @@ export class TaskPaneController {
     }
     if (!this.destroyed && !this.deleted) {
       this.refreshSections(true);
+      void this.customFieldsSection.load(true);
       void this.recurrenceSection.load();
       void this.dependenciesSection.load();
       void this.approvalsSection.load();
@@ -331,6 +425,22 @@ export class TaskPaneController {
     this.recordObservedTask(latest);
     if (this.draftDirty) {
       if (
+        latest.version === this.state.baseVersion &&
+        latest.updatedAt === this.state.task.updatedAt &&
+        latest.effectiveProjectId === this.project.id &&
+        !areTaskCustomFieldsEqual(latest.customFields, this.state.task.customFields)
+      ) {
+        this.state = {
+          ...this.state,
+          task: {
+            ...this.state.task,
+            customFields: latest.customFields,
+          },
+        };
+        this.customFieldsSection.reconcileFromTask();
+        return false;
+      }
+      if (
         (latest.version > this.state.baseVersion ||
           latest.effectiveProjectId !== this.project.id) &&
         !this.remoteUpdate
@@ -347,7 +457,8 @@ export class TaskPaneController {
       latest.sortOrder === this.state.task.sortOrder &&
       latest.statusId === this.state.task.statusId &&
       latest.assigneeId === this.state.task.assigneeId &&
-      latest.updatedAt === this.state.task.updatedAt;
+      latest.updatedAt === this.state.task.updatedAt &&
+      areTaskCustomFieldsEqual(latest.customFields, this.state.task.customFields);
     if (unchanged && !this.hasProjectMetadataChanged(latest.effectiveProjectId)) {
       return false;
     }
@@ -361,6 +472,7 @@ export class TaskPaneController {
     this.state = initialTaskPaneState(latest);
     this.remoteUpdate = false;
     this.conflictVersion = null;
+    this.customFieldsSection.reconcileFromTask();
     this.renderForm();
     if (bound.changed) {
       void this.subtasksSection.load();
@@ -417,6 +529,7 @@ export class TaskPaneController {
     this.canWrite = canWriteProject(target);
     this.commentsSection.syncAuthContext();
     if (!this.canWrite) {
+      this.customFieldsSection.resetDraft();
       this.recurrenceSection.resetDraft();
     }
     if (changed) {
@@ -435,6 +548,10 @@ export class TaskPaneController {
       ) {
         this.pendingRealtimeEvents.push(event);
       }
+      return;
+    }
+    if (event.eventType.startsWith("project.custom_field.")) {
+      void this.refreshCustomFieldsFromServer();
       return;
     }
     const collaborationTaskId = event.taskId ?? event.task?.id;
@@ -518,6 +635,19 @@ export class TaskPaneController {
       return;
     }
     if (
+      event.eventType === "task.custom_fields.updated" &&
+      eventTargetsTask(event, this.opts.taskId) &&
+      (!event.task || event.task.id !== this.opts.taskId)
+    ) {
+      if (!this.draftDirty) {
+        void this.syncFromServer();
+      } else if (!this.remoteUpdate) {
+        this.remoteUpdate = true;
+        this.renderBanners();
+      }
+      return;
+    }
+    if (
       eventTargetsTask(event, this.opts.taskId) &&
       event.task &&
       event.task.id === this.opts.taskId
@@ -564,6 +694,7 @@ export class TaskPaneController {
         this.renderError();
         return;
       }
+      this.customFieldsSection.reconcileFromTask();
       this.renderForm();
       if (bound.changed) {
         void this.subtasksSection.load();
@@ -600,6 +731,7 @@ export class TaskPaneController {
     this.renderForm();
     void this.subtasksSection.load();
     void this.attachmentsSection.load();
+    void this.customFieldsSection.load();
     void this.recurrenceSection.load();
     void this.dependenciesSection.load();
     void this.approvalsSection.load();
@@ -1779,6 +1911,15 @@ export class TaskPaneController {
         { cls: "prood-task-pane-section" },
         el("h2", {
           cls: "prood-view-subtitle",
+          text: this.t("taskPane.customFields.title"),
+        }),
+        el("div", { attrs: { "data-task-pane-custom-fields": true } }),
+      ),
+      el(
+        "section",
+        { cls: "prood-task-pane-section" },
+        el("h2", {
+          cls: "prood-view-subtitle",
           text: this.t("taskPane.recurrence.title"),
         }),
         el("div", { attrs: { "data-task-pane-recurrence": true } }),
@@ -1842,6 +1983,7 @@ export class TaskPaneController {
       ...formNodes.filter((node): node is Node => node !== null),
     );
     this.renderBanners();
+    this.customFieldsSection.render();
     this.recurrenceSection.render();
     this.dependenciesSection.render();
     this.subtasksSection.render();
@@ -2215,6 +2357,7 @@ export class TaskPaneController {
     this.notice = "";
     this.opts.onTaskSaved(effectiveTask, moved);
     if (!this.destroyed) {
+      this.customFieldsSection.reconcileFromTask();
       this.renderForm();
       void this.subtasksSection.load();
     }

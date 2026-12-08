@@ -24,6 +24,10 @@ import type {
   AttachmentUploadStatus,
   BootstrapTokenId,
   CsvExportId,
+  CustomFieldId,
+  CustomFieldOptionDefinition,
+  CustomFieldOptionId,
+  CustomFieldType,
   EmailContentPolicy,
   EmailDeliveryMode,
   EmailDeliveryStatus,
@@ -3192,6 +3196,119 @@ export interface CsvExportJobRepository {
   ): Promise<number>;
 }
 
+export interface CustomFieldDefinitionRecord {
+  readonly id: CustomFieldId;
+  readonly workspaceId: WorkspaceId;
+  readonly projectId: ProjectId;
+  readonly name: string;
+  readonly description: string;
+  readonly fieldType: CustomFieldType;
+  readonly required: boolean;
+  readonly options: CustomFieldOptionDefinition[];
+  readonly position: number;
+  readonly version: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly deletedAt: string | null;
+}
+
+export interface TaskCustomFieldValueRecord {
+  readonly taskId: TaskPublicId;
+  readonly fieldId: CustomFieldId;
+  readonly workspaceId: WorkspaceId;
+  readonly projectId: ProjectId;
+  readonly textValue: string | null;
+  readonly numberValue: number | null;
+  readonly dateValue: string | null;
+  readonly userValue: UserId | null;
+  readonly boolValue: boolean | null;
+  readonly optionId: CustomFieldOptionId | null;
+  readonly multiOptionIds: CustomFieldOptionId[] | null;
+  readonly updatedAt: string;
+}
+
+export interface UpsertTaskCustomFieldValueInput {
+  readonly taskId: TaskPublicId;
+  readonly fieldId: CustomFieldId;
+  readonly workspaceId: WorkspaceId;
+  readonly projectId: ProjectId;
+  readonly textValue: string | null;
+  readonly numberValue: number | null;
+  readonly dateValue: string | null;
+  readonly userValue: UserId | null;
+  readonly boolValue: boolean | null;
+  readonly optionId: CustomFieldOptionId | null;
+  readonly multiOptionIds: readonly CustomFieldOptionId[] | null;
+  readonly updatedAt: string;
+}
+
+export interface UpdateCustomFieldDefinitionInput {
+  readonly expectedVersion: number;
+  readonly name?: string;
+  readonly description?: string;
+  readonly required?: boolean;
+  readonly options?: readonly CustomFieldOptionDefinition[];
+  readonly updatedAt: string;
+}
+
+export type UpdateCustomFieldDefinitionResult =
+  | { readonly kind: "updated"; readonly definition: CustomFieldDefinitionRecord }
+  | { readonly kind: "not_found" }
+  | { readonly kind: "version_conflict" }
+  | { readonly kind: "duplicate_name" };
+
+export interface CustomFieldRepository {
+  listDefinitionsByProject(
+    projectId: ProjectId,
+    options?: {
+      readonly includeDeleted?: boolean;
+      readonly lockMode?: "none" | "forShare" | "forUpdate";
+    },
+  ): Promise<CustomFieldDefinitionRecord[]>;
+  findDefinitionById(
+    fieldId: CustomFieldId,
+    options?: { readonly forUpdate?: boolean; readonly includeDeleted?: boolean },
+  ): Promise<CustomFieldDefinitionRecord | null>;
+  countActiveDefinitionsByProject(projectId: ProjectId): Promise<number>;
+  maxPositionByProject(projectId: ProjectId): Promise<number>;
+  createDefinition(
+    input: Omit<CustomFieldDefinitionRecord, "deletedAt">,
+  ): Promise<CustomFieldDefinitionRecord | "duplicate_name">;
+  updateDefinition(
+    fieldId: CustomFieldId,
+    input: UpdateCustomFieldDefinitionInput,
+  ): Promise<UpdateCustomFieldDefinitionResult>;
+  softDeleteDefinition(
+    fieldId: CustomFieldId,
+    expectedVersion: number,
+    deletedAt: string,
+  ): Promise<UpdateCustomFieldDefinitionResult>;
+  restoreDefinition(
+    fieldId: CustomFieldId,
+    expectedVersion: number,
+    position: number,
+    updatedAt: string,
+  ): Promise<UpdateCustomFieldDefinitionResult>;
+  reorderDefinitions(
+    projectId: ProjectId,
+    orderedIds: readonly CustomFieldId[],
+    updatedAt: string,
+  ): Promise<CustomFieldDefinitionRecord[]>;
+  listValuesByTaskIds(
+    taskIds: readonly TaskPublicId[],
+  ): Promise<TaskCustomFieldValueRecord[]>;
+  upsertTaskFieldValue(
+    input: UpsertTaskCustomFieldValueInput,
+  ): Promise<TaskCustomFieldValueRecord>;
+  deleteTaskFieldValue(taskId: TaskPublicId, fieldId: CustomFieldId): Promise<void>;
+  deleteAllValuesForTask(taskId: TaskPublicId): Promise<void>;
+  deleteOptionValuesForRemovedOptions(
+    fieldId: CustomFieldId,
+    removedOptionIds: readonly CustomFieldOptionId[],
+    updatedAt: string,
+  ): Promise<void>;
+}
+
 export interface TransactionRepositories {
   readonly automation: import("./automation.js").AutomationRepository;
   readonly schedules: ScheduledJobRepository;
@@ -3202,6 +3319,7 @@ export interface TransactionRepositories {
   readonly projectTemplates: ProjectTemplateRepository;
   readonly taskRecurrences: TaskRecurrenceRepository;
   readonly csvExportJobs: CsvExportJobRepository;
+  readonly customFields: CustomFieldRepository;
   readonly driver?: DbDriverKind;
   readonly workspaces: WorkspaceRepository;
   readonly workspaceSettings: WorkspaceSettingsRepository;

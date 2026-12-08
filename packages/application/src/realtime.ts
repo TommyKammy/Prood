@@ -41,6 +41,7 @@ import {
 } from "./realtime-cursor.js";
 import {
   evaluateProjectAuthzInTx,
+  hydrateTasksCustomFieldsInTx,
   resolveActorProjectRole,
   resolveAssigneeDisplayNames,
   resolveTaskEffectiveProject,
@@ -76,6 +77,12 @@ export const REALTIME_EVENT_TYPES = new Set<string>([
   "project.section.updated",
   "project.section.reordered",
   "project.section.deleted",
+  "project.custom_field.created",
+  "project.custom_field.updated",
+  "project.custom_field.reordered",
+  "project.custom_field.deleted",
+  "project.custom_field.restored",
+  "task.custom_fields.updated",
   "workspace.member.updated",
   "workspace.settings.updated",
   "note.created",
@@ -752,7 +759,12 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             ev.eventType === "project.section.created" ||
             ev.eventType === "project.section.updated" ||
             ev.eventType === "project.section.reordered" ||
-            ev.eventType === "project.section.deleted"
+            ev.eventType === "project.section.deleted" ||
+            ev.eventType === "project.custom_field.created" ||
+            ev.eventType === "project.custom_field.updated" ||
+            ev.eventType === "project.custom_field.reordered" ||
+            ev.eventType === "project.custom_field.deleted" ||
+            ev.eventType === "project.custom_field.restored"
           ) {
             const isLifecycleEvent =
               ev.eventType === "project.updated" ||
@@ -1451,16 +1463,25 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             }
 
             const visibleIds = visibleRows.map((r) => r.id);
-            const [issueKeys, activeNamespace, assigneeNames, approvalStatuses] =
-              await Promise.all([
-                repos.issueKeys.findByTaskIds(visibleIds),
-                repos.issueKeys.findNamespaceByProjectId(access.project.id),
-                resolveAssigneeDisplayNames(repos, visibleRows),
-                repos.taskApprovals.latestStatusByTaskIds(
-                  workspaceId,
-                  visibleIds,
-                ),
-              ]);
+            const [
+              issueKeys,
+              activeNamespace,
+              assigneeNames,
+              approvalStatuses,
+              customFieldsByTaskId,
+            ] = await Promise.all([
+              repos.issueKeys.findByTaskIds(visibleIds),
+              repos.issueKeys.findNamespaceByProjectId(access.project.id),
+              resolveAssigneeDisplayNames(repos, visibleRows),
+              repos.taskApprovals.latestStatusByTaskIds(workspaceId, visibleIds),
+              hydrateTasksCustomFieldsInTx(
+                repos,
+                visibleRows.map((r) => ({
+                  id: r.id,
+                  effectiveProjectId: access.project!.id,
+                })),
+              ),
+            ]);
             const prevCursorEncoded = encodeRealtimeCursor(prevCursor);
             for (let idx = 0; idx < visibleRows.length; idx += 1) {
               const task = visibleRows[idx]!;
@@ -1473,6 +1494,7 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
                   ? (assigneeNames.get(task.assigneeId) ?? null)
                   : null,
                 approvalStatuses.get(task.id),
+                customFieldsByTaskId.get(task.id),
               );
               const isLast = idx === visibleRows.length - 1;
               emitItem(
@@ -1498,6 +1520,7 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
           if (
             ev.eventType === "task.created" ||
             ev.eventType === "task.updated" ||
+            ev.eventType === "task.custom_fields.updated" ||
             ev.eventType === "task.started" ||
             ev.eventType === "task.moved"
           ) {
@@ -1596,13 +1619,21 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
               continue;
             }
 
-            const [issueKey, activeNamespace, assigneeNames, approvalStatuses] =
-              await Promise.all([
-                repos.issueKeys.findByTaskId(task.id),
-                repos.issueKeys.findNamespaceByProjectId(effective.project.id),
-                resolveAssigneeDisplayNames(repos, [task]),
-                repos.taskApprovals.latestStatusByTaskIds(workspaceId, [task.id]),
-              ]);
+            const [
+              issueKey,
+              activeNamespace,
+              assigneeNames,
+              approvalStatuses,
+              customFieldsByTaskId,
+            ] = await Promise.all([
+              repos.issueKeys.findByTaskId(task.id),
+              repos.issueKeys.findNamespaceByProjectId(effective.project.id),
+              resolveAssigneeDisplayNames(repos, [task]),
+              repos.taskApprovals.latestStatusByTaskIds(workspaceId, [task.id]),
+              hydrateTasksCustomFieldsInTx(repos, [
+                { id: task.id, effectiveProjectId: effective.project.id },
+              ]),
+            ]);
             const taskDto = toTaskDto(
               task,
               effective.project.id,
@@ -1610,6 +1641,7 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
               activeNamespace !== null,
               task.assigneeId ? (assigneeNames.get(task.assigneeId) ?? null) : null,
               approvalStatuses.get(task.id),
+              customFieldsByTaskId.get(task.id),
             );
 
             emitItem(

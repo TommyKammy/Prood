@@ -3,6 +3,7 @@ import type {
   BootstrapTokenId,
   BulkTaskAction,
   CsvExportId,
+  CustomFieldValue,
   EventChannel,
   EventId,
   EventOutcome,
@@ -621,6 +622,7 @@ export interface TaskDto {
   taskKind: TaskKind;
   progress: number;
   approvalStatus?: TaskApprovalStatus | null;
+  customFields?: Record<string, CustomFieldValue>;
   createdAt: string;
   updatedAt: string;
 }
@@ -714,6 +716,7 @@ export interface TaskFilterQuery {
   asOfDate?: string | string[];
   completion?: string | string[];
   includeSubtasks?: string | string[];
+  cf?: string | string[];
 }
 
 /**
@@ -731,6 +734,7 @@ export interface AppliedTaskFilterDto {
   taskKind?: TaskKind[];
   completion: TaskCompletionFilter;
   includeSubtasks: boolean;
+  customFields?: Array<{ fieldId: string; rawValue: string }>;
 }
 
 export interface CreateTaskRequest {
@@ -746,6 +750,7 @@ export interface CreateTaskRequest {
   dueOn?: string | null;
   taskKind?: TaskKind;
   progress?: number;
+  customFields?: Record<string, CustomFieldValue | null>;
   idempotencyKey?: string;
 }
 
@@ -761,6 +766,7 @@ export interface UpdateTaskRequest {
   completedAt?: string | null;
   taskKind?: TaskKind;
   progress?: number;
+  customFields?: Record<string, CustomFieldValue | null>;
   expectedVersion?: number;
 }
 
@@ -890,6 +896,12 @@ export type RealtimeChangeKind =
   | "project.section.updated"
   | "project.section.reordered"
   | "project.section.deleted"
+  | "project.custom_field.created"
+  | "project.custom_field.updated"
+  | "project.custom_field.reordered"
+  | "project.custom_field.deleted"
+  | "project.custom_field.restored"
+  | "task.custom_fields.updated"
   | "project.member.updated"
   | "project.view_tab.created"
   | "project.view_tab.updated"
@@ -1240,3 +1252,5 @@ export interface AccessKitStatusResponse {
     recentMismatches: AccessKitMismatchEntryDto[];
   };
 }
+
+export * from "./custom-fields.js";

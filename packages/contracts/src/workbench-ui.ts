@@ -46,6 +46,7 @@ export interface ProjectViewTabFilterDto {
   taskKind?: TaskKind[];
   completion?: TaskCompletionFilter;
   includeSubtasks?: boolean;
+  cf?: string[];
 }
 
 export type ProjectViewLayoutDto = ProjectViewLayout;

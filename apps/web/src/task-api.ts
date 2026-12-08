@@ -3,8 +3,11 @@ import type {
   BulkTaskEditRequest,
   BulkTaskEditResponse,
   CopyTaskRequest,
+  CreateCustomFieldRequest,
   CreateDueChangeRequestBody,
   CreateProjectSectionRequest,
+  CustomFieldDefinitionListResponse,
+  CustomFieldDefinitionResponse,
   CreateTaskCommentRequest,
   CreateTaskDependencyRequest,
   DecideTaskApprovalRequest,
@@ -25,18 +28,22 @@ import type {
   ProjectSectionListResponse,
   ProjectSectionResponse,
   ReorderProjectSectionRequest,
+  ReorderCustomFieldsRequest,
   ReorderTaskRequest,
   RequestTaskApprovalRequest,
+  SetTaskCustomFieldValuesRequest,
   StartCsvExportResponse,
   TaskActivityResponse,
   TaskApprovalListResponse,
   TaskApprovalResponse,
   TaskCommentListResponse,
   TaskCommentResponse,
+  TaskCustomFieldValuesResponse,
   TaskDependenciesResponse,
   TaskDependencyResponse,
   TaskRecurrenceResponse,
   TaskResponse,
+  UpdateCustomFieldRequest,
   UpdateProjectSectionRequest,
   UpdateTaskCommentRequest,
   UpdateTaskRequest,
@@ -47,6 +54,7 @@ import type {
 import type {
   AttachmentId,
   AttachmentOwnerType,
+  CustomFieldId,
   ProjectId,
   SectionId,
   TaskApprovalId,
@@ -86,6 +94,78 @@ export const deleteTask = (taskId: TaskPublicId) =>
 export const listProjectSections = (projectId: ProjectId) =>
   apiRequest<ProjectSectionListResponse>(
     `/api/v1/projects/${encodeURIComponent(projectId)}/sections`,
+  );
+
+export const listCustomFields = (
+  projectId: ProjectId,
+  includeDeleted = false,
+) =>
+  apiRequest<CustomFieldDefinitionListResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/custom-fields${
+      includeDeleted ? "?includeDeleted=1" : ""
+    }`,
+  );
+
+export const createCustomField = (
+  projectId: ProjectId,
+  body: CreateCustomFieldRequest,
+) =>
+  apiRequest<CustomFieldDefinitionResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/custom-fields`,
+    "POST",
+    body,
+  );
+
+export const updateCustomField = (
+  projectId: ProjectId,
+  fieldId: CustomFieldId,
+  body: UpdateCustomFieldRequest,
+) =>
+  apiRequest<CustomFieldDefinitionResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/custom-fields/${encodeURIComponent(fieldId)}`,
+    "PATCH",
+    body,
+  );
+
+export const deleteCustomField = (
+  projectId: ProjectId,
+  fieldId: CustomFieldId,
+  expectedVersion: number,
+) =>
+  apiRequest<CustomFieldDefinitionResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/custom-fields/${encodeURIComponent(fieldId)}?expectedVersion=${expectedVersion}`,
+    "DELETE",
+  );
+
+export const restoreCustomField = (
+  projectId: ProjectId,
+  fieldId: CustomFieldId,
+  expectedVersion: number,
+) =>
+  apiRequest<CustomFieldDefinitionResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/custom-fields/${encodeURIComponent(fieldId)}/restore`,
+    "POST",
+    { expectedVersion },
+  );
+
+export const reorderCustomFields = (
+  projectId: ProjectId,
+  body: ReorderCustomFieldsRequest,
+) =>
+  apiRequest<CustomFieldDefinitionListResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/custom-fields/reorder`,
+    "PUT",
+    body,
+  );
+
+export const setTaskCustomFieldValues = (
+  taskId: TaskPublicId,
+  body: SetTaskCustomFieldValuesRequest,
+) =>
+  apiRequest<TaskCustomFieldValuesResponse>(
+    `${taskPath(taskId)}/custom-fields`,
+    "PUT",
+    body,
   );
 
 export const createProjectSection = (

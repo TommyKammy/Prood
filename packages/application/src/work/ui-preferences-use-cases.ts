@@ -31,6 +31,7 @@ import {
   MAX_TASK_FILTER_TOKENS,
   normalizeIdempotencyKey,
   normalizeProjectViewIcon,
+  parseCustomFieldFilterTokens,
   sanitizeProjectViewLayout,
   TASK_COMPLETION_FILTERS,
   TASK_DUE_BUCKETS,
@@ -89,6 +90,7 @@ const PROJECT_VIEW_FILTER_KEYS = new Set([
   "createdBy",
   "dueBucket",
   "taskKind",
+  "cf",
   "completion",
   "includeSubtasks",
 ]);
@@ -137,6 +139,7 @@ function hasNonEmptyViewTabFilters(filters: ProjectViewTabFilterDto): boolean {
     (filters.createdBy !== undefined && filters.createdBy.length > 0) ||
     (filters.dueBucket !== undefined && filters.dueBucket.length > 0) ||
     (filters.taskKind !== undefined && filters.taskKind.length > 0) ||
+    (filters.cf !== undefined && filters.cf.length > 0) ||
     (filters.completion !== undefined && filters.completion !== "all") ||
     filters.includeSubtasks === false
   );
@@ -316,6 +319,27 @@ function sanitizeProjectViewTabFilters(
     }
     if (selected.size > 0) {
       filters.taskKind = TASK_KINDS.filter((kind) => selected.has(kind));
+    }
+  }
+
+  if (value.cf !== undefined) {
+    if (!Array.isArray(value.cf)) {
+      return null;
+    }
+    for (const entry of value.cf) {
+      if (typeof entry !== "string" || entry.trim().length === 0) {
+        return null;
+      }
+    }
+    const parsedCf = parseCustomFieldFilterTokens(value.cf);
+    if (!parsedCf.ok) {
+      return null;
+    }
+    const normalizedCf = parsedCf.tokens.map(
+      (token) => `${token.fieldId}:${token.rawValue}`,
+    );
+    if (normalizedCf.length > 0) {
+      filters.cf = normalizedCf;
     }
   }
 

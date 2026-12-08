@@ -74,6 +74,7 @@ export interface TaskFilterState {
   completion: "all" | "incomplete" | "completed";
   includeSubtasks: boolean;
   asOfDate: string;
+  cf?: string[];
 }
 
 async function req<T>(
@@ -209,6 +210,11 @@ export const listProjectTasks = (
     if (filter.completion !== "all") q.set("completion", filter.completion);
     if (!filter.includeSubtasks) q.set("includeSubtasks", "false");
     if (filter.asOfDate !== "") q.set("asOfDate", filter.asOfDate);
+    if (filter.cf && filter.cf.length > 0) {
+      for (const token of filter.cf) {
+        if (token) q.append("cf", token);
+      }
+    }
   }
   const query = q.toString();
   return req<TaskListResponse>(

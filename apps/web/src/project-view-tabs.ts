@@ -109,6 +109,7 @@ export function viewTabFiltersToTaskFilters(
   const section = joinFilterTokens(filters?.section);
   const createdBy = joinFilterTokens(filters?.createdBy);
   const taskKind = joinFilterTokens(filters?.taskKind);
+  const cf = filters?.cf?.filter((entry) => entry.trim() !== "");
   return {
     status: joinFilterTokens(filters?.status),
     ...(section ? { section } : {}),
@@ -122,6 +123,7 @@ export function viewTabFiltersToTaskFilters(
         : "all",
     includeSubtasks: filters?.includeSubtasks !== false,
     asOfDate: "",
+    ...(cf && cf.length > 0 ? { cf } : {}),
   };
 }
 
@@ -135,6 +137,7 @@ export function taskFiltersToViewTabFilters(
   const createdBy = splitFilterTokens(filters.createdBy ?? "");
   const dueBuckets = splitFilterTokens(filters.dueBucket) as TaskDueBucket[];
   const taskKinds = splitFilterTokens(filters.taskKind ?? "") as TaskKind[];
+  const cf = filters.cf?.filter((entry) => entry.trim() !== "");
   return {
     ...(statuses.length > 0 ? { status: statuses } : {}),
     ...(sections.length > 0 ? { section: sections } : {}),
@@ -142,6 +145,7 @@ export function taskFiltersToViewTabFilters(
     ...(createdBy.length > 0 ? { createdBy } : {}),
     ...(dueBuckets.length > 0 ? { dueBucket: dueBuckets } : {}),
     ...(taskKinds.length > 0 ? { taskKind: taskKinds } : {}),
+    ...(cf && cf.length > 0 ? { cf } : {}),
     completion: filters.completion,
     includeSubtasks: filters.includeSubtasks,
   };

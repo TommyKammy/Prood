@@ -67,6 +67,7 @@ import type {
   TransactionRepositories,
 } from "../persistence.js";
 import {
+  hydrateTasksCustomFieldsInTx,
   resolveActorProjectRole,
   resolveAssigneeDisplayNames,
   resolveTaskEffectiveProject,
@@ -943,16 +944,28 @@ export function createTemplateUseCases(
                   }
                 }
                 const allTasks = [rootTask, ...existingChildren];
-                const [taskKeys, activeNs, assigneeNames, approvalStatuses] =
-                  await Promise.all([
-                    repos.issueKeys.findByTaskIds(allTasks.map((t) => t.id)),
-                    repos.issueKeys.findNamespaceByProjectId(liveProject.id),
-                    resolveAssigneeDisplayNames(repos, allTasks),
-                    repos.taskApprovals.latestStatusByTaskIds(
-                      liveProject.workspaceId,
-                      allTasks.map((t) => t.id),
-                    ),
-                  ]);
+                const [
+                  taskKeys,
+                  activeNs,
+                  assigneeNames,
+                  approvalStatuses,
+                  customFieldsByTaskId,
+                ] = await Promise.all([
+                  repos.issueKeys.findByTaskIds(allTasks.map((t) => t.id)),
+                  repos.issueKeys.findNamespaceByProjectId(liveProject.id),
+                  resolveAssigneeDisplayNames(repos, allTasks),
+                  repos.taskApprovals.latestStatusByTaskIds(
+                    liveProject.workspaceId,
+                    allTasks.map((t) => t.id),
+                  ),
+                  hydrateTasksCustomFieldsInTx(
+                    repos,
+                    allTasks.map((t) => ({
+                      id: t.id,
+                      effectiveProjectId: liveProject.id,
+                    })),
+                  ),
+                ]);
                 const toLiveTaskDto = (taskRec: TaskRecord): TaskDto =>
                   toTaskDto(
                     taskRec,
@@ -963,6 +976,7 @@ export function createTemplateUseCases(
                       ? (assigneeNames.get(taskRec.assigneeId) ?? null)
                       : undefined,
                     approvalStatuses.get(taskRec.id),
+                    customFieldsByTaskId.get(taskRec.id),
                   );
                 return {
                   ok: true,
@@ -1046,7 +1060,7 @@ export function createTemplateUseCases(
                 startOn,
                 dueOn,
               },
-              { didRebalance },
+              { didRebalance, skipRequiredCustomFields: true },
             );
             if (!rootRes.ok) {
               return rootRes as WorkUseCaseResult<ApplyTaskTemplateResponse>;
@@ -1070,7 +1084,7 @@ export function createTemplateUseCases(
                   taskKind: subSpec.taskKind,
                   dueOn: subDueOn,
                 },
-                { didRebalance },
+                { didRebalance, skipRequiredCustomFields: true },
               );
               if (!subRes.ok) {
                 throw new RollbackWorkResultError(subRes);
@@ -1954,7 +1968,7 @@ export function createTemplateUseCases(
                   startOn,
                   dueOn,
                 },
-                { didRebalance },
+                { didRebalance, skipRequiredCustomFields: true },
               );
               if (!rootRes.ok) {
                 throw new RollbackWorkResultError(rootRes);
@@ -1978,7 +1992,7 @@ export function createTemplateUseCases(
                     taskKind: subSpec.taskKind,
                     dueOn: subDueOn,
                   },
-                  { didRebalance },
+                  { didRebalance, skipRequiredCustomFields: true },
                 );
                 if (!subRes.ok) {
                   throw new RollbackWorkResultError(subRes);

@@ -23,6 +23,7 @@ import {
 } from "@prood/domain";
 import { renderAdminSettingsSection } from "./admin-settings-section.js";
 import { renderApprovalDelegationsSection } from "./approval-delegations-section.js";
+import { renderCustomFieldsSettingsSection } from "./custom-fields-settings-section.js";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
 import { canWriteProject } from "./project-permissions.js";
@@ -97,6 +98,7 @@ export interface SettingsPanelOptions {
   onProjectTemplateNameDraftChange?: (value: string) => void;
   onCreateProjectTemplateFromActive?: () => void;
   onDeleteProjectTemplate?: (id: ProjectTemplateId, expectedVersion: number) => void;
+  onCustomFieldsChanged?: () => void;
 }
 
 export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
@@ -901,12 +903,20 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
   const projBanner = alertBanner(opts.projectError, opts.projectNotice);
   if (projBanner) projSection.appendChild(projBanner);
 
+  const customFieldsSection = renderCustomFieldsSettingsSection({
+    project: opts.project,
+    i18n: opts.i18n,
+    canManage,
+    onChanged: opts.onCustomFieldsChanged,
+  });
+
   return el(
     "section",
     { cls: "prood-settings-stack", attrs: { "aria-label": t("nav.settings") } },
     wsSection,
     delegationsSection,
     projSection,
+    customFieldsSection,
     templatesSection,
     adminSection,
   );

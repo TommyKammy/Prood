@@ -317,7 +317,7 @@ describe(`Stage 4 Hardening Part 2 Contracts [${targetDb}]`, () => {
       .orderBy("version", "desc")
       .limit(1)
       .execute();
-    expect(migrationRows[0]?.version).toBe(39);
+    expect(migrationRows[0]?.version).toBe(40);
 
     const expectedIndexes = [
       "email_notifications_workspace_task_idx",

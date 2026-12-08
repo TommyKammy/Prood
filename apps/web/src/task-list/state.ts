@@ -1,4 +1,5 @@
 import type {
+  CustomFieldDefinitionDto,
   ProjectDto,
   ProjectMemberDto,
   ProjectSectionDto,
@@ -7,6 +8,7 @@ import type {
   TaskTemplateDto,
 } from "@prood/contracts";
 import type {
+  CustomFieldValue,
   SectionId,
   StatusId,
   TaskKind,
@@ -35,6 +37,7 @@ export interface TaskListViewOptions {
   workspaceTimezone?: string | null;
   selectedTaskId?: TaskPublicId | null;
   sections?: ProjectSectionDto[];
+  customFields?: CustomFieldDefinitionDto[];
   sectionsLoadError?: string;
   layout?: ProjectViewLayoutDto;
   onLayoutChange?: (layout: ProjectViewLayoutDto) => void;
@@ -55,6 +58,7 @@ export interface TaskListViewOptions {
     title: string,
     statusId: StatusId | null,
     taskKind?: TaskKind,
+    customFields?: Record<string, CustomFieldValue>,
   ) => void;
   onFiltersChange?: (filters: TaskFilterState) => void;
   onResetFilters?: () => void;

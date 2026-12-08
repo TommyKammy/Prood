@@ -7,9 +7,12 @@ import {
   TASK_SECTION_NONE_TOKEN,
   TASK_STATUS_NONE_TOKEN,
   type AuditActorContext,
+  type CustomFieldId,
+  type CustomFieldValue,
   type ProjectId,
   type ProjectRole,
   type ResolvedTaskFilter,
+  type TaskPublicId,
   type UserId,
 } from "@prood/domain";
 import type {
@@ -19,6 +22,7 @@ import type {
   AuthzResourceType,
 } from "./authz-port.js";
 import type {
+  CustomFieldDefinitionRecord,
   ProjectRecord,
   TaskIssueKeyView,
   TaskRecord,
@@ -102,6 +106,7 @@ export function toTaskDto(
   showIssueKey = true,
   assigneeDisplayName?: string | null,
   approvalStatus?: import("@prood/domain").TaskApprovalStatus | null,
+  customFields?: Record<string, CustomFieldValue>,
 ): TaskDto {
   const visibleKey = showIssueKey ? issueKeyView : null;
   return {
@@ -132,9 +137,102 @@ export function toTaskDto(
     taskKind: task.taskKind,
     progress: task.progress,
     ...(approvalStatus !== undefined ? { approvalStatus } : {}),
+    ...(customFields && Object.keys(customFields).length > 0
+      ? { customFields }
+      : {}),
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
   };
+}
+
+/**
+ * Batch-loads active custom-field values for tasks keyed by `task.id`.
+ * Excludes soft-deleted fields or values from other projects (`SEC-07` parity).
+ */
+export async function hydrateTasksCustomFieldsInTx(
+  repos: TransactionRepositories,
+  tasks: ReadonlyArray<{
+    readonly id: TaskPublicId;
+    readonly effectiveProjectId: ProjectId;
+  }>,
+): Promise<Map<TaskPublicId, Record<string, CustomFieldValue>>> {
+  if (tasks.length === 0) {
+    return new Map();
+  }
+  const values = await repos.customFields.listValuesByTaskIds(
+    tasks.map((task) => task.id),
+  );
+  if (values.length === 0) {
+    return new Map();
+  }
+
+  const distinctProjectIds = Array.from(
+    new Set(tasks.map((task) => task.effectiveProjectId)),
+  );
+  const activeDefsByProject = new Map<
+    ProjectId,
+    Map<CustomFieldId, CustomFieldDefinitionRecord>
+  >();
+  for (const projectId of distinctProjectIds) {
+    const defs = await repos.customFields.listDefinitionsByProject(projectId);
+    activeDefsByProject.set(
+      projectId,
+      new Map(defs.map((def) => [def.id, def])),
+    );
+  }
+
+  const projectByTaskId = new Map<TaskPublicId, ProjectId>(
+    tasks.map((task) => [task.id, task.effectiveProjectId]),
+  );
+  const result = new Map<TaskPublicId, Record<string, CustomFieldValue>>();
+
+  for (const row of values) {
+    const effectiveProjectId = projectByTaskId.get(row.taskId);
+    if (!effectiveProjectId) {
+      continue;
+    }
+    const def = activeDefsByProject.get(effectiveProjectId)?.get(row.fieldId);
+    if (!def) {
+      continue;
+    }
+    let hydrated: CustomFieldValue | undefined;
+    switch (def.fieldType) {
+      case "text":
+        if (row.textValue !== null) hydrated = row.textValue;
+        break;
+      case "number":
+        if (row.numberValue !== null) hydrated = row.numberValue;
+        break;
+      case "date":
+        if (row.dateValue !== null) hydrated = row.dateValue;
+        break;
+      case "user":
+        if (row.userValue !== null) hydrated = row.userValue;
+        break;
+      case "boolean":
+        if (row.boolValue !== null) hydrated = row.boolValue;
+        break;
+      case "single_select":
+        if (row.optionId !== null) hydrated = row.optionId;
+        break;
+      case "multi_select":
+        if (row.multiOptionIds && row.multiOptionIds.length > 0) {
+          hydrated = row.multiOptionIds;
+        }
+        break;
+    }
+    if (hydrated === undefined) {
+      continue;
+    }
+    let entry = result.get(row.taskId);
+    if (!entry) {
+      entry = {};
+      result.set(row.taskId, entry);
+    }
+    entry[def.id] = hydrated;
+  }
+
+  return result;
 }
 
 /**
@@ -173,6 +271,25 @@ export function toAppliedTaskFilterDto(
       : {}),
     completion: filter.completion,
     includeSubtasks: filter.includeSubtasks,
+    ...(filter.customFields && filter.customFields.length > 0
+      ? {
+          customFields: filter.customFields.map((clause) => ({
+            fieldId: clause.fieldId,
+            rawValue: clause.isEmpty
+              ? "__empty__"
+              : clause.fieldType === "boolean"
+                ? String(clause.boolValue)
+                : String(
+                    clause.textValue ??
+                      clause.numberValue ??
+                      clause.dateValue ??
+                      clause.userValue ??
+                      clause.optionId ??
+                      "",
+                  ),
+          })),
+        }
+      : {}),
   };
 }
 

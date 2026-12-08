@@ -163,6 +163,9 @@ export function parseTaskFilters(params: URLSearchParams): TaskFilterState {
         : "all",
     includeSubtasks: params.get("includeSubtasks") !== "false",
     asOfDate: isValidIsoDate(asOfDate) ? asOfDate : "",
+    ...(params.getAll("cf").length > 0
+      ? { cf: params.getAll("cf").filter((entry) => entry.trim() !== "") }
+      : {}),
   };
 }
 
@@ -176,11 +179,16 @@ export function hasActiveTaskFilters(filters: TaskFilterState): boolean {
     (filters.taskKind ?? "") !== "" ||
     filters.completion !== "all" ||
     !filters.includeSubtasks ||
-    filters.asOfDate !== ""
+    filters.asOfDate !== "" ||
+    (filters.cf !== undefined && filters.cf.length > 0)
   );
 }
 
 export function sameTaskFilters(a: TaskFilterState, b: TaskFilterState): boolean {
+  const cfA = a.cf ?? [];
+  const cfB = b.cf ?? [];
+  const sameCf =
+    cfA.length === cfB.length && cfA.every((v, idx) => v === cfB[idx]);
   return (
     a.status === b.status &&
     (a.section ?? "") === (b.section ?? "") &&
@@ -190,7 +198,8 @@ export function sameTaskFilters(a: TaskFilterState, b: TaskFilterState): boolean
     (a.taskKind ?? "") === (b.taskKind ?? "") &&
     a.completion === b.completion &&
     a.includeSubtasks === b.includeSubtasks &&
-    a.asOfDate === b.asOfDate
+    a.asOfDate === b.asOfDate &&
+    sameCf
   );
 }
 
@@ -291,6 +300,10 @@ export function buildSyncedUrlHref(
   if (filters.includeSubtasks) params.delete("includeSubtasks");
   else params.set("includeSubtasks", "false");
   setOrDelete("asOfDate", filters.asOfDate);
+  params.delete("cf");
+  for (const token of filters.cf ?? []) {
+    if (token) params.append("cf", token);
+  }
   return `${loc.pathname}?${params.toString()}`;
 }
 

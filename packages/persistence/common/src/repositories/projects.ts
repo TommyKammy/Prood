@@ -194,6 +194,10 @@ function parseProjectViewTabFilters(raw: string): ProjectViewTabFilterDto {
   if (createdBy) {
     filters.createdBy = createdBy;
   }
+  const cf = parseStoredStringArray(source.cf);
+  if (cf) {
+    filters.cf = cf;
+  }
   if (Array.isArray(source.dueBucket)) {
     const buckets = source.dueBucket.filter(
       (entry): entry is TaskDueBucket =>

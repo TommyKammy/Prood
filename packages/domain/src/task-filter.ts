@@ -9,6 +9,10 @@ import {
 import { isValidIsoDate } from "./iso-date.js";
 import { TASK_SECTION_NONE_TOKEN } from "./project-sections.js";
 import { isTaskKind, TASK_KINDS, type TaskKind } from "./task-kind.js";
+import type {
+  CustomFieldValue,
+  ResolvedCustomFieldFilter,
+} from "./custom-fields.js";
 import {
   DEFAULT_WORKSPACE_TIMEZONE,
   isValidIanaTimezone,
@@ -254,6 +258,7 @@ export interface ResolvedTaskFilter {
   taskKinds: readonly TaskKind[];
   completion: TaskCompletionFilter;
   includeSubtasks: boolean;
+  customFields?: readonly ResolvedCustomFieldFilter[];
 }
 
 export type RawTaskFilterValue =
@@ -278,6 +283,7 @@ export interface RawTaskFilterInput {
   asOfDate?: RawTaskFilterValue;
   completion?: RawTaskFilterValue;
   includeSubtasks?: RawTaskFilterValue;
+  cf?: string | readonly string[];
 }
 
 export interface ResolveTaskFilterContext {
@@ -672,6 +678,7 @@ export interface TaskFilterableTask {
   parentTaskId: TaskPublicId | null;
   deletedAt: string | null;
   statusCategory?: StatusCategory | null;
+  customFields?: Record<string, CustomFieldValue>;
 }
 
 /**
@@ -750,6 +757,54 @@ export function matchesTaskFilter(
     const kind = task.taskKind ?? "task";
     if (!filter.taskKinds.includes(kind)) {
       return false;
+    }
+  }
+
+  if (filter.customFields && filter.customFields.length > 0) {
+    const cfMap = task.customFields ?? {};
+    for (const clause of filter.customFields) {
+      const val = cfMap[clause.fieldId];
+      if (clause.isEmpty) {
+        if (
+          val !== undefined &&
+          !(Array.isArray(val) && val.length === 0)
+        ) {
+          return false;
+        }
+        continue;
+      }
+      if (val === undefined) {
+        return false;
+      }
+      switch (clause.fieldType) {
+        case "text":
+          if (val !== clause.textValue) return false;
+          break;
+        case "number":
+          if (val !== clause.numberValue) return false;
+          break;
+        case "date":
+          if (val !== clause.dateValue) return false;
+          break;
+        case "user":
+          if (val !== clause.userValue) return false;
+          break;
+        case "boolean":
+          if (val !== clause.boolValue) return false;
+          break;
+        case "single_select":
+          if (val !== clause.optionId) return false;
+          break;
+        case "multi_select":
+          if (
+            !Array.isArray(val) ||
+            !clause.optionId ||
+            !val.includes(clause.optionId)
+          ) {
+            return false;
+          }
+          break;
+      }
     }
   }
 
