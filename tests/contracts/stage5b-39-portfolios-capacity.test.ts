@@ -562,6 +562,35 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       privatePrj.id,
     ]);
 
+    // Deleting privatePrj must allow subsequent setPortfolioProjects to prune the deleted link
+    // rather than treating it as an inaccessible live private project
+    const delPrivatePrj = await reqJson<{ deleted?: boolean }>(
+      h.app,
+      admin.jar,
+      `/api/v1/projects/${privatePrj.id}`,
+      { method: "DELETE", body: { expectedVersion: privatePrj.version } },
+    );
+    expect(delPrivatePrj.status).toBe(200);
+
+    const memberSetPruned = await reqJson<PortfolioResponse>(
+      h.app,
+      member.jar,
+      `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}/projects`,
+      {
+        method: "PUT",
+        body: { expectedVersion: 3, projectIds: [wsPrj1.id, wsPrj2.id] },
+      },
+    );
+    expect(memberSetPruned.status).toBe(200);
+    expect(memberSetPruned.data.portfolio.version).toBe(4);
+    const persistedLinksAfterPrune = await h.db.uow.run((repos) =>
+      repos.portfolios.listPortfolioProjectLinks([ptf.id]),
+    );
+    expect(persistedLinksAfterPrune.map((l) => l.projectId)).toEqual([
+      wsPrj1.id,
+      wsPrj2.id,
+    ]);
+
     // Stale version conflict on PATCH and DELETE
     const stalePatch = await reqJson<{ error: { code: string } }>(
       h.app,
@@ -575,16 +604,16 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       h.app,
       admin.jar,
       `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}`,
-      { method: "PATCH", body: { expectedVersion: 3, name: "Renamed Goals" } },
+      { method: "PATCH", body: { expectedVersion: 4, name: "Renamed Goals" } },
     );
     expect(patched.status).toBe(200);
-    expect(patched.data.portfolio.version).toBe(4);
+    expect(patched.data.portfolio.version).toBe(5);
 
     // Soft-delete frees up name for re-creation
     const deleted = await reqJson<{ deleted: boolean }>(
       h.app,
       admin.jar,
-      `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}?expectedVersion=4`,
+      `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}?expectedVersion=5`,
       { method: "DELETE" },
     );
     expect(deleted.status).toBe(200);

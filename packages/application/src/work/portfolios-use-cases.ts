@@ -132,13 +132,17 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
     repos: TransactionRepositories,
     actor: AuditActorContext,
     workspaceId: WorkspaceId,
-    options?: { readonly includeArchived?: boolean },
+    options?: {
+      readonly includeArchived?: boolean;
+      readonly liveProjectIdsOut?: Set<ProjectId>;
+    },
   ): Promise<Map<ProjectId, ProjectRecord>> {
     const candidates = await repos.projects.listByWorkspace(workspaceId, {
       includeArchived: options?.includeArchived ?? false,
     });
     const readableMap = new Map<ProjectId, ProjectRecord>();
     for (const project of candidates) {
+      options?.liveProjectIdsOut?.add(project.id);
       const role = await resolveActorProjectRole(repos, actor.userId, project);
       const projAuthz = await evaluateProjectAuthzInTx({
         evaluator: deps.authzEvaluator,
@@ -827,11 +831,12 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
+        const liveProjectIds = new Set<ProjectId>();
         const readableProjects = await resolveReadableAggregateProjectsInTx(
           repos,
           params.actor,
           wsCtx.workspaceId,
-          { includeArchived: true },
+          { includeArchived: true, liveProjectIdsOut: liveProjectIds },
         );
         for (const pid of requestedIds) {
           if (!readableProjects.has(pid)) {
@@ -839,13 +844,17 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           }
         }
 
-        // Preserve any unreadable private project links already in the portfolio
-        // so non-admin updates never silently strip private projects they cannot see.
+        // Preserve only live unreadable private project links already in the portfolio
+        // so non-admin updates never silently strip private projects they cannot see,
+        // while logically deleted projects (absent from liveProjectIds) are pruned.
         const currentLinks = await repos.portfolios.listPortfolioProjectLinks([
           existing.id,
         ]);
         const hiddenPreservedIds = currentLinks
-          .filter((l) => !readableProjects.has(l.projectId))
+          .filter(
+            (l) =>
+              liveProjectIds.has(l.projectId) && !readableProjects.has(l.projectId),
+          )
           .map((l) => l.projectId);
         const mergedIds = [...requestedIds, ...hiddenPreservedIds];
         if (mergedIds.length > MAX_PROJECTS_PER_PORTFOLIO) {
