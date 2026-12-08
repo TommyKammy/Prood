@@ -474,7 +474,6 @@ export function createDevFlowRepositories(ctx: KyselyRepoContext): {
               version: sql<number>`version + 1`,
             })
             .where("cycle_id", "=", cycleId)
-            .where("deleted_at", "is", null)
             .returning("id")
             .execute(),
         mapError,

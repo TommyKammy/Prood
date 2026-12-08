@@ -785,7 +785,13 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             ev.eventType === "project.custom_field.updated" ||
             ev.eventType === "project.custom_field.reordered" ||
             ev.eventType === "project.custom_field.deleted" ||
-            ev.eventType === "project.custom_field.restored"
+            ev.eventType === "project.custom_field.restored" ||
+            ev.eventType === "project.cycle.created" ||
+            ev.eventType === "project.cycle.updated" ||
+            ev.eventType === "project.cycle.completed" ||
+            ev.eventType === "project.cycle.deleted" ||
+            ev.eventType === "project.github_webhook.updated" ||
+            ev.eventType === "project.github_webhook.deleted"
           ) {
             const isLifecycleEvent =
               ev.eventType === "project.updated" ||
@@ -1112,6 +1118,75 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
                 eventType: "task.csv_imported",
                 workspaceId,
                 projectId: access.project.id,
+                occurredAt: ev.occurredAt,
+                cursor: itemCursor,
+              },
+              runningCursor,
+            );
+            continue;
+          }
+
+          if (ev.eventType === "github.webhook.processed") {
+            const access = await getProjectAccess(ev.projectId);
+            if (!access.readable || !access.project) {
+              continue;
+            }
+            if (requestedProjectId && access.project.id !== requestedProjectId) {
+              continue;
+            }
+            emitItem(
+              {
+                contractVersion: CONTRACT_VERSION,
+                type: "change",
+                eventId: ev.eventId,
+                eventType: "github.webhook.processed",
+                workspaceId,
+                projectId: access.project.id,
+                occurredAt: ev.occurredAt,
+                cursor: itemCursor,
+              },
+              runningCursor,
+            );
+            continue;
+          }
+
+          if (ev.eventType === "task.triage.decided") {
+            if (!ev.targetId || !isValidEntityId("tsk", ev.targetId)) {
+              continue;
+            }
+            const taskId = ev.targetId as TaskPublicId;
+            const task = await repos.tasks.findById(taskId);
+            if (!task || task.workspaceId !== workspaceId) {
+              continue;
+            }
+            const effective = await resolveTaskEffectiveProject(repos, task);
+            if (!effective || effective.project.workspaceId !== workspaceId) {
+              continue;
+            }
+            const access = await getProjectAccess(effective.project.id);
+            const taskReadable =
+              access.readable &&
+              (await canReadTaskInProject(
+                effective.project,
+                task,
+                access.readable,
+              ));
+            if (!taskReadable || !access.project) {
+              continue;
+            }
+            if (requestedProjectId && access.project.id !== requestedProjectId) {
+              continue;
+            }
+            emitItem(
+              {
+                contractVersion: CONTRACT_VERSION,
+                type: "change",
+                eventId: ev.eventId,
+                eventType: "task.triage.decided",
+                workspaceId,
+                projectId: access.project.id,
+                taskId: task.id,
+                version: task.version,
                 occurredAt: ev.occurredAt,
                 cursor: itemCursor,
               },

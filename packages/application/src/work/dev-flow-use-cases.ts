@@ -239,6 +239,8 @@ export function createDevFlowUseCases(
     deps,
     trackedUow,
     appendOutbox,
+    collectSameProjectDescendantsInTx,
+    propagateSectionToLockedSameProjectDescendantsInTx,
     evaluateProjectAuthz,
     resolveReadableProjectRefInTx,
     resolveTaskRefInTx,
@@ -1102,10 +1104,22 @@ export function createDevFlowUseCases(
             const project = writable.project;
             await repos.projects.lockForTaskWrite(project.id);
 
+            const extraLockSet = new Set<TaskPublicId>();
+            if (input.decision === "merge" && input.duplicateOfTaskId) {
+              extraLockSet.add(input.duplicateOfTaskId as TaskPublicId);
+            }
+            if (input.sectionId !== undefined) {
+              const descendants = await collectSameProjectDescendantsInTx(
+                repos,
+                [taskIdRaw as TaskPublicId],
+                project.id,
+              );
+              for (const d of descendants) {
+                extraLockSet.add(d.id);
+              }
+            }
             const extraLockIds =
-              input.decision === "merge" && input.duplicateOfTaskId
-                ? [input.duplicateOfTaskId as TaskPublicId]
-                : undefined;
+              extraLockSet.size > 0 ? Array.from(extraLockSet) : undefined;
             const ctx = await loadTaskContextInTx(
               repos,
               actor,
@@ -1295,6 +1309,41 @@ export function createDevFlowUseCases(
             });
             if (!updated) {
               return fail(404, "NOT_FOUND", "error.notFound");
+            }
+
+            if (
+              input.sectionId !== undefined &&
+              updated.sectionId !== existing.sectionId
+            ) {
+              const propagated =
+                await propagateSectionToLockedSameProjectDescendantsInTx(
+                  repos,
+                  [updated.id],
+                  project.id,
+                  updated.sectionId,
+                  nowIso,
+                  ctx.lockedById!,
+                );
+              for (const item of propagated) {
+                await appendOutbox(repos, {
+                  workspaceId: project.workspaceId,
+                  projectId: project.id,
+                  eventType: "task.updated",
+                  action: "task.triage.update",
+                  outcome: "succeeded",
+                  actor,
+                  targetType: "task",
+                  targetId: item.taskId,
+                  reasonCode: null,
+                  payload: {
+                    taskId: item.taskId,
+                    taskVersion: item.taskVersion,
+                    projectId: project.id,
+                    source: "triage",
+                    changes: { sectionId: updated.sectionId },
+                  },
+                });
+              }
             }
 
             const wasCompleted = isTaskCompleted(existing, prevCategory);
@@ -2568,6 +2617,9 @@ export function createDevFlowUseCases(
               project,
               updatedTask,
               updatedTask.completedAt ?? nowIso,
+              false,
+              undefined,
+              { bypassWriteAuthz: true },
             );
           }
 

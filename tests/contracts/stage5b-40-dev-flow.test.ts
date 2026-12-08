@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createRealtimeHub,
+  createRealtimeUseCases,
   createSystemIdGenerator,
   type McpTokenVerifier,
 } from "@prood/application";
@@ -1282,5 +1283,260 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       `/api/v1/projects/${prj.id}/triage?state=pending`,
     );
     expect([403, 404]).toContain(denied.status);
+  });
+
+  it("propagates triage sectionId to descendants, clears trashed task cycleId on delete, spawns webhook recurrences, scopes similarity candidates, and emits Dev Flow SSE events", async () => {
+    const h = await createHarness();
+    const admin = await signUp(h, "df-round2-admin@example.com", "Admin", true);
+    const outsider = await signUp(h, "df-round2-outsider@example.com", "Member");
+    const ws = (
+      await httpJson<CreateWorkspaceResponse>(h.app, admin.jar, "POST", "/api/v1/workspaces", {
+        name: "Round2 WS",
+        slug: `r2-${Date.now()}`,
+      })
+    ).data.workspace;
+    await addWorkspaceMember(h, ws.id, outsider.userId, "member");
+    await httpJson(h.app, admin.jar, "PATCH", `/api/v1/workspaces/${ws.id}/settings`, {
+      devProjectsEnabled: true,
+    });
+
+    const pubPrj = (
+      await httpJson<ProjectResponse>(h.app, admin.jar, "POST", `/api/v1/workspaces/${ws.id}/projects`, {
+        name: "Public Dev Flow",
+        visibility: "workspace",
+      })
+    ).data.project;
+    const privPrj = (
+      await httpJson<ProjectResponse>(h.app, admin.jar, "POST", `/api/v1/workspaces/${ws.id}/projects`, {
+        name: "Private Unrelated",
+        visibility: "private",
+      })
+    ).data.project;
+    await httpJson(h.app, admin.jar, "POST", `/api/v1/projects/${pubPrj.id}/dev-settings/enable`, {
+      prefix: "R2D",
+    });
+
+    const rtUseCases = createRealtimeUseCases({
+      uow: h.db.uow,
+      clock: h.clock,
+      idGenerator: h.idGenerator,
+    });
+    const adminActor = { actorType: "user" as const, userId: admin.userId, channel: "web" as const };
+    const memberActor = { actorType: "user" as const, userId: outsider.userId, channel: "web" as const };
+    const adminSub = await rtUseCases.openSubscription(adminActor, ws.id, {});
+    const memberSub = await rtUseCases.openSubscription(memberActor, ws.id, {});
+    expect(adminSub.ok && memberSub.ok).toBe(true);
+    if (!adminSub.ok || !memberSub.ok) return;
+
+    // 1. Trashed task in deleted cycle gets cycleId cleared upon restore
+    const cyc = (
+      await httpJson<ProjectCycleResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${pubPrj.id}/cycles`, {
+        name: "Trash Cycle",
+        startsOn: "2026-12-01",
+        endsOn: "2026-12-14",
+        status: "active",
+      })
+    ).data.cycle;
+    const tTrashed = (
+      await httpJson<TaskResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${pubPrj.id}/tasks`, {
+        title: "Task to trash before cycle delete",
+        cycleId: cyc.id,
+      })
+    ).data.task;
+    await httpJson(h.app, admin.jar, "DELETE", `/api/v1/tasks/${tTrashed.id}`);
+    await httpJson(
+      h.app,
+      admin.jar,
+      "DELETE",
+      `/api/v1/projects/${pubPrj.id}/cycles/${cyc.id}?expectedVersion=${cyc.version}`,
+    );
+    const restoredTrashed = await httpJson(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/workspaces/${ws.id}/trash/task/${tTrashed.id}/restore`,
+    );
+    expect(restoredTrashed.status).toBe(200);
+    const reloadedRestored = (
+      await httpJson<TaskResponse>(h.app, admin.jar, "GET", `/api/v1/tasks/${tTrashed.id}`)
+    ).data.task;
+    expect(reloadedRestored.cycleId).toBeNull();
+
+    // 2. Triage sectionId propagation to same-project subtasks
+    const secRes = await httpJson<{ section: { id: string } }>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${pubPrj.id}/sections`,
+      { name: "Backend Triage" },
+    );
+    const sectionId = secRes.data.section.id;
+    const triageParent = (
+      await httpJson<TaskResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${pubPrj.id}/tasks`, {
+        title: "Parent triage task",
+        triageState: "pending",
+      })
+    ).data.task;
+    const triageChild = (
+      await httpJson<TaskResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${pubPrj.id}/tasks`, {
+        title: "Child subtask under triage",
+        parentTaskId: triageParent.id,
+      })
+    ).data.task;
+    await httpJson<DecideTriageResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${pubPrj.id}/triage/${triageParent.id}/decide`,
+      {
+        expectedVersion: triageParent.version,
+        decision: "accept",
+        sectionId,
+      },
+    );
+    const reloadedChild = (
+      await httpJson<TaskResponse>(h.app, admin.jar, "GET", `/api/v1/tasks/${triageChild.id}`)
+    ).data.task;
+    expect(reloadedChild.sectionId).toBe(sectionId);
+
+    // 3. Similarity SQL pre-filter ignores 205 unrelated private inherited subtasks before LIMIT 200
+    const privParent = (
+      await httpJson<TaskResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${privPrj.id}/tasks`, {
+        title: "Private root task",
+      })
+    ).data.task;
+    const dupTarget = (
+      await httpJson<TaskResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${pubPrj.id}/tasks`, {
+        title: "PostgreSQL pool exhaustion during spikes",
+      })
+    ).data.task;
+    // Update timestamps so inherited private children appear more recently updated
+    for (let i = 0; i < 205; i += 1) {
+      await httpJson<TaskResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${privPrj.id}/tasks`, {
+        title: `Private noise subtask ${i}`,
+        parentTaskId: privParent.id,
+      });
+    }
+    const simProbe = (
+      await httpJson<TaskResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${pubPrj.id}/tasks`, {
+        title: "PostgreSQL connection pool exhaustion spikes",
+      })
+    ).data.task;
+    const simCheck = await httpJson<SimilarTasksResponse>(
+      h.app,
+      outsider.jar,
+      "GET",
+      `/api/v1/tasks/${simProbe.id}/similar?scope=workspace`,
+    );
+    expect(simCheck.status).toBe(200);
+    expect(simCheck.data.items.map((i) => i.task.id)).toContain(dupTarget.id);
+
+    // 4. GitHub webhook completing a recurring task spawns next occurrence cleanly
+    const todoSt = pubPrj.statuses.find((s) => s.category === "todo")!;
+    const doneSt = pubPrj.statuses.find((s) => s.category === "done")!;
+    const whSetup = (
+      await httpJson<ProjectGithubWebhookResponse>(
+        h.app,
+        admin.jar,
+        "PUT",
+        `/api/v1/projects/${pubPrj.id}/github-webhook`,
+        {
+          repositoryFullName: "acme/round2",
+          enabled: true,
+          prMergedStatusId: doneSt.id,
+          triageNewIssues: false,
+        },
+      )
+    ).data;
+    const recTask = (
+      await httpJson<TaskResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${pubPrj.id}/tasks`, {
+        title: "Weekly dependency bump",
+        statusId: todoSt.id,
+        dueOn: "2026-12-08",
+      })
+    ).data.task;
+    const recPutRes = await httpJson(
+      h.app,
+      admin.jar,
+      "PUT",
+      `/api/v1/tasks/${recTask.id}/recurrence`,
+      {
+        frequency: "daily",
+        interval: 1,
+        enabled: true,
+      },
+    );
+    expect(recPutRes.status).toBe(200);
+    const whSecret = whSetup.generatedSecret!;
+    const recPrBody = JSON.stringify({
+      action: "closed",
+      repository: { full_name: "acme/round2" },
+      pull_request: {
+        number: 101,
+        title: `${recTask.issueKey} Close weekly bump`,
+        state: "closed",
+        merged: true,
+        html_url: "https://github.com/acme/round2/pull/101",
+      },
+    });
+    const recSig = `sha256=${createHmac("sha256", whSecret)
+      .update(Buffer.from(recPrBody, "utf8"))
+      .digest("hex")}`;
+    const whRecRes = await h.app.request(`http://prood.test${whSetup.webhook!.webhookPath}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-github-event": "pull_request",
+        "x-github-delivery": "deliv-rec-101",
+        "x-hub-signature-256": recSig,
+      },
+      body: recPrBody,
+    });
+    expect(whRecRes.status).toBe(200);
+    const pubTasksAfter = await httpJson<{ tasks: Array<{ title: string; statusId: string | null }> }>(
+      h.app,
+      admin.jar,
+      "GET",
+      `/api/v1/projects/${pubPrj.id}/tasks`,
+    );
+    const bumpTasks = pubTasksAfter.data.tasks.filter((t) => t.title === "Weekly dependency bump");
+    expect(bumpTasks.length).toBeGreaterThanOrEqual(2);
+
+    // Also create a private-project cycle event that outsider MUST NOT receive via SSE
+    await httpJson<ProjectCycleResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${privPrj.id}/cycles`, {
+      name: "Secret Cycle",
+      startsOn: "2026-12-01",
+      endsOn: "2026-12-14",
+    });
+
+    // 5. SSE pollSubscription emits Dev Flow events only for readable projects
+    async function drainPoll(
+      subActor: typeof adminActor,
+      startCursor: Parameters<typeof rtUseCases.pollSubscription>[2],
+    ) {
+      const items: Array<{ eventType: string; projectId: string | null }> = [];
+      let cursor = startCursor;
+      for (let page = 0; page < 10; page += 1) {
+        const res = await rtUseCases.pollSubscription(subActor, ws.id, cursor, {
+          limit: 200,
+        });
+        expect(res.status).toBe("ok");
+        if (res.status !== "ok") break;
+        items.push(...res.items);
+        cursor = res.nextCursor;
+        if (!res.hasMore) break;
+      }
+      return items;
+    }
+    const [adminItems, memberItems] = await Promise.all([
+      drainPoll(adminActor, adminSub.parsedCursor),
+      drainPoll(memberActor, memberSub.parsedCursor),
+    ]);
+    const memberKinds = new Set(memberItems.map((i) => i.eventType));
+    expect(memberKinds.has("project.cycle.created")).toBe(true);
+    expect(memberKinds.has("task.triage.decided")).toBe(true);
+    expect(memberKinds.has("github.webhook.processed")).toBe(true);
+    expect(memberItems.some((i) => i.projectId === privPrj.id)).toBe(false);
+    expect(adminItems.some((i) => i.projectId === privPrj.id)).toBe(true);
   });
 });

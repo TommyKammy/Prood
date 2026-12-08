@@ -710,28 +710,20 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
       const byId = new Map<TaskPublicId, TaskRecord>();
       for (let i = 0; i < uniqueProjectIds.length; i += IN_CLAUSE_BATCH_SIZE) {
         const chunk = uniqueProjectIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
-        const includeInheritedNulls = i === 0;
         const rows = await runQuery(
           () => {
             let queryBuilder = executor
               .selectFrom("tasks")
-              .selectAll()
-              .where("workspace_id", "=", input.workspaceId)
-              .where("deleted_at", "is", null)
-              .where((eb) =>
-                includeInheritedNulls
-                  ? eb.or([
-                      eb("project_id", "in", chunk),
-                      eb("project_id", "is", null),
-                    ])
-                  : eb("project_id", "in", chunk),
-              );
+              .selectAll("tasks")
+              .where("tasks.workspace_id", "=", input.workspaceId)
+              .where("tasks.deleted_at", "is", null)
+              .where(buildProjectTaskScopeCondition(chunk, true, driver));
             if (input.excludeTaskId) {
-              queryBuilder = queryBuilder.where("id", "<>", input.excludeTaskId);
+              queryBuilder = queryBuilder.where("tasks.id", "<>", input.excludeTaskId);
             }
             return queryBuilder
-              .orderBy("updated_at", "desc")
-              .orderBy("id", "desc")
+              .orderBy("tasks.updated_at", "desc")
+              .orderBy("tasks.id", "desc")
               .limit(limit)
               .execute();
           },

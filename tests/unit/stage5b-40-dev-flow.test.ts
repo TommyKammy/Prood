@@ -413,4 +413,94 @@ describe("Stage 5B PR 40 Dev Flow unit tests", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it("hydrates fetched webhook settings even if the user opens the Webhook tab before loadAll resolves", async () => {
+    let resolveWebhook!: (r: Response) => void;
+    const webhookPromise = new Promise<Response>((r) => {
+      resolveWebhook = r;
+    });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/github-webhook")) return webhookPromise;
+      if (url.includes("/github-webhook/deliveries")) {
+        return new Response(
+          JSON.stringify({ contractVersion: CONTRACT_VERSION, projectId: prjId, deliveries: [] }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/triage")) {
+        return new Response(
+          JSON.stringify({
+            contractVersion: CONTRACT_VERSION,
+            projectId: prjId,
+            tasks: [],
+            counts: { pending: 0, snoozed: 0, totalQueue: 0 },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/cycles")) {
+        return new Response(
+          JSON.stringify({ contractVersion: CONTRACT_VERSION, projectId: prjId, cycles: [] }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const i18n = createI18n();
+      const ctrl = renderDevFlowView({
+        i18n,
+        workspaceId: wsId,
+        project: makeProject({ id: "prj_01jfdw00000000000000000099" as ProjectId, myRole: "admin" }),
+        userId: usrAdmin,
+      });
+      // Open Webhook tab BEFORE initial loadAll() settles
+      ctrl.element
+        .querySelector<HTMLButtonElement>('[data-dev-flow-tab="webhook"]')!
+        .click();
+      expect(
+        ctrl.element.querySelector<HTMLInputElement>("[data-gh-repo-input]")!.value,
+      ).toBe("");
+
+      resolveWebhook(
+        new Response(
+          JSON.stringify({
+            contractVersion: CONTRACT_VERSION,
+            webhook: {
+              id: "ghw_01jfdw00000000000000000001",
+              workspaceId: wsId,
+              projectId: "prj_01jfdw00000000000000000099",
+              repositoryFullName: "acme/hydrated-repo",
+              secretHint: "whsec_...1234",
+              webhookPath: "/api/webhooks/github/ghw_01jfdw00000000000000000001",
+              enabled: true,
+              prOpenedStatusId: stsTodo,
+              prMergedStatusId: stsDone,
+              issueClosedStatusId: null,
+              triageNewIssues: true,
+              version: 1,
+              createdBy: usrAdmin,
+              updatedBy: usrAdmin,
+              createdAt: "2026-12-01T00:00:00.000Z",
+              updatedAt: "2026-12-01T00:00:00.000Z",
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      expect(
+        ctrl.element.querySelector<HTMLInputElement>("[data-gh-repo-input]")!.value,
+      ).toBe("acme/hydrated-repo");
+      expect(
+        ctrl.element.querySelector<HTMLInputElement>("[data-gh-triage-issues-checkbox]")!.checked,
+      ).toBe(true);
+      ctrl.destroy();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

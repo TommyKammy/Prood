@@ -114,6 +114,7 @@ export type CreateTaskInTxFn = (
     didRebalance?: boolean;
     automationCause?: Delivery;
     skipRequiredCustomFields?: boolean;
+    bypassWriteAuthz?: boolean;
   },
 ) => Promise<WorkUseCaseResult<TaskResponse>>;
 
@@ -550,6 +551,7 @@ export function createTaskUseCases(
     didRebalance: boolean,
     automationCause?: Delivery,
     skipRequiredCustomFields = false,
+    bypassWriteAuthz = false,
   ): Promise<WorkUseCaseResult<TaskResponse>> {
     const {
       title,
@@ -609,7 +611,7 @@ export function createTaskUseCases(
         action: "read",
         legacyAllowed: canReadProject(initialRole),
       });
-      if (!preAuthz.allowed) {
+      if (!preAuthz.allowed && !bypassWriteAuthz) {
         if (preAuthz.deniedByDualEnforcement) {
           preAuthzDualDeny = {
             reasonCode: preAuthz.reasonCode,
@@ -967,38 +969,45 @@ export function createTaskUseCases(
       return fail(400, "VALIDATION_ERROR", "error.validation");
     }
 
-    const writeAuthz = await evaluateProjectAuthz(repos, actor, effectiveProject, {
-      resourceType: "task",
-      resourceId: effectiveProject.id,
-      resourceVersion: effectiveProject.version,
-      action: "write",
-      legacyAllowed: canWriteProjectTasks(initialRole),
-    });
-    if (!writeAuthz.allowed) {
-      await appendOutbox(repos, {
-        workspaceId: effectiveProject.workspaceId,
-        projectId: effectiveProject.id,
-        eventType: "task.create.denied",
-        action: "task.create",
-        outcome: "denied",
+    if (!bypassWriteAuthz) {
+      const writeAuthz = await evaluateProjectAuthz(
+        repos,
         actor,
-        targetType: "project",
-        targetId: effectiveProject.id,
-        reasonCode: writeAuthz.deniedByDualEnforcement
-          ? "ACCESSKIT_DUAL_DENY"
-          : "FORBIDDEN",
-        payload: {
-          title,
-          parentTaskId: resolvedParentTaskId,
-          ...(writeAuthz.deniedByDualEnforcement
-            ? {
-                accessKitReasonCode: writeAuthz.reasonCode,
-                policyRevision: writeAuthz.policyRevision,
-              }
-            : {}),
+        effectiveProject,
+        {
+          resourceType: "task",
+          resourceId: effectiveProject.id,
+          resourceVersion: effectiveProject.version,
+          action: "write",
+          legacyAllowed: canWriteProjectTasks(initialRole),
         },
-      });
-      return fail(403, "FORBIDDEN", "error.forbidden");
+      );
+      if (!writeAuthz.allowed) {
+        await appendOutbox(repos, {
+          workspaceId: effectiveProject.workspaceId,
+          projectId: effectiveProject.id,
+          eventType: "task.create.denied",
+          action: "task.create",
+          outcome: "denied",
+          actor,
+          targetType: "project",
+          targetId: effectiveProject.id,
+          reasonCode: writeAuthz.deniedByDualEnforcement
+            ? "ACCESSKIT_DUAL_DENY"
+            : "FORBIDDEN",
+          payload: {
+            title,
+            parentTaskId: resolvedParentTaskId,
+            ...(writeAuthz.deniedByDualEnforcement
+              ? {
+                  accessKitReasonCode: writeAuthz.reasonCode,
+                  policyRevision: writeAuthz.policyRevision,
+                }
+              : {}),
+          },
+        });
+        return fail(403, "FORBIDDEN", "error.forbidden");
+      }
     }
 
     let resolvedStatusId: CreateTaskRequest["statusId"] = input.statusId ?? null;
@@ -1159,6 +1168,7 @@ export function createTaskUseCases(
       didRebalance?: boolean;
       automationCause?: Delivery;
       skipRequiredCustomFields?: boolean;
+      bypassWriteAuthz?: boolean;
     },
   ): Promise<WorkUseCaseResult<TaskResponse>> {
     const validated = validateCreateTaskInput(
@@ -1177,6 +1187,7 @@ export function createTaskUseCases(
       options?.didRebalance ?? false,
       options?.automationCause,
       options?.skipRequiredCustomFields ?? false,
+      options?.bypassWriteAuthz ?? false,
     );
   }
 

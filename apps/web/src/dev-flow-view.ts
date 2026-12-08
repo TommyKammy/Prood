@@ -87,6 +87,7 @@ interface WebhookFormDraft {
 const triageDraftByKey = new Map<string, TriageCreateDraft>();
 const cycleDraftByKey = new Map<string, CycleCreateDraft>();
 const webhookDraftByKey = new Map<string, WebhookFormDraft>();
+const webhookDraftEditedByKey = new Set<string>();
 
 function defaultSnoozeDateIso(): string {
   const dt = new Date(Date.now() + 7 * 86_400_000);
@@ -226,17 +227,21 @@ export function renderDevFlowView(
     }
     if (webhookRes.ok) {
       webhook = webhookRes.data.webhook;
-      if (webhook && !webhookDraftByKey.has(expectedKey)) {
-        webhookDraftByKey.set(expectedKey, {
-          repositoryFullName: webhook.repositoryFullName,
-          enabled: webhook.enabled,
-          prOpenedStatusId: webhook.prOpenedStatusId ?? "",
-          prMergedStatusId: webhook.prMergedStatusId ?? "",
-          issueClosedStatusId: webhook.issueClosedStatusId ?? "",
-          triageNewIssues: webhook.triageNewIssues,
-          secret: "",
-          rotateSecret: false,
-        });
+      if (!webhookDraftEditedByKey.has(expectedKey)) {
+        if (webhook) {
+          webhookDraftByKey.set(expectedKey, {
+            repositoryFullName: webhook.repositoryFullName,
+            enabled: webhook.enabled,
+            prOpenedStatusId: webhook.prOpenedStatusId ?? "",
+            prMergedStatusId: webhook.prMergedStatusId ?? "",
+            issueClosedStatusId: webhook.issueClosedStatusId ?? "",
+            triageNewIssues: webhook.triageNewIssues,
+            secret: "",
+            rotateSecret: false,
+          });
+        } else {
+          webhookDraftByKey.delete(expectedKey);
+        }
       }
     }
     if (deliveriesRes.ok) {
@@ -497,6 +502,7 @@ export function renderDevFlowView(
         rotateSecret: false,
       });
     }
+    webhookDraftEditedByKey.delete(expectedKey);
     error = "";
     await loadAll();
   }
@@ -515,6 +521,7 @@ export function renderDevFlowView(
     webhook = null;
     generatedSecretBanner = null;
     webhookDraftByKey.delete(expectedKey);
+    webhookDraftEditedByKey.delete(expectedKey);
     error = "";
     await loadAll();
   }
@@ -1125,6 +1132,7 @@ export function renderDevFlowView(
       },
       on: {
         input: () => {
+          webhookDraftEditedByKey.add(ctxKey());
           getWebhookDraft().repositoryFullName = repoInput.value;
         },
       },
@@ -1134,7 +1142,12 @@ export function renderDevFlowView(
       checked: draft.enabled,
       disabled: !isAdmin,
       attrs: { "data-gh-enabled-checkbox": true },
-      on: { change: () => { getWebhookDraft().enabled = enabledCheck.checked; } },
+      on: {
+        change: () => {
+          webhookDraftEditedByKey.add(ctxKey());
+          getWebhookDraft().enabled = enabledCheck.checked;
+        },
+      },
     });
     const triageNewCheck = el("input", {
       type: "checkbox",
@@ -1143,6 +1156,7 @@ export function renderDevFlowView(
       attrs: { "data-gh-triage-issues-checkbox": true },
       on: {
         change: () => {
+          webhookDraftEditedByKey.add(ctxKey());
           getWebhookDraft().triageNewIssues = triageNewCheck.checked;
         },
       },
@@ -1154,6 +1168,7 @@ export function renderDevFlowView(
       attrs: { "data-gh-rotate-checkbox": true },
       on: {
         change: () => {
+          webhookDraftEditedByKey.add(ctxKey());
           getWebhookDraft().rotateSecret = rotateCheck.checked;
         },
       },
@@ -1167,7 +1182,12 @@ export function renderDevFlowView(
         "data-gh-secret-input": true,
         placeholder: "whsec_... (>= 16 chars)",
       },
-      on: { input: () => { getWebhookDraft().secret = secretInput.value; } },
+      on: {
+        input: () => {
+          webhookDraftEditedByKey.add(ctxKey());
+          getWebhookDraft().secret = secretInput.value;
+        },
+      },
     });
 
     function buildStatusSelect(
@@ -1181,7 +1201,12 @@ export function renderDevFlowView(
           cls: "prood-select",
           disabled: !isAdmin,
           attrs: { [keyAttr]: true },
-          on: { change: () => onChange(sel.value) },
+          on: {
+            change: () => {
+              webhookDraftEditedByKey.add(ctxKey());
+              onChange(sel.value);
+            },
+          },
         },
         el("option", {
           val: "",

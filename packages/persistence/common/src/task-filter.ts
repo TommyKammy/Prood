@@ -380,17 +380,28 @@ export function buildTaskDueBucketCaseSql(
  *   This mirrors `collectProjectTasksInTx` exactly.
  */
 export function buildProjectTaskScopeCondition(
-  projectId: ProjectId,
+  projectId: ProjectId | readonly ProjectId[],
   includeSubtasks: boolean,
   driver: DbDriverKind,
 ): RawBuilder<SqlBool> {
+  const projectIds = Array.isArray(projectId) ? projectId : [projectId];
+  if (projectIds.length === 0) {
+    return sql<SqlBool>`1 = 0`;
+  }
+  const projectPredicate =
+    projectIds.length === 1
+      ? sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.project_id`)} = ${projectIds[0]}`
+      : sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.project_id`)} IN (${sql.join(projectIds)})`;
   if (!includeSubtasks) {
-    return sql<SqlBool>`(${sql.ref(
-      `${TASK_FILTER_TASK_ALIAS}.project_id`,
-    )} = ${projectId} AND ${sql.ref(
+    return sql<SqlBool>`(${projectPredicate} AND ${sql.ref(
       `${TASK_FILTER_TASK_ALIAS}.parent_task_id`,
     )} IS NULL)`;
   }
+
+  const basePredicate =
+    projectIds.length === 1
+      ? sql`base.project_id = ${projectIds[0]}`
+      : sql`base.project_id IN (${sql.join(projectIds)})`;
 
   const cycleGuard =
     driver === "postgres"
@@ -403,7 +414,7 @@ export function buildProjectTaskScopeCondition(
     WITH RECURSIVE project_scope(id, depth, path) AS (
       SELECT base.id, 0, '|' || base.id || '|'
       FROM tasks base
-      WHERE base.project_id = ${projectId}
+      WHERE ${basePredicate}
         AND base.deleted_at IS NULL
       UNION ALL
       SELECT child.id, scope.depth + 1, scope.path || child.id || '|'
