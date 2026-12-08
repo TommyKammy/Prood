@@ -209,7 +209,10 @@ export class PortfoliosViewController {
   private listSeq = 0;
   private rollupSeq = 0;
   private workloadSeq = 0;
-  private mutationSeq = 0;
+  private createSeq = 0;
+  private projectsSeq = 0;
+  private deleteSeq = 0;
+  private capacitySeq = 0;
   private destroyed = false;
 
   constructor(options: PortfoliosViewOptions) {
@@ -305,7 +308,10 @@ export class PortfoliosViewController {
     this.listSeq += 1;
     this.rollupSeq += 1;
     this.workloadSeq += 1;
-    this.mutationSeq += 1;
+    this.createSeq += 1;
+    this.projectsSeq += 1;
+    this.deleteSeq += 1;
+    this.capacitySeq += 1;
     this.listeners.abort();
     this.element.replaceChildren();
   }
@@ -314,7 +320,10 @@ export class PortfoliosViewController {
     this.listSeq += 1;
     this.rollupSeq += 1;
     this.workloadSeq += 1;
-    this.mutationSeq += 1;
+    this.createSeq += 1;
+    this.projectsSeq += 1;
+    this.deleteSeq += 1;
+    this.capacitySeq += 1;
     this.portfolios = [];
     this.portfoliosLoading = true;
     this.selectedPortfolioId = null;
@@ -375,16 +384,21 @@ export class PortfoliosViewController {
       this.rollup = null;
       this.editingProjects = false;
     }
+    let clearedWorkloadFilter = false;
     if (
       this.workloadPortfolioFilter &&
       !this.portfolios.some((item) => item.id === this.workloadPortfolioFilter)
     ) {
       this.workloadPortfolioFilter = "";
+      this.errorMessage = "";
+      clearedWorkloadFilter = true;
     }
 
     this.render();
     if (this.activeTab === "portfolios" && this.selectedPortfolioId) {
       void this.loadSelectedRollup();
+    } else if (this.activeTab === "workload" && clearedWorkloadFilter) {
+      void this.loadWorkload();
     }
   }
 
@@ -486,7 +500,7 @@ export class PortfoliosViewController {
     const name = this.createName.trim();
     if (!name) return;
 
-    const seq = ++this.mutationSeq;
+    const seq = ++this.createSeq;
     const workspaceId = this.workspaceId;
     this.creatingPortfolio = true;
     this.errorMessage = "";
@@ -503,7 +517,7 @@ export class PortfoliosViewController {
 
     if (
       !this.canRender() ||
-      seq !== this.mutationSeq ||
+      seq !== this.createSeq ||
       workspaceId !== this.workspaceId
     ) {
       return;
@@ -534,7 +548,7 @@ export class PortfoliosViewController {
       return;
     }
 
-    const seq = ++this.mutationSeq;
+    const seq = ++this.projectsSeq;
     const workspaceId = this.workspaceId;
     this.savingProjects = true;
     this.errorMessage = "";
@@ -548,7 +562,7 @@ export class PortfoliosViewController {
 
     if (
       !this.canRender() ||
-      seq !== this.mutationSeq ||
+      seq !== this.projectsSeq ||
       workspaceId !== this.workspaceId
     ) {
       return;
@@ -585,7 +599,7 @@ export class PortfoliosViewController {
       return;
     }
 
-    const seq = ++this.mutationSeq;
+    const seq = ++this.deleteSeq;
     const workspaceId = this.workspaceId;
     this.deletingPortfolio = true;
     this.errorMessage = "";
@@ -600,7 +614,7 @@ export class PortfoliosViewController {
 
     if (
       !this.canRender() ||
-      seq !== this.mutationSeq ||
+      seq !== this.deleteSeq ||
       workspaceId !== this.workspaceId
     ) {
       return;
@@ -636,7 +650,7 @@ export class PortfoliosViewController {
     const weeklyCapacityHours = Number(hoursInput.value);
     const defaultTaskHours = Number(defaultHoursInput.value);
 
-    const seq = ++this.mutationSeq;
+    const seq = ++this.capacitySeq;
     const workspaceId = this.workspaceId;
     this.savingCapacityUserId = member.userId;
     this.errorMessage = "";
@@ -652,7 +666,7 @@ export class PortfoliosViewController {
 
     if (
       !this.canRender() ||
-      seq !== this.mutationSeq ||
+      seq !== this.capacitySeq ||
       workspaceId !== this.workspaceId
     ) {
       return;

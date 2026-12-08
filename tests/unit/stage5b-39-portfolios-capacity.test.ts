@@ -627,4 +627,140 @@ describe("Stage 5B PR 39 — PortfoliosViewController lazy UI", () => {
     ctrl.destroy();
     expect(ctrl.element.childNodes.length).toBe(0);
   });
+
+  it("clears create busy state across overlapping mutations and reloads workload when selected filter disappears", async () => {
+    setupHappyDom();
+    const pf1 = makePortfolio({ id: "ptf_01" as PortfolioId, name: "Active Stream" });
+    let portfoliosState = [pf1];
+    let resolveCreate!: (
+      res: Awaited<ReturnType<PortfoliosViewApi["createPortfolio"]>>,
+    ) => void;
+    let resolveDelete!: (
+      res: Awaited<ReturnType<PortfoliosViewApi["deletePortfolio"]>>,
+    ) => void;
+
+    const api: Partial<PortfoliosViewApi> = {
+      listPortfolios: vi.fn(async () => ({
+        ok: true as const,
+        data: {
+          contractVersion: CONTRACT_VERSION,
+          workspaceId: "wks_01" as WorkspaceId,
+          portfolios: [...portfoliosState],
+        },
+      })),
+      getPortfolioRollup: vi.fn(async () => ({
+        ok: true as const,
+        data: makeRollup(pf1),
+      })),
+      createPortfolio: vi.fn(
+        () =>
+          new Promise<Awaited<ReturnType<PortfoliosViewApi["createPortfolio"]>>>(
+            (r) => {
+              resolveCreate = r;
+            },
+          ),
+      ),
+      deletePortfolio: vi.fn(
+        () =>
+          new Promise<Awaited<ReturnType<PortfoliosViewApi["deletePortfolio"]>>>(
+            (r) => {
+              resolveDelete = r;
+            },
+          ),
+      ),
+      getWorkspaceWorkload: vi.fn(async (_ws, params) => ({
+        ok: true as const,
+        data: {
+          ...makeWorkload(),
+          portfolioId: params?.portfolioId ?? null,
+        },
+      })),
+    };
+
+    const ctrl = renderPortfoliosView({
+      i18n: makeI18n(),
+      workspaceId: "wks_01" as WorkspaceId,
+      workspaceRole: "admin",
+      userId: "usr_admin" as UserId,
+      projects: [],
+      api,
+    });
+    document.body.appendChild(ctrl.element);
+
+    await vi.waitFor(() => {
+      expect(ctrl.element.textContent).toContain("Active Stream");
+    });
+
+    // Open create form & submit while also triggering delete before create settles
+    ctrl.element
+      .querySelector<HTMLButtonElement>('[data-testid="portfolio-new-btn"]')!
+      .click();
+    const nameInput = ctrl.element.querySelector<HTMLInputElement>(
+      "#prood-portfolio-name-input",
+    )!;
+    nameInput.value = "Failed Create";
+    nameInput.dispatchEvent(new Event("input"));
+    ctrl.element
+      .querySelector<HTMLFormElement>('[data-testid="portfolio-create-form"]')!
+      .dispatchEvent(new Event("submit"));
+
+    // Overlap with delete
+    ctrl.element
+      .querySelector<HTMLButtonElement>(".prood-portfolios-detail-actions .prood-btn-danger")!
+      .click();
+
+    resolveDelete({
+      ok: false,
+      status: 409,
+      code: "VERSION_CONFLICT",
+      messageKey: "error.versionConflict",
+    });
+    resolveCreate({
+      ok: false,
+      status: 409,
+      code: "CONFLICT",
+      messageKey: "error.conflict",
+    });
+
+    await vi.waitFor(() => {
+      const submitBtn = ctrl.element.querySelector<HTMLButtonElement>(
+        '[data-testid="portfolio-create-form"] button[type="submit"]',
+      );
+      expect(submitBtn?.disabled).toBe(false);
+    });
+
+    // Switch to Workload tab, filter to ptf_01, then simulate remote deletion via refresh
+    ctrl.element
+      .querySelector<HTMLButtonElement>('[data-testid="portfolios-tab-workload"]')!
+      .click();
+    await vi.waitFor(() => {
+      expect(
+        ctrl.element.querySelector("#prood-workload-scope-select"),
+      ).not.toBeNull();
+    });
+    const scopeSel = ctrl.element.querySelector<HTMLSelectElement>(
+      "#prood-workload-scope-select",
+    )!;
+    scopeSel.value = "ptf_01";
+    scopeSel.dispatchEvent(new Event("change"));
+
+    await vi.waitFor(() => {
+      expect(api.getWorkspaceWorkload).toHaveBeenCalledWith(
+        "wks_01",
+        expect.objectContaining({ portfolioId: "ptf_01" }),
+      );
+    });
+
+    // Portfolio deleted remotely -> prood:portfolios-refresh triggers reload for whole workspace (no portfolioId)
+    portfoliosState = [];
+    window.dispatchEvent(new Event("prood:portfolios-refresh"));
+
+    await vi.waitFor(() => {
+      expect(api.getWorkspaceWorkload).toHaveBeenLastCalledWith("wks_01", {
+        includeSubtasks: true,
+      });
+    });
+
+    ctrl.destroy();
+  });
 });

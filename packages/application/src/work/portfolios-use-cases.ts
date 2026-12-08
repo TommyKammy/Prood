@@ -848,6 +848,9 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           .filter((l) => !readableProjects.has(l.projectId))
           .map((l) => l.projectId);
         const mergedIds = [...requestedIds, ...hiddenPreservedIds];
+        if (mergedIds.length > MAX_PROJECTS_PER_PORTFOLIO) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
 
         const nowIso = deps.clock.now().toISOString();
         const replaced = await repos.portfolios.replacePortfolioProjects(

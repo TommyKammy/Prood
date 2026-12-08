@@ -1057,5 +1057,28 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       },
     );
     expect(roRes.status).toBe(403);
+
+    // Concurrent first-time capacity inserts must cleanly yield 200 + 409 without 500 PG 25P02 aborts
+    const viewerCapReq1 = reqJson<UserCapacityResponse | { error: { code: string; details?: { currentVersion?: number } } }>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/capacities/${viewer.userId}`,
+      {
+        method: "PUT",
+        body: { expectedVersion: 0, weeklyCapacityTasks: 6, weeklyCapacityHours: 24 },
+      },
+    );
+    const viewerCapReq2 = reqJson<UserCapacityResponse | { error: { code: string; details?: { currentVersion?: number } } }>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/capacities/${viewer.userId}`,
+      {
+        method: "PUT",
+        body: { expectedVersion: 0, weeklyCapacityTasks: 7, weeklyCapacityHours: 28 },
+      },
+    );
+    const [r1, r2] = await Promise.all([viewerCapReq1, viewerCapReq2]);
+    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
   });
 });

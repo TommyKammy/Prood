@@ -444,34 +444,35 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
         return { kind: "version_conflict" };
       }
 
-      try {
-        const inserted = await runQuery(
-          () =>
-            executor
-              .insertInto("user_capacities")
-              .values({
-                workspace_id: input.workspaceId,
-                user_id: input.userId,
-                weekly_capacity_tasks: input.weeklyCapacityTasks,
-                weekly_capacity_hours: input.weeklyCapacityHours,
-                default_task_hours: input.defaultTaskHours,
-                version: 1,
-                updated_by: input.updatedBy,
-                created_at: input.nowIso,
-                updated_at: input.nowIso,
-              })
-              .returningAll()
-              .executeTakeFirstOrThrow(),
-          mapError,
-          assertActive,
-        );
-        return { kind: "upserted", capacity: mapCapacityRow(inserted) };
-      } catch (error) {
-        if (isPersistenceError(error) && error.code === "UNIQUE_VIOLATION") {
-          return { kind: "version_conflict" };
-        }
-        throw error;
+      // Conflict-safe insert avoids aborting PostgreSQL outer transactions (`25P02`)
+      // so callers can read back the winning row's version in the same UoW.
+      const inserted = await runQuery(
+        () =>
+          executor
+            .insertInto("user_capacities")
+            .values({
+              workspace_id: input.workspaceId,
+              user_id: input.userId,
+              weekly_capacity_tasks: input.weeklyCapacityTasks,
+              weekly_capacity_hours: input.weeklyCapacityHours,
+              default_task_hours: input.defaultTaskHours,
+              version: 1,
+              updated_by: input.updatedBy,
+              created_at: input.nowIso,
+              updated_at: input.nowIso,
+            })
+            .onConflict((oc) =>
+              oc.columns(["workspace_id", "user_id"]).doNothing(),
+            )
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (!inserted) {
+        return { kind: "version_conflict" };
       }
+      return { kind: "upserted", capacity: mapCapacityRow(inserted) };
     },
 
     async aggregateProjectsTasks(
