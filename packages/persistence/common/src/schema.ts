@@ -1054,6 +1054,9 @@ export interface ProodDatabase {
   custom_field_definitions: CustomFieldDefinitionTable;
   task_custom_field_values: TaskCustomFieldValueTable;
   task_custom_field_multi_options: TaskCustomFieldMultiOptionTable;
+  portfolios: PortfolioTable;
+  portfolio_projects: PortfolioProjectTable;
+  user_capacities: UserCapacityTable;
 }
 
 export interface TaskRecurrenceTable {
@@ -1139,4 +1142,38 @@ export interface TaskCustomFieldMultiOptionTable {
   task_id: string;
   field_id: string;
   option_id: string;
+}
+
+export interface PortfolioTable {
+  id: string;
+  workspace_id: string;
+  name: string;
+  description: string;
+  color: string;
+  owner_user_id: string | null;
+  version: number;
+  deleted_at: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PortfolioProjectTable {
+  portfolio_id: string;
+  project_id: string;
+  workspace_id: string;
+  position: number;
+  added_at: string;
+}
+
+export interface UserCapacityTable {
+  workspace_id: string;
+  user_id: string;
+  weekly_capacity_tasks: number;
+  weekly_capacity_hours: number;
+  default_task_hours: number;
+  version: number;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
 }

@@ -220,6 +220,12 @@ const TOOL_REQUIRED_SCOPES = new Map<string, readonly string[]>([
   ["create_custom_field", [MCP_WRITE_SCOPE]],
   ["update_custom_field", [MCP_WRITE_SCOPE]],
   ["set_task_custom_fields", [MCP_WRITE_SCOPE]],
+  ["list_portfolios", [MCP_READ_SCOPE]],
+  ["create_portfolio", [MCP_WRITE_SCOPE]],
+  ["set_portfolio_projects", [MCP_WRITE_SCOPE]],
+  ["get_portfolio_rollup", [MCP_READ_SCOPE]],
+  ["get_workspace_workload", [MCP_READ_SCOPE]],
+  ["upsert_user_capacity", [MCP_WRITE_SCOPE]],
 ]);
 
 export const MCP_TOOL_REQUIRED_SCOPES: ReadonlyMap<string, readonly string[]> =
@@ -2723,6 +2729,203 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
     },
   });
 
+  server.addTool({
+    name: "list_portfolios",
+    description:
+      "List workspace portfolios with readable project IDs (never discloses inaccessible private projects).",
+    parameters: z.object({
+      workspaceId: z.string().min(1),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "List portfolios",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      const result = await workUseCases.listPortfolios({
+        actor,
+        workspaceId: args.workspaceId,
+      });
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "create_portfolio",
+    description:
+      "Create a workspace portfolio optionally linked to initial readable project IDs.",
+    parameters: z.object({
+      workspaceId: z.string().min(1),
+      name: z.string().min(1),
+      description: z.string().optional(),
+      color: z
+        .enum(["slate", "red", "amber", "green", "blue", "indigo", "purple", "pink"])
+        .optional(),
+      ownerUserId: z.string().nullable().optional(),
+      projectIds: z.array(z.string().min(1)).optional(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Create portfolio",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.createPortfolio({
+        actor,
+        workspaceId: args.workspaceId,
+        input: {
+          name: args.name,
+          ...(args.description !== undefined
+            ? { description: args.description }
+            : {}),
+          ...(args.color !== undefined ? { color: args.color } : {}),
+          ...(args.ownerUserId !== undefined
+            ? { ownerUserId: args.ownerUserId }
+            : {}),
+          ...(args.projectIds !== undefined
+            ? { projectIds: args.projectIds }
+            : {}),
+        },
+      });
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "set_portfolio_projects",
+    description:
+      "Replace the ordered set of readable projects assigned to a portfolio with optimistic expectedVersion.",
+    parameters: z.object({
+      workspaceId: z.string().min(1),
+      portfolioId: z.string().min(1),
+      expectedVersion: z.number().int().positive(),
+      projectIds: z.array(z.string().min(1)),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Set portfolio projects",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.setPortfolioProjects({
+        actor,
+        workspaceId: args.workspaceId,
+        portfolioId: args.portfolioId,
+        input: {
+          expectedVersion: args.expectedVersion,
+          projectIds: args.projectIds,
+        },
+      });
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "get_portfolio_rollup",
+    description:
+      "Compute multi-project portfolio summary and per-project task counts with Dashboard parity.",
+    parameters: z.object({
+      workspaceId: z.string().min(1),
+      portfolioId: z.string().min(1),
+      asOfDate: z.string().optional(),
+      includeSubtasks: z.boolean().optional(),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "Get portfolio rollup",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      const result = await workUseCases.getPortfolioRollup({
+        actor,
+        workspaceId: args.workspaceId,
+        portfolioId: args.portfolioId,
+        query: {
+          ...(args.asOfDate !== undefined ? { asOfDate: [args.asOfDate] } : {}),
+          ...(args.includeSubtasks !== undefined
+            ? { includeSubtasks: [String(args.includeSubtasks)] }
+            : {}),
+        },
+      });
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "get_workspace_workload",
+    description:
+      "Compute workspace or portfolio member workload, hours utilization, and overload status.",
+    parameters: z.object({
+      workspaceId: z.string().min(1),
+      portfolioId: z.string().optional(),
+      asOfDate: z.string().optional(),
+      includeSubtasks: z.boolean().optional(),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "Get workspace workload",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      const result = await workUseCases.getWorkspaceWorkload({
+        actor,
+        workspaceId: args.workspaceId,
+        query: {
+          ...(args.portfolioId !== undefined
+            ? { portfolioId: args.portfolioId }
+            : {}),
+          ...(args.asOfDate !== undefined ? { asOfDate: [args.asOfDate] } : {}),
+          ...(args.includeSubtasks !== undefined
+            ? { includeSubtasks: [String(args.includeSubtasks)] }
+            : {}),
+        },
+      });
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "upsert_user_capacity",
+    description:
+      "Update a workspace member's weekly capacity limits (tasks, hours, default hours per task).",
+    parameters: z.object({
+      workspaceId: z.string().min(1),
+      userId: z.string().min(1),
+      weeklyCapacityTasks: z.number().int().min(1).max(500),
+      weeklyCapacityHours: z.number().min(1).max(168),
+      defaultTaskHours: z.number().min(0.25).max(40).optional(),
+      expectedVersion: z.number().int().min(0).optional(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Upsert user capacity",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.upsertUserCapacity({
+        actor,
+        workspaceId: args.workspaceId,
+        targetUserId: args.userId,
+        input: {
+          weeklyCapacityTasks: args.weeklyCapacityTasks,
+          weeklyCapacityHours: args.weeklyCapacityHours,
+          ...(args.defaultTaskHours !== undefined
+            ? { defaultTaskHours: args.defaultTaskHours }
+            : {}),
+          ...(args.expectedVersion !== undefined
+            ? { expectedVersion: args.expectedVersion }
+            : {}),
+        },
+      });
+      return unwrapWorkResult(result);
+    },
+  });
   if (deps.attachmentUseCases) {
     const attachments = deps.attachmentUseCases;
 

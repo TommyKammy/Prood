@@ -75,6 +75,7 @@ export * from "./notifications.js";
 export * from "./rules.js";
 export * from "./schedules.js";
 export * from "./notes.js";
+export * from "./portfolios.js";
 export * from "./search.js";
 export * from "./timeline.js";
 export * from "./workbench-ui.js";
@@ -935,7 +936,12 @@ export type RealtimeChangeKind =
   | "task_template.deleted"
   | "project_template.created"
   | "project_template.updated"
-  | "project_template.deleted";
+  | "project_template.deleted"
+  | "portfolio.created"
+  | "portfolio.updated"
+  | "portfolio.deleted"
+  | "portfolio.projects.updated"
+  | "user_capacity.updated";
 
 export interface RealtimeReadyEventDto {
   contractVersion: typeof CONTRACT_VERSION;

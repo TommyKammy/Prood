@@ -112,6 +112,11 @@ export const REALTIME_EVENT_TYPES = new Set<string>([
   "project_template.created",
   "project_template.updated",
   "project_template.deleted",
+  "portfolio.created",
+  "portfolio.updated",
+  "portfolio.deleted",
+  "portfolio.projects.updated",
+  "user_capacity.updated",
 ]);
 
 /**
@@ -723,7 +728,15 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
           }
           const itemCursor = encodeRealtimeCursor(runningCursor);
 
-          if (ev.eventType === "workspace.settings.updated" || ev.eventType === "workspace.member.updated") {
+          if (
+            ev.eventType === "workspace.settings.updated" ||
+            ev.eventType === "workspace.member.updated" ||
+            ev.eventType === "portfolio.created" ||
+            ev.eventType === "portfolio.updated" ||
+            ev.eventType === "portfolio.deleted" ||
+            ev.eventType === "portfolio.projects.updated" ||
+            ev.eventType === "user_capacity.updated"
+          ) {
             emitItem(
               {
                 contractVersion: CONTRACT_VERSION,

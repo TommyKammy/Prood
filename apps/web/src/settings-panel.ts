@@ -905,6 +905,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
 
   const customFieldsSection = renderCustomFieldsSettingsSection({
     project: opts.project,
+    ...(opts.userId ? { userId: opts.userId } : {}),
     i18n: opts.i18n,
     canManage,
     onChanged: opts.onCustomFieldsChanged,

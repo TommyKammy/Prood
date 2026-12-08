@@ -691,7 +691,7 @@ test("Stage 3 exit journey: IME-safe search, Nobita conflict/history, attachment
     viewerPage.locator("[data-schedule-view='timeline']"),
   ).toBeVisible();
   const viewerBody = await viewerPage.locator("body").innerText();
-  expect(viewerBody).not.toMatch(/Portfolio|Investment|Budget/i);
+  expect(viewerBody).not.toMatch(/Investment|Budget/i);
 
   await openSearchPalette(viewerPage);
   await viewerPage.locator("[data-search-input]").fill("秘密");

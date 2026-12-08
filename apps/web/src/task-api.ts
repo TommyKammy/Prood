@@ -5,6 +5,7 @@ import type {
   CopyTaskRequest,
   CreateCustomFieldRequest,
   CreateDueChangeRequestBody,
+  CreatePortfolioRequest,
   CreateProjectSectionRequest,
   CustomFieldDefinitionListResponse,
   CustomFieldDefinitionResponse,
@@ -12,6 +13,7 @@ import type {
   CreateTaskDependencyRequest,
   DecideTaskApprovalRequest,
   DeleteAttachmentResponse,
+  DeletePortfolioResponse,
   DeleteProjectSectionRequest,
   DeleteProjectSectionResponse,
   DeleteTaskDependencyResponse,
@@ -23,6 +25,15 @@ import type {
   ListAttachmentsResponse,
   ListDueChangeRequestsResponse,
   MoveTaskRequest,
+  PortfolioListResponse,
+  PortfolioResponse,
+  PortfolioRollupResponse,
+  SetPortfolioProjectsRequest,
+  UpdatePortfolioRequest,
+  UpsertUserCapacityRequest,
+  UserCapacityListResponse,
+  UserCapacityResponse,
+  WorkspaceWorkloadResponse,
   ProjectMemberDto,
   ProjectMemberListResponse,
   ProjectSectionListResponse,
@@ -57,10 +68,12 @@ import type {
   CustomFieldId,
   ProjectId,
   SectionId,
+  PortfolioId,
   TaskApprovalId,
   TaskCommentId,
   TaskDependencyId,
   TaskPublicId,
+  UserId,
   WorkspaceId,
 } from "@prood/domain";
 import { apiRequest, type ApiCallResult } from "./api.js";
@@ -686,3 +699,106 @@ export async function importTasksCsv(
     };
   }
 }
+
+export const listPortfolios = (workspaceId: WorkspaceId) =>
+  apiRequest<PortfolioListResponse>(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/portfolios`,
+  );
+
+export const createPortfolio = (
+  workspaceId: WorkspaceId,
+  body: CreatePortfolioRequest,
+) =>
+  apiRequest<PortfolioResponse>(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/portfolios`,
+    "POST",
+    body,
+  );
+
+export const updatePortfolio = (
+  workspaceId: WorkspaceId,
+  portfolioId: PortfolioId,
+  body: UpdatePortfolioRequest,
+) =>
+  apiRequest<PortfolioResponse>(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/portfolios/${encodeURIComponent(portfolioId)}`,
+    "PATCH",
+    body,
+  );
+
+export const deletePortfolio = (
+  workspaceId: WorkspaceId,
+  portfolioId: PortfolioId,
+  expectedVersion?: number,
+) =>
+  apiRequest<DeletePortfolioResponse>(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/portfolios/${encodeURIComponent(portfolioId)}${
+      expectedVersion !== undefined
+        ? `?expectedVersion=${encodeURIComponent(String(expectedVersion))}`
+        : ""
+    }`,
+    "DELETE",
+  );
+
+export const setPortfolioProjects = (
+  workspaceId: WorkspaceId,
+  portfolioId: PortfolioId,
+  body: SetPortfolioProjectsRequest,
+) =>
+  apiRequest<PortfolioResponse>(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/portfolios/${encodeURIComponent(portfolioId)}/projects`,
+    "PUT",
+    body,
+  );
+
+export const getPortfolioRollup = (
+  workspaceId: WorkspaceId,
+  portfolioId: PortfolioId,
+  params?: { asOfDate?: string; includeSubtasks?: boolean },
+) => {
+  const qs = new URLSearchParams();
+  if (params?.asOfDate) qs.set("asOfDate", params.asOfDate);
+  if (params?.includeSubtasks !== undefined) {
+    qs.set("includeSubtasks", params.includeSubtasks ? "true" : "false");
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiRequest<PortfolioRollupResponse>(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/portfolios/${encodeURIComponent(portfolioId)}/rollup${suffix}`,
+  );
+};
+
+export const listUserCapacities = (workspaceId: WorkspaceId) =>
+  apiRequest<UserCapacityListResponse>(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/capacities`,
+  );
+
+export const upsertUserCapacity = (
+  workspaceId: WorkspaceId,
+  userId: UserId,
+  body: UpsertUserCapacityRequest,
+) =>
+  apiRequest<UserCapacityResponse>(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/capacities/${encodeURIComponent(userId)}`,
+    "PUT",
+    body,
+  );
+
+export const getWorkspaceWorkload = (
+  workspaceId: WorkspaceId,
+  params?: {
+    portfolioId?: PortfolioId;
+    asOfDate?: string;
+    includeSubtasks?: boolean;
+  },
+) => {
+  const qs = new URLSearchParams();
+  if (params?.portfolioId) qs.set("portfolioId", params.portfolioId);
+  if (params?.asOfDate) qs.set("asOfDate", params.asOfDate);
+  if (params?.includeSubtasks !== undefined) {
+    qs.set("includeSubtasks", params.includeSubtasks ? "true" : "false");
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiRequest<WorkspaceWorkloadResponse>(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/workload${suffix}`,
+  );
+};

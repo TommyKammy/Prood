@@ -11,6 +11,7 @@ export const shellEnMessages = {
   "nav.my-tasks": "My tasks",
   "nav.inbox": "Inbox",
   "nav.trash": "Trash",
+  "nav.portfolios": "Portfolios",
   "nav.list": "List",
   "nav.board": "Board",
   "nav.timeline": "Timeline",

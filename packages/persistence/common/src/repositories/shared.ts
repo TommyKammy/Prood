@@ -212,3 +212,45 @@ export async function hasCustomFieldTables(
   }
   return present;
 }
+
+const portfolioTablesPresentCache = new WeakSet<DbExecutor>();
+
+/**
+ * Checks whether `v41` portfolio/capacity tables exist so pre-v41 migration
+ * upgrade tests remain compatible until `v41` runs.
+ */
+export async function hasPortfolioTables(
+  ctx: KyselyRepoContext,
+): Promise<boolean> {
+  if (portfolioTablesPresentCache.has(ctx.executor)) {
+    return true;
+  }
+  const present = await runQuery(
+    async () => {
+      if (ctx.driver === "postgres") {
+        const res = await sql<{ present: string | null }>`
+          SELECT table_name AS present
+          FROM information_schema.tables
+          WHERE table_schema = current_schema()
+            AND table_name = 'portfolios'
+          LIMIT 1
+        `.execute(ctx.executor);
+        return Boolean(res.rows[0]?.present);
+      }
+      const res = await sql<{ name: string | null }>`
+        SELECT name
+        FROM sqlite_master
+        WHERE type = 'table'
+          AND name = 'portfolios'
+        LIMIT 1
+      `.execute(ctx.executor);
+      return Boolean(res.rows[0]?.name);
+    },
+    ctx.mapError,
+    ctx.assertActive,
+  );
+  if (present) {
+    portfolioTablesPresentCache.add(ctx.executor);
+  }
+  return present;
+}

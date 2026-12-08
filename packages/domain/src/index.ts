@@ -9,6 +9,7 @@ export * from "./cron.js";
 export * from "./csv.js";
 export * from "./custom-fields.js";
 export * from "./note.js";
+export * from "./portfolios.js";
 export * from "./dev-projects.js";
 export * from "./events.js";
 export * from "./fractional-index.js";

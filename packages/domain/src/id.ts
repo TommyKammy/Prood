@@ -43,6 +43,7 @@ export const PUBLIC_ENTITY_PREFIXES = [
   "cex",
   "cfd",
   "cfo",
+  "ptf",
 ] as const;
 
 export type PublicEntityPrefix = (typeof PUBLIC_ENTITY_PREFIXES)[number];
@@ -93,6 +94,7 @@ export type TaskRecurrenceId = EntityId<"rcr">;
 export type CsvExportId = EntityId<"cex">;
 export type CustomFieldId = EntityId<"cfd">;
 export type CustomFieldOptionId = EntityId<"cfo">;
+export type PortfolioId = EntityId<"ptf">;
 
 const TIMESTAMP_LENGTH = 10;
 const RANDOM_LENGTH = 16;

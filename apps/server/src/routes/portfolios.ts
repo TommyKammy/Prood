@@ -1,0 +1,270 @@
+import type { Hono, MiddlewareHandler } from "hono";
+import type { createWorkUseCases } from "@prood/application";
+import { isValidEntityId } from "@prood/domain";
+import {
+  errorBody,
+  parseJsonBody,
+  sendWorkResult,
+  type AppEnv,
+  type createActorResolver,
+} from "../middleware.js";
+
+export interface PortfolioRouteDeps {
+  workUseCases: ReturnType<typeof createWorkUseCases> | null;
+  requireSessionWithCore: MiddlewareHandler<AppEnv>;
+  resolveActorOrRespond: ReturnType<typeof createActorResolver>;
+}
+
+/** Registers workspace portfolio rollup and team capacity/workload HTTP routes. */
+export function registerPortfolioRoutes(
+  app: Hono<AppEnv>,
+  deps: PortfolioRouteDeps,
+): void {
+  const { workUseCases, requireSessionWithCore, resolveActorOrRespond } = deps;
+
+  app.get(
+    "/api/v1/workspaces/:workspaceId/portfolios",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      if (!isValidEntityId("wks", workspaceId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.listPortfolios({
+        actor: actorResult.actor,
+        workspaceId,
+      });
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.post(
+    "/api/v1/workspaces/:workspaceId/portfolios",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      if (!isValidEntityId("wks", workspaceId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseJsonBody<Record<string, unknown>>(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.createPortfolio({
+        actor: actorResult.actor,
+        workspaceId,
+        input: body,
+      });
+      return sendWorkResult(c, result, 201);
+    },
+  );
+
+  app.patch(
+    "/api/v1/workspaces/:workspaceId/portfolios/:portfolioId",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      const portfolioId = c.req.param("portfolioId");
+      if (
+        !isValidEntityId("wks", workspaceId) ||
+        !isValidEntityId("ptf", portfolioId)
+      ) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseJsonBody<Record<string, unknown>>(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.updatePortfolio({
+        actor: actorResult.actor,
+        workspaceId,
+        portfolioId,
+        input: body,
+      });
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.delete(
+    "/api/v1/workspaces/:workspaceId/portfolios/:portfolioId",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      const portfolioId = c.req.param("portfolioId");
+      if (
+        !isValidEntityId("wks", workspaceId) ||
+        !isValidEntityId("ptf", portfolioId)
+      ) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const rawExpected = c.req.query("expectedVersion");
+      let expectedVersion: number | undefined;
+      if (rawExpected !== undefined) {
+        const parsed = Number(rawExpected);
+        if (!Number.isInteger(parsed) || parsed < 1) {
+          return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+        }
+        expectedVersion = parsed;
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.deletePortfolio({
+        actor: actorResult.actor,
+        workspaceId,
+        portfolioId,
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+      });
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.put(
+    "/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/projects",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      const portfolioId = c.req.param("portfolioId");
+      if (
+        !isValidEntityId("wks", workspaceId) ||
+        !isValidEntityId("ptf", portfolioId)
+      ) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseJsonBody<Record<string, unknown>>(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.setPortfolioProjects({
+        actor: actorResult.actor,
+        workspaceId,
+        portfolioId,
+        input: body,
+      });
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.get(
+    "/api/v1/workspaces/:workspaceId/portfolios/:portfolioId/rollup",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      const portfolioId = c.req.param("portfolioId");
+      if (
+        !isValidEntityId("wks", workspaceId) ||
+        !isValidEntityId("ptf", portfolioId)
+      ) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const asOfDate = c.req.queries("asOfDate");
+      const includeSubtasks = c.req.queries("includeSubtasks");
+      const result = await workUseCases!.getPortfolioRollup({
+        actor: actorResult.actor,
+        workspaceId,
+        portfolioId,
+        query: {
+          ...(asOfDate !== undefined ? { asOfDate } : {}),
+          ...(includeSubtasks !== undefined ? { includeSubtasks } : {}),
+        },
+      });
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.get(
+    "/api/v1/workspaces/:workspaceId/capacities",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      if (!isValidEntityId("wks", workspaceId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.listUserCapacities({
+        actor: actorResult.actor,
+        workspaceId,
+      });
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.put(
+    "/api/v1/workspaces/:workspaceId/capacities/:userId",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      const userId = c.req.param("userId");
+      if (!isValidEntityId("wks", workspaceId) || !isValidEntityId("usr", userId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const body = await parseJsonBody<Record<string, unknown>>(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases!.upsertUserCapacity({
+        actor: actorResult.actor,
+        workspaceId,
+        targetUserId: userId,
+        input: body,
+      });
+      return sendWorkResult(c, result);
+    },
+  );
+
+  app.get(
+    "/api/v1/workspaces/:workspaceId/workload",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      if (!isValidEntityId("wks", workspaceId)) {
+        return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const portfolioId = c.req.query("portfolioId");
+      const asOfDate = c.req.queries("asOfDate");
+      const includeSubtasks = c.req.queries("includeSubtasks");
+      const result = await workUseCases!.getWorkspaceWorkload({
+        actor: actorResult.actor,
+        workspaceId,
+        query: {
+          ...(portfolioId !== undefined ? { portfolioId } : {}),
+          ...(asOfDate !== undefined ? { asOfDate } : {}),
+          ...(includeSubtasks !== undefined ? { includeSubtasks } : {}),
+        },
+      });
+      return sendWorkResult(c, result);
+    },
+  );
+}

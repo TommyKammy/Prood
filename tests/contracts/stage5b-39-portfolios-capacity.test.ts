@@ -1,0 +1,1113 @@
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createRealtimeHub,
+  createSystemIdGenerator,
+  type McpTokenVerifier,
+} from "@prood/application";
+import {
+  MCP_READ_SCOPE,
+  MCP_REQUIRED_WHOAMI_SCOPE,
+  MCP_WRITE_SCOPE,
+  type CreateWorkspaceResponse,
+  type PortfolioListResponse,
+  type PortfolioResponse,
+  type PortfolioRollupResponse,
+  type ProjectDashboardSummaryResponse,
+  type ProjectResponse,
+  type TaskResponse,
+  type UserCapacityListResponse,
+  type UserCapacityResponse,
+  type WorkspaceWorkloadResponse,
+} from "@prood/contracts";
+import type { PortfolioId, ProjectId, UserId } from "@prood/domain";
+import {
+  createProodAccessKitEvaluator,
+  type Rule,
+} from "@prood/integration-accesskit";
+import { createBetterAuthAdapter } from "@prood/integration-better-auth";
+import { createProodMcpServer } from "@prood/integration-fastmcp";
+import {
+  parseBackupKeyMaterial,
+  type KyselyBackedDatabaseClient,
+} from "@prood/persistence-common";
+import {
+  createPostgresDatabase,
+  createPostgresSchema,
+  dropPostgresSchema,
+} from "@prood/persistence-postgres";
+import {
+  backupSqliteDatabase,
+  createSqliteDatabase,
+  restoreSqliteDatabase,
+} from "@prood/persistence-sqlite";
+import { createApp } from "@prood/server";
+
+const AUTH_SECRET = "test-secret-for-stage5b-pr39-portfolios-capacity";
+
+class CookieJar {
+  private readonly cookies = new Map<string, string>();
+  updateFrom(res: Response): void {
+    for (const header of res.headers.getSetCookie()) {
+      const first = header.split(";")[0];
+      if (!first) continue;
+      const eq = first.indexOf("=");
+      if (eq <= 0) continue;
+      const name = first.slice(0, eq).trim();
+      const val = first.slice(eq + 1).trim();
+      if (!val) this.cookies.delete(name);
+      else this.cookies.set(name, val);
+    }
+  }
+  toHeader(): string {
+    return Array.from(this.cookies.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join("; ");
+  }
+}
+
+async function parseMcpJsonOrSse(
+  res: Response,
+): Promise<Record<string, unknown>> {
+  const text = await res.text();
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    return JSON.parse(trimmed) as Record<string, unknown>;
+  }
+  const dataLine = trimmed
+    .split("\n")
+    .find((line) => line.startsWith("data:"));
+  if (!dataLine) {
+    throw new Error(`Unexpected MCP response: ${text}`);
+  }
+  return JSON.parse(dataLine.slice(5).trim()) as Record<string, unknown>;
+}
+
+function targetDriver(): "sqlite" | "postgres" {
+  return process.env.PROOD_TEST_DB === "postgres" ? "postgres" : "sqlite";
+}
+
+interface Harness {
+  driver: "sqlite" | "postgres";
+  db: KyselyBackedDatabaseClient;
+  app: ReturnType<typeof createApp>;
+  idGenerator: ReturnType<typeof createSystemIdGenerator>;
+  clock: { now: () => Date };
+  close(): Promise<void>;
+}
+
+const activeHarnesses: Harness[] = [];
+const extraTempDirs: string[] = [];
+const extraSchemas: string[] = [];
+
+afterEach(async () => {
+  while (activeHarnesses.length > 0) {
+    await activeHarnesses.pop()!.close();
+  }
+  while (extraTempDirs.length > 0) {
+    rmSync(extraTempDirs.pop()!, { recursive: true, force: true });
+  }
+  if (targetDriver() === "postgres" && process.env.DATABASE_URL) {
+    while (extraSchemas.length > 0) {
+      await dropPostgresSchema(process.env.DATABASE_URL, extraSchemas.pop()!);
+    }
+  }
+});
+
+async function createHarness(options?: {
+  accessKitMode?: "shadow" | "dual";
+  extraDeniesForWorkspace?: (workspaceId: string) => readonly Rule[];
+  mcpScopes?: readonly string[];
+}): Promise<Harness> {
+  const driver = targetDriver();
+  let currentMs = Date.parse("2026-12-08T02:00:00.000Z");
+  const clock = { now: () => new Date(currentMs++) };
+
+  let db: KyselyBackedDatabaseClient;
+  let tempDir: string | null = null;
+  let schemaName: string | null = null;
+
+  if (driver === "sqlite") {
+    tempDir = mkdtempSync(join(tmpdir(), "prood-5b-39-sqlite-"));
+    db = createSqliteDatabase({ filePath: join(tempDir, "prood.sqlite") });
+  } else {
+    const databaseUrl = process.env.DATABASE_URL;
+    if (!databaseUrl) {
+      throw new Error("DATABASE_URL is required for PROOD_TEST_DB=postgres");
+    }
+    schemaName = `prood_5b_39_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    await createPostgresSchema(databaseUrl, schemaName);
+    db = createPostgresDatabase({
+      connectionString: databaseUrl,
+      schema: schemaName,
+    });
+  }
+
+  await db.migrate();
+  await db.uow.run(async (repos) => {
+    await repos.instanceSettings.update({
+      signupMode: "allowed_domains",
+      allowedDomains: ["example.com"],
+      updatedAt: clock.now().toISOString(),
+    });
+  });
+
+  const idGenerator = createSystemIdGenerator();
+  const auth = createBetterAuthAdapter({
+    db,
+    baseURL: "http://prood.test",
+    secret: AUTH_SECRET,
+    trustedOrigins: ["http://prood.test"],
+  });
+  const realtimeHub = createRealtimeHub();
+  const authzEvaluator = options?.accessKitMode
+    ? createProodAccessKitEvaluator({
+        mode: options.accessKitMode,
+        extraDeniesForWorkspace: options.extraDeniesForWorkspace,
+        clock: clock.now,
+      })
+    : undefined;
+
+  const grantedScopes = options?.mcpScopes ?? [
+    MCP_REQUIRED_WHOAMI_SCOPE,
+    MCP_READ_SCOPE,
+    MCP_WRITE_SCOPE,
+  ];
+
+  const tokenVerifier: McpTokenVerifier = {
+    async verifyBearerToken(headers) {
+      const authHeader = headers.get("authorization");
+      if (!authHeader?.startsWith("Bearer subject:")) {
+        return {
+          ok: false,
+          status: 401,
+          error: "invalid_token",
+          description: "Invalid token",
+        };
+      }
+      const subject = authHeader.slice("Bearer subject:".length).trim();
+      return {
+        ok: true,
+        token: {
+          subject,
+          clientId: "mcp-5b-39-client",
+          scopes: [...grantedScopes],
+          audience: "http://prood.test/mcp",
+          expiresAt: Math.floor(clock.now().getTime() / 1000) + 3600,
+          issuer: "http://prood.test",
+          email: "mcp@example.com",
+          emailVerified: true,
+          name: "MCP User",
+        },
+      };
+    },
+    getProtectedResourceMetadata: () => ({}),
+    getAuthorizationServerMetadata: async () => ({}),
+  };
+
+  const mcpHandler = createProodMcpServer({
+    resource: "http://prood.test/mcp",
+    trustedOrigins: ["http://prood.test"],
+    uow: db.uow,
+    idGenerator,
+    clock,
+    tokenVerifier,
+    realtimeHub,
+    authzEvaluator,
+  });
+
+  const app = createApp({
+    clock,
+    dbHealth: { driver, ping: () => db.ping() },
+    uow: db.uow,
+    idGenerator,
+    auth,
+    mcpAuth: auth,
+    mcpHandler,
+    authzEvaluator,
+    trustedOrigins: ["http://prood.test"],
+    realtimeHub,
+    routeRateLimit: false,
+  });
+
+  const harness: Harness = {
+    driver,
+    db,
+    app,
+    idGenerator,
+    clock,
+    async close() {
+      await mcpHandler.close?.();
+      await db.close();
+      if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+      if (schemaName && process.env.DATABASE_URL) {
+        await dropPostgresSchema(process.env.DATABASE_URL, schemaName);
+      }
+    },
+  };
+  activeHarnesses.push(harness);
+  return harness;
+}
+
+async function reqJson<T>(
+  app: ReturnType<typeof createApp>,
+  jar: CookieJar | null,
+  path: string,
+  options?: { method?: string; body?: unknown },
+): Promise<{ status: number; data: T }> {
+  const headers: Record<string, string> = {};
+  if (jar) headers.cookie = jar.toHeader();
+  if (options?.body !== undefined) {
+    headers["content-type"] = "application/json";
+  }
+  const res = await app.request(path, {
+    method: options?.method ?? "GET",
+    headers,
+    ...(options?.body !== undefined
+      ? { body: JSON.stringify(options.body) }
+      : {}),
+  });
+  if (jar) jar.updateFrom(res);
+  const data = (await res.json()) as T;
+  return { status: res.status, data };
+}
+
+async function initMcpSession(
+  h: Harness,
+  userId: UserId,
+): Promise<{ subject: string; sessionId: string }> {
+  const identityRow = await h.db.kysely
+    .selectFrom("auth_identities")
+    .select(["auth_subject"])
+    .where("user_id", "=", userId)
+    .executeTakeFirstOrThrow();
+  const subject = identityRow.auth_subject;
+  const initRes = await h.app.request("/mcp", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer subject:${subject}`,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "pr39-test", version: "1.0.0" },
+      },
+    }),
+  });
+  expect(initRes.status).toBe(200);
+  const sessionId = initRes.headers.get("mcp-session-id")!;
+  expect(sessionId).toBeTruthy();
+  return { subject, sessionId };
+}
+
+async function callMcp(
+  app: ReturnType<typeof createApp>,
+  subject: string,
+  sessionId: string,
+  method: string,
+  params: Record<string, unknown>,
+  id = 2,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const res = await app.request("/mcp", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer subject:${subject}`,
+      "mcp-session-id": sessionId,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+  });
+  const body = await parseMcpJsonOrSse(res);
+  return { status: res.status, body };
+}
+
+function unwrapMcpTextJson<T>(mcpBody: Record<string, unknown>): T {
+  const result = mcpBody.result as { content?: Array<{ text?: string }> };
+  const raw = result?.content?.[0]?.text;
+  if (!raw) {
+    throw new Error(`Missing MCP text result: ${JSON.stringify(mcpBody)}`);
+  }
+  return JSON.parse(raw) as T;
+}
+
+async function bootstrapAndSignUp(
+  h: Harness,
+  email: string,
+  name: string,
+  makeInstanceAdmin = false,
+): Promise<{ jar: CookieJar; userId: UserId }> {
+  const jar = new CookieJar();
+  const signUp = await reqJson<{ user?: unknown }>(
+    h.app,
+    jar,
+    "/api/auth/sign-up/email",
+    {
+      method: "POST",
+      body: { email, password: "Password123456!", name },
+    },
+  );
+  expect(signUp.status).toBe(200);
+  const me = await reqJson<{ user: { id: UserId } }>(h.app, jar, "/api/v1/me");
+  expect(me.status).toBe(200);
+  const userId = me.data.user.id;
+  if (makeInstanceAdmin) {
+    await h.db.kysely
+      .updateTable("users")
+      .set({ is_instance_admin: 1 })
+      .where("id", "=", userId)
+      .execute();
+  }
+  return { jar, userId };
+}
+
+async function addWorkspaceMember(
+  h: Harness,
+  workspaceId: string,
+  userId: UserId,
+  role: "admin" | "member" | "viewer",
+): Promise<void> {
+  await h.db.uow.run(async (repos) => {
+    await repos.memberships.create({
+      id: h.idGenerator.next("mbr"),
+      workspaceId: workspaceId as never,
+      userId,
+      role,
+      createdAt: h.clock.now().toISOString(),
+    });
+  });
+}
+
+describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
+  it("upgrades v40 -> v41 idempotently and supports SQLite backup/restore round-trip", async () => {
+    const driver = targetDriver();
+    if (driver === "sqlite") {
+      const dir = mkdtempSync(join(tmpdir(), "prood-v41-upgrade-"));
+      extraTempDirs.push(dir);
+      const dbPath = join(dir, "upgrade.sqlite");
+      const db = createSqliteDatabase({ filePath: dbPath });
+      const pre = await db.migrate({ targetVersion: 40 });
+      expect(pre.currentVersion).toBe(40);
+      const upgraded = await db.migrate();
+      expect(upgraded).toEqual({ appliedVersions: [41], currentVersion: 41 });
+      const rerun = await db.migrate();
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 41 });
+
+      const outPath = join(dir, "bak.prood-backup");
+      const key = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
+      const idGen = createSystemIdGenerator();
+      const backup = await backupSqliteDatabase({
+        sourcePath: dbPath,
+        outputPath: outPath,
+        encryptionKey: key,
+        nextEpoch: idGen.next("epc"),
+      });
+      expect(backup.schemaVersion).toBe(41);
+      await db.close();
+
+      const restoredPath = join(dir, "restored.sqlite");
+      const restored = await restoreSqliteDatabase({
+        inputPath: outPath,
+        targetPath: restoredPath,
+        decryptionKey: key,
+      });
+      expect(restored.schemaVersion).toBe(41);
+    } else {
+      const url = process.env.DATABASE_URL!;
+      const schema = `prood_v41_up_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+      extraSchemas.push(schema);
+      await createPostgresSchema(url, schema);
+      const db = createPostgresDatabase({ connectionString: url, schema });
+      const pre = await db.migrate({ targetVersion: 40 });
+      expect(pre.currentVersion).toBe(40);
+      const upgraded = await db.migrate();
+      expect(upgraded).toEqual({ appliedVersions: [41], currentVersion: 41 });
+      const rerun = await db.migrate();
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 41 });
+      await db.close();
+    }
+  });
+
+  it("supports portfolio CRUD, optimistic concurrency, duplicate active names, and preserves hidden private project links", async () => {
+    const h = await createHarness();
+    const admin = await bootstrapAndSignUp(h, "admin@example.com", "Admin", true);
+    const member = await bootstrapAndSignUp(h, "member@example.com", "Member");
+    const viewer = await bootstrapAndSignUp(h, "viewer@example.com", "Viewer");
+    const outsider = await bootstrapAndSignUp(h, "outsider@example.com", "Outsider");
+
+    const ws = await reqJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "/api/v1/workspaces",
+      { method: "POST", body: { name: "Portfolio WS", slug: `pf-${Date.now()}` } },
+    );
+    const wsId = ws.data.workspace.id;
+    await addWorkspaceMember(h, wsId, member.userId, "member");
+    await addWorkspaceMember(h, wsId, viewer.userId, "viewer");
+
+    const wsPrj1 = (
+      await reqJson<ProjectResponse>(h.app, admin.jar, `/api/v1/workspaces/${wsId}/projects`, {
+        method: "POST",
+        body: { name: "Public Initiative A", visibility: "workspace" },
+      })
+    ).data.project;
+    const wsPrj2 = (
+      await reqJson<ProjectResponse>(h.app, admin.jar, `/api/v1/workspaces/${wsId}/projects`, {
+        method: "POST",
+        body: { name: "Public Initiative B", visibility: "workspace" },
+      })
+    ).data.project;
+    const privatePrj = (
+      await reqJson<ProjectResponse>(h.app, admin.jar, `/api/v1/workspaces/${wsId}/projects`, {
+        method: "POST",
+        body: { name: "Secret Exec Project", visibility: "private" },
+      })
+    ).data.project;
+
+    // Viewer cannot create
+    const viewerCreate = await reqJson<{ error: { code: string } }>(
+      h.app,
+      viewer.jar,
+      `/api/v1/workspaces/${wsId}/portfolios`,
+      { method: "POST", body: { name: "Viewer Denied" } },
+    );
+    expect(viewerCreate.status).toBe(403);
+
+    // Outsider cannot read (anti-existence 404)
+    const outsiderList = await reqJson<{ error: { code: string } }>(
+      h.app,
+      outsider.jar,
+      `/api/v1/workspaces/${wsId}/portfolios`,
+    );
+    expect(outsiderList.status).toBe(404);
+
+    // Admin creates portfolio linking Public A + Secret Exec Private
+    const created = await reqJson<PortfolioResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/portfolios`,
+      {
+        method: "POST",
+        body: {
+          name: "Company Goals",
+          description: "Strategic milestones",
+          color: "indigo",
+          projectIds: [wsPrj1.id, privatePrj.id],
+        },
+      },
+    );
+    expect(created.status).toBe(201);
+    const ptf = created.data.portfolio;
+    expect(ptf.id).toMatch(/^ptf_/);
+    expect(ptf.projectIds).toEqual([wsPrj1.id, privatePrj.id]);
+    expect(ptf.version).toBe(2);
+
+    // Case-insensitive duplicate active name -> 409
+    const dup = await reqJson<{ error: { code: string } }>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/portfolios`,
+      { method: "POST", body: { name: "  company goals " } },
+    );
+    expect(dup.status).toBe(409);
+
+    // Member cannot see privatePrj in listPortfolios or rollup
+    const memberList = await reqJson<PortfolioListResponse>(
+      h.app,
+      member.jar,
+      `/api/v1/workspaces/${wsId}/portfolios`,
+    );
+    expect(memberList.status).toBe(200);
+    expect(memberList.data.portfolios[0]?.projectIds).toEqual([wsPrj1.id]);
+
+    const memberRollup = await reqJson<PortfolioRollupResponse>(
+      h.app,
+      member.jar,
+      `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}/rollup`,
+    );
+    expect(memberRollup.status).toBe(200);
+    expect(memberRollup.data.projects.map((p) => p.projectId)).toEqual([wsPrj1.id]);
+
+    // Member updates portfolio projects -> adds Public B (replacing Public A), MUST preserve Admin's hidden privatePrj!
+    const memberSetProjects = await reqJson<PortfolioResponse>(
+      h.app,
+      member.jar,
+      `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}/projects`,
+      {
+        method: "PUT",
+        body: { expectedVersion: ptf.version, projectIds: [wsPrj2.id] },
+      },
+    );
+    expect(memberSetProjects.status).toBe(200);
+    expect(memberSetProjects.data.portfolio.projectIds).toEqual([wsPrj2.id]);
+    expect(memberSetProjects.data.portfolio.version).toBe(3);
+
+    // Admin inspects and sees BOTH Public B AND preserved hidden privatePrj
+    const adminListAfter = await reqJson<PortfolioListResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/portfolios`,
+    );
+    expect(adminListAfter.data.portfolios[0]?.projectIds).toEqual([
+      wsPrj2.id,
+      privatePrj.id,
+    ]);
+
+    // Deleting privatePrj must allow subsequent setPortfolioProjects to prune the deleted link
+    // rather than treating it as an inaccessible live private project
+    const delPrivatePrj = await reqJson<{ deleted?: boolean }>(
+      h.app,
+      admin.jar,
+      `/api/v1/projects/${privatePrj.id}`,
+      { method: "DELETE", body: { expectedVersion: privatePrj.version } },
+    );
+    expect(delPrivatePrj.status).toBe(200);
+
+    const memberSetPruned = await reqJson<PortfolioResponse>(
+      h.app,
+      member.jar,
+      `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}/projects`,
+      {
+        method: "PUT",
+        body: { expectedVersion: 3, projectIds: [wsPrj1.id, wsPrj2.id] },
+      },
+    );
+    expect(memberSetPruned.status).toBe(200);
+    expect(memberSetPruned.data.portfolio.version).toBe(4);
+    const persistedLinksAfterPrune = await h.db.uow.run((repos) =>
+      repos.portfolios.listPortfolioProjectLinks([ptf.id]),
+    );
+    expect(persistedLinksAfterPrune.map((l) => l.projectId)).toEqual([
+      wsPrj1.id,
+      wsPrj2.id,
+    ]);
+
+    // Stale version conflict on PATCH and DELETE
+    const stalePatch = await reqJson<{ error: { code: string } }>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}`,
+      { method: "PATCH", body: { expectedVersion: 1, name: "Stale Name" } },
+    );
+    expect(stalePatch.status).toBe(409);
+
+    const patched = await reqJson<PortfolioResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}`,
+      { method: "PATCH", body: { expectedVersion: 4, name: "Renamed Goals" } },
+    );
+    expect(patched.status).toBe(200);
+    expect(patched.data.portfolio.version).toBe(5);
+
+    // Soft-delete frees up name for re-creation
+    const deleted = await reqJson<{ deleted: boolean }>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}?expectedVersion=5`,
+      { method: "DELETE" },
+    );
+    expect(deleted.status).toBe(200);
+
+    const recreate = await reqJson<PortfolioResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/portfolios`,
+      { method: "POST", body: { name: "Renamed Goals" } },
+    );
+    expect(recreate.status).toBe(201);
+  });
+
+  it("matches single-project Dashboard counts 1:1 (AC-37) across subtasks and respects AccessKit Dual aggregate denies", async () => {
+    let denyTaskAggregate = false;
+    let denyProjectAggregate = false;
+
+    const h = await createHarness({
+      accessKitMode: "dual",
+      extraDeniesForWorkspace: () => {
+        const rules: Rule[] = [];
+        if (denyProjectAggregate) {
+          rules.push({
+            id: "deny_prj_agg",
+            principalKinds: ["human", "service"],
+            roles: [],
+            action: "aggregate",
+            subjectType: "project",
+            conditions: [{ field: "visibility", op: "eq", value: "private" }],
+          });
+        }
+        if (denyTaskAggregate) {
+          rules.push({
+            id: "deny_tsk_agg",
+            principalKinds: ["human", "service"],
+            roles: [],
+            action: "aggregate",
+            subjectType: "task",
+            conditions: [{ field: "visibility", op: "eq", value: "private" }],
+          });
+        }
+        return rules;
+      },
+    });
+
+    const admin = await bootstrapAndSignUp(h, "ac37@example.com", "AC37 Admin", true);
+    const ws = await reqJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "/api/v1/workspaces",
+      { method: "POST", body: { name: "AC37 WS", slug: `ac37-${Date.now()}` } },
+    );
+    const wsId = ws.data.workspace.id;
+
+    const prj1 = (
+      await reqJson<ProjectResponse>(h.app, admin.jar, `/api/v1/workspaces/${wsId}/projects`, {
+        method: "POST",
+        body: { name: "Project One", visibility: "workspace" },
+      })
+    ).data.project;
+    const prj2 = (
+      await reqJson<ProjectResponse>(h.app, admin.jar, `/api/v1/workspaces/${wsId}/projects`, {
+        method: "POST",
+        body: { name: "Project Two", visibility: "private" },
+      })
+    ).data.project;
+
+    // Update health status on prj1
+    await reqJson(h.app, admin.jar, `/api/v1/projects/${prj1.id}`, {
+      method: "PATCH",
+      body: { expectedVersion: prj1.version, projectStatus: "on_track" },
+    });
+
+    // Seed tasks + nested subtasks (inherited project_id = NULL) across prj1 and prj2
+    const t1 = (
+      await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/projects/${prj1.id}/tasks`, {
+        method: "POST",
+        body: { title: "P1 Open Overdue", dueOn: "2026-12-01" },
+      })
+    ).data.task;
+    await reqJson(h.app, admin.jar, `/api/v1/tasks/${t1.id}`, {
+      method: "PATCH",
+      body: { expectedVersion: t1.version, progress: 40 },
+    });
+
+    // Inherited subtask under t1 (due today = 2026-12-08)
+    await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/projects/${prj1.id}/tasks`, {
+      method: "POST",
+      body: {
+        title: "P1 Subtask Due Today",
+        dueOn: "2026-12-08",
+        parentTaskId: t1.id,
+        inheritParentProject: true,
+      },
+    });
+
+    // Completed root task in prj1
+    const doneStatus = await h.db.kysely
+      .selectFrom("project_statuses")
+      .select("id")
+      .where("project_id", "=", prj1.id)
+      .where("category", "=", "done")
+      .executeTakeFirstOrThrow();
+    await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/projects/${prj1.id}/tasks`, {
+      method: "POST",
+      body: { title: "P1 Done", statusId: doneStatus.id },
+    });
+
+    // Tasks in prj2 (next_7_days + no due date)
+    await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/projects/${prj2.id}/tasks`, {
+      method: "POST",
+      body: { title: "P2 Open Next Week", dueOn: "2026-12-10" },
+    });
+    await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/projects/${prj2.id}/tasks`, {
+      method: "POST",
+      body: { title: "P2 Open Later", dueOn: "2026-12-30" },
+    });
+
+    const ptf = (
+      await reqJson<PortfolioResponse>(h.app, admin.jar, `/api/v1/workspaces/${wsId}/portfolios`, {
+        method: "POST",
+        body: {
+          name: "AC37 Parity Portfolio",
+          projectIds: [prj1.id, prj2.id],
+        },
+      })
+    ).data.portfolio;
+
+    for (const includeSubtasks of [true, false]) {
+      const subFlag = includeSubtasks ? "true" : "false";
+      const [rollup, d1, d2] = await Promise.all([
+        reqJson<PortfolioRollupResponse>(
+          h.app,
+          admin.jar,
+          `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}/rollup?asOfDate=2026-12-08&includeSubtasks=${subFlag}`,
+        ),
+        reqJson<ProjectDashboardSummaryResponse>(
+          h.app,
+          admin.jar,
+          `/api/v1/projects/${prj1.id}/dashboard?asOfDate=2026-12-08&includeSubtasks=${subFlag}`,
+        ),
+        reqJson<ProjectDashboardSummaryResponse>(
+          h.app,
+          admin.jar,
+          `/api/v1/projects/${prj2.id}/dashboard?asOfDate=2026-12-08&includeSubtasks=${subFlag}`,
+        ),
+      ]);
+
+      expect(rollup.status).toBe(200);
+      expect(d1.status).toBe(200);
+      expect(d2.status).toBe(200);
+
+      const r1 = rollup.data.projects.find((p) => p.projectId === prj1.id)!;
+      const r2 = rollup.data.projects.find((p) => p.projectId === prj2.id)!;
+
+      // Exact AC-37 Dashboard parity per project
+      for (const [rp, ds] of [
+        [r1, d1.data.summary],
+        [r2, d2.data.summary],
+      ] as const) {
+        expect(rp.totalTasks).toBe(ds.totalTasks);
+        expect(rp.openTasks).toBe(ds.openTasks);
+        expect(rp.completedTasks).toBe(ds.completedTasks);
+        const dsOverdue =
+          ds.byDueBucket.find((b) => b.bucket === "overdue")?.count ?? 0;
+        expect(rp.overdueTasks).toBe(dsOverdue);
+        for (const bucketItem of ds.byDueBucket) {
+          expect(rp.dueBucketCounts[bucketItem.bucket]).toBe(bucketItem.count);
+        }
+      }
+
+      // Totals match sum across both projects
+      expect(rollup.data.totals.totalTasks).toBe(
+        d1.data.summary.totalTasks + d2.data.summary.totalTasks,
+      );
+      expect(rollup.data.totals.openTasks).toBe(
+        d1.data.summary.openTasks + d2.data.summary.openTasks,
+      );
+      expect(rollup.data.totals.completedTasks).toBe(
+        d1.data.summary.completedTasks + d2.data.summary.completedTasks,
+      );
+    }
+
+    // AccessKit Dual: denying project:aggregate removes prj2 from rollup & workload
+    denyProjectAggregate = true;
+    const rollupDeniedProject = await reqJson<PortfolioRollupResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}/rollup?asOfDate=2026-12-08`,
+    );
+    expect(rollupDeniedProject.status).toBe(200);
+    expect(rollupDeniedProject.data.projects.map((p) => p.projectId)).toEqual([
+      prj1.id,
+    ]);
+
+    // Reset project deny and deny task:aggregate on prj2 -> STILL excludes prj2
+    denyProjectAggregate = false;
+    denyTaskAggregate = true;
+    const rollupDeniedTask = await reqJson<PortfolioRollupResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}/rollup?asOfDate=2026-12-08`,
+    );
+    expect(rollupDeniedTask.status).toBe(200);
+    expect(rollupDeniedTask.data.projects.map((p) => p.projectId)).toEqual([
+      prj1.id,
+    ]);
+    const workloadDeniedTask = await reqJson<WorkspaceWorkloadResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/workload?asOfDate=2026-12-08`,
+    );
+    expect(workloadDeniedTask.data.projectCount).toBe(1);
+  });
+
+  it("enforces user capacity RBAC, optimistic versioning, accurate workload/overload math, and FastMCP tool scopes", async () => {
+    const h = await createHarness();
+    const admin = await bootstrapAndSignUp(h, "cap-admin@example.com", "Cap Admin", true);
+    const member = await bootstrapAndSignUp(h, "cap-member@example.com", "Cap Member");
+    const viewer = await bootstrapAndSignUp(h, "cap-viewer@example.com", "Cap Viewer");
+
+    const ws = await reqJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "/api/v1/workspaces",
+      { method: "POST", body: { name: "Capacity WS", slug: `cap-${Date.now()}` } },
+    );
+    const wsId = ws.data.workspace.id;
+    await addWorkspaceMember(h, wsId, member.userId, "member");
+    await addWorkspaceMember(h, wsId, viewer.userId, "viewer");
+
+    const prj = (
+      await reqJson<ProjectResponse>(h.app, admin.jar, `/api/v1/workspaces/${wsId}/projects`, {
+        method: "POST",
+        body: { name: "Workload Project", visibility: "workspace" },
+      })
+    ).data.project;
+
+    // Assign 3 open tasks to member, 1 unassigned open task
+    for (let i = 1; i <= 3; i += 1) {
+      await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/projects/${prj.id}/tasks`, {
+        method: "POST",
+        body: { title: `Member Task ${i}`, assigneeId: member.userId },
+      });
+    }
+    await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/projects/${prj.id}/tasks`, {
+      method: "POST",
+      body: { title: "Unassigned Backlog" },
+    });
+
+    // Default capacities returned for all 3 active members
+    const initialCaps = await reqJson<UserCapacityListResponse>(
+      h.app,
+      member.jar,
+      `/api/v1/workspaces/${wsId}/capacities`,
+    );
+    expect(initialCaps.status).toBe(200);
+    expect(initialCaps.data.capacities).toHaveLength(3);
+    expect(initialCaps.data.capacities[0]).toMatchObject({
+      weeklyCapacityTasks: 10,
+      weeklyCapacityHours: 40,
+      defaultTaskHours: 4,
+      isCustom: false,
+      version: 0,
+    });
+
+    // Viewer cannot edit even their own capacity
+    const viewerPut = await reqJson<{ error: { code: string } }>(
+      h.app,
+      viewer.jar,
+      `/api/v1/workspaces/${wsId}/capacities/${viewer.userId}`,
+      { method: "PUT", body: { weeklyCapacityTasks: 5, weeklyCapacityHours: 20 } },
+    );
+    expect(viewerPut.status).toBe(403);
+
+    // Member cannot edit admin's capacity, CAN edit own capacity
+    const memberEditOther = await reqJson<{ error: { code: string } }>(
+      h.app,
+      member.jar,
+      `/api/v1/workspaces/${wsId}/capacities/${admin.userId}`,
+      { method: "PUT", body: { weeklyCapacityTasks: 5, weeklyCapacityHours: 20 } },
+    );
+    expect(memberEditOther.status).toBe(403);
+
+    const memberSelfEdit = await reqJson<UserCapacityResponse>(
+      h.app,
+      member.jar,
+      `/api/v1/workspaces/${wsId}/capacities/${member.userId}`,
+      {
+        method: "PUT",
+        body: {
+          expectedVersion: 0,
+          weeklyCapacityTasks: 2,
+          weeklyCapacityHours: 10,
+          defaultTaskHours: 4,
+        },
+      },
+    );
+    expect(memberSelfEdit.status).toBe(200);
+    expect(memberSelfEdit.data.capacity.version).toBe(1);
+    expect(memberSelfEdit.data.capacity.isCustom).toBe(true);
+
+    // Stale expectedVersion -> 409
+    const staleCap = await reqJson<{ error: { code: string } }>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/capacities/${member.userId}`,
+      {
+        method: "PUT",
+        body: {
+          expectedVersion: 0,
+          weeklyCapacityTasks: 8,
+          weeklyCapacityHours: 32,
+        },
+      },
+    );
+    expect(staleCap.status).toBe(409);
+
+    // Workload shows member overloaded (3 open > 2 tasks, 12h > 10h -> 150%) and 1 unassigned
+    const workload = await reqJson<WorkspaceWorkloadResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/workload?asOfDate=2026-12-08`,
+    );
+    expect(workload.status).toBe(200);
+    expect(workload.data.totalOpenTasks).toBe(4);
+    expect(workload.data.unassignedOpenTasks).toBe(1);
+    expect(workload.data.overloadedMemberCount).toBe(1);
+    const memberLoad = workload.data.members.find((m) => m.userId === member.userId)!;
+    expect(memberLoad).toMatchObject({
+      openTasks: 3,
+      estimatedHours: 12,
+      utilizationPct: 150,
+      overloaded: true,
+      capacityVersion: 1,
+    });
+
+    // Exercise all 6 FastMCP portfolio/capacity tools
+    const mcpSess = await initMcpSession(h, admin.userId);
+    const mcpCreated = await callMcp(
+      h.app,
+      mcpSess.subject,
+      mcpSess.sessionId,
+      "tools/call",
+      {
+        name: "create_portfolio",
+        arguments: {
+          workspaceId: wsId,
+          name: "MCP Portfolio",
+          color: "green",
+          projectIds: [prj.id],
+        },
+      },
+    );
+    expect(mcpCreated.status).toBe(200);
+    const mcpPtf = unwrapMcpTextJson<PortfolioResponse>(mcpCreated.body).portfolio;
+    expect(mcpPtf.name).toBe("MCP Portfolio");
+
+    const mcpListed = await callMcp(
+      h.app,
+      mcpSess.subject,
+      mcpSess.sessionId,
+      "tools/call",
+      {
+        name: "list_portfolios",
+        arguments: { workspaceId: wsId },
+      },
+    );
+    expect(
+      unwrapMcpTextJson<PortfolioListResponse>(mcpListed.body).portfolios,
+    ).toHaveLength(1);
+
+    const mcpSetProjects = await callMcp(
+      h.app,
+      mcpSess.subject,
+      mcpSess.sessionId,
+      "tools/call",
+      {
+        name: "set_portfolio_projects",
+        arguments: {
+          workspaceId: wsId,
+          portfolioId: mcpPtf.id,
+          expectedVersion: mcpPtf.version,
+          projectIds: [prj.id],
+        },
+      },
+    );
+    expect(
+      unwrapMcpTextJson<PortfolioResponse>(mcpSetProjects.body).portfolio.version,
+    ).toBe(3);
+
+    const mcpRollup = await callMcp(
+      h.app,
+      mcpSess.subject,
+      mcpSess.sessionId,
+      "tools/call",
+      {
+        name: "get_portfolio_rollup",
+        arguments: {
+          workspaceId: wsId,
+          portfolioId: mcpPtf.id,
+          asOfDate: "2026-12-08",
+        },
+      },
+    );
+    expect(
+      unwrapMcpTextJson<PortfolioRollupResponse>(mcpRollup.body).totals.openTasks,
+    ).toBe(4);
+
+    const mcpWorkload = await callMcp(
+      h.app,
+      mcpSess.subject,
+      mcpSess.sessionId,
+      "tools/call",
+      {
+        name: "get_workspace_workload",
+        arguments: {
+          workspaceId: wsId,
+          portfolioId: mcpPtf.id as PortfolioId,
+          asOfDate: "2026-12-08",
+        },
+      },
+    );
+    expect(
+      unwrapMcpTextJson<WorkspaceWorkloadResponse>(mcpWorkload.body)
+        .overloadedMemberCount,
+    ).toBe(1);
+
+    const mcpUpsertCap = await callMcp(
+      h.app,
+      mcpSess.subject,
+      mcpSess.sessionId,
+      "tools/call",
+      {
+        name: "upsert_user_capacity",
+        arguments: {
+          workspaceId: wsId,
+          userId: member.userId,
+          weeklyCapacityTasks: 5,
+          weeklyCapacityHours: 25,
+          defaultTaskHours: 4,
+          expectedVersion: 1,
+        },
+      },
+    );
+    expect(
+      unwrapMcpTextJson<UserCapacityResponse>(mcpUpsertCap.body).capacity
+        .version,
+    ).toBe(2);
+
+    // Read-only MCP token cannot invoke create_portfolio (INSUFFICIENT_SCOPE -> 403)
+    const roHarness = await createHarness({
+      mcpScopes: [MCP_REQUIRED_WHOAMI_SCOPE, MCP_READ_SCOPE],
+    });
+    const roAdmin = await bootstrapAndSignUp(
+      roHarness,
+      "ro-admin@example.com",
+      "RO Admin",
+      true,
+    );
+    const roSess = await initMcpSession(roHarness, roAdmin.userId);
+    const roRes = await callMcp(
+      roHarness.app,
+      roSess.subject,
+      roSess.sessionId,
+      "tools/call",
+      {
+        name: "create_portfolio",
+        arguments: { workspaceId: wsId, name: "Denied RO" },
+      },
+    );
+    expect(roRes.status).toBe(403);
+
+    // Concurrent first-time capacity inserts must cleanly yield 200 + 409 without 500 PG 25P02 aborts
+    const viewerCapReq1 = reqJson<UserCapacityResponse | { error: { code: string; details?: { currentVersion?: number } } }>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/capacities/${viewer.userId}`,
+      {
+        method: "PUT",
+        body: { expectedVersion: 0, weeklyCapacityTasks: 6, weeklyCapacityHours: 24 },
+      },
+    );
+    const viewerCapReq2 = reqJson<UserCapacityResponse | { error: { code: string; details?: { currentVersion?: number } } }>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/capacities/${viewer.userId}`,
+      {
+        method: "PUT",
+        body: { expectedVersion: 0, weeklyCapacityTasks: 7, weeklyCapacityHours: 28 },
+      },
+    );
+    const [r1, r2] = await Promise.all([viewerCapReq1, viewerCapReq2]);
+    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+  });
+});

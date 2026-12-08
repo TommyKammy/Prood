@@ -1,5 +1,9 @@
 import type { CustomFieldDefinitionDto, ProjectDto } from "@prood/contracts";
-import { CUSTOM_FIELD_TYPES, type CustomFieldType } from "@prood/domain";
+import {
+  CUSTOM_FIELD_TYPES,
+  type CustomFieldType,
+  type UserId,
+} from "@prood/domain";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
 import {
@@ -12,10 +16,20 @@ import {
 
 export interface CustomFieldsSettingsSectionOptions {
   project: ProjectDto;
+  userId?: UserId;
   i18n: I18nInstance;
   canManage: boolean;
   onChanged?: () => void;
 }
+
+interface CustomFieldCreateDraft {
+  name: string;
+  type: CustomFieldType;
+  options: string;
+  required: boolean;
+}
+
+const createDraftByKey = new Map<string, CustomFieldCreateDraft>();
 
 /**
  * Renders project custom-field management (list, create, reorder, soft-delete, restore).
@@ -36,10 +50,34 @@ export function renderCustomFieldsSettingsSection(
   let busy = false;
   let errorText = "";
   let noticeText = "";
-  let nameDraft = "";
-  let typeDraft: CustomFieldType = "text";
-  let optionsDraft = "";
-  let requiredDraft = false;
+  const draftKey = `${project.workspaceId}:${project.id}:${opts.userId ?? ""}`;
+  if (!canManage) {
+    createDraftByKey.delete(draftKey);
+  }
+  const initialDraft = canManage ? createDraftByKey.get(draftKey) : undefined;
+  let nameDraft = initialDraft?.name ?? "";
+  let typeDraft: CustomFieldType = initialDraft?.type ?? "text";
+  let optionsDraft = initialDraft?.options ?? "";
+  let requiredDraft = initialDraft?.required ?? false;
+
+  const syncDraft = () => {
+    if (!canManage) return;
+    if (
+      !nameDraft &&
+      typeDraft === "text" &&
+      !optionsDraft &&
+      !requiredDraft
+    ) {
+      createDraftByKey.delete(draftKey);
+    } else {
+      createDraftByKey.set(draftKey, {
+        name: nameDraft,
+        type: typeDraft,
+        options: optionsDraft,
+        required: requiredDraft,
+      });
+    }
+  };
 
   const paint = () => {
     if (typeof document === "undefined") {
@@ -225,6 +263,7 @@ export function renderCustomFieldsSettingsSection(
         on: {
           input: () => {
             nameDraft = nameInput.value;
+            syncDraft();
           },
         },
       });
@@ -237,6 +276,7 @@ export function renderCustomFieldsSettingsSection(
           on: {
             change: () => {
               typeDraft = typeSelect.value as CustomFieldType;
+              syncDraft();
               paint();
             },
           },
@@ -260,6 +300,7 @@ export function renderCustomFieldsSettingsSection(
         on: {
           input: () => {
             optionsDraft = optionsInput.value;
+            syncDraft();
           },
         },
       });
@@ -270,6 +311,7 @@ export function renderCustomFieldsSettingsSection(
         on: {
           change: () => {
             requiredDraft = requiredCheckbox.checked;
+            syncDraft();
           },
         },
       });
@@ -310,8 +352,10 @@ export function renderCustomFieldsSettingsSection(
                 return;
               }
               nameDraft = "";
+              typeDraft = "text";
               optionsDraft = "";
               requiredDraft = false;
+              createDraftByKey.delete(draftKey);
               await reload();
               onChanged?.();
             },

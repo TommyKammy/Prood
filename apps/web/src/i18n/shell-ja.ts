@@ -12,6 +12,7 @@ export const shellJaMessages = {
   "nav.my-tasks": "自分のタスク",
   "nav.inbox": "受信トレイ",
   "nav.trash": "ゴミ箱",
+  "nav.portfolios": "ポートフォリオ",
   "nav.list": "一覧",
   "nav.board": "ボード",
   "nav.timeline": "タイムライン",
