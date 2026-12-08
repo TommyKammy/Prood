@@ -565,6 +565,9 @@ export function createShellRealtimeController(
           ev.eventType !== "task.triage.decided"
         ) {
           dispatchDevFlowRefresh(ev.projectId ?? null);
+          if (ev.fromProjectId && ev.fromProjectId !== ev.projectId) {
+            dispatchDevFlowRefresh(ev.fromProjectId);
+          }
         }
       }
       if (shouldRefreshWorkbench(ev.eventType)) {

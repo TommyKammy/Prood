@@ -634,13 +634,18 @@ export function createProfileUseCases(runtime: WorkRuntime) {
                 )
               : null;
 
+            const wasIndefiniteWindow =
+              user.oooStartsAt === null && user.oooEndsAt === null;
             const isIndefiniteWindow =
               windowRes.startsAtMs === null && windowRes.endsAtMs === null;
             if (
               existingDelegation &&
               existingDelegation.revokedAtMs === null &&
               existingDelegation.toUserId === delegateTo &&
-              ((isIndefiniteWindow && existingDelegation.endsAtMs > nowMs) ||
+              ((isIndefiniteWindow &&
+                wasIndefiniteWindow &&
+                existingDelegation.startsAtMs <= nowMs &&
+                existingDelegation.endsAtMs > nowMs) ||
                 (!isIndefiniteWindow &&
                   existingDelegation.startsAtMs === delegStartsMs &&
                   existingDelegation.endsAtMs === delegEndsMs))

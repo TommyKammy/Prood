@@ -479,6 +479,10 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         case "single_select": {
           const activeOpts = def.options.filter((o) => !o.archived);
           const initOpt = typeof existingDraft === "string" ? existingDraft : "";
+          const validInitOpt = activeOpts.some((o) => o.id === initOpt) ? initOpt : "";
+          if (typeof existingDraft === "string" && !validInitOpt) {
+            state.createCustomFieldDrafts.delete(def.id);
+          }
           const sel = el(
             "select",
             {
@@ -493,21 +497,31 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                 },
               },
             },
-            el("option", { val: "", text: t("taskPane.customFields.unset"), selected: initOpt === "" }),
+            el("option", { val: "", text: t("taskPane.customFields.unset"), selected: validInitOpt === "" }),
             ...activeOpts.map((opt) =>
-              el("option", { val: opt.id, text: opt.label, selected: initOpt === opt.id }),
+              el("option", { val: opt.id, text: opt.label, selected: validInitOpt === opt.id }),
             ),
           );
-          sel.value = activeOpts.some((o) => o.id === initOpt) ? initOpt : "";
+          sel.value = validInitOpt;
           getValue = () => (sel.value === "" ? null : sel.value);
           control = sel;
           break;
         }
         case "multi_select": {
           const activeOpts = def.options.filter((o) => !o.archived);
+          const activeOptIds = new Set<string>(activeOpts.map((o) => o.id));
           const selected = new Set<string>(
-            Array.isArray(existingDraft) ? existingDraft : [],
+            (Array.isArray(existingDraft) ? existingDraft : []).filter((id) =>
+              activeOptIds.has(id),
+            ),
           );
+          if (Array.isArray(existingDraft)) {
+            if (selected.size > 0) {
+              state.createCustomFieldDrafts.set(def.id, Array.from(selected));
+            } else {
+              state.createCustomFieldDrafts.delete(def.id);
+            }
+          }
           const row = el(
             "div",
             {

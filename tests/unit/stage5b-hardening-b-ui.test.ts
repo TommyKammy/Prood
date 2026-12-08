@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CONTRACT_VERSION, type CustomFieldDefinitionDto, type ProjectDto, type TaskDto, type UserProfileDto } from "@prood/contracts";
-import type { CustomFieldId, ProjectId, StatusId, TaskPublicId, UserId, WorkspaceId } from "@prood/domain";
+import type { CustomFieldId, CustomFieldOptionId, ProjectId, StatusId, TaskPublicId, UserId, WorkspaceId } from "@prood/domain";
 import { createI18n } from "../../apps/web/src/i18n/messages.js";
-import { applyRealtimeChangeToTasks } from "../../apps/web/src/realtime.js";
+import { applyRealtimeChangeToTasks, createShellRealtimeController } from "../../apps/web/src/realtime.js";
 import { renderSettingsPanel } from "../../apps/web/src/settings-panel.js";
 import { renderTaskListView, resetTaskListState } from "../../apps/web/src/task-list.js";
 
@@ -444,5 +444,138 @@ describe("Stage 5B Hardening-5Bb Web UI hardening", () => {
         `[data-create-cf-input="${cfTextId}"]`,
       )!.value,
     ).toBe("");
+  });
+
+  it("filters stale archived multi-select create drafts against active options and dispatches Dev Flow refresh for fromProjectId on task.moved", () => {
+    const cfMultiId = "cfd_01hqw4k0g5j9z0000000000002" as CustomFieldId;
+    const optA = "cfo_01hqw4k0g5j9z0000000000001" as CustomFieldOptionId;
+    const optB = "cfo_01hqw4k0g5j9z0000000000002" as CustomFieldOptionId;
+
+    const multiDef = (bArchived: boolean): CustomFieldDefinitionDto => ({
+      id: cfMultiId,
+      workspaceId: wsId,
+      projectId: prjId,
+      name: "Labels",
+      description: "",
+      fieldType: "multi_select",
+      required: true,
+      options: [
+        { id: optA, label: "OptA", color: "blue", position: 0, archived: false },
+        { id: optB, label: "OptB", color: "amber", position: 1, archived: bArchived },
+      ],
+      position: 0,
+      version: bArchived ? 2 : 1,
+      deletedAt: null,
+      createdAt: "2026-12-08T00:00:00.000Z",
+      updatedAt: "2026-12-08T00:00:00.000Z",
+    });
+
+    const i18n = createI18n();
+    const project = makeProject();
+    const submitSpy = vi.fn();
+
+    const first = renderTaskListView({
+      project,
+      tasks: [],
+      customFields: [multiDef(false)],
+      i18n,
+      draftTitle: "With multi",
+      draftStatusId: stsTodo,
+      creating: false,
+      createError: "",
+      createNotice: "",
+      loadError: "",
+      highlightedTaskId: null,
+      onDraftChange: () => undefined,
+      onSubmitCreate: submitSpy,
+    });
+    const cbB = first.querySelector<HTMLInputElement>(`input[type="checkbox"][value="${optB}"]`)!;
+    cbB.checked = true;
+    cbB.dispatchEvent(new Event("change"));
+
+    // Admin archives optB -> SSE re-renders with bArchived: true; user picks optA & submits -> optB must NOT be submitted
+    const afterArchive = renderTaskListView({
+      project,
+      tasks: [],
+      customFields: [multiDef(true)],
+      i18n,
+      draftTitle: "With multi",
+      draftStatusId: stsTodo,
+      creating: false,
+      createError: "",
+      createNotice: "",
+      loadError: "",
+      highlightedTaskId: null,
+      onDraftChange: () => undefined,
+      onSubmitCreate: submitSpy,
+    });
+    const cbA = afterArchive.querySelector<HTMLInputElement>(`input[type="checkbox"][value="${optA}"]`)!;
+    cbA.checked = true;
+    cbA.dispatchEvent(new Event("change"));
+    afterArchive.querySelector<HTMLFormElement>("[data-create-task-form]")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    expect(submitSpy).toHaveBeenCalledTimes(1);
+    expect(submitSpy.mock.calls[0]![3]).toEqual({ [cfMultiId]: [optA] });
+
+    // task.moved dispatches prood:dev-flow-refresh for BOTH destination projectId and source fromProjectId
+    const refreshedProjects: Array<string | null> = [];
+    const onDevFlowRefresh = (e: Event) => {
+      refreshedProjects.push((e as CustomEvent<{ projectId?: string | null }>).detail?.projectId ?? null);
+    };
+    const listeners = new Map<string, Array<(ev: Event) => void>>();
+    const originalES = globalThis.EventSource;
+    class FakeEventSource {
+      readyState = 1;
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        const arr = listeners.get(type) ?? [];
+        arr.push(fn);
+        listeners.set(type, arr);
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+    window.addEventListener("prood:dev-flow-refresh", onDevFlowRefresh);
+    try {
+      const ctrl = createShellRealtimeController({
+        getActiveWorkspaceId: () => wsId,
+        getActiveProjectId: () => prjId,
+        getTasks: () => [],
+        setTasks: () => undefined,
+        pushPendingEvent: () => undefined,
+        reloadWorkspace: () => undefined,
+        reloadProject: () => undefined,
+        refreshSession: () => undefined,
+        formatTaskNotice: (title: string) => title,
+      });
+      ctrl.connect(wsId);
+      const changeEvent = new MessageEvent("change", {
+        lastEventId: "11",
+        data: JSON.stringify({
+          contractVersion: CONTRACT_VERSION,
+          type: "change",
+          cursor: "11",
+          eventId: "evt_01hqw4k0g5j9z0000000000011",
+          eventType: "task.moved",
+          workspaceId: wsId,
+          projectId: prjId2,
+          fromProjectId: prjId,
+          taskId: "tsk_01hqw4k0g5j9z0000000000001",
+          occurredAt: "2026-12-08T00:05:00.000Z",
+          task: makeTask({ projectId: prjId2, effectiveProjectId: prjId2 }),
+        }),
+      });
+      for (const fn of listeners.get("change") ?? []) {
+        fn(changeEvent);
+      }
+      ctrl.close();
+      expect(refreshedProjects).toContain(prjId2);
+      expect(refreshedProjects).toContain(prjId);
+    } finally {
+      window.removeEventListener("prood:dev-flow-refresh", onDevFlowRefresh);
+      globalThis.EventSource = originalES;
+    }
   });
 });

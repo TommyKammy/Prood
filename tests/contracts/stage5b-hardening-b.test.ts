@@ -804,6 +804,50 @@ describe(`Stage 5B Hardening-5Bb Contracts (${driver})`, () => {
     expect(profileExpired.data.profile.outOfOffice.status).toBe("expired");
     expect(profileExpired.data.profile.outOfOffice.delegationId ?? null).toBeNull();
 
+    // 3b) Switching from a future-scheduled bounded OOO window to indefinite OOO recreates the delegation starting now
+    const oooFutureBounded = await httpJson<UpdateUserOutOfOfficeResponse>(
+      h.app,
+      admin.jar,
+      "PUT",
+      "/api/v1/me/out-of-office",
+      {
+        enabled: true,
+        startsAt: new Date(h.clock.now().getTime() + 86_400_000).toISOString(),
+        endsAt: new Date(h.clock.now().getTime() + 2 * 86_400_000).toISOString(),
+        workspaceId: wsId,
+        delegateApprovalsToUserId: delegate.userId,
+      },
+    );
+    expect(oooFutureBounded.status).toBe(200);
+    const futureBoundedDelId = oooFutureBounded.data.profile.outOfOffice.delegationId!;
+
+    const oooSwitchToIndef = await httpJson<UpdateUserOutOfOfficeResponse>(
+      h.app,
+      admin.jar,
+      "PUT",
+      "/api/v1/me/out-of-office",
+      {
+        enabled: true,
+        startsAt: null,
+        endsAt: null,
+        workspaceId: wsId,
+        delegateApprovalsToUserId: delegate.userId,
+      },
+    );
+    expect(oooSwitchToIndef.status).toBe(200);
+    expect(oooSwitchToIndef.data.profile.outOfOffice.delegationId).not.toBe(
+      futureBoundedDelId,
+    );
+    const recreatedDelRow = await h.db.kysely
+      .selectFrom("approval_delegations")
+      .select(["starts_at_ms", "revoked_at_ms"])
+      .where("id", "=", oooSwitchToIndef.data.profile.outOfOffice.delegationId!)
+      .executeTakeFirst();
+    expect(recreatedDelRow?.revoked_at_ms).toBeNull();
+    expect(Number(recreatedDelRow?.starts_at_ms)).toBeLessThanOrEqual(
+      h.clock.now().getTime(),
+    );
+
     // 4) Hono matched 404 preserves route template; unmatched 404 uses /unmatched; c.error records exception
     const missingTaskRes = await httpJson(
       h.app,
