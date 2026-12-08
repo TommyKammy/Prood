@@ -1000,6 +1000,39 @@ export class PortfoliosViewController {
           }),
         );
 
+    const editableProjects: Array<{
+      id: ProjectId;
+      name: string;
+      archivedAt: string | null;
+    }> = [];
+    if (!readOnly && this.editingProjects) {
+      const seenIds = new Set<ProjectId>();
+      for (const proj of this.projects) {
+        if (seenIds.has(proj.id)) continue;
+        seenIds.add(proj.id);
+        if (!proj.archivedAt || this.editProjectIds.has(proj.id)) {
+          editableProjects.push({
+            id: proj.id,
+            name: proj.name,
+            archivedAt: proj.archivedAt,
+          });
+        }
+      }
+      if (this.rollup && this.rollup.portfolio.id === selected.id) {
+        for (const r of this.rollup.projects) {
+          if (seenIds.has(r.projectId)) continue;
+          seenIds.add(r.projectId);
+          if (!r.archivedAt || this.editProjectIds.has(r.projectId)) {
+            editableProjects.push({
+              id: r.projectId,
+              name: r.name,
+              archivedAt: r.archivedAt,
+            });
+          }
+        }
+      }
+    }
+
     const editProjectsPanel =
       !readOnly && this.editingProjects
         ? el(
@@ -1011,9 +1044,7 @@ export class PortfoliosViewController {
             el(
               "div",
               { cls: "prood-portfolios-project-picker" },
-              ...this.projects
-                .filter((proj) => !proj.archivedAt || this.editProjectIds.has(proj.id))
-                .map((proj) =>
+              ...editableProjects.map((proj) =>
                   el(
                     "label",
                     { cls: "prood-portfolios-checkbox-item" },
@@ -1384,6 +1415,22 @@ export class PortfoliosViewController {
             ),
         },
       }),
+      draft
+        ? el("button", {
+            cls: "prood-btn prood-btn-sm",
+            disabled: busy,
+            attrs: { "data-capacity-cancel": member.userId },
+            text: t("portfolios.cancel"),
+            on: {
+              click: () => {
+                this.capacityDrafts.delete(member.userId);
+                this.errorMessage = "";
+                this.render();
+                void this.loadWorkload();
+              },
+            },
+          })
+        : null,
     );
   }
 

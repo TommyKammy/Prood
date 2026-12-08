@@ -901,6 +901,113 @@ describe("Stage 5B PR 39 — PortfoliosViewController lazy UI", () => {
     )!;
     expect(refreshedTasksInput.value).toBe("99");
 
+    // Cancel/reset clears draft and reloads latest server baseline cleanly
+    const cancelBtn = ctrl.element.querySelector<HTMLButtonElement>(
+      '[data-capacity-cancel="usr_member"]',
+    )!;
+    expect(cancelBtn).not.toBeNull();
+    cancelBtn.click();
+
+    await vi.waitFor(() => {
+      const resetInput = ctrl.element.querySelector<HTMLInputElement>(
+        '[data-capacity-user="usr_member"] input',
+      )!;
+      expect(resetInput.value).toBe("10");
+    });
+
+    ctrl.destroy();
+  });
+
+  it("includes linked archived projects from rollup in the project editor so they can be removed", async () => {
+    setupHappyDom();
+    const activeProject = makeProject("prj_01", "Active Stream");
+    const pf = makePortfolio({
+      id: "ptf_01" as PortfolioId,
+      projectIds: ["prj_01" as ProjectId, "prj_arch" as ProjectId],
+    });
+    const rollupWithArchived: PortfolioRollupResponse = {
+      ...makeRollup(pf),
+      projects: [
+        {
+          ...makeRollup(pf).projects[0]!,
+          projectId: "prj_01" as ProjectId,
+          name: "Active Stream",
+          archivedAt: null,
+        },
+        {
+          ...makeRollup(pf).projects[1]!,
+          projectId: "prj_arch" as ProjectId,
+          name: "Archived Legacy",
+          archivedAt: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+    };
+    const api: Partial<PortfoliosViewApi> = {
+      listPortfolios: vi.fn(async () => ({
+        ok: true as const,
+        data: {
+          contractVersion: CONTRACT_VERSION,
+          workspaceId: "wks_01" as WorkspaceId,
+          portfolios: [pf],
+        },
+      })),
+      getPortfolioRollup: vi.fn(async () => ({
+        ok: true as const,
+        data: rollupWithArchived,
+      })),
+      setPortfolioProjects: vi.fn(async (_ws, _id, body) => ({
+        ok: true as const,
+        data: {
+          contractVersion: CONTRACT_VERSION,
+          portfolio: { ...pf, projectIds: body.projectIds, version: pf.version + 1 },
+        },
+      })),
+    };
+
+    // Shell active projects list omits prj_arch, yet Edit projects exposes it via rollup
+    const ctrl = renderPortfoliosView({
+      i18n: makeI18n(),
+      workspaceId: "wks_01" as WorkspaceId,
+      workspaceRole: "admin",
+      userId: "usr_admin" as UserId,
+      projects: [activeProject],
+      api,
+    });
+    document.body.appendChild(ctrl.element);
+
+    await vi.waitFor(() => {
+      expect(
+        ctrl.element.querySelector('[data-testid="portfolio-rollup-table"]'),
+      ).not.toBeNull();
+    });
+
+    ctrl.element
+      .querySelector<HTMLButtonElement>(".prood-portfolios-detail-actions button")!
+      .click();
+
+    const archItem = ctrl.element.querySelector<HTMLLabelElement>(
+      '[data-testid="portfolio-edit-projects-panel"] label:nth-child(2)',
+    )!;
+    expect(archItem.textContent).toContain("Archived Legacy");
+    const archCheckbox = archItem.querySelector<HTMLInputElement>("input")!;
+    expect(archCheckbox.checked).toBe(true);
+    archCheckbox.checked = false;
+    archCheckbox.dispatchEvent(new Event("change"));
+
+    ctrl.element
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="portfolio-edit-projects-panel"] .prood-btn-primary',
+      )!
+      .click();
+
+    await vi.waitFor(() => {
+      expect(api.setPortfolioProjects).toHaveBeenCalledWith(
+        "wks_01",
+        "ptf_01",
+        expect.objectContaining({ projectIds: ["prj_01"] }),
+      );
+    });
+
     ctrl.destroy();
   });
 });

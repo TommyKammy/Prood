@@ -2441,6 +2441,18 @@ export class ShellWorkspaceRuntime {
     return this.auditViewer.element;
   }
 
+  private getPortfoliosContextProjects(): ProjectDto[] {
+    const seen = new Set(this.projects.map((p) => p.id));
+    const merged = [...this.projects];
+    for (const proj of this.archivedProjects) {
+      if (!seen.has(proj.id)) {
+        seen.add(proj.id);
+        merged.push(proj);
+      }
+    }
+    return merged;
+  }
+
   private ensurePortfoliosView(refreshIfLoaded = false): Promise<void> {
     if (this.portfoliosCtrl) {
       if (
@@ -2456,7 +2468,7 @@ export class ShellWorkspaceRuntime {
           workspaceId: this.activeWorkspaceId,
           workspaceRole: role,
           userId: this.host.sessionProfile.user.id,
-          projects: this.projects,
+          projects: this.getPortfoliosContextProjects(),
         });
         this.portfoliosCtrl.refresh();
       }
@@ -2485,7 +2497,7 @@ export class ShellWorkspaceRuntime {
         workspaceId: wsId,
         workspaceRole: role,
         userId: this.host.sessionProfile.user.id,
-        projects: this.projects,
+        projects: this.getPortfoliosContextProjects(),
         onSelectProject: (projectId) => {
           void this.selectProject(projectId, true);
         },
@@ -2506,7 +2518,7 @@ export class ShellWorkspaceRuntime {
         workspaceId: this.activeWorkspaceId,
         workspaceRole,
         userId,
-        projects: this.projects,
+        projects: this.getPortfoliosContextProjects(),
       });
     }
     this.portfoliosCtrl.setI18n(this.host.i18n);
