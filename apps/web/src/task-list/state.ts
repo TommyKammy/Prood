@@ -8,6 +8,7 @@ import type {
   TaskTemplateDto,
 } from "@prood/contracts";
 import type {
+  CustomFieldValue,
   SectionId,
   StatusId,
   TaskKind,
@@ -57,6 +58,7 @@ export interface TaskListViewOptions {
     title: string,
     statusId: StatusId | null,
     taskKind?: TaskKind,
+    customFields?: Record<string, CustomFieldValue>,
   ) => void;
   onFiltersChange?: (filters: TaskFilterState) => void;
   onResetFilters?: () => void;

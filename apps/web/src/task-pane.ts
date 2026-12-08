@@ -1865,6 +1865,7 @@ export class TaskPaneController {
       ...formNodes.filter((node): node is Node => node !== null),
     );
     this.renderBanners();
+    this.customFieldsSection.render();
     this.recurrenceSection.render();
     this.dependenciesSection.render();
     this.subtasksSection.render();

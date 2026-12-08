@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { Window } from "happy-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ProjectDto, TaskDto } from "@prood/contracts";
 import {
   isCustomFieldOptionColor,
   isCustomFieldType,
@@ -13,7 +15,15 @@ import {
   type CustomFieldOptionId,
   type TaskPublicId,
   type UserId,
+  type WorkspaceId,
+  type ProjectId,
 } from "@prood/domain";
+import { TaskPaneCustomFieldsSection } from "../../apps/web/src/task-pane/custom-fields-section.js";
+import type { TaskPaneSectionHost } from "../../apps/web/src/task-pane/types.js";
+import {
+  taskFiltersToViewTabFilters,
+  viewTabFiltersToTaskFilters,
+} from "../../apps/web/src/project-view-tabs.js";
 
 const nextOptId = () => {
   let seq = 0;
@@ -169,5 +179,221 @@ describe("Stage 5B PR 38 — Custom fields domain helpers", () => {
         filter,
       ),
     ).toBe(false);
+  });
+
+  it("round-trips cf filters through project view tab conversions", () => {
+    const cfd1 = "cfd_01hqw4k0g5j9z0000000000001" as CustomFieldId;
+    const rawFilters = {
+      status: "",
+      assignee: "",
+      dueBucket: "",
+      completion: "all" as const,
+      includeSubtasks: true,
+      asOfDate: "",
+      cf: [`${cfd1}:alpha`],
+    };
+    const serialized = taskFiltersToViewTabFilters(rawFilters);
+    expect(serialized.cf).toEqual([`${cfd1}:alpha`]);
+    const restored = viewTabFiltersToTaskFilters(serialized);
+    expect(restored.cf).toEqual([`${cfd1}:alpha`]);
+  });
+});
+
+describe("Stage 5B PR 38 — TaskPaneCustomFieldsSection guards", () => {
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (originalDocument) {
+      globalThis.document = originalDocument;
+    } else {
+      delete (globalThis as { document?: unknown }).document;
+    }
+    globalThis.fetch = originalFetch;
+  });
+
+  it("preserves dirty drafts on forced refresh and submits only changed fields", async () => {
+    const win = new Window();
+    globalThis.document = win.document as unknown as Document;
+
+    const wsId = "wks_01hqw4k0g5j9z0000000000001" as WorkspaceId;
+    const prjId = "prj_01hqw4k0g5j9z0000000000001" as ProjectId;
+    const taskId = "tsk_01hqw4k0g5j9z0000000000001" as TaskPublicId;
+    const cfText = "cfd_01hqw4k0g5j9z0000000000001" as CustomFieldId;
+    const cfSel = "cfd_01hqw4k0g5j9z0000000000002" as CustomFieldId;
+    const optArchived = "cfo_01hqw4k0g5j9z0000000000001" as CustomFieldOptionId;
+    const optActive = "cfo_01hqw4k0g5j9z0000000000002" as CustomFieldOptionId;
+
+    const defs = [
+      {
+        id: cfText,
+        workspaceId: wsId,
+        projectId: prjId,
+        name: "Notes",
+        description: "",
+        fieldType: "text",
+        required: false,
+        options: [],
+        position: 0,
+        version: 1,
+        deletedAt: null,
+        createdAt: "2026-12-08T00:00:00.000Z",
+        updatedAt: "2026-12-08T00:00:00.000Z",
+      },
+      {
+        id: cfSel,
+        workspaceId: wsId,
+        projectId: prjId,
+        name: "Stage",
+        description: "",
+        fieldType: "single_select",
+        required: false,
+        options: [
+          { id: optArchived, label: "OldStage", color: "slate", position: 0, archived: true },
+          { id: optActive, label: "NewStage", color: "green", position: 1, archived: false },
+        ],
+        position: 1,
+        version: 1,
+        deletedAt: null,
+        createdAt: "2026-12-08T00:00:00.000Z",
+        updatedAt: "2026-12-08T00:00:00.000Z",
+      },
+    ];
+
+    const putPayloads: Array<Record<string, unknown>> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/custom-fields") && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({ contractVersion: 1, projectId: prjId, fields: defs }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/members")) {
+        return new Response(
+          JSON.stringify({ contractVersion: 1, members: [] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/custom-fields") && init?.method === "PUT") {
+        putPayloads.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            contractVersion: 1,
+            taskId,
+            taskVersion: 2,
+            customFields: { [cfText]: "Edited Note", [cfSel]: optArchived },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+
+    const root = win.document.createElement("div") as unknown as HTMLElement;
+    const slot = win.document.createElement("div");
+    slot.setAttribute("data-task-pane-custom-fields", "true");
+    root.appendChild(slot as unknown as Node);
+
+    const task: TaskDto = {
+      id: taskId,
+      version: 1,
+      workspaceId: wsId,
+      projectId: prjId,
+      effectiveProjectId: prjId,
+      parentTaskId: null,
+      statusId: null,
+      sectionId: null,
+      issueKey: null,
+      branchName: null,
+      title: "Sample",
+      description: "",
+      assigneeId: null,
+      createdBy: null,
+      startOn: null,
+      dueOn: null,
+      completedAt: null,
+      position: 0,
+      sortOrder: "a0",
+      taskKind: "task",
+      progress: 0,
+      customFields: { [cfText]: "Initial", [cfSel]: optArchived },
+      createdAt: "2026-12-08T00:00:00.000Z",
+      updatedAt: "2026-12-08T00:00:00.000Z",
+    };
+
+    const project = {
+      id: prjId,
+      workspaceId: wsId,
+      name: "P1",
+      visibility: "workspace",
+      myRole: "admin",
+      statuses: [],
+    } as unknown as ProjectDto;
+
+    const host: TaskPaneSectionHost = {
+      element: root as unknown as HTMLElement,
+      opts: {} as never,
+      t: ((k: string) => k) as never,
+      getProject: () => project,
+      getState: () => ({
+        task,
+        baseVersion: 1,
+        isDirty: false,
+        remoteUpdate: false,
+        deleted: false,
+        conflictCurrentVersion: null,
+      }),
+      canWrite: () => true,
+      isDeleted: () => false,
+      isDestroyed: () => false,
+      isDraftDirty: () => false,
+      isSaving: () => false,
+      setError: () => undefined,
+      setNotice: () => undefined,
+      renderBanners: () => undefined,
+      refreshTimeline: () => undefined,
+      syncFromServer: async () => undefined,
+    };
+
+    const section = new TaskPaneCustomFieldsSection(host);
+    await section.load();
+
+    // Archived historical value must still be visible & selected in dropdown
+    const selEl = root.querySelector<HTMLSelectElement>(
+      `[data-task-cf-input="${cfSel}"]`,
+    )!;
+    expect(selEl.value).toBe(optArchived);
+
+    // Simulate user editing cfText without touching cfSel
+    const textInput = root.querySelector<HTMLInputElement>(
+      `[data-task-cf-input="${cfText}"]`,
+    )!;
+    textInput.value = "Edited Note";
+    textInput.dispatchEvent(new win.Event("input") as unknown as Event);
+    expect(section.hasUnsavedChanges()).toBe(true);
+
+    // Forced refresh (e.g. from SSE project.custom_field.updated) must preserve dirty draft
+    await section.load(true);
+    expect(
+      root.querySelector<HTMLInputElement>(`[data-task-cf-input="${cfText}"]`)?.value,
+    ).toBe("Edited Note");
+
+    // Rebuilding the slot (as renderForm does) and calling section.render() keeps controls mounted
+    const newSlot = win.document.createElement("div");
+    newSlot.setAttribute("data-task-pane-custom-fields", "true");
+    root.replaceChildren(newSlot as unknown as Node);
+    section.render();
+    expect(
+      root.querySelector<HTMLInputElement>(`[data-task-cf-input="${cfText}"]`)?.value,
+    ).toBe("Edited Note");
+
+    // Saving must submit ONLY cfText (never resubmitting unchanged archived cfSel)
+    const saveBtn = root.querySelector<HTMLButtonElement>("[data-task-cf-save]")!;
+    saveBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(putPayloads).toHaveLength(1);
+    expect(putPayloads[0]?.values).toEqual({ [cfText]: "Edited Note" });
   });
 });

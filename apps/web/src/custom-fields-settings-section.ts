@@ -42,6 +42,9 @@ export function renderCustomFieldsSettingsSection(
   let requiredDraft = false;
 
   const paint = () => {
+    if (typeof document === "undefined") {
+      return;
+    }
     const active = fields
       .filter((f) => f.deletedAt === null)
       .sort((a, b) => a.position - b.position);
@@ -403,6 +406,9 @@ export function renderCustomFieldsSettingsSection(
 
   async function reload(): Promise<void> {
     const res = await listCustomFields(project.id, true);
+    if (typeof document === "undefined") {
+      return;
+    }
     loaded = true;
     if (res.ok && Array.isArray(res.data?.fields)) {
       fields = res.data.fields;

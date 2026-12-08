@@ -7,6 +7,7 @@ import type {
 } from "@prood/contracts";
 import {
   isTaskCompleted,
+  type CustomFieldValue,
   type ProjectViewColumnId,
   type StatusId,
   type TaskKind,
@@ -348,6 +349,166 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     statusSelect.addEventListener("change", emitDraft);
     kindSelect.addEventListener("change", emitDraft);
 
+    const requiredDefs = (opts.customFields ?? []).filter(
+      (f) => f.deletedAt === null && f.required,
+    );
+    const requiredFieldGetters: Array<() => [string, CustomFieldValue | null]> =
+      [];
+    const requiredFieldNodes: HTMLElement[] = [];
+    for (const def of requiredDefs) {
+      let getValue: () => CustomFieldValue | null = () => null;
+      let control: HTMLElement;
+      switch (def.fieldType) {
+        case "text": {
+          const inp = el("input", {
+            type: "text",
+            cls: "prood-input prood-input-compact",
+            required: true,
+            attrs: { "data-create-cf-input": def.id },
+          });
+          getValue = () => (inp.value === "" ? null : inp.value);
+          control = inp;
+          break;
+        }
+        case "number": {
+          const inp = el("input", {
+            type: "number",
+            cls: "prood-input prood-input-compact",
+            required: true,
+            attrs: { step: "any", "data-create-cf-input": def.id },
+          });
+          getValue = () => {
+            if (inp.value.trim() === "") return null;
+            const n = Number(inp.value);
+            return Number.isFinite(n) ? n : null;
+          };
+          control = inp;
+          break;
+        }
+        case "date": {
+          const inp = el("input", {
+            type: "date",
+            cls: "prood-input prood-input-compact",
+            required: true,
+            attrs: { "data-create-cf-input": def.id },
+          });
+          getValue = () => (inp.value === "" ? null : inp.value);
+          control = inp;
+          break;
+        }
+        case "boolean": {
+          const sel = el(
+            "select",
+            {
+              cls: "prood-select",
+              required: true,
+              attrs: { "data-create-cf-input": def.id },
+            },
+            el("option", { val: "", text: t("taskPane.customFields.unset") }),
+            el("option", { val: "true", text: t("taskPane.customFields.boolTrue") }),
+            el("option", { val: "false", text: t("taskPane.customFields.boolFalse") }),
+          );
+          getValue = () =>
+            sel.value === "true" ? true : sel.value === "false" ? false : null;
+          control = sel;
+          break;
+        }
+        case "single_select": {
+          const activeOpts = def.options.filter((o) => !o.archived);
+          const sel = el(
+            "select",
+            {
+              cls: "prood-select",
+              required: true,
+              attrs: { "data-create-cf-input": def.id },
+            },
+            el("option", { val: "", text: t("taskPane.customFields.unset") }),
+            ...activeOpts.map((opt) =>
+              el("option", { val: opt.id, text: opt.label }),
+            ),
+          );
+          getValue = () => (sel.value === "" ? null : sel.value);
+          control = sel;
+          break;
+        }
+        case "multi_select": {
+          const activeOpts = def.options.filter((o) => !o.archived);
+          const selected = new Set<string>();
+          const row = el(
+            "div",
+            {
+              cls: "prood-row prood-row-wrap prood-row-gap-xs",
+              attrs: { "data-create-cf-input": def.id },
+            },
+            ...activeOpts.map((opt) => {
+              const cb = el("input", {
+                type: "checkbox",
+                val: opt.id,
+                on: {
+                  change: () => {
+                    if (cb.checked) selected.add(opt.id);
+                    else selected.delete(opt.id);
+                  },
+                },
+              });
+              return el(
+                "label",
+                { cls: "prood-checkbox-row" },
+                cb,
+                el("span", { text: opt.label }),
+              );
+            }),
+          );
+          getValue = () =>
+            selected.size > 0 ? Array.from(selected) : null;
+          control = row;
+          break;
+        }
+        case "user": {
+          const members = peekProjectMembersCached(project.id)?.members ?? [];
+          if (members.length === 0) {
+            void loadProjectMembersCached(project.id);
+          }
+          const sel = el(
+            "select",
+            {
+              cls: "prood-select",
+              required: true,
+              attrs: { "data-create-cf-input": def.id },
+            },
+            el("option", { val: "", text: t("taskPane.customFields.unset") }),
+            ...members.map((m) =>
+              el("option", { val: m.userId, text: m.displayName }),
+            ),
+          );
+          if (members.length === 0) {
+            void loadProjectMembersCached(project.id).then((loaded) => {
+              if (!sel.isConnected) return;
+              for (const m of loaded) {
+                if (!Array.from(sel.options).some((o) => o.value === m.userId)) {
+                  sel.appendChild(
+                    el("option", { val: m.userId, text: m.displayName }),
+                  );
+                }
+              }
+            });
+          }
+          getValue = () => (sel.value === "" ? null : sel.value);
+          control = sel;
+          break;
+        }
+      }
+      requiredFieldGetters.push(() => [def.id, getValue()]);
+      requiredFieldNodes.push(
+        fieldGroup(
+          `prood-new-task-cf-${def.id}`,
+          `${def.name} *`,
+          control,
+          "prood-field",
+        ),
+      );
+    }
+
     container.appendChild(
       el(
         "form",
@@ -357,6 +518,20 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           on: {
             submit: (e) => {
               e.preventDefault();
+              if (requiredFieldGetters.length > 0) {
+                const cfValues: Record<string, CustomFieldValue> = {};
+                for (const getter of requiredFieldGetters) {
+                  const [fid, val] = getter();
+                  if (val !== null) cfValues[fid] = val;
+                }
+                opts.onSubmitCreate(
+                  titleInput.value,
+                  (statusSelect.value || null) as StatusId | null,
+                  kindSelect.value === "milestone" ? "milestone" : "task",
+                  cfValues,
+                );
+                return;
+              }
               opts.onSubmitCreate(
                 titleInput.value,
                 (statusSelect.value || null) as StatusId | null,
@@ -385,6 +560,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           kindSelect,
           "prood-field prood-kind-col",
         ),
+        ...requiredFieldNodes,
         el("button", {
           type: "submit",
           cls: "prood-btn-primary",

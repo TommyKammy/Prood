@@ -11,6 +11,19 @@ import {
 } from "../task-api.js";
 import type { TaskPaneSectionHost } from "./types.js";
 
+function areFieldValuesEqual(
+  fieldType: CustomFieldDefinitionDto["fieldType"],
+  draftVal: CustomFieldValue | null | undefined,
+  savedVal: CustomFieldValue | undefined,
+): boolean {
+  if (fieldType === "multi_select") {
+    const a = Array.isArray(draftVal) ? [...draftVal].sort() : [];
+    const b = Array.isArray(savedVal) ? [...savedVal].sort() : [];
+    return a.length === b.length && a.every((v, idx) => v === b[idx]);
+  }
+  return (draftVal ?? null) === (savedVal ?? null);
+}
+
 /** Manages typed custom field values on a single task in the Task Pane. */
 export class TaskPaneCustomFieldsSection {
   private definitions: CustomFieldDefinitionDto[] = [];
@@ -22,20 +35,33 @@ export class TaskPaneCustomFieldsSection {
   private error = "";
   private notice = "";
   private draft: Record<string, CustomFieldValue | null> = {};
+  private dirtyFieldIds = new Set<string>();
 
   constructor(private readonly host: TaskPaneSectionHost) {}
 
   resetDraft(): void {
     this.error = "";
     this.notice = "";
-    this.syncDraftFromTask();
+    this.dirtyFieldIds.clear();
+    this.syncDraftFromTask(false);
   }
 
-  private syncDraftFromTask(): void {
+  private syncDraftFromTask(preserveDirty = false): void {
     const task = this.host.getState()?.task;
     const next: Record<string, CustomFieldValue | null> = {};
     const existing = task?.customFields ?? {};
+    const activeIds = new Set(this.definitions.map((d) => d.id));
+    for (const dirtyId of Array.from(this.dirtyFieldIds)) {
+      if (!activeIds.has(dirtyId as CustomFieldDefinitionDto["id"])) {
+        this.dirtyFieldIds.delete(dirtyId);
+      }
+    }
     for (const def of this.definitions) {
+      if (preserveDirty && this.dirtyFieldIds.has(def.id)) {
+        const cur = this.draft[def.id];
+        next[def.id] = Array.isArray(cur) ? [...cur] : (cur ?? null);
+        continue;
+      }
       const val = existing[def.id];
       if (val === undefined) {
         next[def.id] = null;
@@ -53,18 +79,7 @@ export class TaskPaneCustomFieldsSection {
     if (!task) return false;
     const saved = task.customFields ?? {};
     for (const def of this.definitions) {
-      const cur = this.draft[def.id];
-      const prev = saved[def.id];
-      if (def.fieldType === "multi_select") {
-        const curArr = Array.isArray(cur) ? [...cur].sort() : [];
-        const prevArr = Array.isArray(prev) ? [...prev].sort() : [];
-        if (
-          curArr.length !== prevArr.length ||
-          curArr.some((v, idx) => v !== prevArr[idx])
-        ) {
-          return true;
-        }
-      } else if ((cur ?? null) !== (prev ?? null)) {
+      if (!areFieldValuesEqual(def.fieldType, this.draft[def.id], saved[def.id])) {
         return true;
       }
     }
@@ -77,7 +92,7 @@ export class TaskPaneCustomFieldsSection {
     if (!state) return;
     if (!force && this.loaded && this.loadedForProjectId === project.id) {
       if (!this.hasUnsavedChanges()) {
-        this.syncDraftFromTask();
+        this.syncDraftFromTask(true);
         this.render();
       }
       return;
@@ -92,15 +107,16 @@ export class TaskPaneCustomFieldsSection {
     this.loadedForProjectId = project.id;
     if (cfRes.ok && Array.isArray(cfRes.data?.fields)) {
       this.definitions = cfRes.data.fields.filter((f) => f.deletedAt === null);
-    } else {
+    } else if (!cfRes.ok) {
       this.definitions = [];
     }
     this.members = Array.isArray(membersRes) ? membersRes : [];
-    this.syncDraftFromTask();
+    this.syncDraftFromTask(true);
     this.render();
   }
 
   render(): void {
+    if (typeof document === "undefined") return;
     const slot = this.host.element.querySelector<HTMLElement>(
       "[data-task-pane-custom-fields]",
     );
@@ -147,6 +163,7 @@ export class TaskPaneCustomFieldsSection {
             attrs: { "data-task-cf-input": def.id },
             on: {
               input: () => {
+                this.dirtyFieldIds.add(def.id);
                 this.draft[def.id] = input.value === "" ? null : input.value;
               },
             },
@@ -163,6 +180,7 @@ export class TaskPaneCustomFieldsSection {
             attrs: { step: "any", "data-task-cf-input": def.id },
             on: {
               input: () => {
+                this.dirtyFieldIds.add(def.id);
                 if (input.value.trim() === "") {
                   this.draft[def.id] = null;
                 } else {
@@ -184,6 +202,7 @@ export class TaskPaneCustomFieldsSection {
             attrs: { "data-task-cf-input": def.id },
             on: {
               change: () => {
+                this.dirtyFieldIds.add(def.id);
                 this.draft[def.id] = input.value === "" ? null : input.value;
               },
             },
@@ -200,6 +219,7 @@ export class TaskPaneCustomFieldsSection {
               attrs: { "data-task-cf-input": def.id },
               on: {
                 change: () => {
+                  this.dirtyFieldIds.add(def.id);
                   this.draft[def.id] =
                     select.value === "true"
                       ? true
@@ -229,7 +249,9 @@ export class TaskPaneCustomFieldsSection {
           break;
         }
         case "single_select": {
-          const activeOptions = def.options.filter((o) => !o.archived);
+          const visibleOptions = def.options.filter(
+            (o) => !o.archived || val === o.id,
+          );
           const select = el(
             "select",
             {
@@ -238,6 +260,7 @@ export class TaskPaneCustomFieldsSection {
               attrs: { "data-task-cf-input": def.id },
               on: {
                 change: () => {
+                  this.dirtyFieldIds.add(def.id);
                   this.draft[def.id] = select.value === "" ? null : select.value;
                 },
               },
@@ -247,7 +270,7 @@ export class TaskPaneCustomFieldsSection {
               text: t("taskPane.customFields.unset"),
               selected: typeof val !== "string" || val === "",
             }),
-            ...activeOptions.map((opt) =>
+            ...visibleOptions.map((opt) =>
               el("option", {
                 val: opt.id,
                 text: opt.label,
@@ -260,14 +283,16 @@ export class TaskPaneCustomFieldsSection {
         }
         case "multi_select": {
           const selectedSet = new Set(Array.isArray(val) ? val : []);
-          const activeOptions = def.options.filter((o) => !o.archived);
+          const visibleOptions = def.options.filter(
+            (o) => !o.archived || selectedSet.has(o.id),
+          );
           control = el(
             "div",
             {
               cls: "prood-row prood-row-wrap prood-row-gap-xs",
               attrs: { "data-task-cf-input": def.id },
             },
-            ...activeOptions.map((opt) => {
+            ...visibleOptions.map((opt) => {
               const cb = el("input", {
                 type: "checkbox",
                 disabled: locked,
@@ -277,6 +302,7 @@ export class TaskPaneCustomFieldsSection {
                 },
                 on: {
                   change: () => {
+                    this.dirtyFieldIds.add(def.id);
                     const nextSet = new Set(
                       Array.isArray(this.draft[def.id])
                         ? (this.draft[def.id] as string[])
@@ -309,6 +335,7 @@ export class TaskPaneCustomFieldsSection {
               attrs: { "data-task-cf-input": def.id },
               on: {
                 change: () => {
+                  this.dirtyFieldIds.add(def.id);
                   this.draft[def.id] = select.value === "" ? null : select.value;
                 },
               },
@@ -372,10 +399,16 @@ export class TaskPaneCustomFieldsSection {
   private async handleSave(): Promise<void> {
     const state = this.host.getState();
     if (!state || this.saving) return;
-    const values: Record<string, CustomFieldValue | null> = {};
+    const saved = state.task.customFields ?? {};
+    const changedValues: Record<string, CustomFieldValue | null> = {};
     for (const def of this.definitions) {
-      const v = this.draft[def.id];
-      values[def.id] = v === undefined ? null : (v as CustomFieldValue | null);
+      const nextVal = this.draft[def.id] ?? null;
+      if (!areFieldValuesEqual(def.fieldType, nextVal, saved[def.id])) {
+        changedValues[def.id] = nextVal;
+      }
+    }
+    if (Object.keys(changedValues).length === 0) {
+      return;
     }
     this.saving = true;
     this.error = "";
@@ -383,7 +416,7 @@ export class TaskPaneCustomFieldsSection {
     this.render();
     const res = await setTaskCustomFieldValues(state.task.id, {
       expectedTaskVersion: state.task.version,
-      values,
+      values: changedValues,
     });
     this.saving = false;
     if (this.host.isDestroyed()) return;
@@ -392,9 +425,10 @@ export class TaskPaneCustomFieldsSection {
       this.render();
       return;
     }
+    this.dirtyFieldIds.clear();
     this.notice = this.host.t("taskPane.customFields.saved");
     await this.host.syncFromServer();
-    this.syncDraftFromTask();
+    this.syncDraftFromTask(false);
     this.render();
   }
 }

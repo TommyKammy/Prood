@@ -246,6 +246,7 @@ const PROJECT_VIEW_TAB_FILTER_SCHEMA = z
     taskKind: z.array(z.enum(["task", "milestone"])).optional(),
     completion: z.enum(["all", "incomplete", "completed"]).optional(),
     includeSubtasks: z.boolean().optional(),
+    cf: z.array(z.string().min(1)).max(10).optional(),
   })
   .strict();
 
@@ -1504,6 +1505,7 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
         dueOn: z.string().nullable().optional(),
         taskKind: z.enum(["task", "milestone"]).optional(),
         progress: z.number().int().min(0).max(100).optional(),
+        customFields: z.record(z.string(), z.unknown()).optional(),
       })
       .strict(),
     scopes: [MCP_WRITE_SCOPE],
@@ -1532,6 +1534,15 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
           dueOn: args.dueOn,
           ...(args.taskKind !== undefined ? { taskKind: args.taskKind } : {}),
           ...(args.progress !== undefined ? { progress: args.progress } : {}),
+          ...(args.customFields !== undefined
+            ? {
+                customFields:
+                  args.customFields as Record<
+                    string,
+                    import("@prood/domain").CustomFieldValue | null
+                  >,
+              }
+            : {}),
         },
         {
           ...(args.workspaceId !== undefined
@@ -1557,6 +1568,7 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
         dueOn: z.string().nullable().optional(),
         taskKind: z.enum(["task", "milestone"]).optional(),
         progress: z.number().int().min(0).max(100).optional(),
+        customFields: z.record(z.string(), z.unknown()).optional(),
         expectedVersion: z.number().int().positive().optional(),
       })
       .strict(),
@@ -1575,7 +1587,8 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
           args.startOn === undefined &&
           args.dueOn === undefined &&
           args.taskKind === undefined &&
-          args.progress === undefined)
+          args.progress === undefined &&
+          args.customFields === undefined)
       ) {
         throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
       }
@@ -1593,6 +1606,15 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
         ...(args.dueOn !== undefined ? { dueOn: args.dueOn } : {}),
         ...(args.taskKind !== undefined ? { taskKind: args.taskKind } : {}),
         ...(args.progress !== undefined ? { progress: args.progress } : {}),
+        ...(args.customFields !== undefined
+          ? {
+              customFields:
+                args.customFields as Record<
+                  string,
+                  import("@prood/domain").CustomFieldValue | null
+                >,
+            }
+          : {}),
         ...(args.expectedVersion !== undefined
           ? { expectedVersion: args.expectedVersion }
           : {}),

@@ -957,6 +957,56 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       values: { [mcpCreated.field.id]: 99 },
     })) as { customFields: Record<string, unknown> };
     expect(mcpSet.customFields[mcpCreated.field.id]).toBe(99);
+
+    // MCP create_task with required custom field
+    const reqFieldB = (
+      await reqJson<CustomFieldDefinitionResponse>(
+        h.app,
+        admin.jar,
+        `/api/v1/projects/${projectB}/custom-fields`,
+        { method: "POST", body: { name: "ReqCode", fieldType: "text", required: true } },
+      )
+    ).data.field;
+    const mcpCreatedTask = (await callMcp(6, "create_task", {
+      projectRef: projectB,
+      title: "Created via MCP with Req",
+      idempotencyKey: "mcp-cf-req-1",
+      customFields: { [reqFieldB.id]: "REQ-42" },
+    })) as { task: { id: string; customFields?: Record<string, unknown> } };
+    expect(mcpCreatedTask.task.customFields?.[reqFieldB.id]).toBe("REQ-42");
+
+    // View tab cf filter persistence & validation
+    const badTab = await reqJson(
+      h.app,
+      admin.jar,
+      `/api/v1/projects/${projectB}/views`,
+      {
+        method: "POST",
+        body: {
+          name: "Bad CF Tab",
+          viewKind: "list",
+          filters: { cf: ["not-a-valid-cf"] },
+        },
+      },
+    );
+    expect(badTab.status).toBe(400);
+
+    const savedTab = await reqJson<{ tab: { filters: { cf?: string[] } } }>(
+      h.app,
+      admin.jar,
+      `/api/v1/projects/${projectB}/views`,
+      {
+        method: "POST",
+        body: {
+          name: "CF Filtered Tab",
+          viewKind: "list",
+          filters: { cf: [`${reqFieldB.id}:REQ-42`] },
+        },
+      },
+    );
+    expect(savedTab.status).toBe(201);
+    expect(savedTab.data.tab.filters.cf).toEqual([`${reqFieldB.id}:REQ-42`]);
+
     expect(t2.customFields?.[fNum.id]).toBe(-3.5);
     expect(denyAdminForUser.size).toBe(0);
   });

@@ -1357,8 +1357,14 @@ export class ShellWorkspaceRuntime {
                   this.taskKindDraft = taskKind;
                 }
               },
-              onSubmitCreate: (title, statusId, taskKind) =>
-                void this.handleCreateTask(title, statusId, undefined, taskKind),
+              onSubmitCreate: (title, statusId, taskKind, customFields) =>
+                void this.handleCreateTask(
+                  title,
+                  statusId,
+                  undefined,
+                  taskKind,
+                  customFields,
+                ),
               taskTemplates: this.taskTemplates,
               selectedTaskTemplateId: this.selectedTaskTemplateId,
               applyingTaskTemplate: this.applyingTaskTemplate,
@@ -3307,10 +3313,16 @@ export class ShellWorkspaceRuntime {
     this.activeCustomViewTabId = customViewTabId;
     this.defaultAppliedForProject = null;
     if (
-      (this.taskFilters.status !== "" || (this.taskFilters.section ?? "") !== "") &&
+      (this.taskFilters.status !== "" ||
+        (this.taskFilters.section ?? "") !== "" ||
+        (this.taskFilters.cf !== undefined && this.taskFilters.cf.length > 0)) &&
       !keepFilters
     ) {
-      const { section: _clearedSection, ...restFilters } = this.taskFilters;
+      const {
+        section: _clearedSection,
+        cf: _clearedCf,
+        ...restFilters
+      } = this.taskFilters;
       this.taskFilters = { ...restFilters, status: "" };
     }
     if (!preserveHighlight) this.highlightedTaskId = null;
@@ -3843,6 +3855,7 @@ export class ShellWorkspaceRuntime {
     statusId?: StatusId | null,
     sectionId?: SectionId | null,
     taskKind?: import("@prood/domain").TaskKind,
+    customFields?: Record<string, import("@prood/domain").CustomFieldValue>,
   ): Promise<boolean> {
     const workspaceId = this.activeWorkspaceId;
     const projectId = this.activeProjectId;
@@ -3865,6 +3878,9 @@ export class ShellWorkspaceRuntime {
       ...(statusId !== undefined ? { statusId } : {}),
       ...(sectionId !== undefined ? { sectionId } : {}),
       ...(taskKind !== undefined ? { taskKind } : {}),
+      ...(customFields && Object.keys(customFields).length > 0
+        ? { customFields }
+        : {}),
     });
     if (
       !this.guard.isCurrent(token) ||
