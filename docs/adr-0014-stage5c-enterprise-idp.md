@@ -1,6 +1,6 @@
 # ADR-0014: Stage 5C (`5C-02`) Enterprise IdP 認証プロファイル分離・外部 OIDC ログイン & 外部 MCP JWKS Resource Server 分離
 
-- **Status**: Proposed — Pending Final User Confirmation on `OD-02` & `OD-03` before `PR 43` merge (`2026-12-09`)
+- **Status**: Accepted — `OD-02` (Option A) & `OD-03` (Option A) Confirmed (`2026-12-09`)
 - **Scope**: Stage 5C `PR 43`（`5C-02`: `SEC-05` / `AC-04`, `AC-05`, `AC-06`, `AC-07`, `AC-12`, `AC-19`, `AC-22`, `AC-38`, `AC-40`, `AC-41`）
 - **Baseline**: `origin/main` @ `c005c5007495e77ef3583ec6590b43a0a4844311`（`PR 42b` マージ済み・Schema `v44`、`Eager Shell <= 12,288 B` gzip）
 - **Related Plans & ADRs**:
@@ -13,12 +13,12 @@
 
 ## 1. Existing Decisions Audit (`OD-02` & `OD-03`)
 
-`PR 43` 着手前に、リポジトリ内の [`docs/stage5c-implementation-plan.md`](./stage5c-implementation-plan.md)、[`docs/project-profile.md`](./project-profile.md)、および統合実装計画書を全件照合した結果、以下のとおり 2 つの未決事項（`OD-02`, `OD-03`）は **確定済み決定が存在せず未決（Open Decision）** であることを確認した。
+`PR 43` 着手前に、リポジトリ内の [`docs/stage5c-implementation-plan.md`](./stage5c-implementation-plan.md)、[`docs/project-profile.md`](./project-profile.md)、および統合実装計画書を全件照合した結果、以下のとおり 2 つの未決事項（`OD-02`, `OD-03`）は着手時点で **確定済み決定が存在せず未決（Open Decision）** であったため共通基盤実装後にユーザー確認を仰ぎ、`2026-12-09` に双方 **確定（Accepted）** した。
 
-| ID | 論点 | 照合結果 | リポジトリ根拠 | 本 PR (`5C-02`) での扱い |
+| ID | 論点 | 着手時照合結果 → 確定結果 | リポジトリ根拠 | 本 PR (`5C-02`) での扱い・確定方針 |
 | --- | --- | --- | --- | --- |
-| **`OD-02`** | **対象 Enterprise IdP**（Okta / Microsoft Entra ID / Keycloak 等と SAML 2.0 / SCIM 2.0 優先度） | **未決** | `docs/stage5c-implementation-plan.md` §2.2, §5.2（Okta / Entra ID / Keycloak の候補列挙のみ） | 特定ベンダへロックインせず、**標準 OIDC 1.0 Discovery + Authorization Code + PKCE (`S256`) + JWKS**（`scope` および Entra 風 `scp` 配列の両対応含む）を共通基盤として実装し、ローカル HTTP OIDC/JWKS テストサーバーで全契約を検証した。SAML 2.0 / SCIM 2.0 は計画どおり `PR 44`（顧客要件確定後）に分離。 |
-| **`OD-03`** | **緊急管理者（Break-Glass）アクセス運用方針**（無効化 vs 制限付許容） | **未決** | `docs/stage5c-implementation-plan.md` §5.2（既定無効 / 許可リスト + 監査 / 完全廃止の選択肢あり） | Fail-closed 原則に基づき **既定無効（`PROOD_ENTERPRISE_BREAK_GLASS_ENABLED=false`）** とし、明示有効化時のみ許可リスト (`PROOD_ENTERPRISE_BREAK_GLASS_EMAILS`) 必須、インスタンス管理者限定、短寿命セッション、Better Auth 資格情報主体一致検証、および全試行の `auth.break_glass.succeeded` / `auth.break_glass.denied` 監査記録を実装。マージ前に §4 で最終確定を求める。 |
+| **`OD-02`** | **対象 Enterprise IdP**（Okta / Microsoft Entra ID / Keycloak 等と SAML 2.0 / SCIM 2.0 優先度） | 未決 → **確定（案①A 承認）** | `docs/stage5c-implementation-plan.md` §2.2, §5.2（Okta / Entra ID / Keycloak の候補列挙のみ） | 特定ベンダへロックインせず、**標準 OIDC 1.0 Discovery + Authorization Code + PKCE (`S256`) + JWKS**（`scope` および Entra 風 `scp` 配列の両対応含む）を共通基盤として採用する。**Okta / Microsoft Entra ID / Keycloak の実テナント検証および SAML 2.0 / SCIM 2.0 の判断は後続（`PR 44` 等）へ分離する**。 |
+| **`OD-03`** | **緊急管理者（Break-Glass）アクセス運用方針**（無効化 vs 制限付許容） | 未決 → **確定（案②A 承認）** | `docs/stage5c-implementation-plan.md` §5.2（既定無効 / 許可リスト + 監査 / 完全廃止の選択肢あり） | Fail-closed 原則に基づき **既定無効（`PROOD_ENTERPRISE_BREAK_GLASS_ENABLED=false`）** とし、明示的有効化時も **許可リスト（`PROOD_ENTERPRISE_BREAK_GLASS_EMAILS`）上の有効なインスタンス管理者だけに限定** し、**短時間セッション（既定 30 分 = `1800s`）・レート制限（送信元 IP / メール）・Better Auth 資格情報主体一致検証・成功／拒否の全試行監査（`auth.break_glass.succeeded` / `auth.break_glass.denied`）** を適用する。 |
 
 ---
 
@@ -67,7 +67,7 @@
 
 - 既定 `false`（無効時は `403 error.breakGlassDisabled` + `auth.break_glass.denied`）。
 - 有効化には `PROOD_ENTERPRISE_BREAK_GLASS_ENABLED=true` と `PROOD_ENTERPRISE_BREAK_GLASS_EMAILS`（空禁止・起動時検証）が必要。
-- `POST /api/auth/enterprise/break-glass` は `trustedOriginMiddleware` + `mutatingApiGuard` で CSRF 保護され、許可リスト一致、アクティブ（`disabled_at IS NULL`）、`isInstanceAdmin === true`、Better Auth パスワード検証一致、および `("better-auth", authSubject)` が対象 `dbUser.id` と一致することを要求し、短寿命（既定 `1800s`、最大 `14400s`）セッションを発行する。成功・拒否の双方が `outbox_events`（`auth.break_glass.succeeded` / `auth.break_glass.denied`）へ記録される。
+- `POST /api/auth/enterprise/break-glass` は `trustedOriginMiddleware` + `mutatingApiGuard` で CSRF 保護され、認証試行前のスライディングウィンドウ レート制限（送信元 IP あたり 20 回/60 秒、メールアドレスあたり 5 回/60 秒超過で `429 RATE_LIMITED` + `Retry-After`）、許可リスト一致、アクティブ（`disabled_at IS NULL`）、`isInstanceAdmin === true`、Better Auth パスワード検証一致、および `("better-auth", authSubject)` が対象 `dbUser.id` と一致することを要求し、短寿命（既定 30 分 `1800s`、最大 `14400s`）セッションを発行する。成功・拒否（レート制限超過含む）の双方が `outbox_events`（`auth.break_glass.succeeded` / `auth.break_glass.denied`）へ記録される。
 
 ### 2.6 環境変数一覧（Enterprise OIDC）
 
@@ -102,9 +102,11 @@
 
 ---
 
-## 4. Open Decisions Requiring Confirmation Before PR 43 Merge
+## 4. Confirmed Decisions (`OD-02` & `OD-03` — Approved `2026-12-09`)
 
-1. **`OD-02`（対象 IdP と範囲確定）**:
-   - **推奨案**: `PR 43` では標準 OIDC 1.0 + JWKS 共通基盤を採用し、特定ベンダ（Okta / Entra ID / Keycloak）の実テナント確認優先順および SAML 2.0 / SCIM 2.0 着手判断を計画どおり `PR 44`（実プロバイダ検証／顧客要件確定時）へ分離する。
-2. **`OD-03`（Break-Glass 緊急管理者方針の確定）**:
-   - **推奨案**: 既定無効（fail-closed）＋明示有効化時のみ許可リスト一致のアクティブなインスタンス管理者限定・短寿命（既定 30 分）・全試行の `auth.break_glass.succeeded` / `auth.break_glass.denied` 監査記録を必須とする現行実装を標準ポリシーとして確定する（完全廃止を選ぶ場合は今後 `break-glass` エンドポイント自体を 404/撤去可能）。
+1. **`OD-02`（対象 IdP と適用範囲 — 案①A 確定）**:
+   - `PR 43` は **標準 OIDC 1.0 + JWKS 共通基盤** を採用する。
+   - **Okta・Microsoft Entra ID・Keycloak の実テナント検証** および **SAML 2.0 / SCIM 2.0** の着手判断は後続 PR（`PR 44` 等）へ分離し、§3 の残項目として追跡する。
+2. **`OD-03`（緊急管理者 Break-Glass アクセス方針 — 案②A 確定）**:
+   - Enterprise モードでは緊急管理者アクセスを **既定無効（fail-closed）** とする。
+   - 明示的に有効化した際も **許可リスト上の有効なインスタンス管理者だけに限定** し、**短時間セッション（既定 30 分 = `1800s`）・レート制限・成功および拒否の全試行監査** を必須要件として適用する。
