@@ -6,6 +6,7 @@ import {
 import { normalizeEmail, type UserId, type WorkspaceId } from "@prood/domain";
 import type { IdGenerator } from "./id.js";
 import type { Clock } from "./index.js";
+import { toUserOutOfOfficeDto } from "./work/profile-use-cases.js";
 import type {
   AuthIdentityRecord,
   UnitOfWork,
@@ -198,6 +199,11 @@ export function createIdentityUseCases(deps: IdentityUseCaseDeps) {
           displayName: user.displayName,
           isInstanceAdmin: user.isInstanceAdmin,
           disabledAt: user.disabledAt,
+          title: user.title ?? null,
+          department: user.department ?? null,
+          timezone: user.timezone ?? null,
+          avatarColor: user.avatarColor ?? null,
+          outOfOffice: toUserOutOfOfficeDto(user, deps.clock.now().getTime()),
         },
         memberships,
       };

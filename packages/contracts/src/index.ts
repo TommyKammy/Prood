@@ -1,6 +1,7 @@
 import type {
   ActorType,
   BootstrapTokenId,
+  AvatarColor,
   BulkTaskAction,
   CsvExportId,
   CustomFieldValue,
@@ -45,6 +46,7 @@ import type {
   WorkspaceRole,
 } from "@prood/domain";
 import type { UserUiPreferencesDto } from "./workbench-ui.js";
+import type { UserOutOfOfficeDto } from "./profile.js";
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -79,12 +81,15 @@ export * from "./rules.js";
 export * from "./schedules.js";
 export * from "./notes.js";
 export * from "./portfolios.js";
+export * from "./profile.js";
 export * from "./search.js";
 export * from "./timeline.js";
 export * from "./workbench-ui.js";
 
 export type {
+  AvatarColor,
   BulkTaskAction,
+  OutOfOfficeStatus,
   ProjectColor,
   ProjectHealthStatus,
   TaskCompletionFilter,
@@ -108,6 +113,11 @@ export interface AuthUserSummary {
   displayName: string;
   isInstanceAdmin?: boolean;
   disabledAt?: string | null;
+  title?: string | null;
+  department?: string | null;
+  timezone?: string | null;
+  avatarColor?: AvatarColor | null;
+  outOfOffice?: UserOutOfOfficeDto;
 }
 
 export interface WorkspaceMembershipSummary {
@@ -209,6 +219,11 @@ export interface WorkspaceMemberDto {
   displayName: string;
   role: WorkspaceRole;
   disabledAt: string | null;
+  title?: string | null;
+  department?: string | null;
+  timezone?: string | null;
+  avatarColor?: AvatarColor | null;
+  outOfOffice?: UserOutOfOfficeDto;
   createdAt: string;
   updatedAt: string;
 }
@@ -305,6 +320,7 @@ export interface ProjectMemberDto {
   projectRole: ProjectRole | null;
   effectiveRole: ProjectRole | null;
   assignable: boolean;
+  outOfOffice?: UserOutOfOfficeDto;
 }
 
 export interface ProjectMemberListResponse {

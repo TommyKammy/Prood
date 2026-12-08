@@ -23,6 +23,7 @@ import {
   createWorkUseCases,
   type Clock,
   type PostgresTxidGuardMode,
+  type TelemetryPort,
 } from "@prood/application";
 import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
@@ -38,6 +39,7 @@ import {
   createOpenAiCompatibleLlmClient,
   resolveAiEgressPolicyFromEnv,
 } from "@prood/integration-llm";
+import { createOtelTelemetryFromEnv } from "@prood/integration-otel";
 import {
   createRetracedAuditLogPort,
   createRetracedClientFromEnv,
@@ -1294,6 +1296,7 @@ export interface ShutdownServerOptions {
   closeRealtime?: () => void;
   closeRealtimeListener?: () => Promise<void>;
   closeWorker?: () => Promise<void>;
+  closeTelemetry?: () => Promise<void>;
   closeDb: () => Promise<void>;
   timeoutMs?: number;
 }
@@ -1354,6 +1357,9 @@ export async function shutdownServerResources(
   }
 
   await Promise.allSettled([options.closeDb()]);
+  if (options.closeTelemetry) {
+    await Promise.allSettled([options.closeTelemetry()]);
+  }
 }
 
 export async function startNodeServer(): Promise<void> {
@@ -1386,6 +1392,7 @@ export async function startNodeServer(): Promise<void> {
 
   let realtimeShutdown!: AbortController;
   let embeddedWorker: ReturnType<typeof createProodWorker> | undefined;
+  let telemetry: TelemetryPort | undefined;
   let server!: ReturnType<typeof serve>;
 
   try {
@@ -1529,6 +1536,10 @@ export async function startNodeServer(): Promise<void> {
       authzEvaluator,
     });
 
+    telemetry = createOtelTelemetryFromEnv(process.env, {
+      defaultServiceName: "prood-server",
+    });
+
     mcpHandler = createProodMcpServer({
       resource: config.mcpResource,
       tokenVerifier: auth,
@@ -1540,6 +1551,7 @@ export async function startNodeServer(): Promise<void> {
       knowledgeUseCases,
       attachmentUseCases,
       workflowApprovals,
+      telemetry,
       trustedOrigins: [origin],
       onAuthFailure: (info) =>
         workUseCases.recordEntryAuthFailure({
@@ -1569,6 +1581,7 @@ export async function startNodeServer(): Promise<void> {
       mcpAuth: auth,
       mcpHandler,
       authzEvaluator,
+      telemetry,
       trustedOrigins: [origin],
       realtimeHub: writeRealtimeHub,
       workflowApprovals,
@@ -1640,6 +1653,7 @@ export async function startNodeServer(): Promise<void> {
           idGenerator,
           realtimeHub: writeRealtimeHub,
           authzEvaluator,
+          telemetry,
           ...embeddedWorkerRetryOptions,
           ...(embeddedOutboxDispatcher
             ? { outboxDispatcher: embeddedOutboxDispatcher }
@@ -1716,6 +1730,7 @@ export async function startNodeServer(): Promise<void> {
           }
         },
         closeDb: () => db.close(),
+        closeTelemetry: () => telemetry?.shutdown?.() ?? Promise.resolve(),
       });
       throw error;
     }
@@ -1749,6 +1764,7 @@ export async function startNodeServer(): Promise<void> {
           }
         : {}),
       closeDb: () => db.close(),
+      closeTelemetry: () => telemetry?.shutdown?.() ?? Promise.resolve(),
     });
     return shutdownPromise;
   };

@@ -16,6 +16,7 @@ export * from "./persistence.js";
 export * from "./realtime-cursor.js";
 export * from "./realtime.js";
 export * from "./retention.js";
+export * from "./telemetry.js";
 export * from "./work.js";
 export { createCollaborationUseCases } from "./work/collaboration-use-cases.js";
 export * from "./work/rule-publication-use-cases.js";

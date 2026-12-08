@@ -27,6 +27,15 @@ export interface UserTable {
   disabled_at: string | null;
   is_instance_admin: import("kysely").Generated<number>;
   tokens_valid_after: string | null;
+  title?: string | null;
+  department?: string | null;
+  bio?: string | null;
+  timezone?: string | null;
+  avatar_color?: string | null;
+  ooo_enabled?: import("kysely").Generated<number>;
+  ooo_starts_at?: string | null;
+  ooo_ends_at?: string | null;
+  ooo_message?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1067,6 +1076,7 @@ export interface ProodDatabase {
   project_github_webhooks: ProjectGithubWebhookTable;
   github_webhook_deliveries: GithubWebhookDeliveryTable;
   task_github_links: TaskGithubLinkTable;
+  user_workspace_ooo_delegations: UserWorkspaceOooDelegationTable;
 }
 
 export interface TaskRecurrenceTable {
@@ -1258,5 +1268,12 @@ export interface TaskGithubLinkTable {
   branch_name: string | null;
   last_event_at: string;
   created_at: string;
+  updated_at: string;
+}
+
+export interface UserWorkspaceOooDelegationTable {
+  workspace_id: string;
+  user_id: string;
+  delegation_id: string;
   updated_at: string;
 }

@@ -838,6 +838,17 @@ describe("@prood/server Web-Standard app", () => {
         displayName: "Alice",
         isInstanceAdmin: false,
         disabledAt: null,
+        title: null,
+        department: null,
+        timezone: null,
+        avatarColor: null,
+        outOfOffice: {
+          enabled: false,
+          status: "off",
+          startsAt: null,
+          endsAt: null,
+          message: null,
+        },
       },
       memberships: [
         {

@@ -74,6 +74,9 @@ importers:
       '@prood/integration-llm':
         specifier: workspace:*
         version: link:packages/integrations/llm
+      '@prood/integration-otel':
+        specifier: workspace:*
+        version: link:packages/integrations/otel
       '@prood/integration-retraced':
         specifier: workspace:*
         version: link:packages/integrations/retraced
@@ -155,6 +158,9 @@ importers:
       '@prood/integration-llm':
         specifier: workspace:*
         version: link:../../packages/integrations/llm
+      '@prood/integration-otel':
+        specifier: workspace:*
+        version: link:../../packages/integrations/otel
       '@prood/integration-retraced':
         specifier: workspace:*
         version: link:../../packages/integrations/retraced
@@ -225,6 +231,9 @@ importers:
       '@prood/integration-email':
         specifier: workspace:*
         version: link:../../packages/integrations/email
+      '@prood/integration-otel':
+        specifier: workspace:*
+        version: link:../../packages/integrations/otel
       '@prood/integration-retraced':
         specifier: workspace:*
         version: link:../../packages/integrations/retraced
@@ -437,6 +446,15 @@ importers:
         version: 4.6.7
 
   packages/integrations/llm:
+    dependencies:
+      '@prood/application':
+        specifier: workspace:*
+        version: link:../../application
+      '@prood/domain':
+        specifier: workspace:*
+        version: link:../../domain
+
+  packages/integrations/otel:
     dependencies:
       '@prood/application':
         specifier: workspace:*

@@ -524,6 +524,13 @@ class AdminSettingsSection {
         { cls: "prood-admin-identity" },
         el("strong", { text: member.displayName }),
         el("span", { cls: "prood-count", text: member.email }),
+        member.outOfOffice?.status === "active"
+          ? el("span", {
+              cls: "prood-badge prood-ooo-badge--active",
+              attrs: { "data-ws-member-ooo": true },
+              text: this.t("settings.ooo.badgeShort"),
+            })
+          : null,
         member.disabledAt
           ? el("span", {
               cls: "prood-badge",

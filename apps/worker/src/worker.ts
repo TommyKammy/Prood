@@ -21,6 +21,9 @@ import {
   type RetentionPurgeResult,
   type RetentionWindows,
   type ScheduledJobStats,
+  type TelemetryHealthSnapshot,
+  type TelemetryPort,
+  type TelemetrySpanHandle,
   type TransactionRepositories,
   type UnitOfWork,
   type WorkflowApprovalUseCases,
@@ -77,6 +80,7 @@ export interface ProodWorkerMetrics {
   ai: AiExecutionStats | null;
   counters: WorkerCounters;
   retention: WorkerRetentionState;
+  telemetry?: TelemetryHealthSnapshot | null;
   lastError: { phase: WorkerPhase; message: string } | null;
 }
 
@@ -134,6 +138,7 @@ export interface ProodWorkerOptions {
   maxEmailAttempts?: number;
   realtimeHub?: RealtimeHub;
   authzEvaluator?: AuthorizationEvaluatorPort;
+  telemetry?: TelemetryPort;
   clock?: Clock;
   idGenerator?: IdGenerator;
   onError?: (error: unknown, phase: WorkerPhase) => void;
@@ -490,11 +495,20 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
           });
           if (!renewed) {
             counters.outboxLeaseLost += 1;
+            try {
+              options.telemetry?.recordOutboxDispatch({
+                outcome: "lease_lost",
+                durationMs: 0,
+              });
+            } catch {
+              // telemetry errors never affect worker execution
+            }
             continue;
           }
           event.leaseExpiresAt = nextExpiresAt;
         }
       }
+      const dispatchStartedAtMs = Date.now();
       try {
         await dispatcher(event);
         const deliveredAt = clock.now().toISOString();
@@ -510,11 +524,35 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
         });
         if (marked) {
           counters.outboxDelivered += 1;
+          try {
+            options.telemetry?.recordOutboxDispatch({
+              outcome: "delivered",
+              durationMs: Math.max(0, Date.now() - dispatchStartedAtMs),
+            });
+          } catch {
+            // telemetry errors never affect outbox delivery
+          }
         } else {
           counters.outboxLeaseLost += 1;
+          try {
+            options.telemetry?.recordOutboxDispatch({
+              outcome: "lease_lost",
+              durationMs: Math.max(0, Date.now() - dispatchStartedAtMs),
+            });
+          } catch {
+            // ignore
+          }
         }
       } catch (error) {
         counters.outboxFailed += 1;
+        try {
+          options.telemetry?.recordOutboxDispatch({
+            outcome: "failed",
+            durationMs: Math.max(0, Date.now() - dispatchStartedAtMs),
+          });
+        } catch {
+          // ignore
+        }
         // A deterministic Retraced client error (400/401/403/404, ...) will
         // never succeed on retry. Stop it immediately instead of letting it
         // occupy the queue until maxOutboxAttempts and block other events.
@@ -779,6 +817,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       ai: queues.ai,
       counters: { ...counters },
       retention: { ...retentionState },
+      telemetry: options.telemetry?.getHealthSnapshot?.() ?? null,
       lastError,
     };
   }
@@ -795,10 +834,40 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
             phase: WorkerPhase,
             fn: () => Promise<unknown>,
           ): Promise<void> => {
+            const phaseStart = Date.now();
+            let span: TelemetrySpanHandle | undefined;
+            try {
+              span = options.telemetry?.startSpan({
+                name: `worker.phase.${phase}`,
+                kind: "internal",
+                attributes: { "prood.worker.phase": phase },
+              });
+            } catch {
+              span = undefined;
+            }
+            let outcome: "ok" | "error" = "ok";
             try {
               await fn();
             } catch (error) {
+              outcome = "error";
+              try {
+                span?.recordException(error);
+              } catch {
+                // ignore
+              }
               reportError(error, phase);
+            } finally {
+              const durationMs = Math.max(0, Date.now() - phaseStart);
+              try {
+                span?.end(outcome, { "prood.worker.phase": phase });
+                options.telemetry?.recordWorkerPhase({
+                  phase,
+                  outcome,
+                  durationMs,
+                });
+              } catch {
+                // telemetry errors never affect worker polling
+              }
             }
           };
           await runPhase("approval_expiry", () => runApprovalExpiryOnce());

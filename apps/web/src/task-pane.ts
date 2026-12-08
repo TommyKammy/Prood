@@ -800,7 +800,10 @@ export class TaskPaneController {
       options.push(
         el("option", {
           val: member.userId,
-          text: `${member.displayName} (${member.email})`,
+          text:
+            member.outOfOffice?.status === "active"
+              ? `${member.displayName} (${member.email}) · ${this.t("settings.ooo.badgeShort")}`
+              : `${member.displayName} (${member.email})`,
           selected: member.userId === current,
         }),
       );
