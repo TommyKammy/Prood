@@ -1,0 +1,1555 @@
+import {
+  CONTRACT_VERSION,
+  type DeletePortfolioResponse,
+  type MemberWorkloadDto,
+  type PortfolioDto,
+  type PortfolioListResponse,
+  type PortfolioProjectRollupDto,
+  type PortfolioResponse,
+  type PortfolioRollupResponse,
+  type PortfolioSummaryTotalsDto,
+  type UserCapacityDto,
+  type UserCapacityListResponse,
+  type UserCapacityResponse,
+  type WorkspaceWorkloadResponse,
+} from "@prood/contracts";
+import {
+  canReadProject,
+  computeCapacityUtilization,
+  DEFAULT_TASK_HOURS,
+  DEFAULT_USER_WEEKLY_CAPACITY_HOURS,
+  DEFAULT_USER_WEEKLY_CAPACITY_TASKS,
+  DEFAULT_WORKSPACE_TIMEZONE,
+  isPortfolioColor,
+  isValidEntityId,
+  MAX_PORTFOLIOS_PER_WORKSPACE,
+  MAX_PROJECTS_PER_PORTFOLIO,
+  PROJECT_HEALTH_STATUSES,
+  resolveTaskFilter,
+  validatePortfolioDescription,
+  validatePortfolioName,
+  validateUserCapacityInput,
+  type AuditActorContext,
+  type PortfolioColor,
+  type PortfolioId,
+  type ProjectHealthStatus,
+  type ProjectId,
+  type TaskDueBucket,
+  type UserId,
+  type WorkspaceId,
+} from "@prood/domain";
+import type {
+  PortfolioRecord,
+  ProjectRecord,
+  TransactionRepositories,
+  UserCapacityRecord,
+} from "../persistence.js";
+import {
+  evaluateProjectAuthzInTx,
+  resolveActorProjectRole,
+} from "../work-helpers.js";
+import {
+  fail,
+  isPlainObject,
+  RollbackWorkResultError,
+  runWorkTx,
+  type WorkRuntime,
+  type WorkUseCaseResult,
+} from "./shared.js";
+
+function hasUnexpectedKeys(
+  obj: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+): boolean {
+  return Object.keys(obj).some((k) => !allowed.has(k));
+}
+
+const ALLOWED_CREATE_PORTFOLIO_KEYS = new Set([
+  "name",
+  "description",
+  "color",
+  "ownerUserId",
+  "projectIds",
+]);
+
+const ALLOWED_UPDATE_PORTFOLIO_KEYS = new Set([
+  "expectedVersion",
+  "name",
+  "description",
+  "color",
+  "ownerUserId",
+]);
+
+const ALLOWED_SET_PROJECTS_KEYS = new Set(["expectedVersion", "projectIds"]);
+
+const ALLOWED_UPSERT_CAPACITY_KEYS = new Set([
+  "expectedVersion",
+  "weeklyCapacityTasks",
+  "weeklyCapacityHours",
+  "defaultTaskHours",
+]);
+
+function round1(val: number): number {
+  return Math.round(val * 10) / 10;
+}
+
+function emptyDueBuckets(): Record<TaskDueBucket, number> {
+  return {
+    overdue: 0,
+    today: 0,
+    next_7_days: 0,
+    later: 0,
+    none: 0,
+  };
+}
+
+function emptyStatusBreakdown(): Record<ProjectHealthStatus | "unset", number> {
+  return {
+    on_track: 0,
+    at_risk: 0,
+    off_track: 0,
+    on_hold: 0,
+    complete: 0,
+    dropped: 0,
+    unset: 0,
+  };
+}
+
+/**
+ * Builds Stage 5B PR 39 Portfolio & Capacity use cases sharing Dashboard's
+ * project/task authorization and single-snapshot aggregation semantics (`AC-37`).
+ */
+export function createPortfolioUseCases(runtime: WorkRuntime) {
+  const { deps, trackedUow, appendOutbox } = runtime;
+
+  function runRead<T>(
+    fn: (repos: TransactionRepositories) => Promise<T>,
+  ): Promise<T> {
+    return deps.uow.runReadOnly ? deps.uow.runReadOnly(fn) : deps.uow.run(fn);
+  }
+
+  async function resolveReadableAggregateProjectsInTx(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    workspaceId: WorkspaceId,
+    options?: { readonly includeArchived?: boolean },
+  ): Promise<Map<ProjectId, ProjectRecord>> {
+    const candidates = await repos.projects.listByWorkspace(workspaceId, {
+      includeArchived: options?.includeArchived ?? false,
+    });
+    const readableMap = new Map<ProjectId, ProjectRecord>();
+    for (const project of candidates) {
+      const role = await resolveActorProjectRole(repos, actor.userId, project);
+      const projAuthz = await evaluateProjectAuthzInTx({
+        evaluator: deps.authzEvaluator,
+        repos,
+        actor,
+        project,
+        resourceType: "project",
+        resourceId: project.id,
+        resourceVersion: project.version,
+        action: "aggregate",
+        legacyAllowed: canReadProject(role),
+        entryPoint: "aggregate",
+      });
+      if (!projAuthz.allowed) continue;
+
+      const taskAuthz = await evaluateProjectAuthzInTx({
+        evaluator: deps.authzEvaluator,
+        repos,
+        actor,
+        project,
+        resourceType: "task",
+        resourceId: project.id,
+        resourceVersion: project.version,
+        action: "aggregate",
+        legacyAllowed: true,
+        entryPoint: "aggregate",
+      });
+      if (!taskAuthz.allowed) continue;
+
+      readableMap.set(project.id, project);
+    }
+    return readableMap;
+  }
+
+  async function resolveWorkspaceMemberContextInTx<T>(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    workspaceIdRaw: string,
+  ): Promise<
+    | {
+        ok: true;
+        workspaceId: WorkspaceId;
+        role: "owner" | "admin" | "member" | "viewer";
+      }
+    | { ok: false; failure: WorkUseCaseResult<T> }
+  > {
+    if (!actor.userId || !isValidEntityId("wks", workspaceIdRaw)) {
+      return { ok: false, failure: fail(404, "NOT_FOUND", "error.notFound") };
+    }
+    const workspaceId = workspaceIdRaw as WorkspaceId;
+    const [workspace, membership] = await Promise.all([
+      repos.workspaces.findById(workspaceId),
+      repos.memberships.findByWorkspaceAndUser(workspaceId, actor.userId),
+    ]);
+    if (!workspace || !membership) {
+      return { ok: false, failure: fail(404, "NOT_FOUND", "error.notFound") };
+    }
+    return { ok: true, workspaceId, role: membership.role };
+  }
+
+  async function resolveUserNamesMapInTx(
+    repos: TransactionRepositories,
+    userIds: readonly (UserId | null | undefined)[],
+  ): Promise<Map<UserId, string>> {
+    const uniqueIds = Array.from(
+      new Set(userIds.filter((id): id is UserId => typeof id === "string")),
+    );
+    const map = new Map<UserId, string>();
+    if (uniqueIds.length === 0) return map;
+    const users = await repos.users.findByIds(uniqueIds);
+    for (const user of users.values()) {
+      map.set(user.id, user.displayName);
+    }
+    return map;
+  }
+
+  function toPortfolioDto(
+    record: PortfolioRecord,
+    readableProjectIds: ProjectId[],
+    ownerDisplayName: string | null,
+  ): PortfolioDto {
+    return {
+      id: record.id,
+      workspaceId: record.workspaceId,
+      name: record.name,
+      description: record.description,
+      color: record.color,
+      ownerUserId: record.ownerUserId,
+      ownerDisplayName,
+      projectIds: readableProjectIds,
+      projectCount: readableProjectIds.length,
+      version: record.version,
+      createdBy: record.createdBy,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    };
+  }
+
+  return {
+    async listPortfolios(params: {
+      actor: AuditActorContext;
+      workspaceId: string;
+    }): Promise<WorkUseCaseResult<PortfolioListResponse>> {
+      return runRead(async (repos) => {
+        const wsCtx = await resolveWorkspaceMemberContextInTx<PortfolioListResponse>(
+          repos,
+          params.actor,
+          params.workspaceId,
+        );
+        if (!wsCtx.ok) return wsCtx.failure;
+
+        const [portfolios, readableProjects] = await Promise.all([
+          repos.portfolios.listPortfoliosByWorkspace(wsCtx.workspaceId),
+          resolveReadableAggregateProjectsInTx(
+            repos,
+            params.actor,
+            wsCtx.workspaceId,
+            { includeArchived: true },
+          ),
+        ]);
+        const links = await repos.portfolios.listPortfolioProjectLinks(
+          portfolios.map((p) => p.id),
+        );
+        const ownerNames = await resolveUserNamesMapInTx(
+          repos,
+          portfolios.map((p) => p.ownerUserId),
+        );
+
+        const linksByPortfolio = new Map<PortfolioId, ProjectId[]>();
+        for (const link of links) {
+          if (!readableProjects.has(link.projectId)) continue;
+          const bucket = linksByPortfolio.get(link.portfolioId);
+          if (bucket) bucket.push(link.projectId);
+          else linksByPortfolio.set(link.portfolioId, [link.projectId]);
+        }
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            workspaceId: wsCtx.workspaceId,
+            portfolios: portfolios.map((p) =>
+              toPortfolioDto(
+                p,
+                linksByPortfolio.get(p.id) ?? [],
+                p.ownerUserId ? (ownerNames.get(p.ownerUserId) ?? null) : null,
+              ),
+            ),
+          },
+        };
+      });
+    },
+
+    async createPortfolio(params: {
+      actor: AuditActorContext;
+      workspaceId: string;
+      input: unknown;
+    }): Promise<WorkUseCaseResult<PortfolioResponse>> {
+      if (
+        !isPlainObject(params.input) ||
+        hasUnexpectedKeys(params.input, ALLOWED_CREATE_PORTFOLIO_KEYS)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      const name = validatePortfolioName(params.input.name);
+      const description = validatePortfolioDescription(params.input.description);
+      if (name === null || description === null) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      let color: PortfolioColor = "slate";
+      if (params.input.color !== undefined) {
+        if (!isPortfolioColor(params.input.color)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        color = params.input.color;
+      }
+
+      let requestedOwner: UserId | null | undefined;
+      if (params.input.ownerUserId !== undefined) {
+        if (params.input.ownerUserId === null) {
+          requestedOwner = null;
+        } else if (
+          typeof params.input.ownerUserId === "string" &&
+          isValidEntityId("usr", params.input.ownerUserId)
+        ) {
+          requestedOwner = params.input.ownerUserId as UserId;
+        } else {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+
+      const requestedProjectIds: ProjectId[] = [];
+      if (params.input.projectIds !== undefined) {
+        if (!Array.isArray(params.input.projectIds)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        const seen = new Set<string>();
+        for (const rawPid of params.input.projectIds) {
+          if (typeof rawPid !== "string" || !isValidEntityId("prj", rawPid)) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          if (!seen.has(rawPid)) {
+            seen.add(rawPid);
+            requestedProjectIds.push(rawPid as ProjectId);
+          }
+        }
+        if (requestedProjectIds.length > MAX_PROJECTS_PER_PORTFOLIO) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+
+      return runWorkTx(trackedUow, async (repos) => {
+        const wsCtx = await resolveWorkspaceMemberContextInTx<PortfolioResponse>(
+          repos,
+          params.actor,
+          params.workspaceId,
+        );
+        if (!wsCtx.ok) return wsCtx.failure;
+
+        if (wsCtx.role === "viewer") {
+          await appendOutbox(repos, {
+            workspaceId: wsCtx.workspaceId,
+            projectId: null,
+            eventType: "portfolio.create",
+            action: "portfolio.create",
+            outcome: "denied",
+            actor: params.actor,
+            targetType: "workspace",
+            targetId: wsCtx.workspaceId,
+            reasonCode: "FORBIDDEN",
+            payload: { workspaceId: wsCtx.workspaceId },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const activeCount =
+          await repos.portfolios.countActivePortfoliosByWorkspace(
+            wsCtx.workspaceId,
+          );
+        if (activeCount >= MAX_PORTFOLIOS_PER_WORKSPACE) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+
+        const finalOwnerUserId =
+          requestedOwner !== undefined ? requestedOwner : params.actor.userId;
+        if (finalOwnerUserId !== null) {
+          const [ownerUser, ownerMembership] = await Promise.all([
+            repos.users.findById(finalOwnerUserId),
+            repos.memberships.findByWorkspaceAndUser(
+              wsCtx.workspaceId,
+              finalOwnerUserId,
+            ),
+          ]);
+          if (
+            !ownerUser ||
+            ownerUser.disabledAt !== null ||
+            !ownerMembership
+          ) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+        }
+
+        const readableProjects = await resolveReadableAggregateProjectsInTx(
+          repos,
+          params.actor,
+          wsCtx.workspaceId,
+          { includeArchived: true },
+        );
+        for (const pid of requestedProjectIds) {
+          if (!readableProjects.has(pid)) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+        }
+
+        const nowIso = deps.clock.now().toISOString();
+        const portfolioId = deps.idGenerator.next("ptf");
+        const created = await repos.portfolios.createPortfolio({
+          id: portfolioId,
+          workspaceId: wsCtx.workspaceId,
+          name,
+          description,
+          color,
+          ownerUserId: finalOwnerUserId,
+          version: 1,
+          createdBy: params.actor.userId,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        if (created === "duplicate_name") {
+          throw new RollbackWorkResultError(
+            fail(409, "CONFLICT", "error.portfolioDuplicateName"),
+          );
+        }
+
+        let persistedVersion = created.version;
+        if (requestedProjectIds.length > 0) {
+          const linked = await repos.portfolios.replacePortfolioProjects(
+            created.id,
+            wsCtx.workspaceId,
+            requestedProjectIds,
+            created.version,
+            nowIso,
+          );
+          if (linked.kind === "updated") {
+            persistedVersion = linked.portfolio.version;
+          }
+        }
+
+        const ownerNames = await resolveUserNamesMapInTx(repos, [
+          finalOwnerUserId,
+        ]);
+
+        await appendOutbox(repos, {
+          workspaceId: wsCtx.workspaceId,
+          projectId: null,
+          eventType: "portfolio.created",
+          action: "portfolio.create",
+          outcome: "succeeded",
+          actor: params.actor,
+          targetType: "portfolio",
+          targetId: created.id,
+          reasonCode: null,
+          payload: {
+            workspaceId: wsCtx.workspaceId,
+            portfolioId: created.id,
+            projectCount: requestedProjectIds.length,
+          },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            portfolio: toPortfolioDto(
+              { ...created, version: persistedVersion },
+              requestedProjectIds,
+              finalOwnerUserId
+                ? (ownerNames.get(finalOwnerUserId) ?? null)
+                : null,
+            ),
+          },
+        };
+      });
+    },
+
+    async updatePortfolio(params: {
+      actor: AuditActorContext;
+      workspaceId: string;
+      portfolioId: string;
+      input: unknown;
+    }): Promise<WorkUseCaseResult<PortfolioResponse>> {
+      if (!isValidEntityId("ptf", params.portfolioId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        !isPlainObject(params.input) ||
+        hasUnexpectedKeys(params.input, ALLOWED_UPDATE_PORTFOLIO_KEYS)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      const expectedVersion = params.input.expectedVersion;
+      if (
+        typeof expectedVersion !== "number" ||
+        !Number.isInteger(expectedVersion) ||
+        expectedVersion < 1
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      let namePatch: string | undefined;
+      if (params.input.name !== undefined) {
+        const parsedName = validatePortfolioName(params.input.name);
+        if (parsedName === null) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        namePatch = parsedName;
+      }
+
+      let descPatch: string | undefined;
+      if (params.input.description !== undefined) {
+        const parsedDesc = validatePortfolioDescription(params.input.description);
+        if (parsedDesc === null) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        descPatch = parsedDesc;
+      }
+
+      let colorPatch: PortfolioColor | undefined;
+      if (params.input.color !== undefined) {
+        if (!isPortfolioColor(params.input.color)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        colorPatch = params.input.color;
+      }
+
+      let ownerPatch: UserId | null | undefined;
+      if (params.input.ownerUserId !== undefined) {
+        if (params.input.ownerUserId === null) {
+          ownerPatch = null;
+        } else if (
+          typeof params.input.ownerUserId === "string" &&
+          isValidEntityId("usr", params.input.ownerUserId)
+        ) {
+          ownerPatch = params.input.ownerUserId as UserId;
+        } else {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+
+      return runWorkTx(trackedUow, async (repos) => {
+        const wsCtx = await resolveWorkspaceMemberContextInTx<PortfolioResponse>(
+          repos,
+          params.actor,
+          params.workspaceId,
+        );
+        if (!wsCtx.ok) return wsCtx.failure;
+
+        const existing = await repos.portfolios.findPortfolioById(
+          params.portfolioId as PortfolioId,
+          { forUpdate: true },
+        );
+        if (!existing || existing.workspaceId !== wsCtx.workspaceId) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        if (wsCtx.role === "viewer") {
+          await appendOutbox(repos, {
+            workspaceId: wsCtx.workspaceId,
+            projectId: null,
+            eventType: "portfolio.update",
+            action: "portfolio.update",
+            outcome: "denied",
+            actor: params.actor,
+            targetType: "portfolio",
+            targetId: existing.id,
+            reasonCode: "FORBIDDEN",
+            payload: { workspaceId: wsCtx.workspaceId, portfolioId: existing.id },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        if (ownerPatch !== undefined && ownerPatch !== null) {
+          const [ownerUser, ownerMembership] = await Promise.all([
+            repos.users.findById(ownerPatch),
+            repos.memberships.findByWorkspaceAndUser(
+              wsCtx.workspaceId,
+              ownerPatch,
+            ),
+          ]);
+          if (!ownerUser || ownerUser.disabledAt !== null || !ownerMembership) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+        }
+
+        const nowIso = deps.clock.now().toISOString();
+        const updated = await repos.portfolios.updatePortfolio(existing.id, {
+          expectedVersion,
+          ...(namePatch !== undefined ? { name: namePatch } : {}),
+          ...(descPatch !== undefined ? { description: descPatch } : {}),
+          ...(colorPatch !== undefined ? { color: colorPatch } : {}),
+          ...(ownerPatch !== undefined ? { ownerUserId: ownerPatch } : {}),
+          updatedAt: nowIso,
+        });
+        if (updated.kind === "not_found") {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (updated.kind === "version_conflict") {
+          throw new RollbackWorkResultError(
+            fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+              currentVersion: existing.version,
+            }),
+          );
+        }
+        if (updated.kind === "duplicate_name") {
+          throw new RollbackWorkResultError(
+            fail(409, "CONFLICT", "error.portfolioDuplicateName"),
+          );
+        }
+
+        const [links, readableProjects, ownerNames] = await Promise.all([
+          repos.portfolios.listPortfolioProjectLinks([existing.id]),
+          resolveReadableAggregateProjectsInTx(
+            repos,
+            params.actor,
+            wsCtx.workspaceId,
+            { includeArchived: true },
+          ),
+          resolveUserNamesMapInTx(repos, [updated.portfolio.ownerUserId]),
+        ]);
+        const visibleProjectIds = links
+          .filter((l) => readableProjects.has(l.projectId))
+          .map((l) => l.projectId);
+
+        await appendOutbox(repos, {
+          workspaceId: wsCtx.workspaceId,
+          projectId: null,
+          eventType: "portfolio.updated",
+          action: "portfolio.update",
+          outcome: "succeeded",
+          actor: params.actor,
+          targetType: "portfolio",
+          targetId: existing.id,
+          reasonCode: null,
+          payload: { workspaceId: wsCtx.workspaceId, portfolioId: existing.id },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            portfolio: toPortfolioDto(
+              updated.portfolio,
+              visibleProjectIds,
+              updated.portfolio.ownerUserId
+                ? (ownerNames.get(updated.portfolio.ownerUserId) ?? null)
+                : null,
+            ),
+          },
+        };
+      });
+    },
+
+    async deletePortfolio(params: {
+      actor: AuditActorContext;
+      workspaceId: string;
+      portfolioId: string;
+      expectedVersion?: number;
+    }): Promise<WorkUseCaseResult<DeletePortfolioResponse>> {
+      if (!isValidEntityId("ptf", params.portfolioId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        params.expectedVersion !== undefined &&
+        (!Number.isInteger(params.expectedVersion) ||
+          params.expectedVersion < 1)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      return runWorkTx(trackedUow, async (repos) => {
+        const wsCtx =
+          await resolveWorkspaceMemberContextInTx<DeletePortfolioResponse>(
+            repos,
+            params.actor,
+            params.workspaceId,
+          );
+        if (!wsCtx.ok) return wsCtx.failure;
+
+        const existing = await repos.portfolios.findPortfolioById(
+          params.portfolioId as PortfolioId,
+          { forUpdate: true },
+        );
+        if (!existing || existing.workspaceId !== wsCtx.workspaceId) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        if (wsCtx.role === "viewer") {
+          await appendOutbox(repos, {
+            workspaceId: wsCtx.workspaceId,
+            projectId: null,
+            eventType: "portfolio.delete",
+            action: "portfolio.delete",
+            outcome: "denied",
+            actor: params.actor,
+            targetType: "portfolio",
+            targetId: existing.id,
+            reasonCode: "FORBIDDEN",
+            payload: { workspaceId: wsCtx.workspaceId, portfolioId: existing.id },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const nowIso = deps.clock.now().toISOString();
+        const deleted = await repos.portfolios.softDeletePortfolio(
+          existing.id,
+          params.expectedVersion,
+          nowIso,
+        );
+        if (deleted.kind === "not_found") {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (deleted.kind === "version_conflict") {
+          throw new RollbackWorkResultError(
+            fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+              currentVersion: existing.version,
+            }),
+          );
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: wsCtx.workspaceId,
+          projectId: null,
+          eventType: "portfolio.deleted",
+          action: "portfolio.delete",
+          outcome: "succeeded",
+          actor: params.actor,
+          targetType: "portfolio",
+          targetId: existing.id,
+          reasonCode: null,
+          payload: { workspaceId: wsCtx.workspaceId, portfolioId: existing.id },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            portfolioId: existing.id,
+            deleted: true,
+          },
+        };
+      });
+    },
+
+    async setPortfolioProjects(params: {
+      actor: AuditActorContext;
+      workspaceId: string;
+      portfolioId: string;
+      input: unknown;
+    }): Promise<WorkUseCaseResult<PortfolioResponse>> {
+      if (!isValidEntityId("ptf", params.portfolioId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        !isPlainObject(params.input) ||
+        hasUnexpectedKeys(params.input, ALLOWED_SET_PROJECTS_KEYS)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const expectedVersion = params.input.expectedVersion;
+      if (
+        typeof expectedVersion !== "number" ||
+        !Number.isInteger(expectedVersion) ||
+        expectedVersion < 1 ||
+        !Array.isArray(params.input.projectIds)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      const requestedIds: ProjectId[] = [];
+      const seen = new Set<string>();
+      for (const rawPid of params.input.projectIds) {
+        if (typeof rawPid !== "string" || !isValidEntityId("prj", rawPid)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        if (!seen.has(rawPid)) {
+          seen.add(rawPid);
+          requestedIds.push(rawPid as ProjectId);
+        }
+      }
+      if (requestedIds.length > MAX_PROJECTS_PER_PORTFOLIO) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      return runWorkTx(trackedUow, async (repos) => {
+        const wsCtx = await resolveWorkspaceMemberContextInTx<PortfolioResponse>(
+          repos,
+          params.actor,
+          params.workspaceId,
+        );
+        if (!wsCtx.ok) return wsCtx.failure;
+
+        const existing = await repos.portfolios.findPortfolioById(
+          params.portfolioId as PortfolioId,
+          { forUpdate: true },
+        );
+        if (!existing || existing.workspaceId !== wsCtx.workspaceId) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        if (wsCtx.role === "viewer") {
+          await appendOutbox(repos, {
+            workspaceId: wsCtx.workspaceId,
+            projectId: null,
+            eventType: "portfolio.projects.update",
+            action: "portfolio.projects.update",
+            outcome: "denied",
+            actor: params.actor,
+            targetType: "portfolio",
+            targetId: existing.id,
+            reasonCode: "FORBIDDEN",
+            payload: { workspaceId: wsCtx.workspaceId, portfolioId: existing.id },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const readableProjects = await resolveReadableAggregateProjectsInTx(
+          repos,
+          params.actor,
+          wsCtx.workspaceId,
+          { includeArchived: true },
+        );
+        for (const pid of requestedIds) {
+          if (!readableProjects.has(pid)) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+        }
+
+        // Preserve any unreadable private project links already in the portfolio
+        // so non-admin updates never silently strip private projects they cannot see.
+        const currentLinks = await repos.portfolios.listPortfolioProjectLinks([
+          existing.id,
+        ]);
+        const hiddenPreservedIds = currentLinks
+          .filter((l) => !readableProjects.has(l.projectId))
+          .map((l) => l.projectId);
+        const mergedIds = [...requestedIds, ...hiddenPreservedIds];
+
+        const nowIso = deps.clock.now().toISOString();
+        const replaced = await repos.portfolios.replacePortfolioProjects(
+          existing.id,
+          wsCtx.workspaceId,
+          mergedIds,
+          expectedVersion,
+          nowIso,
+        );
+        if (replaced.kind === "not_found") {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (replaced.kind === "version_conflict") {
+          throw new RollbackWorkResultError(
+            fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+              currentVersion: existing.version,
+            }),
+          );
+        }
+        if (replaced.kind !== "updated") {
+          throw new RollbackWorkResultError(
+            fail(409, "CONFLICT", "error.conflict"),
+          );
+        }
+
+        const ownerNames = await resolveUserNamesMapInTx(repos, [
+          replaced.portfolio.ownerUserId,
+        ]);
+
+        await appendOutbox(repos, {
+          workspaceId: wsCtx.workspaceId,
+          projectId: null,
+          eventType: "portfolio.projects.updated",
+          action: "portfolio.projects.update",
+          outcome: "succeeded",
+          actor: params.actor,
+          targetType: "portfolio",
+          targetId: existing.id,
+          reasonCode: null,
+          payload: {
+            workspaceId: wsCtx.workspaceId,
+            portfolioId: existing.id,
+            projectCount: mergedIds.length,
+          },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            portfolio: toPortfolioDto(
+              replaced.portfolio,
+              requestedIds,
+              replaced.portfolio.ownerUserId
+                ? (ownerNames.get(replaced.portfolio.ownerUserId) ?? null)
+                : null,
+            ),
+          },
+        };
+      });
+    },
+
+    async getPortfolioRollup(params: {
+      actor: AuditActorContext;
+      workspaceId: string;
+      portfolioId: string;
+      query?: {
+        asOfDate?: readonly string[];
+        includeSubtasks?: readonly string[];
+      };
+    }): Promise<WorkUseCaseResult<PortfolioRollupResponse>> {
+      if (!isValidEntityId("ptf", params.portfolioId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+
+      return runRead(async (repos) => {
+        const wsCtx =
+          await resolveWorkspaceMemberContextInTx<PortfolioRollupResponse>(
+            repos,
+            params.actor,
+            params.workspaceId,
+          );
+        if (!wsCtx.ok) return wsCtx.failure;
+
+        const portfolio = await repos.portfolios.findPortfolioById(
+          params.portfolioId as PortfolioId,
+        );
+        if (!portfolio || portfolio.workspaceId !== wsCtx.workspaceId) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        const settings = await repos.workspaceSettings.findByWorkspaceId(
+          wsCtx.workspaceId,
+        );
+        const timezone = settings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
+        const resolvedFilter = resolveTaskFilter(
+          {
+            asOfDate: params.query?.asOfDate,
+            includeSubtasks: params.query?.includeSubtasks,
+          },
+          { now: deps.clock.now(), timezone, actorUserId: params.actor.userId },
+        );
+        if (!resolvedFilter.ok) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+
+        const [links, readableProjects, ownerNames] = await Promise.all([
+          repos.portfolios.listPortfolioProjectLinks([portfolio.id]),
+          resolveReadableAggregateProjectsInTx(
+            repos,
+            params.actor,
+            wsCtx.workspaceId,
+            { includeArchived: true },
+          ),
+          resolveUserNamesMapInTx(repos, [portfolio.ownerUserId]),
+        ]);
+
+        const visibleProjects: ProjectRecord[] = [];
+        for (const link of links) {
+          const proj = readableProjects.get(link.projectId);
+          if (proj) visibleProjects.push(proj);
+        }
+
+        const aggRows = await repos.portfolios.aggregateProjectsTasks(
+          visibleProjects.map((p) => p.id),
+          {
+            asOfDate: resolvedFilter.filter.asOfDate,
+            includeSubtasks: resolvedFilter.filter.includeSubtasks,
+          },
+        );
+
+        const statsByProject = new Map<
+          ProjectId,
+          {
+            totalTasks: number;
+            openTasks: number;
+            completedTasks: number;
+            overdueTasks: number;
+            progressSum: number;
+            dueBucketCounts: Record<TaskDueBucket, number>;
+          }
+        >();
+        for (const proj of visibleProjects) {
+          statsByProject.set(proj.id, {
+            totalTasks: 0,
+            openTasks: 0,
+            completedTasks: 0,
+            overdueTasks: 0,
+            progressSum: 0,
+            dueBucketCounts: emptyDueBuckets(),
+          });
+        }
+        for (const row of aggRows) {
+          const stat = statsByProject.get(row.effectiveProjectId);
+          if (!stat) continue;
+          stat.totalTasks += row.taskCount;
+          if (row.isCompleted) {
+            stat.completedTasks += row.taskCount;
+          } else {
+            stat.openTasks += row.taskCount;
+            if (row.dueBucket === "overdue") {
+              stat.overdueTasks += row.taskCount;
+            }
+          }
+          stat.progressSum += row.progressSum;
+          stat.dueBucketCounts[row.dueBucket] += row.taskCount;
+        }
+
+        const statusBreakdown = emptyStatusBreakdown();
+        let sumAllTasks = 0;
+        let sumOpenTasks = 0;
+        let sumCompletedTasks = 0;
+        let sumOverdueTasks = 0;
+        let sumAllProgress = 0;
+
+        const projectRollups: PortfolioProjectRollupDto[] = visibleProjects.map(
+          (proj) => {
+            const stat = statsByProject.get(proj.id)!;
+            if (
+              proj.projectStatus &&
+              (PROJECT_HEALTH_STATUSES as readonly string[]).includes(
+                proj.projectStatus,
+              )
+            ) {
+              statusBreakdown[proj.projectStatus] += 1;
+            } else {
+              statusBreakdown.unset += 1;
+            }
+            sumAllTasks += stat.totalTasks;
+            sumOpenTasks += stat.openTasks;
+            sumCompletedTasks += stat.completedTasks;
+            sumOverdueTasks += stat.overdueTasks;
+            sumAllProgress += stat.progressSum;
+
+            return {
+              projectId: proj.id,
+              name: proj.name,
+              visibility: proj.visibility,
+              color: proj.color,
+              icon: proj.icon,
+              projectStatus: proj.projectStatus,
+              archivedAt: proj.archivedAt,
+              totalTasks: stat.totalTasks,
+              openTasks: stat.openTasks,
+              completedTasks: stat.completedTasks,
+              overdueTasks: stat.overdueTasks,
+              avgProgress:
+                stat.totalTasks > 0 ? round1(stat.progressSum / stat.totalTasks) : 0,
+              completionPct:
+                stat.totalTasks > 0
+                  ? round1((stat.completedTasks / stat.totalTasks) * 100)
+                  : 0,
+              dueBucketCounts: stat.dueBucketCounts,
+            };
+          },
+        );
+
+        const totals: PortfolioSummaryTotalsDto = {
+          projectCount: visibleProjects.length,
+          totalTasks: sumAllTasks,
+          openTasks: sumOpenTasks,
+          completedTasks: sumCompletedTasks,
+          overdueTasks: sumOverdueTasks,
+          avgProgress: sumAllTasks > 0 ? round1(sumAllProgress / sumAllTasks) : 0,
+          completionPct:
+            sumAllTasks > 0 ? round1((sumCompletedTasks / sumAllTasks) * 100) : 0,
+          statusBreakdown,
+        };
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            portfolio: toPortfolioDto(
+              portfolio,
+              visibleProjects.map((p) => p.id),
+              portfolio.ownerUserId
+                ? (ownerNames.get(portfolio.ownerUserId) ?? null)
+                : null,
+            ),
+            asOfDate: resolvedFilter.filter.asOfDate,
+            includeSubtasks: resolvedFilter.filter.includeSubtasks,
+            totals,
+            projects: projectRollups,
+          },
+        };
+      });
+    },
+
+    async listUserCapacities(params: {
+      actor: AuditActorContext;
+      workspaceId: string;
+    }): Promise<WorkUseCaseResult<UserCapacityListResponse>> {
+      return runRead(async (repos) => {
+        const wsCtx =
+          await resolveWorkspaceMemberContextInTx<UserCapacityListResponse>(
+            repos,
+            params.actor,
+            params.workspaceId,
+          );
+        if (!wsCtx.ok) return wsCtx.failure;
+
+        const [memberships, savedCapacities] = await Promise.all([
+          repos.memberships.listByWorkspace(wsCtx.workspaceId),
+          repos.portfolios.listUserCapacitiesByWorkspace(wsCtx.workspaceId),
+        ]);
+        const capByUser = new Map<UserId, UserCapacityRecord>(
+          savedCapacities.map((c) => [c.userId, c]),
+        );
+        const userById = await repos.users.findByIds(
+          memberships.map((m) => m.userId),
+        );
+
+        const capacities: UserCapacityDto[] = [];
+        for (const m of memberships) {
+          const user = userById.get(m.userId);
+          if (!user || user.disabledAt !== null) continue;
+          const cap = capByUser.get(m.userId);
+          capacities.push({
+            workspaceId: wsCtx.workspaceId,
+            userId: m.userId,
+            displayName: user.displayName,
+            email: user.email,
+            role: m.role,
+            weeklyCapacityTasks:
+              cap?.weeklyCapacityTasks ?? DEFAULT_USER_WEEKLY_CAPACITY_TASKS,
+            weeklyCapacityHours:
+              cap?.weeklyCapacityHours ?? DEFAULT_USER_WEEKLY_CAPACITY_HOURS,
+            defaultTaskHours: cap?.defaultTaskHours ?? DEFAULT_TASK_HOURS,
+            version: cap?.version ?? 0,
+            isCustom: cap !== undefined,
+            updatedAt: cap?.updatedAt ?? null,
+          });
+        }
+        capacities.sort((a, b) => a.displayName.localeCompare(b.displayName));
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            workspaceId: wsCtx.workspaceId,
+            capacities,
+          },
+        };
+      });
+    },
+
+    async upsertUserCapacity(params: {
+      actor: AuditActorContext;
+      workspaceId: string;
+      targetUserId: string;
+      input: unknown;
+    }): Promise<WorkUseCaseResult<UserCapacityResponse>> {
+      if (
+        !isPlainObject(params.input) ||
+        hasUnexpectedKeys(params.input, ALLOWED_UPSERT_CAPACITY_KEYS)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      let expectedVersion: number | undefined;
+      if (params.input.expectedVersion !== undefined) {
+        if (
+          typeof params.input.expectedVersion !== "number" ||
+          !Number.isInteger(params.input.expectedVersion) ||
+          params.input.expectedVersion < 0
+        ) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        expectedVersion = params.input.expectedVersion;
+      }
+
+      const validated = validateUserCapacityInput({
+        weeklyCapacityTasks: params.input.weeklyCapacityTasks,
+        weeklyCapacityHours: params.input.weeklyCapacityHours,
+        defaultTaskHours: params.input.defaultTaskHours,
+      });
+      if (!validated.ok) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      return runWorkTx(trackedUow, async (repos) => {
+        const wsCtx =
+          await resolveWorkspaceMemberContextInTx<UserCapacityResponse>(
+            repos,
+            params.actor,
+            params.workspaceId,
+          );
+        if (!wsCtx.ok) return wsCtx.failure;
+
+        if (!isValidEntityId("usr", params.targetUserId)) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const targetUserId = params.targetUserId as UserId;
+
+        const isWorkspaceAdmin =
+          wsCtx.role === "owner" || wsCtx.role === "admin";
+        const isSelfNonViewer =
+          wsCtx.role !== "viewer" && params.actor.userId === targetUserId;
+        if (!isWorkspaceAdmin && !isSelfNonViewer) {
+          await appendOutbox(repos, {
+            workspaceId: wsCtx.workspaceId,
+            projectId: null,
+            eventType: "user_capacity.update",
+            action: "user_capacity.update",
+            outcome: "denied",
+            actor: params.actor,
+            targetType: "user",
+            targetId: targetUserId,
+            reasonCode: "FORBIDDEN",
+            payload: { workspaceId: wsCtx.workspaceId, targetUserId },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const [targetUser, targetMembership] = await Promise.all([
+          repos.users.findById(targetUserId),
+          repos.memberships.findByWorkspaceAndUser(
+            wsCtx.workspaceId,
+            targetUserId,
+          ),
+        ]);
+        if (
+          !targetUser ||
+          targetUser.disabledAt !== null ||
+          !targetMembership
+        ) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        const nowIso = deps.clock.now().toISOString();
+        const saved = await repos.portfolios.upsertUserCapacity({
+          workspaceId: wsCtx.workspaceId,
+          userId: targetUserId,
+          weeklyCapacityTasks: validated.weeklyCapacityTasks,
+          weeklyCapacityHours: validated.weeklyCapacityHours,
+          defaultTaskHours: validated.defaultTaskHours,
+          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+          updatedBy: params.actor.userId,
+          nowIso,
+        });
+        if (saved.kind === "version_conflict") {
+          const current = await repos.portfolios.findUserCapacity(
+            wsCtx.workspaceId,
+            targetUserId,
+          );
+          throw new RollbackWorkResultError(
+            fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+              currentVersion: current?.version ?? 0,
+            }),
+          );
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: wsCtx.workspaceId,
+          projectId: null,
+          eventType: "user_capacity.updated",
+          action: "user_capacity.update",
+          outcome: "succeeded",
+          actor: params.actor,
+          targetType: "user",
+          targetId: targetUserId,
+          reasonCode: null,
+          payload: { workspaceId: wsCtx.workspaceId, targetUserId },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            capacity: {
+              workspaceId: wsCtx.workspaceId,
+              userId: targetUserId,
+              displayName: targetUser.displayName,
+              email: targetUser.email,
+              role: targetMembership.role,
+              weeklyCapacityTasks: saved.capacity.weeklyCapacityTasks,
+              weeklyCapacityHours: saved.capacity.weeklyCapacityHours,
+              defaultTaskHours: saved.capacity.defaultTaskHours,
+              version: saved.capacity.version,
+              isCustom: true,
+              updatedAt: saved.capacity.updatedAt,
+            },
+          },
+        };
+      });
+    },
+
+    async getWorkspaceWorkload(params: {
+      actor: AuditActorContext;
+      workspaceId: string;
+      query?: {
+        portfolioId?: string;
+        asOfDate?: readonly string[];
+        includeSubtasks?: readonly string[];
+      };
+    }): Promise<WorkUseCaseResult<WorkspaceWorkloadResponse>> {
+      let portfolioId: PortfolioId | null = null;
+      if (params.query?.portfolioId !== undefined) {
+        if (!isValidEntityId("ptf", params.query.portfolioId)) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        portfolioId = params.query.portfolioId as PortfolioId;
+      }
+
+      return runRead(async (repos) => {
+        const wsCtx =
+          await resolveWorkspaceMemberContextInTx<WorkspaceWorkloadResponse>(
+            repos,
+            params.actor,
+            params.workspaceId,
+          );
+        if (!wsCtx.ok) return wsCtx.failure;
+
+        const settings = await repos.workspaceSettings.findByWorkspaceId(
+          wsCtx.workspaceId,
+        );
+        const timezone = settings?.timezone ?? DEFAULT_WORKSPACE_TIMEZONE;
+        const resolvedFilter = resolveTaskFilter(
+          {
+            asOfDate: params.query?.asOfDate,
+            includeSubtasks: params.query?.includeSubtasks,
+          },
+          { now: deps.clock.now(), timezone, actorUserId: params.actor.userId },
+        );
+        if (!resolvedFilter.ok) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+
+        let scopedProjects: ProjectRecord[] = [];
+        if (portfolioId !== null) {
+          const portfolio = await repos.portfolios.findPortfolioById(portfolioId);
+          if (!portfolio || portfolio.workspaceId !== wsCtx.workspaceId) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          const [links, readableMap] = await Promise.all([
+            repos.portfolios.listPortfolioProjectLinks([portfolio.id]),
+            resolveReadableAggregateProjectsInTx(
+              repos,
+              params.actor,
+              wsCtx.workspaceId,
+              { includeArchived: true },
+            ),
+          ]);
+          for (const link of links) {
+            const p = readableMap.get(link.projectId);
+            if (p) scopedProjects.push(p);
+          }
+        } else {
+          const readableMap = await resolveReadableAggregateProjectsInTx(
+            repos,
+            params.actor,
+            wsCtx.workspaceId,
+            { includeArchived: false },
+          );
+          scopedProjects = Array.from(readableMap.values());
+        }
+
+        const projectById = new Map<ProjectId, ProjectRecord>(
+          scopedProjects.map((p) => [p.id, p]),
+        );
+
+        const [memberships, savedCapacities, aggRows] = await Promise.all([
+          repos.memberships.listByWorkspace(wsCtx.workspaceId),
+          repos.portfolios.listUserCapacitiesByWorkspace(wsCtx.workspaceId),
+          repos.portfolios.aggregateProjectsTasks(
+            scopedProjects.map((p) => p.id),
+            {
+              asOfDate: resolvedFilter.filter.asOfDate,
+              includeSubtasks: resolvedFilter.filter.includeSubtasks,
+            },
+          ),
+        ]);
+
+        const capByUser = new Map<UserId, UserCapacityRecord>(
+          savedCapacities.map((c) => [c.userId, c]),
+        );
+        const userById = await repos.users.findByIds(
+          memberships.map((m) => m.userId),
+        );
+
+        type UserAcc = {
+          totalTasks: number;
+          openTasks: number;
+          completedTasks: number;
+          overdueTasks: number;
+          dueTodayTasks: number;
+          dueNext7DaysTasks: number;
+          byProject: Map<
+            ProjectId,
+            {
+              totalTasks: number;
+              openTasks: number;
+              completedTasks: number;
+              overdueTasks: number;
+            }
+          >;
+        };
+        const accByUser = new Map<UserId, UserAcc>();
+        let unassignedOpenTasks = 0;
+        let unassignedTotalTasks = 0;
+        let totalOpenTasks = 0;
+        let totalCompletedTasks = 0;
+
+        for (const row of aggRows) {
+          totalOpenTasks += row.isCompleted ? 0 : row.taskCount;
+          totalCompletedTasks += row.isCompleted ? row.taskCount : 0;
+
+          if (row.assigneeId === null) {
+            unassignedTotalTasks += row.taskCount;
+            if (!row.isCompleted) {
+              unassignedOpenTasks += row.taskCount;
+            }
+            continue;
+          }
+
+          let acc = accByUser.get(row.assigneeId);
+          if (!acc) {
+            acc = {
+              totalTasks: 0,
+              openTasks: 0,
+              completedTasks: 0,
+              overdueTasks: 0,
+              dueTodayTasks: 0,
+              dueNext7DaysTasks: 0,
+              byProject: new Map(),
+            };
+            accByUser.set(row.assigneeId, acc);
+          }
+
+          acc.totalTasks += row.taskCount;
+          if (row.isCompleted) {
+            acc.completedTasks += row.taskCount;
+          } else {
+            acc.openTasks += row.taskCount;
+            if (row.dueBucket === "overdue") acc.overdueTasks += row.taskCount;
+            else if (row.dueBucket === "today") acc.dueTodayTasks += row.taskCount;
+            else if (row.dueBucket === "next_7_days") {
+              acc.dueNext7DaysTasks += row.taskCount;
+            }
+          }
+
+          let slice = acc.byProject.get(row.effectiveProjectId);
+          if (!slice) {
+            slice = {
+              totalTasks: 0,
+              openTasks: 0,
+              completedTasks: 0,
+              overdueTasks: 0,
+            };
+            acc.byProject.set(row.effectiveProjectId, slice);
+          }
+          slice.totalTasks += row.taskCount;
+          if (row.isCompleted) {
+            slice.completedTasks += row.taskCount;
+          } else {
+            slice.openTasks += row.taskCount;
+            if (row.dueBucket === "overdue") slice.overdueTasks += row.taskCount;
+          }
+        }
+
+        const members: MemberWorkloadDto[] = [];
+        let overloadedMemberCount = 0;
+
+        for (const m of memberships) {
+          const user = userById.get(m.userId);
+          if (!user || user.disabledAt !== null) continue;
+          const cap = capByUser.get(m.userId);
+          const weeklyCapacityTasks =
+            cap?.weeklyCapacityTasks ?? DEFAULT_USER_WEEKLY_CAPACITY_TASKS;
+          const weeklyCapacityHours =
+            cap?.weeklyCapacityHours ?? DEFAULT_USER_WEEKLY_CAPACITY_HOURS;
+          const defaultTaskHours = cap?.defaultTaskHours ?? DEFAULT_TASK_HOURS;
+
+          const acc = accByUser.get(m.userId);
+          const openTasks = acc?.openTasks ?? 0;
+          const util = computeCapacityUtilization(
+            openTasks,
+            weeklyCapacityTasks,
+            weeklyCapacityHours,
+            defaultTaskHours,
+          );
+          if (util.overloaded) overloadedMemberCount += 1;
+
+          const byProject = acc
+            ? Array.from(acc.byProject.entries())
+                .map(([pid, s]) => ({
+                  projectId: pid,
+                  projectName: projectById.get(pid)?.name ?? pid,
+                  totalTasks: s.totalTasks,
+                  openTasks: s.openTasks,
+                  completedTasks: s.completedTasks,
+                  overdueTasks: s.overdueTasks,
+                }))
+                .sort((a, b) => b.openTasks - a.openTasks)
+            : [];
+
+          members.push({
+            userId: m.userId,
+            displayName: user.displayName,
+            role: m.role,
+            weeklyCapacityTasks,
+            weeklyCapacityHours,
+            defaultTaskHours,
+            capacityVersion: cap?.version ?? 0,
+            totalTasks: acc?.totalTasks ?? 0,
+            openTasks,
+            completedTasks: acc?.completedTasks ?? 0,
+            overdueTasks: acc?.overdueTasks ?? 0,
+            dueTodayTasks: acc?.dueTodayTasks ?? 0,
+            dueNext7DaysTasks: acc?.dueNext7DaysTasks ?? 0,
+            estimatedHours: util.estimatedHours,
+            utilizationPct: util.utilizationPct,
+            overloaded: util.overloaded,
+            byProject,
+          });
+        }
+
+        members.sort(
+          (a, b) =>
+            b.utilizationPct - a.utilizationPct ||
+            a.displayName.localeCompare(b.displayName),
+        );
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            workspaceId: wsCtx.workspaceId,
+            portfolioId,
+            asOfDate: resolvedFilter.filter.asOfDate,
+            includeSubtasks: resolvedFilter.filter.includeSubtasks,
+            projectCount: scopedProjects.length,
+            totalOpenTasks,
+            totalCompletedTasks,
+            unassignedOpenTasks,
+            unassignedTotalTasks,
+            overloadedMemberCount,
+            members,
+          },
+        };
+      });
+    },
+  };
+}

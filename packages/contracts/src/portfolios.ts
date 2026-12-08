@@ -1,0 +1,179 @@
+import type {
+  PortfolioColor,
+  PortfolioId,
+  ProjectHealthStatus,
+  ProjectId,
+  ProjectVisibility,
+  TaskDueBucket,
+  UserId,
+  WorkspaceId,
+  WorkspaceRole,
+} from "@prood/domain";
+import type { CONTRACT_VERSION } from "./index.js";
+
+export interface PortfolioDto {
+  id: PortfolioId;
+  workspaceId: WorkspaceId;
+  name: string;
+  description: string;
+  color: PortfolioColor;
+  ownerUserId: UserId | null;
+  ownerDisplayName: string | null;
+  projectIds: ProjectId[];
+  projectCount: number;
+  version: number;
+  createdBy: UserId | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PortfolioProjectRollupDto {
+  projectId: ProjectId;
+  name: string;
+  visibility: ProjectVisibility;
+  color: string | null;
+  icon: string | null;
+  projectStatus: ProjectHealthStatus | null;
+  archivedAt: string | null;
+  totalTasks: number;
+  openTasks: number;
+  completedTasks: number;
+  overdueTasks: number;
+  avgProgress: number;
+  completionPct: number;
+  dueBucketCounts: Record<TaskDueBucket, number>;
+}
+
+export interface PortfolioSummaryTotalsDto {
+  projectCount: number;
+  totalTasks: number;
+  openTasks: number;
+  completedTasks: number;
+  overdueTasks: number;
+  avgProgress: number;
+  completionPct: number;
+  statusBreakdown: Record<ProjectHealthStatus | "unset", number>;
+}
+
+export interface PortfolioRollupResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  portfolio: PortfolioDto;
+  asOfDate: string;
+  includeSubtasks: boolean;
+  totals: PortfolioSummaryTotalsDto;
+  projects: PortfolioProjectRollupDto[];
+}
+
+export interface UserCapacityDto {
+  workspaceId: WorkspaceId;
+  userId: UserId;
+  displayName: string;
+  email: string;
+  role: WorkspaceRole;
+  weeklyCapacityTasks: number;
+  weeklyCapacityHours: number;
+  defaultTaskHours: number;
+  version: number;
+  isCustom: boolean;
+  updatedAt: string | null;
+}
+
+export interface MemberWorkloadProjectSliceDto {
+  projectId: ProjectId;
+  projectName: string;
+  totalTasks: number;
+  openTasks: number;
+  completedTasks: number;
+  overdueTasks: number;
+}
+
+export interface MemberWorkloadDto {
+  userId: UserId;
+  displayName: string;
+  role: WorkspaceRole;
+  weeklyCapacityTasks: number;
+  weeklyCapacityHours: number;
+  defaultTaskHours: number;
+  capacityVersion: number;
+  totalTasks: number;
+  openTasks: number;
+  completedTasks: number;
+  overdueTasks: number;
+  dueTodayTasks: number;
+  dueNext7DaysTasks: number;
+  estimatedHours: number;
+  utilizationPct: number;
+  overloaded: boolean;
+  byProject: MemberWorkloadProjectSliceDto[];
+}
+
+export interface WorkspaceWorkloadResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  workspaceId: WorkspaceId;
+  portfolioId: PortfolioId | null;
+  asOfDate: string;
+  includeSubtasks: boolean;
+  projectCount: number;
+  totalOpenTasks: number;
+  totalCompletedTasks: number;
+  unassignedOpenTasks: number;
+  unassignedTotalTasks: number;
+  overloadedMemberCount: number;
+  members: MemberWorkloadDto[];
+}
+
+export interface CreatePortfolioRequest {
+  name: string;
+  description?: string;
+  color?: PortfolioColor;
+  ownerUserId?: UserId | null;
+  projectIds?: ProjectId[];
+}
+
+export interface UpdatePortfolioRequest {
+  expectedVersion: number;
+  name?: string;
+  description?: string;
+  color?: PortfolioColor;
+  ownerUserId?: UserId | null;
+}
+
+export interface SetPortfolioProjectsRequest {
+  expectedVersion: number;
+  projectIds: ProjectId[];
+}
+
+export interface UpsertUserCapacityRequest {
+  expectedVersion?: number;
+  weeklyCapacityTasks: number;
+  weeklyCapacityHours: number;
+  defaultTaskHours?: number;
+}
+
+export interface PortfolioResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  portfolio: PortfolioDto;
+}
+
+export interface PortfolioListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  workspaceId: WorkspaceId;
+  portfolios: PortfolioDto[];
+}
+
+export interface DeletePortfolioResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  portfolioId: PortfolioId;
+  deleted: true;
+}
+
+export interface UserCapacityResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  capacity: UserCapacityDto;
+}
+
+export interface UserCapacityListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  workspaceId: WorkspaceId;
+  capacities: UserCapacityDto[];
+}

@@ -54,6 +54,7 @@ import { registerCollaborationRoutes } from "./routes/collaboration.js";
 import { registerDashboardRoutes } from "./routes/dashboard.js";
 import { registerNoteRoutes } from "./routes/notes.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
+import { registerPortfolioRoutes } from "./routes/portfolios.js";
 import { registerRealtimeRoutes } from "./routes/realtime.js";
 import { registerRulePublicationRoutes } from "./routes/rules.js";
 import { registerScheduleRoutes } from "./routes/schedules.js";
@@ -672,6 +673,12 @@ export function createApp(deps: AppDeps): Hono {
 
     registerDashboardRoutes(api, {
       dashboardUseCases,
+      requireSessionWithCore,
+      resolveActorOrRespond,
+    });
+
+    registerPortfolioRoutes(api, {
+      workUseCases,
       requireSessionWithCore,
       resolveActorOrRespond,
     });

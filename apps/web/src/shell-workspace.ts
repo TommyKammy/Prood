@@ -70,6 +70,7 @@ import {
   type TaskFilterState,
 } from "./api.js";
 import type { AuditViewerController } from "./audit-viewer.js";
+import type { PortfoliosViewController } from "./portfolios-view.js";
 import type {
   disposeAutomationView,
   renderAutomationView,
@@ -292,6 +293,7 @@ export class ShellWorkspaceRuntime {
     null;
   private renderSettingsFn: typeof renderSettingsPanel | null = null;
   private auditViewer: AuditViewerController | null = null;
+  private portfoliosCtrl: PortfoliosViewController | null = null;
   private renderTaskListFn: typeof renderTaskListView | null = null;
   private resetTaskListStateFn: (() => void) | null = null;
   private renderBoardFn: typeof renderBoardView | null = null;
@@ -497,6 +499,8 @@ export class ShellWorkspaceRuntime {
     this.inviteDialog = null;
     this.auditViewer?.destroy();
     this.auditViewer = null;
+    this.portfoliosCtrl?.destroy();
+    this.portfoliosCtrl = null;
     this.host.loginFormEl = null;
   }
 
@@ -589,6 +593,8 @@ export class ShellWorkspaceRuntime {
     this.inviteDialog = null;
     this.auditViewer?.destroy();
     this.auditViewer = null;
+    this.portfoliosCtrl?.destroy();
+    this.portfoliosCtrl = null;
     this.viewTabs = [];
     this.viewTabsLoadedFor = null;
     this.viewTabsError = "";
@@ -1017,6 +1023,7 @@ export class ShellWorkspaceRuntime {
         !activeProject &&
         this.activeView !== "settings" &&
         this.activeView !== "audit" &&
+        this.activeView !== "portfolios" &&
         this.activeView !== "notes" &&
         !isWorkbenchView(this.activeView)
       ) {
@@ -1046,6 +1053,13 @@ export class ShellWorkspaceRuntime {
         }
       } else if (this.activeView === "audit") {
         content.appendChild(this.mountAuditViewer() ?? loadingEl(t));
+      } else if (this.activeView === "portfolios") {
+        content.appendChild(
+          this.mountPortfoliosView(
+            activeMembership?.role ?? null,
+            user.id,
+          ) ?? loadingEl(t),
+        );
       } else if (this.activeView === "settings") {
         if (!this.renderSettingsFn) {
           void this.ensureSettingsPanel();
@@ -2002,6 +2016,7 @@ export class ShellWorkspaceRuntime {
     if (isWorkbenchView(view)) return this.ensureWorkbench();
     if (view === "settings") return this.ensureSettingsPanel();
     if (view === "audit") return this.ensureAuditViewer();
+    if (view === "portfolios") return this.ensurePortfoliosView();
     if (view === "board") return this.ensureBoard();
     if (view === "automation") return this.ensureAutomation();
     if (view === "dashboard") return this.ensureDashboard();
@@ -2426,6 +2441,78 @@ export class ShellWorkspaceRuntime {
     return this.auditViewer.element;
   }
 
+  private ensurePortfoliosView(refreshIfLoaded = false): Promise<void> {
+    if (this.portfoliosCtrl) {
+      if (
+        refreshIfLoaded &&
+        this.activeWorkspaceId &&
+        this.host.sessionProfile
+      ) {
+        const role =
+          this.host.sessionProfile.memberships.find(
+            (m) => m.workspaceId === this.activeWorkspaceId,
+          )?.role ?? null;
+        this.portfoliosCtrl.setContext({
+          workspaceId: this.activeWorkspaceId,
+          workspaceRole: role,
+          userId: this.host.sessionProfile.user.id,
+          projects: this.projects,
+        });
+        this.portfoliosCtrl.refresh();
+      }
+      return Promise.resolve();
+    }
+    return this.loadLazy("pf", async () => {
+      const [mod] = await Promise.all([
+        import("./portfolios-view.js"),
+        this.host.ensureViewMessages(),
+      ]);
+      ensureViewsStylesheet();
+      if (
+        this.activeView !== "portfolios" ||
+        !this.activeWorkspaceId ||
+        !this.host.sessionProfile ||
+        this.portfoliosCtrl
+      ) {
+        return;
+      }
+      const wsId = this.activeWorkspaceId;
+      const role =
+        this.host.sessionProfile.memberships.find((m) => m.workspaceId === wsId)
+          ?.role ?? null;
+      this.portfoliosCtrl = mod.renderPortfoliosView({
+        i18n: this.host.i18n,
+        workspaceId: wsId,
+        workspaceRole: role,
+        userId: this.host.sessionProfile.user.id,
+        projects: this.projects,
+        onSelectProject: (projectId) => {
+          void this.selectProject(projectId, true);
+        },
+      });
+    });
+  }
+
+  private mountPortfoliosView(
+    workspaceRole: WorkspaceRole | null,
+    userId: UserId,
+  ): HTMLElement | null {
+    if (!this.portfoliosCtrl) {
+      void this.ensurePortfoliosView();
+      return null;
+    }
+    if (this.activeWorkspaceId) {
+      this.portfoliosCtrl.setContext({
+        workspaceId: this.activeWorkspaceId,
+        workspaceRole,
+        userId,
+        projects: this.projects,
+      });
+    }
+    this.portfoliosCtrl.setI18n(this.host.i18n);
+    return this.portfoliosCtrl.element;
+  }
+
   private async selectSearchNote(item: WorkspaceSearchItemDto): Promise<void> {
     if (this.taskPane?.hasUnsavedChanges()) return;
     this.disposeTaskPane();
@@ -2751,6 +2838,8 @@ export class ShellWorkspaceRuntime {
     this.guard.bumpOp("projectData");
     this.auditViewer?.destroy();
     this.auditViewer = null;
+    this.portfoliosCtrl?.destroy();
+    this.portfoliosCtrl = null;
     this.disposeTaskPane();
     this.activeTaskId = null;
     this.taskFilters = { ...DEFAULT_TASK_FILTERS };
@@ -2901,11 +2990,17 @@ export class ShellWorkspaceRuntime {
       if (previousView !== "audit" && route.view === "audit") {
         void this.ensureAuditViewer(true);
       }
+      if (previousView !== "portfolios" && route.view === "portfolios") {
+        void this.ensurePortfoliosView(true);
+      }
       return;
     }
     void this.ensureActiveView();
     if (previousView !== "audit" && route.view === "audit") {
       void this.ensureAuditViewer(true);
+    }
+    if (previousView !== "portfolios" && route.view === "portfolios") {
+      void this.ensurePortfoliosView(true);
     }
     if (this.activeProjectId) void this.loadProjectData(this.activeProjectId);
     if (route.taskId && route.taskId !== previousTaskId) {
@@ -3400,6 +3495,9 @@ export class ShellWorkspaceRuntime {
     if (view === "audit") {
       void this.ensureAuditViewer(true);
     }
+    if (view === "portfolios") {
+      void this.ensurePortfoliosView(true);
+    }
     if (view === "settings") {
       void this.ensureSettingsPanel();
       if (typeof document !== "undefined") {
@@ -3409,7 +3507,7 @@ export class ShellWorkspaceRuntime {
       if (this.activeWorkspaceId) {
         void this.loadWorkspaceData(this.activeWorkspaceId);
       }
-    } else if (view !== "audit") {
+    } else if (view !== "audit" && view !== "portfolios") {
       void this.ensureActiveView();
       if (isTaskPaneView(view) && this.activeProjectId) {
         void this.loadProjectData(this.activeProjectId);

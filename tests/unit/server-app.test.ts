@@ -758,6 +758,24 @@ describe("@prood/server Web-Standard app", () => {
             deleteAllValuesForTask: async () => undefined,
             deleteOptionValuesForRemovedOptions: async () => undefined,
           },
+          portfolios: {
+            listPortfoliosByWorkspace: async () => [],
+            findPortfolioById: async () => null,
+            countActivePortfoliosByWorkspace: async () => 0,
+            createPortfolio: async () => {
+              throw new Error("not implemented");
+            },
+            updatePortfolio: async () => ({ kind: "not_found" }),
+            softDeletePortfolio: async () => ({ kind: "not_found" }),
+            listPortfolioProjectLinks: async () => [],
+            replacePortfolioProjects: async () => ({ kind: "not_found" }),
+            listUserCapacitiesByWorkspace: async () => [],
+            findUserCapacity: async () => null,
+            upsertUserCapacity: async () => {
+              throw new Error("not implemented");
+            },
+            aggregateProjectsTasks: async () => [],
+          },
         }),
     };
 

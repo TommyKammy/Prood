@@ -397,6 +397,13 @@ function dispatchAutomationRefresh(): void {
   }
 }
 
+function dispatchPortfoliosRefresh(): void {
+  if (typeof window !== "undefined") {
+    const EventCtor = window.Event ?? Event;
+    window.dispatchEvent(new EventCtor("prood:portfolios-refresh"));
+  }
+}
+
 function dispatchTemplatesRefresh(): void {
   if (typeof window !== "undefined") {
     const EventCtor = window.Event ?? Event;
@@ -487,6 +494,7 @@ export function createShellRealtimeController(
         dispatchDashboardRefresh();
         dispatchTimelineRefresh();
         dispatchAutomationRefresh();
+        dispatchPortfoliosRefresh();
       }
     },
     onChange: (ev) => {
@@ -509,6 +517,20 @@ export function createShellRealtimeController(
       if (ev.eventType.startsWith("task_recurrence.")) {
         host.onTaskChange?.(ev);
         return;
+      }
+      if (
+        ev.eventType.startsWith("portfolio.") ||
+        ev.eventType === "user_capacity.updated"
+      ) {
+        dispatchPortfoliosRefresh();
+        return;
+      }
+      if (
+        ev.eventType.startsWith("task.") ||
+        ev.eventType.startsWith("project.") ||
+        ev.eventType.startsWith("workspace.member.")
+      ) {
+        dispatchPortfoliosRefresh();
       }
       if (shouldRefreshWorkbench(ev.eventType)) {
         dispatchWorkbenchRefresh();
@@ -576,6 +598,7 @@ export function createShellRealtimeController(
       dispatchWorkbenchRefresh();
       dispatchViewTabsRefresh();
       dispatchAutomationRefresh();
+      dispatchPortfoliosRefresh();
       if (typeof document !== "undefined") {
         const EventCtor = document.defaultView?.Event ?? Event;
         document.dispatchEvent(new EventCtor("prood:admin-refresh"));

@@ -48,6 +48,8 @@ import type {
   NoteRevisionId,
   OutboxId,
   PasswordResetTokenId,
+  PortfolioColor,
+  PortfolioId,
   ProjectColor,
   ProjectHealthStatus,
   ProjectId,
@@ -3309,6 +3311,128 @@ export interface CustomFieldRepository {
   ): Promise<void>;
 }
 
+export interface PortfolioRecord {
+  readonly id: PortfolioId;
+  readonly workspaceId: WorkspaceId;
+  readonly name: string;
+  readonly description: string;
+  readonly color: PortfolioColor;
+  readonly ownerUserId: UserId | null;
+  readonly version: number;
+  readonly deletedAt: string | null;
+  readonly createdBy: UserId | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface PortfolioProjectLinkRecord {
+  readonly portfolioId: PortfolioId;
+  readonly projectId: ProjectId;
+  readonly workspaceId: WorkspaceId;
+  readonly position: number;
+  readonly addedAt: string;
+}
+
+export interface UserCapacityRecord {
+  readonly workspaceId: WorkspaceId;
+  readonly userId: UserId;
+  readonly weeklyCapacityTasks: number;
+  readonly weeklyCapacityHours: number;
+  readonly defaultTaskHours: number;
+  readonly version: number;
+  readonly updatedBy: UserId | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface PortfolioTaskRollupRow {
+  readonly effectiveProjectId: ProjectId;
+  readonly assigneeId: UserId | null;
+  readonly isCompleted: boolean;
+  readonly dueBucket: TaskDueBucket;
+  readonly taskCount: number;
+  readonly progressSum: number;
+}
+
+export interface UpdatePortfolioInput {
+  readonly expectedVersion: number;
+  readonly name?: string;
+  readonly description?: string;
+  readonly color?: PortfolioColor;
+  readonly ownerUserId?: UserId | null;
+  readonly updatedAt: string;
+}
+
+export type UpdatePortfolioResult =
+  | { readonly kind: "updated"; readonly portfolio: PortfolioRecord }
+  | { readonly kind: "not_found" }
+  | { readonly kind: "version_conflict" }
+  | { readonly kind: "duplicate_name" };
+
+export interface UpsertUserCapacityInput {
+  readonly workspaceId: WorkspaceId;
+  readonly userId: UserId;
+  readonly weeklyCapacityTasks: number;
+  readonly weeklyCapacityHours: number;
+  readonly defaultTaskHours: number;
+  readonly expectedVersion?: number;
+  readonly updatedBy: UserId | null;
+  readonly nowIso: string;
+}
+
+export type UpsertUserCapacityResult =
+  | { readonly kind: "upserted"; readonly capacity: UserCapacityRecord }
+  | { readonly kind: "version_conflict" };
+
+export interface PortfolioRepository {
+  listPortfoliosByWorkspace(
+    workspaceId: WorkspaceId,
+    options?: { readonly includeDeleted?: boolean },
+  ): Promise<PortfolioRecord[]>;
+  findPortfolioById(
+    portfolioId: PortfolioId,
+    options?: { readonly forUpdate?: boolean; readonly includeDeleted?: boolean },
+  ): Promise<PortfolioRecord | null>;
+  countActivePortfoliosByWorkspace(workspaceId: WorkspaceId): Promise<number>;
+  createPortfolio(
+    input: Omit<PortfolioRecord, "deletedAt">,
+  ): Promise<PortfolioRecord | "duplicate_name">;
+  updatePortfolio(
+    portfolioId: PortfolioId,
+    input: UpdatePortfolioInput,
+  ): Promise<UpdatePortfolioResult>;
+  softDeletePortfolio(
+    portfolioId: PortfolioId,
+    expectedVersion: number | undefined,
+    deletedAt: string,
+  ): Promise<UpdatePortfolioResult>;
+  listPortfolioProjectLinks(
+    portfolioIds: readonly PortfolioId[],
+  ): Promise<PortfolioProjectLinkRecord[]>;
+  replacePortfolioProjects(
+    portfolioId: PortfolioId,
+    workspaceId: WorkspaceId,
+    orderedProjectIds: readonly ProjectId[],
+    expectedVersion: number,
+    updatedAt: string,
+  ): Promise<UpdatePortfolioResult>;
+  listUserCapacitiesByWorkspace(
+    workspaceId: WorkspaceId,
+  ): Promise<UserCapacityRecord[]>;
+  findUserCapacity(
+    workspaceId: WorkspaceId,
+    userId: UserId,
+    options?: { readonly forUpdate?: boolean },
+  ): Promise<UserCapacityRecord | null>;
+  upsertUserCapacity(
+    input: UpsertUserCapacityInput,
+  ): Promise<UpsertUserCapacityResult>;
+  aggregateProjectsTasks(
+    projectIds: readonly ProjectId[],
+    options: { readonly asOfDate: string; readonly includeSubtasks: boolean },
+  ): Promise<PortfolioTaskRollupRow[]>;
+}
+
 export interface TransactionRepositories {
   readonly automation: import("./automation.js").AutomationRepository;
   readonly schedules: ScheduledJobRepository;
@@ -3320,6 +3444,7 @@ export interface TransactionRepositories {
   readonly taskRecurrences: TaskRecurrenceRepository;
   readonly csvExportJobs: CsvExportJobRepository;
   readonly customFields: CustomFieldRepository;
+  readonly portfolios: PortfolioRepository;
   readonly driver?: DbDriverKind;
   readonly workspaces: WorkspaceRepository;
   readonly workspaceSettings: WorkspaceSettingsRepository;

@@ -8,6 +8,7 @@ import {
   createIssueKeyUseCases,
 } from "./work/issue-keys-use-cases.js";
 import { createNotificationUseCases } from "./work/notification-use-cases.js";
+import { createPortfolioUseCases } from "./work/portfolios-use-cases.js";
 import { createProjectUseCases } from "./work/projects-use-cases.js";
 import { createSectionUseCases } from "./work/sections-use-cases.js";
 import { createScheduleUseCases } from "./work/schedule-use-cases.js";
@@ -94,5 +95,6 @@ export function createWorkUseCases(deps: WorkUseCaseDeps) {
     ...createUiPreferencesUseCases(runtime),
     ...createUserNavigationUseCases(runtime),
     ...createCustomFieldUseCases(runtime),
+    ...createPortfolioUseCases(runtime),
   };
 }

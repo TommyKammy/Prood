@@ -1761,4 +1761,48 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS tcfmo_field_opt_idx ON task_custom_field_multi_options (field_id, option_id, task_id)`,
     ],
   },
+  {
+    version: 41,
+    name: "stage5b_portfolios_capacity",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS portfolios (
+        id TEXT NOT NULL PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        color TEXT NOT NULL DEFAULT 'slate',
+        owner_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        deleted_at TEXT,
+        created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS portfolios_workspace_idx ON portfolios (workspace_id, deleted_at, name, id)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS portfolios_active_name_idx ON portfolios (workspace_id, lower(name)) WHERE deleted_at IS NULL`,
+      `CREATE TABLE IF NOT EXISTS portfolio_projects (
+        portfolio_id TEXT NOT NULL REFERENCES portfolios(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
+        added_at TEXT NOT NULL,
+        PRIMARY KEY (portfolio_id, project_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS portfolio_projects_portfolio_pos_idx ON portfolio_projects (portfolio_id, position, project_id)`,
+      `CREATE INDEX IF NOT EXISTS portfolio_projects_project_idx ON portfolio_projects (project_id, portfolio_id)`,
+      `CREATE TABLE IF NOT EXISTS user_capacities (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        weekly_capacity_tasks INTEGER NOT NULL CHECK (weekly_capacity_tasks >= 1 AND weekly_capacity_tasks <= 500),
+        weekly_capacity_hours REAL NOT NULL CHECK (weekly_capacity_hours >= 1 AND weekly_capacity_hours <= 168),
+        default_task_hours REAL NOT NULL DEFAULT 4 CHECK (default_task_hours >= 0.25 AND default_task_hours <= 40),
+        version INTEGER NOT NULL DEFAULT 1,
+        updated_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, user_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS user_capacities_workspace_idx ON user_capacities (workspace_id, user_id)`,
+    ],
+  },
 ];

@@ -24,6 +24,7 @@ export const SIDEBAR_WORKBENCH_VIEWS: readonly ShellView[] = [
   "my-tasks",
   "inbox",
   "trash",
+  "portfolios",
 ];
 
 export const SIDEBAR_UTILITY_VIEWS: readonly ShellView[] = [

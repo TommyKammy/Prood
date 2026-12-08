@@ -3,6 +3,7 @@ export const SHELL_VIEWS = [
   "my-tasks",
   "inbox",
   "trash",
+  "portfolios",
   "list",
   "board",
   "timeline",
