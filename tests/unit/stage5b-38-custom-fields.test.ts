@@ -19,6 +19,10 @@ import {
   type ProjectId,
 } from "@prood/domain";
 import { TaskPaneCustomFieldsSection } from "../../apps/web/src/task-pane/custom-fields-section.js";
+import {
+  applyTaskPaneRealtimeState,
+  initialTaskPaneState,
+} from "../../apps/web/src/task-pane.js";
 import type { TaskPaneSectionHost } from "../../apps/web/src/task-pane/types.js";
 import {
   taskFiltersToViewTabFilters,
@@ -395,5 +399,184 @@ describe("Stage 5B PR 38 — TaskPaneCustomFieldsSection guards", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(putPayloads).toHaveLength(1);
     expect(putPayloads[0]?.values).toEqual({ [cfText]: "Edited Note" });
+  });
+
+  it("reconciles task snapshot on task.custom_fields.updated while preserving dirty custom-field edits", async () => {
+    const win = new Window();
+    globalThis.document = win.document as unknown as Document;
+
+    const wsId = "wks_01hqw4k0g5j9z000000000010" as WorkspaceId;
+    const prjId = "prj_01hqw4k0g5j9z000000000010" as ProjectId;
+    const taskId = "tsk_01hqw4k0g5j9z000000000010" as TaskPublicId;
+    const cfA = "cfd_01hqw4k0g5j9z000000000021" as CustomFieldId;
+    const cfB = "cfd_01hqw4k0g5j9z000000000022" as CustomFieldId;
+
+    const defs = [
+      {
+        id: cfA,
+        workspaceId: wsId,
+        projectId: prjId,
+        name: "RemoteField",
+        description: null,
+        fieldType: "text",
+        required: false,
+        options: [],
+        position: 0,
+        version: 1,
+        deletedAt: null,
+        createdAt: "2026-12-08T00:00:00.000Z",
+        updatedAt: "2026-12-08T00:00:00.000Z",
+      },
+      {
+        id: cfB,
+        workspaceId: wsId,
+        projectId: prjId,
+        name: "LocalField",
+        description: null,
+        fieldType: "text",
+        required: false,
+        options: [],
+        position: 1,
+        version: 1,
+        deletedAt: null,
+        createdAt: "2026-12-08T00:00:00.000Z",
+        updatedAt: "2026-12-08T00:00:00.000Z",
+      },
+    ];
+
+    const putPayloads: Array<Record<string, unknown>> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/custom-fields") && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({ contractVersion: 1, projectId: prjId, fields: defs }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/custom-fields") && init?.method === "PUT") {
+        putPayloads.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            contractVersion: 1,
+            taskId,
+            taskVersion: 3,
+            customFields: { [cfA]: "Remote v2", [cfB]: "Local Dirty" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+
+    const baseTask: TaskDto = {
+      id: taskId,
+      version: 1,
+      workspaceId: wsId,
+      projectId: prjId,
+      effectiveProjectId: prjId,
+      parentTaskId: null,
+      statusId: null,
+      sectionId: null,
+      issueKey: null,
+      branchName: null,
+      title: "Sample",
+      description: "",
+      assigneeId: null,
+      createdBy: null,
+      startOn: null,
+      dueOn: null,
+      completedAt: null,
+      position: 0,
+      sortOrder: "a0",
+      taskKind: "task",
+      progress: 0,
+      customFields: { [cfA]: "Initial A", [cfB]: "Initial B" },
+      createdAt: "2026-12-08T00:00:00.000Z",
+      updatedAt: "2026-12-08T00:00:00.000Z",
+    };
+
+    const remoteTask: TaskDto = {
+      ...baseTask,
+      version: 2,
+      customFields: { [cfA]: "Remote v2", [cfB]: "Initial B" },
+      updatedAt: "2026-12-08T00:01:00.000Z",
+    };
+
+    const cleanState = applyTaskPaneRealtimeState(
+      initialTaskPaneState(baseTask),
+      { eventType: "task.custom_fields.updated", taskId, task: remoteTask },
+      taskId,
+    );
+    expect(cleanState.baseVersion).toBe(2);
+    expect(cleanState.task.customFields?.[cfA]).toBe("Remote v2");
+
+    const dirtyState = applyTaskPaneRealtimeState(
+      { ...initialTaskPaneState(baseTask), isDirty: true },
+      { eventType: "task.custom_fields.updated", taskId, task: remoteTask },
+      taskId,
+    );
+    expect(dirtyState.baseVersion).toBe(1);
+    expect(dirtyState.remoteUpdate).toBe(true);
+
+    let paneState = initialTaskPaneState(baseTask);
+    const root = win.document.createElement("div") as unknown as HTMLElement;
+    const slot = win.document.createElement("div");
+    slot.setAttribute("data-task-pane-custom-fields", "true");
+    root.appendChild(slot as unknown as Node);
+
+    const host: TaskPaneSectionHost = {
+      element: root,
+      opts: {} as never,
+      t: ((k: string) => k) as never,
+      getProject: () =>
+        ({
+          id: prjId,
+          workspaceId: wsId,
+          name: "P1",
+          visibility: "workspace",
+          myRole: "admin",
+          statuses: [],
+        }) as unknown as ProjectDto,
+      getState: () => paneState,
+      canWrite: () => true,
+      isDeleted: () => false,
+      isDestroyed: () => false,
+      isDraftDirty: () => false,
+      isSaving: () => false,
+      setError: () => undefined,
+      setNotice: () => undefined,
+      renderBanners: () => undefined,
+      refreshTimeline: () => undefined,
+      syncFromServer: async () => undefined,
+    };
+
+    const section = new TaskPaneCustomFieldsSection(host);
+    await section.load();
+
+    // Edit cfB locally (dirty) while cfA remains clean
+    const inputB = root.querySelector<HTMLInputElement>(`[data-task-cf-input="${cfB}"]`)!;
+    inputB.value = "Local Dirty";
+    inputB.dispatchEvent(new win.Event("input") as unknown as Event);
+
+    // Simulate TaskPaneController applying task.custom_fields.updated then calling reconcileFromTask()
+    paneState = applyTaskPaneRealtimeState(
+      paneState,
+      { eventType: "task.custom_fields.updated", taskId, task: remoteTask },
+      taskId,
+    );
+    section.reconcileFromTask();
+
+    expect(
+      root.querySelector<HTMLInputElement>(`[data-task-cf-input="${cfA}"]`)?.value,
+    ).toBe("Remote v2");
+    expect(
+      root.querySelector<HTMLInputElement>(`[data-task-cf-input="${cfB}"]`)?.value,
+    ).toBe("Local Dirty");
+
+    root.querySelector<HTMLButtonElement>("[data-task-cf-save]")!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(putPayloads).toHaveLength(1);
+    expect(putPayloads[0]?.expectedTaskVersion).toBe(2);
+    expect(putPayloads[0]?.values).toEqual({ [cfB]: "Local Dirty" });
   });
 });

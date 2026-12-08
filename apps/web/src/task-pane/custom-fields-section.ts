@@ -115,6 +115,18 @@ export class TaskPaneCustomFieldsSection {
     this.render();
   }
 
+  /** Re-syncs clean custom-field entries from the current host task snapshot while preserving dirty edits. */
+  reconcileFromTask(): void {
+    if (!this.loaded) return;
+    const project = this.host.getProject();
+    if (this.loadedForProjectId !== project.id) {
+      void this.load(true);
+      return;
+    }
+    this.syncDraftFromTask(true);
+    this.render();
+  }
+
   render(): void {
     if (typeof document === "undefined") return;
     const slot = this.host.element.querySelector<HTMLElement>(

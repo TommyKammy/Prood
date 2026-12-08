@@ -87,7 +87,8 @@ export function applyTaskPaneRealtimeState(
   if (
     event.eventType !== "task.updated" &&
     event.eventType !== "task.started" &&
-    event.eventType !== "task.moved"
+    event.eventType !== "task.moved" &&
+    event.eventType !== "task.custom_fields.updated"
   ) {
     return state;
   }
@@ -366,6 +367,7 @@ export class TaskPaneController {
     this.state = initialTaskPaneState(latest);
     this.remoteUpdate = false;
     this.conflictVersion = null;
+    this.customFieldsSection.reconcileFromTask();
     this.renderForm();
     if (bound.changed) {
       void this.subtasksSection.load();
@@ -449,9 +451,6 @@ export class TaskPaneController {
     }
     const collaborationTaskId = event.taskId ?? event.task?.id;
     if (collaborationTaskId === this.opts.taskId) {
-      if (event.eventType === "task.custom_fields.updated") {
-        void this.customFieldsSection.load(true);
-      }
       if (event.eventType.startsWith("task_recurrence.")) {
         void this.recurrenceSection.load();
         return;
@@ -531,6 +530,19 @@ export class TaskPaneController {
       return;
     }
     if (
+      event.eventType === "task.custom_fields.updated" &&
+      eventTargetsTask(event, this.opts.taskId) &&
+      (!event.task || event.task.id !== this.opts.taskId)
+    ) {
+      if (!this.draftDirty) {
+        void this.syncFromServer();
+      } else if (!this.remoteUpdate) {
+        this.remoteUpdate = true;
+        this.renderBanners();
+      }
+      return;
+    }
+    if (
       eventTargetsTask(event, this.opts.taskId) &&
       event.task &&
       event.task.id === this.opts.taskId
@@ -577,6 +589,7 @@ export class TaskPaneController {
         this.renderError();
         return;
       }
+      this.customFieldsSection.reconcileFromTask();
       this.renderForm();
       if (bound.changed) {
         void this.subtasksSection.load();
@@ -2239,6 +2252,7 @@ export class TaskPaneController {
     this.notice = "";
     this.opts.onTaskSaved(effectiveTask, moved);
     if (!this.destroyed) {
+      this.customFieldsSection.reconcileFromTask();
       this.renderForm();
       void this.subtasksSection.load();
     }
