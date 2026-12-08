@@ -163,11 +163,13 @@ export class TaskPaneCustomFieldsSection {
     const controls: HTMLElement[] = [];
     for (const def of this.definitions) {
       const val = this.draft[def.id] ?? null;
+      const controlId = `prood-task-cf-${def.id}`;
       let control: HTMLElement;
 
       switch (def.fieldType) {
         case "text": {
           const input = el("input", {
+            id: controlId,
             type: "text",
             cls: "prood-input",
             val: typeof val === "string" ? val : "",
@@ -185,6 +187,7 @@ export class TaskPaneCustomFieldsSection {
         }
         case "number": {
           const input = el("input", {
+            id: controlId,
             type: "number",
             cls: "prood-input",
             val: typeof val === "number" ? String(val) : "",
@@ -207,6 +210,7 @@ export class TaskPaneCustomFieldsSection {
         }
         case "date": {
           const input = el("input", {
+            id: controlId,
             type: "date",
             cls: "prood-input",
             val: typeof val === "string" ? val : "",
@@ -226,6 +230,7 @@ export class TaskPaneCustomFieldsSection {
           const select = el(
             "select",
             {
+              id: controlId,
               cls: "prood-input",
               disabled: locked,
               attrs: { "data-task-cf-input": def.id },
@@ -267,6 +272,7 @@ export class TaskPaneCustomFieldsSection {
           const select = el(
             "select",
             {
+              id: controlId,
               cls: "prood-input",
               disabled: locked,
               attrs: { "data-task-cf-input": def.id },
@@ -301,6 +307,7 @@ export class TaskPaneCustomFieldsSection {
           control = el(
             "div",
             {
+              id: controlId,
               cls: "prood-row prood-row-wrap prood-row-gap-xs",
               attrs: { "data-task-cf-input": def.id },
             },
@@ -342,6 +349,7 @@ export class TaskPaneCustomFieldsSection {
           const select = el(
             "select",
             {
+              id: controlId,
               cls: "prood-input",
               disabled: locked,
               attrs: { "data-task-cf-input": def.id },
@@ -372,7 +380,7 @@ export class TaskPaneCustomFieldsSection {
 
       controls.push(
         fieldGroup(
-          `prood-task-cf-${def.id}`,
+          controlId,
           def.required ? `${def.name} *` : def.name,
           control,
         ),

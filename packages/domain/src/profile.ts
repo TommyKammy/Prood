@@ -1,3 +1,4 @@
+import { isValidIsoTimestamp } from "./task-filter.js";
 import { isValidIanaTimezone } from "./timezone.js";
 
 export const AVATAR_COLORS = [
@@ -140,7 +141,12 @@ export function validateOutOfOfficeWindow(
   if (!hasStart || !hasEnd) {
     return { ok: false };
   }
-  if (typeof startsAtRaw !== "string" || typeof endsAtRaw !== "string") {
+  if (
+    typeof startsAtRaw !== "string" ||
+    typeof endsAtRaw !== "string" ||
+    !isValidIsoTimestamp(startsAtRaw) ||
+    !isValidIsoTimestamp(endsAtRaw)
+  ) {
     return { ok: false };
   }
   const startsMs = Date.parse(startsAtRaw);

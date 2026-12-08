@@ -456,6 +456,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
       "section",
       { cls: "prood-settings-stack", attrs: { "aria-label": t("nav.settings") } },
       wsSection,
+      profileOooSection,
       delegationsSection,
       projSection,
       templatesSection,
@@ -914,7 +915,10 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
     project: opts.project,
     ...(opts.userId ? { userId: opts.userId } : {}),
     i18n: opts.i18n,
-    canManage,
+    canManage:
+      canManage &&
+      opts.project.archivedAt == null &&
+      opts.project.deletedAt == null,
     onChanged: opts.onCustomFieldsChanged,
   });
 

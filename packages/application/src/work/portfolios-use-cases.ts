@@ -1448,7 +1448,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
               repos,
               params.actor,
               wsCtx.workspaceId,
-              { includeArchived: true },
+              { includeArchived: false },
             ),
           ]);
           for (const link of links) {
@@ -1487,6 +1487,13 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         const userById = await repos.users.findByIds(
           memberships.map((m) => m.userId),
         );
+        const activeMemberIds = new Set<UserId>();
+        for (const m of memberships) {
+          const u = userById.get(m.userId);
+          if (u && u.disabledAt === null) {
+            activeMemberIds.add(m.userId);
+          }
+        }
 
         type UserAcc = {
           totalTasks: number;
@@ -1515,7 +1522,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
           totalOpenTasks += row.isCompleted ? 0 : row.taskCount;
           totalCompletedTasks += row.isCompleted ? row.taskCount : 0;
 
-          if (row.assigneeId === null) {
+          if (row.assigneeId === null || !activeMemberIds.has(row.assigneeId)) {
             unassignedTotalTasks += row.taskCount;
             if (!row.isCompleted) {
               unassignedOpenTasks += row.taskCount;

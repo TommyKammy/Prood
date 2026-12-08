@@ -199,10 +199,14 @@ export async function postOtlpJson(input: {
       body: JSON.stringify(input.payload),
       ...(signal ? { signal } : {}),
     });
-    if (!response.ok) {
-      return { ok: false, error: `http_${response.status}` };
+    try {
+      if (!response.ok) {
+        return { ok: false, error: `http_${response.status}` };
+      }
+      return { ok: true };
+    } finally {
+      await response.body?.cancel?.().catch(() => undefined);
     }
-    return { ok: true };
   } catch (error) {
     const msg = error instanceof Error ? error.name || error.message : "export_failed";
     return { ok: false, error: msg.slice(0, 120) };

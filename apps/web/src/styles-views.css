@@ -3893,7 +3893,7 @@ dialog.prood-shortcuts-dialog::backdrop {
 }
 
 .prood-dev-flow-similar-box {
-  background: var(--prood-bg-subtle);
+  background: var(--prood-surface-subtle);
   border: 1px solid var(--prood-border);
   border-radius: 0.5rem;
   padding: 0.65rem 0.75rem;
@@ -3908,7 +3908,7 @@ dialog.prood-shortcuts-dialog::backdrop {
   height: 0.45rem;
   border: 0;
   border-radius: 999px;
-  background: var(--prood-bg-subtle);
+  background: var(--prood-surface-subtle);
   accent-color: var(--prood-accent);
   overflow: hidden;
 }
@@ -3919,7 +3919,7 @@ dialog.prood-shortcuts-dialog::backdrop {
   justify-content: space-between;
   gap: 0.5rem;
   padding: 0.35rem 0;
-  border-bottom: 1px solid var(--prood-border-subtle);
+  border-bottom: 1px solid var(--prood-border);
 }
 
 .prood-gh-link-row:last-child {
@@ -3958,7 +3958,7 @@ dialog.prood-shortcuts-dialog::backdrop {
 }
 
 .prood-avatar-swatch.is-selected {
-  border-color: var(--prood-text);
+  border-color: var(--prood-fg);
   box-shadow: 0 0 0 2px var(--prood-surface);
 }
 
@@ -3974,7 +3974,7 @@ dialog.prood-shortcuts-dialog::backdrop {
 .prood-ooo-subsection {
   margin-top: 1.25rem;
   padding-top: 1rem;
-  border-top: 1px solid var(--prood-border-subtle);
+  border-top: 1px solid var(--prood-border);
 }
 
 .prood-ooo-header-row {

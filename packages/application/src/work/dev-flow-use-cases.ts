@@ -97,6 +97,7 @@ import {
   fail,
   isPlainObject,
   MAX_START_LOCK_RETRIES,
+  RebalanceRequiredRetryError,
   RollbackWorkResultError,
   runWorkTx,
   StartLockOrderRetryError,
@@ -242,6 +243,7 @@ export function createDevFlowUseCases(
     deps,
     trackedUow,
     appendOutbox,
+    rebalanceSiblingsInOwnTx,
     collectSameProjectDescendantsInTx,
     propagateSectionToLockedSameProjectDescendantsInTx,
     evaluateProjectAuthz,
@@ -1236,7 +1238,8 @@ export function createDevFlowUseCases(
         }
       }
 
-      for (let attempt = 0; attempt < MAX_START_LOCK_RETRIES; attempt += 1) {
+      let didRebalance = false;
+      for (let attempt = 0; attempt < MAX_START_LOCK_RETRIES + 2; attempt += 1) {
         try {
           return await trackedUow.run(async (repos) => {
             const writable =
@@ -1576,6 +1579,36 @@ export function createDevFlowUseCases(
               return fail(404, "NOT_FOUND", "error.notFound");
             }
 
+            if (input.decision === "merge" && nextMergedInto) {
+              const repointed =
+                (await repos.tasks.repointTriageMergedInto?.(
+                  updated.id,
+                  nextMergedInto,
+                  nowIso,
+                )) ?? [];
+              for (const item of repointed) {
+                const effProjectId = item.projectId ?? project.id;
+                await appendOutbox(repos, {
+                  workspaceId: project.workspaceId,
+                  projectId: effProjectId,
+                  eventType: "task.updated",
+                  action: "task.triage.update",
+                  outcome: "succeeded",
+                  actor,
+                  targetType: "task",
+                  targetId: item.id,
+                  reasonCode: null,
+                  payload: {
+                    taskId: item.id,
+                    taskVersion: item.version,
+                    projectId: effProjectId,
+                    source: "triage",
+                    changes: { triageMergedIntoTaskId: nextMergedInto },
+                  },
+                });
+              }
+            }
+
             if (
               input.sectionId !== undefined &&
               updated.sectionId !== existing.sectionId
@@ -1620,6 +1653,7 @@ export function createDevFlowUseCases(
                 project,
                 updated,
                 nextCompletedAt ?? nowIso,
+                didRebalance,
               );
             }
 
@@ -1702,6 +1736,11 @@ export function createDevFlowUseCases(
           });
         } catch (err) {
           if (err instanceof StartLockOrderRetryError) {
+            continue;
+          }
+          if (err instanceof RebalanceRequiredRetryError) {
+            didRebalance = true;
+            await rebalanceSiblingsInOwnTx(err.projectId, err.parentTaskId);
             continue;
           }
           throw err;
@@ -2465,7 +2504,12 @@ export function createDevFlowUseCases(
         clientId: `github-webhook:${preloaded.webhook.id}`,
       };
 
-      return runWorkTx<GithubWebhookReceiveResponse>(trackedUow, async (repos) => {
+      let didRebalance = false;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          return await runWorkTx<GithubWebhookReceiveResponse>(
+            trackedUow,
+            async (repos) => {
         // Strict lock order: `projects` BEFORE `project_github_webhooks`
         // (matches upsert/deleteProjectGithubWebhook and deleteProjectStatus).
         const project = await repos.projects.findByIdForUpdate(
@@ -2686,14 +2730,12 @@ export function createDevFlowUseCases(
           allowedPrefixes.add(namespace.currentPrefix);
         }
 
-        const candidates = extractIssueKeyCandidates([
-          ghTitle,
-          ghBody,
-          branchName,
-        ]);
+        const candidates = extractIssueKeyCandidates(
+          [ghTitle, branchName, ghBody],
+          { allowedPrefixes },
+        );
         const matchedIdSet = new Set<TaskPublicId>();
         for (const cand of candidates) {
-          if (!allowedPrefixes.has(cand.prefix)) continue;
           const resolvedTaskId =
             await repos.issueKeys.findTaskIdByWorkspaceKey(
               project.workspaceId,
@@ -2720,6 +2762,19 @@ export function createDevFlowUseCases(
             matchedIdSet.add(lid);
             if (matchedIdSet.size >= MAX_GITHUB_WEBHOOK_MATCHED_TASKS) {
               break;
+            }
+          }
+        }
+
+        if (matchedIdSet.size > 0) {
+          const preLocked = await repos.tasks.findByIds(Array.from(matchedIdSet));
+          for (const t of preLocked) {
+            if (
+              t.triageState === "merged" &&
+              t.triageMergedIntoTaskId !== null &&
+              matchedIdSet.size < MAX_GITHUB_WEBHOOK_MATCHED_TASKS
+            ) {
+              matchedIdSet.add(t.triageMergedIntoTaskId);
             }
           }
         }
@@ -2789,7 +2844,7 @@ export function createDevFlowUseCases(
             updatedAt: nowIso,
           });
 
-          if (!targetStatus) {
+          if (!targetStatus || task.triageState === "merged") {
             continue;
           }
           const currentCategory = task.statusId
@@ -2836,7 +2891,7 @@ export function createDevFlowUseCases(
               project,
               updatedTask,
               updatedTask.completedAt ?? nowIso,
-              false,
+              didRebalance,
               undefined,
               { bypassWriteAuthz: true },
             );
@@ -2962,20 +3017,30 @@ export function createDevFlowUseCases(
           },
         });
 
-        return {
-          ok: true,
-          data: {
-            contractVersion: CONTRACT_VERSION,
-            ok: true,
-            deliveryId: insertedDelivery.deliveryId,
-            outcome: "processed",
-            replayed: false,
-            matchedTaskIds,
-            transitionedTaskIds,
-            createdTaskId,
-          },
-        };
-      });
+            return {
+              ok: true,
+              data: {
+                contractVersion: CONTRACT_VERSION,
+                ok: true,
+                deliveryId: insertedDelivery.deliveryId,
+                outcome: "processed",
+                replayed: false,
+                matchedTaskIds,
+                transitionedTaskIds,
+                createdTaskId,
+              },
+            };
+          });
+        } catch (err) {
+          if (err instanceof RebalanceRequiredRetryError) {
+            didRebalance = true;
+            await rebalanceSiblingsInOwnTx(err.projectId, err.parentTaskId);
+            continue;
+          }
+          throw err;
+        }
+      }
+      return fail(409, "CONFLICT", "error.conflict");
     },
   };
 }

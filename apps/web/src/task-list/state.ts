@@ -101,6 +101,8 @@ export interface ListViewLocalState {
   titleDrafts: Map<TaskPublicId, string>;
   sectionRenameDrafts: Map<SectionId, string>;
   addSectionDraft: string;
+  createCustomFieldDrafts: Map<string, CustomFieldValue>;
+  pendingCreateSubmit: boolean;
   csvBusy: boolean;
   csvNotice: string;
   csvError: string;
@@ -185,6 +187,8 @@ export function getListState(
       titleDrafts: new Map(),
       sectionRenameDrafts: new Map(),
       addSectionDraft: "",
+      createCustomFieldDrafts: new Map(),
+      pendingCreateSubmit: false,
       csvBusy: false,
       csvNotice: "",
       csvError: "",
@@ -228,6 +232,8 @@ export function getListState(
     activeListState.deletingSectionId = null;
     activeListState.deleteFallbackSectionId = "";
     activeListState.addSectionOpen = false;
+    activeListState.createCustomFieldDrafts.clear();
+    activeListState.pendingCreateSubmit = false;
     activeListState.bulkConfirmDelete = false;
     activeListState.errorText = "";
     activeListState.subtaskDrafts.clear();

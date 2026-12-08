@@ -330,6 +330,7 @@ export function renderFilterBar(
       cls: "prood-input prood-input-compact",
       attrs: {
         "data-filter-cf-value": true,
+        "aria-label": t("filter.customFieldValuePlaceholder"),
         placeholder: t("filter.customFieldValuePlaceholder"),
       },
     });

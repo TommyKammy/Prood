@@ -1050,6 +1050,30 @@ export function createDevFlowRepositories(ctx: KyselyRepoContext): {
       );
       return rows.map((r) => r.task_id as TaskPublicId);
     },
+
+    async updateTaskGithubLinksProject(
+      taskIds: readonly TaskPublicId[],
+      projectId: ProjectId,
+      updatedAt: string,
+    ): Promise<void> {
+      const uniqueIds = Array.from(new Set(taskIds));
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        await runQuery(
+          () =>
+            executor
+              .updateTable("task_github_links")
+              .set({
+                project_id: projectId,
+                updated_at: updatedAt,
+              })
+              .where("task_id", "in", chunk)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+      }
+    },
   };
 
   return { devFlow };

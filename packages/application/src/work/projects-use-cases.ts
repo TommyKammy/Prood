@@ -204,6 +204,7 @@ function remapClonedViewTabFilters(
       delete next.createdBy;
     }
   }
+  delete next.cf;
   return next;
 }
 

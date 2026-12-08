@@ -92,6 +92,64 @@ export function toCustomFieldDefinitionDto(
   };
 }
 
+export async function collectCarryOverCustomFieldsInTx(
+  repos: TransactionRepositories,
+  input: {
+    readonly workspaceId: WorkspaceId;
+    readonly projectId: ProjectId;
+    readonly sourceTaskId: TaskPublicId;
+  },
+): Promise<Record<string, CustomFieldValue>> {
+  const [hydratedCustomFields, activeDefs] = await Promise.all([
+    hydrateTasksCustomFieldsInTx(repos, [
+      { id: input.sourceTaskId, effectiveProjectId: input.projectId },
+    ]),
+    repos.customFields.listDefinitionsByProject(input.projectId, {
+      includeDeleted: false,
+    }),
+  ]);
+  const sourceCustomFields = hydratedCustomFields.get(input.sourceTaskId) ?? {};
+  const carriedCustomFields: Record<string, CustomFieldValue> = {};
+  for (const def of activeDefs) {
+    const val = sourceCustomFields[def.id];
+    if (val === undefined || val === null) continue;
+    if (def.fieldType === "single_select") {
+      if (
+        typeof val === "string" &&
+        def.options.some((o) => o.id === val && !o.archived)
+      ) {
+        carriedCustomFields[def.id] = val;
+      }
+    } else if (def.fieldType === "multi_select") {
+      if (Array.isArray(val)) {
+        const activeIds = new Set<string>(
+          def.options.filter((o) => !o.archived).map((o) => o.id),
+        );
+        const kept = val.filter((id) => activeIds.has(id));
+        if (kept.length > 0) {
+          carriedCustomFields[def.id] = kept;
+        }
+      }
+    } else if (def.fieldType === "user") {
+      if (typeof val === "string") {
+        const userRecord = await repos.users.findById(val as UserId);
+        if (userRecord && userRecord.disabledAt === null) {
+          const member = await repos.memberships.findByWorkspaceAndUser(
+            input.workspaceId,
+            userRecord.id,
+          );
+          if (member) {
+            carriedCustomFields[def.id] = val as UserId;
+          }
+        }
+      }
+    } else {
+      carriedCustomFields[def.id] = val;
+    }
+  }
+  return carriedCustomFields;
+}
+
 /**
  * Validates and persists custom field values for a task within an open transaction.
  * Rejects unknown/deleted/other-project fields and cross-workspace users.
@@ -505,7 +563,11 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
         const optResult = validateCustomFieldOptions(params.input.options, () =>
           deps.idGenerator.next("cfo"),
         );
-        if (!optResult.ok) {
+        if (
+          !optResult.ok ||
+          optResult.options.some((o) => o.archived) ||
+          (required && !optResult.options.some((o) => !o.archived))
+        ) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
         options = optResult.options;
@@ -758,6 +820,17 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
           removedOptionIds = existing.options
             .map((o) => o.id)
             .filter((id) => !nextOptionIds.has(id));
+        }
+
+        const effectiveRequired = requiredPatch ?? existing.required;
+        const effectiveOptions = optionsPatch ?? existing.options;
+        if (
+          effectiveRequired &&
+          (existing.fieldType === "single_select" ||
+            existing.fieldType === "multi_select") &&
+          !effectiveOptions.some((o) => !o.archived)
+        ) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
         }
 
         const nowIso = deps.clock.now().toISOString();

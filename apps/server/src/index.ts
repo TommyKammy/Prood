@@ -1374,6 +1374,11 @@ export async function startNodeServer(): Promise<void> {
     | ReturnType<typeof createSmtpEmailTransportFromEnv>
     | undefined;
 
+  let realtimeShutdown!: AbortController;
+  let embeddedWorker: ReturnType<typeof createProodWorker> | undefined;
+  let telemetry: TelemetryPort | undefined;
+  let server!: ReturnType<typeof serve>;
+
   // Any failure between opening DB/realtime resources and `serve()` must release
   // them; otherwise a bad migration, guard, or optional integration variable
   // leaks a DB pool, LISTEN connection, and MCP transport until the process exits.
@@ -1384,16 +1389,14 @@ export async function startNodeServer(): Promise<void> {
     if (mcpHandler?.close) {
       await mcpHandler.close().catch(() => undefined);
     }
+    if (telemetry?.shutdown) {
+      await telemetry.shutdown().catch(() => undefined);
+    }
     if (postgresRealtimeListener) {
       await postgresRealtimeListener.close().catch(() => undefined);
     }
     await db.close().catch(() => undefined);
   };
-
-  let realtimeShutdown!: AbortController;
-  let embeddedWorker: ReturnType<typeof createProodWorker> | undefined;
-  let telemetry: TelemetryPort | undefined;
-  let server!: ReturnType<typeof serve>;
 
   try {
     await db.migrate();

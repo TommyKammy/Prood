@@ -6,6 +6,7 @@ import {
 } from "@prood/domain";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
+import { captureFocusState, restoreFocusState } from "./realtime.js";
 import {
   createCustomField,
   deleteCustomField,
@@ -48,6 +49,9 @@ export function renderCustomFieldsSettingsSection(
   let fields: CustomFieldDefinitionDto[] = [];
   let loaded = false;
   let busy = false;
+  let loadSeq = 0;
+  let isComposing = false;
+  let pendingRenderAfterCompose = false;
   let errorText = "";
   let noticeText = "";
   const draftKey = `${project.workspaceId}:${project.id}:${opts.userId ?? ""}`;
@@ -59,6 +63,17 @@ export function renderCustomFieldsSettingsSection(
   let typeDraft: CustomFieldType = initialDraft?.type ?? "text";
   let optionsDraft = initialDraft?.options ?? "";
   let requiredDraft = initialDraft?.required ?? false;
+
+  container.addEventListener("compositionstart", () => {
+    isComposing = true;
+  });
+  container.addEventListener("compositionend", () => {
+    isComposing = false;
+    if (pendingRenderAfterCompose) {
+      pendingRenderAfterCompose = false;
+      paint();
+    }
+  });
 
   const syncDraft = () => {
     if (!canManage) return;
@@ -83,6 +98,12 @@ export function renderCustomFieldsSettingsSection(
     if (typeof document === "undefined") {
       return;
     }
+    if (isComposing) {
+      pendingRenderAfterCompose = true;
+      return;
+    }
+    pendingRenderAfterCompose = false;
+    const savedFocus = captureFocusState(container);
     const active = fields
       .filter((f) => f.deletedAt === null)
       .sort((a, b) => a.position - b.position);
@@ -255,6 +276,7 @@ export function renderCustomFieldsSettingsSection(
 
     if (canManage) {
       const nameInput = el("input", {
+        id: "prood-cf-name",
         type: "text",
         cls: "prood-input",
         val: nameDraft,
@@ -270,6 +292,7 @@ export function renderCustomFieldsSettingsSection(
       const typeSelect = el(
         "select",
         {
+          id: "prood-cf-type",
           cls: "prood-input",
           disabled: busy,
           attrs: { "data-cf-type": true },
@@ -292,6 +315,7 @@ export function renderCustomFieldsSettingsSection(
       const needsOptions =
         typeDraft === "single_select" || typeDraft === "multi_select";
       const optionsInput = el("input", {
+        id: "prood-cf-options",
         type: "text",
         cls: "prood-input",
         val: optionsDraft,
@@ -446,11 +470,13 @@ export function renderCustomFieldsSettingsSection(
     container.replaceChildren(
       ...nodes.filter((n): n is Node => n !== null && n !== undefined),
     );
+    restoreFocusState(container, savedFocus);
   };
 
   async function reload(): Promise<void> {
+    const seq = ++loadSeq;
     const res = await listCustomFields(project.id, true);
-    if (typeof document === "undefined") {
+    if (typeof document === "undefined" || seq !== loadSeq) {
       return;
     }
     loaded = true;

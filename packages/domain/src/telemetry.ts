@@ -29,6 +29,10 @@ export const METRIC_ATTRIBUTE_ALLOWLIST = new Set<string>([
   "prood.audit.unsampled",
 ]);
 
+const EXPLICITLY_REDACTED_TELEMETRY_KEYS = new Set<string>([
+  "exception.message_redacted",
+]);
+
 const SENSITIVE_KEY_TOKENS = [
   "password",
   "secret",
@@ -55,12 +59,16 @@ const SENSITIVE_KEY_TOKENS = [
 ];
 
 const PROOD_ID_SEGMENT_PATTERN = /^[a-z]{2,5}_[A-Za-z0-9_-]{6,}$/;
+const ISSUE_KEY_SEGMENT_PATTERN = /^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,8}$/i;
 const UUID_SEGMENT_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HEX_SEGMENT_PATTERN = /^[0-9a-f]{16,}$/i;
 const NUMERIC_SEGMENT_PATTERN = /^\d+$/;
 
 const BEARER_VALUE_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
+const BASIC_VALUE_PATTERN = /\bBasic\s+[A-Za-z0-9._~+/=-]+/gi;
+const GITHUB_TOKEN_PATTERN =
+  /\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g;
 const WHSEC_PATTERN = /\bwhsec_[A-Za-z0-9_-]{8,}\b/g;
 const SK_KEY_PATTERN = /\bsk-[A-Za-z0-9_-]{10,}\b/g;
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]+)?\b/g;
@@ -156,6 +164,7 @@ export function normalizeHttpRouteTemplate(rawPath: string): string {
   const normalizedSegments = segments.map((seg) => {
     if (
       PROOD_ID_SEGMENT_PATTERN.test(seg) ||
+      ISSUE_KEY_SEGMENT_PATTERN.test(seg) ||
       UUID_SEGMENT_PATTERN.test(seg) ||
       HEX_SEGMENT_PATTERN.test(seg) ||
       NUMERIC_SEGMENT_PATTERN.test(seg)
@@ -185,6 +194,9 @@ export function isSensitiveTelemetryAttributeKey(key: string): boolean {
   if (!lower) {
     return true;
   }
+  if (EXPLICITLY_REDACTED_TELEMETRY_KEYS.has(lower)) {
+    return false;
+  }
   for (const token of SENSITIVE_KEY_TOKENS) {
     if (lower.includes(token)) {
       return true;
@@ -196,6 +208,8 @@ export function isSensitiveTelemetryAttributeKey(key: string): boolean {
 export function redactTelemetryString(value: string): string {
   let redacted = value
     .replace(BEARER_VALUE_PATTERN, "Bearer [REDACTED]")
+    .replace(BASIC_VALUE_PATTERN, "Basic [REDACTED]")
+    .replace(GITHUB_TOKEN_PATTERN, "[REDACTED_TOKEN]")
     .replace(JWT_PATTERN, "[REDACTED_JWT]")
     .replace(WHSEC_PATTERN, "[REDACTED_SECRET]")
     .replace(SK_KEY_PATTERN, "[REDACTED_KEY]")

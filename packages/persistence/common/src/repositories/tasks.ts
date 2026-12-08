@@ -936,6 +936,74 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
       }
     },
 
+    async repointTriageMergedInto(
+      fromTargetId: TaskPublicId,
+      toTargetId: TaskPublicId,
+      updatedAt: string,
+    ): Promise<Array<{ id: TaskPublicId; version: number; projectId: ProjectId | null }>> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .updateTable("tasks")
+            .set({
+              triage_merged_into_task_id: toTargetId,
+              updated_at: updatedAt,
+              version: sql<number>`version + 1`,
+            })
+            .where("triage_merged_into_task_id", "=", fromTargetId)
+            .where("deleted_at", "is", null)
+            .returning(["id", "version", "project_id"])
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map((row) => ({
+        id: row.id as TaskPublicId,
+        version: Number(row.version),
+        projectId: (row.project_id as ProjectId | null) ?? null,
+      }));
+    },
+
+    async clearIncomingTriageMerges(
+      targetTaskIds: readonly TaskPublicId[],
+      updatedAt: string,
+    ): Promise<Array<{ id: TaskPublicId; version: number; projectId: ProjectId | null }>> {
+      const uniqueIds = Array.from(new Set(targetTaskIds));
+      const updatedRows: Array<{
+        id: TaskPublicId;
+        version: number;
+        projectId: ProjectId | null;
+      }> = [];
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .updateTable("tasks")
+              .set({
+                triage_state: "none",
+                triage_merged_into_task_id: null,
+                updated_at: updatedAt,
+                version: sql<number>`version + 1`,
+              })
+              .where("triage_merged_into_task_id", "in", chunk)
+              .where("deleted_at", "is", null)
+              .returning(["id", "version", "project_id"])
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          updatedRows.push({
+            id: row.id as TaskPublicId,
+            version: Number(row.version),
+            projectId: (row.project_id as ProjectId | null) ?? null,
+          });
+        }
+      }
+      return updatedRows;
+    },
+
     async clearSectionIds(
       taskIds: readonly TaskPublicId[],
       updatedAt: string,

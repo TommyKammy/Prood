@@ -1,6 +1,5 @@
 import {
   CONTRACT_VERSION,
-  type CustomFieldValueDto,
   type DeleteTaskRecurrenceResponse,
   type TaskDto,
   type TaskRecurrenceDto,
@@ -26,11 +25,11 @@ import type {
   TransactionRepositories,
 } from "../persistence.js";
 import {
-  hydrateTasksCustomFieldsInTx,
   MAX_PARENT_HOPS,
   resolveActorProjectRole,
   resolveTaskEffectiveProject,
 } from "../work-helpers.js";
+import { collectCarryOverCustomFieldsInTx } from "./custom-fields-use-cases.js";
 import {
   fail,
   isPlainObject,
@@ -224,53 +223,14 @@ export function createRecurrenceUseCases(
         }
       }
 
-      const [hydratedCustomFields, activeDefs] = await Promise.all([
-        hydrateTasksCustomFieldsInTx(repos, [
-          { id: completedTask.id, effectiveProjectId: project.id },
-        ]),
-        repos.customFields.listDefinitionsByProject(project.id, {
-          includeDeleted: false,
-        }),
-      ]);
-      const sourceCustomFields = hydratedCustomFields.get(completedTask.id) ?? {};
-      const carriedCustomFields: Record<string, CustomFieldValueDto> = {};
-      for (const def of activeDefs) {
-        const val = sourceCustomFields[def.id];
-        if (val === undefined || val === null) continue;
-        if (def.fieldType === "single_select") {
-          if (
-            typeof val === "string" &&
-            def.options.some((o) => o.id === val && !o.archived)
-          ) {
-            carriedCustomFields[def.id] = val;
-          }
-        } else if (def.fieldType === "multi_select") {
-          if (Array.isArray(val)) {
-            const activeIds = new Set<string>(
-              def.options.filter((o) => !o.archived).map((o) => o.id),
-            );
-            const kept = val.filter((id) => activeIds.has(id));
-            if (kept.length > 0) {
-              carriedCustomFields[def.id] = kept;
-            }
-          }
-        } else if (def.fieldType === "user") {
-          if (typeof val === "string") {
-            const userRecord = await repos.users.findById(val as UserId);
-            if (userRecord && userRecord.disabledAt === null) {
-              const member = await repos.memberships.findByWorkspaceAndUser(
-                project.workspaceId,
-                userRecord.id,
-              );
-              if (member) {
-                carriedCustomFields[def.id] = val;
-              }
-            }
-          }
-        } else {
-          carriedCustomFields[def.id] = val;
-        }
-      }
+      const carriedCustomFields = await collectCarryOverCustomFieldsInTx(
+        repos,
+        {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          sourceTaskId: completedTask.id,
+        },
+      );
 
       const createdRes = await createTaskInTx(
         repos,

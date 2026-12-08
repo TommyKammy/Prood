@@ -51,6 +51,7 @@ export interface TelemetryHealthSnapshot {
   spansExported: number;
   spansDropped: number;
   metricsExported: number;
+  metricSeriesDropped?: number;
   exportErrors: number;
   lastExportError: string | null;
 }
@@ -101,6 +102,7 @@ export function createNoopTelemetryPort(
         spansExported: 0,
         spansDropped: 0,
         metricsExported: 0,
+        metricSeriesDropped: 0,
         exportErrors: 0,
         lastExportError: null,
       };

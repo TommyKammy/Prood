@@ -24,14 +24,19 @@ export function parseOtlpHeaders(
     }
     const key = part.slice(0, eqIndex).trim().toLowerCase();
     const rawValue = part.slice(eqIndex + 1).trim();
-    if (!key || !rawValue || /[\r\n]/.test(key) || /[\r\n]/.test(rawValue)) {
+    if (!key || !rawValue || /[\r\n]/.test(key)) {
       continue;
     }
+    let decodedValue: string;
     try {
-      headers[key] = decodeURIComponent(rawValue);
+      decodedValue = decodeURIComponent(rawValue);
     } catch {
-      headers[key] = rawValue;
+      decodedValue = rawValue;
     }
+    if (/[\r\n]/.test(decodedValue)) {
+      continue;
+    }
+    headers[key] = decodedValue;
   }
   return headers;
 }

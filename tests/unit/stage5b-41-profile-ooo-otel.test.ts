@@ -119,6 +119,14 @@ describe("Stage 5B PR 41 — Domain profile/OOO & OpenTelemetry telemetry", () =
     expect(
       validateOutOfOfficeWindow("2026-12-10T00:00:00Z", null).ok,
     ).toBe(false);
+    expect(
+      validateOutOfOfficeWindow("2026-02-30T10:00:00Z", "2026-03-02T10:00:00Z")
+        .ok,
+    ).toBe(false);
+    expect(
+      validateOutOfOfficeWindow("2026-12-10T10:00:00", "2026-12-12T10:00:00")
+        .ok,
+    ).toBe(false);
 
     const nowMs = Date.parse("2026-12-11T12:00:00Z");
     expect(deriveOutOfOfficeStatus(false, null, null, nowMs)).toBe("off");
@@ -172,9 +180,12 @@ describe("Stage 5B PR 41 — Domain profile/OOO & OpenTelemetry telemetry", () =
 
     expect(
       normalizeHttpRouteTemplate(
-        "/api/v1/workspaces/wks_01abcd1234567890/tasks/tsk_01abcd1234567890?tab=list",
+        "/api/v1/workspaces/wks_01abcd1234567890/tasks/ENG-42?tab=list",
       ),
     ).toBe("/api/v1/workspaces/:id/tasks/:id");
+    expect(
+      parseOtlpHeaders("X-Ok=yes,X-Injected=val%0d%0aEvil: 1,X-Blank=%0a"),
+    ).toEqual({ "x-ok": "yes" });
     expect(toHttpStatusClass(204)).toBe("2xx");
     expect(toHttpStatusClass(429)).toBe("4xx");
     expect(toHttpStatusClass(503)).toBe("5xx");
@@ -432,5 +443,97 @@ describe("Stage 5B PR 41 — Domain profile/OOO & OpenTelemetry telemetry", () =
     const hist2 = m2.find((m) => m.name === "prood.http.server.request.duration")!.histogram!.dataPoints[0]!;
     expect(hist2.startTimeUnixNano).toBe(hist1.startTimeUnixNano);
     expect(BigInt(hist2.timeUnixNano)).toBeGreaterThan(BigInt(hist1.timeUnixNano));
+  });
+
+  it("hardens OTel nanosecond precision, exception capture, sampling, flush error preservation, and shutdown drain", async () => {
+    let releaseFirstFlush!: () => void;
+    const firstFlushGate = new Promise<void>((resolve) => {
+      releaseFirstFlush = resolve;
+    });
+    let traceCalls = 0;
+    const collector = await startMockOtlpCollector();
+    const tracePayloads: Array<Record<string, unknown>> = [];
+    const customFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/v1/traces")) {
+        traceCalls += 1;
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        tracePayloads.push(body);
+        if (traceCalls === 1) {
+          await firstFlushGate;
+          return new Response("fail", { status: 503 });
+        }
+        return new Response("{}", { status: 200 });
+      }
+      return fetch(input, init);
+    };
+
+    const otel = createOtelTelemetry({
+      enabled: true,
+      serviceName: "prood-hardening-otel",
+      tracesEndpoint: `${collector.baseUrl}/v1/traces`,
+      metricsEndpoint: `${collector.baseUrl}/v1/metrics`,
+      exportIntervalMs: 60_000,
+      sampleRate: 1,
+      fetchImpl: customFetch,
+    });
+    cleanups.push(() => otel.shutdown!());
+
+    const errSpan = otel.startSpan({ name: "op.exception" });
+    errSpan.recordException(
+      new Error("Failed with Basic dXNlcjpwYXNz and ghp_abcdefghijklmnopqrstuvwxyz123456"),
+    );
+    errSpan.end("error");
+    otel.recordHttpRequest({
+      method: "POST",
+      route: "/api/v1/tasks/PRJ-42",
+      statusCode: 500,
+      durationMs: 10,
+    });
+
+    const inFlightFlush = otel.flush!();
+    const lateSpan = otel.startSpan({ name: "op.shutdown_queued" });
+    lateSpan.end("ok");
+    releaseFirstFlush();
+    await inFlightFlush;
+
+    // Metric success in same flush must NOT clear the /v1/traces http_503 error
+    expect(otel.getHealthSnapshot!().lastExportError).toBe("http_503");
+
+    // shutdown() drains spans recorded during an in-flight flush
+    await otel.shutdown!();
+    expect(tracePayloads).toHaveLength(2);
+
+    const serializedFirst = JSON.stringify(tracePayloads[0]);
+    expect(serializedFirst).toContain("exception.message_redacted");
+    expect(serializedFirst).toContain("Basic [REDACTED]");
+    expect(serializedFirst).toContain("[REDACTED_TOKEN]");
+    expect(serializedFirst).not.toContain("dXNlcjpwYXNz");
+    expect(serializedFirst).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz123456");
+
+    // BigInt unix nano exact multiple of 1_000_000n (last 6 digits always 000000)
+    const rs = tracePayloads[0]!.resourceSpans as Array<{
+      scopeSpans: Array<{ spans: Array<{ startTimeUnixNano: string; endTimeUnixNano: string }> }>;
+    }>;
+    const exportedSpan = rs[0]!.scopeSpans[0]!.spans[0]!;
+    expect(exportedSpan.startTimeUnixNano.endsWith("000000")).toBe(true);
+    expect(exportedSpan.endTimeUnixNano.endsWith("000000")).toBe(true);
+    expect(JSON.stringify(tracePayloads[1])).toContain("op.shutdown_queued");
+
+    // Untrusted traceparent cannot force sampling when sampleRate = 0 or tracesEndpoint missing
+    const otelSampleZero = createOtelTelemetry({
+      enabled: true,
+      serviceName: "prood-zero-rate",
+      tracesEndpoint: `${collector.baseUrl}/v1/traces`,
+      sampleRate: 0,
+    });
+    cleanups.push(() => otelSampleZero.shutdown!());
+    const child = otelSampleZero.startSpan({
+      name: "remote.override.blocked",
+      parentTraceparent:
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+    });
+    expect(child.sampled).toBe(false);
+    child.end("ok");
   });
 });

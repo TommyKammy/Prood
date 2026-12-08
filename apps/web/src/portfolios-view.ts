@@ -33,6 +33,7 @@ import {
 } from "@prood/domain";
 import type { ApiCallResult } from "./api.js";
 import { alertBanner, el } from "./dom.js";
+import { captureFocusState, restoreFocusState } from "./realtime.js";
 
 function loadingEl(t: I18nInstance["t"]): HTMLElement {
   return el("p", { cls: "prood-count", text: t("auth.loading") });
@@ -224,6 +225,8 @@ export class PortfoliosViewController {
   private deleteSeq = 0;
   private capacitySeq = 0;
   private destroyed = false;
+  private isComposing = false;
+  private pendingRenderAfterCompose = false;
 
   constructor(options: PortfoliosViewOptions) {
     this.i18n = options.i18n;
@@ -251,12 +254,31 @@ export class PortfoliosViewController {
       attrs: { "data-testid": "portfolios-view" },
     });
 
+    this.element.addEventListener(
+      "compositionstart",
+      () => {
+        this.isComposing = true;
+      },
+      { signal: this.listeners.signal },
+    );
+    this.element.addEventListener(
+      "compositionend",
+      () => {
+        this.isComposing = false;
+        if (this.pendingRenderAfterCompose) {
+          this.pendingRenderAfterCompose = false;
+          this.render();
+        }
+      },
+      { signal: this.listeners.signal },
+    );
+
     if (typeof window !== "undefined") {
       window.addEventListener(
         "prood:portfolios-refresh",
         () => {
           if (!this.destroyed) {
-            this.refresh();
+            this.refresh({ silent: true });
           }
         },
         { signal: this.listeners.signal },
@@ -306,11 +328,11 @@ export class PortfoliosViewController {
     }
   }
 
-  refresh(): void {
+  refresh(options?: { silent?: boolean }): void {
     if (this.destroyed) return;
-    void this.loadPortfoliosList();
+    void this.loadPortfoliosList(options);
     if (this.activeTab === "workload") {
-      void this.loadWorkload();
+      void this.loadWorkload(options);
     }
   }
 
@@ -365,10 +387,13 @@ export class PortfoliosViewController {
     return !this.destroyed && typeof document !== "undefined";
   }
 
-  private async loadPortfoliosList(): Promise<void> {
+  private async loadPortfoliosList(options?: {
+    silent?: boolean;
+  }): Promise<void> {
     const seq = ++this.listSeq;
     const workspaceId = this.workspaceId;
-    this.portfoliosLoading = this.portfolios.length === 0;
+    const silent = options?.silent === true && this.portfolios.length > 0;
+    this.portfoliosLoading = !silent && this.portfolios.length === 0;
     if (this.canRender() && this.portfoliosLoading) {
       this.render();
     }
@@ -389,6 +414,7 @@ export class PortfoliosViewController {
       return;
     }
 
+    this.errorMessage = "";
     this.portfolios = [...res.data.portfolios];
     const selectedStillExists =
       this.selectedPortfolioId !== null &&
@@ -411,13 +437,15 @@ export class PortfoliosViewController {
 
     this.render();
     if (this.activeTab === "portfolios" && this.selectedPortfolioId) {
-      void this.loadSelectedRollup();
+      void this.loadSelectedRollup(options);
     } else if (this.activeTab === "workload" && clearedWorkloadFilter) {
-      void this.loadWorkload();
+      void this.loadWorkload(options);
     }
   }
 
-  private async loadSelectedRollup(): Promise<void> {
+  private async loadSelectedRollup(options?: {
+    silent?: boolean;
+  }): Promise<void> {
     const portfolioId = this.selectedPortfolioId;
     if (!portfolioId) {
       this.rollupSeq += 1;
@@ -429,8 +457,11 @@ export class PortfoliosViewController {
 
     const seq = ++this.rollupSeq;
     const workspaceId = this.workspaceId;
-    this.rollupLoading = true;
-    if (this.canRender()) this.render();
+    const silent = options?.silent === true && this.rollup !== null;
+    if (!silent) {
+      this.rollupLoading = true;
+      if (this.canRender()) this.render();
+    }
 
     const res = await this.api.getPortfolioRollup(workspaceId, portfolioId, {
       includeSubtasks: this.includeSubtasks,
@@ -452,6 +483,7 @@ export class PortfoliosViewController {
       return;
     }
 
+    this.errorMessage = "";
     this.rollup = res.data;
     const updatedIdx = this.portfolios.findIndex(
       (item) => item.id === res.data.portfolio.id,
@@ -462,14 +494,17 @@ export class PortfoliosViewController {
     this.render();
   }
 
-  private async loadWorkload(): Promise<void> {
+  private async loadWorkload(options?: { silent?: boolean }): Promise<void> {
     const seq = ++this.workloadSeq;
     const workspaceId = this.workspaceId;
     const filterPortfolioId = this.workloadPortfolioFilter || undefined;
     const includeSubtasks = this.includeSubtasks;
 
-    this.workloadLoading = true;
-    if (this.canRender()) this.render();
+    const silent = options?.silent === true && this.workload !== null;
+    if (!silent) {
+      this.workloadLoading = true;
+      if (this.canRender()) this.render();
+    }
 
     const res = await this.api.getWorkspaceWorkload(workspaceId, {
       ...(filterPortfolioId ? { portfolioId: filterPortfolioId } : {}),
@@ -490,6 +525,7 @@ export class PortfoliosViewController {
       return;
     }
 
+    this.errorMessage = "";
     this.workload = res.data;
     this.render();
   }
@@ -1626,6 +1662,12 @@ export class PortfoliosViewController {
 
   private render(): void {
     if (!this.canRender()) return;
+    if (this.isComposing) {
+      this.pendingRenderAfterCompose = true;
+      return;
+    }
+    this.pendingRenderAfterCompose = false;
+    const savedFocus = captureFocusState(this.element);
     const t = (key: MessageKey) => this.i18n.t(key);
     const readOnly = isViewerRole(this.workspaceRole);
 
@@ -1701,6 +1743,7 @@ export class PortfoliosViewController {
         : this.renderWorkloadTab();
 
     this.element.replaceChildren(header, ...(feedback ? [feedback] : []), body);
+    restoreFocusState(this.element, savedFocus);
   }
 }
 

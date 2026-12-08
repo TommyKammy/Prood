@@ -264,7 +264,7 @@ export type GithubLinkState = (typeof GITHUB_LINK_STATES)[number];
 const GITHUB_REPO_PATTERN =
   /^[a-z0-9._-]{1,100}\/[a-z0-9._-]{1,100}$/;
 const GLOBAL_ISSUE_KEY_PATTERN =
-  /\b([A-Za-z][A-Za-z0-9]{1,9})-([1-9][0-9]{0,8})\b/g;
+  /(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,9})-([1-9][0-9]{0,8})(?![A-Za-z0-9])/g;
 
 export function normalizeGithubRepository(input: unknown): string | null {
   if (typeof input !== "string") {
@@ -306,7 +306,9 @@ export function isSafeHttpsUrl(input: unknown): input is string {
 
 export function extractIssueKeyCandidates(
   texts: readonly (string | null | undefined)[],
+  options?: { readonly allowedPrefixes?: ReadonlySet<string> },
 ): Array<{ prefix: string; number: number; raw: string }> {
+  const allowedPrefixes = options?.allowedPrefixes;
   const seen = new Set<string>();
   const results: Array<{ prefix: string; number: number; raw: string }> = [];
   for (const text of texts) {
@@ -317,6 +319,9 @@ export function extractIssueKeyCandidates(
     let match: RegExpExecArray | null;
     while ((match = GLOBAL_ISSUE_KEY_PATTERN.exec(text)) !== null) {
       const prefix = match[1]!.toUpperCase();
+      if (allowedPrefixes && !allowedPrefixes.has(prefix)) {
+        continue;
+      }
       const num = Number(match[2]);
       if (!Number.isSafeInteger(num) || num <= 0) {
         continue;

@@ -57,6 +57,7 @@ function formatTaskCustomFieldBadgeValue(
   def: CustomFieldDefinitionDto,
   val: unknown,
   t: I18nInstance["t"],
+  members?: readonly ProjectMemberDto[],
 ): string {
   if (def.fieldType === "boolean") {
     return val ? t("taskPane.customFields.boolTrue") : t("taskPane.customFields.boolFalse");
@@ -68,6 +69,10 @@ function formatTaskCustomFieldBadgeValue(
     return val
       .map((optId) => def.options.find((o) => o.id === optId)?.label ?? String(optId))
       .join(", ");
+  }
+  if (def.fieldType === "user" && typeof val === "string") {
+    const member = members?.find((m) => m.userId === val);
+    return member?.displayName ?? val;
   }
   return String(val);
 }
@@ -352,19 +357,41 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     const requiredDefs = (opts.customFields ?? []).filter(
       (f) => f.deletedAt === null && f.required,
     );
+    if (state.pendingCreateSubmit && !opts.creating) {
+      if (!opts.createError) {
+        state.createCustomFieldDrafts.clear();
+      }
+      state.pendingCreateSubmit = false;
+    }
+    const activeReqIds = new Set(requiredDefs.map((d) => d.id));
+    for (const draftKey of Array.from(state.createCustomFieldDrafts.keys())) {
+      if (!activeReqIds.has(draftKey as CustomFieldDefinitionDto["id"])) {
+        state.createCustomFieldDrafts.delete(draftKey);
+      }
+    }
     const requiredFieldGetters: Array<() => [string, CustomFieldValue | null]> =
       [];
     const requiredFieldNodes: HTMLElement[] = [];
     for (const def of requiredDefs) {
+      const controlId = `prood-new-task-cf-${def.id}`;
+      const existingDraft = state.createCustomFieldDrafts.get(def.id);
       let getValue: () => CustomFieldValue | null = () => null;
       let control: HTMLElement;
       switch (def.fieldType) {
         case "text": {
           const inp = el("input", {
+            id: controlId,
             type: "text",
             cls: "prood-input prood-input-compact",
+            val: typeof existingDraft === "string" ? existingDraft : "",
             required: true,
             attrs: { "data-create-cf-input": def.id },
+            on: {
+              input: () => {
+                if (inp.value === "") state.createCustomFieldDrafts.delete(def.id);
+                else state.createCustomFieldDrafts.set(def.id, inp.value);
+              },
+            },
           });
           getValue = () => (inp.value === "" ? null : inp.value);
           control = inp;
@@ -372,10 +399,23 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         }
         case "number": {
           const inp = el("input", {
+            id: controlId,
             type: "number",
             cls: "prood-input prood-input-compact",
+            val: typeof existingDraft === "number" ? String(existingDraft) : "",
             required: true,
             attrs: { step: "any", "data-create-cf-input": def.id },
+            on: {
+              input: () => {
+                if (inp.value.trim() === "") {
+                  state.createCustomFieldDrafts.delete(def.id);
+                } else {
+                  const n = Number(inp.value);
+                  if (Number.isFinite(n)) state.createCustomFieldDrafts.set(def.id, n);
+                  else state.createCustomFieldDrafts.delete(def.id);
+                }
+              },
+            },
           });
           getValue = () => {
             if (inp.value.trim() === "") return null;
@@ -387,27 +427,50 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         }
         case "date": {
           const inp = el("input", {
+            id: controlId,
             type: "date",
             cls: "prood-input prood-input-compact",
+            val: typeof existingDraft === "string" ? existingDraft : "",
             required: true,
             attrs: { "data-create-cf-input": def.id },
+            on: {
+              change: () => {
+                if (inp.value === "") state.createCustomFieldDrafts.delete(def.id);
+                else state.createCustomFieldDrafts.set(def.id, inp.value);
+              },
+            },
           });
           getValue = () => (inp.value === "" ? null : inp.value);
           control = inp;
           break;
         }
         case "boolean": {
+          const initBool =
+            existingDraft === true
+              ? "true"
+              : existingDraft === false
+                ? "false"
+                : "";
           const sel = el(
             "select",
             {
+              id: controlId,
               cls: "prood-select",
               required: true,
               attrs: { "data-create-cf-input": def.id },
+              on: {
+                change: () => {
+                  if (sel.value === "true") state.createCustomFieldDrafts.set(def.id, true);
+                  else if (sel.value === "false") state.createCustomFieldDrafts.set(def.id, false);
+                  else state.createCustomFieldDrafts.delete(def.id);
+                },
+              },
             },
-            el("option", { val: "", text: t("taskPane.customFields.unset") }),
-            el("option", { val: "true", text: t("taskPane.customFields.boolTrue") }),
-            el("option", { val: "false", text: t("taskPane.customFields.boolFalse") }),
+            el("option", { val: "", text: t("taskPane.customFields.unset"), selected: initBool === "" }),
+            el("option", { val: "true", text: t("taskPane.customFields.boolTrue"), selected: initBool === "true" }),
+            el("option", { val: "false", text: t("taskPane.customFields.boolFalse"), selected: initBool === "false" }),
           );
+          sel.value = initBool;
           getValue = () =>
             sel.value === "true" ? true : sel.value === "false" ? false : null;
           control = sel;
@@ -415,28 +478,54 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         }
         case "single_select": {
           const activeOpts = def.options.filter((o) => !o.archived);
+          const initOpt = typeof existingDraft === "string" ? existingDraft : "";
+          const validInitOpt = activeOpts.some((o) => o.id === initOpt) ? initOpt : "";
+          if (typeof existingDraft === "string" && !validInitOpt) {
+            state.createCustomFieldDrafts.delete(def.id);
+          }
           const sel = el(
             "select",
             {
+              id: controlId,
               cls: "prood-select",
               required: true,
               attrs: { "data-create-cf-input": def.id },
+              on: {
+                change: () => {
+                  if (sel.value === "") state.createCustomFieldDrafts.delete(def.id);
+                  else state.createCustomFieldDrafts.set(def.id, sel.value);
+                },
+              },
             },
-            el("option", { val: "", text: t("taskPane.customFields.unset") }),
+            el("option", { val: "", text: t("taskPane.customFields.unset"), selected: validInitOpt === "" }),
             ...activeOpts.map((opt) =>
-              el("option", { val: opt.id, text: opt.label }),
+              el("option", { val: opt.id, text: opt.label, selected: validInitOpt === opt.id }),
             ),
           );
+          sel.value = validInitOpt;
           getValue = () => (sel.value === "" ? null : sel.value);
           control = sel;
           break;
         }
         case "multi_select": {
           const activeOpts = def.options.filter((o) => !o.archived);
-          const selected = new Set<string>();
+          const activeOptIds = new Set<string>(activeOpts.map((o) => o.id));
+          const selected = new Set<string>(
+            (Array.isArray(existingDraft) ? existingDraft : []).filter((id) =>
+              activeOptIds.has(id),
+            ),
+          );
+          if (Array.isArray(existingDraft)) {
+            if (selected.size > 0) {
+              state.createCustomFieldDrafts.set(def.id, Array.from(selected));
+            } else {
+              state.createCustomFieldDrafts.delete(def.id);
+            }
+          }
           const row = el(
             "div",
             {
+              id: controlId,
               cls: "prood-row prood-row-wrap prood-row-gap-xs",
               attrs: { "data-create-cf-input": def.id },
             },
@@ -444,10 +533,16 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               const cb = el("input", {
                 type: "checkbox",
                 val: opt.id,
+                checked: selected.has(opt.id),
                 on: {
                   change: () => {
                     if (cb.checked) selected.add(opt.id);
                     else selected.delete(opt.id);
+                    if (selected.size > 0) {
+                      state.createCustomFieldDrafts.set(def.id, Array.from(selected));
+                    } else {
+                      state.createCustomFieldDrafts.delete(def.id);
+                    }
                   },
                 },
               });
@@ -469,27 +564,46 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           if (members.length === 0) {
             void loadProjectMembersCached(project.id);
           }
+          const initUser = typeof existingDraft === "string" ? existingDraft : "";
           const sel = el(
             "select",
             {
+              id: controlId,
               cls: "prood-select",
               required: true,
               attrs: { "data-create-cf-input": def.id },
+              on: {
+                change: () => {
+                  if (sel.value === "") state.createCustomFieldDrafts.delete(def.id);
+                  else state.createCustomFieldDrafts.set(def.id, sel.value);
+                },
+              },
             },
-            el("option", { val: "", text: t("taskPane.customFields.unset") }),
+            el("option", { val: "", text: t("taskPane.customFields.unset"), selected: initUser === "" }),
             ...members.map((m) =>
-              el("option", { val: m.userId, text: m.displayName }),
+              el("option", { val: m.userId, text: m.displayName, selected: initUser === m.userId }),
             ),
           );
+          if (members.some((m) => m.userId === initUser)) {
+            sel.value = initUser;
+          }
           if (members.length === 0) {
             void loadProjectMembersCached(project.id).then((loaded) => {
               if (!sel.isConnected) return;
               for (const m of loaded) {
                 if (!Array.from(sel.options).some((o) => o.value === m.userId)) {
                   sel.appendChild(
-                    el("option", { val: m.userId, text: m.displayName }),
+                    el("option", {
+                      val: m.userId,
+                      text: m.displayName,
+                      selected: m.userId === state.createCustomFieldDrafts.get(def.id),
+                    }),
                   );
                 }
+              }
+              const restored = state.createCustomFieldDrafts.get(def.id);
+              if (typeof restored === "string" && loaded.some((m) => m.userId === restored)) {
+                sel.value = restored;
               }
             });
           }
@@ -501,7 +615,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       requiredFieldGetters.push(() => [def.id, getValue()]);
       requiredFieldNodes.push(
         fieldGroup(
-          `prood-new-task-cf-${def.id}`,
+          controlId,
           `${def.name} *`,
           control,
           "prood-field",
@@ -518,6 +632,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           on: {
             submit: (e) => {
               e.preventDefault();
+              state.pendingCreateSubmit = true;
               if (requiredFieldGetters.length > 0) {
                 const cfValues: Record<string, CustomFieldValue> = {};
                 for (const getter of requiredFieldGetters) {
@@ -1050,6 +1165,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     } else {
       const cfBadges: HTMLElement[] = [];
       if (task.customFields && opts.customFields) {
+        const cfMembers = peekProjectMembersCached(project.id)?.members;
         for (const def of opts.customFields) {
           if (def.deletedAt !== null) continue;
           const cfVal = task.customFields[def.id];
@@ -1058,7 +1174,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             el("span", {
               cls: "prood-badge prood-badge-muted prood-ml-xs",
               attrs: { "data-task-cf-badge": def.id },
-              text: `${def.name}: ${formatTaskCustomFieldBadgeValue(def, cfVal, t)}`,
+              text: `${def.name}: ${formatTaskCustomFieldBadgeValue(def, cfVal, t, cfMembers)}`,
             }),
           );
         }
