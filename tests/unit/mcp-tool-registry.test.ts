@@ -14,8 +14,7 @@ import {
   MCP_WITHHELD_TOOLS,
   type KnowledgeMcpPort,
   type AttachmentMcpPort,
-} from "@prood/integration-fastmcp";
-import { createOfficialSdkMcpServer } from "../helpers/mcp-official-sdk-server.js";
+} from "@prood/integration-mcp-sdk";
 
 function createTestDeps(nowMsRef: { value: number }) {
   const tokenVerifier: McpTokenVerifier = {
@@ -237,12 +236,8 @@ describe("MCP Common Tool Registry metadata completeness (5C-01)", () => {
   });
 });
 
-describe.each([
-  { name: "fastmcp", createServer: createProodMcpServer },
-  { name: "official-sdk", createServer: createOfficialSdkMcpServer },
-])(
-  "MCP HTTP/session guard parity [$name] (5C-01)",
-  ({ createServer }) => {
+describe("MCP HTTP/session guard [@prood/integration-mcp-sdk] (5C-01b)", () => {
+  const createServer = createProodMcpServer;
     it("enforces Origin allowlist, bearer auth, early scope gates, and cross-principal isolation", async () => {
       const nowMs = { value: Date.parse("2026-12-09T00:00:00.000Z") };
       const authFailures: Array<{ path: string; reasonCode: string }> = [];
@@ -477,5 +472,4 @@ describe.each([
       }
       expect(CONTRACT_VERSION).toBeTruthy();
     });
-  },
-);
+});

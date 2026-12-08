@@ -31,7 +31,7 @@ import {
 } from "@prood/contracts";
 import { compareSortOrder, type ProjectId } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
-import { createProodMcpServer } from "@prood/integration-fastmcp";
+import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
 import { enableExampleDomainSignups } from "./v12-helpers.js";
 import {

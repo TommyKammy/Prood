@@ -29,7 +29,7 @@ import {
 import type { TaskPublicId, UserId, WorkspaceId } from "@prood/domain";
 import { createProodAccessKitEvaluator } from "@prood/integration-accesskit";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
-import { createProodMcpServer } from "@prood/integration-fastmcp";
+import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import { createOtelTelemetry } from "@prood/integration-otel";
 import {
   parseBackupKeyMaterial,

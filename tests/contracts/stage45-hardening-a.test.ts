@@ -33,7 +33,7 @@ import {
   type WorkspaceId,
 } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
-import { createProodMcpServer } from "@prood/integration-fastmcp";
+import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
 import {
   createPostgresDatabase,

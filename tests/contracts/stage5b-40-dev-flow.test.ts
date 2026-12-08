@@ -34,7 +34,7 @@ import {
   type Rule,
 } from "@prood/integration-accesskit";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
-import { createProodMcpServer } from "@prood/integration-fastmcp";
+import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import { createAiSecretCipher } from "@prood/integration-llm";
 import {
   parseBackupKeyMaterial,

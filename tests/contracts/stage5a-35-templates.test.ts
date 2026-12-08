@@ -29,7 +29,7 @@ import {
 } from "@prood/contracts";
 import type { UserId } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
-import { createProodMcpServer } from "@prood/integration-fastmcp";
+import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import {
   parseBackupKeyMaterial,
   type KyselyBackedDatabaseClient,

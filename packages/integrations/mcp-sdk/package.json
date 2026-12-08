@@ -1,5 +1,5 @@
 {
-  "name": "@prood/integration-fastmcp",
+  "name": "@prood/integration-mcp-sdk",
   "version": "0.0.1",
   "private": true,
   "type": "module",
@@ -13,10 +13,10 @@
     "build": "tsc -b"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@prood/application": "workspace:*",
     "@prood/contracts": "workspace:*",
     "@prood/domain": "workspace:*",
-    "fastmcp": "^4.30.0",
     "zod": "^4.1.13"
   }
 }

@@ -25,7 +25,7 @@ import {
   OUTBOX_SCHEMA_VERSION,
 } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
-import { createProodMcpServer } from "@prood/integration-fastmcp";
+import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import {
   isPersistenceError,
   type KyselyBackedDatabaseClient,

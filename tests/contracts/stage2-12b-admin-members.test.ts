@@ -42,7 +42,7 @@ import {
 } from "@prood/contracts";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
-import { createProodMcpServer } from "@prood/integration-fastmcp";
+import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import {
   createPostgresDatabase,
   createPostgresSchema,

@@ -1,6 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer, type Server as HttpServer } from "node:http";
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+  type Server as HttpServer,
+} from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -29,8 +34,10 @@ import { createProodAccessKitEvaluator } from "@prood/integration-accesskit";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import {
   createProodMcpServer,
+  MCP_TOOL_CATALOG,
   type ProodMcpServerDeps,
-} from "@prood/integration-fastmcp";
+} from "@prood/integration-mcp-sdk";
+import { createOtelTelemetry } from "@prood/integration-otel";
 import { createLocalFsAttachmentStorage } from "@prood/integration-storage";
 import type { KyselyBackedDatabaseClient } from "@prood/persistence-common";
 import {
@@ -44,7 +51,6 @@ import {
   createNodeAppListener,
   mountWebShellAssets,
 } from "@prood/server";
-import { createOfficialSdkMcpServer } from "../helpers/mcp-official-sdk-server.js";
 import { enableExampleDomainSignups } from "./v12-helpers.js";
 
 const targetDb: DbDriverKind =
@@ -357,92 +363,56 @@ async function startParityServer(
   return { db, baseURL, mcpResource, authzEvaluator };
 }
 
-describe(`Stage 5C PR 42 — FastMCP vs Official MCP SDK Dual-DB Parity (${targetDb})`, () => {
-  it("exposes identical 76-tool listTools() catalogs and JSON Schemas across FastMCP and Official MCP SDK", async () => {
-    const fast = await startParityServer(createProodMcpServer);
-    const official = await startParityServer(createOfficialSdkMcpServer);
+describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telemetry (${targetDb})`, () => {
+  it("exposes all 76 Tool Registry definitions via listTools() with matching metadata and JSON Schema shapes", async () => {
+    const srv = await startParityServer(createProodMcpServer);
 
-    const fastAdmin = await signUp(
-      fast.baseURL,
-      fast.db,
-      "fast@example.com",
-      "Fast Admin",
-    );
-    const offAdmin = await signUp(
-      official.baseURL,
-      official.db,
-      "official@example.com",
-      "Official Admin",
+    const admin = await signUp(
+      srv.baseURL,
+      srv.db,
+      "catalog@example.com",
+      "Catalog Admin",
     );
 
-    const [fastTok, offTok] = await Promise.all([
-      issueOAuthAccessToken({
-        baseURL: fast.baseURL,
-        cookieJar: fastAdmin.jar,
-        scope: `${MCP_REQUIRED_WHOAMI_SCOPE} ${MCP_READ_SCOPE} ${MCP_WRITE_SCOPE}`,
-        resource: fast.mcpResource,
-      }),
-      issueOAuthAccessToken({
-        baseURL: official.baseURL,
-        cookieJar: offAdmin.jar,
-        scope: `${MCP_REQUIRED_WHOAMI_SCOPE} ${MCP_READ_SCOPE} ${MCP_WRITE_SCOPE}`,
-        resource: official.mcpResource,
-      }),
-    ]);
+    const tok = await issueOAuthAccessToken({
+      baseURL: srv.baseURL,
+      cookieJar: admin.jar,
+      scope: `${MCP_REQUIRED_WHOAMI_SCOPE} ${MCP_READ_SCOPE} ${MCP_WRITE_SCOPE}`,
+      resource: srv.mcpResource,
+    });
 
-    const fastClient = await connectMcpClient(fast.mcpResource, fastTok);
-    const offClient = await connectMcpClient(official.mcpResource, offTok);
+    const client = await connectMcpClient(srv.mcpResource, tok);
+    const toolsRes = await client.listTools();
 
-    const [fastToolsRes, offToolsRes] = await Promise.all([
-      fastClient.listTools(),
-      offClient.listTools(),
-    ]);
-
-    expect(fastToolsRes.tools).toHaveLength(76);
-    expect(offToolsRes.tools).toHaveLength(76);
-    expect(offToolsRes.tools.map((t) => t.name)).toEqual(
-      fastToolsRes.tools.map((t) => t.name),
+    expect(toolsRes.tools).toHaveLength(76);
+    expect(toolsRes.tools.map((t) => t.name)).toEqual(
+      MCP_TOOL_CATALOG.map((m) => m.name),
     );
 
-    for (let i = 0; i < fastToolsRes.tools.length; i += 1) {
-      const fTool = fastToolsRes.tools[i]!;
-      const oTool = offToolsRes.tools[i]!;
-      expect(oTool.name).toBe(fTool.name);
-      expect(oTool.description).toBe(fTool.description);
-      expect(oTool.annotations?.readOnlyHint).toBe(
-        fTool.annotations?.readOnlyHint,
+    for (let i = 0; i < toolsRes.tools.length; i += 1) {
+      const listed = toolsRes.tools[i]!;
+      const catalogEntry = MCP_TOOL_CATALOG[i]!;
+      expect(listed.name).toBe(catalogEntry.name);
+      expect(listed.description).toBe(catalogEntry.description);
+      expect(listed.annotations?.readOnlyHint).toBe(
+        catalogEntry.annotations.readOnlyHint,
       );
-      expect(oTool.annotations?.title).toBe(fTool.annotations?.title);
-
-      const fProps = Object.keys(
-        (fTool.inputSchema.properties as Record<string, unknown> | undefined) ??
-          {},
-      ).sort();
-      const oProps = Object.keys(
-        (oTool.inputSchema.properties as Record<string, unknown> | undefined) ??
-          {},
-      ).sort();
-      expect(oProps).toEqual(fProps);
-      expect(oTool.inputSchema.type).toBe("object");
+      expect(listed.annotations?.title).toBe(catalogEntry.annotations.title);
+      expect(listed.inputSchema.type).toBe("object");
     }
   });
 
-  describe.each([
-    { sdkName: "fastmcp", createServer: createProodMcpServer },
-    { sdkName: "official-sdk", createServer: createOfficialSdkMcpServer },
-  ])(
-    "Parity execution with real OAuth client & AccessKit dual [$sdkName]",
-    ({ createServer }) => {
-      it("executes identical work, knowledge, custom-field, profile/OOO flows and enforces identical authz/validation denials", async () => {
-        const srv = await startParityServer(createServer);
+  describe("Execution with real OAuth 2.1 client, AccessKit dual & official SDK validation", () => {
+    it("executes work, knowledge, custom-field, profile/OOO flows and enforces authz/validation denials", async () => {
+      const srv = await startParityServer(createProodMcpServer);
 
-        const admin = await signUp(
-          srv.baseURL,
-          srv.db,
-          "admin@example.com",
-          "Admin User",
-          true,
-        );
+      const admin = await signUp(
+        srv.baseURL,
+        srv.db,
+        "admin@example.com",
+        "Admin User",
+        true,
+      );
         const viewer = await signUp(
           srv.baseURL,
           srv.db,
@@ -724,8 +694,11 @@ describe(`Stage 5C PR 42 — FastMCP vs Official MCP SDK Dual-DB Parity (${targe
           invalidOutcome = "rpc-error";
           invalidDetail = err instanceof Error ? err.message : String(err);
         }
-        expect(["tool-error", "rpc-error"]).toContain(invalidOutcome);
-        expect(invalidDetail.length).toBeGreaterThan(0);
+        expect(invalidOutcome).toBe("tool-error");
+        expect(invalidDetail).toContain(
+          "MCP error -32602: Input validation error: Invalid arguments for tool list_project_views:",
+        );
+        expect(invalidDetail).toContain("unexpectedUnknownField");
 
         // 4. Disabled user rejected at /mcp boundary (401 invalid_token)
         const disableRes = await fetch(
@@ -767,7 +740,466 @@ describe(`Stage 5C PR 42 — FastMCP vs Official MCP SDK Dual-DB Parity (${targe
         expect(akStats.evaluated).toBeGreaterThan(0);
         expect(akStats.mismatches).toBe(0);
         expect(akStats.errors).toBe(0);
+    });
+  });
+
+  it("emits OTLP traces across success, authz denial, exception redaction, validation error, and DELETE /mcp without secret leakage", async () => {
+    interface RawOtlpAttr {
+      key: string;
+      value: {
+        stringValue?: string;
+        intValue?: string;
+        doubleValue?: number;
+        boolValue?: boolean;
+      };
+    }
+    interface RawOtlpSpan {
+      traceId: string;
+      spanId: string;
+      parentSpanId?: string;
+      name: string;
+      kind: number;
+      startTimeUnixNano: string;
+      endTimeUnixNano: string;
+      attributes: RawOtlpAttr[];
+      status: { code: number; message?: string };
+    }
+    interface RawTracePayload {
+      resourceSpans?: Array<{
+        scopeSpans?: Array<{ spans?: RawOtlpSpan[] }>;
+      }>;
+    }
+
+    const attrMap = (span: RawOtlpSpan) => {
+      const out: Record<string, string | number | boolean> = {};
+      for (const a of span.attributes) {
+        if (a.value.stringValue !== undefined) out[a.key] = a.value.stringValue;
+        else if (a.value.intValue !== undefined) out[a.key] = Number(a.value.intValue);
+        else if (a.value.doubleValue !== undefined) out[a.key] = a.value.doubleValue;
+        else if (a.value.boolValue !== undefined) out[a.key] = a.value.boolValue;
+      }
+      return out;
+    };
+
+    const db = await createIsolatedDb();
+    await db.migrate();
+    await enableExampleDomainSignups(db);
+
+    const recordedPayloads: Array<{ url: string; rawJson: string; body: RawTracePayload }> = [];
+    const collector = createServer((req: IncomingMessage, res: ServerResponse) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const rawJson = Buffer.concat(chunks).toString("utf8");
+        try {
+          recordedPayloads.push({
+            url: req.url ?? "/",
+            rawJson,
+            body: JSON.parse(rawJson) as RawTracePayload,
+          });
+        } catch {
+          // ignore
+        }
+        res.statusCode = 200;
+        res.end(JSON.stringify({ partialSuccess: {} }));
       });
-    },
-  );
+    });
+    await new Promise<void>((resolveListen) => collector.listen(0, "127.0.0.1", resolveListen));
+    cleanups.push(() => new Promise<void>((r) => collector.close(() => r())));
+    const collectorPort = (collector.address() as { port: number }).port;
+
+    const telemetry = createOtelTelemetry({
+      enabled: true,
+      serviceName: "prood-mcp-otel-contract",
+      tracesEndpoint: `http://127.0.0.1:${collectorPort}/v1/traces`,
+      metricsEndpoint: `http://127.0.0.1:${collectorPort}/v1/metrics`,
+      exportIntervalMs: 60_000,
+      sampleRate: 1,
+    });
+    cleanups.push(() => telemetry.shutdown!());
+
+    const httpServer: HttpServer = createServer();
+    await new Promise<void>((resolveListen) => httpServer.listen(0, "127.0.0.1", resolveListen));
+    cleanups.push(
+      () =>
+        new Promise<void>((resolveClose, reject) =>
+          httpServer.close((err) => (err ? reject(err) : resolveClose())),
+        ),
+    );
+    const addr = httpServer.address();
+    if (!addr || typeof addr === "string") {
+      throw new Error("Expected ephemeral TCP port");
+    }
+    const baseURL = `http://127.0.0.1:${addr.port}`;
+    const mcpResource = `${baseURL}/mcp`;
+    const clock = { now: () => new Date() };
+    const idGenerator = createSystemIdGenerator();
+    const realtimeHub = createRealtimeHub();
+    const authzEvaluator = createProodAccessKitEvaluator({ mode: "dual" });
+
+    let failOnUowRunCountdown = 0;
+    const wrappedUow: typeof db.uow = {
+      run: (fn) => {
+        if (failOnUowRunCountdown > 0) {
+          failOnUowRunCountdown -= 1;
+          if (failOnUowRunCountdown === 0) {
+            return Promise.reject(
+              new Error(
+                "unexpected db crash Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.err-canary sk-err-secret-1234567890 bob@example.com",
+              ),
+            );
+          }
+        }
+        return db.uow.run(fn);
+      },
+    };
+
+    const auth = createBetterAuthAdapter({
+      db,
+      secret: AUTH_SECRET,
+      baseURL,
+      trustedOrigins: [baseURL],
+      mcpResource,
+    });
+    const attDir = mkdtempSync(join(tmpdir(), "prood-mcp-otel-att-"));
+    cleanups.push(async () => rmSync(attDir, { recursive: true, force: true }));
+    const attachmentStorage = createLocalFsAttachmentStorage({ rootDir: attDir });
+    const knowledgeUseCases = createKnowledgeUseCases({
+      uow: db.uow,
+      idGenerator,
+      clock,
+      realtimeHub,
+    });
+    const attachmentUseCases = createAttachmentUseCases({
+      uow: db.uow,
+      idGenerator,
+      clock,
+      storage: attachmentStorage,
+    });
+
+    const mcpHandler = createProodMcpServer({
+      resource: mcpResource,
+      tokenVerifier: auth,
+      uow: wrappedUow,
+      idGenerator,
+      clock,
+      realtimeHub,
+      authzEvaluator,
+      knowledgeUseCases,
+      attachmentUseCases,
+      telemetry,
+      trustedOrigins: [baseURL],
+    });
+    cleanups.push(async () => mcpHandler.close?.());
+
+    const app = createApp({
+      clock,
+      dbHealth: db,
+      auth,
+      uow: db.uow,
+      idGenerator,
+      mcpAuth: auth,
+      mcpHandler,
+      authzEvaluator,
+      telemetry,
+      attachmentStorage,
+      realtimeHub,
+      trustedOrigins: [baseURL],
+    });
+    mountWebShellAssets(app, resolve(process.cwd(), "apps/web/dist"));
+    httpServer.on("request", createNodeAppListener(app));
+
+    const admin = await signUp(baseURL, db, "otel-admin@example.com", "OTel Admin", true);
+    const viewer = await signUp(baseURL, db, "otel-viewer@example.com", "OTel Viewer");
+    const outsider = await signUp(baseURL, db, "otel-outsider@example.com", "OTel Outsider");
+
+    const wsRes = await fetch(`${baseURL}/api/v1/workspaces`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: baseURL,
+        cookie: admin.jar.toHeader(),
+      },
+      body: JSON.stringify({ name: "OTel WS", slug: "otel-ws" }),
+    });
+    expect(wsRes.status).toBe(201);
+    const wsId = ((await wsRes.json()) as CreateWorkspaceResponse).workspace.id;
+
+    const addViewerRes = await fetch(`${baseURL}/api/v1/workspaces/${wsId}/members`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: baseURL,
+        cookie: admin.jar.toHeader(),
+      },
+      body: JSON.stringify({ userId: viewer.userId, role: "viewer" }),
+    });
+    expect(addViewerRes.status).toBe(201);
+
+    const prjRes = await fetch(`${baseURL}/api/v1/workspaces/${wsId}/projects`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: baseURL,
+        cookie: admin.jar.toHeader(),
+      },
+      body: JSON.stringify({ name: "OTel Prj", kind: "general", visibility: "workspace" }),
+    });
+    expect(prjRes.status).toBe(201);
+    const prjId = ((await prjRes.json()) as ProjectResponse).project.id;
+
+    const adminWriteTok = await issueOAuthAccessToken({
+      baseURL,
+      cookieJar: admin.jar,
+      scope: `${MCP_REQUIRED_WHOAMI_SCOPE} ${MCP_READ_SCOPE} ${MCP_WRITE_SCOPE}`,
+      resource: mcpResource,
+    });
+    const adminReadTok = await issueOAuthAccessToken({
+      baseURL,
+      cookieJar: admin.jar,
+      scope: `${MCP_REQUIRED_WHOAMI_SCOPE} ${MCP_READ_SCOPE}`,
+      resource: mcpResource,
+    });
+    const viewerWriteTok = await issueOAuthAccessToken({
+      baseURL,
+      cookieJar: viewer.jar,
+      scope: `${MCP_REQUIRED_WHOAMI_SCOPE} ${MCP_READ_SCOPE} ${MCP_WRITE_SCOPE}`,
+      resource: mcpResource,
+    });
+    const outsiderTok = await issueOAuthAccessToken({
+      baseURL,
+      cookieJar: outsider.jar,
+      scope: `${MCP_REQUIRED_WHOAMI_SCOPE} ${MCP_READ_SCOPE}`,
+      resource: mcpResource,
+    });
+
+    let activeCid = "cid-setup";
+    let activeTp: string | null = null;
+    const openClient = async (token: string, name: string) => {
+      const transport = new StreamableHTTPClientTransport(new URL(mcpResource), {
+        fetch: (input, init) => {
+          const headers = new Headers(init?.headers);
+          headers.set("origin", baseURL);
+          headers.set("authorization", `Bearer ${token}`);
+          headers.set("x-correlation-id", activeCid);
+          if (activeTp) headers.set("traceparent", activeTp);
+          return fetch(input, { ...init, headers });
+        },
+      });
+      const client = new Client({ name, version: "1.0.0" });
+      await client.connect(transport);
+      cleanups.push(async () => client.close());
+      return client;
+    };
+
+    const drain = async (excludeCid?: string) => {
+      await telemetry.flush!();
+      const traceBatches = recordedPayloads.filter((p) => p.url === "/v1/traces");
+      const rawJson = traceBatches.map((b) => b.rawJson).join("\n");
+      const allSpans = traceBatches.flatMap((b) =>
+        (b.body.resourceSpans ?? []).flatMap((rs) =>
+          (rs.scopeSpans ?? []).flatMap((ss) => ss.spans ?? []),
+        ),
+      );
+      recordedPayloads.length = 0;
+      const spans = excludeCid
+        ? allSpans.filter((s) => attrMap(s)["prood.correlation_id"] !== excludeCid)
+        : allSpans;
+      return { spans, rawJson };
+    };
+
+    const secretCanaries = [
+      adminWriteTok,
+      adminReadTok,
+      viewerWriteTok,
+      outsiderTok,
+      "invalid-canary-sig",
+      "secret-cookie-canary",
+      "sk-task-secret-1234567890",
+      "sk-err-secret-1234567890",
+      "err-canary",
+      "alice@example.com",
+      "bob@example.com",
+      "otel-admin@example.com",
+      "otel-viewer@example.com",
+      "otel-outsider@example.com",
+    ];
+    const assertClean = (rawJson: string) => {
+      for (const s of secretCanaries) {
+        expect(rawJson).not.toContain(s);
+      }
+    };
+
+    const adminClient = await openClient(adminWriteTok, "otel-admin");
+    const viewerClient = await openClient(viewerWriteTok, "otel-viewer");
+    const outsiderClient = await openClient(outsiderTok, "otel-outsider");
+    await new Promise((r) => setTimeout(r, 100));
+    await drain();
+
+    // S1: instrumented get_my_profile + external W3C traceparent
+    activeCid = "cid-s1";
+    activeTp = "00-11223344556677889900aabbccddeeff-1111222233334444-01";
+    expect((await adminClient.callTool({ name: "get_my_profile", arguments: { workspaceId: wsId } })).isError).not.toBe(true);
+    activeTp = null;
+    const s1 = await drain("cid-setup");
+    assertClean(s1.rawJson);
+    expect(s1.spans).toHaveLength(2);
+    const s1Http = s1.spans.find((s) => s.name === "http POST")!;
+    const s1Tool = s1.spans.find((s) => s.name === "mcp.tool.get_my_profile")!;
+    expect(s1Http.traceId).toBe("11223344556677889900aabbccddeeff");
+    expect(s1Http.parentSpanId).toBe("1111222233334444");
+    expect(attrMap(s1Http)["http.response.status_code"]).toBe(200);
+    expect(s1Tool.parentSpanId).toBeUndefined();
+    expect(s1Tool.status.code).toBe(1);
+
+    // S2: uninstrumented create_task carrying secret-looking fields -> only http POST, no mcp.tool.*
+    activeCid = "cid-s2";
+    expect(
+      (
+        await adminClient.callTool({
+          name: "create_task",
+          arguments: {
+            projectRef: prjId,
+            title: "Secret sk-task-secret-1234567890 alice@example.com",
+            idempotencyKey: "otel-s2",
+          },
+        })
+      ).isError,
+    ).not.toBe(true);
+    const s2 = await drain();
+    assertClean(s2.rawJson);
+    expect(s2.spans).toHaveLength(1);
+    expect(s2.spans[0]!.name).toBe("http POST");
+
+    // S3: HTTP 401 invalid_token + Cookie
+    const s3Res = await fetch(mcpResource, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        origin: baseURL,
+        "x-correlation-id": "cid-s3",
+        authorization: "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.invalid-canary-sig",
+        cookie: "prood_session=secret-cookie-canary",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "get_my_profile", arguments: {} } }),
+    });
+    expect(s3Res.status).toBe(401);
+    const s3 = await drain();
+    assertClean(s3.rawJson);
+    expect(s3.spans).toHaveLength(1);
+    expect(attrMap(s3.spans[0]!)["http.response.status_code"]).toBe(401);
+
+    // S4: HTTP 403 insufficient_scope
+    const s4Res = await fetch(mcpResource, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        origin: baseURL,
+        "x-correlation-id": "cid-s4",
+        authorization: `Bearer ${adminReadTok}`,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "create_task", arguments: { projectRef: prjId, title: "X", idempotencyKey: "s4" } } }),
+    });
+    expect(s4Res.status).toBe(403);
+    const s4 = await drain();
+    assertClean(s4.rawJson);
+    expect(s4.spans).toHaveLength(1);
+    expect(attrMap(s4.spans[0]!)["http.response.status_code"]).toBe(403);
+
+    // S5a/S5b/S5c: Viewer 403, Outsider get_my_profile ok:false, Unexpected Exception redaction
+    activeCid = "cid-s5a";
+    expect(
+      (
+        await viewerClient.callTool({
+          name: "create_task",
+          arguments: { projectRef: prjId, title: "Deny", idempotencyKey: "s5a" },
+        })
+      ).isError,
+    ).toBe(true);
+    const s5a = await drain();
+    assertClean(s5a.rawJson);
+    expect(s5a.spans).toHaveLength(1);
+
+    activeCid = "cid-s5b";
+    expect((await outsiderClient.callTool({ name: "get_my_profile", arguments: { workspaceId: wsId } })).isError).toBe(true);
+    const s5b = await drain();
+    assertClean(s5b.rawJson);
+    expect(s5b.spans).toHaveLength(2);
+    expect(s5b.spans.find((s) => s.name === "mcp.tool.get_my_profile")!.status.code).toBe(2);
+
+    activeCid = "cid-s5c";
+    failOnUowRunCountdown = 2;
+    expect((await adminClient.callTool({ name: "get_my_profile", arguments: { workspaceId: wsId } })).isError).toBe(true);
+    const s5c = await drain();
+    assertClean(s5c.rawJson);
+    expect(s5c.spans).toHaveLength(2);
+    const s5cTool = s5c.spans.find((s) => s.name === "mcp.tool.get_my_profile")!;
+    expect(s5cTool.status.code).toBe(2);
+    expect(s5cTool.status.message).toBe("Error");
+    expect(attrMap(s5cTool)["exception.type"]).toBe("Error");
+    expect(attrMap(s5cTool)["exception.message_redacted"]).toBe(
+      "Error: unexpected db crash Bearer [REDACTED] [REDACTED_KEY] [REDACTED_EMAIL]",
+    );
+
+    // S6: Zod input error on get_my_profile does NOT emit mcp.tool.get_my_profile
+    activeCid = "cid-s6b";
+    expect((await adminClient.callTool({ name: "get_my_profile", arguments: { workspaceId: 12345 } as never })).isError).toBe(true);
+    const s6b = await drain();
+    assertClean(s6b.rawJson);
+    expect(s6b.spans).toHaveLength(1);
+    expect(s6b.spans[0]!.name).toBe("http POST");
+
+    // S7: Session initialize + DELETE /mcp (200) -> subsequent 404, session ID absent from spans
+    const initRes = await fetch(mcpResource, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        origin: baseURL,
+        authorization: `Bearer ${adminReadTok}`,
+        "x-correlation-id": "cid-s7",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 7,
+        method: "initialize",
+        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "s7", version: "1.0.0" } },
+      }),
+    });
+    expect(initRes.status).toBe(200);
+    const sid = initRes.headers.get("mcp-session-id")!;
+    const delRes = await fetch(mcpResource, {
+      method: "DELETE",
+      headers: {
+        origin: baseURL,
+        authorization: `Bearer ${adminReadTok}`,
+        "mcp-session-id": sid,
+        "x-correlation-id": "cid-s7",
+      },
+    });
+    expect(delRes.status).toBe(200);
+    const afterDel = await fetch(mcpResource, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        origin: baseURL,
+        authorization: `Bearer ${adminReadTok}`,
+        "mcp-session-id": sid,
+        "x-correlation-id": "cid-s7",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 8, method: "tools/list", params: {} }),
+    });
+    expect(afterDel.status).toBe(404);
+    const s7 = await drain();
+    assertClean(s7.rawJson);
+    expect(s7.rawJson).not.toContain(sid);
+    expect(s7.spans.map((s) => `${s.name}:${attrMap(s)["http.response.status_code"]}`)).toEqual([
+      "http POST:200",
+      "http DELETE:200",
+      "http POST:404",
+    ]);
+  });
 });

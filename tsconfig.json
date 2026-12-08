@@ -11,7 +11,7 @@
     { "path": "packages/integrations/better-auth" },
     { "path": "packages/integrations/draflow" },
     { "path": "packages/integrations/email" },
-    { "path": "packages/integrations/fastmcp" },
+    { "path": "packages/integrations/mcp-sdk" },
     { "path": "packages/integrations/llm" },
     { "path": "packages/integrations/otel" },
     { "path": "packages/integrations/retraced" },

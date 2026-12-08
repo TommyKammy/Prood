@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { McpTokenVerifier, UnitOfWork } from "@prood/application";
 import { CONTRACT_VERSION, MCP_REQUIRED_WHOAMI_SCOPE } from "@prood/contracts";
-import { createProodMcpServer } from "@prood/integration-fastmcp";
+import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 
 function createTestDeps(nowMsRef: { value: number }) {
   const tokenVerifier: McpTokenVerifier = {
@@ -119,7 +119,7 @@ async function listToolsInSession(
   );
 }
 
-describe("@prood/integration-fastmcp bounded session retention", () => {
+describe("@prood/integration-mcp-sdk bounded session retention", () => {
   it("expires idle sessions after sessionIdleTtlMs", async () => {
     const nowMs = { value: 1_795_000_000_000 };
     const handler = createProodMcpServer({
@@ -408,7 +408,7 @@ describe("@prood/integration-fastmcp bounded session retention", () => {
         },
       }),
     );
-    expect(delRes.status).toBe(204);
+    expect([200, 204]).toContain(delRes.status);
     expect((await listToolsInSession(handler, victimSession)).status).toBe(404);
 
     await handler.close?.();

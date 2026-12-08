@@ -393,7 +393,7 @@ describe("apps/worker boundaries", () => {
         'import { readFileSync } from "node:fs";',
         'import { sqlite } from "@prood/persistence-sqlite";',
         'import { app } from "@prood/application";',
-        'import { integration } from "@prood/integration-fastmcp";',
+        'import { integration } from "@prood/integration-mcp-sdk";',
         "export const workerDeps = [browserOnly, readFileSync, sqlite, app, integration];",
       ].join("\n"),
       "apps/worker/package.json": json({
@@ -435,7 +435,7 @@ describe("apps/worker boundaries", () => {
         'import { sqlite } from "@prood/persistence-sqlite";',
         'import { postgres } from "@prood/persistence-postgres";',
         'import { app } from "@prood/application";',
-        'import { integration } from "@prood/integration-fastmcp";',
+        'import { integration } from "@prood/integration-mcp-sdk";',
         "export const workerDeps = [readFileSync, sqlite, postgres, app, integration];",
       ].join("\n"),
       "apps/worker/package.json": json({
@@ -444,7 +444,7 @@ describe("apps/worker boundaries", () => {
           "better-sqlite3": "^11.0.0",
           "@prood/persistence-sqlite": "workspace:*",
           "@prood/application": "workspace:*",
-          "@prood/integration-fastmcp": "workspace:*",
+          "@prood/integration-mcp-sdk": "workspace:*",
         },
       }),
     });
@@ -533,6 +533,62 @@ describe("packages/integrations/retraced boundaries", () => {
     );
     expect(text).toContain(
       '[web-metafile] Forbidden bundled module "../../packages/integrations/retraced/src/index.ts"',
+    );
+    expect(text).not.toContain("apps/server/src/index.ts");
+  });
+});
+
+describe("@prood/integration-mcp-sdk and @modelcontextprotocol/sdk boundaries", () => {
+  it("blocks MCP SDK imports in application, portable server, and browser layers while allowing apps/server/src/index.ts", () => {
+    const rootDir = createMetafileFixture(
+      {
+        inputs: {
+          "src/index.ts": { bytes: 1, imports: [] },
+          "../../node_modules/@modelcontextprotocol/sdk/dist/esm/server/mcp.js": {
+            bytes: 1,
+            imports: [],
+          },
+          "../../packages/integrations/mcp-sdk/src/index.ts": {
+            bytes: 1,
+            imports: [],
+          },
+        },
+        outputs: {
+          "dist/shell.js": {
+            entryPoint: "src/index.ts",
+            inputs: { "src/index.ts": { bytesInOutput: 1 } },
+          },
+        },
+      },
+      {
+        "packages/application/src/mcp-leak.ts":
+          'import "@modelcontextprotocol/sdk/server/mcp.js";\nexport const leak = 1;\n',
+        "apps/web/src/mcp-leak.ts":
+          'import "@prood/integration-mcp-sdk";\nexport const webLeak = 1;\n',
+        "apps/server/src/app.ts":
+          'import "@prood/integration-mcp-sdk";\nexport const portable = 1;\n',
+        "apps/server/src/index.ts":
+          'import "@prood/integration-mcp-sdk";\nexport const nodeEntry = 1;\n',
+      },
+    );
+
+    const { errors } = runCheck(rootDir);
+    const text = errorText(errors);
+
+    expect(text).toContain(
+      '[application] Forbidden import "@modelcontextprotocol/sdk/server/mcp.js" in packages/application/src/mcp-leak.ts',
+    );
+    expect(text).toContain(
+      '[web-src] Forbidden import "@prood/integration-mcp-sdk" in apps/web/src/mcp-leak.ts',
+    );
+    expect(text).toContain(
+      '[server-portable] Forbidden import "@prood/integration-mcp-sdk" in apps/server/src/app.ts',
+    );
+    expect(text).toContain(
+      '[web-metafile] Forbidden bundled module "../../node_modules/@modelcontextprotocol/sdk/dist/esm/server/mcp.js"',
+    );
+    expect(text).toContain(
+      '[web-metafile] Forbidden bundled module "../../packages/integrations/mcp-sdk/src/index.ts"',
     );
     expect(text).not.toContain("apps/server/src/index.ts");
   });
