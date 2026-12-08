@@ -108,6 +108,7 @@ test("create custom field in Settings, edit value in Task Pane, filter & persist
 
   await adminPage.goto(`/?workspace=${workspaceId}&project=${project.id}&view=settings`);
   await adminPage.locator("[data-settings-custom-fields]").waitFor();
+  await adminPage.locator("[data-cf-empty]").waitFor();
 
   await adminPage.fill("[data-cf-name]", "Priority Tier");
   await adminPage.selectOption("[data-cf-type]", "single_select");
