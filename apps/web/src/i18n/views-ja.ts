@@ -1285,4 +1285,12 @@ export const viewsJaMessages = {
     "エンタープライズモードではローカル OAuth 認可サーバーのエンドポイントは無効です。",
   "error.breakGlassDisabled":
     "緊急管理者（Break-Glass）ログインは無効です。",
+  "auth.enterprise.title": "SSO でサインイン",
+  "auth.enterprise.subtitle":
+    "組織の ID プロバイダを使用して Prood にサインインします。",
+  "auth.enterprise.ssoButton": "ID プロバイダでサインイン",
+  "auth.enterprise.breakGlassToggle": "緊急管理者（Break-Glass）ログイン",
+  "auth.enterprise.breakGlassHint":
+    "IdP 障害時の許可済みインスタンス管理者専用です。すべての試行は監査記録されます。",
+  "auth.enterprise.breakGlassButton": "緊急管理者としてサインイン",
 } satisfies Record<ViewMessageKey, string>;

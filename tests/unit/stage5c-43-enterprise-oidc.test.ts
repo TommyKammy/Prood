@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Window } from "happy-dom";
 import {
   createIdentityUseCases,
   createMcpIdentityUseCase,
@@ -9,6 +10,7 @@ import {
   type UnitOfWork,
   type UserRecord,
 } from "@prood/application";
+import { MCP_READ_SCOPE, MCP_WRITE_SCOPE } from "@prood/contracts";
 import type { UserId } from "@prood/domain";
 import {
   resolveAuthProfileFromEnv,
@@ -60,7 +62,7 @@ describe("Stage 5C PR 43 Enterprise OIDC config validation", () => {
       ),
     ).toThrow(/https:\/\//);
 
-    // Loopback HTTP allowed outside production
+    // Loopback HTTP allowed outside production; exact issuer trailing slash preserved
     const localCfg = resolveEnterpriseOidcConfigFromEnv(
       {
         NODE_ENV: "test",
@@ -69,11 +71,18 @@ describe("Stage 5C PR 43 Enterprise OIDC config validation", () => {
       },
       server,
     );
-    expect(localCfg.issuer).toBe("http://127.0.0.1:8080/realms/prood");
+    expect(localCfg.issuer).toBe("http://127.0.0.1:8080/realms/prood/");
     expect(localCfg.discoveryUrl).toBe(
       "http://127.0.0.1:8080/realms/prood/.well-known/openid-configuration",
     );
     expect(localCfg.scopes).toEqual(["openid", "profile", "email"]);
+    expect(localCfg.mcpScopes).toEqual([
+      "openid",
+      "profile",
+      "email",
+      MCP_READ_SCOPE,
+      MCP_WRITE_SCOPE,
+    ]);
     expect(localCfg.mcpAudiences).toEqual([server.mcpResource]);
     expect(localCfg.breakGlass.enabled).toBe(false);
     expect(localCfg.breakGlass.allowlistedEmails).toEqual([]);
@@ -115,7 +124,8 @@ describe("Stage 5C PR 43 Enterprise OIDC config validation", () => {
         PROOD_OIDC_CLIENT_ID: "prood-web",
         PROOD_OIDC_CLIENT_SECRET: "super-secret",
         PROOD_OIDC_PROVIDER_ID: "okta-prod",
-        PROOD_OIDC_SCOPES: "tasks:read tasks:write",
+        PROOD_OIDC_SCOPES: "openid profile",
+        PROOD_OIDC_MCP_SCOPES: "prood:read prood:write",
         PROOD_OIDC_MCP_AUDIENCE: "https://prood.example.com/mcp, api://prood",
         PROOD_OIDC_REQUIRED_ACR_VALUES: "urn:okta:loa:2fa:any",
         PROOD_OIDC_REQUIRED_AMR_VALUES: "mfa",
@@ -130,7 +140,8 @@ describe("Stage 5C PR 43 Enterprise OIDC config validation", () => {
 
     expect(cfg.providerId).toBe("okta-prod");
     expect(cfg.clientSecret).toBe("super-secret");
-    expect(cfg.scopes).toEqual(["openid", "tasks:read", "tasks:write"]);
+    expect(cfg.scopes).toEqual(["openid", "profile"]);
+    expect(cfg.mcpScopes).toEqual(["prood:read", "prood:write"]);
     expect(cfg.mcpAudiences).toEqual([
       "https://prood.example.com/mcp",
       "api://prood",
@@ -289,5 +300,103 @@ describe("Stage 5C PR 43 cross-IdP collision & unverified email guards", () => {
       "oidc:https://idp.example.com",
       "sub_oidc_1",
     );
+  });
+});
+
+describe("@prood/web ProodLoginFormElement Enterprise profile", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("fetches /api/v1/auth/profile, renders SSO link, hides local login tabs, and submits break-glass when enabled", async () => {
+    vi.resetModules();
+    const win = new Window({ url: "https://prood.example.com/projects/123?view=board" });
+    const doc = win.document as unknown as Document;
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("HTMLElement", win.HTMLElement);
+    vi.stubGlobal("HTMLInputElement", win.HTMLInputElement);
+    vi.stubGlobal("Element", win.Element);
+    vi.stubGlobal("Node", win.Node);
+    vi.stubGlobal("CustomEvent", win.CustomEvent);
+    vi.stubGlobal("Event", win.Event);
+    vi.stubGlobal("customElements", win.customElements);
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/v1/auth/profile") {
+        return new Response(
+          JSON.stringify({
+            contractVersion: 1,
+            profile: "enterprise",
+            localPasswordLoginEnabled: false,
+            oidcLoginPath: "/api/auth/enterprise/login",
+            breakGlassEnabled: true,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === "/api/auth/enterprise/break-glass" && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            contractVersion: 1,
+            breakGlass: true,
+            user: { id: "usr_1", email: "admin@example.com", isInstanceAdmin: true },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const web = await import("@prood/web");
+    web.registerProodLoginForm();
+    const formEl = doc.createElement("prood-login-form") as unknown as InstanceType<
+      typeof web.ProodLoginFormElement
+    >;
+    formEl.setI18n(web.createI18n());
+    doc.body.appendChild(formEl as unknown as Node);
+
+    // Wait for async profile load + re-render
+    for (let i = 0; i < 20; i += 1) {
+      await Promise.resolve();
+      if (doc.querySelector('[data-auth-profile="enterprise"]') !== null) {
+        break;
+      }
+    }
+
+    const ssoLink = doc.querySelector<HTMLAnchorElement>(
+      "[data-enterprise-sso-link]",
+    );
+    expect(ssoLink).not.toBeNull();
+    expect(ssoLink?.getAttribute("href")).toBe(
+      "/api/auth/enterprise/login?returnTo=%2Fprojects%2F123%3Fview%3Dboard",
+    );
+    expect(doc.querySelector("[data-auth-mode-tab]")).toBeNull();
+    expect(doc.querySelector("[data-break-glass-form]")).toBeNull();
+
+    // Expand Break-Glass form and authenticate
+    const toggleBtn = doc.querySelector<HTMLButtonElement>(
+      "[data-break-glass-toggle]",
+    )!;
+    expect(toggleBtn).not.toBeNull();
+    toggleBtn.click();
+
+    const bgForm = doc.querySelector("[data-break-glass-form]");
+    expect(bgForm).not.toBeNull();
+
+    let authedCount = 0;
+    (formEl as unknown as HTMLElement).addEventListener("prood-authenticated", () => {
+      authedCount += 1;
+    });
+    formEl.setCredentials("admin@example.com", "EmergencyPass123!");
+    await formEl.submitBreakGlass();
+
+    expect(authedCount).toBe(1);
+    const bgCall = fetchMock.mock.calls.find(
+      ([url]) => url === "/api/auth/enterprise/break-glass",
+    );
+    expect(bgCall).toBeTruthy();
   });
 });

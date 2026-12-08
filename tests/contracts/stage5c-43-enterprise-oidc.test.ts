@@ -59,6 +59,7 @@ import {
   createApp,
   createNodeAppListener,
   mountWebShellAssets,
+  runAdminCli,
 } from "@prood/server";
 import { enableExampleDomainSignups } from "./v12-helpers.js";
 
@@ -227,7 +228,10 @@ function sendNodeJson(
   res.end(JSON.stringify(body));
 }
 
-async function startLocalOidcServer(getNowMs: () => number) {
+async function startLocalOidcServer(
+  getNowMs: () => number,
+  options: { trailingSlash?: boolean } = {},
+) {
   let keys: SigningKeyMaterial[] = [createRsaSigningKey("kid-1")];
   const rogueKey = createRsaSigningKey("kid-rogue");
 
@@ -253,15 +257,19 @@ async function startLocalOidcServer(getNowMs: () => number) {
   const server: HttpServer = createServer(async (req, res) => {
     const host = req.headers.host ?? "127.0.0.1";
     const url = new URL(req.url ?? "/", `http://${host}`);
-    const issuer = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const port = (server.address() as { port: number }).port;
+    const prefix = options.trailingSlash ? "/tenant" : "";
+    const endpointOrigin = `http://127.0.0.1:${port}${prefix}`;
+    const issuer = options.trailingSlash ? `${endpointOrigin}/` : endpointOrigin;
+    const discoveryPath = `${prefix}/.well-known/openid-configuration`;
 
-    if (req.method === "GET" && url.pathname === "/.well-known/openid-configuration") {
+    if (req.method === "GET" && url.pathname === discoveryPath) {
       return sendNodeJson(res, 200, {
         issuer,
-        authorization_endpoint: `${issuer}/oauth/authorize`,
-        token_endpoint: `${issuer}/oauth/token`,
-        jwks_uri: `${issuer}/.well-known/jwks.json`,
-        userinfo_endpoint: `${issuer}/oauth/userinfo`,
+        authorization_endpoint: `${endpointOrigin}/oauth/authorize`,
+        token_endpoint: `${endpointOrigin}/oauth/token`,
+        jwks_uri: `${endpointOrigin}/.well-known/jwks.json`,
+        userinfo_endpoint: `${endpointOrigin}/oauth/userinfo`,
         scopes_supported: [
           "openid",
           "profile",
@@ -276,13 +284,13 @@ async function startLocalOidcServer(getNowMs: () => number) {
       });
     }
 
-    if (req.method === "GET" && url.pathname === "/.well-known/jwks.json") {
+    if (req.method === "GET" && url.pathname === `${prefix}/.well-known/jwks.json`) {
       return sendNodeJson(res, 200, {
         keys: keys.map((k) => k.publicJwk),
       });
     }
 
-    if (req.method === "GET" && url.pathname === "/oauth/authorize") {
+    if (req.method === "GET" && url.pathname === `${prefix}/oauth/authorize`) {
       const clientId = url.searchParams.get("client_id");
       const redirectUri = url.searchParams.get("redirect_uri") ?? "";
       const state = url.searchParams.get("state") ?? "";
@@ -318,7 +326,7 @@ async function startLocalOidcServer(getNowMs: () => number) {
       return;
     }
 
-    if (req.method === "POST" && url.pathname === "/oauth/token") {
+    if (req.method === "POST" && url.pathname === `${prefix}/oauth/token`) {
       const bodyStr = await readNodeRequestBody(req);
       const params = new URLSearchParams(bodyStr);
       const grantType = params.get("grant_type");
@@ -386,7 +394,7 @@ async function startLocalOidcServer(getNowMs: () => number) {
       });
     }
 
-    if (req.method === "GET" && url.pathname === "/oauth/userinfo") {
+    if (req.method === "GET" && url.pathname === `${prefix}/oauth/userinfo`) {
       const authHeader = req.headers.authorization ?? "";
       const token = authHeader.startsWith("Bearer ")
         ? authHeader.slice("Bearer ".length).trim()
@@ -420,7 +428,9 @@ async function startLocalOidcServer(getNowMs: () => number) {
   if (!addr || typeof addr === "string") {
     throw new Error("Failed to bind local OIDC test server");
   }
-  const issuer = `http://127.0.0.1:${addr.port}`;
+  const issuer = options.trailingSlash
+    ? `http://127.0.0.1:${addr.port}/tenant/`
+    : `http://127.0.0.1:${addr.port}`;
 
   return {
     issuer,
@@ -544,8 +554,15 @@ async function startProodHost(
           clientId: OIDC_CLIENT_ID,
           clientSecret: OIDC_CLIENT_SECRET,
           providerId: OIDC_PROVIDER_ID,
-          discoveryUrl: `${options.issuer}/.well-known/openid-configuration`,
+          discoveryUrl: `${options.issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`,
           scopes: ["openid", "profile", "email"],
+          mcpScopes: [
+            "openid",
+            "profile",
+            "email",
+            MCP_READ_SCOPE,
+            MCP_WRITE_SCOPE,
+          ],
           mcpResource,
           mcpAudiences: [mcpResource],
           requiredAcrValues: options.requiredAcrValues ?? [],
@@ -925,7 +942,7 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
       breakGlassEnabled: false,
     });
 
-    // Protected resource metadata points to external AS; local AS metadata is disabled
+    // Protected resource metadata points to external AS & advertises MCP scopes; local AS metadata is disabled
     const prRes = await fetch(
       `${server.baseURL}/.well-known/oauth-protected-resource`,
     );
@@ -933,9 +950,12 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
     const prMeta = (await prRes.json()) as {
       resource: string;
       authorization_servers: string[];
+      scopes_supported: string[];
     };
     expect(prMeta.resource).toBe(server.mcpResource);
     expect(prMeta.authorization_servers).toEqual([oidc.issuer]);
+    expect(prMeta.scopes_supported).toContain(MCP_READ_SCOPE);
+    expect(prMeta.scopes_supported).toContain(MCP_WRITE_SCOPE);
 
     const prMcpRes = await fetch(
       `${server.baseURL}/.well-known/oauth-protected-resource/mcp`,
@@ -953,6 +973,41 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
     const unauthMe = await fetch(`${server.baseURL}/api/v1/me`);
     expect(unauthMe.status).toBe(401);
 
+    // Provision initial Enterprise instance administrator via explicit external-admin CLI path
+    const cliLines: string[] = [];
+    const cliCode = await runAdminCli(
+      [
+        "admin",
+        "external-admin",
+        "--email",
+        "alice.oidc@example.com",
+        "--name",
+        "Alice OIDC",
+      ],
+      { db, writeLine: (line) => cliLines.push(line) },
+    );
+    expect(cliCode).toBe(0);
+    const cliOut = JSON.parse(cliLines[0]!) as {
+      user: { id: string; email: string; isInstanceAdmin: boolean };
+    };
+    expect(cliOut.user.email).toBe("alice.oidc@example.com");
+    expect(cliOut.user.isInstanceAdmin).toBe(true);
+
+    // Second external-admin provisioning must fail closed once an active admin exists
+    const dupLines: string[] = [];
+    const dupCode = await runAdminCli(
+      [
+        "admin",
+        "external-admin",
+        "--email",
+        "bob@example.com",
+        "--name",
+        "Bob",
+      ],
+      { db, writeLine: (line) => dupLines.push(line) },
+    );
+    expect(dupCode).toBe(1);
+
     // Perform OIDC PKCE S256 login (userinfo fallback also works if email omitted from ID token)
     oidc.setNextAuthSpec({
       sub: "alice_ext_sub_1",
@@ -968,7 +1023,9 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
     });
     expect(meRes.status).toBe(200);
     const me = (await meRes.json()) as MeResponse;
+    expect(me.user.id).toBe(cliOut.user.id);
     expect(me.user.email).toBe("alice.oidc@example.com");
+    expect(me.user.isInstanceAdmin).toBe(true);
 
     // Verify auth_identities links to OIDC provider, NOT better-auth
     const identities = await db.kysely
@@ -980,14 +1037,7 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
       { auth_provider: OIDC_PROVIDER_ID, auth_subject: "alice_ext_sub_1" },
     ]);
 
-    // Promote provisioned Enterprise OIDC user to instance admin so workspace creation is permitted
-    await db.kysely
-      .updateTable("users")
-      .set({ is_instance_admin: 1 })
-      .where("id", "=", me.user.id)
-      .execute();
-
-    // Create workspace & project via authenticated Enterprise Web session
+    // Pre-provisioned Enterprise instance admin can immediately create workspace & project via OIDC Web session
     const wsRes = await fetch(`${server.baseURL}/api/v1/workspaces`, {
       method: "POST",
       headers: {
@@ -1087,6 +1137,100 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
       headers: { cookie: oldCookieHeader },
     });
     expect(afterSignOutMe.status).toBe(401);
+
+    // Simulate server restart / peer instance with fresh in-memory state: signed-out cookie remains rejected via DB tokens_valid_after
+    const restartedAdapter = createEnterpriseOidcAdapter({
+      config: {
+        issuer: oidc.issuer,
+        clientId: OIDC_CLIENT_ID,
+        clientSecret: OIDC_CLIENT_SECRET,
+        providerId: OIDC_PROVIDER_ID,
+        discoveryUrl: `${oidc.issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`,
+        scopes: ["openid", "profile", "email"],
+        mcpScopes: ["openid", "profile", "email", MCP_READ_SCOPE, MCP_WRITE_SCOPE],
+        mcpResource: server.mcpResource,
+        mcpAudiences: [server.mcpResource],
+        requiredAcrValues: [],
+        requiredAmrValues: [],
+        sessionTtlSeconds: 3600,
+        clockToleranceSeconds: 10,
+        breakGlass: { enabled: false, allowlistedEmails: [], sessionTtlSeconds: 900 },
+      },
+      secret: AUTH_SECRET,
+      baseURL: server.baseURL,
+      uow: db.uow,
+      idGenerator: createSystemIdGenerator(),
+      clock: { now: () => new Date(nowMs) },
+    });
+    expect(
+      await restartedAdapter.getSession(new Headers({ cookie: oldCookieHeader })),
+    ).toBeNull();
+
+    // Fresh OIDC re-login succeeds cleanly even immediately after sign-out
+    const reLoginJar = await performEnterpriseOidcLogin(server.baseURL);
+    const reLoginMe = await fetch(`${server.baseURL}/api/v1/me`, {
+      headers: { cookie: reLoginJar.toHeader() },
+    });
+    expect(reLoginMe.status).toBe(200);
+  });
+
+  it("preserves trailing-slash OIDC issuer identifiers end-to-end and pre-binds external-admin identities", async () => {
+    const nowMs = Date.now();
+    const oidc = await startLocalOidcServer(() => nowMs, { trailingSlash: true });
+    expect(oidc.issuer.endsWith("/tenant/")).toBe(true);
+
+    const db = await createIsolatedDb();
+    const cliCode = await runAdminCli(
+      [
+        "admin",
+        "external-admin",
+        "--email",
+        "slash-admin@example.com",
+        "--name",
+        "Slash Admin",
+        "--provider",
+        OIDC_PROVIDER_ID,
+        "--subject",
+        "slash_sub_1",
+      ],
+      { db, writeLine: () => undefined },
+    );
+    expect(cliCode).toBe(0);
+
+    const server = await startProodHost(db, {
+      profile: "enterprise",
+      issuer: oidc.issuer,
+      getNowMs: () => nowMs,
+    });
+
+    oidc.setNextAuthSpec({
+      sub: "slash_sub_1",
+      email: "slash-admin@example.com",
+      email_verified: true,
+      name: "Slash Admin",
+    });
+    const jar = await performEnterpriseOidcLogin(server.baseURL);
+    const meRes = await fetch(`${server.baseURL}/api/v1/me`, {
+      headers: { cookie: jar.toHeader() },
+    });
+    expect(meRes.status).toBe(200);
+    const me = (await meRes.json()) as MeResponse;
+    expect(me.user.isInstanceAdmin).toBe(true);
+
+    const extToken = oidc.mintAccessToken({
+      sub: "slash_sub_1",
+      aud: server.mcpResource,
+      resource: server.mcpResource,
+      scope: MCP_REQUIRED_WHOAMI_SCOPE,
+      email: "slash-admin@example.com",
+      email_verified: true,
+    });
+    const mcpClient = await connectMcpClient(server.mcpResource, extToken);
+    const whoamiRes = await mcpClient.callTool({ name: "whoami", arguments: {} });
+    const whoami = JSON.parse(
+      (whoamiRes.content as Array<{ text: string }>)[0]!.text,
+    ) as McpWhoamiResponse;
+    expect(whoami.userId).toBe(me.user.id);
   });
 
   it("rejects forged/wrong-iss/wrong-aud/wrong-resource/expired/MFA/scope/disabled/revoked/unverified/cross-IdP tokens without auto-linking (AC-06, AC-07, AC-12, AC-22)", async () => {

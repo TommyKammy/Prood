@@ -1,5 +1,7 @@
 import {
   CONTRACT_VERSION,
+  MCP_READ_SCOPE,
+  MCP_WRITE_SCOPE,
   type ApiErrorCode,
 } from "@prood/contracts";
 import {
@@ -357,7 +359,7 @@ export function createEnterpriseOidcAdapter(
       );
     }
     const raw = (await res.json()) as Partial<OidcDiscoveryMetadata>;
-    const issuer = raw.issuer?.replace(/\/+$/, "");
+    const issuer = raw.issuer;
     if (!issuer || issuer !== config.issuer) {
       throw new Error(
         `OIDC discovery issuer mismatch: expected "${config.issuer}", received "${raw.issuer}"`,
@@ -448,9 +450,10 @@ export function createEnterpriseOidcAdapter(
     emailVerified: boolean;
     name: string;
     isBreakGlass?: boolean;
+    minIssuedAtMs?: number;
     ttlSeconds: number;
   }): Promise<{ cookie: string; expiresAtIso: string }> {
-    const nowMs = clock.now().getTime();
+    const nowMs = Math.max(clock.now().getTime(), input.minIssuedAtMs ?? 0);
     const nowSec = Math.floor(nowMs / 1000);
     const expSec = nowSec + input.ttlSeconds;
     const key = await sessionKeyPromise;
@@ -773,8 +776,9 @@ export function createEnterpriseOidcAdapter(
     }
 
     const sessionId = `ent_${randomTokenUrlSafe(18)}`;
+    let resolvedUser;
     try {
-      await identityUseCases.resolveProodUser({
+      resolvedUser = await identityUseCases.resolveProodUser({
         sessionId,
         authProvider: config.providerId,
         authSubject: sub,
@@ -805,6 +809,9 @@ export function createEnterpriseOidcAdapter(
       throw error;
     }
 
+    const prevValidAfterMs = resolvedUser.tokensValidAfter
+      ? Date.parse(resolvedUser.tokensValidAfter)
+      : NaN;
     const { cookie } = await issueSessionCookie({
       sessionId,
       authProvider: config.providerId,
@@ -812,6 +819,9 @@ export function createEnterpriseOidcAdapter(
       email: normalizedEmail,
       emailVerified: true,
       name: displayName || normalizedEmail,
+      ...(Number.isFinite(prevValidAfterMs)
+        ? { minIssuedAtMs: prevValidAfterMs + 1 }
+        : {}),
       ttlSeconds: config.sessionTtlSeconds,
     });
 
@@ -935,6 +945,9 @@ export function createEnterpriseOidcAdapter(
       userId: dbUser.id,
     });
 
+    const prevBgValidAfterMs = dbUser.tokensValidAfter
+      ? Date.parse(dbUser.tokensValidAfter)
+      : NaN;
     const sessionId = `bg_${randomTokenUrlSafe(18)}`;
     const { cookie, expiresAtIso } = await issueSessionCookie({
       sessionId,
@@ -944,6 +957,9 @@ export function createEnterpriseOidcAdapter(
       emailVerified: true,
       name: credResult.displayName ?? dbUser.displayName,
       isBreakGlass: true,
+      ...(Number.isFinite(prevBgValidAfterMs)
+        ? { minIssuedAtMs: prevBgValidAfterMs + 1 }
+        : {}),
       ttlSeconds: config.breakGlass.sessionTtlSeconds,
     });
 
@@ -1000,6 +1016,25 @@ export function createEnterpriseOidcAdapter(
             current.sessionId,
             MAX_REVOKED_SIDS,
           );
+          const dbUser = await uow.run((repos) =>
+            repos.users.findByAuthIdentity(
+              current.authProvider,
+              current.authSubject,
+            ),
+          );
+          if (dbUser) {
+            const existingMs = dbUser.tokensValidAfter
+              ? Date.parse(dbUser.tokensValidAfter)
+              : 0;
+            const revokeMs = Math.max(
+              clock.now().getTime(),
+              Number.isFinite(existingMs) ? existingMs : 0,
+            );
+            const revokeIso = new Date(revokeMs).toISOString();
+            await uow.run((repos) =>
+              repos.users.setTokensValidAfter(dbUser.id, revokeIso, revokeIso),
+            );
+          }
         }
         return new Response(JSON.stringify({ success: true }), {
           status: 200,
@@ -1105,7 +1140,15 @@ export function createEnterpriseOidcAdapter(
         resource: config.mcpResource,
         authorization_servers: [config.issuer],
         bearer_methods_supported: ["header"],
-        scopes_supported: [...config.scopes],
+        scopes_supported: [
+          ...(config.mcpScopes ?? [
+            "openid",
+            "profile",
+            "email",
+            MCP_READ_SCOPE,
+            MCP_WRITE_SCOPE,
+          ]),
+        ],
       };
     },
 

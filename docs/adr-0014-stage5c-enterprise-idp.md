@@ -42,13 +42,14 @@
 ### 2.2 Enterprise Web OIDC SSO（Authorization Code + PKCE `S256`）と DB 非変更セッション設計
 
 - `GET /api/auth/enterprise/login` が暗号学的ランダムな `state` / `nonce` / PKCE `code_verifier` (`S256`) を署名付き短寿命トランザクション Cookie（`prood_oidc_tx`、`HttpOnly`, `SameSite=Lax`, TTL `300s`）へ保存し、IdP 認可エンドポイントへ `302` リダイレクトする。
-- `GET /api/auth/enterprise/callback` は 1 回限りの `txId` 消費（リプレイ拒否）、`state` / `nonce` / `iss` / `aud` / `azp` / 非対称署名アルゴリズム限定（`RS256/384/512`, `ES256/384/512`, `PS256`, `EdDSA`）・オプションの `acr`/`amr` MFA ポリシー・ID Token または `userinfo` 由来の `email_verified === true` を厳格検証する。
-- **セッション維持方式の根拠**: 既存 `auth_session.userId` は Better Auth の `auth_user(id)` への外部キー制約を持つため、外部 OIDC ユーザー用に `auth_session` へ書くと失敗またはスキーマ変更が必要になる。そのため Enterprise セッションはサーバー秘密鍵由来 HMAC-SHA256 署名 JWT Cookie（`prood_ent_session`）で発行し、**毎リクエスト `getSession()` 内で DB `users` テーブルを再照会して `disabled_at`・`tokens_valid_after`（セッション即時失効）・プロセス内 `revokedSessionIds`（サインアウト済 SID）を即時強制**する。これによりスキーマ `v44` を維持しつつ SQLite / PostgreSQL 16・18 で同一の即時失効を満たす。
+- `GET /api/auth/enterprise/callback` は 1 回限りの `txId` 消費（リプレイ拒否）、`state` / `nonce` / `iss`（末尾スラッシュを含む厳密一致保持） / `aud` / `azp` / 非対称署名アルゴリズム限定（`RS256/384/512`, `ES256/384/512`, `PS256`, `EdDSA`）・オプションの `acr`/`amr` MFA ポリシー・ID Token または `userinfo` 由来の `email_verified === true` を厳格検証する。
+- **Web UI 導線（Eager Shell 増加 0 B）**: 動的ロードされる [`apps/web/src/login-form.ts`](../apps/web/src/login-form.ts) が `GET /api/v1/auth/profile` を参照し、`profile === "enterprise"` 時はローカル認証フォームを隠して `/api/auth/enterprise/login?returnTo=...` への SSO 導線（および `breakGlassEnabled: true` 時のみ折りたたみ式の緊急管理者フォーム）を表示する。
+- **セッション維持・永続失効方式の根拠**: 既存 `auth_session.userId` は Better Auth の `auth_user(id)` への外部キー制約を持つため、外部 OIDC ユーザー用に `auth_session` へ書くと失敗またはスキーマ変更が必要になる。そのため Enterprise セッションはサーバー秘密鍵由来 HMAC-SHA256 署名 JWT Cookie（`prood_ent_session`、`iatMs` ミリ秒保持）で発行し、**毎リクエスト `getSession()` 内で DB `users` テーブルを再照会して `disabled_at`・`tokens_valid_after`（再起動・複数インスタンス間で永続する失効境界）**とプロセス内 `revokedSessionIds` を強制する。`POST /api/auth/sign-out` 時は `revokedSessionIds` に加え DB `users.tokens_valid_after` を更新するため、再起動後や他インスタンスでの Cookie リプレイも即拒否される（後続の再ログイン時は `iatMs > tokens_valid_after` を保証して発行）。
 
 ### 2.3 Enterprise `/mcp` 外部 JWKS Resource Server 分離
 
 - `PROOD_AUTH_PROFILE=enterprise` 時：
-  - `GET /.well-known/oauth-protected-resource` および `/.well-known/oauth-protected-resource/mcp` は `authorization_servers: [config.issuer]`（外部 IdP Issuer）を返す。
+  - `GET /.well-known/oauth-protected-resource` および `/.well-known/oauth-protected-resource/mcp` は `authorization_servers: [config.issuer]`（外部 IdP Issuer）と `scopes_supported: config.mcpScopes`（既定 `["openid", "profile", "email", "prood:read", "prood:write"]`、`PROOD_OIDC_MCP_SCOPES` で上書き可）を返す。
   - `GET /.well-known/oauth-authorization-server*` および `GET /api/auth/jwks` は無効化（`404`）する。
   - `POST /mcp` は外部 IdP の Discovery/JWKS（`kid` ミス時自動リフレッシュ）を用い、署名・`iss`・`aud`（`PROOD_OIDC_MCP_AUDIENCE` または `mcpResource`）・`resource`・`exp`・非対称アルゴリズム・`cnf` DPoP トークン拒否・`acr`/`amr` MFA・`scope`/`scp` 充足（不足時は `403 insufficient_scope`）・DB `disabled_at`・`tokens_valid_after`（`iat * 1000 <= tokens_valid_after` を拒否）・`email_verified === true`・アカウント衝突を検証する。
 - [`createMcpIdentityUseCase`](../packages/application/src/mcp.ts) は `token.authProvider` を透過伝播し、Web ログインと同じ内部 `usr_*` を解決する。
@@ -59,7 +60,8 @@
 - Enterprise モードでは以下のローカル認証／登録経路をすべて `403` + `outbox_events`（`auth.failed`）で遮断する。
   - `POST /api/auth/sign-up/email`, `POST /api/auth/sign-in/email`（`error.enterpriseAuthOnly`）
   - `POST /api/auth/oauth2/*`（DCR `POST /api/auth/oauth2/register` 含む、`error.enterpriseOAuthDisabled`）
-  - `POST /api/v1/bootstrap/admin`, 未認証 `POST /api/v1/invitations/accept`, `POST /api/v1/auth/password-reset/complete`（`error.enterpriseAuthOnly`；OIDC ログイン済み招待受諾は引き続き許可）
+    - `POST /api/v1/bootstrap/admin`, 未認証 `POST /api/v1/invitations/accept`, `POST /api/v1/auth/password-reset/complete`（`error.enterpriseAuthOnly`；OIDC ログイン済み招待受諾は引き続き許可）
+- **初期 Enterprise インスタンス管理者プロビジョニング経路**: Enterprise モードでは公開 HTTP `bootstrap/admin` とローカルパスワードを遮断する一方、信頼された演算子向けに [`runAdminCli`](../apps/server/src/index.ts) の **`admin external-admin --email <email> --name <name> [--provider <providerId> --subject <sub>]`**（[`createExternalInitialAdmin`](../packages/application/src/work/admin-use-cases.ts)）を提供する。`--provider`/`--subject` 指定時はその外部 IdP 主体を直接紐付け、省略時は `auth_identities` を持たない `isInstanceAdmin: true` ユーザーを作成して初回検証済み OIDC ログイン時にのみ安全に紐付け、`better-auth` 資格情報の事前作成による衝突を回避する（`activeAdmins > 0` なら `409` で fail-closed 拒否）。
 
 ### 2.5 Break-Glass 緊急管理者アクセス（Fail-Closed + 監査）
 
@@ -77,7 +79,8 @@
 | `PROOD_OIDC_CLIENT_SECRET` | 任意 | Confidential クライアント用シークレット |
 | `PROOD_OIDC_PROVIDER_ID` | `oidc:<issuer>` | `auth_identities.auth_provider` 識別子（`better-auth` 禁止） |
 | `PROOD_OIDC_DISCOVERY_URL` | `<issuer>/.well-known/openid-configuration` | Discovery 上書き URL |
-| `PROOD_OIDC_SCOPES` | `openid profile email` | OIDC 要求スコープ（`openid` 自動包含） |
+| `PROOD_OIDC_SCOPES` | `openid profile email` | OIDC Web ログイン要求スコープ（`openid` 自動包含） |
+| `PROOD_OIDC_MCP_SCOPES` | `openid profile email prood:read prood:write` | `/mcp` Protected Resource Metadata (`scopes_supported`) 広告スコープ |
 | `PROOD_OIDC_MCP_AUDIENCE` | `<baseURL>/mcp` | 許可 `aud` リスト（カンマ・空白区切り） |
 | `PROOD_OIDC_REQUIRED_ACR_VALUES` | 任意（空） | 必須 `acr` 許容リスト（設定時は照合一致必須） |
 | `PROOD_OIDC_REQUIRED_AMR_VALUES` | 任意（空） | 必須 `amr` 許容リスト（例: `mfa`） |

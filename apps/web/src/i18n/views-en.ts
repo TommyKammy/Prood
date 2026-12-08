@@ -1292,6 +1292,14 @@ export const viewsEnMessages = {
     "Local OAuth authorization server endpoints are disabled in enterprise mode.",
   "error.breakGlassDisabled":
     "Emergency break-glass administrator login is disabled.",
+  "auth.enterprise.title": "Sign in with SSO",
+  "auth.enterprise.subtitle":
+    "Use your organization's identity provider to access Prood.",
+  "auth.enterprise.ssoButton": "Continue with Identity Provider",
+  "auth.enterprise.breakGlassToggle": "Emergency administrator break-glass login",
+  "auth.enterprise.breakGlassHint":
+    "Restricted to allowlisted instance administrators during IdP outages. All attempts are audited.",
+  "auth.enterprise.breakGlassButton": "Sign in with Break-Glass",
 } as const;
 
 export type ViewMessageKey = keyof typeof viewsEnMessages;

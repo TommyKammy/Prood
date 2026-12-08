@@ -297,6 +297,7 @@ export async function runAdminCli(
 
   if (
     parsed.command !== "create" &&
+    parsed.command !== "external-admin" &&
     parsed.command !== "bootstrap-token" &&
     parsed.command !== "reset-password-token"
   ) {
@@ -357,6 +358,39 @@ export async function runAdminCli(
         { email, displayName: name, password },
         auth,
       );
+      if (!result.ok) {
+        writeLine(
+          JSON.stringify({
+            error: result.code,
+            messageKey: result.messageKey,
+          }),
+        );
+        return 1;
+      }
+      writeLine(JSON.stringify(result.data));
+      return 0;
+    }
+
+    if (parsed.command === "external-admin") {
+      const email = parsed.options.get("email");
+      const name = parsed.options.get("name");
+      const provider = parsed.options.get("provider");
+      const subject = parsed.options.get("subject");
+      if (!email || !name) {
+        writeLine(
+          JSON.stringify({
+            error:
+              "Usage: admin external-admin --email <email> --name <name> [--provider <providerId> --subject <sub>]",
+          }),
+        );
+        return 1;
+      }
+      const result = await workUseCases.createExternalInitialAdmin({
+        email,
+        displayName: name,
+        ...(provider !== undefined ? { authProvider: provider } : {}),
+        ...(subject !== undefined ? { authSubject: subject } : {}),
+      });
       if (!result.ok) {
         writeLine(
           JSON.stringify({

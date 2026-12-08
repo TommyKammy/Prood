@@ -17,6 +17,13 @@ import {
 
 export { extractSignedOAuthQuery, isSafeRedirectUrl } from "./oauth-utils.js";
 
+export interface LoginAuthProfile {
+  profile: "standalone" | "enterprise";
+  localPasswordLoginEnabled: boolean;
+  oidcLoginPath: string | null;
+  breakGlassEnabled: boolean;
+}
+
 const BaseElement =
   typeof HTMLElement !== "undefined" ? HTMLElement : (class {} as typeof HTMLElement);
 
@@ -58,6 +65,9 @@ export class ProodLoginFormElement extends BaseElement {
   private noticeMessage = "";
   private busy = false;
   private inFlight = false;
+  private authProfile: LoginAuthProfile | null = null;
+  private profileFetchStarted = false;
+  private breakGlassOpen = false;
   private searchOverride?: string;
   private redirectHandler?: (url: string) => void;
   private emailInputEl: HTMLInputElement | null = null;
@@ -68,6 +78,45 @@ export class ProodLoginFormElement extends BaseElement {
 
   connectedCallback(): void {
     this.render();
+    void this.loadAuthProfile();
+  }
+
+  setAuthProfile(profile: LoginAuthProfile): void {
+    this.authProfile = profile;
+    this.profileFetchStarted = true;
+    this.render();
+  }
+
+  private async loadAuthProfile(): Promise<void> {
+    if (this.profileFetchStarted || typeof fetch === "undefined") {
+      return;
+    }
+    this.profileFetchStarted = true;
+    try {
+      const res = await fetch("/api/v1/auth/profile", {
+        credentials: "same-origin",
+        headers: { accept: "application/json" },
+      });
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => null)) as Partial<LoginAuthProfile> | null;
+      if (
+        data &&
+        (data.profile === "standalone" || data.profile === "enterprise") &&
+        typeof data.localPasswordLoginEnabled === "boolean" &&
+        typeof data.breakGlassEnabled === "boolean"
+      ) {
+        this.authProfile = {
+          profile: data.profile,
+          localPasswordLoginEnabled: data.localPasswordLoginEnabled,
+          oidcLoginPath:
+            typeof data.oidcLoginPath === "string" ? data.oidcLoginPath : null,
+          breakGlassEnabled: data.breakGlassEnabled,
+        };
+        this.render();
+      }
+    } catch {
+      // Ignore profile probe network errors so Standalone fallback keeps working.
+    }
   }
 
   setI18n(i18n: I18nInstance): void {
@@ -156,6 +205,11 @@ export class ProodLoginFormElement extends BaseElement {
         this.errorMessage ? "data-auth-feedback" : "data-auth-notice",
         "",
       );
+    }
+
+    if (this.authProfile?.profile === "enterprise") {
+      this.renderEnterpriseLogin(feedback);
+      return;
     }
 
     const tabs = el(
@@ -344,6 +398,202 @@ export class ProodLoginFormElement extends BaseElement {
     );
 
     this.appendChild(el("div", { cls: "prood-login-wrap" }, form));
+  }
+
+  private resolveSafeReturnTo(): string {
+    if (typeof window === "undefined") {
+      return "/";
+    }
+    const candidate = `${window.location.pathname}${window.location.search}`;
+    if (
+      !candidate.startsWith("/") ||
+      candidate.startsWith("//") ||
+      candidate === "/login"
+    ) {
+      return "/";
+    }
+    return candidate;
+  }
+
+  private renderEnterpriseLogin(feedback: HTMLElement | null): void {
+    const { t } = this.i18n;
+    const basePath = this.authProfile?.oidcLoginPath || "/api/auth/enterprise/login";
+    const ssoHref = `${basePath}?returnTo=${encodeURIComponent(this.resolveSafeReturnTo())}`;
+
+    const ssoLink = el("a", {
+      cls: "prood-btn-primary prood-btn-full",
+      attrs: {
+        href: ssoHref,
+        "data-enterprise-sso-link": "true",
+      },
+      text: t("auth.enterprise.ssoButton"),
+    });
+
+    const cardChildren: Array<Node | null> = [
+      el(
+        "div",
+        {},
+        el("h1", {
+          cls: "prood-login-title",
+          text: t("auth.enterprise.title"),
+        }),
+        el("p", {
+          cls: "prood-login-subtitle",
+          text: t("auth.enterprise.subtitle"),
+        }),
+      ),
+      feedback,
+      ssoLink,
+    ];
+
+    if (this.authProfile?.breakGlassEnabled) {
+      const toggleBtn = el("button", {
+        type: "button",
+        cls: "prood-btn-secondary prood-btn-full",
+        attrs: {
+          "data-break-glass-toggle": "true",
+          "aria-expanded": String(this.breakGlassOpen),
+        },
+        text: t("auth.enterprise.breakGlassToggle"),
+        on: {
+          click: () => {
+            this.breakGlassOpen = !this.breakGlassOpen;
+            this.errorMessage = "";
+            this.noticeMessage = "";
+            this.render();
+          },
+        },
+      });
+      cardChildren.push(toggleBtn);
+
+      if (this.breakGlassOpen) {
+        const emailId = `prood-bg-email-${this.instanceId}`;
+        const emailInput = el("input", {
+          id: emailId,
+          type: "email",
+          required: true,
+          cls: "prood-input",
+          placeholder: t("auth.emailPlaceholder"),
+          val: this.email,
+          attrs: { name: "email", autocomplete: "email" },
+          on: { input: () => (this.email = emailInput.value) },
+        });
+        this.emailInputEl = emailInput;
+
+        const passwordId = `prood-bg-password-${this.instanceId}`;
+        const passwordInput = el("input", {
+          id: passwordId,
+          type: "password",
+          required: true,
+          cls: "prood-input",
+          placeholder: t("auth.passwordPlaceholder"),
+          val: this.password,
+          attrs: { name: "password", autocomplete: "current-password" },
+          on: { input: () => (this.password = passwordInput.value) },
+        });
+        this.passwordInputEl = passwordInput;
+
+        const bgForm = el(
+          "form",
+          {
+            cls: "prood-login-form",
+            attrs: {
+              "data-break-glass-form": "true",
+              "aria-busy": String(this.busy),
+            },
+            on: {
+              submit: (event) => {
+                event.preventDefault();
+                this.syncInputs();
+                void this.submitBreakGlass();
+              },
+            },
+          },
+          el("p", {
+            cls: "prood-login-subtitle",
+            text: t("auth.enterprise.breakGlassHint"),
+          }),
+          fieldGroup(emailId, t("auth.emailLabel"), emailInput),
+          fieldGroup(passwordId, t("auth.passwordLabel"), passwordInput),
+          el("button", {
+            type: "submit",
+            disabled: this.busy,
+            cls: "prood-btn-primary prood-btn-full",
+            text: this.busy
+              ? t("auth.signingIn")
+              : t("auth.enterprise.breakGlassButton"),
+          }),
+        );
+        cardChildren.push(bgForm);
+      }
+    }
+
+    const container = el(
+      "div",
+      {
+        cls: "prood-login-form",
+        attrs: {
+          "data-login-form": true,
+          "data-auth-profile": "enterprise",
+        },
+      },
+      ...cardChildren,
+    );
+    this.appendChild(el("div", { cls: "prood-login-wrap" }, container));
+  }
+
+  async submitBreakGlass(): Promise<void> {
+    if (typeof fetch === "undefined" || this.inFlight) return;
+    this.syncInputs();
+    this.inFlight = true;
+    this.busy = true;
+    this.errorMessage = "";
+    this.noticeMessage = "";
+    this.render();
+
+    try {
+      const res = await fetch("/api/auth/enterprise/break-glass", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: this.email,
+          password: this.password,
+        }),
+      });
+      if (res.ok) {
+        this.password = "";
+        if (
+          typeof this.dispatchEvent === "function" &&
+          typeof CustomEvent !== "undefined"
+        ) {
+          this.dispatchEvent(
+            new CustomEvent("prood-authenticated", { bubbles: true }),
+          );
+        }
+        return;
+      }
+      const errData = (await res.json().catch(() => null)) as {
+        error?: { messageKey?: unknown };
+      } | null;
+      const messageKey =
+        typeof errData?.error?.messageKey === "string"
+          ? errData.error.messageKey
+          : null;
+      if (res.status >= 500) {
+        this.errorMessage = this.i18n.t("auth.serverError");
+      } else if (messageKey) {
+        this.errorMessage = translateApiError(this.i18n, messageKey);
+      } else {
+        this.errorMessage = this.i18n.t("auth.invalidCredentials");
+      }
+    } catch {
+      this.errorMessage = this.i18n.t("auth.networkError");
+    } finally {
+      this.inFlight = false;
+      this.busy = false;
+      this.render();
+    }
   }
 
   private tokenLabelKey(): MessageKey {

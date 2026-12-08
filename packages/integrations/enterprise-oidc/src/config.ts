@@ -1,4 +1,5 @@
 import type { AuthProfile } from "@prood/application";
+import { MCP_READ_SCOPE, MCP_WRITE_SCOPE } from "@prood/contracts";
 import { normalizeEmail } from "@prood/domain";
 
 export interface EnterpriseBreakGlassConfig {
@@ -18,6 +19,7 @@ export interface EnterpriseOidcConfig {
   jwksUri?: string;
   userinfoEndpoint?: string;
   scopes: string[];
+  mcpScopes?: string[];
   mcpResource: string;
   mcpAudiences: string[];
   requiredAcrValues: string[];
@@ -96,27 +98,37 @@ function assertValidExternalUrl(
   rawUrl: string,
   envName: string,
   allowInsecureHttp: boolean,
+  options: { preserveExact?: boolean } = {},
 ): string {
+  const trimmed = rawUrl.trim();
   let parsed: URL;
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(trimmed);
   } catch {
     throw new Error(`Invalid URL for ${envName}: "${rawUrl}"`);
-  }
-  if (parsed.protocol === "https:") {
-    return parsed.toString().replace(/\/+$/, "");
   }
   const isLoopback =
     parsed.hostname === "127.0.0.1" ||
     parsed.hostname === "localhost" ||
     parsed.hostname === "::1" ||
     parsed.hostname === "[::1]";
-  if (parsed.protocol === "http:" && allowInsecureHttp && isLoopback) {
-    return parsed.toString().replace(/\/+$/, "");
+  const isAllowedProtocol =
+    parsed.protocol === "https:" ||
+    (parsed.protocol === "http:" && allowInsecureHttp && isLoopback);
+  if (!isAllowedProtocol) {
+    throw new Error(
+      `${envName} must use https:// (got "${rawUrl}")`,
+    );
   }
-  throw new Error(
-    `${envName} must use https:// (got "${rawUrl}")`,
-  );
+  if (options.preserveExact) {
+    if (parsed.search || parsed.hash) {
+      throw new Error(
+        `${envName} must not contain query or fragment components (got "${rawUrl}")`,
+      );
+    }
+    return trimmed;
+  }
+  return parsed.toString().replace(/\/+$/, "");
 }
 
 /**
@@ -163,6 +175,7 @@ export function resolveEnterpriseOidcConfigFromEnv(
     rawIssuer,
     "PROOD_OIDC_ISSUER",
     allowInsecureHttp,
+    { preserveExact: true },
   );
 
   const clientId = env.PROOD_OIDC_CLIENT_ID?.trim();
@@ -187,7 +200,7 @@ export function resolveEnterpriseOidcConfigFromEnv(
         "PROOD_OIDC_DISCOVERY_URL",
         allowInsecureHttp,
       )
-    : `${issuer}/.well-known/openid-configuration`;
+    : `${issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`;
 
   const authorizationEndpoint = env.PROOD_OIDC_AUTHORIZATION_ENDPOINT?.trim()
     ? assertValidExternalUrl(
@@ -223,6 +236,12 @@ export function resolveEnterpriseOidcConfigFromEnv(
     configuredScopes.length > 0
       ? Array.from(new Set(["openid", ...configuredScopes]))
       : ["openid", "profile", "email"];
+
+  const configuredMcpScopes = parseList(env.PROOD_OIDC_MCP_SCOPES);
+  const mcpScopes =
+    configuredMcpScopes.length > 0
+      ? Array.from(new Set(configuredMcpScopes))
+      : ["openid", "profile", "email", MCP_READ_SCOPE, MCP_WRITE_SCOPE];
 
   const configuredAudiences = parseList(env.PROOD_OIDC_MCP_AUDIENCE);
   const mcpAudiences =
@@ -276,6 +295,7 @@ export function resolveEnterpriseOidcConfigFromEnv(
     ...(jwksUri ? { jwksUri } : {}),
     ...(userinfoEndpoint ? { userinfoEndpoint } : {}),
     scopes,
+    mcpScopes,
     mcpResource: server.mcpResource,
     mcpAudiences,
     requiredAcrValues,
