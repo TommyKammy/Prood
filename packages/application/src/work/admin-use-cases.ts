@@ -56,6 +56,7 @@ import {
   normalizeWorkspaceSlug,
   OUTBOX_SCHEMA_VERSION,
   resolveEffectiveProjectRole,
+  type ApprovalDelegationId,
   type AuditActorContext,
   type BootstrapTokenId,
   type InvitationId,
@@ -82,6 +83,7 @@ import type {
   WorkspaceMembershipRecord,
 } from "../persistence.js";
 import { resolveActorProjectRole } from "../work-helpers.js";
+import { toUserOutOfOfficeDto } from "./profile-use-cases.js";
 import {
   fail,
   isPlainObject,
@@ -267,6 +269,12 @@ function isUsableInvitation(
 function toWorkspaceMemberDto(
   membership: WorkspaceMembershipRecord,
   user: UserRecord,
+  nowMs?: number,
+  delegation?: {
+    delegationId: ApprovalDelegationId;
+    delegatedToUserId: UserId;
+    delegatedToDisplayName: string | null;
+  } | null,
 ): WorkspaceMemberDto {
   return {
     userId: user.id,
@@ -274,6 +282,13 @@ function toWorkspaceMemberDto(
     displayName: user.displayName,
     role: membership.role,
     disabledAt: user.disabledAt,
+    title: user.title ?? null,
+    department: user.department ?? null,
+    timezone: user.timezone ?? null,
+    avatarColor: user.avatarColor ?? null,
+    ...(nowMs !== undefined
+      ? { outOfOffice: toUserOutOfOfficeDto(user, nowMs, delegation) }
+      : {}),
     createdAt: membership.createdAt,
     updatedAt: membership.updatedAt,
   };
@@ -301,6 +316,7 @@ function toProjectMemberDto(input: {
   workspaceRole: WorkspaceRole | null;
   projectRole: ProjectRole | null;
   projectVisibility: ProjectRecord["visibility"];
+  nowMs?: number;
 }): ProjectMemberDto {
   const effectiveRole = resolveEffectiveProjectRole({
     workspaceRole: input.workspaceRole,
@@ -315,6 +331,9 @@ function toProjectMemberDto(input: {
     projectRole: input.projectRole,
     effectiveRole,
     assignable: canWriteProjectTasks(effectiveRole),
+    ...(input.nowMs !== undefined
+      ? { outOfOffice: toUserOutOfOfficeDto(input.user, input.nowMs) }
+      : {}),
   };
 }
 
@@ -1307,11 +1326,44 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         const usersById = await repos.users.findByIds(
           memberships.map((membership) => membership.userId),
         );
+        const nowMs = deps.clock.now().getTime();
+        const activeDelegations = repos.workflowApprovals?.listActiveDelegationsForWorkspace
+          ? await repos.workflowApprovals.listActiveDelegationsForWorkspace(
+              workspaceId,
+              nowMs,
+            )
+          : [];
+        const activeDelegationByFromUser = new Map<
+          UserId,
+          {
+            delegationId: ApprovalDelegationId;
+            delegatedToUserId: UserId;
+            delegatedToDisplayName: string | null;
+          }
+        >();
+        for (const deleg of activeDelegations) {
+          if (!activeDelegationByFromUser.has(deleg.fromUserId)) {
+            const delegateUser = usersById.get(deleg.toUserId);
+            activeDelegationByFromUser.set(deleg.fromUserId, {
+              delegationId: deleg.id,
+              delegatedToUserId: deleg.toUserId,
+              delegatedToDisplayName:
+                delegateUser?.displayName ?? delegateUser?.email ?? null,
+            });
+          }
+        }
         const members: WorkspaceMemberDto[] = [];
         for (const membership of memberships) {
           const user = usersById.get(membership.userId);
           if (user) {
-            members.push(toWorkspaceMemberDto(membership, user));
+            members.push(
+              toWorkspaceMemberDto(
+                membership,
+                user,
+                nowMs,
+                activeDelegationByFromUser.get(user.id) ?? null,
+              ),
+            );
           }
         }
         return ok({
@@ -2578,6 +2630,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         const usersById = await repos.users.findByIds(
           Array.from(candidateIds),
         );
+        const nowMs = deps.clock.now().getTime();
         const members: ProjectMemberDto[] = [];
         for (const userId of candidateIds) {
           const user = usersById.get(userId);
@@ -2591,6 +2644,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             workspaceRole,
             projectRole,
             projectVisibility: project.visibility,
+            nowMs,
           });
           if (dto.effectiveRole === null) {
             continue;

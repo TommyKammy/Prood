@@ -1690,4 +1690,27 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS task_github_links_project_idx ON task_github_links (project_id, kind, repository_full_name, number)`,
     ],
   },
+  {
+    version: 43,
+    name: "stage5b_user_profile_ooo",
+    statements: [
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS title TEXT`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS department TEXT`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS timezone TEXT`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_color TEXT`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS ooo_enabled INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS ooo_starts_at TEXT`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS ooo_ends_at TEXT`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS ooo_message TEXT`,
+      `CREATE TABLE IF NOT EXISTS user_workspace_ooo_delegations (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        delegation_id TEXT NOT NULL REFERENCES approval_delegations(id) ON DELETE CASCADE,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, user_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS user_workspace_ooo_delegations_user_idx ON user_workspace_ooo_delegations (user_id, workspace_id)`,
+    ],
+  },
 ];

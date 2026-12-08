@@ -8,6 +8,7 @@ import {
 } from "@prood/application";
 import { createSmtpEmailTransportFromEnv } from "@prood/integration-email";
 import { createProodAccessKitEvaluatorFromEnv } from "@prood/integration-accesskit";
+import { createOtelTelemetryFromEnv } from "@prood/integration-otel";
 import { createRetracedOutboxDispatcherFromEnv } from "@prood/integration-retraced";
 import {
   createAttachmentStorageFromEnv,
@@ -195,10 +196,14 @@ export async function startWorkerProcess(
 
     const authzEvaluator =
       processOptions.authzEvaluator ?? createProodAccessKitEvaluatorFromEnv(env);
+    const telemetry = createOtelTelemetryFromEnv(env, {
+      defaultServiceName: "prood-worker",
+    });
     const retryOptions = resolveWorkerOutboxRetryOptions(env);
     const worker = createProodWorker({
       uow: db.uow,
       authzEvaluator,
+      telemetry,
       ...retryOptions,
       ...(processOptions.clock ? { clock: processOptions.clock } : {}),
       ...(outboxDispatcher ? { outboxDispatcher } : {}),
@@ -256,6 +261,7 @@ export async function startWorkerProcess(
             await envSmtp.transport.close().catch(() => undefined);
           }
           await db.close();
+          await telemetry.shutdown?.().catch(() => undefined);
         }
       })();
       return shutdownPromise;

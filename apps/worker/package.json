@@ -19,6 +19,7 @@
     "@prood/domain": "workspace:*",
     "@prood/integration-accesskit": "workspace:*",
     "@prood/integration-email": "workspace:*",
+    "@prood/integration-otel": "workspace:*",
     "@prood/integration-retraced": "workspace:*",
     "@prood/integration-storage": "workspace:*",
     "@prood/persistence-common": "workspace:*",

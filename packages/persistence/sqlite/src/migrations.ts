@@ -1897,4 +1897,27 @@ export const SQLITE_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS task_github_links_project_idx ON task_github_links (project_id, kind, repository_full_name, number)`,
     ],
   },
+  {
+    version: 43,
+    name: "stage5b_user_profile_ooo",
+    statements: [
+      `ALTER TABLE users ADD COLUMN title TEXT`,
+      `ALTER TABLE users ADD COLUMN department TEXT`,
+      `ALTER TABLE users ADD COLUMN bio TEXT`,
+      `ALTER TABLE users ADD COLUMN timezone TEXT`,
+      `ALTER TABLE users ADD COLUMN avatar_color TEXT`,
+      `ALTER TABLE users ADD COLUMN ooo_enabled INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE users ADD COLUMN ooo_starts_at TEXT`,
+      `ALTER TABLE users ADD COLUMN ooo_ends_at TEXT`,
+      `ALTER TABLE users ADD COLUMN ooo_message TEXT`,
+      `CREATE TABLE IF NOT EXISTS user_workspace_ooo_delegations (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        delegation_id TEXT NOT NULL REFERENCES approval_delegations(id) ON DELETE CASCADE,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, user_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS user_workspace_ooo_delegations_user_idx ON user_workspace_ooo_delegations (user_id, workspace_id)`,
+    ],
+  },
 ];

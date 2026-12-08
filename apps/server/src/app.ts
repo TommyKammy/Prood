@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { routePath } from "hono/route";
 import {
   createAiUseCases,
   createAttachmentUseCases,
@@ -26,6 +27,8 @@ import {
   type McpHttpHandler,
   type McpTokenVerifier,
   type RealtimeHub,
+  type TelemetryPort,
+  type TelemetrySpanHandle,
   type UnitOfWork,
   type WorkflowApprovalUseCases,
 } from "@prood/application";
@@ -34,7 +37,12 @@ import {
   createKnowledgeUseCases,
   createPlainTextNoteDocJson,
 } from "@prood/feature-knowledge/server";
-import { isValidEntityId, type LocaleCode } from "@prood/domain";
+import {
+  isValidEntityId,
+  normalizeHttpRouteTemplate,
+  sanitizeCorrelationId,
+  type LocaleCode,
+} from "@prood/domain";
 import {
   createActorResolver,
   createMutatingApiGuardMiddleware,
@@ -59,6 +67,7 @@ import {
 import { registerNoteRoutes } from "./routes/notes.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
 import { registerPortfolioRoutes } from "./routes/portfolios.js";
+import { registerProfileRoutes } from "./routes/profile.js";
 import { registerRealtimeRoutes } from "./routes/realtime.js";
 import { registerRulePublicationRoutes } from "./routes/rules.js";
 import { registerScheduleRoutes } from "./routes/schedules.js";
@@ -123,6 +132,7 @@ export interface AppDeps {
    */
   routeRateLimit?: RouteRateLimitOptions | false;
   authzEvaluator?: AuthorizationEvaluatorPort;
+  telemetry?: TelemetryPort;
 }
 
 /**
@@ -132,6 +142,91 @@ export interface AppDeps {
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono();
   const getHealth = createHealthCheckUseCase(deps);
+  const telemetry = deps.telemetry;
+
+  app.use("*", async (c, next) => {
+    const startMs = Date.now();
+    const correlationId =
+      sanitizeCorrelationId(c.req.header("x-correlation-id")) ??
+      sanitizeCorrelationId(c.req.header("x-request-id")) ??
+      deps.idGenerator?.next("evt") ??
+      `cor_${startMs.toString(36)}`;
+    const operationId =
+      sanitizeCorrelationId(c.req.header("idempotency-key")) ??
+      sanitizeCorrelationId(c.req.header("x-operation-id"));
+    let span: TelemetrySpanHandle | undefined;
+    const channel: "http" | "mcp" | "webhook" = c.req.path.startsWith("/mcp")
+      ? "mcp"
+      : c.req.path.startsWith("/api/webhooks/")
+        ? "webhook"
+        : "http";
+    try {
+      span = telemetry?.startSpan({
+        name: `http ${c.req.method.toUpperCase()}`,
+        kind: "server",
+        parentTraceparent: c.req.header("traceparent") ?? null,
+        correlationId,
+        operationId,
+        attributes: {
+          "http.request.method": c.req.method.toUpperCase(),
+          "http.route": normalizeHttpRouteTemplate(c.req.path),
+          "prood.channel": channel,
+        },
+      });
+    } catch {
+      span = undefined;
+    }
+
+    try {
+      await next();
+    } catch (error) {
+      try {
+        span?.recordException(error);
+      } catch {
+        // telemetry failures must never impact request handling
+      }
+      throw error;
+    } finally {
+      try {
+        c.res.headers.set("x-correlation-id", correlationId);
+        if (span) {
+          c.res.headers.set("traceparent", span.traceparent);
+        }
+      } catch {
+        // ignore header mutation errors on immutable responses
+      }
+      const statusCode = c.res?.status ?? 500;
+      const matched = (() => {
+        try {
+          return routePath(c);
+        } catch {
+          return "";
+        }
+      })();
+      const routeTemplate =
+        statusCode === 404
+          ? "/unmatched"
+          : matched && matched !== "/*"
+            ? matched
+            : normalizeHttpRouteTemplate(c.req.path);
+      const durationMs = Math.max(0, Date.now() - startMs);
+      try {
+        span?.end(statusCode >= 500 ? "error" : "ok", {
+          "http.route": routeTemplate,
+          "http.response.status_code": statusCode,
+        });
+        telemetry?.recordHttpRequest({
+          method: c.req.method.toUpperCase(),
+          route: routeTemplate,
+          statusCode,
+          durationMs,
+          channel,
+        });
+      } catch {
+        // telemetry errors must never fail HTTP responses
+      }
+    }
+  });
 
   app.onError((_err, c) => {
     return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
@@ -671,6 +766,12 @@ export function createApp(deps: AppDeps): Hono {
     });
 
     registerUiPreferencesRoutes(api, {
+      workUseCases,
+      requireSessionWithCore,
+      resolveActorOrRespond,
+    });
+
+    registerProfileRoutes(api, {
       workUseCases,
       requireSessionWithCore,
       resolveActorOrRespond,

@@ -14,6 +14,8 @@ import {
   type McpTokenVerifier,
   type McpVerifiedToken,
   type RealtimeHub,
+  type TelemetryPort,
+  type TelemetrySpanHandle,
   type UnitOfWork,
   type WorkflowApprovalUseCases,
   type WorkUseCaseResult,
@@ -133,6 +135,7 @@ export interface ProodMcpServerDeps {
   knowledgeUseCases?: KnowledgeMcpPort;
   attachmentUseCases?: AttachmentMcpPort;
   workflowApprovals?: WorkflowApprovalUseCases;
+  telemetry?: TelemetryPort;
   onWhoamiExecuted?: () => void;
   onAuthFailure?: (info: {
     path: string;
@@ -233,6 +236,8 @@ const TOOL_REQUIRED_SCOPES = new Map<string, readonly string[]>([
   ["decide_triage_task", [MCP_WRITE_SCOPE]],
   ["find_similar_tasks", [MCP_READ_SCOPE]],
   ["list_task_github_links", [MCP_READ_SCOPE]],
+  ["get_my_profile", [MCP_READ_SCOPE]],
+  ["get_workspace_member_availability", [MCP_READ_SCOPE]],
 ]);
 
 export const MCP_TOOL_REQUIRED_SCOPES: ReadonlyMap<string, readonly string[]> =
@@ -3145,6 +3150,92 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
       const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
       const result = await workUseCases.listTaskGithubLinks(actor, args.taskRef);
       return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "get_my_profile",
+    description:
+      "Read the caller's profile metadata and current Out-of-Office status.",
+    parameters: z.object({
+      workspaceId: z.string().optional(),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "Get my profile",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      let span: TelemetrySpanHandle | undefined;
+      try {
+        span = deps.telemetry?.startSpan({
+          name: "mcp.tool.get_my_profile",
+          kind: "server",
+          attributes: { "prood.channel": "mcp" },
+        });
+      } catch {
+        span = undefined;
+      }
+      try {
+        const result = await workUseCases.getMyProfile(
+          actor,
+          args.workspaceId as WorkspaceId | undefined,
+        );
+        span?.end(result.ok ? "ok" : "error");
+        return unwrapWorkResult(result);
+      } catch (err) {
+        span?.recordException(err);
+        span?.end("error");
+        throw err;
+      }
+    },
+  });
+
+  server.addTool({
+    name: "get_workspace_member_availability",
+    description:
+      "Inspect workspace member Out-of-Office availability and active H2-P1 approval delegation state within the workspace.",
+    parameters: z.object({
+      workspaceId: z.string().min(1),
+      userId: z.string().optional(),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "Get workspace member availability",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      if (args.userId !== undefined && !isValidEntityId("usr", args.userId)) {
+        throwMcpToolError(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const result = await workUseCases.listWorkspaceMembers(
+        actor,
+        args.workspaceId as WorkspaceId,
+      );
+      if (!result.ok) {
+        throwMcpToolError(result.status, result.code, result.messageKey, {
+          currentVersion: result.currentVersion,
+        });
+      }
+      const data = result.data;
+      const filtered = args.userId
+        ? data.members.filter((m) => m.userId === args.userId)
+        : data.members;
+      return JSON.stringify({
+        contractVersion: CONTRACT_VERSION,
+        workspaceId: data.workspaceId,
+        members: filtered.map((m) => ({
+          userId: m.userId,
+          displayName: m.displayName,
+          title: m.title ?? null,
+          department: m.department ?? null,
+          timezone: m.timezone ?? null,
+          avatarColor: m.avatarColor ?? null,
+          outOfOffice: m.outOfOffice ?? null,
+        })),
+      });
     },
   });
   if (deps.attachmentUseCases) {

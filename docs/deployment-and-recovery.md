@@ -295,3 +295,24 @@ During any combination of Draflow, SMTP, AI Gateway, or Retraced outages:
 
 5. **Completion-Triggered Recurrence (`task_recurrences` / `task_recurrence_runs`)**:
    - Completing a task with an enabled recurrence rule spawns the next occurrence inside the completion transaction using shared `createTask` + durable `UNIQUE (recurrence_id, slot_key)` tracking in `task_recurrence_runs` (preventing duplicate spawns on retries or uncomplete/re-complete toggles). Missing/disabled assignees or deleted sections degrade safely to unassigned/unsectioned rather than blocking task completion.
+
+---
+
+## 9. Stage 5B OpenTelemetry Observability (`@prood/integration-otel`, PR 41)
+
+1. **OTLP/HTTP JSON Environment Configuration**:
+   - `OTEL_SDK_DISABLED`: Set `"true"` or `"1"` to force no-op telemetry regardless of endpoints.
+   - `OTEL_SERVICE_NAME`: Overrides the default `service.name` resource attribute (`prood-server` / `prood-worker`).
+   - `OTEL_EXPORTER_OTLP_ENDPOINT`: Base collector URL (automatically appends `/v1/traces` and `/v1/metrics`), or override individually via `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`.
+   - `OTEL_EXPORTER_OTLP_HEADERS`: Optional comma-separated `key=value` headers for collector auth (never logged or emitted into spans/metrics).
+   - `OTEL_EXPORTER_OTLP_TIMEOUT_MS`: Per-export HTTP timeout (default `2000`, bounded `50..30000` ms).
+   - `OTEL_TRACES_SAMPLER_ARG`: Trace head-sampling ratio `0..1` (default `1`). **Never affects audit recording**: `outbox_events` and Retraced delivery remain 100% unsampled (`prood.audit.unsampled: true`).
+   - `PROOD_OTEL_EXPORT_INTERVAL_MS`: Periodic background flush interval in ms (default `5000`).
+
+2. **PII Redaction & Low-Cardinality Guarantees**:
+   - Every span attribute runs through `sanitizeTelemetryAttributes` (strips secrets, tokens, emails, free-text fields, and redacts embedded Bearer/JWT/`sk-`/`whsec_` patterns).
+   - HTTP responses echo sanitized `x-correlation-id` and `traceparent` headers.
+   - Metrics enforce `METRIC_ATTRIBUTE_ALLOWLIST` (`service.name`, `http.request.method`, `http.route` matched via Hono route templates or `/unmatched`, `http.response.status_class`, `prood.channel`, `prood.worker.phase`, `prood.outcome`, `prood.audit.unsampled`) with bounded in-memory series maps (`512`) and span queues (`1024`).
+
+3. **Collector Outage Isolation (`AC-29`)**:
+   - All OTLP exports execute asynchronously with bounded timeouts and swallow network/5xx errors into `TelemetryHealthSnapshot.exportErrors` / `lastExportError` (exposed on `ProodWorkerMetrics.telemetry`). Collector outages never block or fail HTTP APIs, MCP calls, SSE streams, background worker phases, or Retraced audit delivery.

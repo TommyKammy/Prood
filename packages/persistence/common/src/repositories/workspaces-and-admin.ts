@@ -17,12 +17,15 @@ import type {
   PasswordResetTokenRepository,
   PatchWorkspaceSettingsInput,
   UpdateInstanceSettingsInput,
+  UpdateUserOutOfOfficeInput,
+  UpdateUserProfileInput,
   UpsertUserUiPreferencesInput,
   UpsertWorkspaceSettingsInput,
   UserRecord,
   UserRepository,
   UserUiPreferencesRecord,
   UserUiPreferencesRepository,
+  UserWorkspaceOooDelegationRecord,
   WorkspaceInvitationRecord,
   WorkspaceInvitationRepository,
   WorkspaceMembershipRecord,
@@ -38,7 +41,9 @@ import {
   DEFAULT_WORKSPACE_TIMEZONE,
   isSupportedUiLocale,
   isUiTheme,
+  isValidAvatarColor,
   normalizeEmail,
+  type ApprovalDelegationId,
   type BootstrapTokenId,
   type InvitationId,
   type LocaleCode,
@@ -56,6 +61,7 @@ import type {
   PasswordResetTokenTable,
   UserTable,
   UserUiPreferencesTable,
+  UserWorkspaceOooDelegationTable,
   WorkspaceInvitationTable,
   WorkspaceMembershipTable,
   WorkspaceSettingsTable,
@@ -86,6 +92,17 @@ function toWorkspaceSettingsRecord(
 }
 
 function toUserRecord(row: import("kysely").Selectable<UserTable>): UserRecord {
+  const ext = row as {
+    title?: string | null;
+    department?: string | null;
+    bio?: string | null;
+    timezone?: string | null;
+    avatar_color?: string | null;
+    ooo_enabled?: number;
+    ooo_starts_at?: string | null;
+    ooo_ends_at?: string | null;
+    ooo_message?: string | null;
+  };
   return {
     id: row.id as UserId,
     email: row.email,
@@ -93,7 +110,30 @@ function toUserRecord(row: import("kysely").Selectable<UserTable>): UserRecord {
     disabledAt: row.disabled_at ?? null,
     isInstanceAdmin: Number(row.is_instance_admin) === 1,
     tokensValidAfter: row.tokens_valid_after ?? null,
+    title: ext.title ?? null,
+    department: ext.department ?? null,
+    bio: ext.bio ?? null,
+    timezone: ext.timezone ?? null,
+    avatarColor:
+      typeof ext.avatar_color === "string" && isValidAvatarColor(ext.avatar_color)
+        ? ext.avatar_color
+        : null,
+    oooEnabled: Number(ext.ooo_enabled ?? 0) === 1,
+    oooStartsAt: ext.ooo_starts_at ?? null,
+    oooEndsAt: ext.ooo_ends_at ?? null,
+    oooMessage: ext.ooo_message ?? null,
     createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function toUserWorkspaceOooDelegationRecord(
+  row: UserWorkspaceOooDelegationTable,
+): UserWorkspaceOooDelegationRecord {
+  return {
+    workspaceId: row.workspace_id as WorkspaceId,
+    userId: row.user_id as UserId,
+    delegationId: row.delegation_id as ApprovalDelegationId,
     updatedAt: row.updated_at,
   };
 }
@@ -497,6 +537,15 @@ export function createWorkspacesAndAdminRepositories(ctx: KyselyRepoContext) {
               "users.disabled_at",
               "users.is_instance_admin",
               "users.tokens_valid_after",
+              "users.title",
+              "users.department",
+              "users.bio",
+              "users.timezone",
+              "users.avatar_color",
+              "users.ooo_enabled",
+              "users.ooo_starts_at",
+              "users.ooo_ends_at",
+              "users.ooo_message",
               "users.created_at",
               "users.updated_at",
             ])
@@ -647,6 +696,152 @@ export function createWorkspacesAndAdminRepositories(ctx: KyselyRepoContext) {
         assertActive,
       );
       return Number(row?.count ?? 0);
+    },
+
+    async updateProfile(input: UpdateUserProfileInput): Promise<UserRecord | null> {
+      const patch: {
+        display_name?: string;
+        title?: string | null;
+        department?: string | null;
+        bio?: string | null;
+        timezone?: string | null;
+        avatar_color?: string | null;
+        updated_at: string;
+      } = {
+        updated_at: input.updatedAt,
+      };
+      if (input.displayName !== undefined) {
+        patch.display_name = input.displayName;
+      }
+      if (input.title !== undefined) {
+        patch.title = input.title;
+      }
+      if (input.department !== undefined) {
+        patch.department = input.department;
+      }
+      if (input.bio !== undefined) {
+        patch.bio = input.bio;
+      }
+      if (input.timezone !== undefined) {
+        patch.timezone = input.timezone;
+      }
+      if (input.avatarColor !== undefined) {
+        patch.avatar_color = input.avatarColor;
+      }
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("users")
+            .set(patch)
+            .where("id", "=", input.id)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toUserRecord(row) : null;
+    },
+
+    async updateOutOfOffice(
+      input: UpdateUserOutOfOfficeInput,
+    ): Promise<UserRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .updateTable("users")
+            .set({
+              ooo_enabled: input.oooEnabled ? 1 : 0,
+              ooo_starts_at: input.oooStartsAt,
+              ooo_ends_at: input.oooEndsAt,
+              ooo_message: input.oooMessage,
+              updated_at: input.updatedAt,
+            })
+            .where("id", "=", input.id)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toUserRecord(row) : null;
+    },
+
+    async findOooDelegationLink(
+      workspaceId: WorkspaceId,
+      userId: UserId,
+    ): Promise<UserWorkspaceOooDelegationRecord | null> {
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("user_workspace_ooo_delegations")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("user_id", "=", userId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row ? toUserWorkspaceOooDelegationRecord(row) : null;
+    },
+
+    async listOooDelegationLinksByUser(
+      userId: UserId,
+    ): Promise<UserWorkspaceOooDelegationRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("user_workspace_ooo_delegations")
+            .selectAll()
+            .where("user_id", "=", userId)
+            .orderBy("workspace_id", "asc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toUserWorkspaceOooDelegationRecord);
+    },
+
+    async upsertOooDelegationLink(
+      input: UserWorkspaceOooDelegationRecord,
+    ): Promise<UserWorkspaceOooDelegationRecord> {
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("user_workspace_ooo_delegations")
+            .values({
+              workspace_id: input.workspaceId,
+              user_id: input.userId,
+              delegation_id: input.delegationId,
+              updated_at: input.updatedAt,
+            })
+            .onConflict((oc) =>
+              oc.columns(["workspace_id", "user_id"]).doUpdateSet({
+                delegation_id: input.delegationId,
+                updated_at: input.updatedAt,
+              }),
+            )
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+      return toUserWorkspaceOooDelegationRecord(row);
+    },
+
+    async deleteOooDelegationLink(
+      workspaceId: WorkspaceId,
+      userId: UserId,
+    ): Promise<boolean> {
+      const deleted = await runQuery(
+        () =>
+          executor
+            .deleteFrom("user_workspace_ooo_delegations")
+            .where("workspace_id", "=", workspaceId)
+            .where("user_id", "=", userId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(deleted?.numDeletedRows ?? 0) > 0;
     },
   };
 

@@ -1827,6 +1827,28 @@ export function createApprovalRepositories(ctx: KyselyRepoContext) {
       return rows.map(toApprovalDelegationRecord);
     },
 
+    async listActiveDelegationsForWorkspace(
+      workspaceId: WorkspaceId,
+      nowMs: number,
+    ): Promise<ApprovalDelegationRecord[]> {
+      const rows = await runQuery(
+        () =>
+          executor
+            .selectFrom("approval_delegations")
+            .selectAll()
+            .where("workspace_id", "=", workspaceId)
+            .where("revoked_at_ms", "is", null)
+            .where("starts_at_ms", "<=", nowMs)
+            .where("ends_at_ms", ">", nowMs)
+            .orderBy("created_at", "desc")
+            .orderBy("id", "desc")
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(toApprovalDelegationRecord);
+    },
+
     async createDelegation(
       input: CreateApprovalDelegationInput,
     ): Promise<ApprovalDelegationRecord> {

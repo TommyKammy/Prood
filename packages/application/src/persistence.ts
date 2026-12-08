@@ -22,6 +22,7 @@ import type {
   AttachmentId,
   AttachmentOwnerType,
   AttachmentUploadStatus,
+  AvatarColor,
   BootstrapTokenId,
   CsvExportId,
   CustomFieldId,
@@ -132,7 +133,43 @@ export interface UserRecord {
   disabledAt: string | null;
   isInstanceAdmin: boolean;
   tokensValidAfter?: string | null;
+  title?: string | null;
+  department?: string | null;
+  bio?: string | null;
+  timezone?: string | null;
+  avatarColor?: AvatarColor | null;
+  oooEnabled?: boolean;
+  oooStartsAt?: string | null;
+  oooEndsAt?: string | null;
+  oooMessage?: string | null;
   createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpdateUserProfileInput {
+  id: UserId;
+  displayName?: string;
+  title?: string | null;
+  department?: string | null;
+  bio?: string | null;
+  timezone?: string | null;
+  avatarColor?: AvatarColor | null;
+  updatedAt: string;
+}
+
+export interface UpdateUserOutOfOfficeInput {
+  id: UserId;
+  oooEnabled: boolean;
+  oooStartsAt: string | null;
+  oooEndsAt: string | null;
+  oooMessage: string | null;
+  updatedAt: string;
+}
+
+export interface UserWorkspaceOooDelegationRecord {
+  workspaceId: WorkspaceId;
+  userId: UserId;
+  delegationId: ApprovalDelegationId;
   updatedAt: string;
 }
 
@@ -1134,6 +1171,22 @@ export interface UserRepository {
     updatedAt: string,
   ): Promise<UserRecord | null>;
   countActiveInstanceAdmins(): Promise<number>;
+  updateProfile?(input: UpdateUserProfileInput): Promise<UserRecord | null>;
+  updateOutOfOffice?(input: UpdateUserOutOfOfficeInput): Promise<UserRecord | null>;
+  findOooDelegationLink?(
+    workspaceId: WorkspaceId,
+    userId: UserId,
+  ): Promise<UserWorkspaceOooDelegationRecord | null>;
+  listOooDelegationLinksByUser?(
+    userId: UserId,
+  ): Promise<UserWorkspaceOooDelegationRecord[]>;
+  upsertOooDelegationLink?(
+    input: UserWorkspaceOooDelegationRecord,
+  ): Promise<UserWorkspaceOooDelegationRecord>;
+  deleteOooDelegationLink?(
+    workspaceId: WorkspaceId,
+    userId: UserId,
+  ): Promise<boolean>;
 }
 
 export interface UserUiPreferencesRepository {
@@ -2220,6 +2273,10 @@ export interface WorkflowApprovalRepository {
   listDelegationsForUser(
     workspaceId: WorkspaceId,
     userId: UserId,
+  ): Promise<ApprovalDelegationRecord[]>;
+  listActiveDelegationsForWorkspace?(
+    workspaceId: WorkspaceId,
+    nowMs: number,
   ): Promise<ApprovalDelegationRecord[]>;
   createDelegation(
     input: CreateApprovalDelegationInput,

@@ -26,6 +26,7 @@ import { renderApprovalDelegationsSection } from "./approval-delegations-section
 import { renderCustomFieldsSettingsSection } from "./custom-fields-settings-section.js";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
+import { renderProfileOooSection } from "./profile-ooo-section.js";
 import { canWriteProject } from "./project-permissions.js";
 
 export interface SettingsPanelOptions {
@@ -125,6 +126,12 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
         i18n: opts.i18n,
       })
     : null;
+  const profileOooSection = renderProfileOooSection({
+    userId: opts.userId,
+    workspaceId: opts.workspaceId,
+    i18n: opts.i18n,
+    onRefreshSession: opts.onRefreshSession,
+  });
 
   const wsToggle = el("input", {
     type: "checkbox",
@@ -915,6 +922,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
     "section",
     { cls: "prood-settings-stack", attrs: { "aria-label": t("nav.settings") } },
     wsSection,
+    profileOooSection,
     delegationsSection,
     projSection,
     customFieldsSection,

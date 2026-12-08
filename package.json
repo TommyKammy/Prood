@@ -50,6 +50,7 @@
     "@prood/integration-email": "workspace:*",
     "@prood/integration-fastmcp": "workspace:*",
     "@prood/integration-llm": "workspace:*",
+    "@prood/integration-otel": "workspace:*",
     "@prood/integration-retraced": "workspace:*",
     "@prood/integration-storage": "workspace:*",
     "@prood/persistence-common": "workspace:*",
