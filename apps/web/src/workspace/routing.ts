@@ -39,6 +39,7 @@ export const PROJECT_VIEW_SET = new Set<ShellView>([
   "dashboard",
   "notes",
   "automation",
+  "dev-flow",
 ]);
 
 export const HEADER_NAV_VIEWS: readonly ShellView[] = [
@@ -49,6 +50,7 @@ export const HEADER_NAV_VIEWS: readonly ShellView[] = [
   "dashboard",
   "notes",
   "automation",
+  "dev-flow",
 ];
 
 export const SIDEBAR_WORKBENCH_VIEWS: readonly ShellView[] = [
@@ -83,6 +85,7 @@ export const isTaskPaneView = (view: ShellView): boolean =>
   view === "home" ||
   view === "my-tasks" ||
   view === "inbox" ||
+  view === "dev-flow" ||
   isScheduleView(view);
 
 export const isFilterView = (view: ShellView): boolean =>

@@ -28,6 +28,7 @@ import type {
   CustomFieldOptionDefinition,
   CustomFieldOptionId,
   CustomFieldType,
+  CycleId,
   EmailContentPolicy,
   EmailDeliveryMode,
   EmailDeliveryStatus,
@@ -38,6 +39,10 @@ import type {
   EventChannel,
   EventId,
   EventOutcome,
+  GithubLinkKind,
+  GithubLinkState,
+  GithubWebhookDeliveryId,
+  GithubWebhookId,
   InboxItemId,
   InboxItemKind,
   InvitationId,
@@ -51,6 +56,7 @@ import type {
   PortfolioColor,
   PortfolioId,
   ProjectColor,
+  ProjectCycleStatus,
   ProjectHealthStatus,
   ProjectId,
   ProjectKind,
@@ -82,9 +88,11 @@ import type {
   TaskCommentId,
   TaskDependencyId,
   TaskDueBucket,
+  TaskGithubLinkId,
   TaskKind,
   TaskPublicId,
   TaskRecurrenceId,
+  TaskTriageState,
   UiTheme,
   UserFavoriteTargetType,
   UserId,
@@ -319,6 +327,12 @@ export interface TaskRecord {
   sortOrder: string;
   taskKind: TaskKind;
   progress: number;
+  cycleId: CycleId | null;
+  triageState: TaskTriageState;
+  triageSnoozedUntil: string | null;
+  triageMergedIntoTaskId: TaskPublicId | null;
+  triageDecidedBy: UserId | null;
+  triageDecidedAt: string | null;
   deletedAt: string | null;
   deletedBatchId: string | null;
   createdAt: string;
@@ -921,6 +935,8 @@ export interface CreateTaskInput {
   sortOrder?: string;
   taskKind?: TaskKind;
   progress?: number;
+  cycleId?: CycleId | null;
+  triageState?: TaskTriageState;
   createdAt: string;
 }
 
@@ -931,6 +947,12 @@ export interface UpdateTaskInput {
   parentTaskId?: TaskPublicId | null;
   statusId?: StatusId | null;
   sectionId?: SectionId | null;
+  cycleId?: CycleId | null;
+  triageState?: TaskTriageState;
+  triageSnoozedUntil?: string | null;
+  triageMergedIntoTaskId?: TaskPublicId | null;
+  triageDecidedBy?: UserId | null;
+  triageDecidedAt?: string | null;
   assigneeId?: UserId | null;
   startOn?: string | null;
   dueOn?: string | null;
@@ -1316,6 +1338,12 @@ export interface TaskRepository {
     titleOnly?: boolean;
     orderByMatchRank?: boolean;
     before?: { updatedAt: string; id: TaskPublicId; matchRank?: number };
+  }): Promise<TaskRecord[]>;
+  listSimilarTaskCandidates(input: {
+    workspaceId: WorkspaceId;
+    allowedProjectIds: readonly ProjectId[];
+    limit: number;
+    excludeTaskId?: TaskPublicId;
   }): Promise<TaskRecord[]>;
   update(id: TaskPublicId, input: UpdateTaskInput): Promise<TaskRecord | null>;
   updateSortOrder(
@@ -3433,6 +3461,216 @@ export interface PortfolioRepository {
   ): Promise<PortfolioTaskRollupRow[]>;
 }
 
+export interface ProjectCycleRecord {
+  id: CycleId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  number: number;
+  name: string;
+  description: string;
+  startsOn: string;
+  endsOn: string;
+  status: ProjectCycleStatus;
+  completedAt: string | null;
+  version: number;
+  deletedAt: string | null;
+  createdBy: UserId | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CycleTaskStatsRow {
+  cycleId: CycleId;
+  totalTasks: number;
+  completedTasks: number;
+}
+
+export type UpdateProjectCycleResult =
+  | { readonly kind: "updated"; readonly cycle: ProjectCycleRecord }
+  | { readonly kind: "not_found" }
+  | { readonly kind: "version_conflict" }
+  | { readonly kind: "active_cycle_conflict" };
+
+export interface ProjectGithubWebhookRecord {
+  id: GithubWebhookId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  repositoryFullName: string;
+  secretEncrypted: string;
+  secretHint: string;
+  enabled: boolean;
+  prOpenedStatusId: StatusId | null;
+  prMergedStatusId: StatusId | null;
+  issueClosedStatusId: StatusId | null;
+  triageNewIssues: boolean;
+  version: number;
+  createdBy: UserId | null;
+  updatedBy: UserId | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertProjectGithubWebhookInput {
+  id: GithubWebhookId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  repositoryFullName: string;
+  secretEncrypted?: string;
+  secretHint?: string;
+  enabled: boolean;
+  prOpenedStatusId: StatusId | null;
+  prMergedStatusId: StatusId | null;
+  issueClosedStatusId: StatusId | null;
+  triageNewIssues: boolean;
+  expectedVersion?: number;
+  actorUserId: UserId;
+  nowIso: string;
+}
+
+export type UpsertProjectGithubWebhookResult =
+  | { readonly kind: "upserted"; readonly webhook: ProjectGithubWebhookRecord }
+  | { readonly kind: "version_conflict" }
+  | { readonly kind: "secret_required" };
+
+export interface GithubWebhookDeliveryRecord {
+  id: GithubWebhookDeliveryId;
+  webhookId: GithubWebhookId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  deliveryId: string;
+  eventName: string;
+  action: string | null;
+  repositoryFullName: string | null;
+  payloadSha256: string;
+  outcome: "received" | "processed" | "ignored" | "failed";
+  matchedTaskIds: TaskPublicId[];
+  transitionedTaskIds: TaskPublicId[];
+  createdTaskId: TaskPublicId | null;
+  summary: string | null;
+  receivedAt: string;
+  processedAt: string | null;
+}
+
+export interface TaskGithubLinkRecord {
+  id: TaskGithubLinkId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  taskId: TaskPublicId;
+  kind: GithubLinkKind;
+  repositoryFullName: string;
+  number: number;
+  title: string;
+  state: GithubLinkState;
+  url: string | null;
+  branchName: string | null;
+  lastEventAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DevFlowRepository {
+  listCyclesByProject(projectId: ProjectId): Promise<ProjectCycleRecord[]>;
+  findCycleById(
+    cycleId: CycleId,
+    options?: { readonly forUpdate?: boolean; readonly includeDeleted?: boolean },
+  ): Promise<ProjectCycleRecord | null>;
+  findActiveCycleByProject(projectId: ProjectId): Promise<ProjectCycleRecord | null>;
+  countActiveCyclesByProject(projectId: ProjectId): Promise<number>;
+  allocateNextCycleNumber(projectId: ProjectId): Promise<number>;
+  createCycle(
+    input: Omit<ProjectCycleRecord, "deletedAt">,
+  ): Promise<ProjectCycleRecord | "active_cycle_conflict">;
+  updateCycle(
+    cycleId: CycleId,
+    input: {
+      expectedVersion: number;
+      name?: string;
+      description?: string;
+      startsOn?: string;
+      endsOn?: string;
+      status?: ProjectCycleStatus;
+      completedAt?: string | null;
+      updatedAt: string;
+    },
+  ): Promise<UpdateProjectCycleResult>;
+  softDeleteCycle(
+    cycleId: CycleId,
+    expectedVersion: number,
+    deletedAt: string,
+  ): Promise<UpdateProjectCycleResult>;
+  countCycleTaskStats(
+    projectId: ProjectId,
+    cycleIds: readonly CycleId[],
+  ): Promise<Map<CycleId, CycleTaskStatsRow>>;
+  clearCycleOnTasks(cycleId: CycleId, updatedAt: string): Promise<number>;
+  listIncompleteTasksInCycle(
+    projectId: ProjectId,
+    cycleId: CycleId,
+  ): Promise<TaskRecord[]>;
+  moveTasksToCycle(
+    taskIds: readonly TaskPublicId[],
+    toCycleId: CycleId,
+    updatedAt: string,
+  ): Promise<number>;
+  listTriageTasks(input: {
+    projectId: ProjectId;
+    state: "pending" | "snoozed" | "accepted" | "declined" | "merged" | "all";
+    todayIso: string;
+    limit: number;
+  }): Promise<TaskRecord[]>;
+  countTriageQueue(
+    projectId: ProjectId,
+    todayIso: string,
+  ): Promise<{ pending: number; snoozed: number; totalQueue: number }>;
+  findWebhookById(
+    webhookId: GithubWebhookId,
+    options?: { readonly forUpdate?: boolean },
+  ): Promise<ProjectGithubWebhookRecord | null>;
+  findWebhookByProject(
+    projectId: ProjectId,
+    options?: { readonly forUpdate?: boolean },
+  ): Promise<ProjectGithubWebhookRecord | null>;
+  upsertWebhook(
+    input: UpsertProjectGithubWebhookInput,
+  ): Promise<UpsertProjectGithubWebhookResult>;
+  deleteWebhook(
+    projectId: ProjectId,
+    expectedVersion: number,
+  ): Promise<"deleted" | "not_found" | "version_conflict">;
+  findDeliveryByWebhookAndDeliveryId(
+    webhookId: GithubWebhookId,
+    deliveryId: string,
+  ): Promise<GithubWebhookDeliveryRecord | null>;
+  tryInsertDelivery(
+    input: GithubWebhookDeliveryRecord,
+  ): Promise<GithubWebhookDeliveryRecord | null>;
+  updateDeliveryOutcome(
+    id: GithubWebhookDeliveryId,
+    input: {
+      outcome: "processed" | "ignored" | "failed";
+      matchedTaskIds: readonly TaskPublicId[];
+      transitionedTaskIds: readonly TaskPublicId[];
+      createdTaskId: TaskPublicId | null;
+      summary: string | null;
+      processedAt: string;
+    },
+  ): Promise<void>;
+  listDeliveriesByProject(
+    projectId: ProjectId,
+    limit: number,
+  ): Promise<GithubWebhookDeliveryRecord[]>;
+  upsertTaskGithubLink(
+    input: TaskGithubLinkRecord,
+  ): Promise<TaskGithubLinkRecord>;
+  listTaskGithubLinks(taskId: TaskPublicId): Promise<TaskGithubLinkRecord[]>;
+  findLinkedTaskIdsByGithubRef(
+    projectId: ProjectId,
+    kind: GithubLinkKind,
+    repositoryFullName: string,
+    number: number,
+  ): Promise<TaskPublicId[]>;
+}
+
 export interface TransactionRepositories {
   readonly automation: import("./automation.js").AutomationRepository;
   readonly schedules: ScheduledJobRepository;
@@ -3445,6 +3683,7 @@ export interface TransactionRepositories {
   readonly csvExportJobs: CsvExportJobRepository;
   readonly customFields: CustomFieldRepository;
   readonly portfolios: PortfolioRepository;
+  readonly devFlow: DevFlowRepository;
   readonly driver?: DbDriverKind;
   readonly workspaces: WorkspaceRepository;
   readonly workspaceSettings: WorkspaceSettingsRepository;

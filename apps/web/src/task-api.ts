@@ -2,25 +2,34 @@ import type {
   ApiErrorResponse,
   BulkTaskEditRequest,
   BulkTaskEditResponse,
+  CompleteProjectCycleRequest,
+  CompleteProjectCycleResponse,
   CopyTaskRequest,
   CreateCustomFieldRequest,
   CreateDueChangeRequestBody,
   CreatePortfolioRequest,
+  CreateProjectCycleRequest,
   CreateProjectSectionRequest,
   CustomFieldDefinitionListResponse,
   CustomFieldDefinitionResponse,
   CreateTaskCommentRequest,
   CreateTaskDependencyRequest,
   DecideTaskApprovalRequest,
+  DecideTriageRequest,
+  DecideTriageResponse,
   DeleteAttachmentResponse,
   DeletePortfolioResponse,
+  DeleteProjectCycleResponse,
+  DeleteProjectGithubWebhookResponse,
   DeleteProjectSectionRequest,
   DeleteProjectSectionResponse,
   DeleteTaskDependencyResponse,
   DeleteTaskRecurrenceResponse,
   DeleteTaskResponse,
   DueChangeRequestResponse,
+  FindSimilarTasksRequest,
   GenerateCsvExportResponse,
+  GithubWebhookDeliveryListResponse,
   ImportTasksCsvResponse,
   ListAttachmentsResponse,
   ListDueChangeRequestsResponse,
@@ -28,8 +37,14 @@ import type {
   PortfolioListResponse,
   PortfolioResponse,
   PortfolioRollupResponse,
+  ProjectCycleListResponse,
+  ProjectCycleResponse,
+  ProjectGithubWebhookResponse,
   SetPortfolioProjectsRequest,
+  SimilarTasksResponse,
   UpdatePortfolioRequest,
+  UpdateProjectCycleRequest,
+  UpsertProjectGithubWebhookRequest,
   UpsertUserCapacityRequest,
   UserCapacityListResponse,
   UserCapacityResponse,
@@ -52,8 +67,10 @@ import type {
   TaskCustomFieldValuesResponse,
   TaskDependenciesResponse,
   TaskDependencyResponse,
+  TaskGithubLinkListResponse,
   TaskRecurrenceResponse,
   TaskResponse,
+  TriageListResponse,
   UpdateCustomFieldRequest,
   UpdateProjectSectionRequest,
   UpdateTaskCommentRequest,
@@ -66,6 +83,7 @@ import type {
   AttachmentId,
   AttachmentOwnerType,
   CustomFieldId,
+  CycleId,
   ProjectId,
   SectionId,
   PortfolioId,
@@ -781,6 +799,139 @@ export const upsertUserCapacity = (
     `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/capacities/${encodeURIComponent(userId)}`,
     "PUT",
     body,
+  );
+
+export const listProjectCycles = (projectId: ProjectId) =>
+  apiRequest<ProjectCycleListResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/cycles`,
+  );
+
+export const createProjectCycle = (
+  projectId: ProjectId,
+  body: CreateProjectCycleRequest,
+) =>
+  apiRequest<ProjectCycleResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/cycles`,
+    "POST",
+    body,
+  );
+
+export const updateProjectCycle = (
+  projectId: ProjectId,
+  cycleId: CycleId,
+  body: UpdateProjectCycleRequest,
+) =>
+  apiRequest<ProjectCycleResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/cycles/${encodeURIComponent(cycleId)}`,
+    "PATCH",
+    body,
+  );
+
+export const completeProjectCycle = (
+  projectId: ProjectId,
+  cycleId: CycleId,
+  body: CompleteProjectCycleRequest,
+) =>
+  apiRequest<CompleteProjectCycleResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/cycles/${encodeURIComponent(cycleId)}/complete`,
+    "POST",
+    body,
+  );
+
+export const deleteProjectCycle = (
+  projectId: ProjectId,
+  cycleId: CycleId,
+  expectedVersion: number,
+) =>
+  apiRequest<DeleteProjectCycleResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/cycles/${encodeURIComponent(cycleId)}?expectedVersion=${expectedVersion}`,
+    "DELETE",
+  );
+
+export const listProjectTriageTasks = (
+  projectId: ProjectId,
+  state:
+    | "pending"
+    | "snoozed"
+    | "accepted"
+    | "declined"
+    | "merged"
+    | "all" = "pending",
+  limit = 50,
+) =>
+  apiRequest<TriageListResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/triage?state=${encodeURIComponent(state)}&limit=${limit}`,
+  );
+
+export const decideTriageTask = (
+  projectId: ProjectId,
+  taskId: TaskPublicId,
+  body: DecideTriageRequest,
+) =>
+  apiRequest<DecideTriageResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/triage/${encodeURIComponent(taskId)}/decide`,
+    "POST",
+    body,
+  );
+
+export const findSimilarTasks = (
+  taskId: TaskPublicId,
+  opts?: { scope?: "project" | "workspace"; limit?: number },
+) => {
+  const qs = new URLSearchParams();
+  if (opts?.scope) qs.set("scope", opts.scope);
+  if (opts?.limit !== undefined) qs.set("limit", String(opts.limit));
+  const suffix = qs.toString();
+  return apiRequest<SimilarTasksResponse>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/similar${suffix ? `?${suffix}` : ""}`,
+  );
+};
+
+export const findSimilarDraftTasks = (
+  projectId: ProjectId,
+  body: FindSimilarTasksRequest,
+) =>
+  apiRequest<SimilarTasksResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/similar-tasks`,
+    "POST",
+    body,
+  );
+
+export const getProjectGithubWebhook = (projectId: ProjectId) =>
+  apiRequest<ProjectGithubWebhookResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/github-webhook`,
+  );
+
+export const upsertProjectGithubWebhook = (
+  projectId: ProjectId,
+  body: UpsertProjectGithubWebhookRequest,
+) =>
+  apiRequest<ProjectGithubWebhookResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/github-webhook`,
+    "PUT",
+    body,
+  );
+
+export const deleteProjectGithubWebhook = (
+  projectId: ProjectId,
+  expectedVersion: number,
+) =>
+  apiRequest<DeleteProjectGithubWebhookResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/github-webhook?expectedVersion=${expectedVersion}`,
+    "DELETE",
+  );
+
+export const listProjectGithubWebhookDeliveries = (
+  projectId: ProjectId,
+  limit = 25,
+) =>
+  apiRequest<GithubWebhookDeliveryListResponse>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/github-webhook/deliveries?limit=${limit}`,
+  );
+
+export const listTaskGithubLinks = (taskId: TaskPublicId) =>
+  apiRequest<TaskGithubLinkListResponse>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/github-links`,
   );
 
 export const getWorkspaceWorkload = (

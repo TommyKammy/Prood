@@ -52,6 +52,10 @@ import { registerAuditRoutes } from "./routes/audit.js";
 import { registerAutomationRoutes } from "./routes/automation.js";
 import { registerCollaborationRoutes } from "./routes/collaboration.js";
 import { registerDashboardRoutes } from "./routes/dashboard.js";
+import {
+  registerDevFlowRoutes,
+  registerGithubWebhookReceiverRoute,
+} from "./routes/dev-flow.js";
 import { registerNoteRoutes } from "./routes/notes.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
 import { registerPortfolioRoutes } from "./routes/portfolios.js";
@@ -190,6 +194,7 @@ export function createApp(deps: AppDeps): Hono {
             ? { automationHttpExecutor: deps.automationHttpExecutor }
             : {}),
           ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
+          ...(deps.aiSecretCipher ? { secretCipher: deps.aiSecretCipher } : {}),
         })
       : null;
     const realtimeUseCases = hasCoreDeps
@@ -681,6 +686,17 @@ export function createApp(deps: AppDeps): Hono {
       workUseCases,
       requireSessionWithCore,
       resolveActorOrRespond,
+    });
+
+    registerDevFlowRoutes(api, {
+      workUseCases,
+      requireSessionWithCore,
+      resolveActorOrRespond,
+    });
+
+    registerGithubWebhookReceiverRoute(app, {
+      workUseCases,
+      rateLimit: resolvedRateLimitOpts,
     });
 
     registerNoteRoutes(api, {

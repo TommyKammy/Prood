@@ -117,6 +117,14 @@ export const REALTIME_EVENT_TYPES = new Set<string>([
   "portfolio.deleted",
   "portfolio.projects.updated",
   "user_capacity.updated",
+  "project.cycle.created",
+  "project.cycle.updated",
+  "project.cycle.completed",
+  "project.cycle.deleted",
+  "task.triage.decided",
+  "project.github_webhook.updated",
+  "project.github_webhook.deleted",
+  "github.webhook.processed",
 ]);
 
 /**

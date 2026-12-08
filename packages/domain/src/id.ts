@@ -44,6 +44,10 @@ export const PUBLIC_ENTITY_PREFIXES = [
   "cfd",
   "cfo",
   "ptf",
+  "cyc",
+  "ghw",
+  "ghd",
+  "ghl",
 ] as const;
 
 export type PublicEntityPrefix = (typeof PUBLIC_ENTITY_PREFIXES)[number];
@@ -95,6 +99,10 @@ export type CsvExportId = EntityId<"cex">;
 export type CustomFieldId = EntityId<"cfd">;
 export type CustomFieldOptionId = EntityId<"cfo">;
 export type PortfolioId = EntityId<"ptf">;
+export type CycleId = EntityId<"cyc">;
+export type GithubWebhookId = EntityId<"ghw">;
+export type GithubWebhookDeliveryId = EntityId<"ghd">;
+export type TaskGithubLinkId = EntityId<"ghl">;
 
 const TIMESTAMP_LENGTH = 10;
 const RANDOM_LENGTH = 16;

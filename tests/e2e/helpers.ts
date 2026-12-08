@@ -24,6 +24,7 @@ import type {
 } from "@prood/contracts";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
+import { createAiSecretCipher } from "@prood/integration-llm";
 import {
   formatProjectAuditGroupId,
   formatWorkspaceAuditGroupId,
@@ -343,6 +344,7 @@ export async function startE2EServer(
     idGenerator,
     mcpAuth: auth,
     mcpHandler,
+    aiSecretCipher: createAiSecretCipher(AUTH_SECRET),
     ...(auditHarness ? { auditLog: auditHarness.auditLog } : {}),
     attachmentStorage,
     trustedOrigins: [baseURL],

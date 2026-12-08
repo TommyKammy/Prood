@@ -14,3 +14,18 @@ export function canWriteProject(
       project.deletedAt == null,
   );
 }
+
+/**
+ * Returns `true` when the active user holds project admin permissions
+ * on an active (non-archived, non-deleted) project.
+ */
+export function canManageProject(
+  project: ProjectDto | null | undefined,
+): boolean {
+  return Boolean(
+    project &&
+      project.myRole === "admin" &&
+      project.archivedAt == null &&
+      project.deletedAt == null,
+  );
+}

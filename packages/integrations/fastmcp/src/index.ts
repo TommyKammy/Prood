@@ -226,6 +226,13 @@ const TOOL_REQUIRED_SCOPES = new Map<string, readonly string[]>([
   ["get_portfolio_rollup", [MCP_READ_SCOPE]],
   ["get_workspace_workload", [MCP_READ_SCOPE]],
   ["upsert_user_capacity", [MCP_WRITE_SCOPE]],
+  ["list_project_cycles", [MCP_READ_SCOPE]],
+  ["create_project_cycle", [MCP_WRITE_SCOPE]],
+  ["complete_project_cycle", [MCP_WRITE_SCOPE]],
+  ["list_triage_tasks", [MCP_READ_SCOPE]],
+  ["decide_triage_task", [MCP_WRITE_SCOPE]],
+  ["find_similar_tasks", [MCP_READ_SCOPE]],
+  ["list_task_github_links", [MCP_READ_SCOPE]],
 ]);
 
 export const MCP_TOOL_REQUIRED_SCOPES: ReadonlyMap<string, readonly string[]> =
@@ -2923,6 +2930,220 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
             : {}),
         },
       });
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "list_project_cycles",
+    description:
+      "List sprints/cycles for a project along with task progress metrics.",
+    parameters: z.object({
+      projectId: z.string().min(1),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "List project cycles",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      const result = await workUseCases.listProjectCycles(actor, args.projectId);
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "create_project_cycle",
+    description:
+      "Create a new sprint/cycle in a project with start/end ISO dates.",
+    parameters: z.object({
+      projectId: z.string().min(1),
+      name: z.string().min(1).max(120),
+      description: z.string().max(2000).optional(),
+      startsOn: z.string().min(10).max(10),
+      endsOn: z.string().min(10).max(10),
+      status: z.enum(["upcoming", "active"]).optional(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Create project cycle",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.createProjectCycle(
+        actor,
+        args.projectId,
+        {
+          name: args.name,
+          ...(args.description !== undefined
+            ? { description: args.description }
+            : {}),
+          startsOn: args.startsOn,
+          endsOn: args.endsOn,
+          ...(args.status !== undefined ? { status: args.status } : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "complete_project_cycle",
+    description:
+      "Complete an active/upcoming cycle and optionally carry over incomplete tasks to another cycle.",
+    parameters: z.object({
+      projectId: z.string().min(1),
+      cycleId: z.string().min(1),
+      expectedVersion: z.number().int().min(1),
+      carryOverCycleId: z.string().nullable().optional(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Complete project cycle",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.completeProjectCycle(
+        actor,
+        args.projectId,
+        args.cycleId,
+        {
+          expectedVersion: args.expectedVersion,
+          ...(args.carryOverCycleId !== undefined
+            ? { carryOverCycleId: args.carryOverCycleId as never }
+            : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "list_triage_tasks",
+    description:
+      "List incoming or snoozed triage tasks in a project along with queue counts.",
+    parameters: z.object({
+      projectId: z.string().min(1),
+      state: z
+        .enum(["pending", "snoozed", "accepted", "declined", "merged", "all"])
+        .optional(),
+      limit: z.number().int().min(1).max(200).optional(),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "List triage tasks",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      const result = await workUseCases.listProjectTriageTasks(
+        actor,
+        args.projectId,
+        {
+          ...(args.state !== undefined ? { state: args.state } : {}),
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "decide_triage_task",
+    description:
+      "Decide on a triaged task (accept, decline, snooze, merge as duplicate, or reopen).",
+    parameters: z.object({
+      projectId: z.string().min(1),
+      taskId: z.string().min(1),
+      expectedVersion: z.number().int().min(1),
+      decision: z.enum(["accept", "decline", "snooze", "merge", "reopen"]),
+      statusId: z.string().nullable().optional(),
+      sectionId: z.string().nullable().optional(),
+      assigneeId: z.string().nullable().optional(),
+      cycleId: z.string().nullable().optional(),
+      dueOn: z.string().nullable().optional(),
+      snoozedUntil: z.string().optional(),
+      duplicateOfTaskId: z.string().optional(),
+      markCompleted: z.boolean().optional(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Decide triage task",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.decideTriageTask(
+        actor,
+        args.projectId,
+        args.taskId,
+        {
+          expectedVersion: args.expectedVersion,
+          decision: args.decision,
+          ...(args.statusId !== undefined ? { statusId: args.statusId as never } : {}),
+          ...(args.sectionId !== undefined ? { sectionId: args.sectionId as never } : {}),
+          ...(args.assigneeId !== undefined ? { assigneeId: args.assigneeId as never } : {}),
+          ...(args.cycleId !== undefined ? { cycleId: args.cycleId as never } : {}),
+          ...(args.dueOn !== undefined ? { dueOn: args.dueOn } : {}),
+          ...(args.snoozedUntil !== undefined ? { snoozedUntil: args.snoozedUntil } : {}),
+          ...(args.duplicateOfTaskId !== undefined
+            ? { duplicateOfTaskId: args.duplicateOfTaskId as never }
+            : {}),
+          ...(args.markCompleted !== undefined
+            ? { markCompleted: args.markCompleted }
+            : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "find_similar_tasks",
+    description:
+      "Find lexically similar tasks within a project or readable workspace projects for duplicate detection.",
+    parameters: z.object({
+      taskRef: z.string().min(1),
+      scope: z.enum(["project", "workspace"]).optional(),
+      limit: z.number().int().min(1).max(20).optional(),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "Find similar tasks",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      const result = await workUseCases.findSimilarTasksForTask(
+        actor,
+        args.taskRef,
+        {
+          ...(args.scope !== undefined ? { scope: args.scope } : {}),
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+        },
+      );
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "list_task_github_links",
+    description:
+      "List GitHub pull requests and issues linked to a task via webhook deliveries.",
+    parameters: z.object({
+      taskRef: z.string().min(1),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "List task GitHub links",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      const result = await workUseCases.listTaskGithubLinks(actor, args.taskRef);
       return unwrapWorkResult(result);
     },
   });

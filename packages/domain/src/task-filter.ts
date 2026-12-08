@@ -1,6 +1,7 @@
 import type { StatusCategory } from "./access.js";
 import {
   isValidEntityId,
+  type CycleId,
   type SectionId,
   type StatusId,
   type TaskPublicId,
@@ -8,6 +9,12 @@ import {
 } from "./id.js";
 import { isValidIsoDate } from "./iso-date.js";
 import { TASK_SECTION_NONE_TOKEN } from "./project-sections.js";
+import {
+  isTaskTriageState,
+  TASK_CYCLE_NONE_TOKEN,
+  TASK_TRIAGE_STATES,
+  type TaskTriageState,
+} from "./dev-flow.js";
 import { isTaskKind, TASK_KINDS, type TaskKind } from "./task-kind.js";
 import type {
   CustomFieldValue,
@@ -220,6 +227,8 @@ export type TaskFilterValidationError =
   | "invalid_created_by"
   | "invalid_due_bucket"
   | "invalid_task_kind"
+  | "invalid_cycle"
+  | "invalid_triage"
   | "invalid_as_of_date"
   | "invalid_completion"
   | "invalid_include_subtasks";
@@ -243,6 +252,11 @@ export interface ResolvedCreatedByFilter {
   userIds: UserId[];
 }
 
+export interface ResolvedCycleFilter {
+  cycleIds: CycleId[];
+  includeNoCycle: boolean;
+}
+
 /**
  * Normalized task filter contract shared by HTTP, application, domain, and SQL.
  * Empty arrays mean "no restriction" for that dimension.
@@ -252,6 +266,8 @@ export interface ResolvedTaskFilter {
   timezone: string;
   status: ResolvedStatusFilter | null;
   section: ResolvedSectionFilter | null;
+  cycle?: ResolvedCycleFilter | null;
+  triageStates?: readonly TaskTriageState[];
   assignee: ResolvedAssigneeFilter | null;
   createdBy: ResolvedCreatedByFilter | null;
   dueBuckets: TaskDueBucket[];
@@ -280,6 +296,8 @@ export interface RawTaskFilterInput {
   createdBy?: RawTaskFilterValue;
   dueBucket?: RawTaskFilterValue;
   taskKind?: RawTaskFilterValue;
+  cycle?: RawTaskFilterValue;
+  triage?: RawTaskFilterValue;
   asOfDate?: RawTaskFilterValue;
   completion?: RawTaskFilterValue;
   includeSubtasks?: RawTaskFilterValue;
@@ -579,6 +597,61 @@ function resolveTaskKinds(
   };
 }
 
+function resolveCycleFilter(
+  value: RawTaskFilterValue,
+): { ok: true; cycle: ResolvedCycleFilter | null } | { ok: false } {
+  const parsed = collectTokens(value);
+  if (!parsed.ok) {
+    return { ok: false };
+  }
+  const cycleIds: CycleId[] = [];
+  const seen = new Set<string>();
+  let includeNoCycle = false;
+  for (const token of parsed.tokens) {
+    if (token === TASK_CYCLE_NONE_TOKEN) {
+      includeNoCycle = true;
+      continue;
+    }
+    if (!isValidEntityId("cyc", token)) {
+      return { ok: false };
+    }
+    if (!seen.has(token)) {
+      seen.add(token);
+      cycleIds.push(token);
+    }
+  }
+  if (cycleIds.length === 0 && !includeNoCycle) {
+    return { ok: true, cycle: null };
+  }
+  if (cycleIds.length > MAX_TASK_FILTER_TOKENS) {
+    return { ok: false };
+  }
+  return { ok: true, cycle: { cycleIds, includeNoCycle } };
+}
+
+function resolveTriageStates(
+  value: RawTaskFilterValue,
+): { ok: true; triageStates: TaskTriageState[] } | { ok: false } {
+  const parsed = collectTokens(value);
+  if (!parsed.ok) {
+    return { ok: false };
+  }
+  const selected = new Set<TaskTriageState>();
+  for (const token of parsed.tokens) {
+    if (!isTaskTriageState(token)) {
+      return { ok: false };
+    }
+    selected.add(token);
+  }
+  if (selected.size > MAX_TASK_FILTER_TOKENS) {
+    return { ok: false };
+  }
+  return {
+    ok: true,
+    triageStates: TASK_TRIAGE_STATES.filter((st) => selected.has(st)),
+  };
+}
+
 /**
  * Normalizes and validates untrusted filter input. The workspace time zone
  * determines the default `asOfDate`; explicit `asOfDate` values must be real
@@ -646,6 +719,16 @@ export function resolveTaskFilter(
     return { ok: false, reason: "invalid_task_kind" };
   }
 
+  const resolvedCycle = resolveCycleFilter(raw?.cycle);
+  if (!resolvedCycle.ok) {
+    return { ok: false, reason: "invalid_cycle" };
+  }
+
+  const resolvedTriage = resolveTriageStates(raw?.triage);
+  if (!resolvedTriage.ok) {
+    return { ok: false, reason: "invalid_triage" };
+  }
+
   return {
     ok: true,
     filter: {
@@ -653,6 +736,10 @@ export function resolveTaskFilter(
       timezone,
       status: resolvedStatus.status,
       section: resolvedSection.section,
+      ...(resolvedCycle.cycle ? { cycle: resolvedCycle.cycle } : {}),
+      ...(resolvedTriage.triageStates.length > 0
+        ? { triageStates: resolvedTriage.triageStates }
+        : {}),
       assignee: resolvedAssignee.assignee,
       createdBy: resolvedCreatedBy.createdBy,
       dueBuckets: resolvedDueBuckets.dueBuckets,
@@ -670,6 +757,8 @@ export function resolveTaskFilter(
 export interface TaskFilterableTask {
   statusId: StatusId | null;
   sectionId?: SectionId | null;
+  cycleId?: CycleId | null;
+  triageState?: TaskTriageState;
   taskKind?: TaskKind;
   assigneeId: UserId | null;
   createdBy?: UserId | null;
@@ -756,6 +845,23 @@ export function matchesTaskFilter(
   if (filter.taskKinds.length > 0) {
     const kind = task.taskKind ?? "task";
     if (!filter.taskKinds.includes(kind)) {
+      return false;
+    }
+  }
+
+  if (filter.cycle !== undefined && filter.cycle !== null) {
+    const cycleId = task.cycleId ?? null;
+    const matchesCycleId =
+      cycleId !== null && filter.cycle.cycleIds.includes(cycleId);
+    const matchesNoCycle = filter.cycle.includeNoCycle && cycleId === null;
+    if (!matchesCycleId && !matchesNoCycle) {
+      return false;
+    }
+  }
+
+  if (filter.triageStates && filter.triageStates.length > 0) {
+    const triageState = task.triageState ?? "none";
+    if (!filter.triageStates.includes(triageState)) {
       return false;
     }
   }

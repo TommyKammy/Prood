@@ -24,6 +24,7 @@ import type {
 import {
   compareSortOrder,
   normalizeSearchText,
+  type CycleId,
   type NamespaceId,
   type ProjectId,
   type ResolvedTaskFilter,
@@ -32,6 +33,7 @@ import {
   type TaskDependencyId,
   type TaskDueBucket,
   type TaskPublicId,
+  type TaskTriageState,
   type UserId,
   type WorkspaceId,
 } from "@prood/domain";
@@ -59,6 +61,12 @@ function toTaskRecord(row: import("kysely").Selectable<TaskTable>): TaskRecord {
     sort_order?: string;
     task_kind?: string;
     progress?: number;
+    cycle_id?: string | null;
+    triage_state?: string;
+    triage_snoozed_until?: string | null;
+    triage_merged_into_task_id?: string | null;
+    triage_decided_by?: string | null;
+    triage_decided_at?: string | null;
     deleted_at?: string | null;
     deleted_batch_id?: string | null;
   };
@@ -82,6 +90,16 @@ function toTaskRecord(row: import("kysely").Selectable<TaskTable>): TaskRecord {
     sortOrder: ext.sort_order ?? "",
     taskKind: ext.task_kind === "milestone" ? "milestone" : "task",
     progress: Number(ext.progress ?? 0),
+    cycleId: (ext.cycle_id as CycleId | null | undefined) ?? null,
+    triageState:
+      (ext.triage_state as TaskTriageState | undefined) ?? "none",
+    triageSnoozedUntil: ext.triage_snoozed_until ?? null,
+    triageMergedIntoTaskId:
+      (ext.triage_merged_into_task_id as TaskPublicId | null | undefined) ??
+      null,
+    triageDecidedBy:
+      (ext.triage_decided_by as UserId | null | undefined) ?? null,
+    triageDecidedAt: ext.triage_decided_at ?? null,
     deletedAt: ext.deleted_at ?? null,
     deletedBatchId: ext.deleted_batch_id ?? null,
     createdAt: row.created_at,
@@ -177,6 +195,12 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
                 : {}),
               ...(input.progress !== undefined
                 ? { progress: input.progress }
+                : {}),
+              ...(input.cycleId !== undefined
+                ? { cycle_id: input.cycleId }
+                : {}),
+              ...(input.triageState !== undefined
+                ? { triage_state: input.triageState }
                 : {}),
               created_at: input.createdAt,
               updated_at: input.createdAt,
@@ -672,6 +696,67 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
       });
     },
 
+    async listSimilarTaskCandidates(input: {
+      workspaceId: WorkspaceId;
+      allowedProjectIds: readonly ProjectId[];
+      limit: number;
+      excludeTaskId?: TaskPublicId;
+    }): Promise<TaskRecord[]> {
+      const uniqueProjectIds = Array.from(new Set(input.allowedProjectIds));
+      const limit = Number.isFinite(input.limit) ? Math.trunc(input.limit) : 0;
+      if (uniqueProjectIds.length === 0 || limit <= 0) {
+        return [];
+      }
+      const byId = new Map<TaskPublicId, TaskRecord>();
+      for (let i = 0; i < uniqueProjectIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueProjectIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const includeInheritedNulls = i === 0;
+        const rows = await runQuery(
+          () => {
+            let queryBuilder = executor
+              .selectFrom("tasks")
+              .selectAll()
+              .where("workspace_id", "=", input.workspaceId)
+              .where("deleted_at", "is", null)
+              .where((eb) =>
+                includeInheritedNulls
+                  ? eb.or([
+                      eb("project_id", "in", chunk),
+                      eb("project_id", "is", null),
+                    ])
+                  : eb("project_id", "in", chunk),
+              );
+            if (input.excludeTaskId) {
+              queryBuilder = queryBuilder.where("id", "<>", input.excludeTaskId);
+            }
+            return queryBuilder
+              .orderBy("updated_at", "desc")
+              .orderBy("id", "desc")
+              .limit(limit)
+              .execute();
+          },
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          const rec = toTaskRecord(row);
+          if (!byId.has(rec.id)) {
+            byId.set(rec.id, rec);
+          }
+        }
+      }
+      const results = Array.from(byId.values());
+      if (uniqueProjectIds.length > IN_CLAUSE_BATCH_SIZE) {
+        results.sort((a, b) => {
+          if (a.updatedAt !== b.updatedAt) {
+            return a.updatedAt > b.updatedAt ? -1 : 1;
+          }
+          return a.id > b.id ? -1 : a.id < b.id ? 1 : 0;
+        });
+      }
+      return results.slice(0, limit);
+    },
+
     async update(
       id: TaskPublicId,
       input: UpdateTaskInput,
@@ -749,6 +834,24 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
       }
       if (input.progress !== undefined) {
         patch.progress = input.progress;
+      }
+      if (input.cycleId !== undefined) {
+        patch.cycle_id = input.cycleId;
+      }
+      if (input.triageState !== undefined) {
+        patch.triage_state = input.triageState;
+      }
+      if (input.triageSnoozedUntil !== undefined) {
+        patch.triage_snoozed_until = input.triageSnoozedUntil;
+      }
+      if (input.triageMergedIntoTaskId !== undefined) {
+        patch.triage_merged_into_task_id = input.triageMergedIntoTaskId;
+      }
+      if (input.triageDecidedBy !== undefined) {
+        patch.triage_decided_by = input.triageDecidedBy;
+      }
+      if (input.triageDecidedAt !== undefined) {
+        patch.triage_decided_at = input.triageDecidedAt;
       }
       const row = await runQuery(
         () =>

@@ -4,6 +4,7 @@ import type {
   BulkTaskAction,
   CsvExportId,
   CustomFieldValue,
+  CycleId,
   EventChannel,
   EventId,
   EventOutcome,
@@ -37,6 +38,7 @@ import type {
   TaskRecurrenceId,
   TaskTemplateId,
   TaskTemplatePayload,
+  TaskTriageState,
   UserFavoriteTargetType,
   UserId,
   WorkspaceId,
@@ -71,6 +73,7 @@ export * from "./attachments.js";
 export * from "./audit.js";
 export * from "./collaboration.js";
 export * from "./dashboard.js";
+export * from "./dev-flow.js";
 export * from "./notifications.js";
 export * from "./rules.js";
 export * from "./schedules.js";
@@ -608,6 +611,10 @@ export interface TaskDto {
   parentTaskId: TaskPublicId | null;
   statusId: StatusId | null;
   sectionId: SectionId | null;
+  cycleId: CycleId | null;
+  triageState: TaskTriageState;
+  triageSnoozedUntil: string | null;
+  triageMergedIntoTaskId: TaskPublicId | null;
   issueKey: string | null;
   branchName: string | null;
   title: string;
@@ -714,6 +721,8 @@ export interface TaskFilterQuery {
   createdBy?: string | string[];
   dueBucket?: string | string[];
   taskKind?: string | string[];
+  cycle?: string | string[];
+  triage?: string | string[];
   asOfDate?: string | string[];
   completion?: string | string[];
   includeSubtasks?: string | string[];
@@ -733,6 +742,8 @@ export interface AppliedTaskFilterDto {
   createdBy?: string[];
   dueBucket: TaskDueBucket[];
   taskKind?: TaskKind[];
+  cycle?: string[];
+  triage?: TaskTriageState[];
   completion: TaskCompletionFilter;
   includeSubtasks: boolean;
   customFields?: Array<{ fieldId: string; rawValue: string }>;
@@ -746,6 +757,8 @@ export interface CreateTaskRequest {
   inheritParentProject?: boolean;
   statusId?: StatusId | null;
   sectionId?: SectionId | null;
+  cycleId?: CycleId | null;
+  triageState?: "none" | "pending";
   assigneeId?: UserId | null;
   startOn?: string | null;
   dueOn?: string | null;
@@ -761,6 +774,7 @@ export interface UpdateTaskRequest {
   projectId?: ProjectId;
   statusId?: StatusId | null;
   sectionId?: SectionId | null;
+  cycleId?: CycleId | null;
   assigneeId?: UserId | null;
   startOn?: string | null;
   dueOn?: string | null;
@@ -941,7 +955,15 @@ export type RealtimeChangeKind =
   | "portfolio.updated"
   | "portfolio.deleted"
   | "portfolio.projects.updated"
-  | "user_capacity.updated";
+  | "user_capacity.updated"
+  | "project.cycle.created"
+  | "project.cycle.updated"
+  | "project.cycle.completed"
+  | "project.cycle.deleted"
+  | "task.triage.decided"
+  | "project.github_webhook.updated"
+  | "project.github_webhook.deleted"
+  | "github.webhook.processed";
 
 export interface RealtimeReadyEventDto {
   contractVersion: typeof CONTRACT_VERSION;

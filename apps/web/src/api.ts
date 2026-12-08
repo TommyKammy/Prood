@@ -67,6 +67,8 @@ export type ApiCallResult<T> =
 export interface TaskFilterState {
   status: string;
   section?: string;
+  cycle?: string;
+  triage?: string;
   assignee: string;
   createdBy?: string;
   dueBucket: string;
@@ -203,6 +205,8 @@ export const listProjectTasks = (
   if (filter) {
     if (filter.status !== "") q.set("status", filter.status);
     if (filter.section) q.set("section", filter.section);
+    if (filter.cycle) q.set("cycle", filter.cycle);
+    if (filter.triage) q.set("triage", filter.triage);
     if (filter.assignee !== "") q.set("assignee", filter.assignee);
     if (filter.createdBy) q.set("createdBy", filter.createdBy);
     if (filter.dueBucket !== "") q.set("dueBucket", filter.dueBucket);

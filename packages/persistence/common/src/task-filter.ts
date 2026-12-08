@@ -198,6 +198,33 @@ export function buildTaskFilterCondition(
     );
   }
 
+  if (filter.cycle !== undefined && filter.cycle !== null) {
+    const cycleParts: RawBuilder<unknown>[] = [];
+    if (filter.cycle.cycleIds.length > 0) {
+      cycleParts.push(
+        sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.cycle_id`)} IN ${bindList(
+          filter.cycle.cycleIds,
+        )}`,
+      );
+    }
+    if (filter.cycle.includeNoCycle) {
+      cycleParts.push(
+        sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.cycle_id`)} IS NULL`,
+      );
+    }
+    if (cycleParts.length > 0) {
+      conditions.push(joinOr(cycleParts));
+    }
+  }
+
+  if (filter.triageStates && filter.triageStates.length > 0) {
+    conditions.push(
+      sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.triage_state`)} IN ${bindList(
+        filter.triageStates,
+      )}`,
+    );
+  }
+
   if (filter.customFields && filter.customFields.length > 0) {
     const taskIdRef = sql.ref(`${TASK_FILTER_TASK_ALIAS}.id`);
     for (const clause of filter.customFields) {
