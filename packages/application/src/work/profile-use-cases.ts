@@ -221,6 +221,35 @@ export function createProfileUseCases(runtime: WorkRuntime) {
     return delegationId;
   }
 
+  async function appendWorkspaceMemberUpdatedInTx(
+    repos: TransactionRepositories,
+    workspaceIds: Iterable<WorkspaceId>,
+    userId: UserId,
+    actor: AuditActorContext,
+    payload: Record<string, unknown>,
+    nowIso: string,
+  ): Promise<void> {
+    for (const wsId of workspaceIds) {
+      await repos.realtimeEvents.append({
+        workspaceId: wsId,
+        projectId: null,
+        eventId: deps.idGenerator.next("evt"),
+        eventType: "workspace.member.updated",
+        targetType: "user",
+        targetId: userId,
+        payload: {
+          schemaVersion: OUTBOX_SCHEMA_VERSION,
+          workspaceId: wsId,
+          ...(actor.userId ? { actorUserId: actor.userId } : {}),
+          userId,
+          ...payload,
+        },
+        occurredAt: nowIso,
+        createdAt: nowIso,
+      });
+    }
+  }
+
   return {
     async getMyProfile(
       actor: AuditActorContext,
@@ -342,6 +371,8 @@ export function createProfileUseCases(runtime: WorkRuntime) {
         }
       }
 
+      const notifiedWorkspaces = new Set<WorkspaceId>();
+
       const result = await runWorkTx<UserProfileResponse>(trackedUow, async (repos) => {
         const lockFn = repos.users.findByIdForUpdate ?? repos.users.findById;
         const user = await lockFn(actor.userId!);
@@ -407,6 +438,22 @@ export function createProfileUseCases(runtime: WorkRuntime) {
           occurredAt: nowIso,
         });
 
+        if (workspaceId) {
+          notifiedWorkspaces.add(workspaceId);
+        }
+        const memberships = await repos.memberships.listSummariesForUser(user.id);
+        for (const m of memberships) {
+          notifiedWorkspaces.add(m.workspaceId);
+        }
+        await appendWorkspaceMemberUpdatedInTx(
+          repos,
+          notifiedWorkspaces,
+          user.id,
+          actor,
+          { reason: "profile_updated", changedFields },
+          nowIso,
+        );
+
         const delegationSummary = workspaceId
           ? await resolveWorkspaceOooDelegationSummary(repos, workspaceId, user.id)
           : null;
@@ -420,8 +467,10 @@ export function createProfileUseCases(runtime: WorkRuntime) {
         };
       });
 
-      if (result.ok && workspaceId) {
-        deps.realtimeHub?.notify(workspaceId);
+      if (result.ok) {
+        for (const wsId of notifiedWorkspaces) {
+          deps.realtimeHub?.notify(wsId);
+        }
       }
       return result;
     },
@@ -768,12 +817,24 @@ export function createProfileUseCases(runtime: WorkRuntime) {
 
           if (workspaceId) {
             notifiedWorkspaces.add(workspaceId);
-          } else {
-            const memberships = await repos.memberships.listSummariesForUser(user.id);
-            for (const m of memberships) {
-              notifiedWorkspaces.add(m.workspaceId);
-            }
           }
+          const memberships = await repos.memberships.listSummariesForUser(user.id);
+          for (const m of memberships) {
+            notifiedWorkspaces.add(m.workspaceId);
+          }
+          await appendWorkspaceMemberUpdatedInTx(
+            repos,
+            notifiedWorkspaces,
+            user.id,
+            actor,
+            {
+              reason: "out_of_office_updated",
+              enabled: input.enabled,
+              startsAt: nextStartsAt,
+              endsAt: nextEndsAt,
+            },
+            nowIso,
+          );
 
           await repos.outbox.append({
             id: deps.idGenerator.next("out"),

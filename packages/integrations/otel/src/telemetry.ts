@@ -287,6 +287,7 @@ export function createOtelTelemetry(config: OtelTelemetryConfig): TelemetryPort 
     }
 
     if (metricsEndpoint && (counters.size > 0 || histograms.size > 0)) {
+      const collectionTimeUnixNano = nowUnixNano(Date.now());
       const counterByName = new Map<string, CounterSeriesSnapshot>();
       for (const entry of counters.values()) {
         let group = counterByName.get(entry.name);
@@ -298,7 +299,7 @@ export function createOtelTelemetry(config: OtelTelemetryConfig): TelemetryPort 
           attributes: entry.attributes,
           value: entry.value,
           startTimeUnixNano: entry.startTimeUnixNano,
-          timeUnixNano: entry.timeUnixNano,
+          timeUnixNano: collectionTimeUnixNano,
         });
       }
 
@@ -320,7 +321,7 @@ export function createOtelTelemetry(config: OtelTelemetryConfig): TelemetryPort 
           sum: entry.sum,
           bucketCounts: [...entry.bucketCounts],
           startTimeUnixNano: entry.startTimeUnixNano,
-          timeUnixNano: entry.timeUnixNano,
+          timeUnixNano: collectionTimeUnixNano,
         });
       }
 

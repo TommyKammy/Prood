@@ -381,4 +381,56 @@ describe("Stage 5B PR 41 — Domain profile/OOO & OpenTelemetry telemetry", () =
     expect(JSON.stringify(allTraces[1]!.body)).toContain("late_arrival_span");
     expect(otelBounded.getHealthSnapshot!().queuedSpans).toBe(0);
   });
+
+  it("timestamps cumulative counter and histogram points at collection time across idle flushes while preserving startTimeUnixNano", async () => {
+    const collector = await startMockOtlpCollector();
+    const otelTimed = createOtelTelemetry({
+      enabled: true,
+      serviceName: "prood-collection-time",
+      metricsEndpoint: `${collector.baseUrl}/v1/metrics`,
+      exportIntervalMs: 60_000,
+      sampleRate: 1,
+    });
+    cleanups.push(() => otelTimed.shutdown!());
+
+    otelTimed.recordHttpRequest({
+      method: "GET",
+      route: "/api/v1/me/profile",
+      statusCode: 200,
+      durationMs: 12,
+    });
+
+    await otelTimed.flush!();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await otelTimed.flush!();
+
+    const metricReqs = collector.requests.filter((r) => r.url === "/v1/metrics");
+    expect(metricReqs).toHaveLength(2);
+
+    type OtlpPoint = { startTimeUnixNano: string; timeUnixNano: string };
+    type OtlpMetricEntry = {
+      name: string;
+      sum?: { dataPoints: OtlpPoint[] };
+      histogram?: { dataPoints: OtlpPoint[] };
+    };
+    const extractMetrics = (body: Record<string, unknown>): OtlpMetricEntry[] => {
+      const rm = body.resourceMetrics as Array<{
+        scopeMetrics: Array<{ metrics: OtlpMetricEntry[] }>;
+      }>;
+      return rm[0]!.scopeMetrics[0]!.metrics;
+    };
+
+    const m1 = extractMetrics(metricReqs[0]!.body);
+    const m2 = extractMetrics(metricReqs[1]!.body);
+
+    const counter1 = m1.find((m) => m.name === "prood.http.server.requests")!.sum!.dataPoints[0]!;
+    const counter2 = m2.find((m) => m.name === "prood.http.server.requests")!.sum!.dataPoints[0]!;
+    expect(counter2.startTimeUnixNano).toBe(counter1.startTimeUnixNano);
+    expect(BigInt(counter2.timeUnixNano)).toBeGreaterThan(BigInt(counter1.timeUnixNano));
+
+    const hist1 = m1.find((m) => m.name === "prood.http.server.request.duration")!.histogram!.dataPoints[0]!;
+    const hist2 = m2.find((m) => m.name === "prood.http.server.request.duration")!.histogram!.dataPoints[0]!;
+    expect(hist2.startTimeUnixNano).toBe(hist1.startTimeUnixNano);
+    expect(BigInt(hist2.timeUnixNano)).toBeGreaterThan(BigInt(hist1.timeUnixNano));
+  });
 });

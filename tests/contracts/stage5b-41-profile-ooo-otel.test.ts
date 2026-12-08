@@ -508,6 +508,21 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
 
     const meRes = await httpJson<MeResponse>(harness.app, alice.jar, "GET", "/api/v1/me");
     expect(meRes.status).toBe(200);
+    // Disabled/no-op telemetry must not emit invalid all-zero traceparent even if incoming header was set
+    const noopTraceProbe = await httpJson<UserProfileResponse>(
+      harness.app,
+      alice.jar,
+      "GET",
+      `/api/v1/me/profile?workspaceId=${wsId}`,
+      undefined,
+      {
+        "x-correlation-id": "cor_noop_probe",
+        traceparent: "00-11223344556677889900aabbccddeeff-0011223344556677-01",
+      },
+    );
+    expect(noopTraceProbe.status).toBe(200);
+    expect(noopTraceProbe.headers.get("x-correlation-id")).toBe("cor_noop_probe");
+    expect(noopTraceProbe.headers.get("traceparent")).toBeNull();
     expect(meRes.data.user).toMatchObject({
       displayName: "Alice Yamada",
       title: "Staff Platform Engineer",
@@ -783,6 +798,44 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
       `/api/v1/approval-delegations?workspaceId=${wsBId}`,
     );
     expect(wsBAfterOff.data.granted.every((d) => d.status === "revoked")).toBe(true);
+
+    // 6. Verify persistent workspace.member.updated realtime events were written for SSE subscribers
+    const wsARealtime = await harness.db.uow.run((repos) =>
+      repos.realtimeEvents.listAfterPosition({
+        workspaceId: wsId,
+        watermarkTxid: "0",
+        watermarkSeq: 0,
+        pendingTxids: [],
+        limit: 100,
+      }),
+    );
+    const aliceMemberEventsWsA = wsARealtime.events.filter(
+      (ev) => ev.eventType === "workspace.member.updated" && ev.targetId === alice.userId,
+    );
+    expect(
+      aliceMemberEventsWsA.some((ev) => ev.payload.reason === "profile_updated"),
+    ).toBe(true);
+    expect(
+      aliceMemberEventsWsA.some((ev) => ev.payload.reason === "out_of_office_updated"),
+    ).toBe(true);
+
+    const wsBRealtime = await harness.db.uow.run((repos) =>
+      repos.realtimeEvents.listAfterPosition({
+        workspaceId: wsBId,
+        watermarkTxid: "0",
+        watermarkSeq: 0,
+        pendingTxids: [],
+        limit: 100,
+      }),
+    );
+    expect(
+      wsBRealtime.events.some(
+        (ev) =>
+          ev.eventType === "workspace.member.updated" &&
+          ev.targetId === alice.userId &&
+          ev.payload.reason === "out_of_office_updated",
+      ),
+    ).toBe(true);
   });
 
   it("propagates correlation IDs / traceparent, exports OTLP HTTP telemetry, keeps Collector outages isolated, and survives backup/restore", async () => {

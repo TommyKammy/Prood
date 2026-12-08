@@ -40,6 +40,7 @@ import {
 import {
   isValidEntityId,
   normalizeHttpRouteTemplate,
+  parseTraceparent,
   sanitizeCorrelationId,
   type LocaleCode,
 } from "@prood/domain";
@@ -189,7 +190,7 @@ export function createApp(deps: AppDeps): Hono {
     } finally {
       try {
         c.res.headers.set("x-correlation-id", correlationId);
-        if (span) {
+        if (span && parseTraceparent(span.traceparent) !== null) {
           c.res.headers.set("traceparent", span.traceparent);
         }
       } catch {
