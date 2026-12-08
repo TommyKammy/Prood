@@ -12,7 +12,11 @@ import {
   type AuditActorContext,
   type WorkspaceId,
 } from "@prood/domain";
-import { resolveAssigneeDisplayNames, toTaskDto } from "../work-helpers.js";
+import {
+  hydrateTasksCustomFieldsInTx,
+  resolveAssigneeDisplayNames,
+  toTaskDto,
+} from "../work-helpers.js";
 import {
   fail,
   isPlainObject,
@@ -293,13 +297,20 @@ export function createTaskStartUseCase(runtime: WorkRuntime) {
             }
 
             if (!transition.changed) {
-              const [assigneeNames, approvalStatuses] = await Promise.all([
-                resolveAssigneeDisplayNames(repos, [locked.task]),
-                repos.taskApprovals.latestStatusByTaskIds(
-                  locked.task.workspaceId,
-                  [locked.task.id],
-                ),
-              ]);
+              const [assigneeNames, approvalStatuses, customFieldsByTaskId] =
+                await Promise.all([
+                  resolveAssigneeDisplayNames(repos, [locked.task]),
+                  repos.taskApprovals.latestStatusByTaskIds(
+                    locked.task.workspaceId,
+                    [locked.task.id],
+                  ),
+                  hydrateTasksCustomFieldsInTx(repos, [
+                    {
+                      id: locked.task.id,
+                      effectiveProjectId: locked.effectiveProject.id,
+                    },
+                  ]),
+                ]);
               const taskDto = toTaskDto(
                 locked.task,
                 locked.effectiveProject.id,
@@ -309,6 +320,7 @@ export function createTaskStartUseCase(runtime: WorkRuntime) {
                   ? (assigneeNames.get(locked.task.assigneeId) ?? null)
                   : undefined,
                 approvalStatuses.get(locked.task.id),
+                customFieldsByTaskId.get(locked.task.id),
               );
               return {
                 ok: true,
@@ -332,12 +344,19 @@ export function createTaskStartUseCase(runtime: WorkRuntime) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
 
-            const [assigneeNames, approvalStatuses] = await Promise.all([
-              resolveAssigneeDisplayNames(repos, [updated]),
-              repos.taskApprovals.latestStatusByTaskIds(updated.workspaceId, [
-                updated.id,
-              ]),
-            ]);
+            const [assigneeNames, approvalStatuses, customFieldsByTaskId] =
+              await Promise.all([
+                resolveAssigneeDisplayNames(repos, [updated]),
+                repos.taskApprovals.latestStatusByTaskIds(updated.workspaceId, [
+                  updated.id,
+                ]),
+                hydrateTasksCustomFieldsInTx(repos, [
+                  {
+                    id: updated.id,
+                    effectiveProjectId: locked.effectiveProject.id,
+                  },
+                ]),
+              ]);
             const taskDto = toTaskDto(
               updated,
               locked.effectiveProject.id,
@@ -347,6 +366,7 @@ export function createTaskStartUseCase(runtime: WorkRuntime) {
                 ? (assigneeNames.get(updated.assigneeId) ?? null)
                 : undefined,
               approvalStatuses.get(updated.id),
+              customFieldsByTaskId.get(updated.id),
             );
 
             await appendOutbox(repos, {

@@ -1,0 +1,1275 @@
+import {
+  CONTRACT_VERSION,
+  type CustomFieldDefinitionDto,
+  type CustomFieldDefinitionListResponse,
+  type CustomFieldDefinitionResponse,
+  type TaskCustomFieldValuesResponse,
+} from "@prood/contracts";
+import {
+  canManageProject,
+  canReadProject,
+  canWriteProjectTasks,
+  isCustomFieldType,
+  isValidEntityId,
+  isValidIsoDate,
+  MAX_CUSTOM_FIELD_TEXT_VALUE_LENGTH,
+  MAX_CUSTOM_FIELDS_PER_PROJECT,
+  parseCustomFieldFilterTokens,
+  type AuditActorContext,
+  type CustomFieldId,
+  type CustomFieldOptionId,
+  type CustomFieldValue,
+  type ProjectId,
+  type ResolvedCustomFieldFilter,
+  type TaskPublicId,
+  type UserId,
+  type WorkspaceId,
+  validateCustomFieldDescription,
+  validateCustomFieldName,
+  validateCustomFieldOptions,
+  validateCustomFieldValue,
+} from "@prood/domain";
+import type {
+  CustomFieldDefinitionRecord,
+  TransactionRepositories,
+} from "../persistence.js";
+import { hydrateTasksCustomFieldsInTx } from "../work-helpers.js";
+import {
+  fail,
+  isPlainObject,
+  RollbackWorkResultError,
+  runWorkTx,
+  type WorkRuntime,
+  type WorkUseCaseResult,
+} from "./shared.js";
+
+const ALLOWED_CREATE_KEYS = new Set([
+  "name",
+  "description",
+  "fieldType",
+  "required",
+  "options",
+]);
+
+const ALLOWED_UPDATE_KEYS = new Set([
+  "expectedVersion",
+  "name",
+  "description",
+  "required",
+  "options",
+]);
+
+function hasUnexpectedKeys(
+  obj: Record<string, unknown>,
+  allowedKeys: ReadonlySet<string>,
+): boolean {
+  return Object.keys(obj).some((key) => !allowedKeys.has(key));
+}
+
+export function toCustomFieldDefinitionDto(
+  record: CustomFieldDefinitionRecord,
+): CustomFieldDefinitionDto {
+  return {
+    id: record.id,
+    workspaceId: record.workspaceId,
+    projectId: record.projectId,
+    name: record.name,
+    description: record.description,
+    fieldType: record.fieldType,
+    required: record.required,
+    options: record.options.map((opt) => ({
+      id: opt.id,
+      label: opt.label,
+      color: opt.color,
+      position: opt.position,
+      archived: opt.archived,
+    })),
+    position: record.position,
+    version: record.version,
+    deletedAt: record.deletedAt,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+/**
+ * Validates and persists custom field values for a task within an open transaction.
+ * Rejects unknown/deleted/other-project fields and cross-workspace users.
+ */
+export async function applyTaskCustomFieldsInTx(
+  repos: TransactionRepositories,
+  input: {
+    readonly workspaceId: WorkspaceId;
+    readonly projectId: ProjectId;
+    readonly taskId: TaskPublicId;
+    readonly values: unknown;
+    readonly enforceAllRequired: boolean;
+    readonly nowIso: string;
+  },
+): Promise<{ ok: true } | { ok: false; failure: WorkUseCaseResult<never> }> {
+  const { workspaceId, projectId, taskId, values, enforceAllRequired, nowIso } =
+    input;
+
+  let entries: Array<[string, unknown]> = [];
+  if (values !== undefined) {
+    if (!isPlainObject(values)) {
+      return {
+        ok: false,
+        failure: fail(400, "VALIDATION_ERROR", "error.validation"),
+      };
+    }
+    entries = Object.entries(values);
+  }
+
+  const activeDefs = await repos.customFields.listDefinitionsByProject(projectId);
+  const defById = new Map<CustomFieldId, CustomFieldDefinitionRecord>(
+    activeDefs.map((d) => [d.id, d]),
+  );
+
+  const pendingMutations: Array<
+    | {
+        kind: "delete";
+        fieldId: CustomFieldId;
+      }
+    | {
+        kind: "upsert";
+        fieldId: CustomFieldId;
+        textValue: string | null;
+        numberValue: number | null;
+        dateValue: string | null;
+        userValue: UserId | null;
+        boolValue: boolean | null;
+        optionId: CustomFieldOptionId | null;
+        multiOptionIds: CustomFieldOptionId[] | null;
+      }
+  > = [];
+
+  const nonEmptyFields = new Set<CustomFieldId>();
+
+  for (const [rawKey, rawValue] of entries) {
+    if (!isValidEntityId("cfd", rawKey)) {
+      return {
+        ok: false,
+        failure: fail(400, "VALIDATION_ERROR", "error.validation"),
+      };
+    }
+    const def = defById.get(rawKey as CustomFieldId);
+    if (!def) {
+      return {
+        ok: false,
+        failure: fail(400, "VALIDATION_ERROR", "error.validation"),
+      };
+    }
+    const validated = validateCustomFieldValue({
+      fieldType: def.fieldType,
+      required: def.required,
+      options: def.options,
+      rawValue,
+    });
+    if (!validated.ok) {
+      return {
+        ok: false,
+        failure: fail(400, "VALIDATION_ERROR", "error.validation"),
+      };
+    }
+    if (validated.cleared) {
+      pendingMutations.push({ kind: "delete", fieldId: def.id });
+      continue;
+    }
+
+    if (def.fieldType === "user" && validated.userValue) {
+      const membership = await repos.memberships.findByWorkspaceAndUser(
+        workspaceId,
+        validated.userValue,
+      );
+      const user = membership
+        ? await repos.users.findById(validated.userValue)
+        : null;
+      if (!membership || !user || user.disabledAt != null) {
+        return {
+          ok: false,
+          failure: fail(400, "VALIDATION_ERROR", "error.customFieldInvalidUser"),
+        };
+      }
+    }
+
+    nonEmptyFields.add(def.id);
+    pendingMutations.push({
+      kind: "upsert",
+      fieldId: def.id,
+      textValue: validated.textValue,
+      numberValue: validated.numberValue,
+      dateValue: validated.dateValue,
+      userValue: validated.userValue,
+      boolValue: validated.boolValue,
+      optionId: validated.optionId,
+      multiOptionIds: validated.multiOptionIds,
+    });
+  }
+
+  if (enforceAllRequired) {
+    for (const def of activeDefs) {
+      if (def.required && !nonEmptyFields.has(def.id)) {
+        return {
+          ok: false,
+          failure: fail(400, "VALIDATION_ERROR", "error.customFieldRequired"),
+        };
+      }
+    }
+  }
+
+  for (const mutation of pendingMutations) {
+    if (mutation.kind === "delete") {
+      await repos.customFields.deleteTaskFieldValue(taskId, mutation.fieldId);
+    } else {
+      await repos.customFields.upsertTaskFieldValue({
+        taskId,
+        fieldId: mutation.fieldId,
+        workspaceId,
+        projectId,
+        textValue: mutation.textValue,
+        numberValue: mutation.numberValue,
+        dateValue: mutation.dateValue,
+        userValue: mutation.userValue,
+        boolValue: mutation.boolValue,
+        optionId: mutation.optionId,
+        multiOptionIds: mutation.multiOptionIds,
+        updatedAt: nowIso,
+      });
+    }
+  }
+
+  return { ok: true };
+}
+
+/**
+ * Parses and validates repeatable `cf=<fieldId>:<value>` task filter tokens
+ * against active project field definitions.
+ */
+export async function resolveCustomFieldFiltersInTx(
+  repos: TransactionRepositories,
+  input: {
+    readonly workspaceId: WorkspaceId;
+    readonly scopedProjectId?: ProjectId;
+    readonly allowedProjectIds?: readonly ProjectId[];
+    readonly rawCf: string | readonly string[] | undefined;
+  },
+): Promise<
+  | { ok: true; resolved: ResolvedCustomFieldFilter[] }
+  | { ok: false; failure: WorkUseCaseResult<never> }
+> {
+  const parsed = parseCustomFieldFilterTokens(input.rawCf);
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      failure: fail(400, "VALIDATION_ERROR", "error.validation"),
+    };
+  }
+  if (parsed.tokens.length === 0) {
+    return { ok: true, resolved: [] };
+  }
+
+  const allowedSet = input.allowedProjectIds
+    ? new Set<ProjectId>(input.allowedProjectIds)
+    : null;
+  const resolved: ResolvedCustomFieldFilter[] = [];
+
+  for (const token of parsed.tokens) {
+    const def = await repos.customFields.findDefinitionById(token.fieldId);
+    if (!def || def.deletedAt !== null || def.workspaceId !== input.workspaceId) {
+      return {
+        ok: false,
+        failure: fail(400, "VALIDATION_ERROR", "error.validation"),
+      };
+    }
+    if (
+      input.scopedProjectId !== undefined &&
+      def.projectId !== input.scopedProjectId
+    ) {
+      return {
+        ok: false,
+        failure: fail(400, "VALIDATION_ERROR", "error.validation"),
+      };
+    }
+    if (allowedSet !== null && !allowedSet.has(def.projectId)) {
+      return {
+        ok: false,
+        failure: fail(400, "VALIDATION_ERROR", "error.validation"),
+      };
+    }
+
+    if (token.rawValue === "__empty__") {
+      resolved.push({
+        fieldId: def.id,
+        fieldType: def.fieldType,
+        isEmpty: true,
+      });
+      continue;
+    }
+
+    switch (def.fieldType) {
+      case "text": {
+        if (token.rawValue.length > MAX_CUSTOM_FIELD_TEXT_VALUE_LENGTH) {
+          return {
+            ok: false,
+            failure: fail(400, "VALIDATION_ERROR", "error.validation"),
+          };
+        }
+        resolved.push({
+          fieldId: def.id,
+          fieldType: "text",
+          textValue: token.rawValue,
+        });
+        break;
+      }
+      case "number": {
+        const parsedNumber = Number(token.rawValue);
+        if (!Number.isFinite(parsedNumber)) {
+          return {
+            ok: false,
+            failure: fail(400, "VALIDATION_ERROR", "error.validation"),
+          };
+        }
+        resolved.push({
+          fieldId: def.id,
+          fieldType: "number",
+          numberValue: Object.is(parsedNumber, -0) ? 0 : parsedNumber,
+        });
+        break;
+      }
+      case "date": {
+        if (!isValidIsoDate(token.rawValue)) {
+          return {
+            ok: false,
+            failure: fail(400, "VALIDATION_ERROR", "error.validation"),
+          };
+        }
+        resolved.push({
+          fieldId: def.id,
+          fieldType: "date",
+          dateValue: token.rawValue,
+        });
+        break;
+      }
+      case "user": {
+        if (!isValidEntityId("usr", token.rawValue)) {
+          return {
+            ok: false,
+            failure: fail(400, "VALIDATION_ERROR", "error.validation"),
+          };
+        }
+        resolved.push({
+          fieldId: def.id,
+          fieldType: "user",
+          userValue: token.rawValue as UserId,
+        });
+        break;
+      }
+      case "boolean": {
+        if (token.rawValue !== "true" && token.rawValue !== "false") {
+          return {
+            ok: false,
+            failure: fail(400, "VALIDATION_ERROR", "error.validation"),
+          };
+        }
+        resolved.push({
+          fieldId: def.id,
+          fieldType: "boolean",
+          boolValue: token.rawValue === "true",
+        });
+        break;
+      }
+      case "single_select":
+      case "multi_select": {
+        if (
+          !isValidEntityId("cfo", token.rawValue) ||
+          !def.options.some((opt) => opt.id === token.rawValue)
+        ) {
+          return {
+            ok: false,
+            failure: fail(400, "VALIDATION_ERROR", "error.validation"),
+          };
+        }
+        resolved.push({
+          fieldId: def.id,
+          fieldType: def.fieldType,
+          optionId: token.rawValue as CustomFieldOptionId,
+        });
+        break;
+      }
+    }
+  }
+
+  return { ok: true, resolved };
+}
+
+/**
+ * Builds Stage 5B custom-field definition and task-value use cases.
+ */
+export function createCustomFieldUseCases(runtime: WorkRuntime) {
+  const {
+    deps,
+    trackedUow,
+    appendOutbox,
+    resolveReadableProjectRefInTx,
+    resolveTaskRefInTx,
+    evaluateProjectAuthz,
+  } = runtime;
+
+  function runRead<T>(
+    fn: (repos: TransactionRepositories) => Promise<T>,
+  ): Promise<T> {
+    return deps.uow.runReadOnly ? deps.uow.runReadOnly(fn) : deps.uow.run(fn);
+  }
+
+  return {
+    async listCustomFields(params: {
+      actor: AuditActorContext;
+      workspaceId?: WorkspaceId;
+      projectId: string;
+      includeDeleted?: boolean;
+    }): Promise<WorkUseCaseResult<CustomFieldDefinitionListResponse>> {
+      return runRead(async (repos) => {
+        const resolved = await resolveReadableProjectRefInTx<CustomFieldDefinitionListResponse>(
+          repos,
+          params.actor,
+          params.projectId,
+          { workspaceId: params.workspaceId },
+        );
+        if (!resolved.found) {
+          return resolved.failure;
+        }
+        const defs = await repos.customFields.listDefinitionsByProject(
+          resolved.project.id,
+          { includeDeleted: params.includeDeleted },
+        );
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            projectId: resolved.project.id,
+            fields: defs.map(toCustomFieldDefinitionDto),
+          },
+        };
+      });
+    },
+
+    async createCustomField(params: {
+      actor: AuditActorContext;
+      workspaceId?: WorkspaceId;
+      projectId: string;
+      input: unknown;
+    }): Promise<WorkUseCaseResult<CustomFieldDefinitionResponse>> {
+      if (
+        !isPlainObject(params.input) ||
+        hasUnexpectedKeys(params.input, ALLOWED_CREATE_KEYS)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const name = validateCustomFieldName(params.input.name);
+      const description = validateCustomFieldDescription(
+        params.input.description,
+      );
+      if (name === null || description === null) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (!isCustomFieldType(params.input.fieldType)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const fieldType = params.input.fieldType;
+      if (
+        params.input.required !== undefined &&
+        typeof params.input.required !== "boolean"
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const required = params.input.required ?? false;
+
+      let options: CustomFieldDefinitionRecord["options"] = [];
+      if (fieldType === "single_select" || fieldType === "multi_select") {
+        const optResult = validateCustomFieldOptions(params.input.options, () =>
+          deps.idGenerator.next("cfo"),
+        );
+        if (!optResult.ok) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        options = optResult.options;
+      } else if (params.input.options !== undefined) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      return runWorkTx(trackedUow, async (repos) => {
+        const resolved = await resolveReadableProjectRefInTx<CustomFieldDefinitionResponse>(
+          repos,
+          params.actor,
+          params.projectId,
+          { workspaceId: params.workspaceId },
+        );
+        if (!resolved.found) {
+          return resolved.failure;
+        }
+        const { project, role } = resolved;
+        const adminAuthz = await evaluateProjectAuthz(
+          repos,
+          params.actor,
+          project,
+          {
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "admin",
+            legacyAllowed: canManageProject(role),
+          },
+        );
+        if (!adminAuthz.allowed) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            eventType: "project.custom_field.create",
+            action: "project.custom_field.create",
+            outcome: "denied",
+            actor: params.actor,
+            targetType: "project",
+            targetId: project.id,
+            reasonCode: adminAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
+            payload: { projectId: project.id },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const activeCount =
+          await repos.customFields.countActiveDefinitionsByProject(project.id);
+        if (activeCount >= MAX_CUSTOM_FIELDS_PER_PROJECT) {
+          return fail(400, "VALIDATION_ERROR", "error.customFieldLimitExceeded");
+        }
+
+        const maxPos = await repos.customFields.maxPositionByProject(project.id);
+        const nowIso = deps.clock.now().toISOString();
+        const created = await repos.customFields.createDefinition({
+          id: deps.idGenerator.next("cfd"),
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          name,
+          description,
+          fieldType,
+          required,
+          options,
+          position: maxPos + 1,
+          version: 1,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        if (created === "duplicate_name") {
+          throw new RollbackWorkResultError(
+            fail(409, "CONFLICT", "error.customFieldDuplicateName"),
+          );
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          eventType: "project.custom_field.created",
+          action: "project.custom_field.create",
+          outcome: "succeeded",
+          actor: params.actor,
+          targetType: "project",
+          targetId: created.id,
+          reasonCode: null,
+          payload: {
+            projectId: project.id,
+            fieldId: created.id,
+            fieldType: created.fieldType,
+          },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            field: toCustomFieldDefinitionDto(created),
+          },
+        };
+      });
+    },
+
+    async updateCustomField(params: {
+      actor: AuditActorContext;
+      workspaceId?: WorkspaceId;
+      projectId: string;
+      fieldId: string;
+      input: unknown;
+    }): Promise<WorkUseCaseResult<CustomFieldDefinitionResponse>> {
+      if (
+        !isValidEntityId("cfd", params.fieldId) ||
+        !isPlainObject(params.input) ||
+        hasUnexpectedKeys(params.input, ALLOWED_UPDATE_KEYS)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const rawExpected = params.input.expectedVersion;
+      if (
+        typeof rawExpected !== "number" ||
+        !Number.isInteger(rawExpected) ||
+        rawExpected < 1
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      let namePatch: string | undefined;
+      if (params.input.name !== undefined) {
+        const validated = validateCustomFieldName(params.input.name);
+        if (validated === null) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        namePatch = validated;
+      }
+
+      let descPatch: string | undefined;
+      if (params.input.description !== undefined) {
+        const validated = validateCustomFieldDescription(
+          params.input.description,
+        );
+        if (validated === null) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        descPatch = validated;
+      }
+
+      let requiredPatch: boolean | undefined;
+      if (params.input.required !== undefined) {
+        if (typeof params.input.required !== "boolean") {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        requiredPatch = params.input.required;
+      }
+
+      const rawOptions = params.input.options;
+
+      return runWorkTx(trackedUow, async (repos) => {
+        const resolved = await resolveReadableProjectRefInTx<CustomFieldDefinitionResponse>(
+          repos,
+          params.actor,
+          params.projectId,
+          { workspaceId: params.workspaceId },
+        );
+        if (!resolved.found) {
+          return resolved.failure;
+        }
+        const { project, role } = resolved;
+        const adminAuthz = await evaluateProjectAuthz(
+          repos,
+          params.actor,
+          project,
+          {
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "admin",
+            legacyAllowed: canManageProject(role),
+          },
+        );
+        if (!adminAuthz.allowed) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            eventType: "project.custom_field.update",
+            action: "project.custom_field.update",
+            outcome: "denied",
+            actor: params.actor,
+            targetType: "project",
+            targetId: params.fieldId,
+            reasonCode: adminAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
+            payload: { projectId: project.id, fieldId: params.fieldId },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const existing = await repos.customFields.findDefinitionById(
+          params.fieldId as CustomFieldId,
+          { forUpdate: true },
+        );
+        if (!existing || existing.projectId !== project.id) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        let optionsPatch: CustomFieldDefinitionRecord["options"] | undefined;
+        let removedOptionIds: CustomFieldOptionId[] = [];
+        if (rawOptions !== undefined) {
+          if (
+            existing.fieldType !== "single_select" &&
+            existing.fieldType !== "multi_select"
+          ) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          if (!Array.isArray(rawOptions)) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          const existingOptionIds = new Set(existing.options.map((o) => o.id));
+          for (const rawOpt of rawOptions) {
+            if (
+              rawOpt &&
+              typeof rawOpt === "object" &&
+              !Array.isArray(rawOpt) &&
+              (rawOpt as { id?: unknown }).id !== undefined
+            ) {
+              const suppliedId = (rawOpt as { id: unknown }).id;
+              if (
+                typeof suppliedId !== "string" ||
+                !existingOptionIds.has(suppliedId as CustomFieldOptionId)
+              ) {
+                return fail(400, "VALIDATION_ERROR", "error.validation");
+              }
+            }
+          }
+          const optResult = validateCustomFieldOptions(
+            rawOptions,
+            () => deps.idGenerator.next("cfo"),
+            existing.options,
+          );
+          if (!optResult.ok) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          optionsPatch = optResult.options;
+          const nextOptionIds = new Set(optionsPatch.map((o) => o.id));
+          removedOptionIds = existing.options
+            .map((o) => o.id)
+            .filter((id) => !nextOptionIds.has(id));
+        }
+
+        const nowIso = deps.clock.now().toISOString();
+        const updated = await repos.customFields.updateDefinition(existing.id, {
+          expectedVersion: rawExpected,
+          ...(namePatch !== undefined ? { name: namePatch } : {}),
+          ...(descPatch !== undefined ? { description: descPatch } : {}),
+          ...(requiredPatch !== undefined ? { required: requiredPatch } : {}),
+          ...(optionsPatch !== undefined ? { options: optionsPatch } : {}),
+          updatedAt: nowIso,
+        });
+        if (updated.kind === "not_found") {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (updated.kind === "version_conflict") {
+          throw new RollbackWorkResultError(
+            fail(409, "CONFLICT", "error.conflict", {
+              currentVersion: existing.version,
+            }),
+          );
+        }
+        if (updated.kind === "duplicate_name") {
+          throw new RollbackWorkResultError(
+            fail(409, "CONFLICT", "error.customFieldDuplicateName"),
+          );
+        }
+
+        if (removedOptionIds.length > 0) {
+          await repos.customFields.deleteOptionValuesForRemovedOptions(
+            existing.id,
+            removedOptionIds,
+            nowIso,
+          );
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          eventType: "project.custom_field.updated",
+          action: "project.custom_field.update",
+          outcome: "succeeded",
+          actor: params.actor,
+          targetType: "project",
+          targetId: existing.id,
+          reasonCode: null,
+          payload: { projectId: project.id, fieldId: existing.id },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            field: toCustomFieldDefinitionDto(updated.definition),
+          },
+        };
+      });
+    },
+
+    async deleteCustomField(params: {
+      actor: AuditActorContext;
+      workspaceId?: WorkspaceId;
+      projectId: string;
+      fieldId: string;
+      expectedVersion?: number;
+    }): Promise<WorkUseCaseResult<CustomFieldDefinitionResponse>> {
+      if (!isValidEntityId("cfd", params.fieldId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        params.expectedVersion !== undefined &&
+        (!Number.isInteger(params.expectedVersion) ||
+          params.expectedVersion < 1)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      return runWorkTx(trackedUow, async (repos) => {
+        const resolved = await resolveReadableProjectRefInTx<CustomFieldDefinitionResponse>(
+          repos,
+          params.actor,
+          params.projectId,
+          { workspaceId: params.workspaceId },
+        );
+        if (!resolved.found) {
+          return resolved.failure;
+        }
+        const { project, role } = resolved;
+        const adminAuthz = await evaluateProjectAuthz(
+          repos,
+          params.actor,
+          project,
+          {
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "admin",
+            legacyAllowed: canManageProject(role),
+          },
+        );
+        if (!adminAuthz.allowed) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            eventType: "project.custom_field.delete",
+            action: "project.custom_field.delete",
+            outcome: "denied",
+            actor: params.actor,
+            targetType: "project",
+            targetId: params.fieldId,
+            reasonCode: adminAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
+            payload: { projectId: project.id, fieldId: params.fieldId },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const existing = await repos.customFields.findDefinitionById(
+          params.fieldId as CustomFieldId,
+          { forUpdate: true },
+        );
+        if (!existing || existing.projectId !== project.id) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const targetVersion = params.expectedVersion ?? existing.version;
+        const nowIso = deps.clock.now().toISOString();
+        const deleted = await repos.customFields.softDeleteDefinition(
+          existing.id,
+          targetVersion,
+          nowIso,
+        );
+        if (deleted.kind === "not_found") {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (deleted.kind !== "updated") {
+          throw new RollbackWorkResultError(
+            fail(409, "CONFLICT", "error.conflict", {
+              currentVersion: existing.version,
+            }),
+          );
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          eventType: "project.custom_field.deleted",
+          action: "project.custom_field.delete",
+          outcome: "succeeded",
+          actor: params.actor,
+          targetType: "project",
+          targetId: existing.id,
+          reasonCode: null,
+          payload: { projectId: project.id, fieldId: existing.id },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            field: toCustomFieldDefinitionDto(deleted.definition),
+          },
+        };
+      });
+    },
+
+    async restoreCustomField(params: {
+      actor: AuditActorContext;
+      workspaceId?: WorkspaceId;
+      projectId: string;
+      fieldId: string;
+      expectedVersion?: number;
+    }): Promise<WorkUseCaseResult<CustomFieldDefinitionResponse>> {
+      if (!isValidEntityId("cfd", params.fieldId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      if (
+        params.expectedVersion !== undefined &&
+        (!Number.isInteger(params.expectedVersion) ||
+          params.expectedVersion < 1)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      return runWorkTx(trackedUow, async (repos) => {
+        const resolved = await resolveReadableProjectRefInTx<CustomFieldDefinitionResponse>(
+          repos,
+          params.actor,
+          params.projectId,
+          { workspaceId: params.workspaceId },
+        );
+        if (!resolved.found) {
+          return resolved.failure;
+        }
+        const { project, role } = resolved;
+        const adminAuthz = await evaluateProjectAuthz(
+          repos,
+          params.actor,
+          project,
+          {
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "admin",
+            legacyAllowed: canManageProject(role),
+          },
+        );
+        if (!adminAuthz.allowed) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            eventType: "project.custom_field.restore",
+            action: "project.custom_field.restore",
+            outcome: "denied",
+            actor: params.actor,
+            targetType: "project",
+            targetId: params.fieldId,
+            reasonCode: adminAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
+            payload: { projectId: project.id, fieldId: params.fieldId },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const existing = await repos.customFields.findDefinitionById(
+          params.fieldId as CustomFieldId,
+          { forUpdate: true, includeDeleted: true },
+        );
+        if (
+          !existing ||
+          existing.projectId !== project.id ||
+          existing.deletedAt === null
+        ) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
+        const activeCount =
+          await repos.customFields.countActiveDefinitionsByProject(project.id);
+        if (activeCount >= MAX_CUSTOM_FIELDS_PER_PROJECT) {
+          return fail(400, "VALIDATION_ERROR", "error.customFieldLimitExceeded");
+        }
+
+        const maxPos = await repos.customFields.maxPositionByProject(project.id);
+        const nowIso = deps.clock.now().toISOString();
+        const targetVersion = params.expectedVersion ?? existing.version;
+        const restored = await repos.customFields.restoreDefinition(
+          existing.id,
+          targetVersion,
+          maxPos + 1,
+          nowIso,
+        );
+        if (restored.kind === "not_found") {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (restored.kind === "version_conflict") {
+          throw new RollbackWorkResultError(
+            fail(409, "CONFLICT", "error.conflict", {
+              currentVersion: existing.version,
+            }),
+          );
+        }
+        if (restored.kind === "duplicate_name") {
+          throw new RollbackWorkResultError(
+            fail(409, "CONFLICT", "error.customFieldDuplicateName"),
+          );
+        }
+
+        await appendOutbox(repos, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          eventType: "project.custom_field.restored",
+          action: "project.custom_field.restore",
+          outcome: "succeeded",
+          actor: params.actor,
+          targetType: "project",
+          targetId: existing.id,
+          reasonCode: null,
+          payload: { projectId: project.id, fieldId: existing.id },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            field: toCustomFieldDefinitionDto(restored.definition),
+          },
+        };
+      });
+    },
+
+    async reorderCustomFields(params: {
+      actor: AuditActorContext;
+      workspaceId?: WorkspaceId;
+      projectId: string;
+      input: unknown;
+    }): Promise<WorkUseCaseResult<CustomFieldDefinitionListResponse>> {
+      if (
+        !isPlainObject(params.input) ||
+        !Array.isArray(params.input.fieldIds)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const rawFieldIds = params.input.fieldIds;
+      for (const entry of rawFieldIds) {
+        if (typeof entry !== "string" || !isValidEntityId("cfd", entry)) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+      }
+      const orderedIds = rawFieldIds as CustomFieldId[];
+
+      return runWorkTx(trackedUow, async (repos) => {
+        const resolved = await resolveReadableProjectRefInTx<CustomFieldDefinitionListResponse>(
+          repos,
+          params.actor,
+          params.projectId,
+          { workspaceId: params.workspaceId },
+        );
+        if (!resolved.found) {
+          return resolved.failure;
+        }
+        const { project, role } = resolved;
+        const adminAuthz = await evaluateProjectAuthz(
+          repos,
+          params.actor,
+          project,
+          {
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "admin",
+            legacyAllowed: canManageProject(role),
+          },
+        );
+        if (!adminAuthz.allowed) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            eventType: "project.custom_field.reorder",
+            action: "project.custom_field.reorder",
+            outcome: "denied",
+            actor: params.actor,
+            targetType: "project",
+            targetId: project.id,
+            reasonCode: adminAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
+            payload: { projectId: project.id },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const activeDefs = await repos.customFields.listDefinitionsByProject(
+          project.id,
+        );
+        const activeIds = new Set(activeDefs.map((d) => d.id));
+        const seen = new Set<CustomFieldId>();
+        if (orderedIds.length !== activeDefs.length) {
+          return fail(400, "VALIDATION_ERROR", "error.validation");
+        }
+        for (const id of orderedIds) {
+          if (!activeIds.has(id) || seen.has(id)) {
+            return fail(400, "VALIDATION_ERROR", "error.validation");
+          }
+          seen.add(id);
+        }
+
+        const nowIso = deps.clock.now().toISOString();
+        const reordered = await repos.customFields.reorderDefinitions(
+          project.id,
+          orderedIds,
+          nowIso,
+        );
+
+        await appendOutbox(repos, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          eventType: "project.custom_field.reordered",
+          action: "project.custom_field.reorder",
+          outcome: "succeeded",
+          actor: params.actor,
+          targetType: "project",
+          targetId: project.id,
+          reasonCode: null,
+          payload: { projectId: project.id, fieldIds: orderedIds },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            projectId: project.id,
+            fields: reordered.map(toCustomFieldDefinitionDto),
+          },
+        };
+      });
+    },
+
+    async setTaskCustomFieldValues(params: {
+      actor: AuditActorContext;
+      workspaceId?: WorkspaceId;
+      taskId: string;
+      input: unknown;
+    }): Promise<WorkUseCaseResult<TaskCustomFieldValuesResponse>> {
+      if (!isPlainObject(params.input) || !isPlainObject(params.input.values)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const rawExpectedVersion = params.input.expectedTaskVersion;
+      if (
+        rawExpectedVersion !== undefined &&
+        (typeof rawExpectedVersion !== "number" ||
+          !Number.isInteger(rawExpectedVersion) ||
+          rawExpectedVersion < 1)
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const rawValues = params.input.values;
+
+      return runWorkTx(trackedUow, async (repos) => {
+        const taskResolved =
+          await resolveTaskRefInTx<TaskCustomFieldValuesResponse>(
+            repos,
+            params.actor,
+            params.taskId,
+            { workspaceId: params.workspaceId, lockForWrite: true },
+          );
+        if (!taskResolved.found) {
+          return taskResolved.failure;
+        }
+        const { task, effectiveProject, role } = taskResolved.ctx;
+        const readAuthz = await evaluateProjectAuthz(
+          repos,
+          params.actor,
+          effectiveProject,
+          {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+          },
+        );
+        if (!readAuthz.allowed) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const writeAuthz = await evaluateProjectAuthz(
+          repos,
+          params.actor,
+          effectiveProject,
+          {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "write",
+            legacyAllowed: canWriteProjectTasks(role),
+          },
+        );
+        if (!writeAuthz.allowed) {
+          await appendOutbox(repos, {
+            workspaceId: task.workspaceId,
+            projectId: effectiveProject.id,
+            eventType: "task.custom_fields.update",
+            action: "task.custom_fields.update",
+            outcome: "denied",
+            actor: params.actor,
+            targetType: "task",
+            targetId: task.id,
+            reasonCode: writeAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
+            payload: { taskId: task.id, projectId: effectiveProject.id },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        if (
+          rawExpectedVersion !== undefined &&
+          task.version !== rawExpectedVersion
+        ) {
+          return fail(409, "CONFLICT", "error.conflict", {
+            currentVersion: task.version,
+          });
+        }
+
+        const nowIso = deps.clock.now().toISOString();
+        const applied = await applyTaskCustomFieldsInTx(repos, {
+          workspaceId: task.workspaceId,
+          projectId: effectiveProject.id,
+          taskId: task.id,
+          values: rawValues,
+          enforceAllRequired: false,
+          nowIso,
+        });
+        if (!applied.ok) {
+          throw new RollbackWorkResultError(applied.failure);
+        }
+
+        const updatedTask = await repos.tasks.update(task.id, {
+          updatedAt: nowIso,
+        });
+        const hydrated = await hydrateTasksCustomFieldsInTx(repos, [
+          { id: task.id, effectiveProjectId: effectiveProject.id },
+        ]);
+        const finalValues: Record<string, CustomFieldValue> =
+          hydrated.get(task.id) ?? {};
+
+        await appendOutbox(repos, {
+          workspaceId: task.workspaceId,
+          projectId: effectiveProject.id,
+          eventType: "task.custom_fields.updated",
+          action: "task.custom_fields.update",
+          outcome: "succeeded",
+          actor: params.actor,
+          targetType: "task",
+          targetId: task.id,
+          reasonCode: null,
+          payload: {
+            taskId: task.id,
+            projectId: effectiveProject.id,
+            fieldIds: Object.keys(rawValues),
+          },
+        });
+
+        return {
+          ok: true,
+          data: {
+            contractVersion: CONTRACT_VERSION,
+            taskId: task.id,
+            taskVersion: updatedTask?.version ?? task.version,
+            customFields: finalValues,
+          },
+        };
+      });
+    },
+  };
+}

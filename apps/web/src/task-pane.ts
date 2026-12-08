@@ -32,6 +32,7 @@ import { TaskPaneAttachmentsSection } from "./task-pane/attachments-section.js";
 import { TaskPaneCommentsSection } from "./task-pane/comments-section.js";
 import { TaskPaneDependenciesSection } from "./task-pane/dependencies-section.js";
 import { TaskPaneDueChangeSection } from "./task-pane/due-change-section.js";
+import { TaskPaneCustomFieldsSection } from "./task-pane/custom-fields-section.js";
 import { TaskPaneRecurrenceSection } from "./task-pane/recurrence-section.js";
 import { TaskPaneSubtasksSection } from "./task-pane/subtasks-section.js";
 import type {
@@ -161,6 +162,7 @@ export class TaskPaneController {
   private readonly commentsSection: TaskPaneCommentsSection;
   private readonly approvalsSection: TaskPaneApprovalsSection;
   private readonly dueChangeSection: TaskPaneDueChangeSection;
+  private readonly customFieldsSection: TaskPaneCustomFieldsSection;
   private readonly recurrenceSection: TaskPaneRecurrenceSection;
   private readonly subtasksSection: TaskPaneSubtasksSection;
 
@@ -202,6 +204,7 @@ export class TaskPaneController {
     this.commentsSection = new TaskPaneCommentsSection(host);
     this.approvalsSection = new TaskPaneApprovalsSection(host);
     this.dueChangeSection = new TaskPaneDueChangeSection(host);
+    this.customFieldsSection = new TaskPaneCustomFieldsSection(host);
     this.recurrenceSection = new TaskPaneRecurrenceSection(host);
     this.subtasksSection = new TaskPaneSubtasksSection(host);
 
@@ -225,6 +228,7 @@ export class TaskPaneController {
       this.subtasksSection.hasUnsavedChanges() ||
       this.commentsSection.hasUnsavedChanges() ||
       this.approvalsSection.hasUnsavedChanges() ||
+      this.customFieldsSection.hasUnsavedChanges() ||
       this.recurrenceSection.hasUnsavedChanges()
     );
   }
@@ -269,6 +273,7 @@ export class TaskPaneController {
     }
     if (!this.destroyed && !this.deleted) {
       this.refreshSections(true);
+      void this.customFieldsSection.load(true);
       void this.recurrenceSection.load();
       void this.dependenciesSection.load();
       void this.approvalsSection.load();
@@ -417,6 +422,7 @@ export class TaskPaneController {
     this.canWrite = canWriteProject(target);
     this.commentsSection.syncAuthContext();
     if (!this.canWrite) {
+      this.customFieldsSection.resetDraft();
       this.recurrenceSection.resetDraft();
     }
     if (changed) {
@@ -437,8 +443,15 @@ export class TaskPaneController {
       }
       return;
     }
+    if (event.eventType.startsWith("project.custom_field.")) {
+      void this.customFieldsSection.load(true);
+      return;
+    }
     const collaborationTaskId = event.taskId ?? event.task?.id;
     if (collaborationTaskId === this.opts.taskId) {
+      if (event.eventType === "task.custom_fields.updated") {
+        void this.customFieldsSection.load(true);
+      }
       if (event.eventType.startsWith("task_recurrence.")) {
         void this.recurrenceSection.load();
         return;
@@ -600,6 +613,7 @@ export class TaskPaneController {
     this.renderForm();
     void this.subtasksSection.load();
     void this.attachmentsSection.load();
+    void this.customFieldsSection.load();
     void this.recurrenceSection.load();
     void this.dependenciesSection.load();
     void this.approvalsSection.load();
@@ -1773,6 +1787,15 @@ export class TaskPaneController {
         "prood-task-pane-completed-at",
         this.t("taskPane.completedAt"),
         completedAt,
+      ),
+      el(
+        "section",
+        { cls: "prood-task-pane-section" },
+        el("h2", {
+          cls: "prood-view-subtitle",
+          text: this.t("taskPane.customFields.title"),
+        }),
+        el("div", { attrs: { "data-task-pane-custom-fields": true } }),
       ),
       el(
         "section",

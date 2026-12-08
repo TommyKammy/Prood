@@ -197,6 +197,108 @@ export function buildTaskFilterCondition(
     );
   }
 
+  if (filter.customFields && filter.customFields.length > 0) {
+    const taskIdRef = sql.ref(`${TASK_FILTER_TASK_ALIAS}.id`);
+    for (const clause of filter.customFields) {
+      if (clause.isEmpty) {
+        conditions.push(
+          sql`NOT EXISTS (
+            SELECT 1 FROM task_custom_field_values cfv
+            WHERE cfv.task_id = ${taskIdRef}
+              AND cfv.field_id = ${clause.fieldId}
+              AND (
+                cfv.text_value IS NOT NULL
+                OR cfv.number_value IS NOT NULL
+                OR cfv.date_value IS NOT NULL
+                OR cfv.user_value IS NOT NULL
+                OR cfv.bool_value IS NOT NULL
+                OR cfv.option_id IS NOT NULL
+                OR EXISTS (
+                  SELECT 1 FROM task_custom_field_multi_options cfmo
+                  WHERE cfmo.task_id = cfv.task_id
+                    AND cfmo.field_id = cfv.field_id
+                )
+              )
+          )`,
+        );
+        continue;
+      }
+
+      switch (clause.fieldType) {
+        case "text":
+          conditions.push(
+            sql`EXISTS (
+              SELECT 1 FROM task_custom_field_values cfv
+              WHERE cfv.task_id = ${taskIdRef}
+                AND cfv.field_id = ${clause.fieldId}
+                AND cfv.text_value = ${clause.textValue ?? ""}
+            )`,
+          );
+          break;
+        case "number":
+          conditions.push(
+            sql`EXISTS (
+              SELECT 1 FROM task_custom_field_values cfv
+              WHERE cfv.task_id = ${taskIdRef}
+                AND cfv.field_id = ${clause.fieldId}
+                AND cfv.number_value = ${clause.numberValue ?? 0}
+            )`,
+          );
+          break;
+        case "date":
+          conditions.push(
+            sql`EXISTS (
+              SELECT 1 FROM task_custom_field_values cfv
+              WHERE cfv.task_id = ${taskIdRef}
+                AND cfv.field_id = ${clause.fieldId}
+                AND cfv.date_value = ${clause.dateValue ?? ""}
+            )`,
+          );
+          break;
+        case "user":
+          conditions.push(
+            sql`EXISTS (
+              SELECT 1 FROM task_custom_field_values cfv
+              WHERE cfv.task_id = ${taskIdRef}
+                AND cfv.field_id = ${clause.fieldId}
+                AND cfv.user_value = ${clause.userValue ?? ""}
+            )`,
+          );
+          break;
+        case "boolean":
+          conditions.push(
+            sql`EXISTS (
+              SELECT 1 FROM task_custom_field_values cfv
+              WHERE cfv.task_id = ${taskIdRef}
+                AND cfv.field_id = ${clause.fieldId}
+                AND cfv.bool_value = ${clause.boolValue ? 1 : 0}
+            )`,
+          );
+          break;
+        case "single_select":
+          conditions.push(
+            sql`EXISTS (
+              SELECT 1 FROM task_custom_field_values cfv
+              WHERE cfv.task_id = ${taskIdRef}
+                AND cfv.field_id = ${clause.fieldId}
+                AND cfv.option_id = ${clause.optionId ?? ""}
+            )`,
+          );
+          break;
+        case "multi_select":
+          conditions.push(
+            sql`EXISTS (
+              SELECT 1 FROM task_custom_field_multi_options cfmo
+              WHERE cfmo.task_id = ${taskIdRef}
+                AND cfmo.field_id = ${clause.fieldId}
+                AND cfmo.option_id = ${clause.optionId ?? ""}
+            )`,
+          );
+          break;
+      }
+    }
+  }
+
   return sql<SqlBool>`(${sql.join(conditions, sql` AND `)})`;
 }
 

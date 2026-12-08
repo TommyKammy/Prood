@@ -1,0 +1,97 @@
+import type {
+  CustomFieldId,
+  CustomFieldOptionColor,
+  CustomFieldOptionId,
+  CustomFieldType,
+  CustomFieldValue,
+  ProjectId,
+  TaskPublicId,
+  WorkspaceId,
+} from "@prood/domain";
+import type { CONTRACT_VERSION } from "./index.js";
+
+export interface CustomFieldOptionDto {
+  id: CustomFieldOptionId;
+  label: string;
+  color: CustomFieldOptionColor;
+  position: number;
+  archived: boolean;
+}
+
+export interface CustomFieldDefinitionDto {
+  id: CustomFieldId;
+  workspaceId: WorkspaceId;
+  projectId: ProjectId;
+  name: string;
+  description: string;
+  fieldType: CustomFieldType;
+  required: boolean;
+  options: CustomFieldOptionDto[];
+  position: number;
+  version: number;
+  deletedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type CustomFieldValueDto = CustomFieldValue;
+
+export interface CreateCustomFieldOptionInput {
+  label: string;
+  color?: CustomFieldOptionColor;
+}
+
+export interface UpdateCustomFieldOptionInput {
+  id?: CustomFieldOptionId;
+  label: string;
+  color?: CustomFieldOptionColor;
+  archived?: boolean;
+}
+
+export interface CreateCustomFieldRequest {
+  name: string;
+  description?: string;
+  fieldType: CustomFieldType;
+  required?: boolean;
+  options?: CreateCustomFieldOptionInput[];
+}
+
+export interface UpdateCustomFieldRequest {
+  expectedVersion: number;
+  name?: string;
+  description?: string;
+  required?: boolean;
+  options?: UpdateCustomFieldOptionInput[];
+}
+
+export interface ReorderCustomFieldsRequest {
+  fieldIds: CustomFieldId[];
+}
+
+export interface SetTaskCustomFieldValuesRequest {
+  expectedTaskVersion?: number;
+  values: Record<string, CustomFieldValueDto | null>;
+}
+
+export interface CustomFieldDefinitionResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  field: CustomFieldDefinitionDto;
+}
+
+export interface CustomFieldDefinitionListResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  projectId: ProjectId;
+  fields: CustomFieldDefinitionDto[];
+}
+
+export interface TaskCustomFieldValuesResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  taskId: TaskPublicId;
+  taskVersion: number;
+  customFields: Record<string, CustomFieldValueDto>;
+}
+
+export interface AppliedCustomFieldFilterDto {
+  fieldId: CustomFieldId;
+  rawValue: string;
+}

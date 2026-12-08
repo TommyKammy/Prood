@@ -1,4 +1,5 @@
 import type {
+  CustomFieldDefinitionDto,
   ProjectDto,
   ProjectMemberDto,
   ProjectSectionDto,
@@ -35,6 +36,7 @@ export interface TaskListViewOptions {
   workspaceTimezone?: string | null;
   selectedTaskId?: TaskPublicId | null;
   sections?: ProjectSectionDto[];
+  customFields?: CustomFieldDefinitionDto[];
   sectionsLoadError?: string;
   layout?: ProjectViewLayoutDto;
   onLayoutChange?: (layout: ProjectViewLayoutDto) => void;

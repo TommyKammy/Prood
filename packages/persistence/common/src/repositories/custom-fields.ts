@@ -1,0 +1,616 @@
+import type {
+  CustomFieldDefinitionRecord,
+  CustomFieldRepository,
+  TaskCustomFieldValueRecord,
+  UpdateCustomFieldDefinitionInput,
+  UpdateCustomFieldDefinitionResult,
+  UpsertTaskCustomFieldValueInput,
+} from "@prood/application";
+import type {
+  CustomFieldId,
+  CustomFieldOptionDefinition,
+  CustomFieldOptionId,
+  CustomFieldType,
+  ProjectId,
+  TaskPublicId,
+  UserId,
+  WorkspaceId,
+} from "@prood/domain";
+import { sql } from "kysely";
+import { isPersistenceError } from "../errors.js";
+import type { ProodDatabase } from "../schema.js";
+import {
+  hasCustomFieldTables,
+  IN_CLAUSE_BATCH_SIZE,
+  type KyselyRepoContext,
+  runQuery,
+} from "./shared.js";
+
+function parseOptionsJson(raw: string): CustomFieldOptionDefinition[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as CustomFieldOptionDefinition[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseMultiOptionIdsJson(
+  raw: string | null,
+): CustomFieldOptionId[] | null {
+  if (raw === null) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as CustomFieldOptionId[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function mapDefinitionRow(
+  row: ProodDatabase["custom_field_definitions"],
+): CustomFieldDefinitionRecord {
+  return {
+    id: row.id as CustomFieldId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    projectId: row.project_id as ProjectId,
+    name: row.name,
+    description: row.description,
+    fieldType: row.field_type as CustomFieldType,
+    required: Number(row.required) === 1,
+    options: parseOptionsJson(row.options_json),
+    position: Number(row.position),
+    version: Number(row.version),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    deletedAt: row.deleted_at,
+  };
+}
+
+function mapValueRow(
+  row: ProodDatabase["task_custom_field_values"],
+): TaskCustomFieldValueRecord {
+  return {
+    taskId: row.task_id as TaskPublicId,
+    fieldId: row.field_id as CustomFieldId,
+    workspaceId: row.workspace_id as WorkspaceId,
+    projectId: row.project_id as ProjectId,
+    textValue: row.text_value,
+    numberValue: row.number_value === null ? null : Number(row.number_value),
+    dateValue: row.date_value,
+    userValue: row.user_value ? (row.user_value as UserId) : null,
+    boolValue: row.bool_value === null ? null : Number(row.bool_value) === 1,
+    optionId: row.option_id ? (row.option_id as CustomFieldOptionId) : null,
+    multiOptionIds: parseMultiOptionIdsJson(row.multi_option_ids_json),
+    updatedAt: row.updated_at,
+  };
+}
+
+/**
+ * Builds the Kysely repository for project custom field definitions and typed task values.
+ */
+export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
+  customFields: CustomFieldRepository;
+} {
+  const { executor, mapError, assertActive, driver } = ctx;
+
+  const customFields: CustomFieldRepository = {
+    async listDefinitionsByProject(
+      projectId: ProjectId,
+      options?: { readonly includeDeleted?: boolean },
+    ): Promise<CustomFieldDefinitionRecord[]> {
+      if (!(await hasCustomFieldTables(ctx))) {
+        return [];
+      }
+      const rows = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("custom_field_definitions")
+            .selectAll()
+            .where("project_id", "=", projectId);
+          if (!options?.includeDeleted) {
+            query = query.where("deleted_at", "is", null);
+          }
+          return query
+            .orderBy("position", "asc")
+            .orderBy("created_at", "asc")
+            .orderBy("id", "asc")
+            .execute();
+        },
+        mapError,
+        assertActive,
+      );
+      return rows.map(mapDefinitionRow);
+    },
+
+    async findDefinitionById(
+      fieldId: CustomFieldId,
+      options?: { readonly forUpdate?: boolean; readonly includeDeleted?: boolean },
+    ): Promise<CustomFieldDefinitionRecord | null> {
+      if (!(await hasCustomFieldTables(ctx))) {
+        return null;
+      }
+      const row = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("custom_field_definitions")
+            .selectAll()
+            .where("id", "=", fieldId);
+          if (!options?.includeDeleted) {
+            query = query.where("deleted_at", "is", null);
+          }
+          return options?.forUpdate && driver === "postgres"
+            ? query.forUpdate().executeTakeFirst()
+            : query.executeTakeFirst();
+        },
+        mapError,
+        assertActive,
+      );
+      return row ? mapDefinitionRow(row) : null;
+    },
+
+    async countActiveDefinitionsByProject(projectId: ProjectId): Promise<number> {
+      if (!(await hasCustomFieldTables(ctx))) {
+        return 0;
+      }
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("custom_field_definitions")
+            .select(sql<number>`count(*)`.as("cnt"))
+            .where("project_id", "=", projectId)
+            .where("deleted_at", "is", null)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(row?.cnt ?? 0);
+    },
+
+    async maxPositionByProject(projectId: ProjectId): Promise<number> {
+      if (!(await hasCustomFieldTables(ctx))) {
+        return -1;
+      }
+      const row = await runQuery(
+        () =>
+          executor
+            .selectFrom("custom_field_definitions")
+            .select(sql<number | null>`max(position)`.as("max_pos"))
+            .where("project_id", "=", projectId)
+            .where("deleted_at", "is", null)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return row?.max_pos === null || row?.max_pos === undefined
+        ? -1
+        : Number(row.max_pos);
+    },
+
+    async createDefinition(
+      input: Omit<CustomFieldDefinitionRecord, "deletedAt">,
+    ): Promise<CustomFieldDefinitionRecord | "duplicate_name"> {
+      try {
+        const row = await runQuery(
+          () =>
+            executor
+              .insertInto("custom_field_definitions")
+              .values({
+                id: input.id,
+                workspace_id: input.workspaceId,
+                project_id: input.projectId,
+                name: input.name,
+                description: input.description,
+                field_type: input.fieldType,
+                required: input.required ? 1 : 0,
+                options_json: JSON.stringify(input.options),
+                position: input.position,
+                version: input.version,
+                deleted_at: null,
+                created_at: input.createdAt,
+                updated_at: input.updatedAt,
+              })
+              .returningAll()
+              .executeTakeFirstOrThrow(),
+          mapError,
+          assertActive,
+        );
+        return mapDefinitionRow(row);
+      } catch (error) {
+        if (isPersistenceError(error) && error.code === "UNIQUE_VIOLATION") {
+          return "duplicate_name";
+        }
+        throw error;
+      }
+    },
+
+    async updateDefinition(
+      fieldId: CustomFieldId,
+      input: UpdateCustomFieldDefinitionInput,
+    ): Promise<UpdateCustomFieldDefinitionResult> {
+      try {
+        const updated = await runQuery(
+          () =>
+            executor
+              .updateTable("custom_field_definitions")
+              .set({
+                ...(input.name !== undefined ? { name: input.name } : {}),
+                ...(input.description !== undefined
+                  ? { description: input.description }
+                  : {}),
+                ...(input.required !== undefined
+                  ? { required: input.required ? 1 : 0 }
+                  : {}),
+                ...(input.options !== undefined
+                  ? { options_json: JSON.stringify(input.options) }
+                  : {}),
+                version: input.expectedVersion + 1,
+                updated_at: input.updatedAt,
+              })
+              .where("id", "=", fieldId)
+              .where("version", "=", input.expectedVersion)
+              .where("deleted_at", "is", null)
+              .returningAll()
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+        if (updated) {
+          return { kind: "updated", definition: mapDefinitionRow(updated) };
+        }
+        const existing = await this.findDefinitionById(fieldId);
+        return existing ? { kind: "version_conflict" } : { kind: "not_found" };
+      } catch (error) {
+        if (isPersistenceError(error) && error.code === "UNIQUE_VIOLATION") {
+          return { kind: "duplicate_name" };
+        }
+        throw error;
+      }
+    },
+
+    async softDeleteDefinition(
+      fieldId: CustomFieldId,
+      expectedVersion: number,
+      deletedAt: string,
+    ): Promise<UpdateCustomFieldDefinitionResult> {
+      const updated = await runQuery(
+        () =>
+          executor
+            .updateTable("custom_field_definitions")
+            .set({
+              deleted_at: deletedAt,
+              version: expectedVersion + 1,
+              updated_at: deletedAt,
+            })
+            .where("id", "=", fieldId)
+            .where("version", "=", expectedVersion)
+            .where("deleted_at", "is", null)
+            .returningAll()
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      if (updated) {
+        return { kind: "updated", definition: mapDefinitionRow(updated) };
+      }
+      const existing = await this.findDefinitionById(fieldId);
+      return existing ? { kind: "version_conflict" } : { kind: "not_found" };
+    },
+
+    async restoreDefinition(
+      fieldId: CustomFieldId,
+      expectedVersion: number,
+      position: number,
+      updatedAt: string,
+    ): Promise<UpdateCustomFieldDefinitionResult> {
+      try {
+        const updated = await runQuery(
+          () =>
+            executor
+              .updateTable("custom_field_definitions")
+              .set({
+                deleted_at: null,
+                position,
+                version: expectedVersion + 1,
+                updated_at: updatedAt,
+              })
+              .where("id", "=", fieldId)
+              .where("version", "=", expectedVersion)
+              .where("deleted_at", "is not", null)
+              .returningAll()
+              .executeTakeFirst(),
+          mapError,
+          assertActive,
+        );
+        if (updated) {
+          return { kind: "updated", definition: mapDefinitionRow(updated) };
+        }
+        const existing = await this.findDefinitionById(fieldId, {
+          includeDeleted: true,
+        });
+        if (!existing) {
+          return { kind: "not_found" };
+        }
+        return { kind: "version_conflict" };
+      } catch (error) {
+        if (isPersistenceError(error) && error.code === "UNIQUE_VIOLATION") {
+          return { kind: "duplicate_name" };
+        }
+        throw error;
+      }
+    },
+
+    async reorderDefinitions(
+      projectId: ProjectId,
+      orderedIds: readonly CustomFieldId[],
+      updatedAt: string,
+    ): Promise<CustomFieldDefinitionRecord[]> {
+      for (let i = 0; i < orderedIds.length; i += 1) {
+        const fieldId = orderedIds[i];
+        if (!fieldId) continue;
+        await runQuery(
+          () =>
+            executor
+              .updateTable("custom_field_definitions")
+              .set({
+                position: i,
+                version: sql<number>`version + 1`,
+                updated_at: updatedAt,
+              })
+              .where("id", "=", fieldId)
+              .where("project_id", "=", projectId)
+              .where("deleted_at", "is", null)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+      }
+      return this.listDefinitionsByProject(projectId);
+    },
+
+    async listValuesByTaskIds(
+      taskIds: readonly TaskPublicId[],
+    ): Promise<TaskCustomFieldValueRecord[]> {
+      const uniqueIds = Array.from(new Set(taskIds));
+      if (uniqueIds.length === 0 || !(await hasCustomFieldTables(ctx))) {
+        return [];
+      }
+      const results: TaskCustomFieldValueRecord[] = [];
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .selectFrom("task_custom_field_values")
+              .selectAll()
+              .where("task_id", "in", chunk)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        for (const row of rows) {
+          results.push(mapValueRow(row));
+        }
+      }
+      return results;
+    },
+
+    async upsertTaskFieldValue(
+      input: UpsertTaskCustomFieldValueInput,
+    ): Promise<TaskCustomFieldValueRecord> {
+      const multiJson =
+        input.multiOptionIds === null
+          ? null
+          : JSON.stringify(Array.from(new Set(input.multiOptionIds)));
+      const boolVal =
+        input.boolValue === null ? null : input.boolValue ? 1 : 0;
+
+      const row = await runQuery(
+        () =>
+          executor
+            .insertInto("task_custom_field_values")
+            .values({
+              task_id: input.taskId,
+              field_id: input.fieldId,
+              workspace_id: input.workspaceId,
+              project_id: input.projectId,
+              text_value: input.textValue,
+              number_value: input.numberValue,
+              date_value: input.dateValue,
+              user_value: input.userValue,
+              bool_value: boolVal,
+              option_id: input.optionId,
+              multi_option_ids_json: multiJson,
+              updated_at: input.updatedAt,
+            })
+            .onConflict((oc) =>
+              oc.columns(["task_id", "field_id"]).doUpdateSet({
+                workspace_id: input.workspaceId,
+                project_id: input.projectId,
+                text_value: input.textValue,
+                number_value: input.numberValue,
+                date_value: input.dateValue,
+                user_value: input.userValue,
+                bool_value: boolVal,
+                option_id: input.optionId,
+                multi_option_ids_json: multiJson,
+                updated_at: input.updatedAt,
+              }),
+            )
+            .returningAll()
+            .executeTakeFirstOrThrow(),
+        mapError,
+        assertActive,
+      );
+
+      await runQuery(
+        () =>
+          executor
+            .deleteFrom("task_custom_field_multi_options")
+            .where("task_id", "=", input.taskId)
+            .where("field_id", "=", input.fieldId)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+
+      if (input.multiOptionIds && input.multiOptionIds.length > 0) {
+        const uniqueOpts = Array.from(new Set(input.multiOptionIds));
+        await runQuery(
+          () =>
+            executor
+              .insertInto("task_custom_field_multi_options")
+              .values(
+                uniqueOpts.map((optionId) => ({
+                  task_id: input.taskId,
+                  field_id: input.fieldId,
+                  option_id: optionId,
+                })),
+              )
+              .execute(),
+          mapError,
+          assertActive,
+        );
+      }
+
+      return mapValueRow(row);
+    },
+
+    async deleteTaskFieldValue(
+      taskId: TaskPublicId,
+      fieldId: CustomFieldId,
+    ): Promise<void> {
+      await runQuery(
+        () =>
+          executor
+            .deleteFrom("task_custom_field_multi_options")
+            .where("task_id", "=", taskId)
+            .where("field_id", "=", fieldId)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      await runQuery(
+        () =>
+          executor
+            .deleteFrom("task_custom_field_values")
+            .where("task_id", "=", taskId)
+            .where("field_id", "=", fieldId)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+    },
+
+    async deleteAllValuesForTask(taskId: TaskPublicId): Promise<void> {
+      if (!(await hasCustomFieldTables(ctx))) {
+        return;
+      }
+      await runQuery(
+        () =>
+          executor
+            .deleteFrom("task_custom_field_multi_options")
+            .where("task_id", "=", taskId)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      await runQuery(
+        () =>
+          executor
+            .deleteFrom("task_custom_field_values")
+            .where("task_id", "=", taskId)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+    },
+
+    async deleteOptionValuesForRemovedOptions(
+      fieldId: CustomFieldId,
+      removedOptionIds: readonly CustomFieldOptionId[],
+      updatedAt: string,
+    ): Promise<void> {
+      const uniqueRemoved = Array.from(new Set(removedOptionIds));
+      if (uniqueRemoved.length === 0) {
+        return;
+      }
+      const removedSet = new Set<string>(uniqueRemoved);
+
+      for (let i = 0; i < uniqueRemoved.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueRemoved.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        await runQuery(
+          () =>
+            executor
+              .deleteFrom("task_custom_field_values")
+              .where("field_id", "=", fieldId)
+              .where("option_id", "in", chunk)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        await runQuery(
+          () =>
+            executor
+              .deleteFrom("task_custom_field_multi_options")
+              .where("field_id", "=", fieldId)
+              .where("option_id", "in", chunk)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+      }
+
+      const multiRows = await runQuery(
+        () =>
+          executor
+            .selectFrom("task_custom_field_values")
+            .select(["task_id", "multi_option_ids_json"])
+            .where("field_id", "=", fieldId)
+            .where("multi_option_ids_json", "is not", null)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+
+      for (const row of multiRows) {
+        const existing = parseMultiOptionIdsJson(row.multi_option_ids_json) ?? [];
+        const remaining = existing.filter((id) => !removedSet.has(id));
+        if (remaining.length === existing.length) {
+          continue;
+        }
+        if (remaining.length === 0) {
+          await runQuery(
+            () =>
+              executor
+                .deleteFrom("task_custom_field_values")
+                .where("task_id", "=", row.task_id)
+                .where("field_id", "=", fieldId)
+                .execute(),
+            mapError,
+            assertActive,
+          );
+        } else {
+          await runQuery(
+            () =>
+              executor
+                .updateTable("task_custom_field_values")
+                .set({
+                  multi_option_ids_json: JSON.stringify(remaining),
+                  updated_at: updatedAt,
+                })
+                .where("task_id", "=", row.task_id)
+                .where("field_id", "=", fieldId)
+                .execute(),
+            mapError,
+            assertActive,
+          );
+        }
+      }
+    },
+  };
+
+  return { customFields };
+}

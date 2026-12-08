@@ -57,6 +57,7 @@ import type {
 import { REALTIME_EVENT_TYPES, type RealtimeHub } from "../realtime.js";
 import {
   evaluateProjectAuthzInTx,
+  hydrateTasksCustomFieldsInTx,
   MAX_PARENT_HOPS,
   resolveActorProjectRole,
   resolveAssigneeDisplayNames,
@@ -925,6 +926,13 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
       project.workspaceId,
       collectedTasks.map((task) => task.id),
     );
+    const customFieldsByTaskId = await hydrateTasksCustomFieldsInTx(
+      repos,
+      collectedTasks.map((task) => ({
+        id: task.id,
+        effectiveProjectId: project.id,
+      })),
+    );
 
     return {
       contractVersion: CONTRACT_VERSION,
@@ -936,6 +944,7 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
           showKeys,
           t.assigneeId ? (assigneeNames.get(t.assigneeId) ?? null) : undefined,
           approvalStatuses.get(t.id),
+          customFieldsByTaskId.get(t.id),
         ),
       ),
     };

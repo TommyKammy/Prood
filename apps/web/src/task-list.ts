@@ -1,4 +1,5 @@
 import type {
+  CustomFieldDefinitionDto,
   ProjectMemberDto,
   ProjectSectionDto,
   ProjectViewLayoutDto,
@@ -50,6 +51,25 @@ import {
 
 export type { TaskListViewOptions } from "./task-list/state.js";
 export { renderFilterBar, resetTaskListState };
+
+function formatTaskCustomFieldBadgeValue(
+  def: CustomFieldDefinitionDto,
+  val: unknown,
+  t: I18nInstance["t"],
+): string {
+  if (def.fieldType === "boolean") {
+    return val ? t("taskPane.customFields.boolTrue") : t("taskPane.customFields.boolFalse");
+  }
+  if (def.fieldType === "single_select") {
+    return def.options.find((o) => o.id === val)?.label ?? String(val);
+  }
+  if (def.fieldType === "multi_select" && Array.isArray(val)) {
+    return val
+      .map((optId) => def.options.find((o) => o.id === optId)?.label ?? String(optId))
+      .join(", ");
+  }
+  return String(val);
+}
 
 function appendInlineAssigneeSelectOptions(
   select: HTMLSelectElement,
@@ -852,6 +872,21 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       scheduleFocus(titleInput);
       titleCellContent = titleInput;
     } else {
+      const cfBadges: HTMLElement[] = [];
+      if (task.customFields && opts.customFields) {
+        for (const def of opts.customFields) {
+          if (def.deletedAt !== null) continue;
+          const cfVal = task.customFields[def.id];
+          if (cfVal === undefined) continue;
+          cfBadges.push(
+            el("span", {
+              cls: "prood-badge prood-badge-muted prood-ml-xs",
+              attrs: { "data-task-cf-badge": def.id },
+              text: `${def.name}: ${formatTaskCustomFieldBadgeValue(def, cfVal, t)}`,
+            }),
+          );
+        }
+      }
       titleCellContent = [
         milestoneBadge(task, t),
         el("span", {
@@ -861,6 +896,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           text: task.title,
         }),
         approvalBadge(task, t),
+        ...cfBadges,
       ];
     }
     const titleCell = el(

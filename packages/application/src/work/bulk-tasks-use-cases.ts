@@ -24,6 +24,7 @@ import {
 import { routeTaskEvent } from "../automation.js";
 import type { TaskRecord, TransactionRepositories } from "../persistence.js";
 import {
+  hydrateTasksCustomFieldsInTx,
   resolveActorProjectRole,
   resolveAssigneeDisplayNames,
   resolveTaskEffectiveProject,
@@ -201,16 +202,25 @@ export function createBulkTaskUseCases(
     taskIds: readonly TaskPublicId[],
     orderedRecords: readonly TaskRecord[],
   ): Promise<TaskDto[]> {
-    const [issueKeys, activeNamespace, assigneeNames, approvalStatuses] =
-      await Promise.all([
-        repos.issueKeys.findByTaskIds(taskIds),
-        repos.issueKeys.findNamespaceByProjectId(project.id),
-        resolveAssigneeDisplayNames(repos, orderedRecords),
-        repos.taskApprovals.latestStatusByTaskIds(
-          project.workspaceId,
-          taskIds,
-        ),
-      ]);
+    const [
+      issueKeys,
+      activeNamespace,
+      assigneeNames,
+      approvalStatuses,
+      customFieldsByTaskId,
+    ] = await Promise.all([
+      repos.issueKeys.findByTaskIds(taskIds),
+      repos.issueKeys.findNamespaceByProjectId(project.id),
+      resolveAssigneeDisplayNames(repos, orderedRecords),
+      repos.taskApprovals.latestStatusByTaskIds(project.workspaceId, taskIds),
+      hydrateTasksCustomFieldsInTx(
+        repos,
+        orderedRecords.map((rec) => ({
+          id: rec.id,
+          effectiveProjectId: project.id,
+        })),
+      ),
+    ]);
     return orderedRecords.map((rec) =>
       toTaskDto(
         rec,
@@ -219,6 +229,7 @@ export function createBulkTaskUseCases(
         activeNamespace !== null,
         rec.assigneeId ? (assigneeNames.get(rec.assigneeId) ?? null) : undefined,
         approvalStatuses.get(rec.id),
+        customFieldsByTaskId.get(rec.id),
       ),
     );
   }

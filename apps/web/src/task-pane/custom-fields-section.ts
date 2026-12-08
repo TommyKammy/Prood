@@ -1,0 +1,400 @@
+import type {
+  CustomFieldDefinitionDto,
+  ProjectMemberDto,
+} from "@prood/contracts";
+import type { CustomFieldValue } from "@prood/domain";
+import { alertBanner, el, fieldGroup } from "../dom.js";
+import {
+  listCustomFields,
+  loadProjectMembersCached,
+  setTaskCustomFieldValues,
+} from "../task-api.js";
+import type { TaskPaneSectionHost } from "./types.js";
+
+/** Manages typed custom field values on a single task in the Task Pane. */
+export class TaskPaneCustomFieldsSection {
+  private definitions: CustomFieldDefinitionDto[] = [];
+  private members: ProjectMemberDto[] = [];
+  private loadedForProjectId: string | null = null;
+  private loaded = false;
+  private seq = 0;
+  private saving = false;
+  private error = "";
+  private notice = "";
+  private draft: Record<string, CustomFieldValue | null> = {};
+
+  constructor(private readonly host: TaskPaneSectionHost) {}
+
+  resetDraft(): void {
+    this.error = "";
+    this.notice = "";
+    this.syncDraftFromTask();
+  }
+
+  private syncDraftFromTask(): void {
+    const task = this.host.getState()?.task;
+    const next: Record<string, CustomFieldValue | null> = {};
+    const existing = task?.customFields ?? {};
+    for (const def of this.definitions) {
+      const val = existing[def.id];
+      if (val === undefined) {
+        next[def.id] = null;
+      } else if (Array.isArray(val)) {
+        next[def.id] = [...val];
+      } else {
+        next[def.id] = val;
+      }
+    }
+    this.draft = next;
+  }
+
+  hasUnsavedChanges(): boolean {
+    const task = this.host.getState()?.task;
+    if (!task) return false;
+    const saved = task.customFields ?? {};
+    for (const def of this.definitions) {
+      const cur = this.draft[def.id];
+      const prev = saved[def.id];
+      if (def.fieldType === "multi_select") {
+        const curArr = Array.isArray(cur) ? [...cur].sort() : [];
+        const prevArr = Array.isArray(prev) ? [...prev].sort() : [];
+        if (
+          curArr.length !== prevArr.length ||
+          curArr.some((v, idx) => v !== prevArr[idx])
+        ) {
+          return true;
+        }
+      } else if ((cur ?? null) !== (prev ?? null)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async load(force = false): Promise<void> {
+    const state = this.host.getState();
+    const project = this.host.getProject();
+    if (!state) return;
+    if (!force && this.loaded && this.loadedForProjectId === project.id) {
+      if (!this.hasUnsavedChanges()) {
+        this.syncDraftFromTask();
+        this.render();
+      }
+      return;
+    }
+    const seq = ++this.seq;
+    const [cfRes, membersRes] = await Promise.all([
+      listCustomFields(project.id, false),
+      loadProjectMembersCached(project.id),
+    ]);
+    if (this.host.isDestroyed() || seq !== this.seq) return;
+    this.loaded = true;
+    this.loadedForProjectId = project.id;
+    if (cfRes.ok && Array.isArray(cfRes.data?.fields)) {
+      this.definitions = cfRes.data.fields.filter((f) => f.deletedAt === null);
+    } else {
+      this.definitions = [];
+    }
+    this.members = Array.isArray(membersRes) ? membersRes : [];
+    this.syncDraftFromTask();
+    this.render();
+  }
+
+  render(): void {
+    const slot = this.host.element.querySelector<HTMLElement>(
+      "[data-task-pane-custom-fields]",
+    );
+    if (!slot) return;
+    const state = this.host.getState();
+    if (!state) {
+      slot.replaceChildren();
+      return;
+    }
+    const t = this.host.t;
+    const locked =
+      !this.host.canWrite() || this.host.isDeleted() || this.saving;
+
+    if (!this.loaded) {
+      slot.replaceChildren(
+        el("p", { cls: "prood-muted", text: t("auth.loading") }),
+      );
+      return;
+    }
+
+    if (this.definitions.length === 0) {
+      slot.replaceChildren(
+        el("p", {
+          cls: "prood-muted",
+          attrs: { "data-task-cf-empty": true },
+          text: t("taskPane.customFields.empty"),
+        }),
+      );
+      return;
+    }
+
+    const controls: HTMLElement[] = [];
+    for (const def of this.definitions) {
+      const val = this.draft[def.id] ?? null;
+      let control: HTMLElement;
+
+      switch (def.fieldType) {
+        case "text": {
+          const input = el("input", {
+            type: "text",
+            cls: "prood-input",
+            val: typeof val === "string" ? val : "",
+            disabled: locked,
+            attrs: { "data-task-cf-input": def.id },
+            on: {
+              input: () => {
+                this.draft[def.id] = input.value === "" ? null : input.value;
+              },
+            },
+          });
+          control = input;
+          break;
+        }
+        case "number": {
+          const input = el("input", {
+            type: "number",
+            cls: "prood-input",
+            val: typeof val === "number" ? String(val) : "",
+            disabled: locked,
+            attrs: { step: "any", "data-task-cf-input": def.id },
+            on: {
+              input: () => {
+                if (input.value.trim() === "") {
+                  this.draft[def.id] = null;
+                } else {
+                  const num = Number(input.value);
+                  this.draft[def.id] = Number.isFinite(num) ? num : null;
+                }
+              },
+            },
+          });
+          control = input;
+          break;
+        }
+        case "date": {
+          const input = el("input", {
+            type: "date",
+            cls: "prood-input",
+            val: typeof val === "string" ? val : "",
+            disabled: locked,
+            attrs: { "data-task-cf-input": def.id },
+            on: {
+              change: () => {
+                this.draft[def.id] = input.value === "" ? null : input.value;
+              },
+            },
+          });
+          control = input;
+          break;
+        }
+        case "boolean": {
+          const select = el(
+            "select",
+            {
+              cls: "prood-input",
+              disabled: locked,
+              attrs: { "data-task-cf-input": def.id },
+              on: {
+                change: () => {
+                  this.draft[def.id] =
+                    select.value === "true"
+                      ? true
+                      : select.value === "false"
+                        ? false
+                        : null;
+                },
+              },
+            },
+            el("option", {
+              val: "",
+              text: t("taskPane.customFields.unset"),
+              selected: val === null,
+            }),
+            el("option", {
+              val: "true",
+              text: t("taskPane.customFields.boolTrue"),
+              selected: val === true,
+            }),
+            el("option", {
+              val: "false",
+              text: t("taskPane.customFields.boolFalse"),
+              selected: val === false,
+            }),
+          );
+          control = select;
+          break;
+        }
+        case "single_select": {
+          const activeOptions = def.options.filter((o) => !o.archived);
+          const select = el(
+            "select",
+            {
+              cls: "prood-input",
+              disabled: locked,
+              attrs: { "data-task-cf-input": def.id },
+              on: {
+                change: () => {
+                  this.draft[def.id] = select.value === "" ? null : select.value;
+                },
+              },
+            },
+            el("option", {
+              val: "",
+              text: t("taskPane.customFields.unset"),
+              selected: typeof val !== "string" || val === "",
+            }),
+            ...activeOptions.map((opt) =>
+              el("option", {
+                val: opt.id,
+                text: opt.label,
+                selected: val === opt.id,
+              }),
+            ),
+          );
+          control = select;
+          break;
+        }
+        case "multi_select": {
+          const selectedSet = new Set(Array.isArray(val) ? val : []);
+          const activeOptions = def.options.filter((o) => !o.archived);
+          control = el(
+            "div",
+            {
+              cls: "prood-row prood-row-wrap prood-row-gap-xs",
+              attrs: { "data-task-cf-input": def.id },
+            },
+            ...activeOptions.map((opt) => {
+              const cb = el("input", {
+                type: "checkbox",
+                disabled: locked,
+                attrs: {
+                  "data-task-cf-multi": def.id,
+                  value: opt.id,
+                },
+                on: {
+                  change: () => {
+                    const nextSet = new Set(
+                      Array.isArray(this.draft[def.id])
+                        ? (this.draft[def.id] as string[])
+                        : [],
+                    );
+                    if (cb.checked) nextSet.add(opt.id);
+                    else nextSet.delete(opt.id);
+                    this.draft[def.id] =
+                      nextSet.size > 0 ? Array.from(nextSet) : null;
+                  },
+                },
+              });
+              cb.checked = selectedSet.has(opt.id);
+              return el(
+                "label",
+                { cls: "prood-checkbox-row" },
+                cb,
+                el("span", { text: opt.label }),
+              );
+            }),
+          );
+          break;
+        }
+        case "user": {
+          const select = el(
+            "select",
+            {
+              cls: "prood-input",
+              disabled: locked,
+              attrs: { "data-task-cf-input": def.id },
+              on: {
+                change: () => {
+                  this.draft[def.id] = select.value === "" ? null : select.value;
+                },
+              },
+            },
+            el("option", {
+              val: "",
+              text: t("taskPane.customFields.unset"),
+              selected: typeof val !== "string" || val === "",
+            }),
+            ...this.members.map((m) =>
+              el("option", {
+                val: m.userId,
+                text: m.displayName,
+                selected: val === m.userId,
+              }),
+            ),
+          );
+          control = select;
+          break;
+        }
+      }
+
+      controls.push(
+        fieldGroup(
+          `prood-task-cf-${def.id}`,
+          def.required ? `${def.name} *` : def.name,
+          control,
+        ),
+      );
+    }
+
+    const actions = !locked
+      ? el(
+          "div",
+          { cls: "prood-row prood-row-gap-xs" },
+          el("button", {
+            type: "button",
+            cls: "prood-btn-secondary prood-btn-compact",
+            disabled: this.saving,
+            attrs: { "data-task-cf-save": true },
+            text: this.saving
+              ? t("taskPane.customFields.saving")
+              : t("taskPane.customFields.save"),
+            on: {
+              click: () => void this.handleSave(),
+            },
+          }),
+        )
+      : null;
+
+    const nodes: Array<HTMLElement | null> = [
+      alertBanner(this.error, this.notice),
+      el("div", { cls: "prood-task-pane-grid prood-task-pane-prop-grid" }, ...controls),
+      actions,
+    ];
+    slot.replaceChildren(
+      ...nodes.filter((n): n is HTMLElement => n !== null),
+    );
+  }
+
+  private async handleSave(): Promise<void> {
+    const state = this.host.getState();
+    if (!state || this.saving) return;
+    const values: Record<string, CustomFieldValue | null> = {};
+    for (const def of this.definitions) {
+      const v = this.draft[def.id];
+      values[def.id] = v === undefined ? null : (v as CustomFieldValue | null);
+    }
+    this.saving = true;
+    this.error = "";
+    this.notice = "";
+    this.render();
+    const res = await setTaskCustomFieldValues(state.task.id, {
+      expectedTaskVersion: state.task.version,
+      values,
+    });
+    this.saving = false;
+    if (this.host.isDestroyed()) return;
+    if (!res.ok) {
+      this.error = this.host.t(res.messageKey as never);
+      this.render();
+      return;
+    }
+    this.notice = this.host.t("taskPane.customFields.saved");
+    await this.host.syncFromServer();
+    this.syncDraftFromTask();
+    this.render();
+  }
+}

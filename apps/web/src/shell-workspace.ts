@@ -1,4 +1,5 @@
 import type {
+  CustomFieldDefinitionDto,
   MeResponse,
   ProjectDevSettingsResponse,
   ProjectDto,
@@ -108,7 +109,11 @@ import type { ShellView } from "./shell-views.js";
 import type { ProodShellElement } from "./shell.js";
 import type { renderBoardView } from "./task-board.js";
 import type { renderTaskListView } from "./task-list.js";
-import { invalidateProjectMembersCache, listProjectSections } from "./task-api.js";
+import {
+  invalidateProjectMembersCache,
+  listCustomFields,
+  listProjectSections,
+} from "./task-api.js";
 import type { TaskPaneController } from "./task-pane.js";
 import { DEFAULT_THEME, getTheme, setTheme, toggleTheme } from "./theme.js";
 import { canWriteProject } from "./project-permissions.js";
@@ -193,6 +198,7 @@ export class ShellWorkspaceRuntime {
   private lastAppliedAsOfDate = "";
   private visibleTaskIds: TaskPublicId[] | null = null;
   private sections: ProjectSectionDto[] = [];
+  private customFields: CustomFieldDefinitionDto[] = [];
   private sectionsLoadedFor: ProjectId | null = null;
   private sectionsLoadError = "";
   private readonly sectionCache = new Map<ProjectId, ProjectSectionDto[]>();
@@ -367,6 +373,8 @@ export class ShellWorkspaceRuntime {
           (event.eventType as string) === "section.deleted";
         const willReloadActiveProject =
           (isSectionEvent ||
+            event.eventType.indexOf("project.custom_field.") === 0 ||
+            event.eventType === "task.custom_fields.updated" ||
             event.eventType.indexOf("task.approval.") === 0 ||
             event.eventType === "task.csv_imported") &&
           isForActiveProject &&
@@ -1164,6 +1172,20 @@ export class ShellWorkspaceRuntime {
                 void this.handleCreateProjectTemplateFromActive(),
               onDeleteProjectTemplate: (id, expectedVersion) =>
                 void this.handleDeleteProjectTemplate(id, expectedVersion),
+              onCustomFieldsChanged: () => {
+                if (activeProject) {
+                  void listCustomFields(activeProject.id).then((res) => {
+                    if (
+                      res.ok &&
+                      res.data &&
+                      this.activeProjectId === activeProject.id
+                    ) {
+                      this.customFields = res.data.fields;
+                      this.render();
+                    }
+                  });
+                }
+              },
             }),
           );
         }
@@ -1292,6 +1314,7 @@ export class ShellWorkspaceRuntime {
             this.renderTaskListFn({
               project: activeProject,
               tasks: this.tasks,
+              customFields: this.customFields,
               i18n: this.host.i18n,
               draftTitle: this.taskTitleDraft,
               draftStatusId: this.taskStatusDraft,
@@ -2566,6 +2589,7 @@ export class ShellWorkspaceRuntime {
     this.renamingViewTabId = null;
     this.renameViewTabDraft = "";
     this.sections = [];
+    this.customFields = [];
     this.sectionsLoadedFor = null;
     this.sectionsLoadError = "";
     this.invalidateSectionCache();
@@ -2732,6 +2756,7 @@ export class ShellWorkspaceRuntime {
     this.lastAppliedAsOfDate = "";
     this.visibleTaskIds = null;
     this.sections = [];
+    this.customFields = [];
     this.sectionsLoadedFor = null;
     this.sectionsLoadError = "";
     this.invalidateSectionCache();
@@ -3061,19 +3086,25 @@ export class ShellWorkspaceRuntime {
     }
     const sectionToken = this.beginSectionLoad(projectId);
 
-    const [tasksRes, devRes, tabsRes, sectionsRes] = await Promise.all([
-      listProjectTasks(projectId, useFilter ? this.taskFilters : undefined),
-      getProjectDevSettings(projectId),
-      needsViewTabs
-        ? listProjectViewTabs(projectId)
-        : Promise.resolve(null),
-      listProjectSections(projectId),
-    ]);
+    const [tasksRes, devRes, tabsRes, sectionsRes, customFieldsRes] =
+      await Promise.all([
+        listProjectTasks(projectId, useFilter ? this.taskFilters : undefined),
+        getProjectDevSettings(projectId),
+        needsViewTabs
+          ? listProjectViewTabs(projectId)
+          : Promise.resolve(null),
+        listProjectSections(projectId),
+        listCustomFields(projectId),
+      ]);
     if (
       !this.guard.isCurrent(token) ||
       this.activeProjectId !== projectId
     ) {
       return;
+    }
+
+    if (customFieldsRes.ok && Array.isArray(customFieldsRes.data?.fields)) {
+      this.customFields = customFieldsRes.data.fields;
     }
 
     if (this.isCurrentSectionLoad(projectId, sectionToken)) {

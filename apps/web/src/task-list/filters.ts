@@ -56,12 +56,21 @@ function localizeDueBucketValue(raw: string, t: I18nInstance["t"]): string {
 export function renderFilterBar(
   opts: Pick<
     TaskListViewOptions,
-    "project" | "i18n" | "filters" | "sections" | "onFiltersChange" | "onResetFilters"
+    | "project"
+    | "i18n"
+    | "filters"
+    | "sections"
+    | "customFields"
+    | "onFiltersChange"
+    | "onResetFilters"
   >,
 ): HTMLElement {
   const { project, i18n, filters } = opts;
   const { t } = i18n;
   const sections = opts.sections ?? [];
+  const customFieldDefs = (opts.customFields ?? []).filter(
+    (f) => f.deletedAt === null,
+  );
   const current: TaskFilterState = filters ?? {
     status: "",
     section: "",
@@ -72,6 +81,7 @@ export function renderFilterBar(
     completion: "all",
     includeSubtasks: true,
     asOfDate: "",
+    cf: [],
   };
   let sectionSelect: HTMLSelectElement | null = null;
   const emit = () => {
@@ -89,6 +99,7 @@ export function renderFilterBar(
       completion: completion.value as TaskFilterState["completion"],
       includeSubtasks: includeSubtasks.checked,
       asOfDate: current.asOfDate,
+      ...(current.cf && current.cf.length > 0 ? { cf: current.cf } : {}),
     });
   };
 
@@ -299,6 +310,72 @@ export function renderFilterBar(
   ]) {
     control.addEventListener("change", emit);
   }
+  const cfFilterControls: HTMLElement[] = [];
+  if (customFieldDefs.length > 0) {
+    const cfFieldSelect = el(
+      "select",
+      {
+        id: "prood-filter-cf-field",
+        cls: "prood-input prood-input-compact",
+        attrs: { "data-filter-cf-field": true },
+      },
+      el("option", { val: "", text: t("filter.customFieldAny") }),
+      ...customFieldDefs.map((def) =>
+        el("option", { val: def.id, text: def.name }),
+      ),
+    );
+    const cfValueInput = el("input", {
+      id: "prood-filter-cf-value",
+      type: "text",
+      cls: "prood-input prood-input-compact",
+      attrs: {
+        "data-filter-cf-value": true,
+        placeholder: t("filter.customFieldValuePlaceholder"),
+      },
+    });
+    const cfApplyBtn = el("button", {
+      type: "button",
+      cls: "prood-btn-secondary prood-btn-compact",
+      attrs: { "data-filter-cf-apply": true },
+      text: t("filter.customFieldApply"),
+      on: {
+        click: () => {
+          const fieldId = cfFieldSelect.value;
+          const rawVal = cfValueInput.value.trim();
+          if (!fieldId || !rawVal) return;
+          const def = customFieldDefs.find((d) => d.id === fieldId);
+          let resolvedTokenVal = rawVal;
+          if (
+            def &&
+            (def.fieldType === "single_select" ||
+              def.fieldType === "multi_select") &&
+            rawVal !== "__empty__"
+          ) {
+            const byLabel = def.options.find(
+              (o) =>
+                o.label.toLocaleLowerCase("en-US") ===
+                rawVal.toLocaleLowerCase("en-US"),
+            );
+            if (byLabel) resolvedTokenVal = byLabel.id;
+          }
+          const token = `${fieldId}:${resolvedTokenVal}`;
+          const prevCf = (current.cf ?? []).filter(
+            (entry) => !entry.startsWith(`${fieldId}:`),
+          );
+          opts.onFiltersChange?.({
+            ...current,
+            cf: [...prevCf, token],
+          });
+        },
+      },
+    });
+    cfFilterControls.push(
+      fieldGroup("prood-filter-cf-field", t("filter.customField"), cfFieldSelect),
+      cfValueInput,
+      cfApplyBtn,
+    );
+  }
+
   return el(
     "form",
     {
@@ -317,6 +394,7 @@ export function renderFilterBar(
     fieldGroup("prood-filter-due", t("filter.dueBucket"), dueBucket),
     fieldGroup("prood-filter-task-kind", t("filter.taskKind"), taskKind),
     fieldGroup("prood-filter-completion", t("filter.completion"), completion),
+    ...cfFilterControls,
     el(
       "label",
       { cls: "prood-checkbox-row" },
@@ -337,7 +415,13 @@ export function renderFilterBar(
 export function renderActiveFilterChips(
   opts: Pick<
     TaskListViewOptions,
-    "project" | "tasks" | "i18n" | "filters" | "sections" | "onFiltersChange"
+    | "project"
+    | "tasks"
+    | "i18n"
+    | "filters"
+    | "sections"
+    | "customFields"
+    | "onFiltersChange"
   >,
 ): HTMLElement | null {
   const filters = opts.filters;
@@ -429,6 +513,23 @@ export function renderActiveFilterChips(
       key: "includeSubtasks",
       label: t("filter.excludeSubtasksChip"),
       clear: () => opts.onFiltersChange?.({ ...filters, includeSubtasks: true }),
+    });
+  }
+  for (const cfToken of filters.cf ?? []) {
+    const sep = cfToken.indexOf(":");
+    const fieldId = sep > 0 ? cfToken.slice(0, sep) : cfToken;
+    const rawVal = sep > 0 ? cfToken.slice(sep + 1) : "";
+    const def = (opts.customFields ?? []).find((d) => d.id === fieldId);
+    const displayVal =
+      def?.options.find((o) => o.id === rawVal)?.label ?? rawVal;
+    chips.push({
+      key: `cf:${fieldId}`,
+      label: `${def?.name ?? fieldId}: ${displayVal}`,
+      clear: () =>
+        opts.onFiltersChange?.({
+          ...filters,
+          cf: (filters.cf ?? []).filter((entry) => entry !== cfToken),
+        }),
     });
   }
   if (chips.length === 0) return null;

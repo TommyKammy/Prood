@@ -170,3 +170,45 @@ export async function hasProjectLifecycleColumns(
   }
   return present;
 }
+
+const customFieldTablesPresentCache = new WeakSet<DbExecutor>();
+
+/**
+ * Checks whether `v40` custom-field tables exist so pre-v40 migration upgrade
+ * tests creating or reading tasks remain compatible until `v40` runs.
+ */
+export async function hasCustomFieldTables(
+  ctx: KyselyRepoContext,
+): Promise<boolean> {
+  if (customFieldTablesPresentCache.has(ctx.executor)) {
+    return true;
+  }
+  const present = await runQuery(
+    async () => {
+      if (ctx.driver === "postgres") {
+        const res = await sql<{ present: string | null }>`
+          SELECT table_name AS present
+          FROM information_schema.tables
+          WHERE table_schema = current_schema()
+            AND table_name = 'custom_field_definitions'
+          LIMIT 1
+        `.execute(ctx.executor);
+        return Boolean(res.rows[0]?.present);
+      }
+      const res = await sql<{ name: string | null }>`
+        SELECT name
+        FROM sqlite_master
+        WHERE type = 'table'
+          AND name = 'custom_field_definitions'
+        LIMIT 1
+      `.execute(ctx.executor);
+      return Boolean(res.rows[0]?.name);
+    },
+    ctx.mapError,
+    ctx.assertActive,
+  );
+  if (present) {
+    customFieldTablesPresentCache.add(ctx.executor);
+  }
+  return present;
+}

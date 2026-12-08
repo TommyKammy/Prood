@@ -1,0 +1,1043 @@
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createRealtimeHub,
+  createSystemIdGenerator,
+  type McpTokenVerifier,
+} from "@prood/application";
+import {
+  MCP_READ_SCOPE,
+  MCP_REQUIRED_WHOAMI_SCOPE,
+  MCP_WRITE_SCOPE,
+  type CreateWorkspaceResponse,
+  type CustomFieldDefinitionListResponse,
+  type CustomFieldDefinitionResponse,
+  type ProjectResponse,
+  type TaskCustomFieldValuesResponse,
+  type TaskListResponse,
+  type TaskResponse,
+} from "@prood/contracts";
+import {
+  matchesTaskFilter,
+  resolveTaskFilter,
+  type CustomFieldId,
+  type CustomFieldOptionId,
+  type UserId,
+  type WorkspaceId,
+} from "@prood/domain";
+import { createProodAccessKitEvaluator, type Rule } from "@prood/integration-accesskit";
+import { createBetterAuthAdapter } from "@prood/integration-better-auth";
+import { createProodMcpServer } from "@prood/integration-fastmcp";
+import { parseBackupKeyMaterial, type KyselyBackedDatabaseClient } from "@prood/persistence-common";
+import {
+  createPostgresDatabase,
+  createPostgresSchema,
+  dropPostgresSchema,
+} from "@prood/persistence-postgres";
+import {
+  backupSqliteDatabase,
+  createSqliteDatabase,
+  restoreSqliteDatabase,
+} from "@prood/persistence-sqlite";
+import { createApp } from "@prood/server";
+
+const AUTH_SECRET = "test-secret-for-stage5b-pr38-custom-fields-contracts";
+
+class CookieJar {
+  private readonly cookies = new Map<string, string>();
+  updateFrom(res: Response): void {
+    for (const header of res.headers.getSetCookie()) {
+      const first = header.split(";")[0];
+      if (!first) continue;
+      const eq = first.indexOf("=");
+      if (eq <= 0) continue;
+      const name = first.slice(0, eq).trim();
+      const val = first.slice(eq + 1).trim();
+      if (!val) this.cookies.delete(name);
+      else this.cookies.set(name, val);
+    }
+  }
+  toHeader(): string {
+    return Array.from(this.cookies.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join("; ");
+  }
+}
+
+async function parseMcpJsonOrSse(res: Response): Promise<Record<string, unknown>> {
+  const text = await res.text();
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    return JSON.parse(trimmed) as Record<string, unknown>;
+  }
+  const dataLine = trimmed
+    .split("\n")
+    .find((line) => line.startsWith("data:"));
+  if (!dataLine) {
+    throw new Error(`Unexpected MCP response: ${text}`);
+  }
+  return JSON.parse(dataLine.slice(5).trim()) as Record<string, unknown>;
+}
+
+function targetDriver(): "sqlite" | "postgres" {
+  return process.env.PROOD_TEST_DB === "postgres" ? "postgres" : "sqlite";
+}
+
+interface Harness {
+  driver: "sqlite" | "postgres";
+  db: KyselyBackedDatabaseClient;
+  app: ReturnType<typeof createApp>;
+  idGenerator: ReturnType<typeof createSystemIdGenerator>;
+  clock: { now: () => Date };
+  close(): Promise<void>;
+}
+
+const activeHarnesses: Harness[] = [];
+const extraTempDirs: string[] = [];
+const extraSchemas: string[] = [];
+
+afterEach(async () => {
+  while (activeHarnesses.length > 0) {
+    await activeHarnesses.pop()!.close();
+  }
+  while (extraTempDirs.length > 0) {
+    rmSync(extraTempDirs.pop()!, { recursive: true, force: true });
+  }
+  if (targetDriver() === "postgres" && process.env.DATABASE_URL) {
+    while (extraSchemas.length > 0) {
+      await dropPostgresSchema(process.env.DATABASE_URL, extraSchemas.pop()!);
+    }
+  }
+});
+
+async function createHarness(options?: {
+  accessKitMode?: "shadow" | "dual";
+  extraDeniesForWorkspace?: (workspaceId: string) => readonly Rule[];
+}): Promise<Harness> {
+  const driver = targetDriver();
+  let currentMs = Date.parse("2026-12-08T02:00:00.000Z");
+  const clock = { now: () => new Date(currentMs++) };
+
+  let db: KyselyBackedDatabaseClient;
+  let tempDir: string | null = null;
+  let schemaName: string | null = null;
+
+  if (driver === "sqlite") {
+    tempDir = mkdtempSync(join(tmpdir(), "prood-5b-38-sqlite-"));
+    db = createSqliteDatabase({ filePath: join(tempDir, "prood.sqlite") });
+  } else {
+    const databaseUrl = process.env.DATABASE_URL;
+    if (!databaseUrl) {
+      throw new Error("DATABASE_URL is required for PROOD_TEST_DB=postgres");
+    }
+    schemaName = `prood_5b_38_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    await createPostgresSchema(databaseUrl, schemaName);
+    db = createPostgresDatabase({
+      connectionString: databaseUrl,
+      schema: schemaName,
+    });
+  }
+
+  await db.migrate();
+  await db.uow.run(async (repos) => {
+    await repos.instanceSettings.update({
+      signupMode: "allowed_domains",
+      allowedDomains: ["example.com"],
+      updatedAt: clock.now().toISOString(),
+    });
+  });
+
+  const idGenerator = createSystemIdGenerator();
+  const auth = createBetterAuthAdapter({
+    db,
+    baseURL: "http://prood.test",
+    secret: AUTH_SECRET,
+    trustedOrigins: ["http://prood.test"],
+  });
+  const realtimeHub = createRealtimeHub();
+  const authzEvaluator = options?.accessKitMode
+    ? createProodAccessKitEvaluator({
+        mode: options.accessKitMode,
+        extraDeniesForWorkspace: options.extraDeniesForWorkspace,
+        clock: clock.now,
+      })
+    : undefined;
+
+  const tokenVerifier: McpTokenVerifier = {
+    async verifyBearerToken(headers) {
+      const authHeader = headers.get("authorization");
+      if (!authHeader?.startsWith("Bearer subject:")) {
+        return {
+          ok: false,
+          status: 401,
+          error: "invalid_token",
+          description: "Invalid token",
+        };
+      }
+      const subject = authHeader.slice("Bearer subject:".length).trim();
+      return {
+        ok: true,
+        token: {
+          subject,
+          clientId: "mcp-5b-38-client",
+          scopes: [MCP_REQUIRED_WHOAMI_SCOPE, MCP_READ_SCOPE, MCP_WRITE_SCOPE],
+          audience: "http://prood.test/mcp",
+          expiresAt: Math.floor(clock.now().getTime() / 1000) + 3600,
+          issuer: "http://prood.test",
+          email: "mcp@example.com",
+          emailVerified: true,
+          name: "MCP User",
+        },
+      };
+    },
+    getProtectedResourceMetadata: () => ({}),
+    getAuthorizationServerMetadata: async () => ({}),
+  };
+
+  const mcpHandler = createProodMcpServer({
+    resource: "http://prood.test/mcp",
+    trustedOrigins: ["http://prood.test"],
+    uow: db.uow,
+    idGenerator,
+    clock,
+    tokenVerifier,
+    realtimeHub,
+    authzEvaluator,
+  });
+
+  const app = createApp({
+    clock,
+    dbHealth: { driver, ping: () => db.ping() },
+    uow: db.uow,
+    idGenerator,
+    auth,
+    mcpAuth: auth,
+    mcpHandler,
+    authzEvaluator,
+    trustedOrigins: ["http://prood.test"],
+    realtimeHub,
+    routeRateLimit: false,
+  });
+
+  const harness: Harness = {
+    driver,
+    db,
+    app,
+    idGenerator,
+    clock,
+    async close() {
+      await mcpHandler.close?.();
+      await db.close();
+      if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+      if (schemaName && process.env.DATABASE_URL) {
+        await dropPostgresSchema(process.env.DATABASE_URL, schemaName);
+      }
+    },
+  };
+  activeHarnesses.push(harness);
+  return harness;
+}
+
+async function reqJson<T>(
+  app: ReturnType<typeof createApp>,
+  jar: CookieJar | null,
+  path: string,
+  options?: { method?: string; body?: unknown },
+): Promise<{ status: number; data: T }> {
+  const headers: Record<string, string> = {};
+  if (jar) headers.cookie = jar.toHeader();
+  if (options?.body !== undefined) {
+    headers["content-type"] = "application/json";
+  }
+  const res = await app.request(path, {
+    method: options?.method ?? "GET",
+    headers,
+    ...(options?.body !== undefined
+      ? { body: JSON.stringify(options.body) }
+      : {}),
+  });
+  if (jar) jar.updateFrom(res);
+  const data = (await res.json()) as T;
+  return { status: res.status, data };
+}
+
+async function bootstrapAndSignUp(
+  h: Harness,
+  email: string,
+  name: string,
+  makeInstanceAdmin = false,
+): Promise<{ jar: CookieJar; userId: UserId }> {
+  const jar = new CookieJar();
+  const signUp = await reqJson<{ user?: unknown }>(
+    h.app,
+    jar,
+    "/api/auth/sign-up/email",
+    {
+      method: "POST",
+      body: { email, password: "Password123456!", name },
+    },
+  );
+  expect(signUp.status).toBe(200);
+  const me = await reqJson<{ user: { id: UserId } }>(h.app, jar, "/api/v1/me");
+  expect(me.status).toBe(200);
+  const userId = me.data.user.id;
+  if (makeInstanceAdmin) {
+    await h.db.kysely
+      .updateTable("users")
+      .set({ is_instance_admin: 1 })
+      .where("id", "=", userId)
+      .execute();
+  }
+  return { jar, userId };
+}
+
+describe("Stage 5B PR 38 — Custom Fields contracts", () => {
+  it("upgrades v39 -> v40 idempotently and supports full-table backup/restore", async () => {
+    const driver = targetDriver();
+    if (driver === "sqlite") {
+      const dir = mkdtempSync(join(tmpdir(), "prood-v40-upgrade-"));
+      extraTempDirs.push(dir);
+      const dbPath = join(dir, "upgrade.sqlite");
+      const db = createSqliteDatabase({ filePath: dbPath });
+      const pre = await db.migrate({ targetVersion: 39 });
+      expect(pre.currentVersion).toBe(39);
+      const upgraded = await db.migrate();
+      expect(upgraded).toEqual({ appliedVersions: [40], currentVersion: 40 });
+      const rerun = await db.migrate();
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 40 });
+
+      const outPath = join(dir, "bak.prood-backup");
+      const key = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
+      const idGen = createSystemIdGenerator();
+      const backup = await backupSqliteDatabase({
+        sourcePath: dbPath,
+        outputPath: outPath,
+        encryptionKey: key,
+        nextEpoch: idGen.next("epc"),
+      });
+      expect(backup.schemaVersion).toBe(40);
+      await db.close();
+
+      const restoredPath = join(dir, "restored.sqlite");
+      const restored = await restoreSqliteDatabase({
+        inputPath: outPath,
+        targetPath: restoredPath,
+        decryptionKey: key,
+      });
+      expect(restored.schemaVersion).toBe(40);
+    } else {
+      const url = process.env.DATABASE_URL!;
+      const schema = `prood_v40_up_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+      extraSchemas.push(schema);
+      await createPostgresSchema(url, schema);
+      const db = createPostgresDatabase({ connectionString: url, schema });
+      const pre = await db.migrate({ targetVersion: 39 });
+      expect(pre.currentVersion).toBe(39);
+      const upgraded = await db.migrate();
+      expect(upgraded).toEqual({ appliedVersions: [40], currentVersion: 40 });
+      const rerun = await db.migrate();
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 40 });
+      await db.close();
+    }
+  });
+
+  it("supports CRUD, options cleanup, soft-delete/restore, reorder, and concurrency guards", async () => {
+    const h = await createHarness();
+    const { jar: adminJar } = await bootstrapAndSignUp(
+      h,
+      "admin@example.com",
+      "Admin",
+      true,
+    );
+    const ws = await reqJson<CreateWorkspaceResponse>(
+      h.app,
+      adminJar,
+      "/api/v1/workspaces",
+      { method: "POST", body: { name: "CF WS", slug: `cf-${Date.now()}` } },
+    );
+    const prj = await reqJson<ProjectResponse>(
+      h.app,
+      adminJar,
+      `/api/v1/workspaces/${ws.data.workspace.id}/projects`,
+      { method: "POST", body: { name: "CF Project", visibility: "workspace" } },
+    );
+    const projectId = prj.data.project.id;
+
+    // Create single_select field
+    const created1 = await reqJson<CustomFieldDefinitionResponse>(
+      h.app,
+      adminJar,
+      `/api/v1/projects/${projectId}/custom-fields`,
+      {
+        method: "POST",
+        body: {
+          name: "Severity",
+          description: "Incident severity",
+          fieldType: "single_select",
+          options: [
+            { label: "High", color: "red" },
+            { label: "Low", color: "slate" },
+          ],
+        },
+      },
+    );
+    expect(created1.status).toBe(201);
+    const sevField = created1.data.field;
+    expect(sevField.options).toHaveLength(2);
+    const highOpt = sevField.options[0]!;
+    const lowOpt = sevField.options[1]!;
+
+    // Case-insensitive duplicate active name -> 409 CONFLICT
+    const dup = await reqJson(
+      h.app,
+      adminJar,
+      `/api/v1/projects/${projectId}/custom-fields`,
+      {
+        method: "POST",
+        body: { name: "severity", fieldType: "text" },
+      },
+    );
+    expect(dup.status).toBe(409);
+
+    // Create second field (number)
+    const created2 = await reqJson<CustomFieldDefinitionResponse>(
+      h.app,
+      adminJar,
+      `/api/v1/projects/${projectId}/custom-fields`,
+      { method: "POST", body: { name: "Points", fieldType: "number" } },
+    );
+    expect(created2.status).toBe(201);
+    const pointsField = created2.data.field;
+
+    // Reorder [points, severity]
+    const reordered = await reqJson<CustomFieldDefinitionListResponse>(
+      h.app,
+      adminJar,
+      `/api/v1/projects/${projectId}/custom-fields/reorder`,
+      { method: "PUT", body: { fieldIds: [pointsField.id, sevField.id] } },
+    );
+    expect(reordered.status).toBe(200);
+    expect(reordered.data.fields.map((f) => f.id)).toEqual([
+      pointsField.id,
+      sevField.id,
+    ]);
+
+    // Stale expectedVersion update -> 409
+    const stale = await reqJson(
+      h.app,
+      adminJar,
+      `/api/v1/projects/${projectId}/custom-fields/${sevField.id}`,
+      { method: "PATCH", body: { expectedVersion: 1, name: "Priority" } },
+    );
+    expect(stale.status).toBe(409);
+
+    // Assign Low option on task, then remove Low option -> cleans task value
+    const taskRes = await reqJson<TaskResponse>(
+      h.app,
+      adminJar,
+      `/api/v1/projects/${projectId}/tasks`,
+      {
+        method: "POST",
+        body: {
+          title: "Severity task",
+          customFields: { [sevField.id]: lowOpt.id },
+        },
+      },
+    );
+    expect(taskRes.status).toBe(201);
+    expect(taskRes.data.task.customFields).toEqual({ [sevField.id]: lowOpt.id });
+
+    // Inject unknown option cfo_* -> 400
+    const forgedOpt = await reqJson(
+      h.app,
+      adminJar,
+      `/api/v1/projects/${projectId}/custom-fields/${sevField.id}`,
+      {
+        method: "PATCH",
+        body: {
+          expectedVersion: 2,
+          options: [{ id: "cfo_01hqw4k0g5j9z0000000099999", label: "Fake" }],
+        },
+      },
+    );
+    expect(forgedOpt.status).toBe(400);
+
+    // Valid option removal cleans existing task reference
+    const updOpt = await reqJson<CustomFieldDefinitionResponse>(
+      h.app,
+      adminJar,
+      `/api/v1/projects/${projectId}/custom-fields/${sevField.id}`,
+      {
+        method: "PATCH",
+        body: {
+          expectedVersion: 2,
+          options: [{ id: highOpt.id, label: "High", color: "red" }],
+        },
+      },
+    );
+    expect(updOpt.status).toBe(200);
+    const taskAfterOptRemove = await reqJson<TaskResponse>(
+      h.app,
+      adminJar,
+      `/api/v1/tasks/${taskRes.data.task.id}`,
+    );
+    expect(taskAfterOptRemove.data.task.customFields).toBeUndefined();
+
+    // Soft-delete severity -> reuse "Severity" name -> restore old fails with 409
+    const del = await reqJson<CustomFieldDefinitionResponse>(
+      h.app,
+      adminJar,
+      `/api/v1/projects/${projectId}/custom-fields/${sevField.id}?expectedVersion=${updOpt.data.field.version}`,
+      { method: "DELETE" },
+    );
+    expect(del.status).toBe(200);
+    expect(del.data.field.deletedAt).not.toBeNull();
+
+    const reusedName = await reqJson<CustomFieldDefinitionResponse>(
+      h.app,
+      adminJar,
+      `/api/v1/projects/${projectId}/custom-fields`,
+      { method: "POST", body: { name: "Severity", fieldType: "text" } },
+    );
+    expect(reusedName.status).toBe(201);
+
+    const restoreConflict = await reqJson(
+      h.app,
+      adminJar,
+      `/api/v1/projects/${projectId}/custom-fields/${sevField.id}/restore`,
+      { method: "POST", body: { expectedVersion: del.data.field.version } },
+    );
+    expect(restoreConflict.status).toBe(409);
+
+    // Delete conflicting new field, then restore old succeeds
+    await reqJson(
+      h.app,
+      adminJar,
+      `/api/v1/projects/${projectId}/custom-fields/${reusedName.data.field.id}?expectedVersion=${reusedName.data.field.version}`,
+      { method: "DELETE" },
+    );
+    const restored = await reqJson<CustomFieldDefinitionResponse>(
+      h.app,
+      adminJar,
+      `/api/v1/projects/${projectId}/custom-fields/${sevField.id}/restore`,
+      { method: "POST", body: { expectedVersion: del.data.field.version } },
+    );
+    expect(restored.status).toBe(200);
+    expect(restored.data.field.deletedAt).toBeNull();
+  });
+
+  it("enforces required fields, validates all 7 value types, checks SQL/memory filter parity, cleans moveTask, and enforces AccessKit Dual + MCP", async () => {
+    const denyAdminForUser = new Set<UserId>();
+    const h = await createHarness({
+      accessKitMode: "dual",
+      extraDeniesForWorkspace: () => [],
+    });
+
+    const admin = await bootstrapAndSignUp(h, "owner@example.com", "Owner", true);
+    const outsider = await bootstrapAndSignUp(h, "outsider@example.com", "Outsider");
+    const ws = await reqJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "/api/v1/workspaces",
+      { method: "POST", body: { name: "CF Parity WS", slug: `cfp-${Date.now()}` } },
+    );
+    const wsId = ws.data.workspace.id;
+
+    const member = await bootstrapAndSignUp(h, "member@example.com", "Member");
+    await h.db.uow.run(async (repos) => {
+      await repos.memberships.create({
+        id: h.idGenerator.next("mbr"),
+        workspaceId: wsId,
+        userId: member.userId,
+        role: "member",
+        createdAt: h.clock.now().toISOString(),
+      });
+    });
+
+    const prjA = await reqJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/projects`,
+      { method: "POST", body: { name: "Project A", visibility: "workspace" } },
+    );
+    const prjB = await reqJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${wsId}/projects`,
+      { method: "POST", body: { name: "Project B", visibility: "workspace" } },
+    );
+    const projectA = prjA.data.project.id;
+    const projectB = prjB.data.project.id;
+
+    // Non-admin member cannot create custom fields (403)
+    const memberCreate = await reqJson(
+      h.app,
+      member.jar,
+      `/api/v1/projects/${projectA}/custom-fields`,
+      { method: "POST", body: { name: "Blocked", fieldType: "text" } },
+    );
+    expect(memberCreate.status).toBe(403);
+
+    // Create all 7 types (text required)
+    const fText = (
+      await reqJson<CustomFieldDefinitionResponse>(
+        h.app,
+        admin.jar,
+        `/api/v1/projects/${projectA}/custom-fields`,
+        { method: "POST", body: { name: "Summary", fieldType: "text", required: true } },
+      )
+    ).data.field;
+    const fNum = (
+      await reqJson<CustomFieldDefinitionResponse>(
+        h.app,
+        admin.jar,
+        `/api/v1/projects/${projectA}/custom-fields`,
+        { method: "POST", body: { name: "Score", fieldType: "number" } },
+      )
+    ).data.field;
+    const fDate = (
+      await reqJson<CustomFieldDefinitionResponse>(
+        h.app,
+        admin.jar,
+        `/api/v1/projects/${projectA}/custom-fields`,
+        { method: "POST", body: { name: "TargetDate", fieldType: "date" } },
+      )
+    ).data.field;
+    const fBool = (
+      await reqJson<CustomFieldDefinitionResponse>(
+        h.app,
+        admin.jar,
+        `/api/v1/projects/${projectA}/custom-fields`,
+        { method: "POST", body: { name: "Billable", fieldType: "boolean" } },
+      )
+    ).data.field;
+    const fUser = (
+      await reqJson<CustomFieldDefinitionResponse>(
+        h.app,
+        admin.jar,
+        `/api/v1/projects/${projectA}/custom-fields`,
+        { method: "POST", body: { name: "Reviewer", fieldType: "user" } },
+      )
+    ).data.field;
+    const fSingle = (
+      await reqJson<CustomFieldDefinitionResponse>(
+        h.app,
+        admin.jar,
+        `/api/v1/projects/${projectA}/custom-fields`,
+        {
+          method: "POST",
+          body: {
+            name: "Env",
+            fieldType: "single_select",
+            options: [{ label: "Prod" }, { label: "Staging" }],
+          },
+        },
+      )
+    ).data.field;
+    const fMulti = (
+      await reqJson<CustomFieldDefinitionResponse>(
+        h.app,
+        admin.jar,
+        `/api/v1/projects/${projectA}/custom-fields`,
+        {
+          method: "POST",
+          body: {
+            name: "Tags",
+            fieldType: "multi_select",
+            options: [{ label: "Backend" }, { label: "Security" }],
+          },
+        },
+      )
+    ).data.field;
+
+    // Missing required field on createTask -> 400 and rolls back task insert
+    const badCreate = await reqJson(
+      h.app,
+      admin.jar,
+      `/api/v1/projects/${projectA}/tasks`,
+      { method: "POST", body: { title: "Missing required" } },
+    );
+    expect(badCreate.status).toBe(400);
+    const listAfterBad = await reqJson<TaskListResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/projects/${projectA}/tasks`,
+    );
+    expect(listAfterBad.data.tasks).toHaveLength(0);
+
+    // Cross-workspace user rejected -> 400
+    const badUserCreate = await reqJson(
+      h.app,
+      admin.jar,
+      `/api/v1/projects/${projectA}/tasks`,
+      {
+        method: "POST",
+        body: {
+          title: "Outsider user",
+          customFields: { [fText.id]: "ok", [fUser.id]: outsider.userId },
+        },
+      },
+    );
+    expect(badUserCreate.status).toBe(400);
+
+    const optProd = fSingle.options[0]!.id;
+    const optBackend = fMulti.options[0]!.id;
+    const optSec = fMulti.options[1]!.id;
+
+    // Task 1: all 7 fields populated
+    const t1 = (
+      await reqJson<TaskResponse>(
+        h.app,
+        admin.jar,
+        `/api/v1/projects/${projectA}/tasks`,
+        {
+          method: "POST",
+          body: {
+            title: "Task 1",
+            customFields: {
+              [fText.id]: "alpha",
+              [fNum.id]: 0,
+              [fDate.id]: "2026-12-20",
+              [fBool.id]: true,
+              [fUser.id]: member.userId,
+              [fSingle.id]: optProd,
+              [fMulti.id]: [optSec, optBackend],
+            },
+          },
+        },
+      )
+    ).data.task;
+
+    // Task 2: only required text field + negative number, empty tags
+    const t2 = (
+      await reqJson<TaskResponse>(
+        h.app,
+        admin.jar,
+        `/api/v1/projects/${projectA}/tasks`,
+        {
+          method: "POST",
+          body: {
+            title: "Task 2",
+            customFields: {
+              [fText.id]: "beta",
+              [fNum.id]: -3.5,
+              [fBool.id]: false,
+            },
+          },
+        },
+      )
+    ).data.task;
+
+    // Subtask under t1 (inherits Project A)
+    const sub1 = (
+      await reqJson<TaskResponse>(
+        h.app,
+        admin.jar,
+        `/api/v1/projects/${projectA}/tasks`,
+        {
+          method: "POST",
+          body: {
+            title: "Sub 1",
+            parentTaskId: t1.id,
+            inheritParentProject: true,
+            customFields: { [fText.id]: "child-txt" },
+          },
+        },
+      )
+    ).data.task;
+
+    // SEC-07 parity between getTask and listProjectTasks
+    const fetchedT1 = await reqJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/tasks/${t1.id}`,
+    );
+    const listedAll = await reqJson<TaskListResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/projects/${projectA}/tasks`,
+    );
+    const listedT1 = listedAll.data.tasks.find((t) => t.id === t1.id)!;
+    expect(fetchedT1.data.task.customFields).toEqual(listedT1.customFields);
+
+    // SEC-06 SQL vs domain matchesTaskFilter parity across all types & __empty__
+    const queries: Array<[string, Record<string, string | string[]>]> = [
+      [`cf=${fNum.id}:0`, { [fNum.id]: "0" }],
+      [`cf=${fNum.id}:-3.5`, { [fNum.id]: "-3.5" }],
+      [`cf=${fBool.id}:true`, { [fBool.id]: "true" }],
+      [`cf=${fUser.id}:${member.userId}`, { [fUser.id]: member.userId }],
+      [`cf=${fSingle.id}:${optProd}`, { [fSingle.id]: optProd }],
+      [`cf=${fMulti.id}:${optBackend}`, { [fMulti.id]: optBackend }],
+      [`cf=${fMulti.id}:__empty__`, { [fMulti.id]: "__empty__" }],
+      [
+        `cf=${fText.id}:alpha&cf=${fDate.id}:2026-12-20`,
+        { [fText.id]: "alpha", [fDate.id]: "2026-12-20" },
+      ],
+    ];
+    for (const [qs] of queries) {
+      const sqlRes = await reqJson<TaskListResponse>(
+        h.app,
+        admin.jar,
+        `/api/v1/projects/${projectA}/tasks?${qs}`,
+      );
+      expect(sqlRes.status).toBe(200);
+      const cfValues = new URLSearchParams(qs).getAll("cf");
+      const baseFilter = resolveTaskFilter(
+        { cf: cfValues },
+        { now: h.clock.now(), timezone: "UTC", actorUserId: admin.userId },
+      );
+      expect(baseFilter.ok).toBe(true);
+      const applied = sqlRes.data.filter?.customFields ?? [];
+      expect(applied.length).toBeGreaterThan(0);
+      const resolvedClauses = applied.map((c) => {
+        const def = [fText, fNum, fDate, fBool, fUser, fSingle, fMulti].find(
+          (d) => d.id === c.fieldId,
+        )!;
+        if (c.rawValue === "__empty__") {
+          return { fieldId: def.id, fieldType: def.fieldType, isEmpty: true };
+        }
+        return {
+          fieldId: def.id,
+          fieldType: def.fieldType,
+          ...(def.fieldType === "text" ? { textValue: c.rawValue } : {}),
+          ...(def.fieldType === "number" ? { numberValue: Number(c.rawValue) } : {}),
+          ...(def.fieldType === "date" ? { dateValue: c.rawValue } : {}),
+          ...(def.fieldType === "user" ? { userValue: c.rawValue as UserId } : {}),
+          ...(def.fieldType === "boolean" ? { boolValue: c.rawValue === "true" } : {}),
+          ...(def.fieldType === "single_select" || def.fieldType === "multi_select"
+            ? { optionId: c.rawValue as CustomFieldOptionId }
+            : {}),
+        };
+      });
+      if (baseFilter.ok) {
+        const memIds = listedAll.data.tasks
+          .filter((task) =>
+            matchesTaskFilter(
+              {
+                statusId: task.statusId,
+                sectionId: task.sectionId,
+                assigneeId: task.assigneeId,
+                createdBy: task.createdBy,
+                dueOn: task.dueOn,
+                completedAt: task.completedAt,
+                parentTaskId: task.parentTaskId,
+                deletedAt: null,
+                customFields: task.customFields,
+              },
+              { ...baseFilter.filter, customFields: resolvedClauses },
+            ),
+          )
+          .map((t) => t.id)
+          .sort();
+        expect(sqlRes.data.tasks.map((t) => t.id).sort()).toEqual(memIds);
+      }
+    }
+
+    // Invalid cf filter -> 400
+    const badFilter = await reqJson(
+      h.app,
+      admin.jar,
+      `/api/v1/projects/${projectA}/tasks?cf=${fNum.id}:not-a-number`,
+    );
+    expect(badFilter.status).toBe(400);
+
+    // Clear required field via PUT -> 400; valid clear on optional field -> 200
+    const clearRequired = await reqJson(
+      h.app,
+      admin.jar,
+      `/api/v1/tasks/${t1.id}/custom-fields`,
+      { method: "PUT", body: { values: { [fText.id]: null } } },
+    );
+    expect(clearRequired.status).toBe(400);
+
+    const setValues = await reqJson<TaskCustomFieldValuesResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/tasks/${t1.id}/custom-fields`,
+      { method: "PUT", body: { values: { [fNum.id]: null, [fBool.id]: false } } },
+    );
+    expect(setValues.status).toBe(200);
+    expect(setValues.data.customFields[fBool.id]).toBe(false);
+    expect(setValues.data.customFields[fNum.id]).toBeUndefined();
+
+    // moveTask from Project A -> Project B clears old custom field values on parent & inherited subtask
+    const moved = await reqJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/tasks/${t1.id}/move`,
+      {
+        method: "POST",
+        body: { projectId: projectB, expectedVersion: setValues.data.taskVersion },
+      },
+    );
+    expect(moved.status).toBe(200);
+    expect(moved.data.task.effectiveProjectId).toBe(projectB);
+    expect(moved.data.task.customFields).toBeUndefined();
+    const movedSub = await reqJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/tasks/${sub1.id}`,
+    );
+    expect(movedSub.data.task.customFields).toBeUndefined();
+
+    // MCP end-to-end tool round-trip
+    const identityRow = await h.db.kysely
+      .selectFrom("auth_identities")
+      .select(["auth_subject"])
+      .where("user_id", "=", admin.userId)
+      .executeTakeFirstOrThrow();
+    const adminSubject = identityRow.auth_subject;
+    const mcpInit = await h.app.request("/mcp", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer subject:${adminSubject}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "cf-test", version: "1.0.0" },
+        },
+      }),
+    });
+    expect(mcpInit.status).toBe(200);
+    const sid = mcpInit.headers.get("mcp-session-id")!;
+    expect(sid).toBeTruthy();
+
+    const callMcp = async (id: number, name: string, args: Record<string, unknown>) => {
+      const r = await h.app.request("/mcp", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer subject:${adminSubject}`,
+          "mcp-session-id": sid,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: { name, arguments: args },
+        }),
+      });
+      const json = await parseMcpJsonOrSse(r);
+      const res = json.result as { content?: Array<{ text?: string }>; isError?: boolean };
+      expect(res?.isError, JSON.stringify(json)).not.toBe(true);
+      return JSON.parse(res.content![0]!.text!) as Record<string, unknown>;
+    };
+
+    const mcpCreated = (await callMcp(2, "create_custom_field", {
+      projectId: projectB,
+      name: "MCP Field",
+      fieldType: "number",
+    })) as { field: { id: CustomFieldId; version: number } };
+    const mcpListed = (await callMcp(3, "list_custom_fields", {
+      projectId: projectB,
+    })) as { fields: Array<{ id: string }> };
+    expect(mcpListed.fields.some((f) => f.id === mcpCreated.field.id)).toBe(true);
+
+    const mcpUpdated = (await callMcp(4, "update_custom_field", {
+      projectId: projectB,
+      fieldId: mcpCreated.field.id,
+      expectedVersion: mcpCreated.field.version,
+      name: "MCP Field Renamed",
+    })) as { field: { name: string } };
+    expect(mcpUpdated.field.name).toBe("MCP Field Renamed");
+
+    const mcpSet = (await callMcp(5, "set_task_custom_fields", {
+      taskRef: t1.id,
+      values: { [mcpCreated.field.id]: 99 },
+    })) as { customFields: Record<string, unknown> };
+    expect(mcpSet.customFields[mcpCreated.field.id]).toBe(99);
+    expect(t2.customFields?.[fNum.id]).toBe(-3.5);
+    expect(denyAdminForUser.size).toBe(0);
+  });
+
+  it("enforces AccessKit Dual denies on custom field admin/write even when legacy role allows", async () => {
+    let denyActive = false;
+    const h = await createHarness({
+      accessKitMode: "dual",
+      extraDeniesForWorkspace: () =>
+        denyActive
+          ? [
+              {
+                id: "deny_project_admin_cf",
+                principalKinds: ["human", "service"],
+                roles: [],
+                action: "admin",
+                subjectType: "project",
+                conditions: [],
+              },
+              {
+                id: "deny_task_write_cf",
+                principalKinds: ["human", "service"],
+                roles: [],
+                action: "write",
+                subjectType: "task",
+                conditions: [],
+              },
+            ]
+          : [],
+    });
+
+    const admin = await bootstrapAndSignUp(h, "dual@example.com", "Dual Admin", true);
+    const ws = await reqJson<CreateWorkspaceResponse>(
+      h.app,
+      admin.jar,
+      "/api/v1/workspaces",
+      { method: "POST", body: { name: "Dual CF WS", slug: `dcf-${Date.now()}` } },
+    );
+    const prj = await reqJson<ProjectResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/workspaces/${ws.data.workspace.id}/projects`,
+      { method: "POST", body: { name: "Dual CF Project", visibility: "workspace" } },
+    );
+    const projectId = prj.data.project.id;
+
+    // Seed one field and task before enabling deny
+    const cf = (
+      await reqJson<CustomFieldDefinitionResponse>(
+        h.app,
+        admin.jar,
+        `/api/v1/projects/${projectId}/custom-fields`,
+        { method: "POST", body: { name: "Tag", fieldType: "text" } },
+      )
+    ).data.field;
+    const task = (
+      await reqJson<TaskResponse>(
+        h.app,
+        admin.jar,
+        `/api/v1/projects/${projectId}/tasks`,
+        { method: "POST", body: { title: "Dual Task" } },
+      )
+    ).data.task;
+
+    // Now enable explicit AccessKit deny for this workspace
+    denyActive = true;
+
+    const deniedCreate = await reqJson(
+      h.app,
+      admin.jar,
+      `/api/v1/projects/${projectId}/custom-fields`,
+      { method: "POST", body: { name: "ShouldDeny", fieldType: "text" } },
+    );
+    expect(deniedCreate.status).toBe(403);
+
+    const deniedTaskWrite = await reqJson(
+      h.app,
+      admin.jar,
+      `/api/v1/tasks/${task.id}/custom-fields`,
+      { method: "PUT", body: { values: { [cf.id]: "blocked" } } },
+    );
+    expect(deniedTaskWrite.status).toBe(403);
+  });
+});

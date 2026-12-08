@@ -7,6 +7,7 @@ export * from "./bulk-tasks.js";
 export * from "./collaboration.js";
 export * from "./cron.js";
 export * from "./csv.js";
+export * from "./custom-fields.js";
 export * from "./note.js";
 export * from "./dev-projects.js";
 export * from "./events.js";

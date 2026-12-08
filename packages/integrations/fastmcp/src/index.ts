@@ -38,6 +38,8 @@ import {
   type UpdateNoteRequest,
 } from "@prood/contracts";
 import {
+  CUSTOM_FIELD_OPTION_COLORS,
+  CUSTOM_FIELD_TYPES,
   isValidEntityId,
   MAX_RECURRENCE_INTERVAL,
   MAX_RECURRENCE_OCCURRENCES,
@@ -214,6 +216,10 @@ const TOOL_REQUIRED_SCOPES = new Map<string, readonly string[]>([
   ["get_task_recurrence", [MCP_READ_SCOPE]],
   ["upsert_task_recurrence", [MCP_WRITE_SCOPE]],
   ["delete_task_recurrence", [MCP_WRITE_SCOPE]],
+  ["list_custom_fields", [MCP_READ_SCOPE]],
+  ["create_custom_field", [MCP_WRITE_SCOPE]],
+  ["update_custom_field", [MCP_WRITE_SCOPE]],
+  ["set_task_custom_fields", [MCP_WRITE_SCOPE]],
 ]);
 
 export const MCP_TOOL_REQUIRED_SCOPES: ReadonlyMap<string, readonly string[]> =
@@ -2534,6 +2540,166 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
       },
     });
   }
+
+  server.addTool({
+    name: "list_custom_fields",
+    description:
+      "List custom field definitions for a readable project (`includeDeleted=true` includes soft-deleted definitions).",
+    parameters: z.object({
+      projectId: z.string().min(1),
+      includeDeleted: z.boolean().optional(),
+      workspaceId: z.string().optional(),
+    }),
+    scopes: [MCP_READ_SCOPE],
+    annotations: {
+      readOnlyHint: true,
+      title: "List custom fields",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_READ_SCOPE);
+      const result = await workUseCases.listCustomFields({
+        actor,
+        projectId: args.projectId,
+        includeDeleted: args.includeDeleted,
+        ...(args.workspaceId !== undefined
+          ? { workspaceId: args.workspaceId as WorkspaceId }
+          : {}),
+      });
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "create_custom_field",
+    description:
+      "Create a typed custom field definition on a project (`text`, `number`, `single_select`, `multi_select`, `date`, `user`, `boolean`). Requires project admin permission.",
+    parameters: z.object({
+      projectId: z.string().min(1),
+      name: z.string().min(1).max(80),
+      description: z.string().max(400).optional(),
+      fieldType: z.enum(CUSTOM_FIELD_TYPES),
+      required: z.boolean().optional(),
+      options: z
+        .array(
+          z.object({
+            label: z.string().min(1).max(60),
+            color: z.enum(CUSTOM_FIELD_OPTION_COLORS).optional(),
+          }),
+        )
+        .optional(),
+      workspaceId: z.string().optional(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Create custom field",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.createCustomField({
+        actor,
+        projectId: args.projectId,
+        ...(args.workspaceId !== undefined
+          ? { workspaceId: args.workspaceId as WorkspaceId }
+          : {}),
+        input: {
+          name: args.name,
+          ...(args.description !== undefined
+            ? { description: args.description }
+            : {}),
+          fieldType: args.fieldType,
+          ...(args.required !== undefined ? { required: args.required } : {}),
+          ...(args.options !== undefined ? { options: args.options } : {}),
+        },
+      });
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "update_custom_field",
+    description:
+      "Update a project custom field definition with optimistic concurrency (`expectedVersion`). Requires project admin permission.",
+    parameters: z.object({
+      projectId: z.string().min(1),
+      fieldId: z.string().min(1),
+      expectedVersion: z.number().int().positive(),
+      name: z.string().min(1).max(80).optional(),
+      description: z.string().max(400).optional(),
+      required: z.boolean().optional(),
+      options: z
+        .array(
+          z.object({
+            id: z.string().optional(),
+            label: z.string().min(1).max(60),
+            color: z.enum(CUSTOM_FIELD_OPTION_COLORS).optional(),
+            archived: z.boolean().optional(),
+          }),
+        )
+        .optional(),
+      workspaceId: z.string().optional(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Update custom field",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.updateCustomField({
+        actor,
+        projectId: args.projectId,
+        fieldId: args.fieldId,
+        ...(args.workspaceId !== undefined
+          ? { workspaceId: args.workspaceId as WorkspaceId }
+          : {}),
+        input: {
+          expectedVersion: args.expectedVersion,
+          ...(args.name !== undefined ? { name: args.name } : {}),
+          ...(args.description !== undefined
+            ? { description: args.description }
+            : {}),
+          ...(args.required !== undefined ? { required: args.required } : {}),
+          ...(args.options !== undefined ? { options: args.options } : {}),
+        },
+      });
+      return unwrapWorkResult(result);
+    },
+  });
+
+  server.addTool({
+    name: "set_task_custom_fields",
+    description:
+      "Set or clear typed custom field values on a task (`values` keyed by `cfd_*` field ID; pass `null` to clear a value).",
+    parameters: z.object({
+      taskRef: z.string().min(1),
+      values: z.record(z.string(), z.unknown()),
+      expectedTaskVersion: z.number().int().positive().optional(),
+      workspaceId: z.string().optional(),
+    }),
+    scopes: [MCP_WRITE_SCOPE],
+    annotations: {
+      readOnlyHint: false,
+      title: "Set task custom fields",
+    },
+    execute: async (args, context) => {
+      const actor = await resolveMcpToolActor(context.session, MCP_WRITE_SCOPE);
+      const result = await workUseCases.setTaskCustomFieldValues({
+        actor,
+        taskId: args.taskRef,
+        ...(args.workspaceId !== undefined
+          ? { workspaceId: args.workspaceId as WorkspaceId }
+          : {}),
+        input: {
+          values: args.values,
+          ...(args.expectedTaskVersion !== undefined
+            ? { expectedTaskVersion: args.expectedTaskVersion }
+            : {}),
+        },
+      });
+      return unwrapWorkResult(result);
+    },
+  });
 
   if (deps.attachmentUseCases) {
     const attachments = deps.attachmentUseCases;
