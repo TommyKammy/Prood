@@ -1,0 +1,37 @@
+{
+  "repository": "https://github.com/TommyKammy/AccessKit.git",
+  "commit": "b301d2cc2463fc1e8830ed600848ec796adc789b",
+  "pr": 40,
+  "syncedAt": "2026-12-07",
+  "license": "MIT",
+  "packedWith": {
+    "node": "v22.23.0",
+    "pnpm": "10.34.9"
+  },
+  "packages": [
+    {
+      "name": "@accesskit/core",
+      "version": "0.0.0",
+      "tarball": "accesskit-core-0.0.0.tgz",
+      "bytes": 30344,
+      "sha256": "11f357256c2ce45310754ad49b10e35b52dc7b419e1a8c0b75c960e5f7d428ca"
+    },
+    {
+      "name": "@accesskit/provider-casl",
+      "version": "0.0.0",
+      "tarball": "accesskit-provider-casl-0.0.0.tgz",
+      "bytes": 3119,
+      "sha256": "fe1fc3e59b1759f74cb19c8712dabd02f36afee7f17045923f2cbdc09cb8e094"
+    },
+    {
+      "name": "@accesskit/plan-kysely",
+      "version": "0.0.0",
+      "tarball": "accesskit-plan-kysely-0.0.0.tgz",
+      "bytes": 6819,
+      "sha256": "a21306802eed8fd42466b81c1332dfb512b1d61a6c73c9ee0f98b6f80f73413b"
+    }
+  ],
+  "localPatches": [
+    "packaging: stripped devDependencies/private, replaced @accesskit/* workspace:* peerDependencies with 0.0.0, and relaxed engines.node to >=22.0.0 in packed tarballs (source code untouched)"
+  ]
+}

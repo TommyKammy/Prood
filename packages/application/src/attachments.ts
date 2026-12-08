@@ -28,6 +28,7 @@ import {
   type TaskPublicId,
   type WorkspaceId,
 } from "@prood/domain";
+import type { AuthorizationEvaluatorPort } from "./authz-port.js";
 import type { IdGenerator } from "./id.js";
 import type { Clock } from "./index.js";
 import type {
@@ -38,6 +39,7 @@ import type {
   UnitOfWork,
 } from "./persistence.js";
 import {
+  evaluateProjectAuthzInTx,
   resolveActorProjectRole,
   resolveTaskEffectiveProject,
 } from "./work-helpers.js";
@@ -128,6 +130,9 @@ export interface AttachmentOwnerAccess {
   projectId: ProjectId | null;
   canRead: boolean;
   canWrite: boolean;
+  writeDualDeny?: boolean;
+  writeReasonCode?: string | null;
+  policyRevision?: number | null;
 }
 
 /**
@@ -148,6 +153,7 @@ export interface AttachmentUseCasesDeps {
   storage: AttachmentStoragePort;
   maxBytes?: number;
   resolveOwnerAccess?: AttachmentOwnerAccessResolver;
+  authzEvaluator?: AuthorizationEvaluatorPort;
 }
 
 export interface UploadAttachmentInput {
@@ -266,6 +272,8 @@ async function defaultResolveOwnerAccess(
   actor: AuditActorContext,
   ownerType: AttachmentOwnerType,
   ownerId: string,
+  authzEvaluator?: AuthorizationEvaluatorPort,
+  options?: { requireWrite?: boolean },
 ): Promise<AttachmentOwnerAccess | null> {
   if (ownerType === "task") {
     if (!isValidEntityId("tsk", ownerId)) {
@@ -284,11 +292,56 @@ async function defaultResolveOwnerAccess(
       actor.userId,
       resolved.project,
     );
+    const legacyRead = canReadProject(role);
+    const legacyWrite = canWriteProjectTasks(role);
+    const readAuthz = await evaluateProjectAuthzInTx({
+      evaluator: authzEvaluator,
+      repos,
+      actor,
+      project: resolved.project,
+      resourceType: "task",
+      resourceId: task.id,
+      resourceVersion: task.version,
+      action: "read",
+      legacyAllowed: legacyRead,
+      entryPoint: "api",
+    });
+    if (!readAuthz.allowed) {
+      return {
+        workspaceId: resolved.project.workspaceId,
+        projectId: resolved.project.id,
+        canRead: false,
+        canWrite: false,
+      };
+    }
+    if (!options?.requireWrite) {
+      return {
+        workspaceId: resolved.project.workspaceId,
+        projectId: resolved.project.id,
+        canRead: true,
+        canWrite: legacyWrite,
+      };
+    }
+    const writeAuthz = await evaluateProjectAuthzInTx({
+      evaluator: authzEvaluator,
+      repos,
+      actor,
+      project: resolved.project,
+      resourceType: "task",
+      resourceId: task.id,
+      resourceVersion: task.version,
+      action: "write",
+      legacyAllowed: legacyWrite,
+      entryPoint: "api",
+    });
     return {
       workspaceId: resolved.project.workspaceId,
       projectId: resolved.project.id,
-      canRead: canReadProject(role),
-      canWrite: canWriteProjectTasks(role),
+      canRead: true,
+      canWrite: writeAuthz.allowed,
+      writeDualDeny: writeAuthz.deniedByDualEnforcement,
+      writeReasonCode: writeAuthz.reasonCode,
+      policyRevision: writeAuthz.policyRevision,
     };
   }
 
@@ -306,11 +359,56 @@ async function defaultResolveOwnerAccess(
         return null;
       }
       const role = await resolveActorProjectRole(repos, actor.userId, project);
+      const legacyRead = canReadProject(role);
+      const legacyWrite = canWriteProjectTasks(role);
+      const readAuthz = await evaluateProjectAuthzInTx({
+        evaluator: authzEvaluator,
+        repos,
+        actor,
+        project,
+        resourceType: "note",
+        resourceId: note.id,
+        resourceVersion: note.version,
+        action: "read",
+        legacyAllowed: legacyRead,
+        entryPoint: "api",
+      });
+      if (!readAuthz.allowed) {
+        return {
+          workspaceId: note.workspaceId,
+          projectId: project.id,
+          canRead: false,
+          canWrite: false,
+        };
+      }
+      if (!options?.requireWrite) {
+        return {
+          workspaceId: note.workspaceId,
+          projectId: project.id,
+          canRead: true,
+          canWrite: legacyWrite,
+        };
+      }
+      const writeAuthz = await evaluateProjectAuthzInTx({
+        evaluator: authzEvaluator,
+        repos,
+        actor,
+        project,
+        resourceType: "note",
+        resourceId: note.id,
+        resourceVersion: note.version,
+        action: "write",
+        legacyAllowed: legacyWrite,
+        entryPoint: "api",
+      });
       return {
         workspaceId: note.workspaceId,
         projectId: project.id,
-        canRead: canReadProject(role),
-        canWrite: canWriteProjectTasks(role),
+        canRead: true,
+        canWrite: writeAuthz.allowed,
+        writeDualDeny: writeAuthz.deniedByDualEnforcement,
+        writeReasonCode: writeAuthz.reasonCode,
+        policyRevision: writeAuthz.policyRevision,
       };
     }
     const membership = actor.userId
@@ -349,7 +447,23 @@ function resolveMaxBytes(configured?: number): number {
  */
 export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
   const maxBytes = resolveMaxBytes(deps.maxBytes);
-  const resolveOwner = deps.resolveOwnerAccess ?? defaultResolveOwnerAccess;
+  const resolveOwner = (
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    ownerType: AttachmentOwnerType,
+    ownerId: string,
+    requireWrite = false,
+  ): Promise<AttachmentOwnerAccess | null> =>
+    deps.resolveOwnerAccess
+      ? deps.resolveOwnerAccess(repos, actor, ownerType, ownerId)
+      : defaultResolveOwnerAccess(
+          repos,
+          actor,
+          ownerType,
+          ownerId,
+          deps.authzEvaluator,
+          { requireWrite },
+        );
 
   async function cleanupUncommittedUploading(
     attachmentId: AttachmentId,
@@ -536,6 +650,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
               actor,
               input.ownerType as AttachmentOwnerType,
               ownerId,
+              true,
             );
             if (
               !access ||
@@ -561,6 +676,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
               };
             }
             if (!access.canWrite) {
+              const reasonCode = access.writeDualDeny ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN";
               await appendOutboxAudit(repos, deps.idGenerator, {
                 workspaceId: access.workspaceId,
                 projectId: access.projectId,
@@ -570,9 +686,15 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
                 actor,
                 targetType: "attachment",
                 targetId: ownerId,
-                reasonCode: "FORBIDDEN",
+                reasonCode,
                 payload: {
                   workspaceId: access.workspaceId,
+                  ...(access.writeDualDeny
+                    ? {
+                        accessKitReasonCode: access.writeReasonCode ?? undefined,
+                        policyRevision: access.policyRevision ?? undefined,
+                      }
+                    : {}),
                   ...(access.projectId ? { projectId: access.projectId } : {}),
                   ownerId,
                   reasonCode: "FORBIDDEN",
@@ -730,6 +852,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
             actor,
             reserved.ownerType,
             reserved.ownerId,
+            true,
           );
           if (
             !access ||
@@ -1055,6 +1178,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
                   actor,
                   existing.ownerType,
                   existing.ownerId,
+                  true,
                 );
                 if (
                   !access ||
@@ -1089,6 +1213,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
               actor,
               current.ownerType,
               current.ownerId,
+              true,
             );
             const currentProjectId =
               access && access.workspaceId === current.workspaceId
@@ -1120,6 +1245,7 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
             if (!access.canWrite) {
+              const reasonCode = access.writeDualDeny ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN";
               await appendOutboxAudit(repos, deps.idGenerator, {
                 workspaceId: current.workspaceId,
                 projectId: currentProjectId,
@@ -1129,10 +1255,16 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
                 actor,
                 targetType: "attachment",
                 targetId: current.id,
-                reasonCode: "FORBIDDEN",
+                reasonCode,
                 payload: {
                   workspaceId: current.workspaceId,
                   ...(currentProjectId ? { projectId: currentProjectId } : {}),
+                  ...(access.writeDualDeny
+                    ? {
+                        accessKitReasonCode: access.writeReasonCode ?? undefined,
+                        policyRevision: access.policyRevision ?? undefined,
+                      }
+                    : {}),
                   attachmentId: current.id,
                   reasonCode: "FORBIDDEN",
                 },

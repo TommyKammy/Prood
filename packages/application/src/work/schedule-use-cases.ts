@@ -405,6 +405,7 @@ export function createScheduleUseCases(
     appendOutbox,
     collectProjectTasksInTx,
     rebalanceSiblingsInOwnTx,
+    evaluateProjectAuthz,
   } = runtime;
 
   async function resolveWorkspaceTimezoneInTx(
@@ -423,9 +424,19 @@ export function createScheduleUseCases(
       const runRead = trackedUow.runReadOnly ?? trackedUow.run;
       return runRead(async (repos) => {
         const project = await repos.projects.findById(projectId);
-        const role =
-          project && (await resolveActorProjectRole(repos, actor.userId, project));
-        if (!project || !canReadProject(role)) {
+        if (!project) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "list",
+        });
+        if (!readAuthz.allowed) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const jobs = await repos.schedules.listByProject(projectId);
@@ -478,12 +489,28 @@ export function createScheduleUseCases(
 
       return trackedUow.run(async (repos) => {
         const project = await repos.projects.findById(projectId);
-        const role =
-          project && (await resolveActorProjectRole(repos, actor.userId, project));
-        if (!project || !canReadProject(role)) {
+        if (!project) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!actor.userId || !canManageProject(role)) {
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+        });
+        if (!readAuthz.allowed) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const adminAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "admin",
+          legacyAllowed: Boolean(actor.userId && canManageProject(role)),
+        });
+        if (!actor.userId || !adminAuthz.allowed) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const lockedProject = await repos.projects.findByIdForUpdate(projectId);
@@ -598,12 +625,28 @@ export function createScheduleUseCases(
 
       return trackedUow.run(async (repos) => {
         const project = await repos.projects.findById(projectId);
-        const role =
-          project && (await resolveActorProjectRole(repos, actor.userId, project));
-        if (!project || !canReadProject(role)) {
+        if (!project) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!actor.userId || !canManageProject(role)) {
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+        });
+        if (!readAuthz.allowed) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const adminAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "admin",
+          legacyAllowed: Boolean(actor.userId && canManageProject(role)),
+        });
+        if (!actor.userId || !adminAuthz.allowed) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const existing = await repos.schedules.findById(jobId);
@@ -754,12 +797,28 @@ export function createScheduleUseCases(
     ): Promise<WorkUseCaseResult<{ deleted: true }>> {
       return trackedUow.run(async (repos) => {
         const project = await repos.projects.findById(projectId);
-        const role =
-          project && (await resolveActorProjectRole(repos, actor.userId, project));
-        if (!project || !canReadProject(role)) {
+        if (!project) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!actor.userId || !canManageProject(role)) {
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+        });
+        if (!readAuthz.allowed) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const adminAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "admin",
+          legacyAllowed: Boolean(actor.userId && canManageProject(role)),
+        });
+        if (!actor.userId || !adminAuthz.allowed) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const existing = await repos.schedules.findById(jobId);
@@ -792,9 +851,19 @@ export function createScheduleUseCases(
       const runRead = trackedUow.runReadOnly ?? trackedUow.run;
       return runRead(async (repos) => {
         const project = await repos.projects.findById(projectId);
-        const role =
-          project && (await resolveActorProjectRole(repos, actor.userId, project));
-        if (!project || !canReadProject(role)) {
+        if (!project) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        const role = await resolveActorProjectRole(repos, actor.userId, project);
+        const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "list",
+        });
+        if (!readAuthz.allowed) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const job = await repos.schedules.findById(jobId);
@@ -943,17 +1012,35 @@ export function createScheduleUseCases(
                 return { claimed: true, jobId: job.id, status: "skipped", emittedCount: 0 };
               }
 
-              // Re-authorize delegating actor at execution time (disabled/departed/demoted denies immediately)
+              // Re-authorize delegating actor at execution time (disabled/departed/demoted or AccessKit Dual denies immediately)
               const actorUser = await repos.users.findById(job.actorUserId);
               const actorRole = await resolveActorProjectRole(
                 repos,
                 job.actorUserId,
                 project,
               );
+              const schedActor: AuditActorContext = {
+                userId: job.actorUserId,
+                actorType: "user",
+                channel: "system",
+              };
+              const schedWriteAuthz = await evaluateProjectAuthz(
+                repos,
+                schedActor,
+                project,
+                {
+                  resourceType: "task",
+                  resourceId: project.id,
+                  resourceVersion: project.version,
+                  action: "write",
+                  legacyAllowed: canWriteProjectTasks(actorRole),
+                  entryPoint: "worker",
+                },
+              );
               if (
                 !actorUser ||
                 actorUser.disabledAt !== null ||
-                !canWriteProjectTasks(actorRole)
+                !schedWriteAuthz.allowed
               ) {
                 const denySlotKey = `denied:${formatUtcMinuteSlot(effectiveSlotDate)}`;
                 const insertedDeny = await repos.schedules.insertRunSlotIfAbsent({
@@ -965,7 +1052,11 @@ export function createScheduleUseCases(
                   scheduledFor: effectiveSlotDate.toISOString(),
                   status: "denied",
                   workerId: input.workerId,
-                  resultJson: JSON.stringify({ reason: "permission" }),
+                  resultJson: JSON.stringify({
+                    reason: schedWriteAuthz.deniedByDualEnforcement
+                      ? "ACCESSKIT_DUAL_DENY"
+                      : "permission",
+                  }),
                   startedAt: nowIso,
                   finishedAt: nowIso,
                 });
@@ -976,19 +1067,23 @@ export function createScheduleUseCases(
                     eventType: "schedule.job.denied",
                     action: "schedule.execute",
                     outcome: "denied",
-                    actor: {
-                      userId: job.actorUserId,
-                      actorType: "user",
-                      channel: "system",
-                    },
+                    actor: schedActor,
                     targetType: "scheduled_job",
                     targetId: job.id,
-                    reasonCode: "permission",
+                    reasonCode: schedWriteAuthz.deniedByDualEnforcement
+                      ? "ACCESSKIT_DUAL_DENY"
+                      : "permission",
                     payload: {
                       jobId: job.id,
                       name: job.name,
                       kind: job.kind,
                       slotKey: denySlotKey,
+                      ...(schedWriteAuthz.deniedByDualEnforcement
+                        ? {
+                            accessKitReasonCode: schedWriteAuthz.reasonCode,
+                            policyRevision: schedWriteAuthz.policyRevision,
+                          }
+                        : {}),
                     },
                   });
                 }

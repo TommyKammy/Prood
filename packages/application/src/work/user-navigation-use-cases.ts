@@ -62,6 +62,7 @@ function isValidTargetIdForType(
 }
 
 async function resolveReadableTargetInWorkspace(
+  evaluateProjectAuthz: WorkRuntime["evaluateProjectAuthz"],
   repos: TransactionRepositories,
   actor: AuditActorContext,
   workspaceId: WorkspaceId,
@@ -75,7 +76,15 @@ async function resolveReadableTargetInWorkspace(
       return null;
     }
     const role = await resolveActorProjectRole(repos, actor.userId, project);
-    if (!canReadProject(role)) {
+    const prjReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+      resourceType: "project",
+      resourceId: project.id,
+      resourceVersion: project.version,
+      action: "read",
+      legacyAllowed: canReadProject(role),
+      entryPoint: "list",
+    });
+    if (!prjReadAuthz.allowed) {
       return null;
     }
     return {
@@ -103,7 +112,20 @@ async function resolveReadableTargetInWorkspace(
     actor.userId,
     effective.project,
   );
-  if (!canReadProject(role)) {
+  const taskReadAuthz = await evaluateProjectAuthz(
+    repos,
+    actor,
+    effective.project,
+    {
+      resourceType: "task",
+      resourceId: task.id,
+      resourceVersion: task.version,
+      action: "read",
+      legacyAllowed: canReadProject(role),
+      entryPoint: "list",
+    },
+  );
+  if (!taskReadAuthz.allowed) {
     return null;
   }
   const issueKeyView = preloadedIssueKeys
@@ -125,7 +147,7 @@ async function resolveReadableTargetInWorkspace(
 }
 
 export function createUserNavigationUseCases(runtime: WorkRuntime) {
-  const { deps, trackedUow } = runtime;
+  const { deps, trackedUow, evaluateProjectAuthz } = runtime;
 
   return {
     async listUserFavorites(
@@ -161,6 +183,7 @@ export function createUserNavigationUseCases(runtime: WorkRuntime) {
         const favorites: UserFavoriteItemDto[] = [];
         for (const row of rows) {
           const resolved = await resolveReadableTargetInWorkspace(
+            evaluateProjectAuthz,
             repos,
             actor,
             workspaceId,
@@ -217,6 +240,7 @@ export function createUserNavigationUseCases(runtime: WorkRuntime) {
         }
 
         const target = await resolveReadableTargetInWorkspace(
+          evaluateProjectAuthz,
           repos,
           actor,
           workspaceId,
@@ -246,6 +270,7 @@ export function createUserNavigationUseCases(runtime: WorkRuntime) {
             );
             for (const fav of allFavorites) {
               const readable = await resolveReadableTargetInWorkspace(
+                evaluateProjectAuthz,
                 repos,
                 actor,
                 workspaceId,
@@ -388,6 +413,7 @@ export function createUserNavigationUseCases(runtime: WorkRuntime) {
         const recents: UserRecentItemDto[] = [];
         for (const row of rows) {
           const resolved = await resolveReadableTargetInWorkspace(
+            evaluateProjectAuthz,
             repos,
             actor,
             workspaceId,
@@ -446,6 +472,7 @@ export function createUserNavigationUseCases(runtime: WorkRuntime) {
         }
 
         const target = await resolveReadableTargetInWorkspace(
+          evaluateProjectAuthz,
           repos,
           actor,
           workspaceId,

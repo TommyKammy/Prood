@@ -7,6 +7,7 @@ import {
   type AiExecutionStats,
   type AttachmentGcResult,
   type AttachmentStoragePort,
+  type AuthorizationEvaluatorPort,
   type AutomationDeliveryStats,
   type Clock,
   type Delivery,
@@ -132,6 +133,7 @@ export interface ProodWorkerOptions {
   emailBatchSize?: number;
   maxEmailAttempts?: number;
   realtimeHub?: RealtimeHub;
+  authzEvaluator?: AuthorizationEvaluatorPort;
   clock?: Clock;
   idGenerator?: IdGenerator;
   onError?: (error: unknown, phase: WorkerPhase) => void;
@@ -365,6 +367,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     idGenerator,
     clock,
     ...(options.realtimeHub ? { realtimeHub: options.realtimeHub } : {}),
+    ...(options.authzEvaluator ? { authzEvaluator: options.authzEvaluator } : {}),
   });
   const workflowApprovals =
     options.workflowApprovals ??
@@ -373,6 +376,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       idGenerator,
       clock,
       ...(options.realtimeHub ? { realtimeHub: options.realtimeHub } : {}),
+      ...(options.authzEvaluator ? { authzEvaluator: options.authzEvaluator } : {}),
     });
 
   const counters: WorkerCounters = {

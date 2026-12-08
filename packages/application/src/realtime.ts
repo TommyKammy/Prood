@@ -20,6 +20,7 @@ import {
   type UserId,
   type WorkspaceId,
 } from "@prood/domain";
+import type { AuthorizationEvaluatorPort } from "./authz-port.js";
 import type { IdGenerator } from "./id.js";
 import type { Clock } from "./index.js";
 import type {
@@ -39,6 +40,7 @@ import {
   type ParsedRealtimeCursor,
 } from "./realtime-cursor.js";
 import {
+  evaluateProjectAuthzInTx,
   resolveActorProjectRole,
   resolveAssigneeDisplayNames,
   resolveTaskEffectiveProject,
@@ -161,6 +163,7 @@ export interface RealtimeUseCaseDeps {
   idGenerator: IdGenerator;
   retentionMs?: number;
   maxEvents?: number;
+  authzEvaluator?: AuthorizationEvaluatorPort;
 }
 
 export type OpenSubscriptionResult =
@@ -264,7 +267,7 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
     actor: AuditActorContext,
     targetType: "workspace" | "project",
     targetId: string,
-    reasonCode: "FORBIDDEN",
+    reasonCode: "FORBIDDEN" | "ACCESSKIT_DUAL_DENY",
   ): Promise<void> {
     const nowIso = deps.clock.now().toISOString();
     await repos.outbox.append({
@@ -330,6 +333,7 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
         projectId: ProjectId | null;
         targetType: "workspace" | "project";
         targetId: string;
+        reasonCode?: "FORBIDDEN" | "ACCESSKIT_DUAL_DENY";
       };
       const inspected = await runRead(
         async (
@@ -398,7 +402,19 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
               actor.userId,
               project,
             );
-            if (!canReadProject(role)) {
+            const readAuthz = await evaluateProjectAuthzInTx({
+              evaluator: deps.authzEvaluator,
+              repos,
+              actor,
+              project,
+              resourceType: "project",
+              resourceId: project.id,
+              resourceVersion: project.version,
+              action: "read",
+              legacyAllowed: canReadProject(role),
+              entryPoint: "sse",
+            });
+            if (!readAuthz.allowed) {
               return {
                 kind: "denied",
                 status: 404,
@@ -409,6 +425,9 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
                   projectId: project.id,
                   targetType: "project",
                   targetId: project.id,
+                  reasonCode: readAuthz.deniedByDualEnforcement
+                    ? ("ACCESSKIT_DUAL_DENY" as const)
+                    : ("FORBIDDEN" as const),
                 },
               };
             }
@@ -428,7 +447,7 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
               actor,
               denial.targetType,
               denial.targetId,
-              "FORBIDDEN",
+              denial.reasonCode ?? "FORBIDDEN",
             ),
           );
         }
@@ -540,9 +559,41 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             return miss;
           }
           const role = await resolveActorProjectRole(repos, actor.userId, project);
-          const entry = { project, readable: canReadProject(role) };
+          const authz = await evaluateProjectAuthzInTx({
+            evaluator: deps.authzEvaluator,
+            repos,
+            actor,
+            project,
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+            entryPoint: "sse",
+          });
+          const entry = { project, readable: authz.allowed };
           projectAccessCache.set(projectId, entry);
           return entry;
+        }
+
+        async function canReadTaskInProject(
+          project: ProjectRecord,
+          task: { id: TaskPublicId; version: number },
+          legacyAllowed: boolean,
+        ): Promise<boolean> {
+          const taskAuthz = await evaluateProjectAuthzInTx({
+            evaluator: deps.authzEvaluator,
+            repos,
+            actor,
+            project,
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "read",
+            legacyAllowed,
+            entryPoint: "sse",
+          });
+          return taskAuthz.allowed;
         }
 
         if (requestedProjectId) {
@@ -1384,6 +1435,15 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
               if (!effective || effective.project.id !== access.project.id) {
                 continue;
               }
+              if (
+                !(await canReadTaskInProject(
+                  access.project,
+                  task,
+                  access.readable,
+                ))
+              ) {
+                continue;
+              }
               visibleRows.push(task);
             }
             if (visibleRows.length === 0) {
@@ -1492,9 +1552,16 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
               ev.eventType === "task.moved" && rawFromProjectId
                 ? await getProjectAccess(rawFromProjectId)
                 : { project: null, readable: false };
+            const targetTaskReadable =
+              targetAccess.readable &&
+              (await canReadTaskInProject(
+                effective.project,
+                task,
+                targetAccess.readable,
+              ));
 
-            if (!targetAccess.readable) {
-              // Task moved (or lives) in an unreadable private project:
+            if (!targetTaskReadable) {
+              // Task moved (or lives) in an unreadable private project or task read is denied by policy:
               // never leak target project details. If subscriber could read `fromProjectId`,
               // emit a sanitized removal for that source project only.
               if (
@@ -1634,7 +1701,19 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             actor.userId,
             project,
           );
-          const readable = canReadProject(role);
+          const authz = await evaluateProjectAuthzInTx({
+            evaluator: deps.authzEvaluator,
+            repos,
+            actor,
+            project,
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+            entryPoint: "sse",
+          });
+          const readable = authz.allowed;
           projectAccessCache.set(pid, readable);
           return readable;
         };
@@ -1651,11 +1730,38 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
           if (!(await canReadScopedProject(item.projectId))) {
             continue;
           }
-          if (item.eventType === "task.updated" && item.taskId) {
+          if (
+            item.taskId &&
+            (item.eventType === "task.created" ||
+              item.eventType === "task.updated" ||
+              item.eventType === "task.started" ||
+              item.eventType === "task.moved" ||
+              item.task !== undefined)
+          ) {
             const task = await repos.tasks.findById(item.taskId);
             if (!task || task.workspaceId !== workspaceId) continue;
             const effective = await resolveTaskEffectiveProject(repos, task);
             if (!effective || effective.project.id !== item.projectId) {
+              continue;
+            }
+            const effectiveRole = await resolveActorProjectRole(
+              repos,
+              actor.userId,
+              effective.project,
+            );
+            const taskAuthz = await evaluateProjectAuthzInTx({
+              evaluator: deps.authzEvaluator,
+              repos,
+              actor,
+              project: effective.project,
+              resourceType: "task",
+              resourceId: task.id,
+              resourceVersion: task.version,
+              action: "read",
+              legacyAllowed: canReadProject(effectiveRole),
+              entryPoint: "sse",
+            });
+            if (!taskAuthz.allowed) {
               continue;
             }
           }

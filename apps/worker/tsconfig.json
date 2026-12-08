@@ -9,6 +9,7 @@
     { "path": "../../packages/contracts" },
     { "path": "../../packages/application" },
     { "path": "../../packages/persistence/common" },
+    { "path": "../../packages/integrations/accesskit" },
     { "path": "../../packages/integrations/email" },
     { "path": "../../packages/integrations/retraced" },
     { "path": "../../packages/integrations/storage" },

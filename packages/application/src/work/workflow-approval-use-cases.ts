@@ -85,6 +85,7 @@ import {
   type WorkspaceId,
 } from "@prood/domain";
 import { routeTaskEvent } from "../automation.js";
+import type { AuthorizationEvaluatorPort } from "../authz-port.js";
 import type { Clock } from "../index.js";
 import type { IdGenerator } from "../id.js";
 import type {
@@ -256,6 +257,7 @@ export interface WorkflowApprovalUseCasesDeps {
   allowMultiApproval?: boolean;
   allowedStepIds?: readonly string[];
   faultHooks?: WorkflowApprovalFaultHooks;
+  authzEvaluator?: AuthorizationEvaluatorPort;
 }
 
 export interface WorkflowAnswerInput {
@@ -638,6 +640,7 @@ export function createWorkflowApprovalUseCases(
     idGenerator: deps.idGenerator,
     clock: deps.clock,
     realtimeHub: deps.realtimeHub,
+    ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
   });
   const issueKeyHelpers = createIssueKeyHelpers(workRuntime);
   const recurrenceHooks: {
@@ -764,30 +767,126 @@ export function createWorkflowApprovalUseCases(
     return false;
   }
 
-  async function isUserActiveForTask(
+  async function evaluateOperationTaskReadAccess(
     repos: TransactionRepositories,
     workspaceId: WorkspaceId,
     userId: UserId,
-    taskId: TaskPublicId,
-  ): Promise<boolean> {
+    operation: ApprovalOperationRecord | null,
+    fallbackTaskId: TaskPublicId,
+  ): Promise<{ active: boolean; deniedByDual: boolean }> {
+    const actor: AuditActorContext = { userId, actorType: "user", channel: "api" };
+    if (
+      !operation ||
+      operation.operationType !== WORKFLOW_OPERATION_TYPES.changeSet
+    ) {
+      const targetTaskId = operation?.taskId ?? fallbackTaskId;
+      const membership = await findActiveWorkspaceMembership(
+        repos,
+        workspaceId,
+        userId,
+      );
+      if (!membership) {
+        return { active: false, deniedByDual: false };
+      }
+      const task = await repos.tasks.findById(targetTaskId);
+      if (!task || task.workspaceId !== workspaceId || task.deletedAt !== null) {
+        return { active: false, deniedByDual: false };
+      }
+      const resolved = await resolveTaskEffectiveProject(repos, task);
+      if (!resolved || resolved.project.workspaceId !== workspaceId) {
+        return { active: false, deniedByDual: false };
+      }
+      const role = await resolveActorProjectRole(repos, userId, resolved.project);
+      const authz = await workRuntime.evaluateProjectAuthz(
+        repos,
+        actor,
+        resolved.project,
+        {
+          resourceType: "task",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "api",
+        },
+      );
+      return {
+        active: authz.allowed,
+        deniedByDual: authz.deniedByDualEnforcement,
+      };
+    }
     const membership = await findActiveWorkspaceMembership(
       repos,
       workspaceId,
       userId,
     );
     if (!membership) {
-      return false;
+      return { active: false, deniedByDual: false };
     }
-    const task = await repos.tasks.findById(taskId);
-    if (!task || task.workspaceId !== workspaceId || task.deletedAt !== null) {
-      return false;
+    const changes = await repos.approvalOperations.listChangesByOperation(
+      workspaceId,
+      operation.id,
+    );
+    if (changes.length === 0) {
+      return evaluateOperationTaskReadAccess(
+        repos,
+        workspaceId,
+        userId,
+        null,
+        operation.taskId,
+      );
     }
-    const resolved = await resolveTaskEffectiveProject(repos, task);
-    if (!resolved || resolved.project.workspaceId !== workspaceId) {
-      return false;
+    for (const change of changes) {
+      const task = await repos.tasks.findById(change.taskId);
+      if (!task || task.workspaceId !== workspaceId || task.deletedAt !== null) {
+        return { active: false, deniedByDual: false };
+      }
+      const resolved = await resolveTaskEffectiveProject(repos, task);
+      if (!resolved || resolved.project.workspaceId !== workspaceId) {
+        return { active: false, deniedByDual: false };
+      }
+      const role = await resolveActorProjectRole(
+        repos,
+        userId,
+        resolved.project,
+      );
+      const authz = await workRuntime.evaluateProjectAuthz(
+        repos,
+        actor,
+        resolved.project,
+        {
+          resourceType: "task",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "api",
+        },
+      );
+      if (!authz.allowed) {
+        return {
+          active: false,
+          deniedByDual: authz.deniedByDualEnforcement,
+        };
+      }
     }
-    const role = await resolveActorProjectRole(repos, userId, resolved.project);
-    return canReadProject(role);
+    return { active: true, deniedByDual: false };
+  }
+
+  async function isUserActiveForTask(
+    repos: TransactionRepositories,
+    workspaceId: WorkspaceId,
+    userId: UserId,
+    taskId: TaskPublicId,
+  ): Promise<boolean> {
+    const access = await evaluateOperationTaskReadAccess(
+      repos,
+      workspaceId,
+      userId,
+      null,
+      taskId,
+    );
+    return access.active;
   }
 
   async function isUserActiveForOperation(
@@ -797,51 +896,14 @@ export function createWorkflowApprovalUseCases(
     operation: ApprovalOperationRecord | null,
     fallbackTaskId: TaskPublicId,
   ): Promise<boolean> {
-    if (
-      !operation ||
-      operation.operationType !== WORKFLOW_OPERATION_TYPES.changeSet
-    ) {
-      return isUserActiveForTask(
-        repos,
-        workspaceId,
-        userId,
-        operation?.taskId ?? fallbackTaskId,
-      );
-    }
-    const membership = await findActiveWorkspaceMembership(
+    const access = await evaluateOperationTaskReadAccess(
       repos,
       workspaceId,
       userId,
+      operation,
+      fallbackTaskId,
     );
-    if (!membership) {
-      return false;
-    }
-    const changes = await repos.approvalOperations.listChangesByOperation(
-      workspaceId,
-      operation.id,
-    );
-    if (changes.length === 0) {
-      return isUserActiveForTask(repos, workspaceId, userId, operation.taskId);
-    }
-    for (const change of changes) {
-      const task = await repos.tasks.findById(change.taskId);
-      if (!task || task.workspaceId !== workspaceId || task.deletedAt !== null) {
-        return false;
-      }
-      const resolved = await resolveTaskEffectiveProject(repos, task);
-      if (!resolved || resolved.project.workspaceId !== workspaceId) {
-        return false;
-      }
-      const role = await resolveActorProjectRole(
-        repos,
-        userId,
-        resolved.project,
-      );
-      if (!canReadProject(role)) {
-        return false;
-      }
-    }
-    return true;
+    return access.active;
   }
 
   async function findPrimaryApprovalForOperation(
@@ -2899,7 +2961,20 @@ export function createWorkflowApprovalUseCases(
                 actorUserId,
                 resolved.project,
               );
-              if (!canWriteProjectTasks(role)) {
+              const writeAuthz = await workRuntime.evaluateProjectAuthz(
+                repos,
+                { userId: actorUserId, actorType: "user", channel: "api" },
+                resolved.project,
+                {
+                  resourceType: "task",
+                  resourceId: task.id,
+                  resourceVersion: task.version,
+                  action: "write",
+                  legacyAllowed: canWriteProjectTasks(role),
+                  entryPoint: "worker",
+                },
+              );
+              if (!writeAuthz.allowed) {
                 return {
                   result: { status: "rejected" as const, reason: "forbidden" },
                   mutated: false,
@@ -3725,7 +3800,20 @@ export function createWorkflowApprovalUseCases(
                           actorUserId,
                           resolved.project,
                         );
-                        if (!canWriteProjectTasks(role)) {
+                        const writeAuthz = await workRuntime.evaluateProjectAuthz(
+                          repos,
+                          { userId: actorUserId, actorType: "user", channel: "system" },
+                          resolved.project,
+                          {
+                            resourceType: "task",
+                            resourceId: targetTask.id,
+                            resourceVersion: targetTask.version,
+                            action: "write",
+                            legacyAllowed: canWriteProjectTasks(role),
+                            entryPoint: "worker",
+                          },
+                        );
+                        if (!writeAuthz.allowed) {
                           return saveOutcome({
                             status: "refused",
                             reason: "forbidden",
@@ -4079,7 +4167,20 @@ export function createWorkflowApprovalUseCases(
                       actorUserId,
                       resolved.project,
                     );
-                    if (!canWriteProjectTasks(role)) {
+                    const writeAuthz = await workRuntime.evaluateProjectAuthz(
+                      repos,
+                      { userId: actorUserId, actorType: "user", channel: "system" },
+                      resolved.project,
+                      {
+                        resourceType: "task",
+                        resourceId: task.id,
+                        resourceVersion: task.version,
+                        action: "write",
+                        legacyAllowed: canWriteProjectTasks(role),
+                        entryPoint: "worker",
+                      },
+                    );
+                    if (!writeAuthz.allowed) {
                       return saveOutcome({
                         status: "refused",
                         reason: "forbidden",
@@ -4715,15 +4816,46 @@ export function createWorkflowApprovalUseCases(
           actorUserId,
           resolved.project,
         );
-        if (!canReadProject(role)) {
+        const actorCtx: AuditActorContext = {
+          userId: actorUserId,
+          actorType: "user",
+          channel: "api",
+        };
+        const readAuthz = await workRuntime.evaluateProjectAuthz(
+          repos,
+          actorCtx,
+          resolved.project,
+          {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+            entryPoint: "api",
+          },
+        );
+        if (!readAuthz.allowed) {
           return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
         }
+        const writeAuthz = await workRuntime.evaluateProjectAuthz(
+          repos,
+          actorCtx,
+          resolved.project,
+          {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "write",
+            legacyAllowed: canWriteProjectTasks(role),
+            entryPoint: "api",
+          },
+        );
         return {
           ok: true,
           workspaceId: task.workspaceId,
           projectId: resolved.project.id,
           task,
-          canWrite: canWriteProjectTasks(role),
+          canWrite: writeAuthz.allowed,
         };
       };
 
@@ -4976,7 +5108,20 @@ export function createWorkflowApprovalUseCases(
           actorUserId,
           resolved.project,
         );
-        if (!canReadProject(role)) {
+        const taskReadAuthz = await workRuntime.evaluateProjectAuthz(
+          repos,
+          { userId: actorUserId, actorType: "user", channel: "api" },
+          resolved.project,
+          {
+            resourceType: "task",
+            resourceId: task.id,
+            resourceVersion: task.version,
+            action: "read",
+            legacyAllowed: canReadProject(role),
+            entryPoint: "api",
+          },
+        );
+        if (!taskReadAuthz.allowed) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
 
@@ -5512,13 +5657,39 @@ export function createWorkflowApprovalUseCases(
                 actorUserId,
                 resolved.project,
               );
-              if (!canReadProject(role)) {
+              const dueReadAuthz = await workRuntime.evaluateProjectAuthz(
+                repos,
+                actor,
+                resolved.project,
+                {
+                  resourceType: "task",
+                  resourceId: task.id,
+                  resourceVersion: task.version,
+                  action: "read",
+                  legacyAllowed: canReadProject(role),
+                  entryPoint: "api",
+                },
+              );
+              if (!dueReadAuthz.allowed) {
                 return {
                   result: fail(404, "NOT_FOUND", "error.notFound"),
                   mutated: false,
                 };
               }
-              if (!canWriteProjectTasks(role)) {
+              const dueWriteAuthz = await workRuntime.evaluateProjectAuthz(
+                repos,
+                actor,
+                resolved.project,
+                {
+                  resourceType: "task",
+                  resourceId: task.id,
+                  resourceVersion: task.version,
+                  action: "write",
+                  legacyAllowed: canWriteProjectTasks(role),
+                  entryPoint: "api",
+                },
+              );
+              if (!dueWriteAuthz.allowed) {
                 return {
                   result: fail(403, "FORBIDDEN", "error.forbidden"),
                   mutated: false,
@@ -6054,6 +6225,15 @@ export function createWorkflowApprovalUseCases(
               operation.taskId,
             );
             if (!active) continue;
+          } else if (deps.authzEvaluator && deps.authzEvaluator.getMode() !== "off") {
+            const access = await evaluateOperationTaskReadAccess(
+              repos,
+              workspaceId,
+              actorUserId,
+              operation,
+              operation.taskId,
+            );
+            if (access.deniedByDual) continue;
           }
 
           const assigneeIds = await repos.workflowApprovals.listAssignees(
@@ -6236,14 +6416,14 @@ export function createWorkflowApprovalUseCases(
         ) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
-        const active = await isUserActiveForOperation(
+        const opAccess = await evaluateOperationTaskReadAccess(
           repos,
           workspaceId,
           actorUserId,
           operation,
           operation.taskId,
         );
-        if (!active && !isWorkspaceAdmin) {
+        if (opAccess.deniedByDual || (!opAccess.active && !isWorkspaceAdmin)) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
@@ -6460,14 +6640,14 @@ export function createWorkflowApprovalUseCases(
         );
         const items: ChangeSetRequestDto[] = [];
         for (const operation of ops) {
-          const active = await isUserActiveForOperation(
+          const opAccess = await evaluateOperationTaskReadAccess(
             repos,
             workspaceId,
             actorUserId,
             operation,
             operation.taskId,
           );
-          if (!active && membership.role !== "admin") continue;
+          if (opAccess.deniedByDual || (!opAccess.active && membership.role !== "admin")) continue;
 
           const approvals = await repos.workflowApprovals.listByOperation(
             operation.workspaceId,

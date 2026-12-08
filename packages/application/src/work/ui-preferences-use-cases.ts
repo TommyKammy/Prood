@@ -37,6 +37,7 @@ import {
   TASK_KINDS,
   type AuditActorContext,
   type ProjectId,
+  type ProjectRole,
   type ProjectViewKind,
   type ProjectViewTabId,
   type SupportedUiLocale,
@@ -376,47 +377,8 @@ type LockedProjectResult<T> =
   | { ok: true; project: ProjectRecord }
   | { ok: false; result: WorkUseCaseResult<T> };
 
-async function loadLockedReadableProject<T>(
-  repos: TransactionRepositories,
-  actor: AuditActorContext,
-  projectId: ProjectId,
-): Promise<LockedProjectResult<T>> {
-  if (!isValidEntityId("prj", projectId)) {
-    return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
-  }
-  const project = await repos.projects.findByIdForUpdate(projectId);
-  if (!project) {
-    return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
-  }
-  const role = await resolveActorProjectRole(repos, actor.userId, project);
-  if (!canReadProject(role) || role === null) {
-    return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
-  }
-  return { ok: true, project };
-}
-
-async function loadLockedWritableProject<T>(
-  repos: TransactionRepositories,
-  actor: AuditActorContext,
-  projectId: ProjectId,
-): Promise<LockedProjectResult<T>> {
-  const loaded = await loadLockedReadableProject<T>(repos, actor, projectId);
-  if (!loaded.ok) {
-    return loaded;
-  }
-  const role = await resolveActorProjectRole(
-    repos,
-    actor.userId,
-    loaded.project,
-  );
-  if (!canWriteProjectTasks(role)) {
-    return { ok: false, result: fail(403, "FORBIDDEN", "error.forbidden") };
-  }
-  return loaded;
-}
-
 export function createUiPreferencesUseCases(runtime: WorkRuntime) {
-  const { deps, trackedUow, appendOutbox } = runtime;
+  const { deps, trackedUow, appendOutbox, evaluateProjectAuthz } = runtime;
 
   function runRead<T>(
     fn: (repos: TransactionRepositories) => Promise<T>,
@@ -424,6 +386,88 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
     return deps.uow.runReadOnly
       ? deps.uow.runReadOnly(fn)
       : deps.uow.run(fn);
+  }
+
+  async function loadLockedReadableProject<T>(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    projectId: ProjectId,
+  ): Promise<
+    | { ok: true; project: ProjectRecord; role: ProjectRole }
+    | { ok: false; result: WorkUseCaseResult<T> }
+  > {
+    if (!isValidEntityId("prj", projectId)) {
+      return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+    }
+    const project = await repos.projects.findByIdForUpdate(projectId);
+    if (!project) {
+      return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+    }
+    const role = await resolveActorProjectRole(repos, actor.userId, project);
+    const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+      resourceType: "project",
+      resourceId: project.id,
+      resourceVersion: project.version,
+      action: "read",
+      legacyAllowed: canReadProject(role) && role !== null,
+    });
+    if (!readAuthz.allowed || role === null) {
+      return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+    }
+    return { ok: true, project, role };
+  }
+
+  async function loadLockedWritableProject<T>(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    projectId: ProjectId,
+    mutationAction: "write" | "delete" = "write",
+    targetId?: string,
+  ): Promise<LockedProjectResult<T>> {
+    const loaded = await loadLockedReadableProject<T>(repos, actor, projectId);
+    if (!loaded.ok) {
+      return loaded;
+    }
+    const effectiveTargetId = targetId ?? loaded.project.id;
+    const writeAuthz = await evaluateProjectAuthz(
+      repos,
+      actor,
+      loaded.project,
+      {
+        resourceType: "view_tab",
+        resourceId: effectiveTargetId,
+        resourceVersion: loaded.project.version,
+        action: mutationAction,
+        legacyAllowed: canWriteProjectTasks(loaded.role),
+      },
+    );
+    if (!writeAuthz.allowed) {
+      if (writeAuthz.deniedByDualEnforcement) {
+        const isDelete = mutationAction === "delete";
+        await appendOutbox(repos, {
+          workspaceId: loaded.project.workspaceId,
+          projectId: loaded.project.id,
+          eventType: isDelete
+            ? "project.view_tab.delete.denied"
+            : "project.view_tab.write.denied",
+          action: isDelete
+            ? "project.view_tab.delete"
+            : "project.view_tab.write",
+          outcome: "denied",
+          actor,
+          targetType: "project_view_tab",
+          targetId: effectiveTargetId,
+          reasonCode: "ACCESSKIT_DUAL_DENY",
+          payload: {
+            projectId: loaded.project.id,
+            accessKitReasonCode: writeAuthz.reasonCode,
+            policyRevision: writeAuthz.policyRevision,
+          },
+        });
+      }
+      return { ok: false, result: fail(403, "FORBIDDEN", "error.forbidden") };
+    }
+    return { ok: true, project: loaded.project };
   }
 
   async function loadReadableProject<T>(
@@ -439,7 +483,26 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
       return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
     }
     const role = await resolveActorProjectRole(repos, actor.userId, project);
-    if (!canReadProject(role) || role === null) {
+    const prjReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+      resourceType: "project",
+      resourceId: project.id,
+      resourceVersion: project.version,
+      action: "read",
+      legacyAllowed: canReadProject(role) && role !== null,
+      entryPoint: "list",
+    });
+    if (!prjReadAuthz.allowed || role === null) {
+      return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
+    }
+    const listAuthz = await evaluateProjectAuthz(repos, actor, project, {
+      resourceType: "view_tab",
+      resourceId: project.id,
+      resourceVersion: project.version,
+      action: "list",
+      legacyAllowed: canReadProject(role) && role !== null,
+      entryPoint: "list",
+    });
+    if (!listAuthz.allowed) {
       return { ok: false, result: fail(404, "NOT_FOUND", "error.notFound") };
     }
     return { ok: true, project };
@@ -696,6 +759,8 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
               repos,
               actor,
               projectId,
+              "write",
+              projectId,
             );
             if (!locked.ok) {
               return locked.result;
@@ -900,6 +965,8 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
           repos,
           actor,
           projectId,
+          "write",
+          tabId,
         );
         if (!locked.ok) {
           return locked.result;
@@ -1038,6 +1105,8 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
             repos,
             actor,
             projectId,
+            "write",
+            projectId,
           );
         if (!locked.ok) {
           return locked.result;
@@ -1111,6 +1180,8 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
             repos,
             actor,
             projectId,
+            "delete",
+            tabId,
           );
         if (!locked.ok) {
           return locked.result;

@@ -207,12 +207,27 @@ function remapClonedViewTabFilters(
   return next;
 }
 
+class CloneDestTaskWriteDeniedError extends Error {
+  constructor(
+    readonly info: {
+      workspaceId: WorkspaceId;
+      sourceProjectId: ProjectId;
+      deniedByDualEnforcement: boolean;
+      reasonCode?: string | null;
+      policyRevision?: number | null;
+    },
+  ) {
+    super("Clone destination task:write denied");
+  }
+}
+
 export function createProjectUseCases(runtime: WorkRuntime) {
   const {
     deps,
     trackedUow,
     appendOutbox,
     resolveReadableProjectRefInTx,
+    evaluateProjectAuthz,
     buildVisibleProjectDtosInTx,
   } = runtime;
 
@@ -416,10 +431,24 @@ export function createProjectUseCases(runtime: WorkRuntime) {
         const visibleProjects: Array<{ project: ProjectRecord; role: ProjectRole }> = [];
         for (const project of allProjects) {
           const role = await resolveActorProjectRole(repos, actor.userId, project);
-          if (!canReadProject(role) || role === null) {
-            continue;
-          }
-          if (project.deletedAt !== null && !canManageProject(role)) {
+          const legacyVisible =
+            canReadProject(role) &&
+            role !== null &&
+            (project.deletedAt === null || canManageProject(role));
+          const evalAllowed =
+            project.deletedAt === null
+              ? (
+                  await evaluateProjectAuthz(repos, actor, project, {
+                    resourceType: "project",
+                    resourceId: project.id,
+                    resourceVersion: project.version,
+                    action: "list",
+                    legacyAllowed: canReadProject(role) && role !== null,
+                    entryPoint: "list",
+                  })
+                ).allowed && legacyVisible
+              : legacyVisible;
+          if (!evalAllowed || role === null) {
             continue;
           }
           visibleProjects.push({ project, role });
@@ -462,7 +491,15 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           );
           for (const project of projectsInWs) {
             const role = await resolveActorProjectRole(repos, actor.userId, project);
-            if (canReadProject(role) && role !== null) {
+            const authz = await evaluateProjectAuthz(repos, actor, project, {
+              resourceType: "project",
+              resourceId: project.id,
+              resourceVersion: project.version,
+              action: "list",
+              legacyAllowed: canReadProject(role) && role !== null,
+              entryPoint: "list",
+            });
+            if (authz.allowed && role !== null) {
               visibleProjects.push({ project, role });
             }
           }
@@ -626,7 +663,14 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const role = await resolveActorProjectRole(repos, actor.userId, project);
-        if (!canReadProject(role) || role === null) {
+        const readAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role) && role !== null,
+        });
+        if (!readAuthz.allowed || role === null) {
           await appendOutbox(repos, {
             workspaceId: project.workspaceId,
             projectId: project.id,
@@ -636,7 +680,9 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             actor,
             targetType: "project",
             targetId: project.id,
-            reasonCode: "FORBIDDEN",
+            reasonCode: readAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
             payload: { projectId: project.id },
           });
           return fail(404, "NOT_FOUND", "error.notFound");
@@ -644,7 +690,14 @@ export function createProjectUseCases(runtime: WorkRuntime) {
         if (project.deletedAt !== null) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!canManageProject(role)) {
+        const adminAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "admin",
+          legacyAllowed: canManageProject(role),
+        });
+        if (!adminAuthz.allowed) {
           await appendOutbox(repos, {
             workspaceId: project.workspaceId,
             projectId: project.id,
@@ -654,7 +707,9 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             actor,
             targetType: "project",
             targetId: project.id,
-            reasonCode: "FORBIDDEN",
+            reasonCode: adminAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
             payload: { projectId: project.id },
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
@@ -791,7 +846,14 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const role = await resolveActorProjectRole(repos, actor.userId, project);
-        if (!canReadProject(role) || role === null) {
+        const archiveReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role) && role !== null,
+        });
+        if (!archiveReadAuthz.allowed || role === null) {
           await appendOutbox(repos, {
             workspaceId: project.workspaceId,
             projectId: project.id,
@@ -801,15 +863,32 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             actor,
             targetType: "project",
             targetId: project.id,
-            reasonCode: "FORBIDDEN",
-            payload: { projectId: project.id },
+            reasonCode: archiveReadAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
+            payload: {
+              projectId: project.id,
+              ...(archiveReadAuthz.deniedByDualEnforcement
+                ? {
+                    accessKitReasonCode: archiveReadAuthz.reasonCode,
+                    policyRevision: archiveReadAuthz.policyRevision,
+                  }
+                : {}),
+            },
           });
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         if (project.deletedAt !== null) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!canManageProject(role)) {
+        const archiveAdminAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "admin",
+          legacyAllowed: canManageProject(role),
+        });
+        if (!archiveAdminAuthz.allowed) {
           await appendOutbox(repos, {
             workspaceId: project.workspaceId,
             projectId: project.id,
@@ -819,8 +898,18 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             actor,
             targetType: "project",
             targetId: project.id,
-            reasonCode: "FORBIDDEN",
-            payload: { projectId: project.id },
+            reasonCode: archiveAdminAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
+            payload: {
+              projectId: project.id,
+              ...(archiveAdminAuthz.deniedByDualEnforcement
+                ? {
+                    accessKitReasonCode: archiveAdminAuthz.reasonCode,
+                    policyRevision: archiveAdminAuthz.policyRevision,
+                  }
+                : {}),
+            },
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
@@ -912,23 +1001,67 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const role = await resolveActorProjectRole(repos, actor.userId, project);
-        if (!canReadProject(role) || role === null) {
-          await appendOutbox(repos, {
-            workspaceId: project.workspaceId,
-            projectId: project.id,
-            eventType: "project.restore.denied",
-            action: "project.restore",
-            outcome: "denied",
+        if (project.deletedAt === null) {
+          const restoreReadAuthz = await evaluateProjectAuthz(
+            repos,
             actor,
-            targetType: "project",
-            targetId: project.id,
-            reasonCode: "FORBIDDEN",
-            payload: { projectId: project.id },
-          });
+            project,
+            {
+              resourceType: "project",
+              resourceId: project.id,
+              resourceVersion: project.version,
+              action: "read",
+              legacyAllowed: canReadProject(role) && role !== null,
+            },
+          );
+          if (!restoreReadAuthz.allowed || role === null) {
+            await appendOutbox(repos, {
+              workspaceId: project.workspaceId,
+              projectId: project.id,
+              eventType: "project.restore.denied",
+              action: "project.restore",
+              outcome: "denied",
+              actor,
+              targetType: "project",
+              targetId: project.id,
+              reasonCode: restoreReadAuthz.deniedByDualEnforcement
+                ? "ACCESSKIT_DUAL_DENY"
+                : "FORBIDDEN",
+              payload: {
+                projectId: project.id,
+                ...(restoreReadAuthz.deniedByDualEnforcement
+                  ? {
+                      accessKitReasonCode: restoreReadAuthz.reasonCode,
+                      policyRevision: restoreReadAuthz.policyRevision,
+                    }
+                  : {}),
+              },
+            });
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+        } else if (
+          !canReadProject(role) ||
+          role === null ||
+          !canManageProject(role)
+        ) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!canManageProject(role)) {
-          if (project.deletedAt !== null) {
+        const adminTarget =
+          project.deletedAt !== null ? { ...project, deletedAt: null } : project;
+        const restoreAdminAuthz = await evaluateProjectAuthz(
+          repos,
+          actor,
+          adminTarget,
+          {
+            resourceType: "project",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: "admin",
+            legacyAllowed: canManageProject(role),
+          },
+        );
+        if (!restoreAdminAuthz.allowed) {
+          if (project.deletedAt !== null && !canManageProject(role)) {
             return fail(404, "NOT_FOUND", "error.notFound");
           }
           await appendOutbox(repos, {
@@ -940,8 +1073,18 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             actor,
             targetType: "project",
             targetId: project.id,
-            reasonCode: "FORBIDDEN",
-            payload: { projectId: project.id },
+            reasonCode: restoreAdminAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
+            payload: {
+              projectId: project.id,
+              ...(restoreAdminAuthz.deniedByDualEnforcement
+                ? {
+                    accessKitReasonCode: restoreAdminAuthz.reasonCode,
+                    policyRevision: restoreAdminAuthz.policyRevision,
+                  }
+                : {}),
+            },
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
@@ -1061,7 +1204,14 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const role = await resolveActorProjectRole(repos, actor.userId, project);
-        if (!canReadProject(role) || role === null) {
+        const delReadAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role) && role !== null,
+        });
+        if (!delReadAuthz.allowed || role === null) {
           await appendOutbox(repos, {
             workspaceId: project.workspaceId,
             projectId: project.id,
@@ -1071,12 +1221,21 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             actor,
             targetType: "project",
             targetId: project.id,
-            reasonCode: "FORBIDDEN",
+            reasonCode: delReadAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
             payload: { projectId: project.id },
           });
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!canManageProject(role)) {
+        const delAdminAuthz = await evaluateProjectAuthz(repos, actor, project, {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "delete",
+          legacyAllowed: canManageProject(role),
+        });
+        if (!delAdminAuthz.allowed) {
           await appendOutbox(repos, {
             workspaceId: project.workspaceId,
             projectId: project.id,
@@ -1086,8 +1245,18 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             actor,
             targetType: "project",
             targetId: project.id,
-            reasonCode: "FORBIDDEN",
-            payload: { projectId: project.id },
+            reasonCode: delAdminAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
+            payload: {
+              projectId: project.id,
+              ...(delAdminAuthz.deniedByDualEnforcement
+                ? {
+                    accessKitReasonCode: delAdminAuthz.reasonCode,
+                    policyRevision: delAdminAuthz.policyRevision,
+                  }
+                : {}),
+            },
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
@@ -1196,7 +1365,8 @@ export function createProjectUseCases(runtime: WorkRuntime) {
       const includeTasks = input?.includeTasks ?? false;
       const includeViewTabs = input?.includeViewTabs ?? true;
 
-      return trackedUow.run(async (repos) => {
+      try {
+        return await trackedUow.run(async (repos) => {
         const source = await repos.projects.findByIdIncludingLifecycle(
           sourceProjectId,
           false,
@@ -1205,7 +1375,14 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         const role = await resolveActorProjectRole(repos, actor.userId, source);
-        if (!canReadProject(role) || role === null) {
+        const cloneReadAuthz = await evaluateProjectAuthz(repos, actor, source, {
+          resourceType: "project",
+          resourceId: source.id,
+          resourceVersion: source.version,
+          action: "read",
+          legacyAllowed: canReadProject(role) && role !== null,
+        });
+        if (!cloneReadAuthz.allowed || role === null) {
           await appendOutbox(repos, {
             workspaceId: source.workspaceId,
             projectId: source.id,
@@ -1215,8 +1392,18 @@ export function createProjectUseCases(runtime: WorkRuntime) {
             actor,
             targetType: "project",
             targetId: source.id,
-            reasonCode: "FORBIDDEN",
-            payload: { projectId: source.id },
+            reasonCode: cloneReadAuthz.deniedByDualEnforcement
+              ? "ACCESSKIT_DUAL_DENY"
+              : "FORBIDDEN",
+            payload: {
+              projectId: source.id,
+              ...(cloneReadAuthz.deniedByDualEnforcement
+                ? {
+                    accessKitReasonCode: cloneReadAuthz.reasonCode,
+                    policyRevision: cloneReadAuthz.policyRevision,
+                  }
+                : {}),
+            },
           });
           return fail(404, "NOT_FOUND", "error.notFound");
         }
@@ -1280,6 +1467,87 @@ export function createProjectUseCases(runtime: WorkRuntime) {
         if (sourceTasks.length > MAX_CLONE_PROJECT_TASKS) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
+        if (includeTasks) {
+          const cloneTaskScopeAuthz = await evaluateProjectAuthz(
+            repos,
+            actor,
+            source,
+            {
+              resourceType: "task",
+              resourceId: source.id,
+              resourceVersion: source.version,
+              action: "read",
+              legacyAllowed: true,
+            },
+          );
+          if (!cloneTaskScopeAuthz.allowed) {
+            await appendOutbox(repos, {
+              workspaceId: source.workspaceId,
+              projectId: source.id,
+              eventType: "project.clone.denied",
+              action: "project.clone",
+              outcome: "denied",
+              actor,
+              targetType: "project",
+              targetId: source.id,
+              reasonCode: cloneTaskScopeAuthz.deniedByDualEnforcement
+                ? "ACCESSKIT_DUAL_DENY"
+                : "FORBIDDEN",
+              payload: {
+                projectId: source.id,
+                includeTasks: true,
+                ...(cloneTaskScopeAuthz.deniedByDualEnforcement
+                  ? {
+                      accessKitReasonCode: cloneTaskScopeAuthz.reasonCode,
+                      policyRevision: cloneTaskScopeAuthz.policyRevision,
+                    }
+                  : {}),
+              },
+            });
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          for (const srcTask of sourceTasks) {
+            const taskReadAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              source,
+              {
+                resourceType: "task",
+                resourceId: srcTask.id,
+                resourceVersion: srcTask.version,
+                action: "read",
+                legacyAllowed: true,
+              },
+            );
+            if (!taskReadAuthz.allowed) {
+              await appendOutbox(repos, {
+                workspaceId: source.workspaceId,
+                projectId: source.id,
+                eventType: "project.clone.denied",
+                action: "project.clone",
+                outcome: "denied",
+                actor,
+                targetType: "task",
+                targetId: srcTask.id,
+                reasonCode: taskReadAuthz.deniedByDualEnforcement
+                  ? "ACCESSKIT_DUAL_DENY"
+                  : "FORBIDDEN",
+                payload: {
+                  projectId: source.id,
+                  taskId: srcTask.id,
+                  includeTasks: true,
+                  ...(taskReadAuthz.deniedByDualEnforcement
+                    ? {
+                        accessKitReasonCode: taskReadAuthz.reasonCode,
+                        policyRevision: taskReadAuthz.policyRevision,
+                      }
+                    : {}),
+                },
+              });
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
+          }
+        }
 
         const nowIso = deps.clock.now().toISOString();
         const cloned = await repos.projects.create({
@@ -1339,6 +1607,27 @@ export function createProjectUseCases(runtime: WorkRuntime) {
 
         let clonedTasksCount = 0;
         if (includeTasks && sourceTasks.length > 0) {
+          const destTaskWriteAuthz = await evaluateProjectAuthz(
+            repos,
+            actor,
+            cloned,
+            {
+              resourceType: "task",
+              resourceId: cloned.id,
+              resourceVersion: cloned.version,
+              action: "write",
+              legacyAllowed: true,
+            },
+          );
+          if (!destTaskWriteAuthz.allowed) {
+            throw new CloneDestTaskWriteDeniedError({
+              workspaceId: source.workspaceId,
+              sourceProjectId: source.id,
+              deniedByDualEnforcement: destTaskWriteAuthz.deniedByDualEnforcement,
+              reasonCode: destTaskWriteAuthz.reasonCode,
+              policyRevision: destTaskWriteAuthz.policyRevision,
+            });
+          }
           const orderedTasks = topologicallyOrderCloneTasks(sourceTasks);
           const sourceIdSet = new Set<TaskPublicId>(orderedTasks.map((t) => t.id));
           const doneSourceStatusIds = new Set<StatusId>(
@@ -1474,6 +1763,37 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           },
         };
       });
+      } catch (err) {
+        if (err instanceof CloneDestTaskWriteDeniedError) {
+          await deps.uow.run(async (repos) => {
+            await appendOutbox(repos, {
+              workspaceId: err.info.workspaceId,
+              projectId: err.info.sourceProjectId,
+              eventType: "project.clone.denied",
+              action: "project.clone",
+              outcome: "denied",
+              actor,
+              targetType: "project",
+              targetId: err.info.sourceProjectId,
+              reasonCode: err.info.deniedByDualEnforcement
+                ? "ACCESSKIT_DUAL_DENY"
+                : "FORBIDDEN",
+              payload: {
+                projectId: err.info.sourceProjectId,
+                includeTasks: true,
+                ...(err.info.deniedByDualEnforcement
+                  ? {
+                      accessKitReasonCode: err.info.reasonCode ?? undefined,
+                      policyRevision: err.info.policyRevision ?? undefined,
+                    }
+                  : {}),
+              },
+            });
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        throw err;
+      }
     },
   };
 }

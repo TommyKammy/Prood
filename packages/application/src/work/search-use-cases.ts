@@ -16,6 +16,7 @@ import {
   type AuditActorContext,
   type NoteId,
   type ProjectId,
+  type ProjectRole,
   type TaskPublicId,
   type WorkspaceId,
 } from "@prood/domain";
@@ -47,6 +48,14 @@ const DEFAULT_SEARCH_LIMIT = 20;
 
 function isSearchEntityType(value: unknown): value is WorkspaceSearchEntityType {
   return value === "task" || value === "note";
+}
+
+function computeTitleMatchRank(title: string, queryNorm: string): number {
+  const titleNorm = normalizeSearchText(title);
+  if (titleNorm === queryNorm) return 0;
+  if (titleNorm.startsWith(queryNorm)) return 1;
+  if (titleNorm.includes(queryNorm)) return 2;
+  return 3;
 }
 
 function classifyTextMatch(
@@ -96,7 +105,7 @@ function toNoteSummary(record: NoteRecord) {
 }
 
 export function createSearchUseCases(runtime: WorkRuntime) {
-  const { deps, appendOutbox, trackedUow } = runtime;
+  const { deps, appendOutbox, trackedUow, evaluateProjectAuthz } = runtime;
 
   function runRead<T>(
     fn: (repos: TransactionRepositories) => Promise<T>,
@@ -106,11 +115,17 @@ export function createSearchUseCases(runtime: WorkRuntime) {
       : deps.uow.run(fn);
   }
 
+  function isAccessKitActive(): boolean {
+    return Boolean(
+      deps.authzEvaluator && deps.authzEvaluator.getMode() !== "off",
+    );
+  }
+
   async function listReadableProjects(
     repos: TransactionRepositories,
     actor: AuditActorContext,
     workspaceId: WorkspaceId,
-  ): Promise<ProjectRecord[] | null> {
+  ): Promise<Array<{ project: ProjectRecord; role: ProjectRole | null }> | null> {
     if (!actor.userId) return null;
     const membership = await repos.memberships.findByWorkspaceAndUser(
       workspaceId,
@@ -118,11 +133,20 @@ export function createSearchUseCases(runtime: WorkRuntime) {
     );
     if (!membership) return null;
     const projects = await repos.projects.listByWorkspace(workspaceId);
-    const readable: ProjectRecord[] = [];
+    const readable: Array<{ project: ProjectRecord; role: ProjectRole | null }> =
+      [];
     for (const project of projects) {
       const role = await resolveActorProjectRole(repos, actor.userId, project);
-      if (canReadProject(role)) {
-        readable.push(project);
+      const authz = await evaluateProjectAuthz(repos, actor, project, {
+        resourceType: "project",
+        resourceId: project.id,
+        resourceVersion: project.version,
+        action: "search",
+        legacyAllowed: canReadProject(role),
+        entryPoint: "search",
+      });
+      if (authz.allowed) {
+        readable.push({ project, role });
       }
     }
     return readable;
@@ -131,19 +155,40 @@ export function createSearchUseCases(runtime: WorkRuntime) {
   async function resolveNoteReadable(
     repos: TransactionRepositories,
     actor: AuditActorContext,
+    workspaceId: WorkspaceId,
     note: NoteRecord,
-    allowedProjectIds: ReadonlySet<ProjectId>,
+    allowedProjectMap: ReadonlyMap<
+      ProjectId,
+      { project: ProjectRecord; role: ProjectRole | null }
+    >,
   ): Promise<boolean> {
-    if (note.deletedAt !== null) return false;
-    if (note.projectId === null) {
-      return actor.userId
-        ? (await repos.memberships.findByWorkspaceAndUser(
-            note.workspaceId,
-            actor.userId,
-          )) !== null
-        : false;
+    if (note.deletedAt !== null || note.workspaceId !== workspaceId) {
+      return false;
     }
-    return allowedProjectIds.has(note.projectId);
+    if (note.projectId === null) {
+      return true;
+    }
+    const entry = allowedProjectMap.get(note.projectId);
+    if (!entry) {
+      return false;
+    }
+    if (!isAccessKitActive()) {
+      return true;
+    }
+    const noteSearchAuthz = await evaluateProjectAuthz(
+      repos,
+      actor,
+      entry.project,
+      {
+        resourceType: "note",
+        resourceId: note.id,
+        resourceVersion: note.version,
+        action: "search",
+        legacyAllowed: canReadProject(entry.role),
+        entryPoint: "search",
+      },
+    );
+    return noteSearchAuthz.allowed;
   }
 
   return {
@@ -210,15 +255,13 @@ export function createSearchUseCases(runtime: WorkRuntime) {
         if (!readableProjects) {
           return { kind: "not_found" as const };
         }
-        const allowedProjectIds = new Set(
-          readableProjects.map((project) => project.id),
+        const allowedProjectMap = new Map(
+          readableProjects.map((entry) => [entry.project.id, entry]),
         );
 
         let scopedProject: ProjectRecord | null = null;
         if (projectFilter !== undefined && projectFilter !== null) {
-          const candidate = readableProjects.find(
-            (project) => project.id === projectFilter,
-          );
+          const candidate = allowedProjectMap.get(projectFilter)?.project ?? null;
           if (!candidate) {
             const denied = await repos.projects.findById(projectFilter);
             return {
@@ -234,12 +277,13 @@ export function createSearchUseCases(runtime: WorkRuntime) {
         }
 
         const workspaceRootOnly = projectFilter === null;
+        const accessKitActive = isAccessKitActive();
         const queryNorm = normalizeSearchText(trimmedQuery);
         const searchableProjectIds = workspaceRootOnly
           ? []
           : scopedProject !== null
             ? [scopedProject.id]
-            : readableProjects.map((project) => project.id);
+            : readableProjects.map((entry) => entry.project.id);
         const activeNamespaces =
           searchableProjectIds.length > 0
             ? await repos.issueKeys.findNamespacesByProjectIds(
@@ -268,16 +312,37 @@ export function createSearchUseCases(runtime: WorkRuntime) {
             return null;
           }
           const effective = await resolveTaskEffectiveProject(repos, task);
-          if (!effective || !allowedProjectIds.has(effective.project.id)) {
+          const entry = effective
+            ? allowedProjectMap.get(effective.project.id)
+            : undefined;
+          if (!entry) {
             return null;
           }
-          if (scopedProject && effective.project.id !== scopedProject.id) {
+          if (scopedProject && entry.project.id !== scopedProject.id) {
             return null;
+          }
+          if (accessKitActive) {
+            const taskSearchAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              entry.project,
+              {
+                resourceType: "task",
+                resourceId: task.id,
+                resourceVersion: task.version,
+                action: "search",
+                legacyAllowed: canReadProject(entry.role),
+                entryPoint: "search",
+              },
+            );
+            if (!taskSearchAuthz.allowed) {
+              return null;
+            }
           }
           return {
             entityType: "task",
             id: task.id,
-            projectId: effective.project.id,
+            projectId: entry.project.id,
             title: task.title,
             snippet: buildNoteSearchSnippet(
               task.description || task.title,
@@ -292,7 +357,15 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           note: NoteRecord,
           matchField: WorkspaceSearchMatchField,
         ): Promise<WorkspaceSearchItemDto | null> => {
-          if (!(await resolveNoteReadable(repos, actor, note, allowedProjectIds))) {
+          if (
+            !(await resolveNoteReadable(
+              repos,
+              actor,
+              workspaceId,
+              note,
+              allowedProjectMap,
+            ))
+          ) {
             return null;
           }
           if (workspaceRootOnly && note.projectId !== null) {
@@ -409,27 +482,50 @@ export function createSearchUseCases(runtime: WorkRuntime) {
         }
 
         if (includeNotes) {
-          const notes = await repos.notes.searchVisible({
-            workspaceId,
-            allowedProjectIds: searchableProjectIds,
-            ...(workspaceRootOnly
-              ? { projectId: null }
-              : scopedProject
-                ? { projectId: scopedProject.id }
-                : {}),
-            query: trimmedQuery,
-            limit: limit + 1,
-            orderByMatchRank: true,
-          });
-          for (const note of notes) {
-            const matchField = classifyTextMatch(
-              normalizeSearchText(note.title),
-              normalizeSearchText(note.searchText),
-              queryNorm,
-            );
-            if (!matchField) continue;
-            const item = await resolveNoteItem(note, matchField);
-            if (item) pushItem(item);
+          const notePageSize = Math.min(Math.max(limit * 4, 50), 200);
+          let noteCursor:
+            | { updatedAt: string; id: NoteId; matchRank: number }
+            | undefined;
+          let visibleNotes = 0;
+          while (visibleNotes < limit) {
+            const notes = await repos.notes.searchVisible({
+              workspaceId,
+              allowedProjectIds: searchableProjectIds,
+              ...(workspaceRootOnly
+                ? { projectId: null }
+                : scopedProject
+                  ? { projectId: scopedProject.id }
+                  : {}),
+              query: trimmedQuery,
+              limit: notePageSize,
+              orderByMatchRank: true,
+              ...(noteCursor ? { before: noteCursor } : {}),
+            });
+            if (notes.length === 0) break;
+            for (const note of notes) {
+              if (visibleNotes >= limit) break;
+              const matchField = classifyTextMatch(
+                normalizeSearchText(note.title),
+                normalizeSearchText(note.searchText),
+                queryNorm,
+              );
+              if (!matchField) continue;
+              const item = await resolveNoteItem(note, matchField);
+              if (item) {
+                const alreadySeen = seen.has(`note:${item.id}`);
+                pushItem(item);
+                if (!alreadySeen) {
+                  visibleNotes += 1;
+                }
+              }
+            }
+            if (notes.length < notePageSize) break;
+            const lastNote = notes[notes.length - 1]!;
+            noteCursor = {
+              updatedAt: lastNote.updatedAt,
+              id: lastNote.id,
+              matchRank: computeTitleMatchRank(lastNote.title, queryNorm),
+            };
           }
         }
 
@@ -540,7 +636,10 @@ export function createSearchUseCases(runtime: WorkRuntime) {
         if (!readableProjects) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        const allowedProjectIds = readableProjects.map((project) => project.id);
+        const allowedProjectMap = new Map(
+          readableProjects.map((entry) => [entry.project.id, entry]),
+        );
+        const allowedProjectIds = Array.from(allowedProjectMap.keys());
         if (
           projectFilter !== undefined &&
           projectFilter !== null &&
@@ -555,16 +654,48 @@ export function createSearchUseCases(runtime: WorkRuntime) {
           };
         }
         const queryNorm = normalizeSearchText(trimmedQuery);
-        const rows = await repos.notes.searchVisible({
-          workspaceId,
-          allowedProjectIds,
-          ...(projectFilter !== undefined ? { projectId: projectFilter } : {}),
-          query: trimmedQuery,
-          limit,
-          orderByMatchRank: true,
-        });
-        const ranked = rows
-          .filter((row) => row.deletedAt === null)
+        const pageSize = Math.min(Math.max(limit * 4, 50), 200);
+        let noteCursor:
+          | { updatedAt: string; id: NoteId; matchRank: number }
+          | undefined;
+        const visibleRows: NoteRecord[] = [];
+        const seenNoteIds = new Set<NoteId>();
+        while (visibleRows.length < limit) {
+          const rows = await repos.notes.searchVisible({
+            workspaceId,
+            allowedProjectIds,
+            ...(projectFilter !== undefined ? { projectId: projectFilter } : {}),
+            query: trimmedQuery,
+            limit: pageSize,
+            orderByMatchRank: true,
+            ...(noteCursor ? { before: noteCursor } : {}),
+          });
+          if (rows.length === 0) break;
+          for (const row of rows) {
+            if (visibleRows.length >= limit) break;
+            if (seenNoteIds.has(row.id)) continue;
+            if (
+              await resolveNoteReadable(
+                repos,
+                actor,
+                workspaceId,
+                row,
+                allowedProjectMap,
+              )
+            ) {
+              seenNoteIds.add(row.id);
+              visibleRows.push(row);
+            }
+          }
+          if (rows.length < pageSize) break;
+          const last = rows[rows.length - 1]!;
+          noteCursor = {
+            updatedAt: last.updatedAt,
+            id: last.id,
+            matchRank: computeTitleMatchRank(last.title, queryNorm),
+          };
+        }
+        const ranked = visibleRows
           .map((row) => ({
             row,
             matchField:

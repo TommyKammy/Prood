@@ -9,6 +9,7 @@ export * from "./ai-ports.js";
 export * from "./work/ai-use-cases.js";
 export * from "./attachments.js";
 export * from "./auth.js";
+export * from "./authz-port.js";
 export * from "./id.js";
 export * from "./mcp.js";
 export * from "./persistence.js";
@@ -21,8 +22,11 @@ export * from "./work/rule-publication-use-cases.js";
 export * from "./work/workflow-approval-use-cases.js";
 export * from "./draflow-adapter.js";
 export {
+  evaluateProjectAuthzInTx,
   resolveActorProjectRole,
   resolveTaskEffectiveProject,
+  type EvaluateProjectAuthzInput,
+  type EvaluateProjectAuthzOutput,
 } from "./work-helpers.js";
 
 export interface Clock {

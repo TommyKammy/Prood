@@ -16,6 +16,7 @@ import {
   type UserId,
   type WorkspaceId,
 } from "@prood/domain";
+import type { AuthorizationEvaluatorPort } from "./authz-port.js";
 import type { IdGenerator } from "./id.js";
 import type { Clock } from "./index.js";
 import type {
@@ -23,6 +24,7 @@ import type {
   TransactionRepositories,
   UnitOfWork,
 } from "./persistence.js";
+import { evaluateProjectAuthzInTx } from "./work-helpers.js";
 
 export const DEFAULT_AUDIT_SEARCH_LIMIT = 50;
 export const MAX_AUDIT_SEARCH_LIMIT = 200;
@@ -83,6 +85,7 @@ export interface AuditUseCaseDeps {
   idGenerator: IdGenerator;
   clock: Clock;
   auditLog?: AuditLogReaderPort;
+  authzEvaluator?: AuthorizationEvaluatorPort;
 }
 
 export interface AuditSearchQuery {
@@ -548,6 +551,7 @@ export function createAuditUseCases(deps: AuditUseCaseDeps) {
   async function resolveScope(
     actor: AuditActorContext,
     workspaceId: WorkspaceId,
+    auditAction: "read" | "export" = "read",
   ): Promise<AuditUseCaseResult<ResolvedAuditScope>> {
     if (!isValidEntityId("wks", workspaceId as string)) {
       const requestedWorkspaceId = workspaceId.slice(0, 128);
@@ -623,22 +627,131 @@ export function createAuditUseCases(deps: AuditUseCaseDeps) {
         return fail(403, "FORBIDDEN", "error.forbidden");
       }
 
+      const accessKitActive = Boolean(
+        deps.authzEvaluator && deps.authzEvaluator.getMode() !== "off",
+      );
       const projects = (
         await repos.projects.listByWorkspace(workspaceId)
       ).filter((project) => project.archivedAt == null);
       if (membership.role === "admin") {
+        if (!accessKitActive || !deps.authzEvaluator) {
+          return {
+            ok: true,
+            data: {
+              workspaceId,
+              role: "workspace_admin",
+              canViewWorkspaceEvents: true,
+              allowedProjects: projects.map(toProjectScopeItem),
+            },
+          };
+        }
+        const wsAuditResult = deps.authzEvaluator.evaluate({
+          entryPoint: "api",
+          action: auditAction,
+          resourceType: "audit_log",
+          resourceId: workspaceId,
+          resourceVersion: "1",
+          workspaceId,
+          projectVisibility: "workspace",
+          projectArchived: false,
+          projectDeleted: false,
+          actorUserId: actor.userId,
+          actorType:
+            actor.actorType === "user" || actor.actorType === "anonymous"
+              ? "human"
+              : "service",
+          actorActive: true,
+          workspaceRole: membership.role,
+          projectMembershipRole: null,
+          effectiveRole: "admin",
+          accessEpoch: "v1:admin:none:1",
+          expectedAccessEpoch: "v1:admin:none:1",
+          legacyAllowed: true,
+        });
+        const allowedProjects: AuditProjectScopeItemDto[] = [];
+        let projectDeniedByDual: {
+          reasonCode?: string;
+          policyRevision?: number;
+        } | null = null;
+        for (const project of projects) {
+          const prjAuditAuthz = await evaluateProjectAuthzInTx({
+            evaluator: deps.authzEvaluator,
+            repos,
+            actor,
+            project,
+            resourceType: "audit_log",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: auditAction,
+            legacyAllowed: true,
+            entryPoint: "api",
+          });
+          if (prjAuditAuthz.allowed) {
+            allowedProjects.push(toProjectScopeItem(project));
+          } else if (
+            !projectDeniedByDual &&
+            prjAuditAuthz.deniedByDualEnforcement
+          ) {
+            projectDeniedByDual = {
+              reasonCode: prjAuditAuthz.reasonCode,
+              policyRevision: prjAuditAuthz.policyRevision,
+            };
+          }
+        }
+        if (!wsAuditResult.allowed && allowedProjects.length === 0) {
+          const dualDeny =
+            wsAuditResult.deniedByDualEnforcement ||
+            projectDeniedByDual !== null;
+          await appendDenied(repos, actor, {
+            workspaceId,
+            projectId: null,
+            targetType: "workspace",
+            targetId: workspaceId,
+            reasonCode: dualDeny ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN",
+            extraPayload: {
+              role: membership.role,
+              ...(wsAuditResult.deniedByDualEnforcement
+                ? {
+                    accessKitReasonCode: wsAuditResult.reasonCode,
+                    policyRevision: wsAuditResult.policyRef?.revision,
+                  }
+                : projectDeniedByDual
+                  ? {
+                      accessKitReasonCode: projectDeniedByDual.reasonCode,
+                      policyRevision: projectDeniedByDual.policyRevision,
+                    }
+                  : {}),
+            },
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        if (!wsAuditResult.allowed) {
+          return {
+            ok: true,
+            data: {
+              workspaceId,
+              role: "project_admin",
+              canViewWorkspaceEvents: false,
+              allowedProjects,
+            },
+          };
+        }
         return {
           ok: true,
           data: {
             workspaceId,
             role: "workspace_admin",
             canViewWorkspaceEvents: true,
-            allowedProjects: projects.map(toProjectScopeItem),
+            allowedProjects,
           },
         };
       }
 
       const allowedProjects: AuditProjectScopeItemDto[] = [];
+      let projectDeniedByDual: {
+        reasonCode?: string;
+        policyRevision?: number;
+      } | null = null;
       for (const project of projects) {
         const projectMembership = await repos.projects.findMembership(
           project.id,
@@ -650,6 +763,29 @@ export function createAuditUseCases(deps: AuditUseCaseDeps) {
           projectMembershipRole: projectMembership?.role ?? null,
         });
         if (effectiveRole === "admin") {
+          if (accessKitActive) {
+            const prjAuditAuthz = await evaluateProjectAuthzInTx({
+              evaluator: deps.authzEvaluator,
+              repos,
+              actor,
+              project,
+              resourceType: "audit_log",
+              resourceId: project.id,
+              resourceVersion: project.version,
+              action: auditAction,
+              legacyAllowed: true,
+              entryPoint: "api",
+            });
+            if (!prjAuditAuthz.allowed) {
+              if (!projectDeniedByDual && prjAuditAuthz.deniedByDualEnforcement) {
+                projectDeniedByDual = {
+                  reasonCode: prjAuditAuthz.reasonCode,
+                  policyRevision: prjAuditAuthz.policyRevision,
+                };
+              }
+              continue;
+            }
+          }
           allowedProjects.push(toProjectScopeItem(project));
         }
       }
@@ -660,8 +796,16 @@ export function createAuditUseCases(deps: AuditUseCaseDeps) {
           projectId: null,
           targetType: "workspace",
           targetId: workspaceId,
-          reasonCode: "FORBIDDEN",
-          extraPayload: { role: membership.role },
+          reasonCode: projectDeniedByDual ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN",
+          extraPayload: {
+            role: membership.role,
+            ...(projectDeniedByDual
+              ? {
+                  accessKitReasonCode: projectDeniedByDual.reasonCode,
+                  policyRevision: projectDeniedByDual.policyRevision,
+                }
+              : {}),
+          },
         });
         return fail(403, "FORBIDDEN", "error.forbidden");
       }
@@ -870,7 +1014,7 @@ export function createAuditUseCases(deps: AuditUseCaseDeps) {
       workspaceId: WorkspaceId,
       input: AuditExportInput,
     ): Promise<AuditUseCaseResult<AuditExportArtifact>> {
-      const resolved = await resolveScope(actor, workspaceId);
+      const resolved = await resolveScope(actor, workspaceId, "export");
       if (!resolved.ok) {
         return resolved;
       }

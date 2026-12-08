@@ -351,7 +351,7 @@ export async function enqueueEmailNotificationInTx(
 }
 
 export function createNotificationUseCases(runtime: WorkRuntime) {
-  const { deps, trackedUow, appendOutbox } = runtime;
+  const { deps, trackedUow, appendOutbox, evaluateProjectAuthz } = runtime;
 
   const systemActor: AuditActorContext = {
     userId: null,
@@ -411,7 +411,24 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
         item.recipientUserId,
         resolved.project,
       );
-      if (!canReadProject(role)) {
+      const taskReadAuthz = await evaluateProjectAuthz(
+        repos,
+        {
+          userId: item.recipientUserId,
+          actorType: "user",
+          channel: "system",
+        },
+        resolved.project,
+        {
+          resourceType: "task",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "worker",
+        },
+      );
+      if (!taskReadAuthz.allowed) {
         return { ok: false, reason: "project_hidden" };
       }
       // Verify due_reminder freshness (suppress if task completed or dueOn moved)
@@ -447,7 +464,24 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
         item.recipientUserId,
         project,
       );
-      if (!canReadProject(role)) {
+      const projectReadAuthz = await evaluateProjectAuthz(
+        repos,
+        {
+          userId: item.recipientUserId,
+          actorType: "user",
+          channel: "system",
+        },
+        project,
+        {
+          resourceType: "project",
+          resourceId: project.id,
+          resourceVersion: project.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+          entryPoint: "worker",
+        },
+      );
+      if (!projectReadAuthz.allowed) {
         return { ok: false, reason: "project_hidden" };
       }
     }

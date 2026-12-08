@@ -1771,6 +1771,7 @@ export interface NoteRepository {
     projectId?: ProjectId | null;
     includeDeleted?: boolean;
     limit?: number;
+    before?: { updatedAt: string; id: NoteId };
   }): Promise<NoteRecord[]>;
   searchVisible(input: {
     workspaceId: WorkspaceId;
@@ -1779,6 +1780,7 @@ export interface NoteRepository {
     query: string;
     limit?: number;
     orderByMatchRank?: boolean;
+    before?: { updatedAt: string; id: NoteId; matchRank?: number };
   }): Promise<NoteRecord[]>;
   updateWithVersion(input: UpdateNoteRecordInput): Promise<UpdateNoteRecordResult>;
   softDelete(input: {

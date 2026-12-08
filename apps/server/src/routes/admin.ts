@@ -183,6 +183,23 @@ export function registerAdminRoutes(
     },
   );
 
+  app.get(
+    "/api/v1/admin/accesskit/status",
+    requireSessionWithCore,
+    async (c) => {
+      noStore(c);
+      if (!workUseCases) {
+        return unavailable(c);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const result = await workUseCases.getAccessKitStatus(actorResult.actor);
+      return sendWorkResult(c, result);
+    },
+  );
+
   app.post(
     "/api/v1/workspaces",
     requireSessionWithCore,

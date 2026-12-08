@@ -26,6 +26,7 @@ import {
 } from "@prood/application";
 import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
+import { createProodAccessKitEvaluatorFromEnv } from "@prood/integration-accesskit";
 import {
   createDraflowOperatorClientFromEnv,
   resolveDraflowOperatorConsoleUrlFromEnv,
@@ -1472,12 +1473,14 @@ export async function startNodeServer(): Promise<void> {
           },
         }
       : realtimeHub;
+    const authzEvaluator = createProodAccessKitEvaluatorFromEnv(process.env);
     const workUseCases = createWorkUseCases({
       uow: db.uow,
       idGenerator,
       clock,
       realtimeHub: writeRealtimeHub,
       auth,
+      authzEvaluator,
     });
 
     const operatorConsoleUrl = resolveDraflowOperatorConsoleUrlFromEnv(
@@ -1503,6 +1506,7 @@ export async function startNodeServer(): Promise<void> {
       idGenerator,
       clock,
       realtimeHub: writeRealtimeHub,
+      authzEvaluator,
       ...(parsedNoteMaxBytes !== undefined
         ? { maxNoteBytes: parsedNoteMaxBytes }
         : {}),
@@ -1512,6 +1516,7 @@ export async function startNodeServer(): Promise<void> {
       idGenerator,
       clock,
       storage: attachmentStorage,
+      authzEvaluator,
       ...(attachmentLimits.maxBytes !== undefined
         ? { maxBytes: attachmentLimits.maxBytes }
         : {}),
@@ -1521,6 +1526,7 @@ export async function startNodeServer(): Promise<void> {
       idGenerator,
       clock,
       realtimeHub: writeRealtimeHub,
+      authzEvaluator,
     });
 
     mcpHandler = createProodMcpServer({
@@ -1530,6 +1536,7 @@ export async function startNodeServer(): Promise<void> {
       idGenerator,
       clock,
       realtimeHub: writeRealtimeHub,
+      authzEvaluator,
       knowledgeUseCases,
       attachmentUseCases,
       workflowApprovals,
@@ -1561,6 +1568,7 @@ export async function startNodeServer(): Promise<void> {
       idGenerator,
       mcpAuth: auth,
       mcpHandler,
+      authzEvaluator,
       trustedOrigins: [origin],
       realtimeHub: writeRealtimeHub,
       workflowApprovals,
@@ -1631,6 +1639,7 @@ export async function startNodeServer(): Promise<void> {
           clock,
           idGenerator,
           realtimeHub: writeRealtimeHub,
+          authzEvaluator,
           ...embeddedWorkerRetryOptions,
           ...(embeddedOutboxDispatcher
             ? { outboxDispatcher: embeddedOutboxDispatcher }

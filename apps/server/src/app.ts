@@ -16,6 +16,7 @@ import {
   type AttachmentStoragePort,
   type AuditLogReaderPort,
   type AuthPort,
+  type AuthorizationEvaluatorPort,
   type AutomationHttpExecutorPort,
   type Clock,
   type DatabaseHealthPort,
@@ -116,6 +117,7 @@ export interface AppDeps {
    * (automation, schedules, notifications). Defaults to 120 req / 60s per user.
    */
   routeRateLimit?: RouteRateLimitOptions | false;
+  authzEvaluator?: AuthorizationEvaluatorPort;
 }
 
 /**
@@ -186,6 +188,7 @@ export function createApp(deps: AppDeps): Hono {
           ...(deps.automationHttpExecutor
             ? { automationHttpExecutor: deps.automationHttpExecutor }
             : {}),
+          ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
         })
       : null;
     const realtimeUseCases = hasCoreDeps
@@ -195,6 +198,7 @@ export function createApp(deps: AppDeps): Hono {
           clock: deps.clock,
           retentionMs: deps.realtime?.retentionMs,
           maxEvents: deps.realtime?.maxEvents,
+          ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
         })
       : null;
     const auditUseCases = hasCoreDeps
@@ -203,12 +207,14 @@ export function createApp(deps: AppDeps): Hono {
           idGenerator: deps.idGenerator!,
           clock: deps.clock,
           ...(deps.auditLog ? { auditLog: deps.auditLog } : {}),
+          ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
         })
       : null;
     const dashboardUseCases = hasCoreDeps
       ? createDashboardUseCases({
           uow: deps.uow!,
           clock: deps.clock,
+          ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
         })
       : null;
     const knowledgeUseCases = hasCoreDeps
@@ -220,6 +226,7 @@ export function createApp(deps: AppDeps): Hono {
           ...(deps.noteMaxBytes !== undefined
             ? { maxNoteBytes: deps.noteMaxBytes }
             : {}),
+          ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
         })
       : null;
     const attachmentUseCases =
@@ -232,6 +239,7 @@ export function createApp(deps: AppDeps): Hono {
             ...(deps.attachmentMaxBytes !== undefined
               ? { maxBytes: deps.attachmentMaxBytes }
               : {}),
+            ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
           })
         : null;
     const workflowApprovalUseCases =
@@ -242,6 +250,7 @@ export function createApp(deps: AppDeps): Hono {
             idGenerator: deps.idGenerator!,
             clock: deps.clock,
             realtimeHub: deps.realtimeHub,
+            ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
           })
         : null);
     const rulePublicationUseCases = hasCoreDeps
@@ -296,6 +305,7 @@ export function createApp(deps: AppDeps): Hono {
             ? { aiSecretCipher: deps.aiSecretCipher }
             : {}),
           ...(aiNoteCreator ? { aiNoteCreator } : {}),
+          ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
         })
       : null;
 

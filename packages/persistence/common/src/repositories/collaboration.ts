@@ -573,6 +573,7 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
       projectId?: ProjectId | null;
       includeDeleted?: boolean;
       limit?: number;
+      before?: { updatedAt: string; id: NoteId };
     }): Promise<NoteRecord[]> {
       const limit = input.limit ?? 200;
       if (limit <= 0) return [];
@@ -591,6 +592,18 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
               .where("project_id", "=", input.projectId!);
             if (!input.includeDeleted) {
               qb = qb.where("deleted_at", "is", null);
+            }
+            if (input.before) {
+              const before = input.before;
+              qb = qb.where((eb) =>
+                eb.or([
+                  eb("updated_at", "<", before.updatedAt),
+                  eb.and([
+                    eb("updated_at", "=", before.updatedAt),
+                    eb("id", "<", before.id),
+                  ]),
+                ]),
+              );
             }
             return qb
               .orderBy("updated_at", "desc")
@@ -614,6 +627,18 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
               .where("project_id", "is", null);
             if (!input.includeDeleted) {
               qb = qb.where("deleted_at", "is", null);
+            }
+            if (input.before) {
+              const before = input.before;
+              qb = qb.where((eb) =>
+                eb.or([
+                  eb("updated_at", "<", before.updatedAt),
+                  eb.and([
+                    eb("updated_at", "=", before.updatedAt),
+                    eb("id", "<", before.id),
+                  ]),
+                ]),
+              );
             }
             return qb
               .orderBy("updated_at", "desc")
@@ -646,6 +671,18 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
               .where("workspace_id", "=", input.workspaceId);
             if (!input.includeDeleted) {
               qb = qb.where("deleted_at", "is", null);
+            }
+            if (input.before) {
+              const before = input.before;
+              qb = qb.where((eb) =>
+                eb.or([
+                  eb("updated_at", "<", before.updatedAt),
+                  eb.and([
+                    eb("updated_at", "=", before.updatedAt),
+                    eb("id", "<", before.id),
+                  ]),
+                ]),
+              );
             }
             if (chunk.length > 0 && includeWorkspaceRoot) {
               qb = qb.where((eb) =>
@@ -689,6 +726,7 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
       query: string;
       limit?: number;
       orderByMatchRank?: boolean;
+      before?: { updatedAt: string; id: NoteId; matchRank?: number };
     }): Promise<NoteRecord[]> {
       const rawLimit = input.limit ?? 50;
       const limit = Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 0;
@@ -738,13 +776,44 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
                 sql<boolean>`${eb.ref("search_body_norm")} LIKE ${likePattern} ESCAPE '\\'`,
               ]),
             );
-            if (rankByMatch) {
-              const rankExpr = sql<number>`CASE
+            const rankExpr = rankByMatch
+              ? sql<number>`CASE
                 WHEN ${sql.ref("search_title_norm")} = ${normQuery} THEN 0
                 WHEN ${sql.ref("search_title_norm")} LIKE ${prefixPattern} ESCAPE '\\' THEN 1
                 WHEN ${sql.ref("search_title_norm")} LIKE ${likePattern} ESCAPE '\\' THEN 2
                 ELSE 3
-              END`;
+              END`
+              : null;
+            if (input.before) {
+              const { updatedAt, id, matchRank } = input.before;
+              if (rankExpr !== null && matchRank !== undefined) {
+                qb = qb.where((eb) =>
+                  eb.or([
+                    sql<boolean>`(${rankExpr}) > ${matchRank}`,
+                    eb.and([
+                      sql<boolean>`(${rankExpr}) = ${matchRank}`,
+                      eb("updated_at", "<", updatedAt),
+                    ]),
+                    eb.and([
+                      sql<boolean>`(${rankExpr}) = ${matchRank}`,
+                      eb("updated_at", "=", updatedAt),
+                      eb("id", "<", id),
+                    ]),
+                  ]),
+                );
+              } else {
+                qb = qb.where((eb) =>
+                  eb.or([
+                    eb("updated_at", "<", updatedAt),
+                    eb.and([
+                      eb("updated_at", "=", updatedAt),
+                      eb("id", "<", id),
+                    ]),
+                  ]),
+                );
+              }
+            }
+            if (rankExpr !== null) {
               qb = qb.orderBy(rankExpr, "asc");
             }
             return qb

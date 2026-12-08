@@ -92,7 +92,13 @@ export function createRecurrenceUseCases(
   runtime: WorkRuntime,
   createTaskInTx: CreateTaskInTxFn,
 ) {
-  const { deps, trackedUow, appendOutbox, resolveTaskRefInTx } = runtime;
+  const {
+    deps,
+    trackedUow,
+    appendOutbox,
+    resolveTaskRefInTx,
+    evaluateProjectAuthz,
+  } = runtime;
 
   const triggerTaskRecurrenceOnCompleteInTx: TriggerTaskRecurrenceOnCompleteFn =
     async (
@@ -313,11 +319,38 @@ export function createRecurrenceUseCases(
         return resolved.failure;
       }
       const { task, effectiveProject, role } = resolved.ctx;
+      const readAuthz = await evaluateProjectAuthz(
+        repos,
+        actor,
+        effectiveProject,
+        {
+          resourceType: "task",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+        },
+      );
       if (
-        !canReadProject(role) ||
+        !readAuthz.allowed ||
         effectiveProject.deletedAt !== null ||
         task.deletedAt !== null
       ) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      const recurrenceReadAuthz = await evaluateProjectAuthz(
+        repos,
+        actor,
+        effectiveProject,
+        {
+          resourceType: "recurrence",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+        },
+      );
+      if (!recurrenceReadAuthz.allowed) {
         return fail(404, "NOT_FOUND", "error.notFound");
       }
       const recurrence = await repos.taskRecurrences.findByTaskId(task.id);
@@ -388,14 +421,38 @@ export function createRecurrenceUseCases(
       }
 
       const { task, effectiveProject, role } = resolved.ctx;
+      const readAuthz = await evaluateProjectAuthz(
+        repos,
+        actor,
+        effectiveProject,
+        {
+          resourceType: "task",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+        },
+      );
       if (
-        !canReadProject(role) ||
+        !readAuthz.allowed ||
         effectiveProject.deletedAt !== null ||
         task.deletedAt !== null
       ) {
         return fail(404, "NOT_FOUND", "error.notFound");
       }
-      if (!canWriteProjectTasks(role)) {
+      const writeAuthz = await evaluateProjectAuthz(
+        repos,
+        actor,
+        effectiveProject,
+        {
+          resourceType: "task",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "write",
+          legacyAllowed: canWriteProjectTasks(role),
+        },
+      );
+      if (!writeAuthz.allowed) {
         await appendOutbox(repos, {
           workspaceId: effectiveProject.workspaceId,
           projectId: effectiveProject.id,
@@ -405,8 +462,55 @@ export function createRecurrenceUseCases(
           actor,
           targetType: "task",
           targetId: task.id,
-          reasonCode: "FORBIDDEN",
-          payload: { taskId: task.id },
+          reasonCode: writeAuthz.deniedByDualEnforcement
+            ? "ACCESSKIT_DUAL_DENY"
+            : "FORBIDDEN",
+          payload: {
+            taskId: task.id,
+            ...(writeAuthz.deniedByDualEnforcement
+              ? {
+                  accessKitReasonCode: writeAuthz.reasonCode,
+                  policyRevision: writeAuthz.policyRevision,
+                }
+              : {}),
+          },
+        });
+        return fail(403, "FORBIDDEN", "error.forbidden");
+      }
+      const recurrenceWriteAuthz = await evaluateProjectAuthz(
+        repos,
+        actor,
+        effectiveProject,
+        {
+          resourceType: "recurrence",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "write",
+          legacyAllowed: canWriteProjectTasks(role),
+        },
+      );
+      if (!recurrenceWriteAuthz.allowed) {
+        await appendOutbox(repos, {
+          workspaceId: effectiveProject.workspaceId,
+          projectId: effectiveProject.id,
+          eventType: "task_recurrence.denied",
+          action: "task_recurrence.upsert",
+          outcome: "denied",
+          actor,
+          targetType: "task",
+          targetId: task.id,
+          reasonCode: recurrenceWriteAuthz.deniedByDualEnforcement
+            ? "ACCESSKIT_DUAL_DENY"
+            : "FORBIDDEN",
+          payload: {
+            taskId: task.id,
+            ...(recurrenceWriteAuthz.deniedByDualEnforcement
+              ? {
+                  accessKitReasonCode: recurrenceWriteAuthz.reasonCode,
+                  policyRevision: recurrenceWriteAuthz.policyRevision,
+                }
+              : {}),
+          },
         });
         return fail(403, "FORBIDDEN", "error.forbidden");
       }
@@ -525,14 +629,38 @@ export function createRecurrenceUseCases(
       }
 
       const { task, effectiveProject, role } = resolved.ctx;
+      const readAuthz = await evaluateProjectAuthz(
+        repos,
+        actor,
+        effectiveProject,
+        {
+          resourceType: "task",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "read",
+          legacyAllowed: canReadProject(role),
+        },
+      );
       if (
-        !canReadProject(role) ||
+        !readAuthz.allowed ||
         effectiveProject.deletedAt !== null ||
         task.deletedAt !== null
       ) {
         return fail(404, "NOT_FOUND", "error.notFound");
       }
-      if (!canWriteProjectTasks(role)) {
+      const writeAuthz = await evaluateProjectAuthz(
+        repos,
+        actor,
+        effectiveProject,
+        {
+          resourceType: "task",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "write",
+          legacyAllowed: canWriteProjectTasks(role),
+        },
+      );
+      if (!writeAuthz.allowed) {
         await appendOutbox(repos, {
           workspaceId: effectiveProject.workspaceId,
           projectId: effectiveProject.id,
@@ -542,8 +670,55 @@ export function createRecurrenceUseCases(
           actor,
           targetType: "task",
           targetId: task.id,
-          reasonCode: "FORBIDDEN",
-          payload: { taskId: task.id },
+          reasonCode: writeAuthz.deniedByDualEnforcement
+            ? "ACCESSKIT_DUAL_DENY"
+            : "FORBIDDEN",
+          payload: {
+            taskId: task.id,
+            ...(writeAuthz.deniedByDualEnforcement
+              ? {
+                  accessKitReasonCode: writeAuthz.reasonCode,
+                  policyRevision: writeAuthz.policyRevision,
+                }
+              : {}),
+          },
+        });
+        return fail(403, "FORBIDDEN", "error.forbidden");
+      }
+      const recurrenceDeleteAuthz = await evaluateProjectAuthz(
+        repos,
+        actor,
+        effectiveProject,
+        {
+          resourceType: "recurrence",
+          resourceId: task.id,
+          resourceVersion: task.version,
+          action: "delete",
+          legacyAllowed: canWriteProjectTasks(role),
+        },
+      );
+      if (!recurrenceDeleteAuthz.allowed) {
+        await appendOutbox(repos, {
+          workspaceId: effectiveProject.workspaceId,
+          projectId: effectiveProject.id,
+          eventType: "task_recurrence.denied",
+          action: "task_recurrence.delete",
+          outcome: "denied",
+          actor,
+          targetType: "task",
+          targetId: task.id,
+          reasonCode: recurrenceDeleteAuthz.deniedByDualEnforcement
+            ? "ACCESSKIT_DUAL_DENY"
+            : "FORBIDDEN",
+          payload: {
+            taskId: task.id,
+            ...(recurrenceDeleteAuthz.deniedByDualEnforcement
+              ? {
+                  accessKitReasonCode: recurrenceDeleteAuthz.reasonCode,
+                  policyRevision: recurrenceDeleteAuthz.policyRevision,
+                }
+              : {}),
+          },
         });
         return fail(403, "FORBIDDEN", "error.forbidden");
       }
