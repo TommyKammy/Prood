@@ -482,6 +482,33 @@ export function createDevFlowRepositories(ctx: KyselyRepoContext): {
       return updated.length;
     },
 
+    async clearCycleOnTasksWithIds(
+      cycleId: CycleId,
+      updatedAt: string,
+    ): Promise<{ clearedCount: number; activeTaskIds: TaskPublicId[] }> {
+      const updated = await runQuery(
+        () =>
+          executor
+            .updateTable("tasks")
+            .set({
+              cycle_id: null,
+              updated_at: updatedAt,
+              version: sql<number>`version + 1`,
+            })
+            .where("cycle_id", "=", cycleId)
+            .returning(["id", "deleted_at"])
+            .execute(),
+        mapError,
+        assertActive,
+      );
+      return {
+        clearedCount: updated.length,
+        activeTaskIds: updated
+          .filter((r) => r.deleted_at === null)
+          .map((r) => r.id as TaskPublicId),
+      };
+    },
+
     async listIncompleteTasksInCycle(
       _projectId: ProjectId,
       cycleId: CycleId,

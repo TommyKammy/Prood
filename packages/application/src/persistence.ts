@@ -3603,6 +3603,10 @@ export interface DevFlowRepository {
     cycleIds: readonly CycleId[],
   ): Promise<Map<CycleId, CycleTaskStatsRow>>;
   clearCycleOnTasks(cycleId: CycleId, updatedAt: string): Promise<number>;
+  clearCycleOnTasksWithIds?(
+    cycleId: CycleId,
+    updatedAt: string,
+  ): Promise<{ clearedCount: number; activeTaskIds: TaskPublicId[] }>;
   listIncompleteTasksInCycle(
     projectId: ProjectId,
     cycleId: CycleId,

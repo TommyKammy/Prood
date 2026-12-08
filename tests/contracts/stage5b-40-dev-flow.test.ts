@@ -1509,12 +1509,69 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       endsOn: "2026-12-14",
     });
 
-    // 5. SSE pollSubscription emits Dev Flow events only for readable projects
+    // Also test state-only triage decline + cycle carry-over + cycle delete emitting task.updated SSE!
+    const stateOnlyTriage = (
+      await httpJson<TaskResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${pubPrj.id}/tasks`, {
+        title: "State-only triage decline task",
+        triageState: "pending",
+      })
+    ).data.task;
+    await httpJson<DecideTriageResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${pubPrj.id}/triage/${stateOnlyTriage.id}/decide`,
+      {
+        expectedVersion: stateOnlyTriage.version,
+        decision: "decline",
+      },
+    );
+    const cycSrc = (
+      await httpJson<ProjectCycleResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${pubPrj.id}/cycles`, {
+        name: "SSE Source Cycle",
+        startsOn: "2026-12-01",
+        endsOn: "2026-12-14",
+        status: "active",
+      })
+    ).data.cycle;
+    const cycDst = (
+      await httpJson<ProjectCycleResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${pubPrj.id}/cycles`, {
+        name: "SSE Dest Cycle",
+        startsOn: "2026-12-15",
+        endsOn: "2026-12-28",
+        status: "upcoming",
+      })
+    ).data.cycle;
+    const carriedTask = (
+      await httpJson<TaskResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${pubPrj.id}/tasks`, {
+        title: "Cycle SSE task",
+        cycleId: cycSrc.id,
+      })
+    ).data.task;
+    await httpJson<CompleteProjectCycleResponse>(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${pubPrj.id}/cycles/${cycSrc.id}/complete`,
+      { expectedVersion: cycSrc.version, carryOverCycleId: cycDst.id },
+    );
+    await httpJson<DeleteProjectCycleResponse>(
+      h.app,
+      admin.jar,
+      "DELETE",
+      `/api/v1/projects/${pubPrj.id}/cycles/${cycDst.id}?expectedVersion=${cycDst.version}`,
+    );
+
+    // 5. SSE pollSubscription emits Dev Flow events & hydrated task updates only for readable projects
     async function drainPoll(
       subActor: typeof adminActor,
       startCursor: Parameters<typeof rtUseCases.pollSubscription>[2],
     ) {
-      const items: Array<{ eventType: string; projectId: string | null }> = [];
+      const items: Array<{
+        eventType: string;
+        projectId: string | null;
+        task?: { id: string; cycleId: string | null; triageState: string; version: number };
+      }> = [];
       let cursor = startCursor;
       for (let page = 0; page < 10; page += 1) {
         const res = await rtUseCases.pollSubscription(subActor, ws.id, cursor, {
@@ -1536,7 +1593,74 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     expect(memberKinds.has("project.cycle.created")).toBe(true);
     expect(memberKinds.has("task.triage.decided")).toBe(true);
     expect(memberKinds.has("github.webhook.processed")).toBe(true);
+    expect(
+      memberItems.some(
+        (i) =>
+          i.eventType === "task.updated" &&
+          i.task?.id === stateOnlyTriage.id &&
+          i.task.triageState === "declined",
+      ),
+    ).toBe(true);
+    const carriedUpdates = memberItems.filter(
+      (i) => i.eventType === "task.updated" && i.task?.id === carriedTask.id,
+    );
+    expect(carriedUpdates.some((i) => i.task?.cycleId === null)).toBe(true);
     expect(memberItems.some((i) => i.projectId === privPrj.id)).toBe(false);
     expect(adminItems.some((i) => i.projectId === privPrj.id)).toBe(true);
+  });
+
+  it("enforces task:read authorization before decideTriageTask under AccessKit dual enforcement", async () => {
+    let activeDenies: Rule[] = [];
+    const h = await createHarness({
+      accessKitMode: "dual",
+      extraDeniesForWorkspace: () => activeDenies,
+    });
+    const admin = await signUp(h, "ak-decide-admin@example.com", "Admin", true);
+    const ws = (
+      await httpJson<CreateWorkspaceResponse>(h.app, admin.jar, "POST", "/api/v1/workspaces", {
+        name: "AK Decide WS",
+        slug: `ak-decide-${Date.now()}`,
+      })
+    ).data.workspace;
+    const prj = (
+      await httpJson<ProjectResponse>(h.app, admin.jar, "POST", `/api/v1/workspaces/${ws.id}/projects`, {
+        name: "AK Decide Project",
+        visibility: "workspace",
+      })
+    ).data.project;
+    const created = (
+      await httpJson<TaskResponse>(h.app, admin.jar, "POST", `/api/v1/projects/${prj.id}/tasks`, {
+        title: "Protected triage task",
+        triageState: "pending",
+      })
+    ).data.task;
+
+    activeDenies = [
+      {
+        id: "deny_task_read_on_decide",
+        principalKinds: ["human", "service"],
+        roles: [],
+        action: "read",
+        subjectType: "task",
+        conditions: [],
+      },
+    ];
+    const denied = await httpJson(
+      h.app,
+      admin.jar,
+      "POST",
+      `/api/v1/projects/${prj.id}/triage/${created.id}/decide`,
+      {
+        expectedVersion: created.version,
+        decision: "accept",
+      },
+    );
+    expect(denied.status).toBe(404);
+    const row = await h.db.kysely
+      .selectFrom("tasks")
+      .select(["triage_state"])
+      .where("id", "=", created.id)
+      .executeTakeFirstOrThrow();
+    expect(row.triage_state).toBe("pending");
   });
 });

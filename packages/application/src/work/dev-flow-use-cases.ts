@@ -818,6 +818,24 @@ export function createDevFlowUseCases(
             carriedOverTaskIds,
           },
         });
+        if (carriedOverTaskIds.length > 0) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            eventType: "task.bulk_updated",
+            action: "project.cycle.carry_over",
+            outcome: "succeeded",
+            actor,
+            targetType: "project_cycle",
+            targetId: updated.cycle.id,
+            reasonCode: null,
+            payload: {
+              projectId: project.id,
+              cycleId: updated.cycle.id,
+              taskIds: carriedOverTaskIds,
+            },
+          });
+        }
 
         return {
           ok: true,
@@ -888,10 +906,16 @@ export function createDevFlowUseCases(
         }
 
         const nowIso = deps.clock.now().toISOString();
-        const clearedCount = await repos.devFlow.clearCycleOnTasks(
-          existing.id,
-          nowIso,
-        );
+        const cleared = repos.devFlow.clearCycleOnTasksWithIds
+          ? await repos.devFlow.clearCycleOnTasksWithIds(existing.id, nowIso)
+          : {
+              clearedCount: await repos.devFlow.clearCycleOnTasks(
+                existing.id,
+                nowIso,
+              ),
+              activeTaskIds: [] as TaskPublicId[],
+            };
+        const clearedCount = cleared.clearedCount;
         const deleted = await repos.devFlow.softDeleteCycle(
           existing.id,
           expectedVersionRaw,
@@ -917,6 +941,24 @@ export function createDevFlowUseCases(
             clearedTaskCount: clearedCount,
           },
         });
+        if (cleared.activeTaskIds.length > 0) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            eventType: "task.bulk_updated",
+            action: "project.cycle.delete_clear",
+            outcome: "succeeded",
+            actor,
+            targetType: "project_cycle",
+            targetId: existing.id,
+            reasonCode: null,
+            payload: {
+              projectId: project.id,
+              cycleId: existing.id,
+              taskIds: cleared.activeTaskIds,
+            },
+          });
+        }
 
         return {
           ok: true,
@@ -1131,6 +1173,44 @@ export function createDevFlowUseCases(
               return fail(404, "NOT_FOUND", "error.notFound");
             }
             const existing = ctx.task;
+            const taskReadAuthz = await evaluateProjectAuthz(
+              repos,
+              actor,
+              ctx.effectiveProject,
+              {
+                resourceType: "task",
+                resourceId: existing.id,
+                resourceVersion: existing.version,
+                action: "read",
+                legacyAllowed: canReadProject(ctx.role),
+              },
+            );
+            if (!taskReadAuthz.allowed) {
+              await appendOutbox(repos, {
+                workspaceId: project.workspaceId,
+                projectId: project.id,
+                eventType: "task.triage.decide.denied",
+                action: "task.triage.decide",
+                outcome: "denied",
+                actor,
+                targetType: "task",
+                targetId: existing.id,
+                reasonCode: taskReadAuthz.deniedByDualEnforcement
+                  ? "ACCESSKIT_DUAL_DENY"
+                  : "FORBIDDEN",
+                payload: {
+                  taskId: existing.id,
+                  projectId: project.id,
+                  ...(taskReadAuthz.deniedByDualEnforcement
+                    ? {
+                        accessKitReasonCode: taskReadAuthz.reasonCode,
+                        policyRevision: taskReadAuthz.policyRevision,
+                      }
+                    : {}),
+                },
+              });
+              return fail(404, "NOT_FOUND", "error.notFound");
+            }
             if (existing.version !== input.expectedVersion) {
               return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
                 currentVersion: existing.version,
@@ -1248,6 +1328,26 @@ export function createDevFlowUseCases(
                 ) {
                   return fail(400, "VALIDATION_ERROR", "error.validation");
                 }
+                const targetRole = await resolveActorProjectRole(
+                  repos,
+                  actor.userId,
+                  targetEff.project,
+                );
+                const targetReadAuthz = await evaluateProjectAuthz(
+                  repos,
+                  actor,
+                  targetEff.project,
+                  {
+                    resourceType: "task",
+                    resourceId: targetTask.id,
+                    resourceVersion: targetTask.version,
+                    action: "read",
+                    legacyAllowed: canReadProject(targetRole),
+                  },
+                );
+                if (!targetReadAuthz.allowed) {
+                  return fail(404, "NOT_FOUND", "error.notFound");
+                }
                 nextTriageState = "merged";
                 nextMergedInto = targetTask.id;
                 if (input.markCompleted === true && nextCompletedAt === null) {
@@ -1358,50 +1458,49 @@ export function createDevFlowUseCases(
               );
             }
 
+            const updateOutboxEvent = await appendOutbox(repos, {
+              workspaceId: project.workspaceId,
+              projectId: project.id,
+              eventType: "task.updated",
+              action: "task.triage.update",
+              outcome: "succeeded",
+              actor,
+              targetType: "task",
+              targetId: updated.id,
+              reasonCode: null,
+              payload: {
+                taskId: updated.id,
+                projectId: project.id,
+                taskVersion: updated.version,
+                source: "triage",
+                before: {
+                  statusId: existing.statusId,
+                  assigneeId: existing.assigneeId,
+                  cycleId: existing.cycleId,
+                  triageState: existing.triageState,
+                },
+                after: {
+                  statusId: updated.statusId,
+                  assigneeId: updated.assigneeId,
+                  cycleId: updated.cycleId,
+                  triageState: updated.triageState,
+                },
+              },
+            });
             if (
-              updated.statusId !== existing.statusId ||
-              updated.assigneeId !== existing.assigneeId
+              updated.assigneeId &&
+              updated.assigneeId !== existing.assigneeId &&
+              updated.assigneeId !== actor.userId
             ) {
-              const updateOutboxEvent = await appendOutbox(repos, {
+              await enqueueEmailNotificationInTx(repos, deps, {
                 workspaceId: project.workspaceId,
                 projectId: project.id,
-                eventType: "task.updated",
-                action: "task.triage.update",
-                outcome: "succeeded",
-                actor,
-                targetType: "task",
-                targetId: updated.id,
-                reasonCode: null,
-                payload: {
-                  taskId: updated.id,
-                  projectId: project.id,
-                  taskVersion: updated.version,
-                  source: "triage",
-                  before: {
-                    statusId: existing.statusId,
-                    assigneeId: existing.assigneeId,
-                  },
-                  after: {
-                    statusId: updated.statusId,
-                    assigneeId: updated.assigneeId,
-                  },
-                },
+                recipientUserId: updated.assigneeId,
+                kind: "task_assigned",
+                sourceEventId: updateOutboxEvent.eventId,
+                taskId: updated.id,
+                taskVersion: updated.version,
               });
-              if (
-                updated.assigneeId &&
-                updated.assigneeId !== existing.assigneeId &&
-                updated.assigneeId !== actor.userId
-              ) {
-                await enqueueEmailNotificationInTx(repos, deps, {
-                  workspaceId: project.workspaceId,
-                  projectId: project.id,
-                  recipientUserId: updated.assigneeId,
-                  kind: "task_assigned",
-                  sourceEventId: updateOutboxEvent.eventId,
-                  taskId: updated.id,
-                  taskVersion: updated.version,
-                });
-              }
             }
 
             await appendOutbox(repos, {
