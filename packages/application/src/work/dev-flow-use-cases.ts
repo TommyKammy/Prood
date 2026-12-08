@@ -90,6 +90,7 @@ import {
   toTaskDto,
 } from "../work-helpers.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
+import { enqueueEmailNotificationInTx } from "./notification-use-cases.js";
 import type { TriggerTaskRecurrenceOnCompleteFn } from "./recurrence-use-cases.js";
 import {
   fail,
@@ -591,7 +592,10 @@ export function createDevFlowUseCases(
           return writable.failure;
         }
         const project = writable.project;
-        await repos.projects.lockForTaskWrite(project.id);
+        const lockedProject = await repos.projects.findByIdForUpdate(project.id);
+        if (!lockedProject) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
 
         const existing = await repos.devFlow.findCycleById(
           cycleIdRaw as CycleId,
@@ -722,7 +726,10 @@ export function createDevFlowUseCases(
           return writable.failure;
         }
         const project = writable.project;
-        await repos.projects.lockForTaskWrite(project.id);
+        const lockedProject = await repos.projects.findByIdForUpdate(project.id);
+        if (!lockedProject) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
 
         const existing = await repos.devFlow.findCycleById(
           cycleIdRaw as CycleId,
@@ -860,7 +867,10 @@ export function createDevFlowUseCases(
           return writable.failure;
         }
         const project = writable.project;
-        await repos.projects.lockForTaskWrite(project.id);
+        const lockedProject = await repos.projects.findByIdForUpdate(project.id);
+        if (!lockedProject) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
 
         const existing = await repos.devFlow.findCycleById(
           cycleIdRaw as CycleId,
@@ -937,14 +947,29 @@ export function createDevFlowUseCases(
           : 50;
       const limit = Math.min(Math.max(limitRaw, 1), 200);
 
-      return runRead(async (repos) => {
+      return trackedUow.run(async (repos) => {
         const resolved =
           await resolveReadableProjectRefInTx<TriageListResponse>(
             repos,
             actor,
             projectIdRaw,
+            { action: "list", entryPoint: "list", resourceType: "task" },
           );
         if (!resolved.found) {
+          if (resolved.deniedProject) {
+            await appendOutbox(repos, {
+              workspaceId: resolved.deniedProject.workspaceId,
+              projectId: resolved.deniedProject.id,
+              eventType: "project.tasks.read.denied",
+              action: "task.list",
+              outcome: "denied",
+              actor,
+              targetType: "project",
+              targetId: resolved.deniedProject.id,
+              reasonCode: "FORBIDDEN",
+              payload: { projectId: resolved.deniedProject.id, triage: true },
+            });
+          }
           return resolved.failure;
         }
         const project = resolved.project;
@@ -1155,7 +1180,9 @@ export function createDevFlowUseCases(
             }
             if (input.cycleId !== undefined) {
               if (input.cycleId !== null) {
-                const cycle = await repos.devFlow.findCycleById(input.cycleId);
+                const cycle = await repos.devFlow.findCycleById(input.cycleId, {
+                  forUpdate: true,
+                });
                 if (
                   !cycle ||
                   cycle.projectId !== project.id ||
@@ -1286,7 +1313,7 @@ export function createDevFlowUseCases(
               updated.statusId !== existing.statusId ||
               updated.assigneeId !== existing.assigneeId
             ) {
-              await appendOutbox(repos, {
+              const updateOutboxEvent = await appendOutbox(repos, {
                 workspaceId: project.workspaceId,
                 projectId: project.id,
                 eventType: "task.updated",
@@ -1311,6 +1338,21 @@ export function createDevFlowUseCases(
                   },
                 },
               });
+              if (
+                updated.assigneeId &&
+                updated.assigneeId !== existing.assigneeId &&
+                updated.assigneeId !== actor.userId
+              ) {
+                await enqueueEmailNotificationInTx(repos, deps, {
+                  workspaceId: project.workspaceId,
+                  projectId: project.id,
+                  recipientUserId: updated.assigneeId,
+                  kind: "task_assigned",
+                  sourceEventId: updateOutboxEvent.eventId,
+                  taskId: updated.id,
+                  taskVersion: updated.version,
+                });
+              }
             }
 
             await appendOutbox(repos, {
@@ -2398,11 +2440,11 @@ export function createDevFlowUseCases(
           }
         }
 
-        if (linkKind === "issue" && linkState === "closed") {
+        if (eventName === "issues" || eventName === "pull_request") {
           const existingLinkedIds =
             await repos.devFlow.findLinkedTaskIdsByGithubRef(
               project.id,
-              "issue",
+              linkKind,
               webhook.repositoryFullName,
               ghNumber,
             );
@@ -2496,11 +2538,17 @@ export function createDevFlowUseCases(
             continue;
           }
 
-          const shouldMarkCompleted =
-            targetStatus.category === "done" && task.completedAt === null;
+          const completedPatch: { completedAt?: string | null } = {};
+          if (targetStatus.category === "done") {
+            if (task.completedAt === null) {
+              completedPatch.completedAt = nowIso;
+            }
+          } else if (task.completedAt !== null) {
+            completedPatch.completedAt = null;
+          }
           const updatedTask = await repos.tasks.update(task.id, {
             statusId: targetStatus.id,
-            ...(shouldMarkCompleted ? { completedAt: nowIso } : {}),
+            ...completedPatch,
             updatedAt: nowIso,
           });
           if (!updatedTask) {

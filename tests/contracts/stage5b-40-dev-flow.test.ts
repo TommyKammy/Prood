@@ -710,7 +710,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       })
     ).data.task;
 
-    // Triage accept with status transition -> fires Draflow automation delivery!
+    // Triage accept with status transition + assignment -> fires Draflow & enqueues task_assigned email
     const accepted = await httpJson<DecideTriageResponse>(
       h.app,
       admin.jar,
@@ -720,16 +720,43 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
         expectedVersion: tPending.version,
         decision: "accept",
         statusId: progSt.id,
+        assigneeId: member.userId,
       },
     );
     expect(accepted.status).toBe(200);
     expect(accepted.data.task.triageState).toBe("accepted");
     expect(accepted.data.task.statusId).toBe(progSt.id);
+    expect(accepted.data.task.assigneeId).toBe(member.userId);
+
+    const assignedNotifs = await h.db.kysely
+      .selectFrom("email_notifications")
+      .selectAll()
+      .where("task_id", "=", tPending.id)
+      .where("recipient_user_id", "=", member.userId)
+      .where("kind", "=", "task_assigned")
+      .execute();
+    expect(assignedNotifs.length).toBeGreaterThanOrEqual(1);
 
     const routed = await h.db.uow.run((repos) =>
       repos.automation.routed(pubPrj.id, tPending.id, "triage-auto-assign"),
     );
     expect(routed.length).toBeGreaterThanOrEqual(1);
+
+    // Inherited triage subtask (projectId is null on subtask) must appear in parent project's triage queue & counts
+    const inheritedTriageChild = (
+      await httpJson<TaskResponse>(
+        h.app,
+        admin.jar,
+        "POST",
+        `/api/v1/projects/${pubPrj.id}/tasks`,
+        {
+          title: "Inherited triage subtask",
+          parentTaskId: existingCanon.id,
+          triageState: "pending",
+        },
+      )
+    ).data.task;
+    expect(inheritedTriageChild.projectId).toBeNull();
 
     // Snooze tSnoozeDue to today -> still counts as pending queue when <= today!
     const snoozedToday = await httpJson<DecideTriageResponse>(
@@ -752,6 +779,10 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       `/api/v1/projects/${pubPrj.id}/triage?state=pending`,
     );
     expect(triageQueue.data.tasks.map((t) => t.id)).toContain(tSnoozeDue.id);
+    expect(triageQueue.data.tasks.map((t) => t.id)).toContain(
+      inheritedTriageChild.id,
+    );
+    expect(triageQueue.data.counts.pending).toBeGreaterThanOrEqual(2);
 
     // Merge tSnoozeDue into existingCanon & mark completed
     const merged = await httpJson<DecideTriageResponse>(
@@ -1102,6 +1133,88 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     ).data.task;
     expect(t77.triageState).toBe("pending");
     expect(t77.statusId).toBe(doneSt.id);
+    expect(t77.completedAt).not.toBeNull();
+
+    // Reopening & editing imported issue #77 without Prood key refreshes existing task_github_links
+    const issueReopenPayload = JSON.stringify({
+      action: "reopened",
+      repository: { full_name: "acme/prood" },
+      issue: {
+        number: 77,
+        title: "Dark mode contrast regression in Safari (Reopened)",
+        state: "open",
+        html_url: "https://github.com/acme/prood/issues/77",
+      },
+    });
+    const reopenRes = await h.app.request(`http://prood.test${webhook.webhookPath}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-github-event": "issues",
+        "x-github-delivery": "deliv-issue-77-reopen",
+        "x-hub-signature-256": signGithubPayload(secret, issueReopenPayload),
+      },
+      body: issueReopenPayload,
+    });
+    expect(reopenRes.status).toBe(200);
+    const links77 = (
+      await httpJson<TaskGithubLinkListResponse>(
+        h.app,
+        admin.jar,
+        "GET",
+        `/api/v1/tasks/${createdIssueTaskId}/github-links`,
+      )
+    ).data.links;
+    expect(links77[0]?.state).toBe("open");
+    expect(links77[0]?.title).toBe(
+      "Dark mode contrast regression in Safari (Reopened)",
+    );
+
+    // Webhook transitioning a done task out of done clears completedAt
+    await httpJson<ProjectGithubWebhookResponse>(
+      h.app,
+      admin.jar,
+      "PUT",
+      `/api/v1/projects/${prj.id}/github-webhook`,
+      {
+        expectedVersion: webhook.version,
+        repositoryFullName: "acme/prood",
+        enabled: true,
+        prMergedStatusId: todoSt.id,
+        triageNewIssues: true,
+      },
+    );
+    const prReopenDonePayload = JSON.stringify({
+      action: "closed",
+      repository: { full_name: "acme/prood" },
+      pull_request: {
+        number: 88,
+        title: "ENG-1 follow-up non-done target",
+        state: "closed",
+        merged: true,
+        html_url: "https://github.com/acme/prood/pull/88",
+        head: { ref: "feat/eng-1-followup" },
+      },
+    });
+    const clearDoneRes = await h.app.request(
+      `http://prood.test${webhook.webhookPath}`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-github-event": "pull_request",
+          "x-github-delivery": "deliv-pr-88",
+          "x-hub-signature-256": signGithubPayload(secret, prReopenDonePayload),
+        },
+        body: prReopenDonePayload,
+      },
+    );
+    expect(clearDoneRes.status).toBe(200);
+    const eng1AfterReopen = (
+      await httpJson<TaskResponse>(h.app, admin.jar, "GET", `/api/v1/tasks/${task.id}`)
+    ).data.task;
+    expect(eng1AfterReopen.statusId).toBe(todoSt.id);
+    expect(eng1AfterReopen.completedAt).toBeNull();
 
     const deliveriesList = await httpJson<GithubWebhookDeliveryListResponse>(
       h.app,
@@ -1127,12 +1240,47 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       name: "list_task_github_links",
       arguments: { taskRef: "ENG-1" },
     });
-    expect(unwrapMcpTextJson<TaskGithubLinkListResponse>(mcpLinks.body).links).toHaveLength(1);
+    expect(unwrapMcpTextJson<TaskGithubLinkListResponse>(mcpLinks.body).links).toHaveLength(2);
 
     const mcpTriage = await callMcp(h.app, mcpSess.subject, mcpSess.sessionId, "tools/call", {
       name: "list_triage_tasks",
       arguments: { projectId: prj.id, state: "pending" },
     });
     expect(unwrapMcpTextJson<TriageListResponse>(mcpTriage.body).counts.pending).toBe(1);
+  });
+
+  it("enforces task:list authorization before returning triage tasks under AccessKit dual enforcement", async () => {
+    const h = await createHarness({
+      accessKitMode: "dual",
+      extraDeniesForWorkspace: () => [
+        {
+          id: "deny_task_list",
+          principalKinds: ["human", "service"],
+          roles: ["prj_admin", "prj_member", "prj_viewer"],
+          action: "list",
+          subjectType: "task",
+          conditions: [],
+        },
+      ],
+    });
+    const admin = await signUp(h, "ak-triage-admin@example.com", "Admin", true);
+    const ws = (
+      await httpJson<CreateWorkspaceResponse>(h.app, admin.jar, "POST", "/api/v1/workspaces", {
+        name: "AK Triage WS",
+        slug: `ak-triage-${Date.now()}`,
+      })
+    ).data.workspace;
+    const prj = (
+      await httpJson<ProjectResponse>(h.app, admin.jar, "POST", `/api/v1/workspaces/${ws.id}/projects`, {
+        name: "AK Project",
+      })
+    ).data.project;
+    const denied = await httpJson(
+      h.app,
+      admin.jar,
+      "GET",
+      `/api/v1/projects/${prj.id}/triage?state=pending`,
+    );
+    expect([403, 404]).toContain(denied.status);
   });
 });

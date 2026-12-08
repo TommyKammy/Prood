@@ -267,4 +267,150 @@ describe("Stage 5B PR 40 Dev Flow unit tests", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it("tracks concurrent Find Similar requests per task card independently without leaving loading state stuck", async () => {
+    const tsk1 = "tsk_01jfdw00000000000000000001" as never;
+    const tsk2 = "tsk_01jfdw00000000000000000002" as never;
+    let resolveSim1!: (r: Response) => void;
+    let resolveSim2!: (r: Response) => void;
+    const sim1Promise = new Promise<Response>((r) => {
+      resolveSim1 = r;
+    });
+    const sim2Promise = new Promise<Response>((r) => {
+      resolveSim2 = r;
+    });
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/triage")) {
+        return new Response(
+          JSON.stringify({
+            contractVersion: CONTRACT_VERSION,
+            projectId: prjId,
+            tasks: [
+              {
+                id: tsk1,
+                workspaceId: wsId,
+                projectId: prjId,
+                effectiveProjectId: prjId,
+                parentTaskId: null,
+                issueKey: "DEV-1",
+                statusId: stsTodo,
+                sectionId: null,
+                title: "First card",
+                description: "",
+                assigneeId: null,
+                assigneeName: null,
+                createdBy: usrAdmin,
+                startOn: null,
+                dueOn: null,
+                completedAt: null,
+                position: 0,
+                sortOrder: "a0",
+                taskKind: "task",
+                progress: 0,
+                cycleId: null,
+                triageState: "pending",
+                triageSnoozedUntil: null,
+                triageMergedIntoTaskId: null,
+                customFields: [],
+                version: 1,
+                subjectContentVersion: 1,
+                createdAt: "2026-12-01T00:00:00.000Z",
+                updatedAt: "2026-12-01T00:00:00.000Z",
+              },
+              {
+                id: tsk2,
+                workspaceId: wsId,
+                projectId: prjId,
+                effectiveProjectId: prjId,
+                parentTaskId: null,
+                issueKey: "DEV-2",
+                statusId: stsTodo,
+                sectionId: null,
+                title: "Second card",
+                description: "",
+                assigneeId: null,
+                assigneeName: null,
+                createdBy: usrAdmin,
+                startOn: null,
+                dueOn: null,
+                completedAt: null,
+                position: 1,
+                sortOrder: "a1",
+                taskKind: "task",
+                progress: 0,
+                cycleId: null,
+                triageState: "pending",
+                triageSnoozedUntil: null,
+                triageMergedIntoTaskId: null,
+                customFields: [],
+                version: 1,
+                subjectContentVersion: 1,
+                createdAt: "2026-12-01T00:00:00.000Z",
+                updatedAt: "2026-12-01T00:00:00.000Z",
+              },
+            ],
+            counts: { pending: 2, snoozed: 0, totalQueue: 2 },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/tasks/${tsk1}/similar`)) return sim1Promise;
+      if (url.includes(`/tasks/${tsk2}/similar`)) return sim2Promise;
+      if (url.includes("/cycles")) {
+        return new Response(
+          JSON.stringify({ contractVersion: CONTRACT_VERSION, projectId: prjId, cycles: [] }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ contractVersion: CONTRACT_VERSION, webhook: null, deliveries: [] }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    try {
+      const i18n = createI18n();
+      const ctrl = renderDevFlowView({
+        i18n,
+        workspaceId: wsId,
+        project: makeProject({ myRole: "admin" }),
+        userId: usrAdmin,
+      });
+      await new Promise((r) => setTimeout(r, 20));
+
+      const cards = ctrl.element.querySelectorAll<HTMLElement>("[data-triage-item]");
+      expect(cards).toHaveLength(2);
+      cards[0]!.querySelector<HTMLButtonElement>("[data-triage-find-similar]")!.click();
+      cards[1]!.querySelector<HTMLButtonElement>("[data-triage-find-similar]")!.click();
+
+      resolveSim2(
+        new Response(
+          JSON.stringify({ contractVersion: CONTRACT_VERSION, taskId: tsk2, items: [] }),
+          { status: 200 },
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      resolveSim1(
+        new Response(
+          JSON.stringify({ contractVersion: CONTRACT_VERSION, taskId: tsk1, items: [] }),
+          { status: 200 },
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+
+      const afterCards = ctrl.element.querySelectorAll<HTMLElement>("[data-triage-item]");
+      expect(
+        afterCards[0]!.querySelector<HTMLButtonElement>("[data-triage-find-similar]")!.disabled,
+      ).toBe(false);
+      expect(
+        afterCards[1]!.querySelector<HTMLButtonElement>("[data-triage-find-similar]")!.disabled,
+      ).toBe(false);
+      ctrl.destroy();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

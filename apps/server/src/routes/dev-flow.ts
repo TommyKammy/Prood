@@ -411,6 +411,12 @@ export function registerGithubWebhookReceiverRoute(
     rateOpts?.windowMs !== undefined && rateOpts.windowMs > 0
       ? Math.trunc(rateOpts.windowMs)
       : 60_000;
+  const maxEntries =
+    rateOpts?.maxEntries !== undefined &&
+    Number.isFinite(rateOpts.maxEntries) &&
+    rateOpts.maxEntries > 0
+      ? Math.trunc(rateOpts.maxEntries)
+      : 10_000;
   const getNow = rateOpts?.now ?? (() => Date.now());
   const buckets = new Map<string, { count: number; resetAtMs: number }>();
 
@@ -429,9 +435,22 @@ export function registerGithubWebhookReceiverRoute(
       const nowMs = getNow();
       const existing = buckets.get(webhookId);
       if (!existing || nowMs >= existing.resetAtMs) {
-        if (buckets.size >= 10_000) {
+        if (existing) {
+          buckets.delete(webhookId);
+        }
+        if (buckets.size >= maxEntries) {
           for (const [k, v] of buckets) {
-            if (nowMs >= v.resetAtMs) buckets.delete(k);
+            if (nowMs >= v.resetAtMs) {
+              buckets.delete(k);
+            } else {
+              break;
+            }
+          }
+          if (buckets.size >= maxEntries) {
+            const oldestKey = buckets.keys().next().value;
+            if (oldestKey !== undefined) {
+              buckets.delete(oldestKey);
+            }
           }
         }
         buckets.set(webhookId, { count: 1, resetAtMs: nowMs + windowMs });

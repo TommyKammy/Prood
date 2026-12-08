@@ -1030,7 +1030,9 @@ export function createTaskUseCases(
     }
 
     if (cycleId !== undefined && cycleId !== null) {
-      const cycle = await repos.devFlow.findCycleById(cycleId);
+      const cycle = await repos.devFlow.findCycleById(cycleId, {
+        forUpdate: true,
+      });
       if (
         !cycle ||
         cycle.projectId !== effectiveProject.id ||
@@ -2011,7 +2013,9 @@ export function createTaskUseCases(
 
         let resolvedCycleId: CycleId | null | undefined = patch.cycleId;
         if (patch.cycleId !== undefined && patch.cycleId !== null) {
-          const cycle = await repos.devFlow.findCycleById(patch.cycleId);
+          const cycle = await repos.devFlow.findCycleById(patch.cycleId, {
+            forUpdate: true,
+          });
           if (
             !cycle ||
             cycle.projectId !== targetProject.id ||

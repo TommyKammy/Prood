@@ -34,6 +34,7 @@ import type {
   TaskGithubLinkTable,
   TaskTable,
 } from "../schema.js";
+import { buildProjectTaskScopeCondition } from "../task-filter.js";
 import { IN_CLAUSE_BATCH_SIZE, type KyselyRepoContext, runQuery } from "./shared.js";
 
 function toProjectCycleRecord(
@@ -556,39 +557,39 @@ export function createDevFlowRepositories(ctx: KyselyRepoContext): {
         () => {
           let q = executor
             .selectFrom("tasks")
-            .selectAll()
-            .where("project_id", "=", input.projectId)
-            .where("deleted_at", "is", null);
+            .selectAll("tasks")
+            .where(buildProjectTaskScopeCondition(input.projectId, true, driver))
+            .where("tasks.deleted_at", "is", null);
 
           if (input.state === "pending") {
             q = q.where((eb) =>
               eb.or([
-                eb("triage_state", "=", "pending"),
+                eb("tasks.triage_state", "=", "pending"),
                 eb.and([
-                  eb("triage_state", "=", "snoozed"),
-                  eb("triage_snoozed_until", "is not", null),
-                  eb("triage_snoozed_until", "<=", input.todayIso),
+                  eb("tasks.triage_state", "=", "snoozed"),
+                  eb("tasks.triage_snoozed_until", "is not", null),
+                  eb("tasks.triage_snoozed_until", "<=", input.todayIso),
                 ]),
               ]),
             );
           } else if (input.state === "snoozed") {
             q = q
-              .where("triage_state", "=", "snoozed")
+              .where("tasks.triage_state", "=", "snoozed")
               .where((eb) =>
                 eb.or([
-                  eb("triage_snoozed_until", "is", null),
-                  eb("triage_snoozed_until", ">", input.todayIso),
+                  eb("tasks.triage_snoozed_until", "is", null),
+                  eb("tasks.triage_snoozed_until", ">", input.todayIso),
                 ]),
               );
           } else if (input.state === "all") {
-            q = q.where("triage_state", "!=", "none");
+            q = q.where("tasks.triage_state", "!=", "none");
           } else {
-            q = q.where("triage_state", "=", input.state);
+            q = q.where("tasks.triage_state", "=", input.state);
           }
 
           return q
-            .orderBy("created_at", "desc")
-            .orderBy("id", "desc")
+            .orderBy("tasks.created_at", "desc")
+            .orderBy("tasks.id", "desc")
             .limit(input.limit)
             .execute();
         },
@@ -607,15 +608,15 @@ export function createDevFlowRepositories(ctx: KyselyRepoContext): {
           executor
             .selectFrom("tasks")
             .select([
-              sql<number | string>`COALESCE(SUM(CASE WHEN triage_state = 'pending' OR (triage_state = 'snoozed' AND triage_snoozed_until IS NOT NULL AND triage_snoozed_until <= ${todayIso}) THEN 1 ELSE 0 END), 0)`.as(
+              sql<number | string>`COALESCE(SUM(CASE WHEN tasks.triage_state = 'pending' OR (tasks.triage_state = 'snoozed' AND tasks.triage_snoozed_until IS NOT NULL AND tasks.triage_snoozed_until <= ${todayIso}) THEN 1 ELSE 0 END), 0)`.as(
                 "pending_count",
               ),
-              sql<number | string>`COALESCE(SUM(CASE WHEN triage_state = 'snoozed' AND (triage_snoozed_until IS NULL OR triage_snoozed_until > ${todayIso}) THEN 1 ELSE 0 END), 0)`.as(
+              sql<number | string>`COALESCE(SUM(CASE WHEN tasks.triage_state = 'snoozed' AND (tasks.triage_snoozed_until IS NULL OR tasks.triage_snoozed_until > ${todayIso}) THEN 1 ELSE 0 END), 0)`.as(
                 "snoozed_count",
               ),
             ])
-            .where("project_id", "=", projectId)
-            .where("deleted_at", "is", null)
+            .where(buildProjectTaskScopeCondition(projectId, true, driver))
+            .where("tasks.deleted_at", "is", null)
             .executeTakeFirst(),
         mapError,
         assertActive,

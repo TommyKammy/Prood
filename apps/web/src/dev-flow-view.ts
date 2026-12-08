@@ -135,7 +135,7 @@ export function renderDevFlowView(
   let triageSeq = 0;
   let cycleSeq = 0;
   let webhookSeq = 0;
-  let similarSeq = 0;
+  const similarSeqByTaskId = new Map<TaskPublicId, number>();
   let destroyed = false;
 
   const root = el("div", {
@@ -323,7 +323,8 @@ export function renderDevFlowView(
   }
 
   async function handleFindSimilar(task: TaskDto): Promise<void> {
-    const seq = ++similarSeq;
+    const seq = (similarSeqByTaskId.get(task.id) ?? 0) + 1;
+    similarSeqByTaskId.set(task.id, seq);
     const expectedKey = ctxKey();
     similarLoadingIds.add(task.id);
     render();
@@ -331,7 +332,13 @@ export function renderDevFlowView(
       scope: "project",
       limit: 5,
     });
-    if (destroyed || seq !== similarSeq || ctxKey() !== expectedKey) return;
+    if (
+      destroyed ||
+      similarSeqByTaskId.get(task.id) !== seq ||
+      ctxKey() !== expectedKey
+    ) {
+      return;
+    }
     similarLoadingIds.delete(task.id);
     if (res.ok) {
       similarByTaskId.set(task.id, res.data.items);
@@ -1409,6 +1416,7 @@ export function renderDevFlowView(
         cycleTasksById.clear();
         similarByTaskId.clear();
         similarLoadingIds.clear();
+        similarSeqByTaskId.clear();
         snoozeDates.clear();
         carryOverTargetByCycle.clear();
         error = "";
