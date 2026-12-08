@@ -455,7 +455,10 @@ export function createDevFlowUseCases(
           return writable.failure;
         }
         const project = writable.project;
-        await repos.projects.lockForTaskWrite(project.id);
+        const lockedProject = await repos.projects.findByIdForUpdate(project.id);
+        if (!lockedProject) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
 
         const activeCount = await repos.devFlow.countActiveCyclesByProject(
           project.id,
@@ -1979,7 +1982,10 @@ export function createDevFlowUseCases(
           return writable.failure;
         }
         const project = writable.project;
-        await repos.projects.lockForTaskWrite(project.id);
+        const lockedProject = await repos.projects.findByIdForUpdate(project.id);
+        if (!lockedProject) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
 
         const statuses = await repos.statuses.listByProject(project.id);
         const statusSet = new Set(statuses.map((s) => s.id));
@@ -2111,7 +2117,10 @@ export function createDevFlowUseCases(
           return writable.failure;
         }
         const project = writable.project;
-        await repos.projects.lockForTaskWrite(project.id);
+        const lockedProject = await repos.projects.findByIdForUpdate(project.id);
+        if (!lockedProject) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
         const existing = await repos.devFlow.findWebhookByProject(project.id, {
           forUpdate: true,
         });

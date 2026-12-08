@@ -503,4 +503,143 @@ describe("Stage 5B PR 40 Dev Flow unit tests", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it("caches refreshed expanded cycle tasks under the requested cycle ID when switching expanded cycles concurrently", async () => {
+    const cycA = "cyc_01jfdw00000000000000000001";
+    const cycB = "cyc_01jfdw00000000000000000002";
+    let refreshCycleACount = 0;
+    let resolveDelayedA!: (r: Response) => void;
+    const delayedAPromise = new Promise<Response>((r) => {
+      resolveDelayedA = r;
+    });
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/triage")) {
+        return new Response(
+          JSON.stringify({
+            contractVersion: CONTRACT_VERSION,
+            projectId: prjId,
+            tasks: [],
+            counts: { pending: 0, snoozed: 0, totalQueue: 0 },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/cycles")) {
+        return new Response(
+          JSON.stringify({
+            contractVersion: CONTRACT_VERSION,
+            projectId: prjId,
+            cycles: [
+              {
+                id: cycA,
+                workspaceId: wsId,
+                projectId: prjId,
+                number: 1,
+                name: "Cycle A",
+                description: "",
+                startsOn: "2026-12-01",
+                endsOn: "2026-12-14",
+                status: "active",
+                completedAt: null,
+                version: 1,
+                totalTasks: 1,
+                completedTasks: 0,
+                incompleteTasks: 1,
+                completionPercent: 0,
+                createdBy: usrAdmin,
+                createdAt: "2026-12-01T00:00:00.000Z",
+                updatedAt: "2026-12-01T00:00:00.000Z",
+              },
+              {
+                id: cycB,
+                workspaceId: wsId,
+                projectId: prjId,
+                number: 2,
+                name: "Cycle B",
+                description: "",
+                startsOn: "2026-12-15",
+                endsOn: "2026-12-28",
+                status: "upcoming",
+                completedAt: null,
+                version: 1,
+                totalTasks: 1,
+                completedTasks: 0,
+                incompleteTasks: 1,
+                completionPercent: 0,
+                createdBy: usrAdmin,
+                createdAt: "2026-12-01T00:00:00.000Z",
+                updatedAt: "2026-12-01T00:00:00.000Z",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`cycle=${cycA}`)) {
+        refreshCycleACount += 1;
+        if (refreshCycleACount === 2) return delayedAPromise;
+        return new Response(
+          JSON.stringify({
+            contractVersion: CONTRACT_VERSION,
+            tasks: [{ id: "tsk_01jfdw00000000000000000011", issueKey: "DEV-11", title: "Task From Cycle A", completedAt: null }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`cycle=${cycB}`)) {
+        return new Response(
+          JSON.stringify({
+            contractVersion: CONTRACT_VERSION,
+            tasks: [{ id: "tsk_01jfdw00000000000000000012", issueKey: "DEV-12", title: "Task From Cycle B", completedAt: null }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ contractVersion: CONTRACT_VERSION, webhook: null, deliveries: [] }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    try {
+      const i18n = createI18n();
+      const ctrl = renderDevFlowView({
+        i18n,
+        workspaceId: wsId,
+        project: makeProject({ myRole: "admin" }),
+        userId: usrAdmin,
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      ctrl.element.querySelector<HTMLButtonElement>('[data-dev-flow-tab="cycles"]')!.click();
+      ctrl.element.querySelector<HTMLButtonElement>(`[data-cycle-toggle-tasks="${cycA}"]`)!.click();
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Trigger realtime refresh while Cycle A is expanded, then switch immediately to Cycle B
+      window.dispatchEvent(new Event("prood:dev-flow-refresh"));
+      await new Promise((r) => setTimeout(r, 10));
+      ctrl.element.querySelector<HTMLButtonElement>(`[data-cycle-toggle-tasks="${cycB}"]`)!.click();
+      await new Promise((r) => setTimeout(r, 20));
+
+      resolveDelayedA(
+        new Response(
+          JSON.stringify({
+            contractVersion: CONTRACT_VERSION,
+            tasks: [{ id: "tsk_01jfdw00000000000000000011", issueKey: "DEV-11", title: "Task From Cycle A", completedAt: null }],
+          }),
+          { status: 200 },
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+
+      const panelText = ctrl.element.querySelector("[data-cycle-tasks-panel]")!.textContent ?? "";
+      expect(panelText).toContain("Task From Cycle B");
+      expect(panelText).not.toContain("Task From Cycle A");
+      ctrl.destroy();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

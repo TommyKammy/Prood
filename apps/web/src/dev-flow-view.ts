@@ -248,8 +248,9 @@ export function renderDevFlowView(
       deliveries = deliveriesRes.data.deliveries;
     }
 
-    if (expandedCycleId) {
-      const stillExists = cycles.some((c) => c.id === expandedCycleId);
+    const targetCycleId = expandedCycleId;
+    if (targetCycleId) {
+      const stillExists = cycles.some((c) => c.id === targetCycleId);
       if (stillExists) {
         const tasksRes = await listProjectTasks(targetProjectId, {
           status: "",
@@ -258,11 +259,11 @@ export function renderDevFlowView(
           completion: "all",
           includeSubtasks: true,
           asOfDate: "",
-          cycle: expandedCycleId,
+          cycle: targetCycleId,
         });
         if (destroyed || seq !== loadSeq || ctxKey() !== expectedKey) return;
-        if (tasksRes.ok && expandedCycleId) {
-          cycleTasksById.set(expandedCycleId, tasksRes.data.tasks);
+        if (tasksRes.ok) {
+          cycleTasksById.set(targetCycleId, tasksRes.data.tasks);
         }
       } else {
         expandedCycleId = null;
