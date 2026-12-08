@@ -8,10 +8,16 @@ export interface EnterpriseBreakGlassConfig {
   sessionTtlSeconds: number;
 }
 
+export type OidcTokenEndpointAuthMethod =
+  | "client_secret_post"
+  | "client_secret_basic"
+  | "none";
+
 export interface EnterpriseOidcConfig {
   issuer: string;
   clientId: string;
   clientSecret?: string;
+  tokenEndpointAuthMethod?: OidcTokenEndpointAuthMethod;
   providerId: string;
   discoveryUrl: string;
   authorizationEndpoint?: string;
@@ -186,6 +192,20 @@ export function resolveEnterpriseOidcConfigFromEnv(
   }
 
   const clientSecret = env.PROOD_OIDC_CLIENT_SECRET?.trim() || undefined;
+  const rawTokenAuthMethod = env.PROOD_OIDC_TOKEN_ENDPOINT_AUTH_METHOD?.trim();
+  let tokenEndpointAuthMethod: OidcTokenEndpointAuthMethod | undefined;
+  if (rawTokenAuthMethod) {
+    if (
+      rawTokenAuthMethod !== "client_secret_post" &&
+      rawTokenAuthMethod !== "client_secret_basic" &&
+      rawTokenAuthMethod !== "none"
+    ) {
+      throw new Error(
+        `Invalid PROOD_OIDC_TOKEN_ENDPOINT_AUTH_METHOD "${rawTokenAuthMethod}": expected "client_secret_post", "client_secret_basic", or "none"`,
+      );
+    }
+    tokenEndpointAuthMethod = rawTokenAuthMethod;
+  }
   const providerId =
     env.PROOD_OIDC_PROVIDER_ID?.trim() || `oidc:${issuer}`;
   if (providerId === "better-auth") {
@@ -288,6 +308,7 @@ export function resolveEnterpriseOidcConfigFromEnv(
     issuer,
     clientId,
     ...(clientSecret ? { clientSecret } : {}),
+    ...(tokenEndpointAuthMethod ? { tokenEndpointAuthMethod } : {}),
     providerId,
     discoveryUrl,
     ...(authorizationEndpoint ? { authorizationEndpoint } : {}),

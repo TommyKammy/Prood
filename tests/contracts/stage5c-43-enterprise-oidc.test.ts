@@ -207,6 +207,8 @@ interface MockOidcUserSpec {
   nonceOverride?: string;
   scope?: string;
   omitEmailFromIdToken?: boolean;
+  omitEmailVerifiedFromIdToken?: boolean;
+  userInfoEmailOverride?: string;
 }
 
 async function readNodeRequestBody(req: IncomingMessage): Promise<string> {
@@ -230,10 +232,11 @@ function sendNodeJson(
 
 async function startLocalOidcServer(
   getNowMs: () => number,
-  options: { trailingSlash?: boolean } = {},
+  options: { trailingSlash?: boolean; clientSecretBasicOnly?: boolean } = {},
 ) {
   let keys: SigningKeyMaterial[] = [createRsaSigningKey("kid-1")];
   const rogueKey = createRsaSigningKey("kid-rogue");
+  let jwksFetchCount = 0;
 
   let nextAuthSpec: MockOidcUserSpec = {
     sub: "oidc_user_alice",
@@ -280,11 +283,15 @@ async function startLocalOidcServer(
         ],
         response_types_supported: ["code"],
         grant_types_supported: ["authorization_code"],
+        token_endpoint_auth_methods_supported: options.clientSecretBasicOnly
+          ? ["client_secret_basic"]
+          : ["client_secret_post", "client_secret_basic"],
         code_challenge_methods_supported: ["S256"],
       });
     }
 
     if (req.method === "GET" && url.pathname === `${prefix}/.well-known/jwks.json`) {
+      jwksFetchCount += 1;
       return sendNodeJson(res, 200, {
         keys: keys.map((k) => k.publicJwk),
       });
@@ -333,8 +340,22 @@ async function startLocalOidcServer(
       const code = params.get("code") ?? "";
       const redirectUri = params.get("redirect_uri") ?? "";
       const codeVerifier = params.get("code_verifier") ?? "";
-      const clientId = params.get("client_id") ?? "";
-      const clientSecret = params.get("client_secret") ?? "";
+      let clientId = params.get("client_id") ?? "";
+      let clientSecret = params.get("client_secret") ?? "";
+      const authHeader = req.headers.authorization ?? "";
+      if (authHeader.startsWith("Basic ")) {
+        const decoded = Buffer.from(
+          authHeader.slice("Basic ".length).trim(),
+          "base64",
+        ).toString("utf8");
+        const colonIdx = decoded.indexOf(":");
+        if (colonIdx > 0) {
+          clientId = decodeURIComponent(decoded.slice(0, colonIdx));
+          clientSecret = decodeURIComponent(decoded.slice(colonIdx + 1));
+        }
+      } else if (options.clientSecretBasicOnly) {
+        return sendNodeJson(res, 401, { error: "invalid_client" });
+      }
 
       if (
         grantType !== "authorization_code" ||
@@ -374,7 +395,10 @@ async function startLocalOidcServer(
       };
       if (!record.spec.omitEmailFromIdToken) {
         idPayload.email = record.spec.email;
-        if (record.spec.email_verified !== undefined) {
+        if (
+          record.spec.email_verified !== undefined &&
+          !record.spec.omitEmailVerifiedFromIdToken
+        ) {
           idPayload.email_verified = record.spec.email_verified;
         }
         if (record.spec.name !== undefined) {
@@ -405,7 +429,7 @@ async function startLocalOidcServer(
       }
       return sendNodeJson(res, 200, {
         sub: spec.sub,
-        email: spec.email,
+        email: spec.userInfoEmailOverride ?? spec.email,
         email_verified: spec.email_verified ?? false,
         name: spec.name ?? spec.email,
       });
@@ -485,6 +509,9 @@ async function startLocalOidcServer(
         ...(overrides.cnf !== undefined ? { cnf: overrides.cnf } : {}),
       };
       return signRs256Jwt(signingKey, payload);
+    },
+    getJwksFetchCount() {
+      return jwksFetchCount;
     },
     getRogueKey() {
       return rogueKey;
@@ -705,10 +732,13 @@ async function startProodHost(
   };
 }
 
-async function performEnterpriseOidcLogin(baseURL: string): Promise<CookieJar> {
+async function performEnterpriseOidcLogin(
+  baseURL: string,
+  returnTo = "/",
+): Promise<CookieJar> {
   const jar = new CookieJar();
   const startRes = await fetch(
-    `${baseURL}/api/auth/enterprise/login?returnTo=/`,
+    `${baseURL}/api/auth/enterprise/login?return_to=${encodeURIComponent(returnTo)}`,
     { redirect: "manual" },
   );
   expect(startRes.status).toBe(302);
@@ -727,7 +757,7 @@ async function performEnterpriseOidcLogin(baseURL: string): Promise<CookieJar> {
     headers: { cookie: jar.toHeader() },
   });
   expect(cbRes.status).toBe(302);
-  expect(cbRes.headers.get("location")).toBe("/");
+  expect(cbRes.headers.get("location")).toBe(returnTo);
   jar.updateFrom(cbRes);
   expect(jar.has("prood_ent_session")).toBe(true);
   return jar;
@@ -1174,9 +1204,12 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
     expect(reLoginMe.status).toBe(200);
   });
 
-  it("preserves trailing-slash OIDC issuer identifiers end-to-end and pre-binds external-admin identities", async () => {
+  it("preserves trailing-slash OIDC issuer identifiers, supports client_secret_basic & return_to deep links, and bounds unknown-kid JWKS refreshes", async () => {
     const nowMs = Date.now();
-    const oidc = await startLocalOidcServer(() => nowMs, { trailingSlash: true });
+    const oidc = await startLocalOidcServer(() => nowMs, {
+      trailingSlash: true,
+      clientSecretBasicOnly: true,
+    });
     expect(oidc.issuer.endsWith("/tenant/")).toBe(true);
 
     const db = await createIsolatedDb();
@@ -1209,13 +1242,37 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
       email_verified: true,
       name: "Slash Admin",
     });
-    const jar = await performEnterpriseOidcLogin(server.baseURL);
+    const deepLink = "/invite?token=inv_deep_link_123";
+    const jar = await performEnterpriseOidcLogin(server.baseURL, deepLink);
     const meRes = await fetch(`${server.baseURL}/api/v1/me`, {
       headers: { cookie: jar.toHeader() },
     });
     expect(meRes.status).toBe(200);
     const me = (await meRes.json()) as MeResponse;
     expect(me.user.isInstanceAdmin).toBe(true);
+
+    // Flooding unknown-kid tokens triggers at most 1 forced JWKS refresh inside cooldown window
+    const beforeFlood = oidc.getJwksFetchCount();
+    const rogueToken = oidc.mintAccessToken({
+      sub: "slash_sub_1",
+      aud: server.mcpResource,
+      resource: server.mcpResource,
+      scope: MCP_REQUIRED_WHOAMI_SCOPE,
+      signingKey: oidc.getRogueKey(),
+    });
+    await Promise.all(
+      Array.from({ length: 6 }, () =>
+        fetch(server.mcpResource, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${rogueToken}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        }),
+      ),
+    );
+    expect(oidc.getJwksFetchCount() - beforeFlood).toBeLessThanOrEqual(1);
 
     const extToken = oidc.mintAccessToken({
       sub: "slash_sub_1",
@@ -1471,6 +1528,30 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
       headers: { cookie: nmJar.toHeader() },
     });
     expect(nmCb.status).toBe(401);
+
+    // Divergent ID-token email (omitting email_verified) + different UserInfo verified email MUST be rejected
+    oidc.setNextAuthSpec({
+      sub: "divergent_email_sub",
+      email: "victim@example.com",
+      email_verified: true,
+      omitEmailVerifiedFromIdToken: true,
+      userInfoEmailOverride: "attacker-owned@example.com",
+      acr: "urn:mfa:2fa",
+      amr: ["pwd", "mfa"],
+    });
+    const divStart = await fetch(`${server.baseURL}/api/auth/enterprise/login`, {
+      redirect: "manual",
+    });
+    const divJar = new CookieJar();
+    divJar.updateFrom(divStart);
+    const divIdp = await fetch(divStart.headers.get("location")!, {
+      redirect: "manual",
+    });
+    const divCb = await fetch(divIdp.headers.get("location")!, {
+      redirect: "manual",
+      headers: { cookie: divJar.toHeader() },
+    });
+    expect(divCb.status).toBe(403);
 
     // 4. Valid MFA user logs in -> test session revocation (tokens_valid_after) & user disablement (disabled_at)
     oidc.setNextAuthSpec({
@@ -1957,6 +2038,33 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
     expect(me.user.id).toBe(bgUser.id);
     expect(me.user.isInstanceAdmin).toBe(true);
 
+    // Rapid repeated break-glass guesses hit 429 RATE_LIMITED with Retry-After and record audit
+    let gotRateLimited = false;
+    let retryAfterHeader: string | null = null;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const rlRes = await fetch(
+        `${entServer.baseURL}/api/auth/enterprise/break-glass`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: entServer.baseURL,
+          },
+          body: JSON.stringify({
+            email: "emergency@example.com",
+            password: "WrongPassword!",
+          }),
+        },
+      );
+      if (rlRes.status === 429) {
+        gotRateLimited = true;
+        retryAfterHeader = rlRes.headers.get("retry-after");
+        break;
+      }
+    }
+    expect(gotRateLimited).toBe(true);
+    expect(Number(retryAfterHeader)).toBeGreaterThan(0);
+
     const bgEvents = await db.kysely
       .selectFrom("outbox_events")
       .select(["event_type", "payload_json"])
@@ -1976,6 +2084,7 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
     expect(deniedReasons).toContain("BREAK_GLASS_INVALID_CREDENTIALS");
     expect(deniedReasons).toContain("BREAK_GLASS_IDENTITY_MISMATCH");
     expect(deniedReasons).toContain("BREAK_GLASS_USER_DISABLED");
+    expect(deniedReasons).toContain("BREAK_GLASS_RATE_LIMITED");
 
     const succeeded = bgEvents.filter(
       (e) => e.event_type === "auth.break_glass.succeeded",

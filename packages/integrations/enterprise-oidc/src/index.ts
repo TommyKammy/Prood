@@ -29,6 +29,7 @@ import {
   resolveEnterpriseOidcConfigFromEnv,
   type EnterpriseBreakGlassConfig,
   type EnterpriseOidcConfig,
+  type OidcTokenEndpointAuthMethod,
 } from "./config.js";
 
 export {
@@ -36,13 +37,19 @@ export {
   resolveEnterpriseOidcConfigFromEnv,
   type EnterpriseBreakGlassConfig,
   type EnterpriseOidcConfig,
+  type OidcTokenEndpointAuthMethod,
 };
 
 const JWKS_CACHE_TTL_MS = 60_000;
+const JWKS_FORCED_REFRESH_COOLDOWN_MS = 10_000;
 const DISCOVERY_CACHE_TTL_MS = 300_000;
 const OIDC_TX_TTL_SECONDS = 300;
 const MAX_CONSUMED_TX_IDS = 4096;
 const MAX_REVOKED_SIDS = 4096;
+const BREAK_GLASS_WINDOW_MS = 60_000;
+const BREAK_GLASS_MAX_PER_EMAIL = 5;
+const BREAK_GLASS_MAX_PER_SOURCE = 20;
+const BREAK_GLASS_MAX_BUCKETS = 4096;
 const OIDC_TX_COOKIE_NAME = "prood_oidc_tx";
 const ENT_SESSION_COOKIE_NAME = "prood_ent_session";
 
@@ -64,6 +71,7 @@ export interface OidcDiscoveryMetadata {
   jwks_uri: string;
   userinfo_endpoint?: string;
   scopes_supported?: string[];
+  token_endpoint_auth_methods_supported?: string[];
   response_types_supported?: string[];
   grant_types_supported?: string[];
   code_challenge_methods_supported?: string[];
@@ -243,6 +251,89 @@ function trackBoundedSet(set: Set<string>, value: string, maxSize: number): void
   set.add(value);
 }
 
+function encodeBasicAuthHeader(clientId: string, clientSecret: string): string {
+  const credentials = `${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`;
+  const bytes = new TextEncoder().encode(credentials);
+  let binary = "";
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return `Basic ${btoa(binary)}`;
+}
+
+function resolveTokenAuthMethod(
+  config: EnterpriseOidcConfig,
+  discovery: OidcDiscoveryMetadata,
+): OidcTokenEndpointAuthMethod {
+  if (config.tokenEndpointAuthMethod) {
+    return config.tokenEndpointAuthMethod;
+  }
+  if (!config.clientSecret) {
+    return "none";
+  }
+  const supported = Array.isArray(discovery.token_endpoint_auth_methods_supported)
+    ? discovery.token_endpoint_auth_methods_supported.filter(
+        (m): m is string => typeof m === "string",
+      )
+    : [];
+  if (supported.length > 0) {
+    if (
+      supported.includes("client_secret_basic") &&
+      !supported.includes("client_secret_post")
+    ) {
+      return "client_secret_basic";
+    }
+    if (supported.includes("client_secret_post")) {
+      return "client_secret_post";
+    }
+    if (supported.includes("client_secret_basic")) {
+      return "client_secret_basic";
+    }
+  }
+  return "client_secret_post";
+}
+
+function consumeRateBudget(
+  buckets: Map<string, { count: number; resetAtMs: number }>,
+  key: string,
+  limit: number,
+  windowMs: number,
+  nowMs: number,
+): { allowed: true } | { allowed: false; retryAfterSeconds: number } {
+  const existing = buckets.get(key);
+  if (!existing || nowMs >= existing.resetAtMs) {
+    if (existing) {
+      buckets.delete(key);
+    }
+    if (buckets.size >= BREAK_GLASS_MAX_BUCKETS) {
+      for (const [entryKey, entryVal] of buckets) {
+        if (nowMs >= entryVal.resetAtMs) {
+          buckets.delete(entryKey);
+        }
+      }
+      if (buckets.size >= BREAK_GLASS_MAX_BUCKETS) {
+        const oldestKey = buckets.keys().next().value;
+        if (oldestKey !== undefined) {
+          buckets.delete(oldestKey);
+        }
+      }
+    }
+    buckets.set(key, { count: 1, resetAtMs: nowMs + windowMs });
+    return { allowed: true };
+  }
+  if (existing.count >= limit) {
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(
+        1,
+        Math.ceil((existing.resetAtMs - nowMs) / 1000),
+      ),
+    };
+  }
+  existing.count += 1;
+  return { allowed: true };
+}
+
 function matchesAcrAmr(
   payload: Record<string, unknown>,
   requiredAcr: readonly string[],
@@ -287,6 +378,14 @@ export function createEnterpriseOidcAdapter(
 
   const consumedTxIds = new Set<string>();
   const revokedSessionIds = new Set<string>();
+  const breakGlassSourceBuckets = new Map<
+    string,
+    { count: number; resetAtMs: number }
+  >();
+  const breakGlassEmailBuckets = new Map<
+    string,
+    { count: number; resetAtMs: number }
+  >();
 
   let cachedDiscovery: { data: OidcDiscoveryMetadata; fetchedAtMs: number } | null =
     null;
@@ -294,6 +393,9 @@ export function createEnterpriseOidcAdapter(
     verifySet: ReturnType<typeof createLocalJWKSet>;
     fetchedAtMs: number;
   } | null = null;
+  let inFlightJwksRefresh: Promise<ReturnType<typeof createLocalJWKSet>> | null =
+    null;
+  let lastForcedJwksRefreshMs = Number.NEGATIVE_INFINITY;
 
   const txKeyPromise = deriveHmacKey(secret, "prood-oidc-tx");
   const sessionKeyPromise = deriveHmacKey(secret, "prood-ent-session");
@@ -398,20 +500,43 @@ export function createEnterpriseOidcAdapter(
     ) {
       return cachedJwks.verifySet;
     }
-    const meta = await getDiscoveryMetadata(forceRefresh);
-    const jwksRes = await fetchFn(meta.jwks_uri, {
-      headers: { accept: "application/json" },
+    if (inFlightJwksRefresh) {
+      return inFlightJwksRefresh;
+    }
+    if (
+      forceRefresh &&
+      cachedJwks &&
+      nowMs - lastForcedJwksRefreshMs < JWKS_FORCED_REFRESH_COOLDOWN_MS
+    ) {
+      return cachedJwks.verifySet;
+    }
+    if (forceRefresh) {
+      lastForcedJwksRefreshMs = nowMs;
+    }
+
+    const refreshPromise = (async () => {
+      const meta = await getDiscoveryMetadata(forceRefresh);
+      const jwksRes = await fetchFn(meta.jwks_uri, {
+        headers: { accept: "application/json" },
+      });
+      if (!jwksRes.ok) {
+        throw new Error(`OIDC JWKS fetch failed with status ${jwksRes.status}`);
+      }
+      const jwks = (await jwksRes.json()) as JSONWebKeySet;
+      if (!jwks || !Array.isArray(jwks.keys)) {
+        throw new Error("Invalid OIDC JWKS payload");
+      }
+      const verifySet = createLocalJWKSet(jwks);
+      cachedJwks = { verifySet, fetchedAtMs: clock.now().getTime() };
+      return verifySet;
+    })().finally(() => {
+      if (inFlightJwksRefresh === refreshPromise) {
+        inFlightJwksRefresh = null;
+      }
     });
-    if (!jwksRes.ok) {
-      throw new Error(`OIDC JWKS fetch failed with status ${jwksRes.status}`);
-    }
-    const jwks = (await jwksRes.json()) as JSONWebKeySet;
-    if (!jwks || !Array.isArray(jwks.keys)) {
-      throw new Error("Invalid OIDC JWKS payload");
-    }
-    const verifySet = createLocalJWKSet(jwks);
-    cachedJwks = { verifySet, fetchedAtMs: nowMs };
-    return verifySet;
+
+    inFlightJwksRefresh = refreshPromise;
+    return refreshPromise;
   }
 
   async function verifyExternalJwt(
@@ -508,7 +633,9 @@ export function createEnterpriseOidcAdapter(
     const url = new URL(request.url);
     const path = url.pathname;
     const returnTo = sanitizeReturnTo(
-      url.searchParams.get("return_to") ?? url.searchParams.get("redirect"),
+      url.searchParams.get("return_to") ??
+        url.searchParams.get("returnTo") ??
+        url.searchParams.get("redirect"),
     );
     let discovery: OidcDiscoveryMetadata;
     try {
@@ -662,15 +789,23 @@ export function createEnterpriseOidcAdapter(
       grant_type: "authorization_code",
       code,
       redirect_uri: callbackUrl,
-      client_id: config.clientId,
       code_verifier: codeVerifier,
     });
     const tokenHeaders: Record<string, string> = {
       "content-type": "application/x-www-form-urlencoded",
       accept: "application/json",
     };
-    if (config.clientSecret) {
-      tokenBody.set("client_secret", config.clientSecret);
+    const tokenAuthMethod = resolveTokenAuthMethod(config, discovery);
+    if (tokenAuthMethod === "client_secret_basic" && config.clientSecret) {
+      tokenHeaders.authorization = encodeBasicAuthHeader(
+        config.clientId,
+        config.clientSecret,
+      );
+    } else {
+      tokenBody.set("client_id", config.clientId);
+      if (tokenAuthMethod === "client_secret_post" && config.clientSecret) {
+        tokenBody.set("client_secret", config.clientSecret);
+      }
     }
 
     let tokenJson: Record<string, unknown>;
@@ -735,14 +870,22 @@ export function createEnterpriseOidcAdapter(
       return failWithTxClear(401, "UNAUTHORIZED", "error.unauthorized");
     }
 
-    let email = typeof idPayload.email === "string" ? idPayload.email : "";
-    let emailVerified = idPayload.email_verified === true;
+    const idEmail =
+      typeof idPayload.email === "string" && idPayload.email.trim()
+        ? normalizeEmail(idPayload.email.trim())
+        : "";
+    const idEmailVerified =
+      typeof idPayload.email_verified === "boolean"
+        ? idPayload.email_verified
+        : undefined;
+    let email = idEmail;
+    let emailVerified = idEmailVerified === true;
     let displayName =
       typeof idPayload.name === "string" ? idPayload.name.trim() : "";
 
     const rawAccessToken =
       typeof tokenJson.access_token === "string" ? tokenJson.access_token : "";
-    if ((!email || idPayload.email_verified === undefined) && discovery.userinfo_endpoint && rawAccessToken) {
+    if ((!email || idEmailVerified !== true) && discovery.userinfo_endpoint && rawAccessToken) {
       try {
         const uiRes = await fetchFn(discovery.userinfo_endpoint, {
           headers: {
@@ -756,9 +899,26 @@ export function createEnterpriseOidcAdapter(
             await recordFailure(path, "OIDC_USERINFO_SUBJECT_MISMATCH");
             return failWithTxClear(401, "UNAUTHORIZED", "error.unauthorized");
           }
-          if (!email && typeof ui.email === "string") email = ui.email;
-          if (idPayload.email_verified === undefined && typeof ui.email_verified === "boolean") {
-            emailVerified = ui.email_verified;
+          const uiEmail =
+            typeof ui.email === "string" && ui.email.trim()
+              ? normalizeEmail(ui.email.trim())
+              : "";
+          const uiEmailVerified =
+            typeof ui.email_verified === "boolean"
+              ? ui.email_verified
+              : undefined;
+          if (!email && uiEmail) {
+            email = uiEmail;
+            emailVerified = uiEmailVerified === true;
+          } else if (email && uiEmail && uiEmail !== email) {
+            await recordFailure(path, "OIDC_USERINFO_EMAIL_MISMATCH");
+            return failWithTxClear(
+              403,
+              "FORBIDDEN",
+              "error.emailVerificationRequired",
+            );
+          } else if (email && uiEmail === email && uiEmailVerified === true) {
+            emailVerified = true;
           }
           if (!displayName && typeof ui.name === "string") {
             displayName = ui.name.trim();
@@ -769,7 +929,7 @@ export function createEnterpriseOidcAdapter(
       }
     }
 
-    const normalizedEmail = email ? normalizeEmail(email) : "";
+    const normalizedEmail = email;
     if (!normalizedEmail || emailVerified !== true) {
       await recordFailure(path, "EMAIL_VERIFICATION_REQUIRED");
       return failWithTxClear(403, "FORBIDDEN", "error.emailVerificationRequired");
@@ -853,6 +1013,42 @@ export function createEnterpriseOidcAdapter(
       return jsonError(403, "FORBIDDEN", "error.breakGlassDisabled");
     }
 
+    const nowMs = clock.now().getTime();
+    const forwardedFor = request.headers.get("x-forwarded-for");
+    const realIp = request.headers.get("x-real-ip");
+    const sourceKey =
+      (forwardedFor ? forwardedFor.split(",")[0]?.trim() : "") ||
+      realIp?.trim() ||
+      "direct";
+    const sourceBudget = consumeRateBudget(
+      breakGlassSourceBuckets,
+      sourceKey,
+      BREAK_GLASS_MAX_PER_SOURCE,
+      BREAK_GLASS_WINDOW_MS,
+      nowMs,
+    );
+    if (!sourceBudget.allowed) {
+      await recordBreakGlass({
+        outcome: "denied",
+        path,
+        reasonCode: "BREAK_GLASS_RATE_LIMITED",
+      });
+      return new Response(
+        JSON.stringify({
+          contractVersion: CONTRACT_VERSION,
+          error: { code: "RATE_LIMITED", messageKey: "error.rateLimited" },
+        }),
+        {
+          status: 429,
+          headers: {
+            "content-type": "application/json",
+            "cache-control": "no-store",
+            "retry-after": String(sourceBudget.retryAfterSeconds),
+          },
+        },
+      );
+    }
+
     let body: { email?: unknown; password?: unknown } | null = null;
     try {
       const parsed = (await request.json()) as unknown;
@@ -872,6 +1068,35 @@ export function createEnterpriseOidcAdapter(
         reasonCode: "BREAK_GLASS_VALIDATION_ERROR",
       });
       return jsonError(400, "VALIDATION_ERROR", "error.validation");
+    }
+
+    const emailBudget = consumeRateBudget(
+      breakGlassEmailBuckets,
+      email,
+      BREAK_GLASS_MAX_PER_EMAIL,
+      BREAK_GLASS_WINDOW_MS,
+      nowMs,
+    );
+    if (!emailBudget.allowed) {
+      await recordBreakGlass({
+        outcome: "denied",
+        path,
+        reasonCode: "BREAK_GLASS_RATE_LIMITED",
+      });
+      return new Response(
+        JSON.stringify({
+          contractVersion: CONTRACT_VERSION,
+          error: { code: "RATE_LIMITED", messageKey: "error.rateLimited" },
+        }),
+        {
+          status: 429,
+          headers: {
+            "content-type": "application/json",
+            "cache-control": "no-store",
+            "retry-after": String(emailBudget.retryAfterSeconds),
+          },
+        },
+      );
     }
 
     if (!config.breakGlass.allowlistedEmails.includes(email)) {

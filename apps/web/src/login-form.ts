@@ -418,7 +418,7 @@ export class ProodLoginFormElement extends BaseElement {
   private renderEnterpriseLogin(feedback: HTMLElement | null): void {
     const { t } = this.i18n;
     const basePath = this.authProfile?.oidcLoginPath || "/api/auth/enterprise/login";
-    const ssoHref = `${basePath}?returnTo=${encodeURIComponent(this.resolveSafeReturnTo())}`;
+    const ssoHref = `${basePath}?return_to=${encodeURIComponent(this.resolveSafeReturnTo())}`;
 
     const ssoLink = el("a", {
       cls: "prood-btn-primary prood-btn-full",

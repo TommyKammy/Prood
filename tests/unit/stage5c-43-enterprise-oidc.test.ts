@@ -126,6 +126,7 @@ describe("Stage 5C PR 43 Enterprise OIDC config validation", () => {
         PROOD_OIDC_PROVIDER_ID: "okta-prod",
         PROOD_OIDC_SCOPES: "openid profile",
         PROOD_OIDC_MCP_SCOPES: "prood:read prood:write",
+        PROOD_OIDC_TOKEN_ENDPOINT_AUTH_METHOD: "client_secret_basic",
         PROOD_OIDC_MCP_AUDIENCE: "https://prood.example.com/mcp, api://prood",
         PROOD_OIDC_REQUIRED_ACR_VALUES: "urn:okta:loa:2fa:any",
         PROOD_OIDC_REQUIRED_AMR_VALUES: "mfa",
@@ -142,6 +143,7 @@ describe("Stage 5C PR 43 Enterprise OIDC config validation", () => {
     expect(cfg.clientSecret).toBe("super-secret");
     expect(cfg.scopes).toEqual(["openid", "profile"]);
     expect(cfg.mcpScopes).toEqual(["prood:read", "prood:write"]);
+    expect(cfg.tokenEndpointAuthMethod).toBe("client_secret_basic");
     expect(cfg.mcpAudiences).toEqual([
       "https://prood.example.com/mcp",
       "api://prood",
@@ -371,7 +373,7 @@ describe("@prood/web ProodLoginFormElement Enterprise profile", () => {
     );
     expect(ssoLink).not.toBeNull();
     expect(ssoLink?.getAttribute("href")).toBe(
-      "/api/auth/enterprise/login?returnTo=%2Fprojects%2F123%3Fview%3Dboard",
+      "/api/auth/enterprise/login?return_to=%2Fprojects%2F123%3Fview%3Dboard",
     );
     expect(doc.querySelector("[data-auth-mode-tab]")).toBeNull();
     expect(doc.querySelector("[data-break-glass-form]")).toBeNull();

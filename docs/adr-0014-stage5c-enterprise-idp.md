@@ -77,6 +77,7 @@
 | `PROOD_OIDC_ISSUER` | Enterprise 時必須 | 外部 IdP Issuer URL（本番 `https://` 必須） |
 | `PROOD_OIDC_CLIENT_ID` | Enterprise 時必須 | OIDC クライアント ID |
 | `PROOD_OIDC_CLIENT_SECRET` | 任意 | Confidential クライアント用シークレット |
+| `PROOD_OIDC_TOKEN_ENDPOINT_AUTH_METHOD` | Discovery 自動判定 (`client_secret_post` / `client_secret_basic`) | Token Endpoint 認証方式（未指定時は Discovery の `token_endpoint_auth_methods_supported` に従い HTTP Basic / POST を選択） |
 | `PROOD_OIDC_PROVIDER_ID` | `oidc:<issuer>` | `auth_identities.auth_provider` 識別子（`better-auth` 禁止） |
 | `PROOD_OIDC_DISCOVERY_URL` | `<issuer>/.well-known/openid-configuration` | Discovery 上書き URL |
 | `PROOD_OIDC_SCOPES` | `openid profile email` | OIDC Web ログイン要求スコープ（`openid` 自動包含） |
