@@ -34,6 +34,7 @@ import {
   type SectionId,
   type StatusId,
   type TaskPublicId,
+  type UserId,
   type WorkspaceId,
 } from "@prood/domain";
 import type {
@@ -257,6 +258,43 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           payload: {
             path: input.path,
             reasonCode: input.reasonCode,
+            ...(input.detail ? { detail: input.detail } : {}),
+          },
+        });
+      });
+    },
+
+    async recordBreakGlassEvent(input: {
+      outcome: "allowed" | "denied";
+      path: string;
+      reasonCode: string;
+      userId?: UserId | null;
+      detail?: string;
+    }): Promise<void> {
+      const eventOutcome =
+        input.outcome === "allowed" ? ("succeeded" as const) : ("denied" as const);
+      await trackedUow.run(async (repos) => {
+        await appendOutbox(repos, {
+          workspaceId: null,
+          projectId: null,
+          eventType:
+            input.outcome === "allowed"
+              ? "auth.break_glass.succeeded"
+              : "auth.break_glass.denied",
+          action: "auth.break_glass",
+          outcome: eventOutcome,
+          actor: {
+            userId: input.userId ?? null,
+            actorType: input.userId ? "user" : "anonymous",
+            channel: "web",
+          },
+          targetType: "auth",
+          targetId: input.path,
+          reasonCode: input.reasonCode,
+          payload: {
+            path: input.path,
+            reasonCode: input.reasonCode,
+            ...(input.userId ? { userId: input.userId } : {}),
             ...(input.detail ? { detail: input.detail } : {}),
           },
         });

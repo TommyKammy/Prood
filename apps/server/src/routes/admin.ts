@@ -1,6 +1,7 @@
 import type { Hono, MiddlewareHandler } from "hono";
 import type {
   AuthPort,
+  AuthProfile,
   createWorkUseCases,
 } from "@prood/application";
 import type {
@@ -29,6 +30,7 @@ import {
   sendWorkResult,
   type AppContext,
   type AppEnv,
+  type AuthFailureRecorder,
   type IdentityUseCases,
   type createActorResolver,
 } from "../middleware.js";
@@ -37,6 +39,8 @@ export interface AdminRouteDeps {
   workUseCases: ReturnType<typeof createWorkUseCases> | null;
   identityUseCases: IdentityUseCases | null;
   auth: AuthPort;
+  authProfile?: AuthProfile;
+  recordAuthFailure?: AuthFailureRecorder;
   requireSessionWithCore: MiddlewareHandler<AppEnv>;
   resolveActorOrRespond: ReturnType<typeof createActorResolver>;
 }
@@ -52,6 +56,7 @@ export function registerAdminRoutes(
     requireSessionWithCore,
     resolveActorOrRespond,
   } = deps;
+  const authProfile: AuthProfile = deps.authProfile ?? "standalone";
 
   function noStore(c: AppContext): void {
     c.header("Cache-Control", "no-store");
@@ -73,6 +78,13 @@ export function registerAdminRoutes(
 
   app.post("/api/v1/bootstrap/admin", async (c) => {
     noStore(c);
+    if (authProfile === "enterprise") {
+      await deps.recordAuthFailure?.(
+        c.req.path,
+        "LOCAL_SIGNUP_DISABLED_IN_ENTERPRISE",
+      );
+      return c.json(errorBody("FORBIDDEN", "error.enterpriseAuthOnly"), 403);
+    }
     if (!workUseCases) {
       return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
     }
@@ -119,12 +131,26 @@ export function registerAdminRoutes(
       );
       return sendWorkResult(c, result, 201);
     }
+    if (authProfile === "enterprise") {
+      await deps.recordAuthFailure?.(
+        c.req.path,
+        "LOCAL_SIGNUP_DISABLED_IN_ENTERPRISE",
+      );
+      return c.json(errorBody("FORBIDDEN", "error.enterpriseAuthOnly"), 403);
+    }
     const result = await workUseCases.acceptInvitation(requestInput, auth);
     return sendWorkResult(c, result, 201);
   });
 
   app.post("/api/v1/auth/password-reset/complete", async (c) => {
     noStore(c);
+    if (authProfile === "enterprise") {
+      await deps.recordAuthFailure?.(
+        c.req.path,
+        "LOCAL_SIGNIN_DISABLED_IN_ENTERPRISE",
+      );
+      return c.json(errorBody("FORBIDDEN", "error.enterpriseAuthOnly"), 403);
+    }
     if (!workUseCases) {
       return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
     }

@@ -4,6 +4,7 @@ import {
   createWorkflowApprovalUseCases,
   createWorkUseCases,
   isEmailVerificationRequiredError,
+  isIdentityConflictError,
   isUserDisabledError,
   type TelemetrySpanHandle,
   type WorkUseCaseResult,
@@ -754,6 +755,9 @@ export function createProodMcpToolRegistry(
       if (isEmailVerificationRequiredError(error)) {
         throwMcpToolError(403, "FORBIDDEN", "error.emailVerificationRequired");
       }
+      if (isIdentityConflictError(error)) {
+        throwMcpToolError(403, "FORBIDDEN", "error.identityConflict");
+      }
       throw error;
     }
   }
@@ -826,6 +830,9 @@ export function createProodMcpToolRegistry(
         }
         if (isEmailVerificationRequiredError(error)) {
           throwMcpToolError(403, "FORBIDDEN", "error.emailVerificationRequired");
+        }
+        if (isIdentityConflictError(error)) {
+          throwMcpToolError(403, "FORBIDDEN", "error.identityConflict");
         }
         throw error;
       }

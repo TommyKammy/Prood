@@ -814,8 +814,11 @@ export function checkBoundaries(rootDir = DEFAULT_ROOT_DIR, options = {}) {
     "PROOD_LLM_API_KEY",
     "nodemailer",
     "@prood/integration-email",
+    "@prood/integration-enterprise-oidc",
     "@prood/integration-llm",
     "@prood/integration-storage",
+    "PROOD_OIDC_CLIENT_SECRET",
+    "PROOD_ENTERPRISE_BREAK_GLASS",
   ];
   const allWebDistJsPaths = new Set([
     ...shellBundlePaths,

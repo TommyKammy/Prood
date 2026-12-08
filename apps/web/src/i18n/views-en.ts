@@ -1284,6 +1284,22 @@ export const viewsEnMessages = {
   "settings.ooo.status.scheduled": "Scheduled",
   "settings.ooo.status.active": "Out of Office",
   "settings.ooo.status.expired": "Ended",
+  "error.identityConflict":
+    "This email is already linked to a different identity provider.",
+  "error.enterpriseAuthOnly":
+    "Local email/password authentication is disabled in enterprise mode. Sign in with your organization's identity provider.",
+  "error.enterpriseOAuthDisabled":
+    "Local OAuth authorization server endpoints are disabled in enterprise mode.",
+  "error.breakGlassDisabled":
+    "Emergency break-glass administrator login is disabled.",
+  "auth.enterprise.title": "Sign in with SSO",
+  "auth.enterprise.subtitle":
+    "Use your organization's identity provider to access Prood.",
+  "auth.enterprise.ssoButton": "Continue with Identity Provider",
+  "auth.enterprise.breakGlassToggle": "Emergency administrator break-glass login",
+  "auth.enterprise.breakGlassHint":
+    "Restricted to allowlisted instance administrators during IdP outages. All attempts are audited.",
+  "auth.enterprise.breakGlassButton": "Sign in with Break-Glass",
 } as const;
 
 export type ViewMessageKey = keyof typeof viewsEnMessages;

@@ -13,6 +13,16 @@ import type {
   UserRecord,
 } from "./persistence.js";
 
+export type AuthProfile = "standalone" | "enterprise";
+
+export interface AuthProfileInfo {
+  contractVersion: number;
+  profile: AuthProfile;
+  localPasswordLoginEnabled: boolean;
+  oidcLoginPath: string | null;
+  breakGlassEnabled: boolean;
+}
+
 export interface AuthSessionInfo {
   sessionId: string;
   authProvider: string;
@@ -21,6 +31,7 @@ export interface AuthSessionInfo {
   emailVerified?: boolean;
   name: string;
   expiresAt: string;
+  isBreakGlass?: boolean;
 }
 
 /**
@@ -66,6 +77,32 @@ export function isEmailVerificationRequiredError(
     (typeof error === "object" &&
       error !== null &&
       (error as { code?: unknown }).code === "EMAIL_VERIFICATION_REQUIRED")
+  );
+}
+
+/**
+ * Thrown when an external IdP identity attempts to claim a pre-existing Prood
+ * user account that is already bound to a different auth identity / provider.
+ */
+export class IdentityConflictError extends Error {
+  readonly code = "IDENTITY_CONFLICT" as const;
+
+  constructor(email: string, authProvider: string) {
+    super(
+      `Account for ${email} is already bound to a different identity than ${authProvider}`,
+    );
+    this.name = "IdentityConflictError";
+  }
+}
+
+export function isIdentityConflictError(
+  error: unknown,
+): error is IdentityConflictError {
+  return (
+    error instanceof IdentityConflictError ||
+    (typeof error === "object" &&
+      error !== null &&
+      (error as { code?: unknown }).code === "IDENTITY_CONFLICT")
   );
 }
 
@@ -139,23 +176,56 @@ export function createIdentityUseCases(deps: IdentityUseCaseDeps) {
           let user = await repos.users.findByEmail(email);
           const nowIso = deps.clock.now().toISOString();
 
+          let shouldLinkIdentity = true;
           if (user) {
+            // Serialize identity claiming against the user row on databases like
+            // PostgreSQL (READ COMMITTED) before reading auth_identities.
+            if (typeof repos.users.findByIdForUpdate === "function") {
+              const lockedUser = await repos.users.findByIdForUpdate(user.id);
+              if (lockedUser) {
+                user = lockedUser;
+              }
+            }
             if (user.disabledAt != null) {
               throw new UserDisabledError(user.id);
             }
-            if (session.emailVerified !== true) {
-              // Under READ COMMITTED, a concurrent request for this exact identity
-              // may have committed both users + auth_identities after our first lookup.
-              const linkedIdentity = await repos.users.findByAuthIdentity(
-                session.authProvider,
-                session.authSubject,
-              );
-              if (linkedIdentity) {
-                return linkedIdentity;
+            // Under READ COMMITTED, a concurrent request for this exact identity
+            // may have committed both users + auth_identities before we acquired the lock.
+            const linkedIdentity = await repos.users.findByAuthIdentity(
+              session.authProvider,
+              session.authSubject,
+            );
+            if (linkedIdentity) {
+              if (linkedIdentity.disabledAt != null) {
+                throw new UserDisabledError(linkedIdentity.id);
               }
+              return linkedIdentity;
+            }
+            if (session.emailVerified !== true) {
               throw new EmailVerificationRequiredError(email);
             }
+            const existingIdentities =
+              typeof repos.users.listAuthIdentitiesForUser === "function"
+                ? await repos.users.listAuthIdentitiesForUser(user.id)
+                : [];
+            const alreadyLinkedThis = existingIdentities.some(
+              (id) =>
+                id.authProvider === session.authProvider &&
+                id.authSubject === session.authSubject,
+            );
+            if (existingIdentities.length > 0 && !alreadyLinkedThis) {
+              throw new IdentityConflictError(email, session.authProvider);
+            }
+            if (alreadyLinkedThis) {
+              shouldLinkIdentity = false;
+            }
           } else {
+            if (
+              session.authProvider !== "better-auth" &&
+              session.emailVerified !== true
+            ) {
+              throw new EmailVerificationRequiredError(email);
+            }
             const displayName = session.name.trim() || email;
             user = await repos.users.create({
               id: deps.idGenerator.next("usr"),
@@ -165,12 +235,14 @@ export function createIdentityUseCases(deps: IdentityUseCaseDeps) {
             });
           }
 
-          await repos.users.linkAuthIdentity({
-            authProvider: session.authProvider,
-            authSubject: session.authSubject,
-            userId: user.id,
-            createdAt: nowIso,
-          });
+          if (shouldLinkIdentity) {
+            await repos.users.linkAuthIdentity({
+              authProvider: session.authProvider,
+              authSubject: session.authSubject,
+              userId: user.id,
+              createdAt: nowIso,
+            });
+          }
 
           return user;
         });

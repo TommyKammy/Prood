@@ -27,6 +27,7 @@
     "@prood/integration-better-auth": "workspace:*",
     "@prood/integration-draflow": "workspace:*",
     "@prood/integration-email": "workspace:*",
+    "@prood/integration-enterprise-oidc": "workspace:*",
     "@prood/integration-mcp-sdk": "workspace:*",
     "@prood/integration-llm": "workspace:*",
     "@prood/integration-otel": "workspace:*",

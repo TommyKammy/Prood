@@ -938,6 +938,111 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       return result;
     },
 
+    async createExternalInitialAdmin(input: {
+      email: string;
+      displayName: string;
+      authProvider?: string;
+      authSubject?: string;
+    }): Promise<WorkUseCaseResult<BootstrapAdminResponse>> {
+      if (!isPlainObject(input)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const email = normalizeValidEmail(input.email);
+      const displayName = normalizeName(input.displayName);
+      if (!email || !displayName) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const authProvider =
+        typeof input.authProvider === "string" ? input.authProvider.trim() : "";
+      const rawAuthSubject =
+        typeof input.authSubject === "string" ? input.authSubject : "";
+      if (
+        rawAuthSubject.length > 0 &&
+        (rawAuthSubject.trim().length === 0 ||
+          rawAuthSubject.length > 255 ||
+          /[\u0000-\u001f\u007f]/.test(rawAuthSubject))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const authSubject = rawAuthSubject;
+      if (Boolean(authProvider) !== Boolean(authSubject)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      if (authProvider === "better-auth") {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const nowIso = deps.clock.now().toISOString();
+
+      return runWorkTx<BootstrapAdminResponse>(trackedUow, async (repos) => {
+        await repos.instanceSettings.lockForUpdate?.();
+        const activeAdmins = await repos.users.countActiveInstanceAdmins();
+        if (activeAdmins > 0) {
+          return fail<BootstrapAdminResponse>(
+            409,
+            "CONFLICT",
+            "error.bootstrapAlreadyInitialized",
+          );
+        }
+        const existingUser = await repos.users.findByEmail(email);
+        if (existingUser) {
+          return fail<BootstrapAdminResponse>(
+            409,
+            "CONFLICT",
+            "error.userExists",
+          );
+        }
+        if (authProvider && authSubject) {
+          const existingIdentity = await repos.users.findByAuthIdentity(
+            authProvider,
+            authSubject,
+          );
+          if (existingIdentity) {
+            return fail<BootstrapAdminResponse>(
+              409,
+              "CONFLICT",
+              "error.userExists",
+            );
+          }
+        }
+        const user = await repos.users.create({
+          id: deps.idGenerator.next("usr"),
+          email,
+          displayName,
+          isInstanceAdmin: true,
+          createdAt: nowIso,
+        });
+        if (authProvider && authSubject) {
+          await repos.users.linkAuthIdentity({
+            authProvider,
+            authSubject,
+            userId: user.id,
+            createdAt: nowIso,
+          });
+        }
+        await appendOutbox(repos, {
+          workspaceId: null,
+          projectId: null,
+          eventType: "admin.created",
+          action: "admin.create",
+          outcome: "succeeded",
+          actor: actorForUser(user),
+          targetType: "user",
+          targetId: user.id,
+          reasonCode: null,
+          payload: {
+            userId: user.id,
+            isInstanceAdmin: true,
+            externalProvisioned: true,
+            ...(authProvider ? { authProvider } : {}),
+          },
+        });
+        return ok<BootstrapAdminResponse>({
+          contractVersion: CONTRACT_VERSION,
+          user: toAuthUserSummary(user),
+        });
+      });
+    },
+
     async getInstanceSignupPolicy(
       actor: AuditActorContext,
     ): Promise<WorkUseCaseResult<InstanceSignupPolicyResponse>> {

@@ -15,6 +15,9 @@
   - `GET /.well-known/oauth-authorization-server` (RFC 8414)
 - **Dynamic Client Registration**: Enabled (`allowDynamicClientRegistration: true`, `allowUnauthenticatedClientRegistration: true`, PKCE `S256` enforced by Better Auth).
 - **Scopes**: `openid`, `profile`, `email`, `prood:read`, `prood:write` (`whoami` requires `prood:read`).
+- **Enterprise Profile (`PROOD_AUTH_PROFILE=enterprise`, Stage 5C `5C-02` / `ADR-0014`)**:
+  - Prood operates strictly as an external **OAuth 2.1 Resource Server**: `GET /.well-known/oauth-protected-resource` publishes `authorization_servers: [PROOD_OIDC_ISSUER]`, while local `/.well-known/oauth-authorization-server*`, `/api/auth/jwks`, and `/api/auth/oauth2/*` (DCR) are disabled.
+  - `/mcp` validates external JWTs against the IdP's Discovery/JWKS (auto-refreshing on `kid` rotation) enforcing asymmetric algorithms, `iss`, `aud` (`PROOD_OIDC_MCP_AUDIENCE` / `mcpResource`), `resource`, `exp`, optional `acr`/`amr` MFA policy, `scope`/`scp` claims, `email_verified === true`, cross-IdP collision rejection, and DB `users.disabled_at` / `tokens_valid_after`.
 
 ## 3. Token Verification & Security Guarantees
 - Every request to `/mcp` validates the `Origin` header (when `trustedOrigins` is configured and `Origin` is present) and verifies `Authorization: Bearer <jwt>` against cached Better Auth JWKS (`createLocalJWKSet`, refreshed on key miss / TTL) with strict `issuer`, `audience` inclusion (`mcpResource`), `typ: "at+jwt"`, and required `exp`/`sub` claims.

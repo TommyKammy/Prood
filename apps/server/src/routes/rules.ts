@@ -1,6 +1,7 @@
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import {
   isEmailVerificationRequiredError,
+  isIdentityConflictError,
   isUserDisabledError,
   type createRulePublicationUseCases,
   type RulePublishRefusal,
@@ -265,6 +266,13 @@ export function registerRulePublicationRoutes(
           await recordAuthFailure(c.req.path, "EMAIL_VERIFICATION_REQUIRED");
           return c.json(
             errorBody("FORBIDDEN", "error.emailVerificationRequired"),
+            403,
+          );
+        }
+        if (isIdentityConflictError(error)) {
+          await recordAuthFailure(c.req.path, "IDENTITY_CONFLICT");
+          return c.json(
+            errorBody("FORBIDDEN", "error.identityConflict"),
             403,
           );
         }
