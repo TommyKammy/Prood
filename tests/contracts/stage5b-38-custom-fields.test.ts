@@ -1169,46 +1169,50 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
         "/api/v1/workspaces",
         { method: "POST", body: { name: "PG Lock WS", slug: `pglock-${Date.now()}` } },
       );
+      expect(ws.status).toBe(201);
       const prj = await reqJson<ProjectResponse>(
         h.app,
         admin.jar,
         `/api/v1/workspaces/${ws.data.workspace.id}/projects`,
         { method: "POST", body: { name: "PG Lock Project", visibility: "workspace" } },
       );
+      expect(prj.status).toBe(201);
       const projectId = prj.data.project.id;
 
-      const createdField = (
-        await reqJson<CustomFieldDefinitionResponse>(
-          h.app,
-          admin.jar,
-          `/api/v1/projects/${projectId}/custom-fields`,
-          {
-            method: "POST",
-            body: {
-              name: "Tier",
-              fieldType: "single_select",
-              options: [
-                { label: "Keep", color: "green" },
-                { label: "RemoveMe", color: "rose" },
-              ],
-            },
+      const createdFieldRes = await reqJson<CustomFieldDefinitionResponse>(
+        h.app,
+        admin.jar,
+        `/api/v1/projects/${projectId}/custom-fields`,
+        {
+          method: "POST",
+          body: {
+            name: "Tier",
+            fieldType: "single_select",
+            options: [
+              { label: "Keep", color: "green" },
+              { label: "RemoveMe", color: "red" },
+            ],
           },
-        )
-      ).data.field;
+        },
+      );
+      expect(createdFieldRes.status).toBe(201);
+      const createdField = createdFieldRes.data.field;
       const optKeep = createdField.options.find((o) => o.label === "Keep")!;
       const optRemove = createdField.options.find((o) => o.label === "RemoveMe")!;
+      expect(optKeep).toBeTruthy();
+      expect(optRemove).toBeTruthy();
 
       const tasks = await Promise.all(
-        [1, 2, 3, 4].map(async (idx) =>
-          (
-            await reqJson<TaskResponse>(
-              h.app,
-              admin.jar,
-              `/api/v1/projects/${projectId}/tasks`,
-              { method: "POST", body: { title: `Race Task ${idx}` } },
-            )
-          ).data.task,
-        ),
+        [1, 2, 3, 4].map(async (idx) => {
+          const r = await reqJson<TaskResponse>(
+            h.app,
+            admin.jar,
+            `/api/v1/projects/${projectId}/tasks`,
+            { method: "POST", body: { title: `Race Task ${idx}` } },
+          );
+          expect(r.status).toBe(201);
+          return r.data.task;
+        }),
       );
 
       // Concurrently remove optRemove while 4 writers attempt to assign optRemove
