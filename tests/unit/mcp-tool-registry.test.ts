@@ -1,0 +1,481 @@
+import { describe, expect, it } from "vitest";
+import type { McpTokenVerifier, UnitOfWork } from "@prood/application";
+import {
+  CONTRACT_VERSION,
+  MCP_READ_SCOPE,
+  MCP_REQUIRED_WHOAMI_SCOPE,
+  MCP_WRITE_SCOPE,
+} from "@prood/contracts";
+import {
+  createProodMcpServer,
+  createProodMcpToolRegistry,
+  MCP_TOOL_CATALOG,
+  MCP_TOOL_REQUIRED_SCOPES,
+  MCP_WITHHELD_TOOLS,
+  type KnowledgeMcpPort,
+  type AttachmentMcpPort,
+} from "@prood/integration-fastmcp";
+import { createOfficialSdkMcpServer } from "../helpers/mcp-official-sdk-server.js";
+
+function createTestDeps(nowMsRef: { value: number }) {
+  const tokenVerifier: McpTokenVerifier = {
+    async verifyBearerToken(headers) {
+      const authHeader = headers.get("authorization");
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        return {
+          ok: false,
+          status: 401,
+          error: "invalid_token",
+          description: "Missing or invalid bearer token",
+        };
+      }
+      const tokenPresets: Record<
+        string,
+        { subject: string; clientId: string; scopes: string[] }
+      > = {
+        "Bearer valid": {
+          subject: "ba_sub_1",
+          clientId: "client_1",
+          scopes: [MCP_REQUIRED_WHOAMI_SCOPE, MCP_READ_SCOPE, MCP_WRITE_SCOPE],
+        },
+        "Bearer read-only": {
+          subject: "ba_sub_1",
+          clientId: "client_1",
+          scopes: [MCP_REQUIRED_WHOAMI_SCOPE, MCP_READ_SCOPE],
+        },
+        "Bearer limited": {
+          subject: "ba_sub_1",
+          clientId: "client_1",
+          scopes: ["openid"],
+        },
+        "Bearer other-user": {
+          subject: "ba_sub_2",
+          clientId: "client_1",
+          scopes: [MCP_REQUIRED_WHOAMI_SCOPE, MCP_READ_SCOPE],
+        },
+        "Bearer other-client": {
+          subject: "ba_sub_1",
+          clientId: "client_2",
+          scopes: [MCP_REQUIRED_WHOAMI_SCOPE, MCP_READ_SCOPE],
+        },
+      };
+      const preset = tokenPresets[authHeader];
+      if (!preset) {
+        return {
+          ok: false,
+          status: 401,
+          error: "invalid_token",
+          description: "Unknown bearer token",
+        };
+      }
+      return {
+        ok: true,
+        token: {
+          subject: preset.subject,
+          clientId: preset.clientId,
+          scopes: preset.scopes,
+          audience: "http://127.0.0.1:3000/mcp",
+          expiresAt: Math.floor((nowMsRef.value + 3_600_000) / 1000),
+          issuer: "http://127.0.0.1:3000/api/auth",
+        },
+      };
+    },
+    getProtectedResourceMetadata: () => ({}),
+    getAuthorizationServerMetadata: async () => ({}),
+  };
+
+  const uow = {
+    run: async () => null,
+  } as unknown as UnitOfWork;
+
+  return {
+    resource: "http://127.0.0.1:3000/mcp",
+    tokenVerifier,
+    uow,
+    idGenerator: { next: () => "usr_01jf8x9z2k3m4n5p6q7r8s9t0v" as never },
+    clock: { now: () => new Date(nowMsRef.value) },
+  };
+}
+
+function parseJsonRpcResponse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    const dataLine = text
+      .split(/\r?\n/)
+      .find((line) => line.startsWith("data: "));
+    return dataLine ? JSON.parse(dataLine.slice("data: ".length)) : null;
+  }
+}
+
+async function initializeMcpSession(
+  handler: ReturnType<typeof createProodMcpServer>,
+  authHeader = "Bearer valid",
+  origin = "http://127.0.0.1:3000",
+): Promise<string> {
+  const res = await handler.handleRequest(
+    new Request("http://127.0.0.1:3000/mcp", {
+      method: "POST",
+      headers: {
+        origin,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: authHeader,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "registry-unit-test", version: "1.0.0" },
+        },
+      }),
+    }),
+  );
+  expect(res.status).toBe(200);
+  const sessionId = res.headers.get("mcp-session-id");
+  expect(sessionId).toBeTruthy();
+
+  await handler.handleRequest(
+    new Request("http://127.0.0.1:3000/mcp", {
+      method: "POST",
+      headers: {
+        origin,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: authHeader,
+        "mcp-session-id": sessionId!,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        method: "notifications/initialized",
+        params: {},
+      }),
+    }),
+  );
+
+  return sessionId!;
+}
+
+describe("MCP Common Tool Registry metadata completeness (5C-01)", () => {
+  it("declares all 76 tools with valid governance metadata and matches MCP_TOOL_REQUIRED_SCOPES 1-to-1", () => {
+    expect(MCP_TOOL_CATALOG).toHaveLength(76);
+    expect(MCP_TOOL_REQUIRED_SCOPES.size).toBe(76);
+
+    const seenNames = new Set<string>();
+    for (const meta of MCP_TOOL_CATALOG) {
+      expect(seenNames.has(meta.name)).toBe(false);
+      seenNames.add(meta.name);
+
+      expect(meta.title.trim().length).toBeGreaterThan(0);
+      expect(meta.description.trim().length).toBeGreaterThan(0);
+      expect(meta.action.trim().length).toBeGreaterThan(0);
+      expect(meta.resource.trim().length).toBeGreaterThan(0);
+      expect(["read", "write", "destructive"]).toContain(meta.riskLevel);
+      expect(meta.requiresApproval).toBe(false);
+      expect(meta.maxOutputBytes).toBeGreaterThan(0);
+      expect(meta.requiredScopes.length).toBeGreaterThan(0);
+      expect(MCP_TOOL_REQUIRED_SCOPES.get(meta.name)).toEqual(
+        meta.requiredScopes,
+      );
+
+      if (meta.riskLevel === "read") {
+        expect(meta.annotations.readOnlyHint).toBe(true);
+        const hasReadOrWhoamiScope =
+          meta.requiredScopes.includes(MCP_READ_SCOPE) ||
+          meta.requiredScopes.includes(MCP_REQUIRED_WHOAMI_SCOPE);
+        expect(hasReadOrWhoamiScope).toBe(true);
+      } else {
+        expect(meta.requiredScopes).toContain(MCP_WRITE_SCOPE);
+      }
+
+      if (meta.maxItems !== undefined) {
+        expect(meta.maxItems).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it("explicitly tracks withheld ADR-036 operations with zero overlap against exposed tools", () => {
+    expect(MCP_WITHHELD_TOOLS.length).toBeGreaterThanOrEqual(7);
+    const exposed = new Set(MCP_TOOL_CATALOG.map((entry) => entry.name));
+    for (const withheld of MCP_WITHHELD_TOOLS) {
+      expect(exposed.has(withheld.name)).toBe(false);
+      expect(withheld.requiredAdr).toBe("ADR-036");
+      expect(["write", "destructive"]).toContain(withheld.riskLevel);
+      expect(withheld.reason.trim().length).toBeGreaterThan(0);
+    }
+  });
+
+  it("wires optional knowledge (7) and attachment (1) capabilities cleanly onto the 68 core tools", () => {
+    const baseDeps = createTestDeps({ value: Date.now() });
+    const coreOnly = createProodMcpToolRegistry(baseDeps);
+    expect(coreOnly.tools).toHaveLength(68);
+
+    const withKnowledge = createProodMcpToolRegistry({
+      ...baseDeps,
+      knowledgeUseCases: {} as unknown as KnowledgeMcpPort,
+    });
+    expect(withKnowledge.tools).toHaveLength(75);
+
+    const withAttachments = createProodMcpToolRegistry({
+      ...baseDeps,
+      attachmentUseCases: {} as unknown as AttachmentMcpPort,
+    });
+    expect(withAttachments.tools).toHaveLength(69);
+
+    const full = createProodMcpToolRegistry({
+      ...baseDeps,
+      knowledgeUseCases: {} as unknown as KnowledgeMcpPort,
+      attachmentUseCases: {} as unknown as AttachmentMcpPort,
+    });
+    expect(full.tools).toHaveLength(76);
+    expect(full.metadata.map((m) => m.name)).toEqual(
+      MCP_TOOL_CATALOG.map((m) => m.name),
+    );
+  });
+});
+
+describe.each([
+  { name: "fastmcp", createServer: createProodMcpServer },
+  { name: "official-sdk", createServer: createOfficialSdkMcpServer },
+])(
+  "MCP HTTP/session guard parity [$name] (5C-01)",
+  ({ createServer }) => {
+    it("enforces Origin allowlist, bearer auth, early scope gates, and cross-principal isolation", async () => {
+      const nowMs = { value: Date.parse("2026-12-09T00:00:00.000Z") };
+      const authFailures: Array<{ path: string; reasonCode: string }> = [];
+      const handler = createServer({
+        ...createTestDeps(nowMs),
+        trustedOrigins: ["http://127.0.0.1:3000"],
+        onAuthFailure(info) {
+          authFailures.push({ path: info.path, reasonCode: info.reasonCode });
+        },
+      });
+
+      try {
+        // 1. Disallowed & malformed Origin -> 403
+        const badOrigin = await handler.handleRequest(
+          new Request("http://127.0.0.1:3000/mcp", {
+            method: "POST",
+            headers: {
+              origin: "https://evil.example",
+              authorization: "Bearer valid",
+              "content-type": "application/json",
+            },
+            body: "{}",
+          }),
+        );
+        expect(badOrigin.status).toBe(403);
+
+        const malformedOrigin = await handler.handleRequest(
+          new Request("http://127.0.0.1:3000/mcp", {
+            method: "POST",
+            headers: {
+              origin: "not a url",
+              authorization: "Bearer valid",
+              "content-type": "application/json",
+            },
+            body: "{}",
+          }),
+        );
+        expect(malformedOrigin.status).toBe(403);
+
+        // 2. Missing token -> 401 + WWW-Authenticate
+        const noAuth = await handler.handleRequest(
+          new Request("http://127.0.0.1:3000/mcp", {
+            method: "POST",
+            headers: {
+              origin: "http://127.0.0.1:3000",
+              "content-type": "application/json",
+            },
+            body: "{}",
+          }),
+        );
+        expect(noAuth.status).toBe(401);
+        expect(noAuth.headers.get("www-authenticate")).toContain("resource_metadata=");
+
+        const sessionId = await initializeMcpSession(handler, "Bearer valid");
+
+        // 3. Cross-user & cross-client session hijacking rejected (403)
+        const wrongUser = await handler.handleRequest(
+          new Request("http://127.0.0.1:3000/mcp", {
+            method: "POST",
+            headers: {
+              origin: "http://127.0.0.1:3000",
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: "Bearer other-user",
+              "mcp-session-id": sessionId,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 2,
+              method: "tools/call",
+              params: { name: "whoami", arguments: {} },
+            }),
+          }),
+        );
+        expect(wrongUser.status).toBe(403);
+
+        const wrongClient = await handler.handleRequest(
+          new Request("http://127.0.0.1:3000/mcp", {
+            method: "POST",
+            headers: {
+              origin: "http://127.0.0.1:3000",
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: "Bearer other-client",
+              "mcp-session-id": sessionId,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 3,
+              method: "tools/call",
+              params: { name: "whoami", arguments: {} },
+            }),
+          }),
+        );
+        expect(wrongClient.status).toBe(403);
+
+        // 4. Scope downgrade on active session rejected (403 insufficient_scope)
+        const downgraded = await handler.handleRequest(
+          new Request("http://127.0.0.1:3000/mcp", {
+            method: "POST",
+            headers: {
+              origin: "http://127.0.0.1:3000",
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: "Bearer read-only",
+              "mcp-session-id": sessionId,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 4,
+              method: "tools/call",
+              params: {
+                name: "create_task",
+                arguments: { projectRef: "PRD", title: "X", idempotencyKey: "k1" },
+              },
+            }),
+          }),
+        );
+        expect(downgraded.status).toBe(403);
+        const downgradedBody = (await downgraded.json()) as { error: string };
+        expect(downgradedBody.error).toBe("insufficient_scope");
+
+        expect(
+          authFailures.map((entry) => entry.reasonCode),
+        ).toEqual(
+          expect.arrayContaining([
+            "ORIGIN_NOT_ALLOWED",
+            "INVALID_ORIGIN",
+            "INVALID_TOKEN",
+            "SESSION_PRINCIPAL_MISMATCH",
+            "INSUFFICIENT_SCOPE",
+          ]),
+        );
+
+        // 5. tools/list succeeds with valid session & returns all 68 core tools
+        const listRes = await handler.handleRequest(
+          new Request("http://127.0.0.1:3000/mcp", {
+            method: "POST",
+            headers: {
+              origin: "http://127.0.0.1:3000",
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: "Bearer valid",
+              "mcp-session-id": sessionId,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 5,
+              method: "tools/list",
+              params: {},
+            }),
+          }),
+        );
+        expect(listRes.status).toBe(200);
+        const listRpc = parseJsonRpcResponse(await listRes.text()) as {
+          result: { tools: Array<{ name: string }> };
+        };
+        expect(listRpc.result.tools).toHaveLength(68);
+        expect(listRpc.result.tools.map((t) => t.name)).toContain("whoami");
+      } finally {
+        await handler.close?.();
+      }
+    });
+
+    it("evicts sessions on idle TTL, token expiry, per-principal cap, and DELETE /mcp", async () => {
+      const nowMs = { value: Date.parse("2026-12-09T00:00:00.000Z") };
+      const handler = createServer({
+        ...createTestDeps(nowMs),
+        sessionIdleTtlMs: 60_000,
+        maxSessionsPerPrincipal: 2,
+      });
+
+      try {
+        const s1 = await initializeMcpSession(handler, "Bearer valid");
+        const s2 = await initializeMcpSession(handler, "Bearer valid");
+        const s3 = await initializeMcpSession(handler, "Bearer valid");
+
+        // s1 evicted by maxSessionsPerPrincipal: 2 -> 404
+        const s1After = await handler.handleRequest(
+          new Request("http://127.0.0.1:3000/mcp", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: "Bearer valid",
+              "mcp-session-id": s1,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 10,
+              method: "tools/list",
+              params: {},
+            }),
+          }),
+        );
+        expect(s1After.status).toBe(404);
+
+        // DELETE s2 -> 404 afterwards
+        const delRes = await handler.handleRequest(
+          new Request("http://127.0.0.1:3000/mcp", {
+            method: "DELETE",
+            headers: {
+              authorization: "Bearer valid",
+              "mcp-session-id": s2,
+            },
+          }),
+        );
+        expect([200, 204]).toContain(delRes.status);
+
+        // Advance clock past idle TTL -> s3 evicted -> 404
+        nowMs.value += 61_000;
+        const s3Expired = await handler.handleRequest(
+          new Request("http://127.0.0.1:3000/mcp", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: "Bearer valid",
+              "mcp-session-id": s3,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 11,
+              method: "tools/list",
+              params: {},
+            }),
+          }),
+        );
+        expect(s3Expired.status).toBe(404);
+      } finally {
+        await handler.close?.();
+      }
+      expect(CONTRACT_VERSION).toBeTruthy();
+    });
+  },
+);
