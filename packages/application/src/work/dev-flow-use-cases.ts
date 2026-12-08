@@ -1580,11 +1580,33 @@ export function createDevFlowUseCases(
             }
 
             if (input.decision === "merge" && nextMergedInto) {
-              await repos.tasks.repointTriageMergedInto?.(
-                updated.id,
-                nextMergedInto,
-                nowIso,
-              );
+              const repointed =
+                (await repos.tasks.repointTriageMergedInto?.(
+                  updated.id,
+                  nextMergedInto,
+                  nowIso,
+                )) ?? [];
+              for (const item of repointed) {
+                const effProjectId = item.projectId ?? project.id;
+                await appendOutbox(repos, {
+                  workspaceId: project.workspaceId,
+                  projectId: effProjectId,
+                  eventType: "task.updated",
+                  action: "task.triage.update",
+                  outcome: "succeeded",
+                  actor,
+                  targetType: "task",
+                  targetId: item.id,
+                  reasonCode: null,
+                  payload: {
+                    taskId: item.id,
+                    taskVersion: item.version,
+                    projectId: effProjectId,
+                    source: "triage",
+                    changes: { triageMergedIntoTaskId: nextMergedInto },
+                  },
+                });
+              }
             }
 
             if (

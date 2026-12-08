@@ -1443,11 +1443,11 @@ export interface TaskRepository {
     fromTargetId: TaskPublicId,
     toTargetId: TaskPublicId,
     updatedAt: string,
-  ): Promise<void>;
+  ): Promise<Array<{ id: TaskPublicId; version: number; projectId: ProjectId | null }>>;
   clearIncomingTriageMerges?(
     targetTaskIds: readonly TaskPublicId[],
     updatedAt: string,
-  ): Promise<void>;
+  ): Promise<Array<{ id: TaskPublicId; version: number; projectId: ProjectId | null }>>;
   updateStatusForTaskIds(
     taskIds: readonly TaskPublicId[],
     statusId: StatusId | null,

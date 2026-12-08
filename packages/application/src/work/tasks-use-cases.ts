@@ -2174,7 +2174,34 @@ export function createTaskUseCases(
             targetProject.id,
             nowIso,
           );
-          await repos.tasks.clearIncomingTriageMerges?.(movedTaskIds, nowIso);
+          const clearedIncoming =
+            (await repos.tasks.clearIncomingTriageMerges?.(
+              movedTaskIds,
+              nowIso,
+            )) ?? [];
+          for (const item of clearedIncoming) {
+            const clearedProjId = item.projectId ?? sourceProject.id;
+            await appendOutbox(repos, {
+              workspaceId: existing.workspaceId,
+              projectId: clearedProjId,
+              eventType: "task.updated",
+              action: "task.update",
+              outcome: "succeeded",
+              actor,
+              targetType: "task",
+              targetId: item.id,
+              reasonCode: null,
+              payload: {
+                taskId: item.id,
+                taskVersion: item.version,
+                projectId: clearedProjId,
+                changes: {
+                  triageState: "none",
+                  triageMergedIntoTaskId: null,
+                },
+              },
+            });
+          }
           await repos.devFlow.updateTaskGithubLinksProject?.(
             movedTaskIds,
             targetProject.id,

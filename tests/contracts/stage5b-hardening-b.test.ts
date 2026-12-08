@@ -541,6 +541,25 @@ describe(`Stage 5B Hardening-5Bb Contracts (${driver})`, () => {
     ).data.task;
     expect(tCRefetched.triageMergedIntoTaskId).toBe(tB.id);
 
+    const repointOutbox = await h.db.kysely
+      .selectFrom("outbox_events")
+      .select(["event_type", "payload_json"])
+      .where("target_id", "=", tC.id)
+      .where("event_type", "=", "task.updated")
+      .execute();
+    expect(
+      repointOutbox.some((row) => {
+        const p = JSON.parse(row.payload_json) as {
+          taskVersion?: number;
+          changes?: { triageMergedIntoTaskId?: string };
+        };
+        return (
+          p.taskVersion === tCRefetched.version &&
+          p.changes?.triageMergedIntoTaskId === tB.id
+        );
+      }),
+    ).toBe(true);
+
     // Webhook referencing merged tA skips transitioning tA and follows to canonical tB
     const secret = "whsec_hardening_b_webhook_secret_1234";
     const whRes = await httpJson<ProjectGithubWebhookResponse>(
