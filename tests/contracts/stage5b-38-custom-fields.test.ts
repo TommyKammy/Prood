@@ -1007,6 +1007,67 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     expect(savedTab.status).toBe(201);
     expect(savedTab.data.tab.filters.cf).toEqual([`${reqFieldB.id}:REQ-42`]);
 
+    // Completing a recurring task preserves completion and carries active custom fields even when new required fields exist
+    const recurSetup = await reqJson(
+      h.app,
+      admin.jar,
+      `/api/v1/tasks/${mcpCreatedTask.task.id}/recurrence`,
+      {
+        method: "PUT",
+        body: {
+          frequency: "daily",
+          interval: 1,
+          endMode: "never",
+          enabled: true,
+        },
+      },
+    );
+    expect(recurSetup.status).toBe(200);
+
+    // Add a SECOND required custom field after the recurring task already existed
+    const reqFieldB2 = (
+      await reqJson<CustomFieldDefinitionResponse>(
+        h.app,
+        admin.jar,
+        `/api/v1/projects/${projectB}/custom-fields`,
+        { method: "POST", body: { name: "LaterRequired", fieldType: "text", required: true } },
+      )
+    ).data.field;
+    expect(reqFieldB2.id).toBeTruthy();
+
+    const taskBeforeComplete = await reqJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/tasks/${mcpCreatedTask.task.id}`,
+    );
+    const completedRes = await reqJson<TaskResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/tasks/${mcpCreatedTask.task.id}`,
+      {
+        method: "PATCH",
+        body: {
+          completedAt: "2026-12-08T01:00:00.000Z",
+          expectedVersion: taskBeforeComplete.data.task.version,
+        },
+      },
+    );
+    expect(completedRes.status).toBe(200);
+    expect(completedRes.data.task.completedAt).toBe("2026-12-08T01:00:00.000Z");
+    const spawnedOccurrence = completedRes.data.nextRecurringTask;
+    expect(spawnedOccurrence).toBeTruthy();
+    expect(spawnedOccurrence!.customFields?.[reqFieldB.id]).toBe("REQ-42");
+
+    const projBTasksAfter = await reqJson<TaskListResponse>(
+      h.app,
+      admin.jar,
+      `/api/v1/projects/${projectB}/tasks`,
+    );
+    expect(
+      projBTasksAfter.data.tasks.find((item) => item.id === spawnedOccurrence!.id)
+        ?.customFields?.[reqFieldB.id],
+    ).toBe("REQ-42");
+
     expect(t2.customFields?.[fNum.id]).toBe(-3.5);
     expect(denyAdminForUser.size).toBe(0);
   });

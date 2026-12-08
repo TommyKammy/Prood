@@ -1060,7 +1060,7 @@ export function createTemplateUseCases(
                 startOn,
                 dueOn,
               },
-              { didRebalance },
+              { didRebalance, skipRequiredCustomFields: true },
             );
             if (!rootRes.ok) {
               return rootRes as WorkUseCaseResult<ApplyTaskTemplateResponse>;
@@ -1084,7 +1084,7 @@ export function createTemplateUseCases(
                   taskKind: subSpec.taskKind,
                   dueOn: subDueOn,
                 },
-                { didRebalance },
+                { didRebalance, skipRequiredCustomFields: true },
               );
               if (!subRes.ok) {
                 throw new RollbackWorkResultError(subRes);
@@ -1968,7 +1968,7 @@ export function createTemplateUseCases(
                   startOn,
                   dueOn,
                 },
-                { didRebalance },
+                { didRebalance, skipRequiredCustomFields: true },
               );
               if (!rootRes.ok) {
                 throw new RollbackWorkResultError(rootRes);
@@ -1992,7 +1992,7 @@ export function createTemplateUseCases(
                     taskKind: subSpec.taskKind,
                     dueOn: subDueOn,
                   },
-                  { didRebalance },
+                  { didRebalance, skipRequiredCustomFields: true },
                 );
                 if (!subRes.ok) {
                   throw new RollbackWorkResultError(subRes);

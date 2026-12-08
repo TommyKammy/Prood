@@ -107,7 +107,11 @@ export type CreateTaskInTxFn = (
   actor: AuditActorContext,
   target: CreateTaskTarget,
   input: CreateTaskRequest,
-  options?: { didRebalance?: boolean; automationCause?: Delivery },
+  options?: {
+    didRebalance?: boolean;
+    automationCause?: Delivery;
+    skipRequiredCustomFields?: boolean;
+  },
 ) => Promise<WorkUseCaseResult<TaskResponse>>;
 
 export function createTaskUseCases(
@@ -525,6 +529,7 @@ export function createTaskUseCases(
     validated: ValidatedCreateTaskInput,
     didRebalance: boolean,
     automationCause?: Delivery,
+    skipRequiredCustomFields = false,
   ): Promise<WorkUseCaseResult<TaskResponse>> {
     const {
       title,
@@ -1029,7 +1034,8 @@ export function createTaskUseCases(
       projectId: effectiveProject.id,
       taskId: task.id,
       values: customFields,
-      enforceAllRequired: automationCause === undefined,
+      enforceAllRequired:
+        automationCause === undefined && !skipRequiredCustomFields,
       nowIso: task.createdAt,
     });
     if (!cfApplied.ok) {
@@ -1104,7 +1110,11 @@ export function createTaskUseCases(
     actor: AuditActorContext,
     target: CreateTaskTarget,
     input: CreateTaskRequest,
-    options?: { didRebalance?: boolean; automationCause?: Delivery },
+    options?: {
+      didRebalance?: boolean;
+      automationCause?: Delivery;
+      skipRequiredCustomFields?: boolean;
+    },
   ): Promise<WorkUseCaseResult<TaskResponse>> {
     const validated = validateCreateTaskInput(
       actor,
@@ -1121,6 +1131,7 @@ export function createTaskUseCases(
       validated.value,
       options?.didRebalance ?? false,
       options?.automationCause,
+      options?.skipRequiredCustomFields ?? false,
     );
   }
 

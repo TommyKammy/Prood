@@ -1,6 +1,10 @@
 import { Window } from "happy-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ProjectDto, TaskDto } from "@prood/contracts";
+import type {
+  CustomFieldDefinitionDto,
+  ProjectDto,
+  TaskDto,
+} from "@prood/contracts";
 import {
   isCustomFieldOptionColor,
   isCustomFieldType,
@@ -13,6 +17,7 @@ import {
   validateCustomFieldValue,
   type CustomFieldId,
   type CustomFieldOptionId,
+  type StatusId,
   type TaskPublicId,
   type UserId,
   type WorkspaceId,
@@ -21,8 +26,10 @@ import {
 import { TaskPaneCustomFieldsSection } from "../../apps/web/src/task-pane/custom-fields-section.js";
 import {
   applyTaskPaneRealtimeState,
+  createI18n,
   initialTaskPaneState,
-} from "../../apps/web/src/task-pane.js";
+  TaskPaneController,
+} from "@prood/web";
 import type { TaskPaneSectionHost } from "../../apps/web/src/task-pane/types.js";
 import {
   taskFiltersToViewTabFilters,
@@ -208,6 +215,7 @@ describe("Stage 5B PR 38 — TaskPaneCustomFieldsSection guards", () => {
   const originalFetch = globalThis.fetch;
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     if (originalDocument) {
       globalThis.document = originalDocument;
@@ -578,5 +586,251 @@ describe("Stage 5B PR 38 — TaskPaneCustomFieldsSection guards", () => {
     expect(putPayloads).toHaveLength(1);
     expect(putPayloads[0]?.expectedTaskVersion).toBe(2);
     expect(putPayloads[0]?.values).toEqual({ [cfB]: "Local Dirty" });
+  });
+
+  it("reconciles restored custom-field projection when definitions change without task version bump", async () => {
+    const win = new Window({ url: "http://127.0.0.1:3000/" });
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("document", win.document);
+    vi.stubGlobal("HTMLElement", win.HTMLElement);
+    vi.stubGlobal("Element", win.Element);
+    vi.stubGlobal("Node", win.Node);
+    vi.stubGlobal("Event", win.Event);
+    vi.stubGlobal("KeyboardEvent", win.KeyboardEvent);
+    vi.stubGlobal("MutationObserver", win.MutationObserver);
+
+    const wsId = "wks_01hqw4k0g5j9z000000000030" as WorkspaceId;
+    const prjId = "prj_01hqw4k0g5j9z000000000030" as ProjectId;
+    const stsId = "sts_01hqw4k0g5j9z000000000030" as StatusId;
+    const usrId = "usr_01hqw4k0g5j9z000000000030" as UserId;
+    const taskId = "tsk_01hqw4k0g5j9z000000000030" as TaskPublicId;
+    const cfActive = "cfd_01hqw4k0g5j9z000000000031" as CustomFieldId;
+    const cfRestored = "cfd_01hqw4k0g5j9z000000000032" as CustomFieldId;
+
+    const project: ProjectDto = {
+      id: prjId,
+      workspaceId: wsId,
+      kind: "general",
+      visibility: "workspace",
+      name: "P-Restore",
+      description: "",
+      color: null,
+      icon: null,
+      projectStatus: null,
+      archivedAt: null,
+      deletedAt: null,
+      version: 1,
+      myRole: "admin",
+      devSettings: null,
+      createdAt: "2026-12-08T00:00:00.000Z",
+      updatedAt: "2026-12-08T00:00:00.000Z",
+      statuses: [
+        { id: stsId, projectId: prjId, name: "Todo", category: "todo", position: 0 },
+      ],
+    };
+
+    const defActive: CustomFieldDefinitionDto = {
+      id: cfActive,
+      workspaceId: wsId,
+      projectId: prjId,
+      name: "ActiveNote",
+      description: "",
+      fieldType: "text",
+      required: false,
+      options: [],
+      position: 0,
+      version: 1,
+      deletedAt: null,
+      createdAt: "2026-12-08T00:00:00.000Z",
+      updatedAt: "2026-12-08T00:00:00.000Z",
+    };
+
+    const defRestored: CustomFieldDefinitionDto = {
+      id: cfRestored,
+      workspaceId: wsId,
+      projectId: prjId,
+      name: "RestoredField",
+      description: "",
+      fieldType: "text",
+      required: false,
+      options: [],
+      position: 1,
+      version: 2,
+      deletedAt: null,
+      createdAt: "2026-12-08T00:00:00.000Z",
+      updatedAt: "2026-12-08T00:01:00.000Z",
+    };
+
+    let restored = false;
+    const baseTask: TaskDto = {
+      id: taskId,
+      version: 1,
+      workspaceId: wsId,
+      projectId: prjId,
+      effectiveProjectId: prjId,
+      parentTaskId: null,
+      statusId: stsId,
+      sectionId: null,
+      issueKey: null,
+      branchName: null,
+      title: "Task Restore CF",
+      description: "",
+      assigneeId: null,
+      createdBy: usrId,
+      startOn: null,
+      dueOn: null,
+      completedAt: null,
+      position: 0,
+      sortOrder: "a0",
+      taskKind: "task",
+      progress: 0,
+      customFields: { [cfActive]: "ActiveVal" },
+      createdAt: "2026-12-08T00:00:00.000Z",
+      updatedAt: "2026-12-08T00:00:00.000Z",
+    };
+
+    const makeRestoredTask = (): TaskDto => ({
+      ...baseTask,
+      customFields: { [cfActive]: "ActiveVal", [cfRestored]: "Preserved History" },
+    });
+
+    const jsonRes = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        if (url.pathname === `/api/v1/tasks/${taskId}`) {
+          return jsonRes({
+            contractVersion: 1,
+            task: restored ? makeRestoredTask() : baseTask,
+          });
+        }
+        if (url.pathname === `/api/v1/projects/${prjId}/custom-fields`) {
+          return jsonRes({
+            contractVersion: 1,
+            projectId: prjId,
+            fields: restored ? [defActive, defRestored] : [defActive],
+          });
+        }
+        if (url.pathname === `/api/v1/projects/${prjId}/members`) {
+          return jsonRes({ contractVersion: 1, members: [] });
+        }
+        if (url.pathname === `/api/v1/tasks/${taskId}/attachments`) {
+          return jsonRes({ contractVersion: 1, attachments: [] });
+        }
+        if (url.pathname === `/api/v1/tasks/${taskId}/dependencies`) {
+          return jsonRes({ contractVersion: 1, blockers: [], blocking: [] });
+        }
+        if (url.pathname === `/api/v1/tasks/${taskId}/approvals`) {
+          return jsonRes({ contractVersion: 1, approvals: [] });
+        }
+        if (url.pathname === `/api/v1/tasks/${taskId}/due-change-requests`) {
+          return jsonRes({ contractVersion: 1, items: [] });
+        }
+        if (url.pathname === `/api/v1/tasks/${taskId}/recurrence`) {
+          return jsonRes({ contractVersion: 1, recurrence: null });
+        }
+        if (url.pathname === `/api/v1/projects/${prjId}/tasks`) {
+          return jsonRes({
+            contractVersion: 1,
+            tasks: [restored ? makeRestoredTask() : baseTask],
+          });
+        }
+        if (url.pathname === `/api/v1/tasks/${taskId}/timeline`) {
+          return jsonRes({
+            contractVersion: 1,
+            page: {
+              scope: { tenantId: wsId, subject: { type: "task", id: taskId } },
+              viewId: "v1",
+              accessVersion: "v1:prj:admin:m:d0:0",
+              entries: [],
+              nextCursor: null,
+              capabilities: { commentAudiences: ["participants"], maxCommentBytes: 16384 },
+            },
+          });
+        }
+        return jsonRes({}, 404);
+      }),
+    );
+
+    const pane = new TaskPaneController({
+      taskId,
+      project,
+      projects: [project],
+      i18n: createI18n(),
+      canWrite: true,
+      currentUserId: usrId,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(
+      pane.element as unknown as Node,
+    );
+
+    await vi.waitFor(() => {
+      expect(
+        pane.element.querySelector<HTMLInputElement>(
+          `[data-task-cf-input="${cfActive}"]`,
+        )?.value,
+      ).toBe("ActiveVal");
+    });
+
+    // User has a dirty local edit on cfActive while admin restores cfRestored
+    const activeInput = pane.element.querySelector<HTMLInputElement>(
+      `[data-task-cf-input="${cfActive}"]`,
+    )!;
+    activeInput.value = "Local Dirty Active";
+    activeInput.dispatchEvent(new win.Event("input") as unknown as Event);
+
+    restored = true;
+    pane.handleRealtimeEvent({
+      eventType: "project.custom_field.restored",
+      workspaceId: wsId,
+      projectId: prjId,
+      entityId: cfRestored,
+      seq: 2,
+      occurredAt: "2026-12-08T00:01:00.000Z",
+    } as never);
+
+    await vi.waitFor(() => {
+      expect(
+        pane.element.querySelector<HTMLInputElement>(
+          `[data-task-cf-input="${cfRestored}"]`,
+        )?.value,
+      ).toBe("Preserved History");
+    });
+    expect(
+      pane.element.querySelector<HTMLInputElement>(
+        `[data-task-cf-input="${cfActive}"]`,
+      )?.value,
+    ).toBe("Local Dirty Active");
+
+    // Reconcile via reconcileTask when version & updatedAt are unchanged but customFields projection changed
+    const alteredProjection: TaskDto = {
+      ...baseTask,
+      customFields: { [cfActive]: "ActiveVal", [cfRestored]: "List Snapshot Update" },
+    };
+    pane.reconcileTask(alteredProjection, [alteredProjection]);
+    expect(
+      pane.element.querySelector<HTMLInputElement>(
+        `[data-task-cf-input="${cfRestored}"]`,
+      )?.value,
+    ).toBe("List Snapshot Update");
+    expect(
+      pane.element.querySelector<HTMLInputElement>(
+        `[data-task-cf-input="${cfActive}"]`,
+      )?.value,
+    ).toBe("Local Dirty Active");
+
+    pane.destroy();
   });
 });

@@ -829,7 +829,7 @@ export function createCsvUseCases(
                 startOn: row.startOn,
                 dueOn: row.dueOn,
               },
-              { didRebalance },
+              { didRebalance, skipRequiredCustomFields: true },
             );
             if (!createRes.ok) {
               throw new RollbackWorkResultError(createRes);

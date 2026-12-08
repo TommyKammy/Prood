@@ -1,4 +1,5 @@
 import type {
+  CustomFieldValueDto,
   ProjectDto,
   RealtimeChangeEventDto,
   TaskDto,
@@ -68,6 +69,31 @@ function isNewerTaskSnapshot(candidate: TaskDto, current: TaskDto): boolean {
     (candidate.version === current.version &&
       candidate.updatedAt > current.updatedAt)
   );
+}
+
+function areTaskCustomFieldsEqual(
+  a?: Record<string, CustomFieldValueDto>,
+  b?: Record<string, CustomFieldValueDto>,
+): boolean {
+  const keysA = a ? Object.keys(a) : [];
+  const keysB = b ? Object.keys(b) : [];
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!b || !Object.prototype.hasOwnProperty.call(b, key)) return false;
+    const va = a![key];
+    const vb = b[key];
+    if (Array.isArray(va) || Array.isArray(vb)) {
+      if (!Array.isArray(va) || !Array.isArray(vb) || va.length !== vb.length) {
+        return false;
+      }
+      for (let i = 0; i < va.length; i += 1) {
+        if (va[i] !== vb[i]) return false;
+      }
+    } else if (va !== vb) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -140,6 +166,7 @@ export class TaskPaneController {
   private draftDirty = false;
   private editSeq = 0;
   private syncSeq = 0;
+  private customFieldsSyncSeq = 0;
   private remoteUpdate = false;
   private deleted = false;
   private conflictVersion: number | null = null;
@@ -251,6 +278,24 @@ export class TaskPaneController {
     return false;
   }
 
+  private async refreshCustomFieldsFromServer(): Promise<void> {
+    if (this.destroyed || this.deleted || !this.state) return;
+    const seq = ++this.customFieldsSyncSeq;
+    const res = await getTask(this.opts.taskId);
+    if (
+      this.destroyed ||
+      this.deleted ||
+      !this.state ||
+      seq !== this.customFieldsSyncSeq
+    ) {
+      return;
+    }
+    if (res.ok) {
+      this.applyReconciledTask(res.data.task);
+    }
+    await this.customFieldsSection.load(true);
+  }
+
   /** Reconciles an open pane from a fresh server fetch (e.g. after SSE resync). */
   async syncFromServer(): Promise<void> {
     if (this.destroyed || this.deleted) return;
@@ -337,6 +382,22 @@ export class TaskPaneController {
     this.recordObservedTask(latest);
     if (this.draftDirty) {
       if (
+        latest.version === this.state.baseVersion &&
+        latest.updatedAt === this.state.task.updatedAt &&
+        latest.effectiveProjectId === this.project.id &&
+        !areTaskCustomFieldsEqual(latest.customFields, this.state.task.customFields)
+      ) {
+        this.state = {
+          ...this.state,
+          task: {
+            ...this.state.task,
+            customFields: latest.customFields,
+          },
+        };
+        this.customFieldsSection.reconcileFromTask();
+        return false;
+      }
+      if (
         (latest.version > this.state.baseVersion ||
           latest.effectiveProjectId !== this.project.id) &&
         !this.remoteUpdate
@@ -353,7 +414,8 @@ export class TaskPaneController {
       latest.sortOrder === this.state.task.sortOrder &&
       latest.statusId === this.state.task.statusId &&
       latest.assigneeId === this.state.task.assigneeId &&
-      latest.updatedAt === this.state.task.updatedAt;
+      latest.updatedAt === this.state.task.updatedAt &&
+      areTaskCustomFieldsEqual(latest.customFields, this.state.task.customFields);
     if (unchanged && !this.hasProjectMetadataChanged(latest.effectiveProjectId)) {
       return false;
     }
@@ -446,7 +508,7 @@ export class TaskPaneController {
       return;
     }
     if (event.eventType.startsWith("project.custom_field.")) {
-      void this.customFieldsSection.load(true);
+      void this.refreshCustomFieldsFromServer();
       return;
     }
     const collaborationTaskId = event.taskId ?? event.task?.id;
