@@ -81,12 +81,13 @@ export function toUserProfileDto(
 async function resolveWorkspaceOooDelegationSummary(
   repos: TransactionRepositories,
   workspaceId: WorkspaceId,
-  userId: UserId,
+  user: UserRecord,
+  nowMs: number,
 ): Promise<WorkspaceOooDelegationSummary | null> {
-  if (!repos.users.findOooDelegationLink) {
+  if (!user.oooEnabled || !repos.users.findOooDelegationLink) {
     return null;
   }
-  const link = await repos.users.findOooDelegationLink(workspaceId, userId);
+  const link = await repos.users.findOooDelegationLink(workspaceId, user.id);
   if (!link) {
     return null;
   }
@@ -94,14 +95,24 @@ async function resolveWorkspaceOooDelegationSummary(
     workspaceId,
     link.delegationId,
   );
-  if (!delegation || delegation.revokedAtMs !== null) {
+  if (
+    !delegation ||
+    delegation.revokedAtMs !== null ||
+    delegation.endsAtMs <= nowMs
+  ) {
     return null;
   }
-  const delegateUser = await repos.users.findById(delegation.toUserId);
+  const [delegateMembership, delegateUser] = await Promise.all([
+    repos.memberships.findByWorkspaceAndUser(workspaceId, delegation.toUserId),
+    repos.users.findById(delegation.toUserId),
+  ]);
+  if (!delegateMembership || !delegateUser || delegateUser.disabledAt !== null) {
+    return null;
+  }
   return {
     delegationId: delegation.id,
     delegatedToUserId: delegation.toUserId,
-    delegatedToDisplayName: delegateUser?.displayName ?? delegateUser?.email ?? null,
+    delegatedToDisplayName: delegateUser.displayName ?? delegateUser.email ?? null,
   };
 }
 
@@ -267,6 +278,7 @@ export function createProfileUseCases(runtime: WorkRuntime) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         let delegationSummary: WorkspaceOooDelegationSummary | null = null;
+        const nowMs = deps.clock.now().getTime();
         if (workspaceId) {
           const membership = await repos.memberships.findByWorkspaceAndUser(
             workspaceId,
@@ -278,10 +290,10 @@ export function createProfileUseCases(runtime: WorkRuntime) {
           delegationSummary = await resolveWorkspaceOooDelegationSummary(
             repos,
             workspaceId,
-            user.id,
+            user,
+            nowMs,
           );
         }
-        const nowMs = deps.clock.now().getTime();
         return {
           ok: true,
           data: {
@@ -455,7 +467,12 @@ export function createProfileUseCases(runtime: WorkRuntime) {
         );
 
         const delegationSummary = workspaceId
-          ? await resolveWorkspaceOooDelegationSummary(repos, workspaceId, user.id)
+          ? await resolveWorkspaceOooDelegationSummary(
+              repos,
+              workspaceId,
+              updated,
+              now.getTime(),
+            )
           : null;
 
         return {
@@ -617,12 +634,16 @@ export function createProfileUseCases(runtime: WorkRuntime) {
                 )
               : null;
 
+            const isIndefiniteWindow =
+              windowRes.startsAtMs === null && windowRes.endsAtMs === null;
             if (
               existingDelegation &&
               existingDelegation.revokedAtMs === null &&
               existingDelegation.toUserId === delegateTo &&
-              existingDelegation.startsAtMs === delegStartsMs &&
-              existingDelegation.endsAtMs === delegEndsMs
+              ((isIndefiniteWindow && existingDelegation.endsAtMs > nowMs) ||
+                (!isIndefiniteWindow &&
+                  existingDelegation.startsAtMs === delegStartsMs &&
+                  existingDelegation.endsAtMs === delegEndsMs))
             ) {
               resultDelegationId = existingDelegation.id;
               resultDelegatedToUserId = existingDelegation.toUserId;
@@ -663,39 +684,52 @@ export function createProfileUseCases(runtime: WorkRuntime) {
             }
           } else if (
             !input.enabled &&
-            input.revokeExistingOooDelegation !== false &&
             repos.users.listOooDelegationLinksByUser
           ) {
             const links = await repos.users.listOooDelegationLinksByUser(user.id);
             for (const link of links) {
+              if (input.revokeExistingOooDelegation === false) {
+                if (repos.users.deleteOooDelegationLink) {
+                  await repos.users.deleteOooDelegationLink(
+                    link.workspaceId,
+                    user.id,
+                  );
+                }
+              } else {
+                const revoked = await revokeLinkedDelegationInTx(
+                  repos,
+                  link.workspaceId,
+                  user.id,
+                  actor,
+                  nowMs,
+                  nowIso,
+                );
+                if (revoked) {
+                  notifiedWorkspaces.add(link.workspaceId);
+                }
+              }
+            }
+          } else if (
+            workspaceId &&
+            input.enabled &&
+            delegateTo === null
+          ) {
+            if (input.revokeExistingOooDelegation === false) {
+              if (repos.users.deleteOooDelegationLink) {
+                await repos.users.deleteOooDelegationLink(workspaceId, user.id);
+              }
+            } else {
               const revoked = await revokeLinkedDelegationInTx(
                 repos,
-                link.workspaceId,
+                workspaceId,
                 user.id,
                 actor,
                 nowMs,
                 nowIso,
               );
               if (revoked) {
-                notifiedWorkspaces.add(link.workspaceId);
+                notifiedWorkspaces.add(workspaceId);
               }
-            }
-          } else if (
-            workspaceId &&
-            input.enabled &&
-            delegateTo === null &&
-            input.revokeExistingOooDelegation !== false
-          ) {
-            const revoked = await revokeLinkedDelegationInTx(
-              repos,
-              workspaceId,
-              user.id,
-              actor,
-              nowMs,
-              nowIso,
-            );
-            if (revoked) {
-              notifiedWorkspaces.add(workspaceId);
             }
           }
 
@@ -795,7 +829,14 @@ export function createProfileUseCases(runtime: WorkRuntime) {
             delegationSummary = await resolveWorkspaceOooDelegationSummary(
               repos,
               workspaceId,
-              user.id,
+              {
+                ...user,
+                oooEnabled: input.enabled,
+                oooStartsAt: nextStartsAt,
+                oooEndsAt: nextEndsAt,
+                oooMessage: nextMessage,
+              },
+              nowMs,
             );
             if (delegationSummary) {
               resultDelegationId = delegationSummary.delegationId;

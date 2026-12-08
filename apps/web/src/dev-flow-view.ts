@@ -19,6 +19,7 @@ import { createTask, listProjectTasks, type ApiCallResult } from "./api.js";
 import { alertBanner, el } from "./dom.js";
 import { translateApiError, type I18nInstance } from "./i18n/messages.js";
 import { canManageProject, canWriteProject } from "./project-permissions.js";
+import { captureFocusState, restoreFocusState } from "./realtime.js";
 import {
   completeProjectCycle,
   createProjectCycle,
@@ -80,7 +81,6 @@ interface WebhookFormDraft {
   prMergedStatusId: string;
   issueClosedStatusId: string;
   triageNewIssues: boolean;
-  secret: string;
   rotateSecret: boolean;
 }
 
@@ -138,11 +138,34 @@ export function renderDevFlowView(
   let webhookSeq = 0;
   const similarSeqByTaskId = new Map<TaskPublicId, number>();
   let destroyed = false;
+  let busy = false;
+  let isComposing = false;
+  let pendingRenderAfterCompose = false;
+  let webhookSecretDraft = "";
+  const domListeners = new AbortController();
 
   const root = el("div", {
     cls: "prood-dev-flow-view",
     attrs: { "data-testid": "dev-flow-view" },
   });
+  root.addEventListener(
+    "compositionstart",
+    () => {
+      isComposing = true;
+    },
+    { signal: domListeners.signal },
+  );
+  root.addEventListener(
+    "compositionend",
+    () => {
+      isComposing = false;
+      if (pendingRenderAfterCompose) {
+        pendingRenderAfterCompose = false;
+        render();
+      }
+    },
+    { signal: domListeners.signal },
+  );
 
   function ctxKey(): string {
     return `${workspaceId}:${project.id}:${userId}`;
@@ -182,7 +205,6 @@ export function renderDevFlowView(
         prMergedStatusId: webhook?.prMergedStatusId ?? "",
         issueClosedStatusId: webhook?.issueClosedStatusId ?? "",
         triageNewIssues: webhook?.triageNewIssues ?? false,
-        secret: "",
         rotateSecret: false,
       };
       webhookDraftByKey.set(ctxKey(), draft);
@@ -195,14 +217,17 @@ export function renderDevFlowView(
     return translateApiError(i18n, res.messageKey);
   }
 
-  async function loadAll(): Promise<void> {
+  async function loadAll(options?: { silent?: boolean }): Promise<void> {
     if (destroyed) return;
     const seq = ++loadSeq;
     const expectedKey = ctxKey();
     const targetProjectId = project.id;
     const targetTriageFilter = triageFilter;
-    loading = true;
-    render();
+    const silent = options?.silent === true && !loading;
+    if (!silent) {
+      loading = true;
+      render();
+    }
 
     const [triageRes, cyclesRes, webhookRes, deliveriesRes] = await Promise.all(
       [
@@ -215,15 +240,18 @@ export function renderDevFlowView(
     if (destroyed || seq !== loadSeq || ctxKey() !== expectedKey) return;
     loading = false;
 
+    const fetchErrors: string[] = [];
     if (triageRes.ok) {
       triageTasks = triageRes.data.tasks;
       triageCounts = triageRes.data.counts;
-    } else if (!error) {
-      error = translateError(triageRes);
+    } else {
+      fetchErrors.push(translateError(triageRes));
     }
 
     if (cyclesRes.ok) {
       cycles = cyclesRes.data.cycles;
+    } else {
+      fetchErrors.push(translateError(cyclesRes));
     }
     if (webhookRes.ok) {
       webhook = webhookRes.data.webhook;
@@ -236,16 +264,29 @@ export function renderDevFlowView(
             prMergedStatusId: webhook.prMergedStatusId ?? "",
             issueClosedStatusId: webhook.issueClosedStatusId ?? "",
             triageNewIssues: webhook.triageNewIssues,
-            secret: "",
             rotateSecret: false,
           });
         } else {
           webhookDraftByKey.delete(expectedKey);
         }
       }
+    } else {
+      fetchErrors.push(translateError(webhookRes));
     }
     if (deliveriesRes.ok) {
       deliveries = deliveriesRes.data.deliveries;
+    } else {
+      fetchErrors.push(translateError(deliveriesRes));
+    }
+
+    if (fetchErrors.length > 0) {
+      if (!error) {
+        error = fetchErrors[0]!;
+      }
+    } else if (!silent) {
+      error = "";
+    } else {
+      error = "";
     }
 
     const targetCycleId = expandedCycleId;
@@ -273,28 +314,33 @@ export function renderDevFlowView(
   }
 
   async function submitTriageCreate(): Promise<void> {
-    if (!canWriteProject(project)) return;
+    if (!canWriteProject(project) || busy) return;
     const draft = getTriageDraft();
     const trimmed = draft.title.trim();
     if (!trimmed) return;
-    const seq = ++triageSeq;
-    const expectedKey = ctxKey();
-    const res = await createTask(project.id, {
-      title: trimmed,
-      description: draft.description.trim(),
-      triageState: "pending",
-    });
-    if (destroyed || seq !== triageSeq || ctxKey() !== expectedKey) return;
-    if (!res.ok) {
-      error = translateError(res);
-      notice = "";
-      render();
-      return;
+    busy = true;
+    try {
+      const seq = ++triageSeq;
+      const expectedKey = ctxKey();
+      const res = await createTask(project.id, {
+        title: trimmed,
+        description: draft.description.trim(),
+        triageState: "pending",
+      });
+      if (destroyed || seq !== triageSeq || ctxKey() !== expectedKey) return;
+      if (!res.ok) {
+        error = translateError(res);
+        notice = "";
+        render();
+        return;
+      }
+      triageDraftByKey.set(expectedKey, { title: "", description: "" });
+      error = "";
+      triageFilter = "pending";
+      await loadAll();
+    } finally {
+      busy = false;
     }
-    triageDraftByKey.set(expectedKey, { title: "", description: "" });
-    error = "";
-    triageFilter = "pending";
-    await loadAll();
   }
 
   async function handleTriageDecision(
@@ -308,24 +354,29 @@ export function renderDevFlowView(
       markCompleted?: boolean;
     },
   ): Promise<void> {
-    if (!canWriteProject(project)) return;
-    const seq = ++triageSeq;
-    const expectedKey = ctxKey();
-    const res = await decideTriageTask(project.id, task.id, {
-      expectedVersion: task.version,
-      decision,
-      ...extra,
-    });
-    if (destroyed || seq !== triageSeq || ctxKey() !== expectedKey) return;
-    if (!res.ok) {
-      error = translateError(res);
-      notice = "";
-      render();
-      return;
+    if (!canWriteProject(project) || busy) return;
+    busy = true;
+    try {
+      const seq = ++triageSeq;
+      const expectedKey = ctxKey();
+      const res = await decideTriageTask(project.id, task.id, {
+        expectedVersion: task.version,
+        decision,
+        ...extra,
+      });
+      if (destroyed || seq !== triageSeq || ctxKey() !== expectedKey) return;
+      if (!res.ok) {
+        error = translateError(res);
+        notice = "";
+        render();
+        return;
+      }
+      similarByTaskId.delete(task.id);
+      error = "";
+      await loadAll();
+    } finally {
+      busy = false;
     }
-    similarByTaskId.delete(task.id);
-    error = "";
-    await loadAll();
   }
 
   async function handleFindSimilar(task: TaskDto): Promise<void> {
@@ -355,85 +406,105 @@ export function renderDevFlowView(
   }
 
   async function submitCreateCycle(): Promise<void> {
-    if (!canWriteProject(project)) return;
+    if (!canWriteProject(project) || busy) return;
     const draft = getCycleDraft();
     if (!draft.name.trim()) return;
-    const seq = ++cycleSeq;
-    const expectedKey = ctxKey();
-    const res = await createProjectCycle(project.id, {
-      name: draft.name.trim(),
-      startsOn: draft.startsOn,
-      endsOn: draft.endsOn,
-      status: draft.status,
-    });
-    if (destroyed || seq !== cycleSeq || ctxKey() !== expectedKey) return;
-    if (!res.ok) {
-      error = translateError(res);
-      notice = "";
-      render();
-      return;
+    busy = true;
+    try {
+      const seq = ++cycleSeq;
+      const expectedKey = ctxKey();
+      const res = await createProjectCycle(project.id, {
+        name: draft.name.trim(),
+        startsOn: draft.startsOn,
+        endsOn: draft.endsOn,
+        status: draft.status,
+      });
+      if (destroyed || seq !== cycleSeq || ctxKey() !== expectedKey) return;
+      if (!res.ok) {
+        error = translateError(res);
+        notice = "";
+        render();
+        return;
+      }
+      const dates = defaultCycleDates();
+      cycleDraftByKey.set(expectedKey, {
+        name: "",
+        startsOn: dates.startsOn,
+        endsOn: dates.endsOn,
+        status: "upcoming",
+      });
+      error = "";
+      await loadAll();
+    } finally {
+      busy = false;
     }
-    const dates = defaultCycleDates();
-    cycleDraftByKey.set(expectedKey, {
-      name: "",
-      startsOn: dates.startsOn,
-      endsOn: dates.endsOn,
-      status: "upcoming",
-    });
-    error = "";
-    await loadAll();
   }
 
   async function handleStartCycle(cycle: ProjectCycleDto): Promise<void> {
-    if (!canWriteProject(project)) return;
-    const seq = ++cycleSeq;
-    const expectedKey = ctxKey();
-    const res = await updateProjectCycle(project.id, cycle.id, {
-      expectedVersion: cycle.version,
-      status: "active",
-    });
-    if (destroyed || seq !== cycleSeq || ctxKey() !== expectedKey) return;
-    if (!res.ok) {
-      error = translateError(res);
-      render();
-      return;
+    if (!canWriteProject(project) || busy) return;
+    busy = true;
+    try {
+      const seq = ++cycleSeq;
+      const expectedKey = ctxKey();
+      const res = await updateProjectCycle(project.id, cycle.id, {
+        expectedVersion: cycle.version,
+        status: "active",
+      });
+      if (destroyed || seq !== cycleSeq || ctxKey() !== expectedKey) return;
+      if (!res.ok) {
+        error = translateError(res);
+        render();
+        return;
+      }
+      error = "";
+      await loadAll();
+    } finally {
+      busy = false;
     }
-    error = "";
-    await loadAll();
   }
 
   async function handleCompleteCycle(cycle: ProjectCycleDto): Promise<void> {
-    if (!canWriteProject(project)) return;
-    const seq = ++cycleSeq;
-    const expectedKey = ctxKey();
-    const carryOver = carryOverTargetByCycle.get(cycle.id) || "";
-    const res = await completeProjectCycle(project.id, cycle.id, {
-      expectedVersion: cycle.version,
-      carryOverCycleId: (carryOver || null) as CycleId | null,
-    });
-    if (destroyed || seq !== cycleSeq || ctxKey() !== expectedKey) return;
-    if (!res.ok) {
-      error = translateError(res);
-      render();
-      return;
+    if (!canWriteProject(project) || busy) return;
+    busy = true;
+    try {
+      const seq = ++cycleSeq;
+      const expectedKey = ctxKey();
+      const carryOver = carryOverTargetByCycle.get(cycle.id) || "";
+      const res = await completeProjectCycle(project.id, cycle.id, {
+        expectedVersion: cycle.version,
+        carryOverCycleId: (carryOver || null) as CycleId | null,
+      });
+      if (destroyed || seq !== cycleSeq || ctxKey() !== expectedKey) return;
+      if (!res.ok) {
+        error = translateError(res);
+        render();
+        return;
+      }
+      error = "";
+      await loadAll();
+    } finally {
+      busy = false;
     }
-    error = "";
-    await loadAll();
   }
 
   async function handleDeleteCycle(cycle: ProjectCycleDto): Promise<void> {
-    if (!canWriteProject(project)) return;
-    const seq = ++cycleSeq;
-    const expectedKey = ctxKey();
-    const res = await deleteProjectCycle(project.id, cycle.id, cycle.version);
-    if (destroyed || seq !== cycleSeq || ctxKey() !== expectedKey) return;
-    if (!res.ok) {
-      error = translateError(res);
-      render();
-      return;
+    if (!canWriteProject(project) || busy) return;
+    busy = true;
+    try {
+      const seq = ++cycleSeq;
+      const expectedKey = ctxKey();
+      const res = await deleteProjectCycle(project.id, cycle.id, cycle.version);
+      if (destroyed || seq !== cycleSeq || ctxKey() !== expectedKey) return;
+      if (!res.ok) {
+        error = translateError(res);
+        render();
+        return;
+      }
+      error = "";
+      await loadAll();
+    } finally {
+      busy = false;
     }
-    error = "";
-    await loadAll();
   }
 
   async function toggleCycleTasks(cycleId: CycleId): Promise<void> {
@@ -462,69 +533,80 @@ export function renderDevFlowView(
   }
 
   async function submitSaveWebhook(): Promise<void> {
-    if (!canManageProject(project)) return;
-    const draft = getWebhookDraft();
-    const seq = ++webhookSeq;
-    const expectedKey = ctxKey();
-    const res = await upsertProjectGithubWebhook(project.id, {
-      ...(webhook ? { expectedVersion: webhook.version } : {}),
-      repositoryFullName: draft.repositoryFullName.trim(),
-      enabled: draft.enabled,
-      prOpenedStatusId: (draft.prOpenedStatusId || null) as StatusId | null,
-      prMergedStatusId: (draft.prMergedStatusId || null) as StatusId | null,
-      issueClosedStatusId: (draft.issueClosedStatusId || null) as StatusId | null,
-      triageNewIssues: draft.triageNewIssues,
-      ...(draft.secret.trim() ? { secret: draft.secret.trim() } : {}),
-      ...(draft.rotateSecret ? { rotateSecret: true } : {}),
-    });
-    if (destroyed || seq !== webhookSeq || ctxKey() !== expectedKey) return;
-    if (!res.ok) {
-      error = translateError(res);
-      notice = "";
-      render();
-      return;
-    }
-    webhook = res.data.webhook;
-    if (res.data.generatedSecret && webhook) {
-      generatedSecretBanner = {
-        secret: res.data.generatedSecret,
-        path: webhook.webhookPath,
-      };
-    }
-    if (webhook) {
-      webhookDraftByKey.set(expectedKey, {
-        repositoryFullName: webhook.repositoryFullName,
-        enabled: webhook.enabled,
-        prOpenedStatusId: webhook.prOpenedStatusId ?? "",
-        prMergedStatusId: webhook.prMergedStatusId ?? "",
-        issueClosedStatusId: webhook.issueClosedStatusId ?? "",
-        triageNewIssues: webhook.triageNewIssues,
-        secret: "",
-        rotateSecret: false,
+    if (!canManageProject(project) || busy) return;
+    busy = true;
+    try {
+      const draft = getWebhookDraft();
+      const seq = ++webhookSeq;
+      const expectedKey = ctxKey();
+      const res = await upsertProjectGithubWebhook(project.id, {
+        ...(webhook ? { expectedVersion: webhook.version } : {}),
+        repositoryFullName: draft.repositoryFullName.trim(),
+        enabled: draft.enabled,
+        prOpenedStatusId: (draft.prOpenedStatusId || null) as StatusId | null,
+        prMergedStatusId: (draft.prMergedStatusId || null) as StatusId | null,
+        issueClosedStatusId: (draft.issueClosedStatusId || null) as StatusId | null,
+        triageNewIssues: draft.triageNewIssues,
+        ...(webhookSecretDraft.trim() ? { secret: webhookSecretDraft.trim() } : {}),
+        ...(draft.rotateSecret ? { rotateSecret: true } : {}),
       });
+      if (destroyed || seq !== webhookSeq || ctxKey() !== expectedKey) return;
+      if (!res.ok) {
+        error = translateError(res);
+        notice = "";
+        render();
+        return;
+      }
+      webhook = res.data.webhook;
+      webhookSecretDraft = "";
+      if (res.data.generatedSecret && webhook) {
+        generatedSecretBanner = {
+          secret: res.data.generatedSecret,
+          path: webhook.webhookPath,
+        };
+      }
+      if (webhook) {
+        webhookDraftByKey.set(expectedKey, {
+          repositoryFullName: webhook.repositoryFullName,
+          enabled: webhook.enabled,
+          prOpenedStatusId: webhook.prOpenedStatusId ?? "",
+          prMergedStatusId: webhook.prMergedStatusId ?? "",
+          issueClosedStatusId: webhook.issueClosedStatusId ?? "",
+          triageNewIssues: webhook.triageNewIssues,
+          rotateSecret: false,
+        });
+      }
+      webhookDraftEditedByKey.delete(expectedKey);
+      error = "";
+      await loadAll();
+    } finally {
+      busy = false;
     }
-    webhookDraftEditedByKey.delete(expectedKey);
-    error = "";
-    await loadAll();
   }
 
   async function handleDeleteWebhook(): Promise<void> {
-    if (!canManageProject(project) || !webhook) return;
-    const seq = ++webhookSeq;
-    const expectedKey = ctxKey();
-    const res = await deleteProjectGithubWebhook(project.id, webhook.version);
-    if (destroyed || seq !== webhookSeq || ctxKey() !== expectedKey) return;
-    if (!res.ok) {
-      error = translateError(res);
-      render();
-      return;
+    if (!canManageProject(project) || !webhook || busy) return;
+    busy = true;
+    try {
+      const seq = ++webhookSeq;
+      const expectedKey = ctxKey();
+      const res = await deleteProjectGithubWebhook(project.id, webhook.version);
+      if (destroyed || seq !== webhookSeq || ctxKey() !== expectedKey) return;
+      if (!res.ok) {
+        error = translateError(res);
+        render();
+        return;
+      }
+      webhook = null;
+      webhookSecretDraft = "";
+      generatedSecretBanner = null;
+      webhookDraftByKey.delete(expectedKey);
+      webhookDraftEditedByKey.delete(expectedKey);
+      error = "";
+      await loadAll();
+    } finally {
+      busy = false;
     }
-    webhook = null;
-    generatedSecretBanner = null;
-    webhookDraftByKey.delete(expectedKey);
-    webhookDraftEditedByKey.delete(expectedKey);
-    error = "";
-    await loadAll();
   }
 
   function renderTriageTab(canWrite: boolean): HTMLElement {
@@ -575,6 +657,7 @@ export function renderDevFlowView(
         val: draft.title,
         attrs: {
           "data-triage-create-title": true,
+          "aria-label": t("devFlow.triage.titleLabel"),
           placeholder: t("devFlow.triage.titleLabel"),
         },
         on: {
@@ -589,6 +672,7 @@ export function renderDevFlowView(
         val: draft.description,
         attrs: {
           "data-triage-create-desc": true,
+          "aria-label": t("devFlow.triage.descLabel"),
           placeholder: t("devFlow.triage.descLabel"),
         },
         on: {
@@ -651,7 +735,10 @@ export function renderDevFlowView(
         cls: "prood-input",
         val: snoozeVal,
         disabled: !canWrite,
-        attrs: { "data-triage-snooze-date": task.id },
+        attrs: {
+          "data-triage-snooze-date": task.id,
+          "aria-label": t("devFlow.triage.snooze"),
+        },
         on: {
           change: () => {
             snoozeDates.set(task.id, snoozeInput.value);
@@ -841,6 +928,7 @@ export function renderDevFlowView(
         val: draft.name,
         attrs: {
           "data-cycle-name-input": true,
+          "aria-label": t("devFlow.cycles.nameLabel"),
           placeholder: t("devFlow.cycles.nameLabel"),
         },
         on: { input: () => { getCycleDraft().name = nameInput.value; } },
@@ -849,21 +937,30 @@ export function renderDevFlowView(
         type: "date",
         cls: "prood-input",
         val: draft.startsOn,
-        attrs: { "data-cycle-start-input": true },
+        attrs: {
+          "data-cycle-start-input": true,
+          "aria-label": t("devFlow.cycles.startsOnLabel"),
+        },
         on: { change: () => { getCycleDraft().startsOn = startInput.value; } },
       });
       const endInput = el("input", {
         type: "date",
         cls: "prood-input",
         val: draft.endsOn,
-        attrs: { "data-cycle-end-input": true },
+        attrs: {
+          "data-cycle-end-input": true,
+          "aria-label": t("devFlow.cycles.endsOnLabel"),
+        },
         on: { change: () => { getCycleDraft().endsOn = endInput.value; } },
       });
       const statusSelect = el(
         "select",
         {
           cls: "prood-select",
-          attrs: { "data-cycle-status-select": true },
+          attrs: {
+            "data-cycle-status-select": true,
+            "aria-label": t("devFlow.cycles.statusLabel"),
+          },
           on: {
             change: () => {
               getCycleDraft().status = statusSelect.value as "upcoming" | "active";
@@ -941,7 +1038,10 @@ export function renderDevFlowView(
         {
           cls: "prood-select",
           disabled: !canWrite,
-          attrs: { "data-cycle-carryover": cycle.id },
+          attrs: {
+            "data-cycle-carryover": cycle.id,
+            "aria-label": t("devFlow.cycles.carryOverNone"),
+          },
           on: {
             change: () => {
               carryOverTargetByCycle.set(cycle.id, carrySelect.value);
@@ -1177,7 +1277,7 @@ export function renderDevFlowView(
     const secretInput = el("input", {
       type: "password",
       cls: "prood-input",
-      val: draft.secret,
+      val: webhookSecretDraft,
       disabled: !isAdmin,
       attrs: {
         "data-gh-secret-input": true,
@@ -1186,7 +1286,7 @@ export function renderDevFlowView(
       on: {
         input: () => {
           webhookDraftEditedByKey.add(ctxKey());
-          getWebhookDraft().secret = secretInput.value;
+          webhookSecretDraft = secretInput.value;
         },
       },
     });
@@ -1360,6 +1460,12 @@ export function renderDevFlowView(
   }
 
   function render(): void {
+    if (isComposing) {
+      pendingRenderAfterCompose = true;
+      return;
+    }
+    pendingRenderAfterCompose = false;
+    const savedFocus = captureFocusState(root);
     const { t } = i18n;
     const canWrite = canWriteProject(project);
     const header = el(
@@ -1412,10 +1518,15 @@ export function renderDevFlowView(
 
     const banner = alertBanner(error, notice);
     root.replaceChildren(header, ...(banner ? [banner] : []), body);
+    restoreFocusState(root, savedFocus);
   }
 
-  const onRealtimeRefresh = () => {
-    void loadAll();
+  const onRealtimeRefresh = (event: Event) => {
+    const detail = (event as CustomEvent<{ projectId?: string | null }>)?.detail;
+    if (detail?.projectId && detail.projectId !== project.id) {
+      return;
+    }
+    void loadAll({ silent: true });
   };
   if (typeof window !== "undefined") {
     window.addEventListener("prood:dev-flow-refresh", onRealtimeRefresh);
@@ -1437,6 +1548,7 @@ export function renderDevFlowView(
         cycles = [];
         webhook = null;
         deliveries = [];
+        webhookSecretDraft = "";
         generatedSecretBanner = null;
         expandedCycleId = null;
         cycleTasksById.clear();
@@ -1458,10 +1570,12 @@ export function renderDevFlowView(
       render();
     },
     refresh(): void {
-      void loadAll();
+      void loadAll({ silent: true });
     },
     destroy(): void {
       destroyed = true;
+      webhookSecretDraft = "";
+      domListeners.abort();
       if (typeof window !== "undefined") {
         window.removeEventListener("prood:dev-flow-refresh", onRealtimeRefresh);
       }

@@ -105,6 +105,17 @@ describe("Stage 5B PR 40 Dev Flow unit tests", () => {
       "Related: PRD-42 and OPS-101",
     ]);
     expect(keys.map((k) => k.raw)).toEqual(["PRD-42", "COR-9", "OPS-101"]);
+
+    // Underscore boundary in branch names and allowedPrefixes filtering past noisy body tokens
+    const noisyPrefixList = Array.from({ length: 25 }, (_, i) => `CVE-${i + 1}`).join(" ");
+    const scopedKeys = extractIssueKeyCandidates(
+      [
+        "feat/fix_ENG-42_auth",
+        `${noisyPrefixList} UTF-8 ISO-8601 ENG-99`,
+      ],
+      { allowedPrefixes: new Set(["ENG"]) },
+    );
+    expect(scopedKeys.map((k) => k.raw)).toEqual(["ENG-42", "ENG-99"]);
   });
 
   it("scores bilingual English and Japanese similar tasks accurately", () => {
@@ -638,6 +649,136 @@ describe("Stage 5B PR 40 Dev Flow unit tests", () => {
       expect(panelText).toContain("Task From Cycle B");
       expect(panelText).not.toContain("Task From Cycle A");
       ctrl.destroy();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("scopes prood:dev-flow-refresh to active project, enforces mutation busy guard, and never leaks webhook secret into module drafts", async () => {
+    const cycUrlPart = `/projects/${prjId}/cycles`;
+    let triageGetCount = 0;
+    let createCycleCalls = 0;
+    let resolveCreateCycle!: (r: Response) => void;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/triage")) {
+        triageGetCount += 1;
+        return new Response(
+          JSON.stringify({
+            contractVersion: CONTRACT_VERSION,
+            tasks: [],
+            counts: { pending: 0, snoozed: 0, totalQueue: 0 },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(cycUrlPart) && init?.method === "POST") {
+        createCycleCalls += 1;
+        return new Promise<Response>((resolve) => {
+          resolveCreateCycle = resolve;
+        });
+      }
+      if (url.includes(cycUrlPart)) {
+        return new Response(
+          JSON.stringify({ contractVersion: CONTRACT_VERSION, cycles: [] }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/github-webhook/deliveries")) {
+        return new Response(
+          JSON.stringify({ contractVersion: CONTRACT_VERSION, deliveries: [] }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ contractVersion: CONTRACT_VERSION, webhook: null }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    try {
+      const i18n = createI18n();
+      const ctrl = renderDevFlowView({
+        i18n,
+        workspaceId: wsId,
+        project: makeProject({ myRole: "admin" }),
+        userId: usrAdmin,
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      const baseTriageCount = triageGetCount;
+
+      // Foreign project event must be ignored
+      window.dispatchEvent(
+        new CustomEvent("prood:dev-flow-refresh", {
+          detail: { projectId: "prj_99999999999999999999999999" },
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      expect(triageGetCount).toBe(baseTriageCount);
+
+      // Active project event triggers silent refresh without loading flash
+      window.dispatchEvent(
+        new CustomEvent("prood:dev-flow-refresh", { detail: { projectId: prjId } }),
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      expect(triageGetCount).toBe(baseTriageCount + 1);
+
+      // Mutation busy guard prevents duplicate POST on double-submit
+      ctrl.element.querySelector<HTMLButtonElement>('[data-dev-flow-tab="cycles"]')!.click();
+      const nameInput = ctrl.element.querySelector<HTMLInputElement>("[data-cycle-name-input]")!;
+      nameInput.value = "Sprint Double";
+      nameInput.dispatchEvent(new Event("input"));
+      const cycleForm = ctrl.element.querySelector<HTMLFormElement>("[data-cycle-create-form]")!;
+      cycleForm.dispatchEvent(new Event("submit", { cancelable: true }));
+      cycleForm.dispatchEvent(new Event("submit", { cancelable: true }));
+      expect(createCycleCalls).toBe(1);
+      resolveCreateCycle(
+        new Response(
+          JSON.stringify({
+            contractVersion: CONTRACT_VERSION,
+            cycle: {
+              id: "cyc_01jfdw00000000000000000001",
+              workspaceId: wsId,
+              projectId: prjId,
+              number: 1,
+              name: "Sprint Double",
+              description: "",
+              startsOn: "2026-12-01",
+              endsOn: "2026-12-14",
+              status: "upcoming",
+              completedAt: null,
+              version: 1,
+              totalTasks: 0,
+              completedTasks: 0,
+              incompleteTasks: 0,
+              completionPercent: 0,
+            },
+          }),
+          { status: 201 },
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Secret typed in webhook tab must NOT persist across destroy() & reopen
+      ctrl.element.querySelector<HTMLButtonElement>('[data-dev-flow-tab="webhook"]')!.click();
+      const secretInput = ctrl.element.querySelector<HTMLInputElement>("[data-gh-secret-input]")!;
+      secretInput.value = "whsec_top_secret_do_not_persist";
+      secretInput.dispatchEvent(new Event("input"));
+      ctrl.destroy();
+
+      const reopened = renderDevFlowView({
+        i18n,
+        workspaceId: wsId,
+        project: makeProject({ myRole: "admin" }),
+        userId: usrAdmin,
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      reopened.element.querySelector<HTMLButtonElement>('[data-dev-flow-tab="webhook"]')!.click();
+      expect(
+        reopened.element.querySelector<HTMLInputElement>("[data-gh-secret-input]")!.value,
+      ).toBe("");
+      reopened.destroy();
     } finally {
       globalThis.fetch = originalFetch;
     }

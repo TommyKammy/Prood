@@ -1439,6 +1439,15 @@ export interface TaskRepository {
     toSectionId: SectionId | null,
     updatedAt: string,
   ): Promise<number>;
+  repointTriageMergedInto?(
+    fromTargetId: TaskPublicId,
+    toTargetId: TaskPublicId,
+    updatedAt: string,
+  ): Promise<void>;
+  clearIncomingTriageMerges?(
+    targetTaskIds: readonly TaskPublicId[],
+    updatedAt: string,
+  ): Promise<void>;
   updateStatusForTaskIds(
     taskIds: readonly TaskPublicId[],
     statusId: StatusId | null,
@@ -3760,6 +3769,11 @@ export interface DevFlowRepository {
     repositoryFullName: string,
     number: number,
   ): Promise<TaskPublicId[]>;
+  updateTaskGithubLinksProject?(
+    taskIds: readonly TaskPublicId[],
+    projectId: ProjectId,
+    updatedAt: string,
+  ): Promise<void>;
 }
 
 export interface TransactionRepositories {

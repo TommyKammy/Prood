@@ -61,6 +61,7 @@ import {
 import type { Delivery } from "../automation.js";
 import {
   applyTaskCustomFieldsInTx,
+  collectCarryOverCustomFieldsInTx,
   resolveCustomFieldFiltersInTx,
 } from "./custom-fields-use-cases.js";
 import type { IssueKeyHelpers } from "./issue-keys-use-cases.js";
@@ -2098,9 +2099,13 @@ export function createTaskUseCases(
           ...(resolvedCycleId !== undefined
             ? { cycleId: resolvedCycleId }
             : {}),
-          ...(isMovingProject && existing.triageMergedIntoTaskId !== null
+          ...(isMovingProject &&
+          (existing.triageMergedIntoTaskId !== null ||
+            existing.triageState === "merged")
             ? {
-                triageMergedIntoTaskId: null,
+                ...(existing.triageMergedIntoTaskId !== null
+                  ? { triageMergedIntoTaskId: null }
+                  : {}),
                 ...(existing.triageState === "merged"
                   ? { triageState: "none" as const }
                   : {}),
@@ -2160,15 +2165,22 @@ export function createTaskUseCases(
             targetProject,
             nowIso,
           );
+          const movedTaskIds = [
+            updated.id,
+            ...movingInheritedDescendants.map((d) => d.id),
+          ];
           await repos.taskRecurrences.updateProjectForTaskIds?.(
-            [updated.id, ...movingInheritedDescendants.map((d) => d.id)],
+            movedTaskIds,
             targetProject.id,
             nowIso,
           );
-          for (const movedTaskId of [
-            updated.id,
-            ...movingInheritedDescendants.map((d) => d.id),
-          ]) {
+          await repos.tasks.clearIncomingTriageMerges?.(movedTaskIds, nowIso);
+          await repos.devFlow.updateTaskGithubLinksProject?.(
+            movedTaskIds,
+            targetProject.id,
+            nowIso,
+          );
+          for (const movedTaskId of movedTaskIds) {
             await repos.customFields.deleteAllValuesForTask(movedTaskId);
           }
           for (const desc of movingInheritedDescendants) {
@@ -2180,12 +2192,10 @@ export function createTaskUseCases(
               await repos.tasks.update(desc.id, {
                 ...(desc.cycleId !== null ? { cycleId: null } : {}),
                 ...(desc.triageMergedIntoTaskId !== null
-                  ? {
-                      triageMergedIntoTaskId: null,
-                      ...(desc.triageState === "merged"
-                        ? { triageState: "none" as const }
-                        : {}),
-                    }
+                  ? { triageMergedIntoTaskId: null }
+                  : {}),
+                ...(desc.triageState === "merged"
+                  ? { triageState: "none" as const }
                   : {}),
                 updatedAt: nowIso,
               });
@@ -2985,6 +2995,30 @@ export function createTaskUseCases(
           copiedFromTaskId: sourceTask.id,
           rebalanced: didRebalance,
         });
+
+        if (targetProject.id === sourceProject.id) {
+          const carriedCustomFields = await collectCarryOverCustomFieldsInTx(
+            repos,
+            {
+              workspaceId: targetProject.workspaceId,
+              projectId: targetProject.id,
+              sourceTaskId: sourceTask.id,
+            },
+          );
+          if (Object.keys(carriedCustomFields).length > 0) {
+            const cfApplied = await applyTaskCustomFieldsInTx(repos, {
+              workspaceId: targetProject.workspaceId,
+              projectId: targetProject.id,
+              taskId: task.id,
+              values: carriedCustomFields,
+              enforceAllRequired: false,
+              nowIso: task.createdAt,
+            });
+            if (!cfApplied.ok) {
+              throw new RollbackWorkResultError(cfApplied.failure);
+            }
+          }
+        }
 
         if (task.assigneeId && task.assigneeId !== actor.userId) {
           await enqueueEmailNotificationInTx(repos, deps, {

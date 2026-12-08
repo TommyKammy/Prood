@@ -218,11 +218,29 @@ export function buildTaskFilterCondition(
   }
 
   if (filter.triageStates && filter.triageStates.length > 0) {
-    conditions.push(
-      sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.triage_state`)} IN ${bindList(
-        filter.triageStates,
-      )}`,
-    );
+    const stateRef = sql.ref(`${TASK_FILTER_TASK_ALIAS}.triage_state`);
+    const snoozeRef = sql.ref(`${TASK_FILTER_TASK_ALIAS}.triage_snoozed_until`);
+    const triageParts: RawBuilder<unknown>[] = [];
+    const literalStates: string[] = [];
+    for (const st of filter.triageStates) {
+      if (st === "pending") {
+        triageParts.push(
+          sql`(${stateRef} = 'pending' OR (${stateRef} = 'snoozed' AND ${snoozeRef} IS NOT NULL AND ${snoozeRef} <= ${filter.asOfDate}))`,
+        );
+      } else if (st === "snoozed") {
+        triageParts.push(
+          sql`(${stateRef} = 'snoozed' AND (${snoozeRef} IS NULL OR ${snoozeRef} > ${filter.asOfDate}))`,
+        );
+      } else {
+        literalStates.push(st);
+      }
+    }
+    if (literalStates.length > 0) {
+      triageParts.push(sql`${stateRef} IN ${bindList(literalStates)}`);
+    }
+    if (triageParts.length > 0) {
+      conditions.push(joinOr(triageParts));
+    }
   }
 
   if (filter.customFields && filter.customFields.length > 0) {

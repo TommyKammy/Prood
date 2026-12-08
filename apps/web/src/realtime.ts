@@ -124,6 +124,7 @@ export function applyRealtimeChangeToTasks(
   if (
     event.eventType === "task.created" ||
     event.eventType === "task.updated" ||
+    event.eventType === "task.custom_fields.updated" ||
     event.eventType === "task.started" ||
     event.eventType === "task.moved"
   ) {
@@ -247,7 +248,11 @@ export function captureFocusState(root: HTMLElement): SavedFocusState | null {
     return null;
   }
   const active = document.activeElement;
-  if (!active || !(active instanceof Element) || !root.contains(active)) {
+  if (
+    !active ||
+    typeof (active as Element).getAttribute !== "function" ||
+    !root.contains(active)
+  ) {
     return null;
   }
   let selector = "";
@@ -404,10 +409,18 @@ function dispatchPortfoliosRefresh(): void {
   }
 }
 
-function dispatchDevFlowRefresh(): void {
+function dispatchDevFlowRefresh(projectId?: ProjectId | null): void {
   if (typeof window !== "undefined") {
-    const EventCtor = window.Event ?? Event;
-    window.dispatchEvent(new EventCtor("prood:dev-flow-refresh"));
+    if (typeof window.CustomEvent === "function") {
+      window.dispatchEvent(
+        new window.CustomEvent("prood:dev-flow-refresh", {
+          detail: { projectId: projectId ?? null },
+        }),
+      );
+    } else {
+      const EventCtor = window.Event ?? Event;
+      window.dispatchEvent(new EventCtor("prood:dev-flow-refresh"));
+    }
   }
 }
 
@@ -539,7 +552,7 @@ export function createShellRealtimeController(
         ev.eventType === "github.webhook.processed" ||
         ev.eventType === "task.triage.decided"
       ) {
-        dispatchDevFlowRefresh();
+        dispatchDevFlowRefresh(ev.projectId ?? null);
       }
       if (
         ev.eventType.startsWith("task.") ||
@@ -547,8 +560,11 @@ export function createShellRealtimeController(
         ev.eventType.startsWith("workspace.member.")
       ) {
         dispatchPortfoliosRefresh();
-        if (ev.eventType.startsWith("task.")) {
-          dispatchDevFlowRefresh();
+        if (
+          ev.eventType.startsWith("task.") &&
+          ev.eventType !== "task.triage.decided"
+        ) {
+          dispatchDevFlowRefresh(ev.projectId ?? null);
         }
       }
       if (shouldRefreshWorkbench(ev.eventType)) {

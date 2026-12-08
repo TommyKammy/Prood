@@ -148,6 +148,7 @@ export async function startWorkerProcess(
   processOptions: WorkerProcessOptions = {},
 ): Promise<WorkerProcessHandle> {
   const db = selectWorkerDatabaseClient(env);
+  let telemetry: ReturnType<typeof createOtelTelemetryFromEnv> | undefined;
   try {
     await db.migrate();
 
@@ -196,7 +197,7 @@ export async function startWorkerProcess(
 
     const authzEvaluator =
       processOptions.authzEvaluator ?? createProodAccessKitEvaluatorFromEnv(env);
-    const telemetry = createOtelTelemetryFromEnv(env, {
+    telemetry = createOtelTelemetryFromEnv(env, {
       defaultServiceName: "prood-worker",
     });
     const retryOptions = resolveWorkerOutboxRetryOptions(env);
@@ -261,7 +262,7 @@ export async function startWorkerProcess(
             await envSmtp.transport.close().catch(() => undefined);
           }
           await db.close();
-          await telemetry.shutdown?.().catch(() => undefined);
+          await telemetry?.shutdown?.().catch(() => undefined);
         }
       })();
       return shutdownPromise;
@@ -289,6 +290,7 @@ export async function startWorkerProcess(
     };
   } catch (error) {
     await db.close().catch(() => undefined);
+    await telemetry?.shutdown?.().catch(() => undefined);
     throw error;
   }
 }

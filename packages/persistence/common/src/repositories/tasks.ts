@@ -936,6 +936,54 @@ export function createTaskRepositories(ctx: KyselyRepoContext) {
       }
     },
 
+    async repointTriageMergedInto(
+      fromTargetId: TaskPublicId,
+      toTargetId: TaskPublicId,
+      updatedAt: string,
+    ): Promise<void> {
+      await runQuery(
+        () =>
+          executor
+            .updateTable("tasks")
+            .set({
+              triage_merged_into_task_id: toTargetId,
+              updated_at: updatedAt,
+              version: sql<number>`version + 1`,
+            })
+            .where("triage_merged_into_task_id", "=", fromTargetId)
+            .where("deleted_at", "is", null)
+            .execute(),
+        mapError,
+        assertActive,
+      );
+    },
+
+    async clearIncomingTriageMerges(
+      targetTaskIds: readonly TaskPublicId[],
+      updatedAt: string,
+    ): Promise<void> {
+      const uniqueIds = Array.from(new Set(targetTaskIds));
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        await runQuery(
+          () =>
+            executor
+              .updateTable("tasks")
+              .set({
+                triage_state: "none",
+                triage_merged_into_task_id: null,
+                updated_at: updatedAt,
+                version: sql<number>`version + 1`,
+              })
+              .where("triage_merged_into_task_id", "in", chunk)
+              .where("deleted_at", "is", null)
+              .execute(),
+          mapError,
+          assertActive,
+        );
+      }
+    },
+
     async clearSectionIds(
       taskIds: readonly TaskPublicId[],
       updatedAt: string,

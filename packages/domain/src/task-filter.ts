@@ -759,6 +759,7 @@ export interface TaskFilterableTask {
   sectionId?: SectionId | null;
   cycleId?: CycleId | null;
   triageState?: TaskTriageState;
+  triageSnoozedUntil?: string | null;
   taskKind?: TaskKind;
   assigneeId: UserId | null;
   createdBy?: UserId | null;
@@ -860,8 +861,14 @@ export function matchesTaskFilter(
   }
 
   if (filter.triageStates && filter.triageStates.length > 0) {
-    const triageState = task.triageState ?? "none";
-    if (!filter.triageStates.includes(triageState)) {
+    const rawTriageState = task.triageState ?? "none";
+    const effectiveTriageState: TaskTriageState =
+      rawTriageState === "snoozed" &&
+      typeof task.triageSnoozedUntil === "string" &&
+      task.triageSnoozedUntil <= filter.asOfDate
+        ? "pending"
+        : rawTriageState;
+    if (!filter.triageStates.includes(effectiveTriageState)) {
       return false;
     }
   }

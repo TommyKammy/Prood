@@ -180,6 +180,13 @@ export function createApp(deps: AppDeps): Hono {
 
     try {
       await next();
+      if (c.error) {
+        try {
+          span?.recordException(c.error);
+        } catch {
+          // telemetry failures must never impact request handling
+        }
+      }
     } catch (error) {
       try {
         span?.recordException(error);
@@ -204,11 +211,12 @@ export function createApp(deps: AppDeps): Hono {
           return "";
         }
       })();
+      const isWildcardMatch = !matched || matched === "*" || matched.endsWith("/*");
       const routeTemplate =
-        statusCode === 404
-          ? "/unmatched"
-          : matched && matched !== "/*"
-            ? matched
+        !isWildcardMatch
+          ? matched
+          : statusCode === 404
+            ? "/unmatched"
             : normalizeHttpRouteTemplate(c.req.path);
       const durationMs = Math.max(0, Date.now() - startMs);
       try {

@@ -731,7 +731,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     return processed;
   }
 
-  async function runEmailNotificationsOnce(): Promise<ProcessEmailNotificationsResult> {
+  async function runEmailNotificationsCore(): Promise<ProcessEmailNotificationsResult> {
     const empty: ProcessEmailNotificationsResult = {
       claimed: 0,
       sent: 0,
@@ -743,44 +743,58 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     if (!emailEnabled || !transport) {
       return empty;
     }
+    const result = await scheduleWorkUseCases.processEmailNotificationsOnce({
+      workerId,
+      transport,
+      appBaseUrl: options.emailAppBaseUrl ?? null,
+      batchSize: emailBatchSize,
+      leaseMs,
+      maxAttempts: maxEmailAttempts,
+      retryBaseDelayMs,
+      maxRetryDelayMs,
+    });
+    counters.emailClaimed += result.claimed;
+    counters.emailSent += result.sent;
+    counters.emailSuppressed += result.suppressed;
+    counters.emailFailed += result.failed;
+    counters.emailBounced += result.bounced;
+    return result;
+  }
+
+  async function runEmailNotificationsOnce(): Promise<ProcessEmailNotificationsResult> {
     try {
-      const result = await scheduleWorkUseCases.processEmailNotificationsOnce({
-        workerId,
-        transport,
-        appBaseUrl: options.emailAppBaseUrl ?? null,
-        batchSize: emailBatchSize,
-        leaseMs,
-        maxAttempts: maxEmailAttempts,
-        retryBaseDelayMs,
-        maxRetryDelayMs,
-      });
-      counters.emailClaimed += result.claimed;
-      counters.emailSent += result.sent;
-      counters.emailSuppressed += result.suppressed;
-      counters.emailFailed += result.failed;
-      counters.emailBounced += result.bounced;
-      return result;
+      return await runEmailNotificationsCore();
     } catch (error) {
       reportError(error, "email");
-      return empty;
+      return {
+        claimed: 0,
+        sent: 0,
+        suppressed: 0,
+        failed: 0,
+        bounced: 0,
+      };
     }
   }
 
-  async function runRetentionOnce(): Promise<RetentionPurgeResult> {
+  async function runRetentionCore(): Promise<RetentionPurgeResult> {
     const nowIso = clock.now().toISOString();
+    const result = await retentionPurge.purge({ nowIso });
+    counters.retentionRuns += 1;
+    retentionState = {
+      ...retentionState,
+      runCount: counters.retentionRuns,
+      lastRunAt: nowIso,
+      lastResult: result,
+    };
+    if (attachmentGc) {
+      await runAttachmentGcOnce();
+    }
+    return result;
+  }
+
+  async function runRetentionOnce(): Promise<RetentionPurgeResult> {
     try {
-      const result = await retentionPurge.purge({ nowIso });
-      counters.retentionRuns += 1;
-      retentionState = {
-        ...retentionState,
-        runCount: counters.retentionRuns,
-        lastRunAt: nowIso,
-        lastResult: result,
-      };
-      if (attachmentGc) {
-        await runAttachmentGcOnce();
-      }
-      return result;
+      return await runRetentionCore();
     } catch (error) {
       reportError(error, "retention");
       throw error;
@@ -822,6 +836,47 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     };
   }
 
+  async function runPhase(
+    phase: WorkerPhase,
+    fn: () => Promise<unknown>,
+  ): Promise<void> {
+    const phaseStart = Date.now();
+    let span: TelemetrySpanHandle | undefined;
+    try {
+      span = options.telemetry?.startSpan({
+        name: `worker.phase.${phase}`,
+        kind: "internal",
+        attributes: { "prood.worker.phase": phase },
+      });
+    } catch {
+      span = undefined;
+    }
+    let outcome: "ok" | "error" = "ok";
+    try {
+      await fn();
+    } catch (error) {
+      outcome = "error";
+      try {
+        span?.recordException(error);
+      } catch {
+        // ignore
+      }
+      reportError(error, phase);
+    } finally {
+      const durationMs = Math.max(0, Date.now() - phaseStart);
+      try {
+        span?.end(outcome, { "prood.worker.phase": phase });
+        options.telemetry?.recordWorkerPhase({
+          phase,
+          outcome,
+          durationMs,
+        });
+      } catch {
+        // telemetry errors never affect worker polling
+      }
+    }
+  }
+
   function schedulePoll(delayMs: number): void {
     pollTimer = setTimeout(() => {
       pollTimer = undefined;
@@ -830,49 +885,9 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       }
       const tick = (async () => {
         try {
-          const runPhase = async (
-            phase: WorkerPhase,
-            fn: () => Promise<unknown>,
-          ): Promise<void> => {
-            const phaseStart = Date.now();
-            let span: TelemetrySpanHandle | undefined;
-            try {
-              span = options.telemetry?.startSpan({
-                name: `worker.phase.${phase}`,
-                kind: "internal",
-                attributes: { "prood.worker.phase": phase },
-              });
-            } catch {
-              span = undefined;
-            }
-            let outcome: "ok" | "error" = "ok";
-            try {
-              await fn();
-            } catch (error) {
-              outcome = "error";
-              try {
-                span?.recordException(error);
-              } catch {
-                // ignore
-              }
-              reportError(error, phase);
-            } finally {
-              const durationMs = Math.max(0, Date.now() - phaseStart);
-              try {
-                span?.end(outcome, { "prood.worker.phase": phase });
-                options.telemetry?.recordWorkerPhase({
-                  phase,
-                  outcome,
-                  durationMs,
-                });
-              } catch {
-                // telemetry errors never affect worker polling
-              }
-            }
-          };
           await runPhase("approval_expiry", () => runApprovalExpiryOnce());
           await runPhase("schedule", () => runSchedulesOnce());
-          await runPhase("email", () => runEmailNotificationsOnce());
+          await runPhase("email", () => runEmailNotificationsCore());
           await runPhase("outbox", () => runOutboxBatchOnce());
           await runPhase("automation", () => runAutomationBatchOnce());
         } finally {
@@ -894,14 +909,11 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
         return;
       }
       retentionInFlight = true;
-      const task = runRetentionOnce()
-        .then(() => undefined)
-        .catch((error) => {
-          reportError(error, "retention");
-        })
-        .finally(() => {
+      const task = runPhase("retention", () => runRetentionCore()).finally(
+        () => {
           retentionInFlight = false;
-        });
+        },
+      );
       track(task);
     }, retentionIntervalMs);
   }

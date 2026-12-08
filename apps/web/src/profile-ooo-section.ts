@@ -22,6 +22,7 @@ import { ADMIN_SETTINGS_REFRESH_EVENT } from "./admin-settings-section.js";
 import { apiRequest } from "./api.js";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import { translateApiError, type I18nInstance, type MessageKey } from "./i18n/messages.js";
+import { captureFocusState, restoreFocusState } from "./realtime.js";
 
 export interface ProfileOooSectionOptions {
   userId?: UserId;
@@ -82,6 +83,10 @@ class ProfileOooSection {
   private loading = true;
   private savingProfile = false;
   private savingOoo = false;
+  private profileDirty = false;
+  private oooDirty = false;
+  private isComposing = false;
+  private pendingRenderAfterCompose = false;
   private error = "";
   private notice = "";
   private members: WorkspaceMemberDto[] = [];
@@ -127,6 +132,17 @@ class ProfileOooSection {
       this.body,
     );
 
+    this.root.addEventListener("compositionstart", () => {
+      this.isComposing = true;
+    });
+    this.root.addEventListener("compositionend", () => {
+      this.isComposing = false;
+      if (this.pendingRenderAfterCompose) {
+        this.pendingRenderAfterCompose = false;
+        this.render();
+      }
+    });
+
     void this.load();
   }
 
@@ -152,11 +168,12 @@ class ProfileOooSection {
   }
 
   refresh(): void {
-    void this.load();
+    void this.load({ silent: true });
   }
 
   private syncProfileDraftsFromProfile(profile: UserProfileDto): void {
     this.profile = profile;
+    this.profileDirty = false;
     this.displayNameDraft = profile.displayName;
     this.titleDraft = profile.title ?? "";
     this.departmentDraft = profile.department ?? "";
@@ -167,6 +184,7 @@ class ProfileOooSection {
 
   private syncOooDraftsFromProfile(profile: UserProfileDto): void {
     this.profile = profile;
+    this.oooDirty = false;
     this.oooEnabledDraft = profile.outOfOffice.enabled;
     this.oooStartsAtDraft = isoToLocalInput(profile.outOfOffice.startsAt);
     this.oooEndsAtDraft = isoToLocalInput(profile.outOfOffice.endsAt);
@@ -179,13 +197,16 @@ class ProfileOooSection {
     this.syncOooDraftsFromProfile(profile);
   }
 
-  private async load(): Promise<void> {
+  private async load(options?: { silent?: boolean }): Promise<void> {
     const seq = ++this.loadSeq;
     const expectedUserId = this.options.userId;
     const expectedWorkspaceId = this.options.workspaceId;
-    this.loading = true;
-    this.error = "";
-    this.render();
+    const silent = options?.silent === true && !this.loading;
+    if (!silent) {
+      this.loading = true;
+      this.error = "";
+      this.render();
+    }
 
     const wsQuery = expectedWorkspaceId
       ? `?workspaceId=${encodeURIComponent(expectedWorkspaceId)}`
@@ -206,11 +227,25 @@ class ProfileOooSection {
 
     this.loading = false;
     if (profileRes.ok && profileRes.data?.profile) {
-      this.syncDraftsFromProfile(profileRes.data.profile);
+      const nextProfile = profileRes.data.profile;
+      this.profile = nextProfile;
+      if (!silent || !this.profileDirty) {
+        this.syncProfileDraftsFromProfile(nextProfile);
+      }
+      if (!silent || !this.oooDirty) {
+        this.syncOooDraftsFromProfile(nextProfile);
+      }
+      if (silent) {
+        this.error = "";
+      }
     } else if (!profileRes.ok) {
       this.error = translateApiError(this.i18n, profileRes.messageKey);
     }
-    this.members = membersRes && membersRes.ok ? membersRes.data.members : [];
+    if (membersRes && membersRes.ok) {
+      this.members = membersRes.data.members;
+    } else if (!expectedWorkspaceId) {
+      this.members = [];
+    }
     this.render();
   }
 
@@ -333,6 +368,13 @@ class ProfileOooSection {
   }
 
   private render(): void {
+    if (this.isComposing) {
+      this.pendingRenderAfterCompose = true;
+      return;
+    }
+    this.pendingRenderAfterCompose = false;
+    const savedFocus = captureFocusState(this.root);
+
     this.heading.textContent = this.t("settings.profile.title");
     const banner = alertBanner(this.error, this.notice);
     this.status.replaceChildren(...(banner ? [banner] : []));
@@ -359,6 +401,7 @@ class ProfileOooSection {
       },
       on: {
         input: () => {
+          this.profileDirty = true;
           this.displayNameDraft = displayNameInput.value;
         },
       },
@@ -377,6 +420,7 @@ class ProfileOooSection {
       },
       on: {
         input: () => {
+          this.profileDirty = true;
           this.titleDraft = titleInput.value;
         },
       },
@@ -395,6 +439,7 @@ class ProfileOooSection {
       },
       on: {
         input: () => {
+          this.profileDirty = true;
           this.departmentDraft = departmentInput.value;
         },
       },
@@ -413,6 +458,7 @@ class ProfileOooSection {
       },
       on: {
         input: () => {
+          this.profileDirty = true;
           this.timezoneDraft = timezoneInput.value;
         },
       },
@@ -429,6 +475,7 @@ class ProfileOooSection {
       },
       on: {
         input: () => {
+          this.profileDirty = true;
           this.bioDraft = bioInput.value;
         },
       },
@@ -443,7 +490,7 @@ class ProfileOooSection {
       },
       ...AVATAR_COLORS.map((color) => {
         const selected = this.avatarColorDraft === color;
-        return el("button", {
+        const swatchBtn = el("button", {
           type: "button",
           cls: `prood-avatar-swatch prood-avatar-swatch--${color}${selected ? " is-selected" : ""}`,
           disabled: busy,
@@ -455,11 +502,14 @@ class ProfileOooSection {
           },
           on: {
             click: () => {
+              this.profileDirty = true;
               this.avatarColorDraft = selected ? "" : color;
+              swatchBtn.focus?.();
               this.render();
             },
           },
         });
+        return swatchBtn;
       }),
     );
 
@@ -533,10 +583,12 @@ class ProfileOooSection {
       attrs: { "data-ooo-enabled": true },
       on: {
         change: () => {
+          this.oooDirty = true;
           this.oooEnabledDraft = oooToggle.checked;
           if (!this.oooEnabledDraft) {
             this.oooDelegateToDraft = "";
           }
+          oooToggle.focus?.();
           this.render();
         },
       },
@@ -551,6 +603,7 @@ class ProfileOooSection {
       attrs: { "data-ooo-starts": true },
       on: {
         input: () => {
+          this.oooDirty = true;
           this.oooStartsAtDraft = oooStartsInput.value;
         },
       },
@@ -565,6 +618,7 @@ class ProfileOooSection {
       attrs: { "data-ooo-ends": true },
       on: {
         input: () => {
+          this.oooDirty = true;
           this.oooEndsAtDraft = oooEndsInput.value;
         },
       },
@@ -583,6 +637,7 @@ class ProfileOooSection {
       },
       on: {
         input: () => {
+          this.oooDirty = true;
           this.oooMessageDraft = oooMessageInput.value;
         },
       },
@@ -600,6 +655,7 @@ class ProfileOooSection {
         attrs: { "data-ooo-delegate-select": true },
         on: {
           change: () => {
+            this.oooDirty = true;
             this.oooDelegateToDraft = (delegateSelect.value as UserId | "") || "";
           },
         },
@@ -693,10 +749,12 @@ class ProfileOooSection {
     );
 
     this.body.replaceChildren(profileForm, oooForm);
+    restoreFocusState(this.root, savedFocus);
   }
 }
 
 const cachedProfileSections = new WeakMap<Document, ProfileOooSection>();
+const listeningProfileDocs = new WeakSet<Document>();
 
 export function renderProfileOooSection(
   options: ProfileOooSectionOptions,
@@ -704,6 +762,15 @@ export function renderProfileOooSection(
   const doc = typeof document !== "undefined" ? document : null;
   if (!doc) {
     return new ProfileOooSection(options).root;
+  }
+  if (!listeningProfileDocs.has(doc)) {
+    listeningProfileDocs.add(doc);
+    doc.addEventListener(ADMIN_SETTINGS_REFRESH_EVENT, () => {
+      const active = cachedProfileSections.get(doc);
+      if (active && active.root.isConnected) {
+        active.refresh();
+      }
+    });
   }
   const existing = cachedProfileSections.get(doc);
   if (existing && existing.matchesScope(options)) {

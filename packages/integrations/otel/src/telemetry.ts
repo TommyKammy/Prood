@@ -73,7 +73,7 @@ function randomHex(byteLength: number): string {
 }
 
 function nowUnixNano(ms: number): string {
-  return String(Math.trunc(ms) * 1_000_000);
+  return (BigInt(Math.trunc(ms)) * 1_000_000n).toString();
 }
 
 function mapSpanKind(kind: TelemetrySpanKind | undefined): number {
@@ -158,6 +158,7 @@ export function createOtelTelemetry(config: OtelTelemetryConfig): TelemetryPort 
   let spansExported = 0;
   let spansDropped = 0;
   let metricsExported = 0;
+  let metricSeriesDropped = 0;
   let exportErrors = 0;
   let lastExportError: string | null = null;
   let flushing: Promise<void> | null = null;
@@ -183,6 +184,7 @@ export function createOtelTelemetry(config: OtelTelemetryConfig): TelemetryPort 
       return;
     }
     if (counters.size >= DEFAULT_MAX_METRIC_SERIES) {
+      metricSeriesDropped += 1;
       return;
     }
     counters.set(key, {
@@ -224,6 +226,7 @@ export function createOtelTelemetry(config: OtelTelemetryConfig): TelemetryPort 
       return;
     }
     if (histograms.size >= DEFAULT_MAX_METRIC_SERIES) {
+      metricSeriesDropped += 1;
       return;
     }
     const bucketCounts = new Array<number>(
@@ -255,6 +258,9 @@ export function createOtelTelemetry(config: OtelTelemetryConfig): TelemetryPort 
   async function flushInternal(): Promise<void> {
     if (!enabled) return;
 
+    let attemptedExport = false;
+    let flushError: string | null = null;
+
     if (tracesEndpoint && spanQueue.length > 0) {
       // Bound trace drain per flush to the initial snapshot so sustained span
       // arrivals cannot starve metric export indefinitely.
@@ -267,6 +273,7 @@ export function createOtelTelemetry(config: OtelTelemetryConfig): TelemetryPort 
         );
         const batch = spanQueue.splice(0, batchSize);
         drainedSpans += batch.length;
+        attemptedExport = true;
         const res = await postOtlpJson({
           endpoint: tracesEndpoint,
           headers,
@@ -276,10 +283,9 @@ export function createOtelTelemetry(config: OtelTelemetryConfig): TelemetryPort 
         });
         if (res.ok) {
           spansExported += batch.length;
-          lastExportError = null;
         } else {
           exportErrors += 1;
-          lastExportError = res.error;
+          flushError = res.error;
           spansDropped += batch.length;
           break;
         }
@@ -327,6 +333,7 @@ export function createOtelTelemetry(config: OtelTelemetryConfig): TelemetryPort 
 
       const counterList = Array.from(counterByName.values());
       const histList = Array.from(histByName.values());
+      attemptedExport = true;
       const res = await postOtlpJson({
         endpoint: metricsEndpoint,
         headers,
@@ -336,11 +343,16 @@ export function createOtelTelemetry(config: OtelTelemetryConfig): TelemetryPort 
       });
       if (res.ok) {
         metricsExported += counterList.length + histList.length;
-        lastExportError = null;
       } else {
         exportErrors += 1;
-        lastExportError = res.error;
+        flushError = flushError ?? res.error;
       }
+    }
+
+    if (flushError !== null) {
+      lastExportError = flushError;
+    } else if (attemptedExport) {
+      lastExportError = null;
     }
   }
 
@@ -375,8 +387,12 @@ export function createOtelTelemetry(config: OtelTelemetryConfig): TelemetryPort 
       const spanId = randomHex(8);
       const sampled =
         enabled &&
+        tracesEndpoint !== null &&
         sampleRate > 0 &&
-        (parsedParent ? parsedParent.sampled : sampleRate >= 1 || Math.random() < sampleRate);
+        (parsedParent
+          ? parsedParent.sampled &&
+            (sampleRate >= 1 || Math.random() < sampleRate)
+          : sampleRate >= 1 || Math.random() < sampleRate);
       const traceparent = formatTraceparent({ traceId, spanId, sampled });
       const startMs = Date.now();
       const attrs = sanitizeTelemetryAttributes({
@@ -503,6 +519,7 @@ export function createOtelTelemetry(config: OtelTelemetryConfig): TelemetryPort 
         spansExported,
         spansDropped,
         metricsExported,
+        metricSeriesDropped,
         exportErrors,
         lastExportError,
       };
@@ -516,7 +533,10 @@ export function createOtelTelemetry(config: OtelTelemetryConfig): TelemetryPort 
         clearInterval(timer);
         timer = null;
       }
-      await flush().catch(() => undefined);
+      if (flushing) {
+        await flushing.catch(() => undefined);
+      }
+      await flushInternal().catch(() => undefined);
     },
   };
 }
