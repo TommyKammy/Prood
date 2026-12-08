@@ -176,20 +176,32 @@ export function createIdentityUseCases(deps: IdentityUseCaseDeps) {
           let user = await repos.users.findByEmail(email);
           const nowIso = deps.clock.now().toISOString();
 
+          let shouldLinkIdentity = true;
           if (user) {
+            // Serialize identity claiming against the user row on databases like
+            // PostgreSQL (READ COMMITTED) before reading auth_identities.
+            if (typeof repos.users.findByIdForUpdate === "function") {
+              const lockedUser = await repos.users.findByIdForUpdate(user.id);
+              if (lockedUser) {
+                user = lockedUser;
+              }
+            }
             if (user.disabledAt != null) {
               throw new UserDisabledError(user.id);
             }
-            if (session.emailVerified !== true) {
-              // Under READ COMMITTED, a concurrent request for this exact identity
-              // may have committed both users + auth_identities after our first lookup.
-              const linkedIdentity = await repos.users.findByAuthIdentity(
-                session.authProvider,
-                session.authSubject,
-              );
-              if (linkedIdentity) {
-                return linkedIdentity;
+            // Under READ COMMITTED, a concurrent request for this exact identity
+            // may have committed both users + auth_identities before we acquired the lock.
+            const linkedIdentity = await repos.users.findByAuthIdentity(
+              session.authProvider,
+              session.authSubject,
+            );
+            if (linkedIdentity) {
+              if (linkedIdentity.disabledAt != null) {
+                throw new UserDisabledError(linkedIdentity.id);
               }
+              return linkedIdentity;
+            }
+            if (session.emailVerified !== true) {
               throw new EmailVerificationRequiredError(email);
             }
             const existingIdentities =
@@ -203,6 +215,9 @@ export function createIdentityUseCases(deps: IdentityUseCaseDeps) {
             );
             if (existingIdentities.length > 0 && !alreadyLinkedThis) {
               throw new IdentityConflictError(email, session.authProvider);
+            }
+            if (alreadyLinkedThis) {
+              shouldLinkIdentity = false;
             }
           } else {
             if (
@@ -220,12 +235,14 @@ export function createIdentityUseCases(deps: IdentityUseCaseDeps) {
             });
           }
 
-          await repos.users.linkAuthIdentity({
-            authProvider: session.authProvider,
-            authSubject: session.authSubject,
-            userId: user.id,
-            createdAt: nowIso,
-          });
+          if (shouldLinkIdentity) {
+            await repos.users.linkAuthIdentity({
+              authProvider: session.authProvider,
+              authSubject: session.authSubject,
+              userId: user.id,
+              createdAt: nowIso,
+            });
+          }
 
           return user;
         });

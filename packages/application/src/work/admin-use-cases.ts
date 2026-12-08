@@ -954,8 +954,17 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       }
       const authProvider =
         typeof input.authProvider === "string" ? input.authProvider.trim() : "";
-      const authSubject =
-        typeof input.authSubject === "string" ? input.authSubject.trim() : "";
+      const rawAuthSubject =
+        typeof input.authSubject === "string" ? input.authSubject : "";
+      if (
+        rawAuthSubject.length > 0 &&
+        (rawAuthSubject.trim().length === 0 ||
+          rawAuthSubject.length > 255 ||
+          /[\u0000-\u001f\u007f]/.test(rawAuthSubject))
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      const authSubject = rawAuthSubject;
       if (Boolean(authProvider) !== Boolean(authSubject)) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }

@@ -24,6 +24,7 @@ import {
   createSystemIdGenerator,
   createWorkflowApprovalUseCases,
   createWorkUseCases,
+  isIdentityConflictError,
   type AuthProfileInfo,
 } from "@prood/application";
 import {
@@ -1717,6 +1718,106 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     });
     expect(mcpDisabledRes.status).toBe(401);
+
+    // 5. Distinct subjects differing only by whitespace ("pad_sub" vs " pad_sub ") stay isolated
+    oidc.setNextAuthSpec({
+      sub: "pad_sub",
+      email: "pad.one@example.com",
+      email_verified: true,
+      name: "Pad One",
+      acr: "urn:mfa:2fa",
+      amr: ["pwd", "mfa"],
+    });
+    const padOneJar = await performEnterpriseOidcLogin(server.baseURL);
+    const padOneMe = (await (
+      await fetch(`${server.baseURL}/api/v1/me`, {
+        headers: { cookie: padOneJar.toHeader() },
+      })
+    ).json()) as MeResponse;
+
+    oidc.setNextAuthSpec({
+      sub: " pad_sub ",
+      email: "pad.two@example.com",
+      email_verified: true,
+      name: "Pad Two",
+      acr: "urn:mfa:2fa",
+      amr: ["pwd", "mfa"],
+    });
+    const padTwoJar = await performEnterpriseOidcLogin(server.baseURL);
+    const padTwoMe = (await (
+      await fetch(`${server.baseURL}/api/v1/me`, {
+        headers: { cookie: padTwoJar.toHeader() },
+      })
+    ).json()) as MeResponse;
+    expect(padTwoMe.user.id).not.toBe(padOneMe.user.id);
+
+    const padTwoMcpToken = oidc.mintAccessToken({
+      ...baseValidOpts,
+      sub: " pad_sub ",
+      email: "pad.two@example.com",
+      email_verified: true,
+      iat: Math.floor(nowMs / 1000),
+    });
+    const mcpPadTwo = await connectMcpClient(server.mcpResource, padTwoMcpToken);
+    const padTwoWhoami = JSON.parse(
+      ((
+        await mcpPadTwo.callTool({ name: "whoami", arguments: {} })
+      ).content as Array<{ text: string }>)[0]!.text,
+    ) as McpWhoamiResponse;
+    expect(padTwoWhoami.userId).toBe(padTwoMe.user.id);
+    expect(padTwoWhoami.userId).not.toBe(padOneMe.user.id);
+
+    // 6. Concurrent claim race on an identity-free pre-provisioned user serializes via row lock
+    const raceDb = await createIsolatedDb();
+    const raceWork = createWorkUseCases({
+      uow: raceDb.uow,
+      idGenerator: createSystemIdGenerator(),
+      clock: { now: () => new Date(nowMs) },
+    });
+    const preRaceUser = await raceWork.createExternalInitialAdmin({
+      email: "race-claim@example.com",
+      displayName: "Race Claim User",
+    });
+    expect(preRaceUser.ok).toBe(true);
+    if (!preRaceUser.ok) {
+      throw new Error("Expected preRaceUser creation to succeed");
+    }
+    const raceIdentityUseCases = createIdentityUseCases({
+      uow: raceDb.uow,
+      idGenerator: createSystemIdGenerator(),
+      clock: { now: () => new Date(nowMs) },
+    });
+    const [raceA, raceB] = await Promise.allSettled([
+      raceIdentityUseCases.resolveProodUser({
+        sessionId: "race_s1",
+        authProvider: OIDC_PROVIDER_ID,
+        authSubject: "race_sub_a",
+        email: "race-claim@example.com",
+        emailVerified: true,
+        name: "Race A",
+        expiresAt: new Date(nowMs + 3_600_000).toISOString(),
+      }),
+      raceIdentityUseCases.resolveProodUser({
+        sessionId: "race_s2",
+        authProvider: OIDC_PROVIDER_ID,
+        authSubject: "race_sub_b",
+        email: "race-claim@example.com",
+        emailVerified: true,
+        name: "Race B",
+        expiresAt: new Date(nowMs + 3_600_000).toISOString(),
+      }),
+    ]);
+    const raceFulfilled = [raceA, raceB].filter((r) => r.status === "fulfilled");
+    const raceRejected = [raceA, raceB].filter(
+      (r): r is PromiseRejectedResult => r.status === "rejected",
+    );
+    expect(raceFulfilled).toHaveLength(1);
+    expect(raceRejected).toHaveLength(1);
+    expect(isIdentityConflictError(raceRejected[0]!.reason)).toBe(true);
+    const claimedIdentities = await raceDb.uow.run((repos) =>
+      repos.users.listAuthIdentitiesForUser(preRaceUser.data.user.id),
+    );
+    expect(claimedIdentities).toHaveLength(1);
 
     // Check failure outbox events were recorded
     const outbox = await db.kysely

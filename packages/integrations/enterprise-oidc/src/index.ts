@@ -214,6 +214,19 @@ function sanitizeReturnTo(raw: string | null | undefined): string {
   }
 }
 
+function parseValidOidcSubject(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  if (
+    raw.length === 0 ||
+    raw.length > 255 ||
+    raw.trim().length === 0 ||
+    /[\u0000-\u001f\u007f]/.test(raw)
+  ) {
+    return null;
+  }
+  return raw;
+}
+
 function jsonError(
   status: number,
   code: ApiErrorCode,
@@ -877,7 +890,7 @@ export function createEnterpriseOidcAdapter(
       return failWithTxClear(403, "FORBIDDEN", "error.forbidden");
     }
 
-    const sub = typeof idPayload.sub === "string" ? idPayload.sub.trim() : "";
+    const sub = parseValidOidcSubject(idPayload.sub);
     if (!sub) {
       await recordFailure(path, "OIDC_MISSING_SUBJECT");
       return failWithTxClear(401, "UNAUTHORIZED", "error.unauthorized");
@@ -1510,16 +1523,13 @@ export function createEnterpriseOidcAdapter(
         };
       }
 
-      const subject =
-        typeof verifiedPayload.sub === "string"
-          ? verifiedPayload.sub.trim()
-          : "";
+      const subject = parseValidOidcSubject(verifiedPayload.sub);
       if (!subject) {
         return {
           ok: false,
           status: 401,
           error: "invalid_token",
-          description: "Access token missing sub claim",
+          description: "Access token missing or invalid sub claim",
         };
       }
 
