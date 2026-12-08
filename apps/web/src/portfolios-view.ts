@@ -199,9 +199,19 @@ export class PortfoliosViewController {
 
   private editingProjects = false;
   private editProjectIds = new Set<ProjectId>();
+  private editPortfolioVersion: number | null = null;
   private savingProjects = false;
   private deletingPortfolio = false;
 
+  private capacityDrafts = new Map<
+    UserId,
+    {
+      tasks: string;
+      hours: string;
+      defaultHours: string;
+      baseVersion: number;
+    }
+  >();
   private savingCapacityUserId: UserId | null = null;
   private noticeMessage = "";
   private errorMessage = "";
@@ -281,6 +291,8 @@ export class PortfoliosViewController {
       if (isViewerRole(this.workspaceRole)) {
         this.createFormOpen = false;
         this.editingProjects = false;
+        this.editPortfolioVersion = null;
+        this.capacityDrafts.clear();
       }
       this.render();
     }
@@ -340,8 +352,10 @@ export class PortfoliosViewController {
     this.creatingPortfolio = false;
     this.editingProjects = false;
     this.editProjectIds.clear();
+    this.editPortfolioVersion = null;
     this.savingProjects = false;
     this.deletingPortfolio = false;
+    this.capacityDrafts.clear();
     this.savingCapacityUserId = null;
     this.noticeMessage = "";
     this.errorMessage = "";
@@ -383,6 +397,7 @@ export class PortfoliosViewController {
       this.selectedPortfolioId = this.portfolios[0]?.id ?? null;
       this.rollup = null;
       this.editingProjects = false;
+      this.editPortfolioVersion = null;
     }
     let clearedWorkloadFilter = false;
     if (
@@ -556,7 +571,7 @@ export class PortfoliosViewController {
     this.render();
 
     const res = await this.api.setPortfolioProjects(workspaceId, selected.id, {
-      expectedVersion: selected.version,
+      expectedVersion: this.editPortfolioVersion ?? selected.version,
       projectIds: Array.from(this.editProjectIds),
     });
 
@@ -576,6 +591,7 @@ export class PortfoliosViewController {
     }
 
     this.editingProjects = false;
+    this.editPortfolioVersion = null;
     const idx = this.portfolios.findIndex(
       (item) => item.id === res.data.portfolio.id,
     );
@@ -646,6 +662,7 @@ export class PortfoliosViewController {
       return;
     }
 
+    const draft = this.capacityDrafts.get(member.userId);
     const weeklyCapacityTasks = Number(tasksInput.value);
     const weeklyCapacityHours = Number(hoursInput.value);
     const defaultTaskHours = Number(defaultHoursInput.value);
@@ -658,7 +675,7 @@ export class PortfoliosViewController {
     this.render();
 
     const res = await this.api.upsertUserCapacity(workspaceId, member.userId, {
-      expectedVersion: member.capacityVersion,
+      expectedVersion: draft?.baseVersion ?? member.capacityVersion,
       weeklyCapacityTasks,
       weeklyCapacityHours,
       defaultTaskHours,
@@ -679,6 +696,7 @@ export class PortfoliosViewController {
       return;
     }
 
+    this.capacityDrafts.delete(member.userId);
     this.noticeMessage = this.i18n.t("workload.capacitySaved");
     await this.loadWorkload();
   }
@@ -964,6 +982,9 @@ export class PortfoliosViewController {
                 this.editingProjects = !this.editingProjects;
                 if (this.editingProjects) {
                   this.editProjectIds = new Set(selected.projectIds);
+                  this.editPortfolioVersion = selected.version;
+                } else {
+                  this.editPortfolioVersion = null;
                 }
                 this.render();
               },
@@ -1034,6 +1055,7 @@ export class PortfoliosViewController {
                 on: {
                   click: () => {
                     this.editingProjects = false;
+                    this.editPortfolioVersion = null;
                     this.render();
                   },
                 },
@@ -1208,6 +1230,7 @@ export class PortfoliosViewController {
                 if (this.selectedPortfolioId === pf.id) return;
                 this.selectedPortfolioId = pf.id;
                 this.editingProjects = false;
+                this.editPortfolioVersion = null;
                 this.rollup = null;
                 this.render();
                 void this.loadSelectedRollup();
@@ -1259,10 +1282,34 @@ export class PortfoliosViewController {
     }
 
     const busy = this.savingCapacityUserId === member.userId;
+    const draft = this.capacityDrafts.get(member.userId);
+    const savedTasks = String(member.weeklyCapacityTasks);
+    const savedHours = String(member.weeklyCapacityHours);
+    const savedDefaultHours = String(member.defaultTaskHours);
+    const syncDraft = () => {
+      const nextTasks = tasksInput.value;
+      const nextHours = hoursInput.value;
+      const nextDefaultHours = defaultHoursInput.value;
+      if (
+        nextTasks === savedTasks &&
+        nextHours === savedHours &&
+        nextDefaultHours === savedDefaultHours
+      ) {
+        this.capacityDrafts.delete(member.userId);
+      } else {
+        const existingDraft = this.capacityDrafts.get(member.userId);
+        this.capacityDrafts.set(member.userId, {
+          tasks: nextTasks,
+          hours: nextHours,
+          defaultHours: nextDefaultHours,
+          baseVersion: existingDraft?.baseVersion ?? member.capacityVersion,
+        });
+      }
+    };
     const tasksInput = el("input", {
       cls: "prood-input prood-capacity-input",
       type: "number",
-      val: String(member.weeklyCapacityTasks),
+      val: draft?.tasks ?? savedTasks,
       disabled: busy,
       attrs: {
         min: String(MIN_CAPACITY_TASKS),
@@ -1270,11 +1317,12 @@ export class PortfoliosViewController {
         step: "1",
         "aria-label": `${member.displayName} ${t("workload.tasksUnit")}`,
       },
+      on: { input: syncDraft },
     });
     const hoursInput = el("input", {
       cls: "prood-input prood-capacity-input",
       type: "number",
-      val: String(member.weeklyCapacityHours),
+      val: draft?.hours ?? savedHours,
       disabled: busy,
       attrs: {
         min: String(MIN_CAPACITY_HOURS),
@@ -1282,11 +1330,12 @@ export class PortfoliosViewController {
         step: "0.5",
         "aria-label": `${member.displayName} ${t("workload.hoursUnit")}`,
       },
+      on: { input: syncDraft },
     });
     const defaultHoursInput = el("input", {
       cls: "prood-input prood-capacity-input",
       type: "number",
-      val: String(member.defaultTaskHours),
+      val: draft?.defaultHours ?? savedDefaultHours,
       disabled: busy,
       attrs: {
         min: String(MIN_DEFAULT_TASK_HOURS),
@@ -1294,6 +1343,7 @@ export class PortfoliosViewController {
         step: "0.25",
         "aria-label": `${member.displayName} ${t("workload.perTaskUnit")}`,
       },
+      on: { input: syncDraft },
     });
 
     return el(

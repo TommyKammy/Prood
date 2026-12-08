@@ -763,4 +763,144 @@ describe("Stage 5B PR 39 — PortfoliosViewController lazy UI", () => {
 
     ctrl.destroy();
   });
+
+  it("preserves captured portfolio version while editing projects and keeps unsaved capacity drafts across realtime refreshes", async () => {
+    setupHappyDom();
+    let currentPortfolio = makePortfolio({
+      id: "ptf_01" as PortfolioId,
+      version: 1,
+      projectIds: ["prj_01" as ProjectId],
+    });
+    const workloadData = makeWorkload();
+    const api: Partial<PortfoliosViewApi> = {
+      listPortfolios: vi.fn(async () => ({
+        ok: true as const,
+        data: {
+          contractVersion: CONTRACT_VERSION,
+          workspaceId: "wks_01" as WorkspaceId,
+          portfolios: [currentPortfolio],
+        },
+      })),
+      getPortfolioRollup: vi.fn(async () => ({
+        ok: true as const,
+        data: makeRollup(currentPortfolio),
+      })),
+      setPortfolioProjects: vi.fn(async (_ws, _id, body) => ({
+        ok: true as const,
+        data: {
+          contractVersion: CONTRACT_VERSION,
+          portfolio: makePortfolio({
+            id: "ptf_01" as PortfolioId,
+            version: body.expectedVersion + 1,
+            projectIds: body.projectIds,
+          }),
+        },
+      })),
+      getWorkspaceWorkload: vi.fn(async () => ({
+        ok: true as const,
+        data: workloadData,
+      })),
+      upsertUserCapacity: vi.fn(async (_ws, targetUserId, body) => ({
+        ok: true as const,
+        data: {
+          contractVersion: CONTRACT_VERSION,
+          capacity: {
+            workspaceId: "wks_01" as WorkspaceId,
+            userId: targetUserId,
+            displayName: "Regular Member",
+            email: "member@example.com",
+            role: "member" as const,
+            weeklyCapacityTasks: body.weeklyCapacityTasks,
+            weeklyCapacityHours: body.weeklyCapacityHours,
+            defaultTaskHours: body.defaultTaskHours ?? 4,
+            version: (body.expectedVersion ?? 0) + 1,
+            isCustom: true,
+            updatedAt: "2026-12-08T01:00:00.000Z",
+          },
+        },
+      })),
+    };
+
+    const ctrl = renderPortfoliosView({
+      i18n: makeI18n(),
+      workspaceId: "wks_01" as WorkspaceId,
+      workspaceRole: "admin",
+      userId: "usr_admin" as UserId,
+      projects: [
+        makeProject("prj_01", "Platform Core"),
+        makeProject("prj_02", "Web Shell"),
+      ],
+      api,
+    });
+    document.body.appendChild(ctrl.element);
+
+    await vi.waitFor(() => {
+      expect(
+        ctrl.element.querySelector(".prood-portfolios-detail-actions"),
+      ).not.toBeNull();
+    });
+
+    // Begin editing projects at version 1
+    ctrl.element
+      .querySelector<HTMLButtonElement>(".prood-portfolios-detail-actions button")!
+      .click();
+    await vi.waitFor(() => {
+      expect(
+        ctrl.element.querySelector('[data-testid="portfolio-edit-projects-panel"]'),
+      ).not.toBeNull();
+    });
+
+    // Remote SSE advances portfolio version to 2 while project editor stays open
+    currentPortfolio = makePortfolio({
+      id: "ptf_01" as PortfolioId,
+      version: 2,
+      projectIds: ["prj_01" as ProjectId, "prj_02" as ProjectId],
+    });
+    window.dispatchEvent(new Event("prood:portfolios-refresh"));
+    await vi.waitFor(() => {
+      expect(api.listPortfolios).toHaveBeenCalledTimes(2);
+    });
+
+    // Saving must still send captured version 1 (not silently overwrite with 2)
+    ctrl.element
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="portfolio-edit-projects-panel"] .prood-btn-primary',
+      )!
+      .click();
+    await vi.waitFor(() => {
+      expect(api.setPortfolioProjects).toHaveBeenCalledWith(
+        "wks_01",
+        "ptf_01",
+        expect.objectContaining({ expectedVersion: 1 }),
+      );
+    });
+
+    // Switch to Workload, type an unsaved capacity draft, trigger realtime refresh -> draft survives!
+    ctrl.element
+      .querySelector<HTMLButtonElement>('[data-testid="portfolios-tab-workload"]')!
+      .click();
+    await vi.waitFor(() => {
+      expect(
+        ctrl.element.querySelector('[data-capacity-user="usr_member"]'),
+      ).not.toBeNull();
+    });
+
+    const tasksInput = ctrl.element.querySelector<HTMLInputElement>(
+      '[data-capacity-user="usr_member"] input',
+    )!;
+    tasksInput.value = "99";
+    tasksInput.dispatchEvent(new Event("input"));
+
+    window.dispatchEvent(new Event("prood:portfolios-refresh"));
+    await vi.waitFor(() => {
+      expect(api.getWorkspaceWorkload).toHaveBeenCalledTimes(2);
+    });
+
+    const refreshedTasksInput = ctrl.element.querySelector<HTMLInputElement>(
+      '[data-capacity-user="usr_member"] input',
+    )!;
+    expect(refreshedTasksInput.value).toBe("99");
+
+    ctrl.destroy();
+  });
 });
