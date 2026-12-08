@@ -15,6 +15,7 @@ import {
 } from "@prood/application";
 import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
 import type {
+  AccessKitMode,
   CreateWorkspaceInvitationResponse,
   CreateWorkspaceResponse,
   DbDriverKind,
@@ -22,6 +23,7 @@ import type {
   TaskDto,
   TaskResponse,
 } from "@prood/contracts";
+import { createProodAccessKitEvaluator } from "@prood/integration-accesskit";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import { createProodMcpServer } from "@prood/integration-fastmcp";
 import { createAiSecretCipher } from "@prood/integration-llm";
@@ -98,6 +100,10 @@ export interface StartE2EServerOptions {
    * end-to-end outbox delivery and the Audit Log Viewer UI.
    */
   withAuditWorker?: boolean;
+  /**
+   * Optional AccessKit enforcement mode (`"off" | "shadow" | "dual"`).
+   */
+  accessKitMode?: AccessKitMode;
 }
 
 export interface E2EServer {
@@ -287,6 +293,9 @@ export async function startE2EServer(
     await worker.start();
   }
 
+  const authzEvaluator = options.accessKitMode
+    ? createProodAccessKitEvaluator({ mode: options.accessKitMode })
+    : undefined;
   const auth = createBetterAuthAdapter({
     db,
     baseURL,
@@ -301,6 +310,7 @@ export async function startE2EServer(
     clock,
     realtimeHub,
     auth,
+    ...(authzEvaluator ? { authzEvaluator } : {}),
   });
   const attachmentDir = mkdtempSync(join(tmpdir(), "prood-e2e-att-"));
   const attachmentStorage = createLocalFsAttachmentStorage({
@@ -327,6 +337,7 @@ export async function startE2EServer(
     realtimeHub,
     knowledgeUseCases,
     attachmentUseCases,
+    ...(authzEvaluator ? { authzEvaluator } : {}),
     trustedOrigins: [baseURL],
     onAuthFailure: (info) =>
       workUseCases.recordEntryAuthFailure({
@@ -344,6 +355,7 @@ export async function startE2EServer(
     idGenerator,
     mcpAuth: auth,
     mcpHandler,
+    ...(authzEvaluator ? { authzEvaluator } : {}),
     aiSecretCipher: createAiSecretCipher(AUTH_SECRET),
     ...(auditHarness ? { auditLog: auditHarness.auditLog } : {}),
     attachmentStorage,

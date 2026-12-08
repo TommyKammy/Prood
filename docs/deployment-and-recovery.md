@@ -1,6 +1,6 @@
 # Prood Deployment, Encrypted Backup, Restore & Disaster Recovery Runbook
 
-This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and monitoring/recovery procedures (updated through Stage 5A `Hardening-5Ac`, schema `v39`).
+This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and monitoring/recovery procedures (updated through Stage 5B `Hardening-5Bc`, schema `v44`).
 
 ---
 
@@ -29,7 +29,7 @@ pnpm admin bootstrap-token --ttl-minutes 15
 
 ## 2. Secret & Backup Encryption Key Custody Requirements
 
-Backup archives contain **all** Prood persistence tables, including `users`, `auth_account` (password hashes), `auth_session`, `jwks` (OAuth signing private keys), `oauthAccessToken`/`oauthRefreshToken`, `tasks`, `project_favorites`, `user_recent_items`, `task_templates`, `project_templates`, `task_recurrences`, `task_recurrence_runs`, `csv_export_jobs`, `outbox_events`, and `automation_*`. Treat every backup artifact as sensitive production credential material.
+Backup archives contain **all** Prood persistence tables, including `users` (incl. profile & out-of-office fields), `auth_account` (password hashes), `auth_session`, `jwks` (OAuth signing private keys), `oauthAccessToken`/`oauthRefreshToken`, `tasks`, `project_favorites`, `user_recent_items`, `task_templates`, `project_templates`, `task_recurrences`, `task_recurrence_runs`, `csv_export_jobs`, `custom_field_definitions`, `task_custom_field_values`, `task_custom_field_multi_options`, `portfolios`, `portfolio_projects`, `user_capacities`, `project_cycles`, `project_github_webhooks` (incl. `secret_encrypted`), `github_webhook_deliveries`, `task_github_links`, `approval_delegations`, `user_workspace_ooo_delegations`, `outbox_events`, and `automation_*`. Treat every backup artifact as sensitive production credential material.
 
 1. **Authenticated Encryption Required by Default**:
    - `pnpm backup sqlite` and `pnpm backup postgres` **refuse** to produce plaintext backups unless `--allow-unencrypted` is explicitly passed.
@@ -41,7 +41,7 @@ Backup archives contain **all** Prood persistence tables, including `users`, `au
    - Maintain an offline break-glass copy of:
      - `PROOD_BACKUP_KEY_FILE` (or backup passphrase)
      - `PROOD_AUTH_SECRET`
-     - `PROOD_AI_ENCRYPTION_KEY` (required in `NODE_ENV=production` to decrypt `workspace_ai_settings.api_key_encrypted`)
+     - `PROOD_AI_ENCRYPTION_KEY` (required in `NODE_ENV=production` to decrypt `workspace_ai_settings.api_key_encrypted` and `project_github_webhooks.secret_encrypted`)
      - `PROOD_SMTP_HOST`, `PROOD_SMTP_USER`, `PROOD_SMTP_PASS` (when SMTP notifications are enabled)
      - `PROOD_DRAFLOW_SERVICE_TOKEN` and `PROOD_RETRACED_API_TOKEN`
 3. **File Permissions & Transport**:
@@ -52,7 +52,7 @@ Backup archives contain **all** Prood persistence tables, including `users`, `au
 
 ## 3. Online Backup Procedures
 
-Always record **App Version**, **Schema Version** (`MAX(version)` from `prood_schema_migrations`, currently `v39`), and **UTC Timestamp** alongside each backup bundle.
+Always record **App Version**, **Schema Version** (`MAX(version)` from `prood_schema_migrations`, currently `v44`), and **UTC Timestamp** alongside each backup bundle.
 
 ### 3.1 SQLite Online Backup (with Pre-Rotated Backup `epoch`)
 
@@ -153,7 +153,8 @@ pnpm restore finalize
 1. Confirm `prood_schema_migrations` matches the deployed app build (`pnpm restore finalize` runs `db.migrate()` idempotently).
 2. Confirm `issue_key_counters` and `task_issue_keys` survived intact: creating a new task in a development project issues `PREFIX-(N+1)` with **zero** key collisions.
 3. Confirm an existing browser/SSE session holding a pre-restore cursor receives `resync` and converges to post-restore mutations without loss.
-4. Restore the Draflow ledger DB (if enabled) and start `prood-server` + `prood-worker`.
+4. Confirm Stage 5B records and encrypted secrets survived restore: existing `custom_field_definitions` / `task_custom_field_values`, `portfolios` / `user_capacities`, `project_cycles`, `user_workspace_ooo_delegations` / `approval_delegations`, and `project_github_webhooks.secret_encrypted` decrypt cleanly under `PROOD_AI_ENCRYPTION_KEY` so replayed or new GitHub webhooks authenticate without 401/decryption errors.
+5. Restore the Draflow ledger DB (if enabled) and start `prood-server` + `prood-worker`.
 
 ---
 
@@ -264,7 +265,7 @@ During any combination of Draflow, SMTP, AI Gateway, or Retraced outages:
    - If the server crashes mid-LLM call, the workspace's `in_progress` reservation automatically expires after `timeout_ms + 30s` (`lease_expires_at`), preventing permanent workspace lockouts.
    - Operators can inspect stale leases via `ai.expiredInFlight` (`SELECT id, workspace_id, created_at, lease_expires_at FROM ai_execution_logs WHERE outcome = 'in_progress' AND lease_expires_at <= '<now_iso>'`) and mark abandoned rows `failed` if needed for clean accounting.
    - Monthly caps (`monthly_budget_micros` / `monthly_token_limit`) reset automatically at day 1 `00:00:00` in the workspace's IANA timezone, or can be adjusted immediately by a workspace admin via `PATCH /api/v1/workspaces/:workspaceId/ai/settings`.
-   - Always preserve `PROOD_AI_ENCRYPTION_KEY` across restarts/restores; rotating or losing it requires admins to re-enter workspace AI API keys (`PATCH .../ai/settings`).
+   - Always preserve `PROOD_AI_ENCRYPTION_KEY` across restarts/restores; rotating or losing it requires admins to re-enter workspace AI API keys (`PATCH .../ai/settings`) and regenerate project GitHub webhook secrets (`PUT /api/v1/projects/:projectId/github-webhook`).
    - By default, Prood blocks loopback, RFC1918/ULA private IPs, link-local/metadata IPs, and 3xx redirects on AI gateway URLs. For self-hosted LiteLLM/Ollama endpoints, configure `PROOD_AI_ALLOWED_HOSTS` (e.g., `litellm:4000,127.0.0.1:11434`); set `PROOD_AI_STRICT_ALLOWLIST=true` for closed-network `confidential-local-only` enforcement.
    - Running `prood restore finalize` automatically releases stale worker leases across `outbox_events`, `automation_deliveries`, `workflow_deliveries`, `scheduled_jobs`, and `email_notifications`, and finalizes interrupted `ai_execution_logs` (`in_progress` -> `failed` with `RESTORE_INTERRUPTED`) so restored instances resume immediately.
 5. **Retraced Audit Outage**:
@@ -312,7 +313,24 @@ During any combination of Draflow, SMTP, AI Gateway, or Retraced outages:
 2. **PII Redaction & Low-Cardinality Guarantees**:
    - Every span attribute runs through `sanitizeTelemetryAttributes` (strips secrets, tokens, emails, free-text fields, and redacts embedded Bearer/JWT/`sk-`/`whsec_` patterns).
    - HTTP responses echo sanitized `x-correlation-id` and `traceparent` headers.
-   - Metrics enforce `METRIC_ATTRIBUTE_ALLOWLIST` (`service.name`, `http.request.method`, `http.route` matched via Hono route templates or `/unmatched`, `http.response.status_class`, `prood.channel`, `prood.worker.phase`, `prood.outcome`, `prood.audit.unsampled`) with bounded in-memory series maps (`512`) and span queues (`1024`).
+   - Metrics enforce `METRIC_ATTRIBUTE_ALLOWLIST` (`service.name`, `http.request.method`, `http.route` matched via Hono route templates or `/unmatched`, `http.response.status_class`, `prood.channel`, `prood.worker.phase`, `prood.outcome`, `prood.audit.unsampled`) with bounded in-memory series maps (`512`, overflowing into `metricSeriesDropped`) and span queues (`1024`). Error spans capture redacted error metadata via `exception.message_redacted` (allowlisted string attribute with credentials scrubbed).
 
 3. **Collector Outage Isolation (`AC-29`)**:
    - All OTLP exports execute asynchronously with bounded timeouts and swallow network/5xx errors into `TelemetryHealthSnapshot.exportErrors` / `lastExportError` (exposed on `ProodWorkerMetrics.telemetry`). Collector outages never block or fail HTTP APIs, MCP calls, SSE streams, background worker phases, or Retraced audit delivery.
+
+---
+
+## 10. Stage 5B AccessKit Dual Authorization Enforcement (`PROOD_ACCESSKIT_MODE`, PR 37 / Hardening-5Ba)
+
+Prood evaluates authorization across HTTP, MCP, Approvals, Dev Flow, and Custom Fields using `@prood/integration-accesskit` (`@accesskit/core` + `@accesskit/provider-casl` + `@accesskit/plan-kysely`):
+
+1. **Modes (`PROOD_ACCESSKIT_MODE`)**:
+   - `off` (**default**): AccessKit evaluation is disabled; legacy Prood RBAC/membership gates execute alone.
+   - `shadow`: Evaluates AccessKit policies alongside legacy RBAC and records any parity discrepancies (`mismatches`, `recentMismatches`) without altering allow/deny responses.
+   - `dual`: Fail-closed dual enforcement (`I3-02`) — requests are permitted only when both legacy RBAC and AccessKit allow; any mismatch denies the request and increments mismatch/denial counters.
+   - Invalid values fail server startup fast with an explicit validation error.
+
+2. **Instance-Admin Diagnostics & Rollout Runbook**:
+   - `GET /api/v1/admin/accesskit/status` is strictly restricted to authenticated **instance administrators** (`403 FORBIDDEN` for workspace admins, members, and viewers; verified in `Hardening-5Ba`).
+   - Safe staged rollout: start with `PROOD_ACCESSKIT_MODE=shadow` -> soak representative HTTP/MCP traffic while checking `GET /api/v1/admin/accesskit/status` for `mismatches === 0` and `errors === 0` -> promote to `PROOD_ACCESSKIT_MODE=dual`.
+   - Rollback: switch `PROOD_ACCESSKIT_MODE=shadow` (or `off`) and restart `prood-server` if an unexpected policy mismatch occurs while preserving audit/outbox continuity.
