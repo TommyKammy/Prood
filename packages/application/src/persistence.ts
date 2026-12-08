@@ -3260,7 +3260,10 @@ export type UpdateCustomFieldDefinitionResult =
 export interface CustomFieldRepository {
   listDefinitionsByProject(
     projectId: ProjectId,
-    options?: { readonly includeDeleted?: boolean },
+    options?: {
+      readonly includeDeleted?: boolean;
+      readonly lockMode?: "none" | "forShare" | "forUpdate";
+    },
   ): Promise<CustomFieldDefinitionRecord[]>;
   findDefinitionById(
     fieldId: CustomFieldId,

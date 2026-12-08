@@ -1,4 +1,9 @@
-import type { ProjectDto, ProjectSectionDto, TaskDto } from "@prood/contracts";
+import type {
+  CustomFieldValueDto,
+  ProjectDto,
+  ProjectSectionDto,
+  TaskDto,
+} from "@prood/contracts";
 import type { ProjectId, TaskPublicId, UserId } from "@prood/domain";
 import type { I18nInstance, MessageKey } from "../i18n/messages.js";
 
@@ -71,6 +76,11 @@ export interface TaskPaneSectionHost {
   renderBanners(): void;
   refreshTimeline(): void;
   syncFromServer(): Promise<void>;
+  applyCustomFieldsSaved?(
+    submittedTaskVersion: number,
+    nextTaskVersion: number,
+    customFields: Record<string, CustomFieldValueDto>,
+  ): void;
 }
 
 export function idempotencyKey(): string | undefined {

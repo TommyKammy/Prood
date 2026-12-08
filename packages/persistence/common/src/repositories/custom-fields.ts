@@ -99,11 +99,17 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
   const customFields: CustomFieldRepository = {
     async listDefinitionsByProject(
       projectId: ProjectId,
-      options?: { readonly includeDeleted?: boolean },
+      options?: {
+        readonly includeDeleted?: boolean;
+        readonly lockMode?: "none" | "forShare" | "forUpdate";
+      },
     ): Promise<CustomFieldDefinitionRecord[]> {
       if (!(await hasCustomFieldTables(ctx))) {
         return [];
       }
+      const usePgLock =
+        driver === "postgres" &&
+        (options?.lockMode === "forShare" || options?.lockMode === "forUpdate");
       const rows = await runQuery(
         () => {
           let query = executor
@@ -112,6 +118,12 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
             .where("project_id", "=", projectId);
           if (!options?.includeDeleted) {
             query = query.where("deleted_at", "is", null);
+          }
+          if (usePgLock) {
+            const lockedQuery = query.orderBy("id", "asc");
+            return options?.lockMode === "forUpdate"
+              ? lockedQuery.forUpdate().execute()
+              : lockedQuery.forShare().execute();
           }
           return query
             .orderBy("position", "asc")
@@ -122,7 +134,16 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
         mapError,
         assertActive,
       );
-      return rows.map(mapDefinitionRow);
+      const mapped = rows.map(mapDefinitionRow);
+      if (usePgLock) {
+        mapped.sort(
+          (a, b) =>
+            a.position - b.position ||
+            a.createdAt.localeCompare(b.createdAt) ||
+            a.id.localeCompare(b.id),
+        );
+      }
+      return mapped;
     },
 
     async findDefinitionById(
@@ -347,15 +368,22 @@ export function createCustomFieldRepositories(ctx: KyselyRepoContext): {
       orderedIds: readonly CustomFieldId[],
       updatedAt: string,
     ): Promise<CustomFieldDefinitionRecord[]> {
-      for (let i = 0; i < orderedIds.length; i += 1) {
-        const fieldId = orderedIds[i];
-        if (!fieldId) continue;
+      const updates = orderedIds
+        .map((fieldId, position) =>
+          fieldId ? { fieldId, position } : null,
+        )
+        .filter(
+          (entry): entry is { fieldId: CustomFieldId; position: number } =>
+            entry !== null,
+        )
+        .sort((a, b) => a.fieldId.localeCompare(b.fieldId));
+      for (const { fieldId, position } of updates) {
         await runQuery(
           () =>
             executor
               .updateTable("custom_field_definitions")
               .set({
-                position: i,
+                position,
                 version: sql<number>`version + 1`,
                 updated_at: updatedAt,
               })

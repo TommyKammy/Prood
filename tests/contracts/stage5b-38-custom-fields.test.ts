@@ -1151,4 +1151,114 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     );
     expect(deniedTaskWrite.status).toBe(403);
   });
+
+  it.skipIf(targetDriver() !== "postgres")(
+    "serializes custom-field value writes with concurrent option removal on PostgreSQL",
+    async () => {
+      const h = await createHarness();
+      const admin = await bootstrapAndSignUp(
+        h,
+        "pg-admin@example.com",
+        "PG Admin",
+        true,
+      );
+
+      const ws = await reqJson<CreateWorkspaceResponse>(
+        h.app,
+        admin.jar,
+        "/api/v1/workspaces",
+        { method: "POST", body: { name: "PG Lock WS", slug: `pglock-${Date.now()}` } },
+      );
+      const prj = await reqJson<ProjectResponse>(
+        h.app,
+        admin.jar,
+        `/api/v1/workspaces/${ws.data.workspace.id}/projects`,
+        { method: "POST", body: { name: "PG Lock Project", visibility: "workspace" } },
+      );
+      const projectId = prj.data.project.id;
+
+      const createdField = (
+        await reqJson<CustomFieldDefinitionResponse>(
+          h.app,
+          admin.jar,
+          `/api/v1/projects/${projectId}/custom-fields`,
+          {
+            method: "POST",
+            body: {
+              name: "Tier",
+              fieldType: "single_select",
+              options: [
+                { label: "Keep", color: "green" },
+                { label: "RemoveMe", color: "rose" },
+              ],
+            },
+          },
+        )
+      ).data.field;
+      const optKeep = createdField.options.find((o) => o.label === "Keep")!;
+      const optRemove = createdField.options.find((o) => o.label === "RemoveMe")!;
+
+      const tasks = await Promise.all(
+        [1, 2, 3, 4].map(async (idx) =>
+          (
+            await reqJson<TaskResponse>(
+              h.app,
+              admin.jar,
+              `/api/v1/projects/${projectId}/tasks`,
+              { method: "POST", body: { title: `Race Task ${idx}` } },
+            )
+          ).data.task,
+        ),
+      );
+
+      // Concurrently remove optRemove while 4 writers attempt to assign optRemove
+      const outcomes = await Promise.all([
+        reqJson<CustomFieldDefinitionResponse>(
+          h.app,
+          admin.jar,
+          `/api/v1/projects/${projectId}/custom-fields/${createdField.id}`,
+          {
+            method: "PATCH",
+            body: {
+              expectedVersion: createdField.version,
+              options: [{ id: optKeep.id, label: "Keep", color: "green" }],
+            },
+          },
+        ),
+        ...tasks.map((task) =>
+          reqJson<TaskCustomFieldValuesResponse>(
+            h.app,
+            admin.jar,
+            `/api/v1/tasks/${task.id}/custom-fields`,
+            {
+              method: "PUT",
+              body: { values: { [createdField.id]: optRemove.id } },
+            },
+          ),
+        ),
+      ]);
+
+      expect(outcomes[0].status).toBe(200);
+      for (const writeOutcome of outcomes.slice(1)) {
+        expect([200, 400]).toContain(writeOutcome.status);
+      }
+
+      // Invariant: after option removal and concurrent writes settle, zero rows or hydrated tasks retain optRemove.id
+      const rowsAfter = await h.db.kysely
+        .selectFrom("task_custom_field_values")
+        .select(["task_id", "option_id"])
+        .where("field_id", "=", createdField.id)
+        .execute();
+      expect(rowsAfter.some((r) => r.option_id === optRemove.id)).toBe(false);
+
+      const tasksAfter = await reqJson<TaskListResponse>(
+        h.app,
+        admin.jar,
+        `/api/v1/projects/${projectId}/tasks`,
+      );
+      for (const t of tasksAfter.data.tasks) {
+        expect(t.customFields?.[createdField.id]).not.toBe(optRemove.id);
+      }
+    },
+  );
 });

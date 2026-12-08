@@ -833,4 +833,251 @@ describe("Stage 5B PR 38 — TaskPaneCustomFieldsSection guards", () => {
 
     pane.destroy();
   });
+
+  it("reconciles custom-field saves cleanly while preserving unsaved core property drafts", async () => {
+    const win = new Window({ url: "http://127.0.0.1:3000/" });
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("document", win.document);
+    vi.stubGlobal("HTMLElement", win.HTMLElement);
+    vi.stubGlobal("Element", win.Element);
+    vi.stubGlobal("Node", win.Node);
+    vi.stubGlobal("Event", win.Event);
+    vi.stubGlobal("KeyboardEvent", win.KeyboardEvent);
+    vi.stubGlobal("MutationObserver", win.MutationObserver);
+
+    const wsId = "wks_01hqw4k0g5j9z000000000040" as WorkspaceId;
+    const prjId = "prj_01hqw4k0g5j9z000000000040" as ProjectId;
+    const stsId = "sts_01hqw4k0g5j9z000000000040" as StatusId;
+    const usrId = "usr_01hqw4k0g5j9z000000000040" as UserId;
+    const taskId = "tsk_01hqw4k0g5j9z000000000040" as TaskPublicId;
+    const cfId = "cfd_01hqw4k0g5j9z000000000041" as CustomFieldId;
+
+    const project: ProjectDto = {
+      id: prjId,
+      workspaceId: wsId,
+      kind: "general",
+      visibility: "workspace",
+      name: "P-DirtyCore",
+      description: "",
+      color: null,
+      icon: null,
+      projectStatus: null,
+      archivedAt: null,
+      deletedAt: null,
+      version: 1,
+      myRole: "admin",
+      devSettings: null,
+      createdAt: "2026-12-08T00:00:00.000Z",
+      updatedAt: "2026-12-08T00:00:00.000Z",
+      statuses: [
+        { id: stsId, projectId: prjId, name: "Todo", category: "todo", position: 0 },
+      ],
+    };
+
+    const cfDef: CustomFieldDefinitionDto = {
+      id: cfId,
+      workspaceId: wsId,
+      projectId: prjId,
+      name: "Notes",
+      description: "",
+      fieldType: "text",
+      required: false,
+      options: [],
+      position: 0,
+      version: 1,
+      deletedAt: null,
+      createdAt: "2026-12-08T00:00:00.000Z",
+      updatedAt: "2026-12-08T00:00:00.000Z",
+    };
+
+    let currentTask: TaskDto = {
+      id: taskId,
+      version: 1,
+      workspaceId: wsId,
+      projectId: prjId,
+      effectiveProjectId: prjId,
+      parentTaskId: null,
+      statusId: stsId,
+      sectionId: null,
+      issueKey: null,
+      branchName: null,
+      title: "Original Title",
+      description: "",
+      assigneeId: null,
+      createdBy: usrId,
+      startOn: null,
+      dueOn: null,
+      completedAt: null,
+      position: 0,
+      sortOrder: "a0",
+      taskKind: "task",
+      progress: 0,
+      customFields: { [cfId]: "Old Note" },
+      createdAt: "2026-12-08T00:00:00.000Z",
+      updatedAt: "2026-12-08T00:00:00.000Z",
+    };
+
+    const patchPayloads: Array<Record<string, unknown>> = [];
+    const jsonRes = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://127.0.0.1:3000");
+        if (url.pathname === `/api/v1/tasks/${taskId}` && (!init?.method || init.method === "GET")) {
+          return jsonRes({ contractVersion: 1, task: currentTask });
+        }
+        if (url.pathname === `/api/v1/tasks/${taskId}` && init?.method === "PATCH") {
+          const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+          patchPayloads.push(body);
+          currentTask = {
+            ...currentTask,
+            version: Number(body.expectedVersion) + 1,
+            title: String(body.title ?? currentTask.title),
+            updatedAt: "2026-12-08T00:02:00.000Z",
+          };
+          return jsonRes({ contractVersion: 1, task: currentTask });
+        }
+        if (url.pathname === `/api/v1/projects/${prjId}/custom-fields`) {
+          return jsonRes({ contractVersion: 1, projectId: prjId, fields: [cfDef] });
+        }
+        if (
+          url.pathname === `/api/v1/tasks/${taskId}/custom-fields` &&
+          init?.method === "PUT"
+        ) {
+          currentTask = {
+            ...currentTask,
+            version: 2,
+            customFields: { [cfId]: "Saved New Note" },
+            updatedAt: "2026-12-08T00:01:00.000Z",
+          };
+          return jsonRes({
+            contractVersion: 1,
+            taskId,
+            taskVersion: 2,
+            customFields: { [cfId]: "Saved New Note" },
+          });
+        }
+        if (url.pathname === `/api/v1/projects/${prjId}/members`) {
+          return jsonRes({ contractVersion: 1, members: [] });
+        }
+        if (url.pathname === `/api/v1/tasks/${taskId}/attachments`) {
+          return jsonRes({ contractVersion: 1, attachments: [] });
+        }
+        if (url.pathname === `/api/v1/tasks/${taskId}/dependencies`) {
+          return jsonRes({ contractVersion: 1, blockers: [], blocking: [] });
+        }
+        if (url.pathname === `/api/v1/tasks/${taskId}/approvals`) {
+          return jsonRes({ contractVersion: 1, approvals: [] });
+        }
+        if (url.pathname === `/api/v1/tasks/${taskId}/due-change-requests`) {
+          return jsonRes({ contractVersion: 1, items: [] });
+        }
+        if (url.pathname === `/api/v1/tasks/${taskId}/recurrence`) {
+          return jsonRes({ contractVersion: 1, recurrence: null });
+        }
+        if (url.pathname === `/api/v1/projects/${prjId}/tasks`) {
+          return jsonRes({ contractVersion: 1, tasks: [currentTask] });
+        }
+        if (url.pathname === `/api/v1/tasks/${taskId}/timeline`) {
+          return jsonRes({
+            contractVersion: 1,
+            page: {
+              scope: { tenantId: wsId, subject: { type: "task", id: taskId } },
+              viewId: "v1",
+              accessVersion: "v1:prj:admin:m:d0:0",
+              entries: [],
+              nextCursor: null,
+              capabilities: { commentAudiences: ["participants"], maxCommentBytes: 16384 },
+            },
+          });
+        }
+        return jsonRes({}, 404);
+      }),
+    );
+
+    const pane = new TaskPaneController({
+      taskId,
+      project,
+      projects: [project],
+      i18n: createI18n(),
+      canWrite: true,
+      currentUserId: usrId,
+      onClose: vi.fn(),
+      onTaskSaved: vi.fn(),
+      onTaskDeleted: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCopyCreated: vi.fn(),
+      onSubtaskCreated: vi.fn(),
+    });
+    (win.document as unknown as Document).body.appendChild(
+      pane.element as unknown as Node,
+    );
+
+    await vi.waitFor(() => {
+      expect(
+        pane.element.querySelector<HTMLInputElement>(`[data-task-cf-input="${cfId}"]`)
+          ?.value,
+      ).toBe("Old Note");
+    });
+
+    // 1. Edit core title (making draftDirty === true)
+    const titleInput = pane.element.querySelector<HTMLInputElement>(
+      "[data-task-pane-title]",
+    )!;
+    titleInput.value = "Unsaved Core Title";
+    titleInput.dispatchEvent(new win.Event("input") as unknown as Event);
+    expect(pane.hasUnsavedChanges()).toBe(true);
+
+    // 2. Edit custom field and click Save Custom Fields
+    const cfInput = pane.element.querySelector<HTMLInputElement>(
+      `[data-task-cf-input="${cfId}"]`,
+    )!;
+    cfInput.value = "Saved New Note";
+    cfInput.dispatchEvent(new win.Event("input") as unknown as Event);
+    pane.element.querySelector<HTMLButtonElement>("[data-task-cf-save]")!.click();
+
+    await vi.waitFor(() => {
+      expect(currentTask.version).toBe(2);
+      expect(pane.element.querySelector("[data-task-cf-save]")).not.toBeNull();
+    });
+
+    // Saved custom field keeps new value AND core draft stays intact without remote-update banner
+    expect(
+      pane.element.querySelector<HTMLInputElement>(`[data-task-cf-input="${cfId}"]`)
+        ?.value,
+    ).toBe("Saved New Note");
+    expect(
+      pane.element.querySelector<HTMLInputElement>("[data-task-pane-title]")?.value,
+    ).toBe("Unsaved Core Title");
+    expect(pane.element.querySelector("[data-task-pane-remote-update]")).toBeNull();
+
+    // 3. Echoed SSE task.custom_fields.updated at v2 must not raise a remote-update banner
+    pane.handleRealtimeEvent({
+      eventType: "task.custom_fields.updated",
+      workspaceId: wsId,
+      projectId: prjId,
+      taskId,
+      task: currentTask,
+      seq: 2,
+      occurredAt: "2026-12-08T00:01:00.000Z",
+    } as never);
+    expect(pane.element.querySelector("[data-task-pane-remote-update]")).toBeNull();
+
+    // 4. Subsequent Save on core title uses updated expectedVersion: 2 (no 409 conflict!)
+    pane.element
+      .querySelector<HTMLButtonElement>("[data-task-pane-save]")!
+      .click();
+    await vi.waitFor(() => {
+      expect(patchPayloads).toHaveLength(1);
+    });
+    expect(patchPayloads[0]?.expectedVersion).toBe(2);
+    expect(patchPayloads[0]?.title).toBe("Unsaved Core Title");
+
+    pane.destroy();
+  });
 });

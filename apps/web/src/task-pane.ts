@@ -119,6 +119,13 @@ export function applyTaskPaneRealtimeState(
     return state;
   }
   if (state.isDirty) {
+    if (
+      event.task &&
+      event.task.id === taskId &&
+      event.task.version <= state.baseVersion
+    ) {
+      return state;
+    }
     return state.remoteUpdate ? state : { ...state, remoteUpdate: true };
   }
   if (!event.task || event.task.id !== taskId) return state;
@@ -226,6 +233,42 @@ export class TaskPaneController {
       renderBanners: () => this.renderBanners(),
       refreshTimeline: () => this.commentsSection.refresh(),
       syncFromServer: () => this.syncFromServer(),
+      applyCustomFieldsSaved: (
+        submittedTaskVersion,
+        nextTaskVersion,
+        customFields,
+      ) => {
+        if (this.destroyed || this.deleted || !this.state) return;
+        const nextTask: TaskDto = {
+          ...this.state.task,
+          version: nextTaskVersion,
+          customFields,
+        };
+        this.recordObservedTask(nextTask);
+        if (this.draftDirty) {
+          if (this.state.baseVersion === submittedTaskVersion) {
+            this.state = {
+              ...this.state,
+              baseVersion: nextTaskVersion,
+              task: nextTask,
+            };
+          } else {
+            this.state = {
+              ...this.state,
+              task: {
+                ...this.state.task,
+                customFields,
+              },
+            };
+          }
+          return;
+        }
+        this.state = {
+          ...this.state,
+          baseVersion: nextTaskVersion,
+          task: nextTask,
+        };
+      },
     };
     this.dependenciesSection = new TaskPaneDependenciesSection(host);
     this.attachmentsSection = new TaskPaneAttachmentsSection(host);

@@ -422,12 +422,13 @@ export class TaskPaneCustomFieldsSection {
     if (Object.keys(changedValues).length === 0) {
       return;
     }
+    const submittedTaskVersion = state.task.version;
     this.saving = true;
     this.error = "";
     this.notice = "";
     this.render();
     const res = await setTaskCustomFieldValues(state.task.id, {
-      expectedTaskVersion: state.task.version,
+      expectedTaskVersion: submittedTaskVersion,
       values: changedValues,
     });
     this.saving = false;
@@ -439,7 +440,14 @@ export class TaskPaneCustomFieldsSection {
     }
     this.dirtyFieldIds.clear();
     this.notice = this.host.t("taskPane.customFields.saved");
-    await this.host.syncFromServer();
+    this.host.applyCustomFieldsSaved?.(
+      submittedTaskVersion,
+      res.data.taskVersion,
+      res.data.customFields,
+    );
+    if (!this.host.isDraftDirty()) {
+      await this.host.syncFromServer();
+    }
     this.syncDraftFromTask(false);
     this.render();
   }

@@ -121,7 +121,10 @@ export async function applyTaskCustomFieldsInTx(
     entries = Object.entries(values);
   }
 
-  const activeDefs = await repos.customFields.listDefinitionsByProject(projectId);
+  const activeDefs = await repos.customFields.listDefinitionsByProject(
+    projectId,
+    { lockMode: "forShare" },
+  );
   const defById = new Map<CustomFieldId, CustomFieldDefinitionRecord>(
     activeDefs.map((d) => [d.id, d]),
   );
