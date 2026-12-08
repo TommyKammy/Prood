@@ -767,13 +767,13 @@ describe(`Stage 4.5 PR 29a view layout, icon & createdBy filter contracts (${pro
       await seedBeforeUpgrade(srcDb);
       const upgraded = await srcDb.migrate();
       expect(upgraded).toEqual({
-        appliedVersions: [34, 35, 36, 37, 38, 39, 40, 41, 42, 43],
-        currentVersion: 43,
+        appliedVersions: [34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44],
+        currentVersion: 44,
       });
       const rerun = await srcDb.migrate();
       expect(rerun).toEqual({
         appliedVersions: [],
-        currentVersion: 43,
+        currentVersion: 44,
       });
       await verifyPreV34IdempotencyReplay(srcDb);
       await createExtendedTab(srcDb);
@@ -784,7 +784,7 @@ describe(`Stage 4.5 PR 29a view layout, icon & createdBy filter contracts (${pro
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(backup.schemaVersion).toBe(43);
+      expect(backup.schemaVersion).toBe(44);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -815,13 +815,13 @@ describe(`Stage 4.5 PR 29a view layout, icon & createdBy filter contracts (${pro
       await seedBeforeUpgrade(srcDb);
       const upgraded = await srcDb.migrate();
       expect(upgraded).toEqual({
-        appliedVersions: [34, 35, 36, 37, 38, 39, 40, 41, 42, 43],
-        currentVersion: 43,
+        appliedVersions: [34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44],
+        currentVersion: 44,
       });
       const rerun = await srcDb.migrate();
       expect(rerun).toEqual({
         appliedVersions: [],
-        currentVersion: 43,
+        currentVersion: 44,
       });
       await verifyPreV34IdempotencyReplay(srcDb);
       await createExtendedTab(srcDb);
@@ -835,7 +835,7 @@ describe(`Stage 4.5 PR 29a view layout, icon & createdBy filter contracts (${pro
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(43);
+      expect(exported.schemaVersion).toBe(44);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({

@@ -573,6 +573,44 @@ export function createDevFlowRepositories(ctx: KyselyRepoContext): {
       return moved;
     },
 
+    async moveTasksToCycleWithIds(input: {
+      taskIds: readonly TaskPublicId[];
+      fromCycleId: CycleId;
+      toCycleId: CycleId;
+      updatedAt: string;
+    }): Promise<TaskPublicId[]> {
+      const uniqueIds = Array.from(new Set(input.taskIds));
+      if (uniqueIds.length === 0) {
+        return [];
+      }
+      const movedIds: TaskPublicId[] = [];
+      for (let i = 0; i < uniqueIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const rows = await runQuery(
+          () =>
+            executor
+              .updateTable("tasks")
+              .set({
+                cycle_id: input.toCycleId,
+                updated_at: input.updatedAt,
+                version: sql<number>`version + 1`,
+              })
+              .where("id", "in", chunk)
+              .where("cycle_id", "=", input.fromCycleId)
+              .where("completed_at", "is", null)
+              .where("deleted_at", "is", null)
+              .returning("id")
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        for (const r of rows) {
+          movedIds.push(r.id as TaskPublicId);
+        }
+      }
+      return movedIds;
+    },
+
     async listTriageTasks(input: {
       projectId: ProjectId;
       state: "pending" | "snoozed" | "accepted" | "declined" | "merged" | "all";

@@ -17,6 +17,8 @@ export type DbExecutor = Kysely<ProodDatabase> | Transaction<ProodDatabase>;
 
 export interface KyselySchemaCapabilities {
   hasProjectLifecycleColumns?: boolean;
+  hasCustomFieldTables?: boolean;
+  hasPortfolioTables?: boolean;
 }
 
 export interface KyselyRepoContext {
@@ -180,6 +182,9 @@ const customFieldTablesPresentCache = new WeakSet<DbExecutor>();
 export async function hasCustomFieldTables(
   ctx: KyselyRepoContext,
 ): Promise<boolean> {
+  if (ctx.schemaCapabilities?.hasCustomFieldTables) {
+    return true;
+  }
   if (customFieldTablesPresentCache.has(ctx.executor)) {
     return true;
   }
@@ -209,6 +214,9 @@ export async function hasCustomFieldTables(
   );
   if (present) {
     customFieldTablesPresentCache.add(ctx.executor);
+    if (ctx.schemaCapabilities) {
+      ctx.schemaCapabilities.hasCustomFieldTables = true;
+    }
   }
   return present;
 }
@@ -222,6 +230,9 @@ const portfolioTablesPresentCache = new WeakSet<DbExecutor>();
 export async function hasPortfolioTables(
   ctx: KyselyRepoContext,
 ): Promise<boolean> {
+  if (ctx.schemaCapabilities?.hasPortfolioTables) {
+    return true;
+  }
   if (portfolioTablesPresentCache.has(ctx.executor)) {
     return true;
   }
@@ -251,6 +262,9 @@ export async function hasPortfolioTables(
   );
   if (present) {
     portfolioTablesPresentCache.add(ctx.executor);
+    if (ctx.schemaCapabilities) {
+      ctx.schemaCapabilities.hasPortfolioTables = true;
+    }
   }
   return present;
 }

@@ -196,24 +196,28 @@ export function buildProodResourcePolicy(
     }
   }
 
+  const isAuditLogSubject = subjectType === "audit_log";
+
   for (const action of PROOD_ACCESSKIT_READ_ACTIONS) {
-    grants.push({
-      id: `grant_ws_read_workspace_${subjectType}_${action}`,
-      principalKinds: ["human", "service"],
-      roles: ["ws_member", "ws_viewer"],
-      action,
-      subjectType,
-      conditions: [
-        { field: "deleted", op: "eq", value: false },
-        { field: "visibility", op: "eq", value: "workspace" },
-      ],
-      fields: disclosed,
-    });
+    if (!isAuditLogSubject) {
+      grants.push({
+        id: `grant_ws_read_workspace_${subjectType}_${action}`,
+        principalKinds: ["human", "service"],
+        roles: ["ws_member", "ws_viewer"],
+        action,
+        subjectType,
+        conditions: [
+          { field: "deleted", op: "eq", value: false },
+          { field: "visibility", op: "eq", value: "workspace" },
+        ],
+        fields: disclosed,
+      });
+    }
 
     grants.push({
       id: `grant_prj_read_${subjectType}_${action}`,
       principalKinds: ["human", "service"],
-      roles: ["prj_admin", "prj_member", "prj_viewer"],
+      roles: isAuditLogSubject ? ["prj_admin"] : ["prj_admin", "prj_member", "prj_viewer"],
       action,
       subjectType,
       conditions: [
@@ -225,6 +229,9 @@ export function buildProodResourcePolicy(
   }
 
   for (const action of PROOD_ACCESSKIT_WRITE_ACTIONS) {
+    if (isAuditLogSubject) {
+      continue;
+    }
     const adminOnlyAction = subjectType === "project" && action === "delete";
     if (!adminOnlyAction) {
       grants.push({

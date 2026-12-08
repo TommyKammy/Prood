@@ -18,6 +18,7 @@ import {
   type TaskPublicId,
   type TaskTriageState,
   type UserId,
+  type WorkspaceRole,
 } from "@prood/domain";
 import type {
   AuthorizationEvaluatorPort,
@@ -181,12 +182,26 @@ export async function hydrateTasksCustomFieldsInTx(
     ProjectId,
     Map<CustomFieldId, CustomFieldDefinitionRecord>
   >();
-  for (const projectId of distinctProjectIds) {
-    const defs = await repos.customFields.listDefinitionsByProject(projectId);
-    activeDefsByProject.set(
-      projectId,
-      new Map(defs.map((def) => [def.id, def])),
+  if (repos.customFields.listDefinitionsByProjectIds) {
+    const batchedDefs = await repos.customFields.listDefinitionsByProjectIds(
+      distinctProjectIds,
     );
+    for (const def of batchedDefs) {
+      let map = activeDefsByProject.get(def.projectId);
+      if (!map) {
+        map = new Map<CustomFieldId, CustomFieldDefinitionRecord>();
+        activeDefsByProject.set(def.projectId, map);
+      }
+      map.set(def.id, def);
+    }
+  } else {
+    for (const projectId of distinctProjectIds) {
+      const defs = await repos.customFields.listDefinitionsByProject(projectId);
+      activeDefsByProject.set(
+        projectId,
+        new Map(defs.map((def) => [def.id, def])),
+      );
+    }
   }
 
   const projectByTaskId = new Map<TaskPublicId, ProjectId>(
@@ -345,6 +360,11 @@ export interface EvaluateProjectAuthzInput {
   legacyAllowed: boolean;
   entryPoint?: AuthzEntryPoint;
   expectedAccessEpoch?: string;
+  preloadedContext?: {
+    readonly actorActive: boolean;
+    readonly workspaceRole: WorkspaceRole | null;
+    readonly projectMembershipRole: ProjectRole | null;
+  };
 }
 
 export interface EvaluateProjectAuthzOutput {
@@ -386,27 +406,36 @@ export async function evaluateProjectAuthzInTx(
     };
   }
 
-  const user = input.actor.userId
-    ? await input.repos.users.findById(input.actor.userId)
-    : null;
-  const actorActive = Boolean(user && user.disabledAt == null);
-  const wsMembership =
-    actorActive && input.actor.userId
-      ? await input.repos.memberships.findByWorkspaceAndUser(
-          input.project.workspaceId,
-          input.actor.userId,
-        )
+  let actorActive: boolean;
+  let workspaceRole: WorkspaceRole | null;
+  let projectMembershipRole: ProjectRole | null;
+  if (input.preloadedContext) {
+    actorActive = input.preloadedContext.actorActive;
+    workspaceRole = input.preloadedContext.workspaceRole;
+    projectMembershipRole = input.preloadedContext.projectMembershipRole;
+  } else {
+    const user = input.actor.userId
+      ? await input.repos.users.findById(input.actor.userId)
       : null;
-  const prjMembership =
-    actorActive && input.actor.userId
-      ? await input.repos.projects.findMembership(
-          input.project.id,
-          input.actor.userId,
-        )
-      : null;
+    actorActive = Boolean(user && user.disabledAt == null);
+    const wsMembership =
+      actorActive && input.actor.userId
+        ? await input.repos.memberships.findByWorkspaceAndUser(
+            input.project.workspaceId,
+            input.actor.userId,
+          )
+        : null;
+    const prjMembership =
+      actorActive && input.actor.userId
+        ? await input.repos.projects.findMembership(
+            input.project.id,
+            input.actor.userId,
+          )
+        : null;
 
-  const workspaceRole = wsMembership?.role ?? null;
-  const projectMembershipRole = prjMembership?.role ?? null;
+    workspaceRole = wsMembership?.role ?? null;
+    projectMembershipRole = prjMembership?.role ?? null;
+  }
   const effectiveRole = actorActive
     ? resolveEffectiveProjectRole({
         workspaceRole,

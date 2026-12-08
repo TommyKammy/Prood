@@ -554,6 +554,11 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
+        const lockedProject = await repos.projects.findByIdForUpdate(project.id);
+        if (!lockedProject) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
         const activeCount =
           await repos.customFields.countActiveDefinitionsByProject(project.id);
         if (activeCount >= MAX_CUSTOM_FIELDS_PER_PROJECT) {
@@ -977,6 +982,11 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
+        const lockedProject = await repos.projects.findByIdForUpdate(project.id);
+        if (!lockedProject) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+
         const existing = await repos.customFields.findDefinitionById(
           params.fieldId as CustomFieldId,
           { forUpdate: true, includeDeleted: true },
@@ -1102,6 +1112,11 @@ export function createCustomFieldUseCases(runtime: WorkRuntime) {
             payload: { projectId: project.id },
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+
+        const lockedProject = await repos.projects.findByIdForUpdate(project.id);
+        if (!lockedProject) {
+          return fail(404, "NOT_FOUND", "error.notFound");
         }
 
         const activeDefs = await repos.customFields.listDefinitionsByProject(

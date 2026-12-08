@@ -1896,6 +1896,58 @@ export function createApprovalRepositories(ctx: KyselyRepoContext) {
       return row ? toApprovalDelegationRecord(row) : null;
     },
 
+    async revokeAllActiveDelegationsForUser(input: {
+      workspaceId?: WorkspaceId;
+      userId: UserId;
+      revokedAtMs: number;
+    }): Promise<ApprovalDelegationRecord[]> {
+      const activeRows = await runQuery(
+        () => {
+          let query = executor
+            .selectFrom("approval_delegations")
+            .select("id")
+            .where("revoked_at_ms", "is", null)
+            .where((eb) =>
+              eb.or([
+                eb("from_user_id", "=", input.userId),
+                eb("to_user_id", "=", input.userId),
+              ]),
+            )
+            .orderBy("id", "asc");
+          if (input.workspaceId !== undefined) {
+            query = query.where("workspace_id", "=", input.workspaceId);
+          }
+          return (driver === "postgres" ? query.forUpdate() : query).execute();
+        },
+        mapError,
+        assertActive,
+      );
+      if (activeRows.length === 0) {
+        return [];
+      }
+      const revoked: ApprovalDelegationRecord[] = [];
+      const activeIds = activeRows.map((r) => r.id);
+      for (let i = 0; i < activeIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = activeIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const updatedRows = await runQuery(
+          () =>
+            executor
+              .updateTable("approval_delegations")
+              .set({ revoked_at_ms: input.revokedAtMs })
+              .where("id", "in", chunk)
+              .where("revoked_at_ms", "is", null)
+              .returningAll()
+              .execute(),
+          mapError,
+          assertActive,
+        );
+        for (const row of updatedRows) {
+          revoked.push(toApprovalDelegationRecord(row));
+        }
+      }
+      return revoked;
+    },
+
     async hasActiveDelegation(input: {
       workspaceId: WorkspaceId;
       fromUserId: UserId;

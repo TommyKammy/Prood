@@ -391,6 +391,7 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
       idGenerator: deps.idGenerator,
       clock: deps.clock,
       realtimeHub: deps.realtimeHub,
+      ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
     });
 
   function throwMcpToolError(

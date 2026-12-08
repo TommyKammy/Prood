@@ -475,6 +475,23 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
       return { kind: "upserted", capacity: mapCapacityRow(inserted) };
     },
 
+    async deleteUserCapacity(
+      workspaceId: WorkspaceId,
+      userId: UserId,
+    ): Promise<boolean> {
+      const deleted = await runQuery(
+        () =>
+          executor
+            .deleteFrom("user_capacities")
+            .where("workspace_id", "=", workspaceId)
+            .where("user_id", "=", userId)
+            .executeTakeFirst(),
+        mapError,
+        assertActive,
+      );
+      return Number(deleted?.numDeletedRows ?? 0) > 0;
+    },
+
     async aggregateProjectsTasks(
       projectIds: readonly ProjectId[],
       options: { readonly asOfDate: string; readonly includeSubtasks: boolean },
@@ -486,12 +503,77 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
 
       const completionExpr = buildTaskCompletionCaseSql();
       const dueBucketExpr = buildTaskDueBucketCaseSql(options.asOfDate);
-      const projectIdList = sql.join(
-        uniqueProjectIds.map((pid) => sql`${pid}`),
-        sql`, `,
-      );
+      const aggregated: PortfolioTaskRollupRow[] = [];
 
-      if (!options.includeSubtasks) {
+      const cycleGuard =
+        driver === "postgres"
+          ? sql`strpos(scope.path, '|' || child.id || '|') = 0`
+          : sql`instr(scope.path, '|' || child.id || '|') = 0`;
+
+      for (let i = 0; i < uniqueProjectIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+        const chunk = uniqueProjectIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+        const projectIdList = sql.join(
+          chunk.map((pid) => sql`${pid}`),
+          sql`, `,
+        );
+
+        if (!options.includeSubtasks) {
+          const rows = await runQuery(
+            async () => {
+              const res = await sql<{
+                effective_project_id: string;
+                assignee_id: string | null;
+                is_completed: number | string;
+                due_bucket: TaskDueBucket;
+                task_count: number | string;
+                progress_sum: number | string;
+              }>`
+                SELECT
+                  scoped.effective_project_id,
+                  scoped.assignee_id,
+                  scoped.is_completed,
+                  scoped.due_bucket,
+                  COUNT(*) AS task_count,
+                  COALESCE(SUM(scoped.progress), 0) AS progress_sum
+                FROM (
+                  SELECT
+                    ${sql.ref(`${TASK_FILTER_TASK_ALIAS}.project_id`)} AS effective_project_id,
+                    ${sql.ref(`${TASK_FILTER_TASK_ALIAS}.assignee_id`)} AS assignee_id,
+                    ${completionExpr} AS is_completed,
+                    ${dueBucketExpr} AS due_bucket,
+                    ${sql.ref(`${TASK_FILTER_TASK_ALIAS}.progress`)} AS progress
+                  FROM tasks
+                  LEFT JOIN project_statuses ON project_statuses.id = tasks.status_id
+                  WHERE tasks.deleted_at IS NULL
+                    AND tasks.parent_task_id IS NULL
+                    AND tasks.project_id IN (${projectIdList})
+                ) AS scoped
+                GROUP BY
+                  scoped.effective_project_id,
+                  scoped.assignee_id,
+                  scoped.is_completed,
+                  scoped.due_bucket
+              `.execute(executor);
+              return res.rows;
+            },
+            mapError,
+            assertActive,
+          );
+          for (const row of rows) {
+            aggregated.push({
+              effectiveProjectId: row.effective_project_id as ProjectId,
+              assigneeId: row.assignee_id ? (row.assignee_id as UserId) : null,
+              isCompleted: Number(row.is_completed) === 1,
+              dueBucket: row.due_bucket,
+              taskCount: Number(row.task_count),
+              progressSum: Number(row.progress_sum),
+            });
+          }
+          continue;
+        }
+
+        // Mirror buildProjectTaskScopeCondition 1:1 across each chunk of projectIds
+        // in a single snapshot, deduplicating scoped (task, effectiveProjectId) pairs.
         const rows = await runQuery(
           async () => {
             const res = await sql<{
@@ -502,6 +584,24 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
               task_count: number | string;
               progress_sum: number | string;
             }>`
+              WITH RECURSIVE project_scope(id, effective_project_id, depth, path) AS (
+                SELECT base.id, base.project_id, 0, '|' || base.id || '|'
+                FROM tasks base
+                WHERE base.project_id IN (${projectIdList})
+                  AND base.deleted_at IS NULL
+                UNION ALL
+                SELECT child.id, scope.effective_project_id, scope.depth + 1, scope.path || child.id || '|'
+                FROM tasks child
+                INNER JOIN project_scope scope ON child.parent_task_id = scope.id
+                WHERE scope.depth < ${MAX_PARENT_HOPS}
+                  AND child.deleted_at IS NULL
+                  AND child.project_id IS NULL
+                  AND ${cycleGuard}
+              ),
+              dedup_scope AS (
+                SELECT DISTINCT id, effective_project_id
+                FROM project_scope
+              )
               SELECT
                 scoped.effective_project_id,
                 scoped.assignee_id,
@@ -511,16 +611,15 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
                 COALESCE(SUM(scoped.progress), 0) AS progress_sum
               FROM (
                 SELECT
-                  ${sql.ref(`${TASK_FILTER_TASK_ALIAS}.project_id`)} AS effective_project_id,
+                  ds.effective_project_id,
                   ${sql.ref(`${TASK_FILTER_TASK_ALIAS}.assignee_id`)} AS assignee_id,
                   ${completionExpr} AS is_completed,
                   ${dueBucketExpr} AS due_bucket,
                   ${sql.ref(`${TASK_FILTER_TASK_ALIAS}.progress`)} AS progress
-                FROM tasks
+                FROM dedup_scope ds
+                INNER JOIN tasks ON tasks.id = ds.id
                 LEFT JOIN project_statuses ON project_statuses.id = tasks.status_id
                 WHERE tasks.deleted_at IS NULL
-                  AND tasks.parent_task_id IS NULL
-                  AND tasks.project_id IN (${projectIdList})
               ) AS scoped
               GROUP BY
                 scoped.effective_project_id,
@@ -533,89 +632,18 @@ export function createPortfolioRepositories(ctx: KyselyRepoContext): {
           mapError,
           assertActive,
         );
-        return rows.map((row) => ({
-          effectiveProjectId: row.effective_project_id as ProjectId,
-          assigneeId: row.assignee_id ? (row.assignee_id as UserId) : null,
-          isCompleted: Number(row.is_completed) === 1,
-          dueBucket: row.due_bucket,
-          taskCount: Number(row.task_count),
-          progressSum: Number(row.progress_sum),
-        }));
+        for (const row of rows) {
+          aggregated.push({
+            effectiveProjectId: row.effective_project_id as ProjectId,
+            assigneeId: row.assignee_id ? (row.assignee_id as UserId) : null,
+            isCompleted: Number(row.is_completed) === 1,
+            dueBucket: row.due_bucket,
+            taskCount: Number(row.task_count),
+            progressSum: Number(row.progress_sum),
+          });
+        }
       }
-
-      const cycleGuard =
-        driver === "postgres"
-          ? sql`strpos(scope.path, '|' || child.id || '|') = 0`
-          : sql`instr(scope.path, '|' || child.id || '|') = 0`;
-
-      // Mirror buildProjectTaskScopeCondition 1:1 across all requested projectIds
-      // in a single snapshot, deduplicating scoped (task, effectiveProjectId) pairs.
-      const rows = await runQuery(
-        async () => {
-          const res = await sql<{
-            effective_project_id: string;
-            assignee_id: string | null;
-            is_completed: number | string;
-            due_bucket: TaskDueBucket;
-            task_count: number | string;
-            progress_sum: number | string;
-          }>`
-            WITH RECURSIVE project_scope(id, effective_project_id, depth, path) AS (
-              SELECT base.id, base.project_id, 0, '|' || base.id || '|'
-              FROM tasks base
-              WHERE base.project_id IN (${projectIdList})
-                AND base.deleted_at IS NULL
-              UNION ALL
-              SELECT child.id, scope.effective_project_id, scope.depth + 1, scope.path || child.id || '|'
-              FROM tasks child
-              INNER JOIN project_scope scope ON child.parent_task_id = scope.id
-              WHERE scope.depth < ${MAX_PARENT_HOPS}
-                AND child.deleted_at IS NULL
-                AND child.project_id IS NULL
-                AND ${cycleGuard}
-            ),
-            dedup_scope AS (
-              SELECT DISTINCT id, effective_project_id
-              FROM project_scope
-            )
-            SELECT
-              scoped.effective_project_id,
-              scoped.assignee_id,
-              scoped.is_completed,
-              scoped.due_bucket,
-              COUNT(*) AS task_count,
-              COALESCE(SUM(scoped.progress), 0) AS progress_sum
-            FROM (
-              SELECT
-                ds.effective_project_id,
-                ${sql.ref(`${TASK_FILTER_TASK_ALIAS}.assignee_id`)} AS assignee_id,
-                ${completionExpr} AS is_completed,
-                ${dueBucketExpr} AS due_bucket,
-                ${sql.ref(`${TASK_FILTER_TASK_ALIAS}.progress`)} AS progress
-              FROM dedup_scope ds
-              INNER JOIN tasks ON tasks.id = ds.id
-              LEFT JOIN project_statuses ON project_statuses.id = tasks.status_id
-              WHERE tasks.deleted_at IS NULL
-            ) AS scoped
-            GROUP BY
-              scoped.effective_project_id,
-              scoped.assignee_id,
-              scoped.is_completed,
-              scoped.due_bucket
-          `.execute(executor);
-          return res.rows;
-        },
-        mapError,
-        assertActive,
-      );
-      return rows.map((row) => ({
-        effectiveProjectId: row.effective_project_id as ProjectId,
-        assigneeId: row.assignee_id ? (row.assignee_id as UserId) : null,
-        isCompleted: Number(row.is_completed) === 1,
-        dueBucket: row.due_bucket,
-        taskCount: Number(row.task_count),
-        progressSum: Number(row.progress_sum),
-      }));
+      return aggregated;
     },
   };
 

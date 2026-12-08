@@ -411,12 +411,21 @@ async function defaultResolveOwnerAccess(
         policyRevision: writeAuthz.policyRevision,
       };
     }
-    const membership = actor.userId
-      ? await repos.memberships.findByWorkspaceAndUser(
-          note.workspaceId,
-          actor.userId,
-        )
+    const actorUser = actor.userId
+      ? await repos.users.findById(actor.userId)
       : null;
+    if (!actorUser || actorUser.disabledAt != null) {
+      return {
+        workspaceId: note.workspaceId,
+        projectId: null,
+        canRead: false,
+        canWrite: false,
+      };
+    }
+    const membership = await repos.memberships.findByWorkspaceAndUser(
+      note.workspaceId,
+      actorUser.id,
+    );
     return {
       workspaceId: note.workspaceId,
       projectId: null,
@@ -588,7 +597,13 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
       if (!inspection.ok) {
         const accessPreview = await deps.uow
           .run(async (repos) =>
-            resolveOwner(repos, actor, input.ownerType as AttachmentOwnerType, ownerId),
+            resolveOwner(
+              repos,
+              actor,
+              input.ownerType as AttachmentOwnerType,
+              ownerId,
+              true,
+            ),
           )
           .catch(() => null);
         if (!accessPreview || accessPreview.workspaceId !== input.workspaceId || !accessPreview.canRead) {

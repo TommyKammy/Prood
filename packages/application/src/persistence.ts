@@ -1187,6 +1187,13 @@ export interface UserRepository {
     workspaceId: WorkspaceId,
     userId: UserId,
   ): Promise<boolean>;
+  deleteOooDelegationLinksByUser?(
+    userId: UserId,
+    workspaceId?: WorkspaceId,
+  ): Promise<number>;
+  deleteOooDelegationLinksByDelegationIds?(
+    delegationIds: readonly ApprovalDelegationId[],
+  ): Promise<number>;
 }
 
 export interface UserUiPreferencesRepository {
@@ -1249,6 +1256,10 @@ export interface ProjectRepository {
     userId: UserId,
   ): Promise<ProjectMembershipRecord | null>;
   listMemberships(projectId: ProjectId): Promise<ProjectMembershipRecord[]>;
+  listMembershipsForUserInWorkspace?(
+    workspaceId: WorkspaceId,
+    userId: UserId,
+  ): Promise<Map<ProjectId, ProjectMembershipRecord>>;
   deleteMembership(projectId: ProjectId, userId: UserId): Promise<boolean>;
   deleteMembershipsForUserInWorkspace(
     workspaceId: WorkspaceId,
@@ -2286,6 +2297,11 @@ export interface WorkflowApprovalRepository {
     delegationId: ApprovalDelegationId;
     revokedAtMs: number;
   }): Promise<ApprovalDelegationRecord | null>;
+  revokeAllActiveDelegationsForUser?(input: {
+    workspaceId?: WorkspaceId;
+    userId: UserId;
+    revokedAtMs: number;
+  }): Promise<ApprovalDelegationRecord[]>;
   hasActiveDelegation(input: {
     workspaceId: WorkspaceId;
     fromUserId: UserId;
@@ -3352,6 +3368,10 @@ export interface CustomFieldRepository {
       readonly lockMode?: "none" | "forShare" | "forUpdate";
     },
   ): Promise<CustomFieldDefinitionRecord[]>;
+  listDefinitionsByProjectIds?(
+    projectIds: readonly ProjectId[],
+    options?: { readonly includeDeleted?: boolean },
+  ): Promise<CustomFieldDefinitionRecord[]>;
   findDefinitionById(
     fieldId: CustomFieldId,
     options?: { readonly forUpdate?: boolean; readonly includeDeleted?: boolean },
@@ -3512,6 +3532,10 @@ export interface PortfolioRepository {
   upsertUserCapacity(
     input: UpsertUserCapacityInput,
   ): Promise<UpsertUserCapacityResult>;
+  deleteUserCapacity?(
+    workspaceId: WorkspaceId,
+    userId: UserId,
+  ): Promise<boolean>;
   aggregateProjectsTasks(
     projectIds: readonly ProjectId[],
     options: { readonly asOfDate: string; readonly includeSubtasks: boolean },
@@ -3673,6 +3697,12 @@ export interface DevFlowRepository {
     toCycleId: CycleId,
     updatedAt: string,
   ): Promise<number>;
+  moveTasksToCycleWithIds?(input: {
+    taskIds: readonly TaskPublicId[];
+    fromCycleId: CycleId;
+    toCycleId: CycleId;
+    updatedAt: string;
+  }): Promise<TaskPublicId[]>;
   listTriageTasks(input: {
     projectId: ProjectId;
     state: "pending" | "snoozed" | "accepted" | "declined" | "merged" | "all";

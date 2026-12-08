@@ -787,6 +787,19 @@ export function createAuditUseCases(deps: AuditUseCaseDeps) {
             }
           }
           allowedProjects.push(toProjectScopeItem(project));
+        } else if (accessKitActive) {
+          await evaluateProjectAuthzInTx({
+            evaluator: deps.authzEvaluator,
+            repos,
+            actor,
+            project,
+            resourceType: "audit_log",
+            resourceId: project.id,
+            resourceVersion: project.version,
+            action: auditAction,
+            legacyAllowed: false,
+            entryPoint: "api",
+          });
         }
       }
 

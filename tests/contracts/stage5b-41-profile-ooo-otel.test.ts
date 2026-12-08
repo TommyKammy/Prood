@@ -412,8 +412,8 @@ describe(`Stage 5B PR 41 Profile / OOO & OpenTelemetry (${driver})`, () => {
     });
 
     const upgraded = await iso.db.migrate();
-    expect(upgraded.appliedVersions).toEqual([43]);
-    expect(upgraded.currentVersion).toBe(43);
+    expect(upgraded.appliedVersions).toEqual([43, 44]);
+    expect(upgraded.currentVersion).toBe(44);
 
     const found = await iso.db.uow.run((repos) => repos.users.findById(userId));
     expect(found).toMatchObject({

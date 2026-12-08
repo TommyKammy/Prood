@@ -237,9 +237,9 @@ describe("Stage 5A Hardening-5Aa Contracts", () => {
       const before = await dbOnly.client.migrate({ targetVersion: 38 });
       expect(before.currentVersion).toBe(38);
       const upgraded = await dbOnly.client.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [39, 40, 41, 42, 43], currentVersion: 43 });
+      expect(upgraded).toEqual({ appliedVersions: [39, 40, 41, 42, 43, 44], currentVersion: 44 });
       const rerun = await dbOnly.client.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 43 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 44 });
 
       const idxNames =
         driver === "sqlite"

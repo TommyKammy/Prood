@@ -1713,4 +1713,14 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS user_workspace_ooo_delegations_user_idx ON user_workspace_ooo_delegations (user_id, workspace_id)`,
     ],
   },
+  {
+    version: 44,
+    name: "stage5b_hardening_indexes",
+    statements: [
+      `CREATE INDEX IF NOT EXISTS tasks_cycle_deleted_idx ON tasks (cycle_id, deleted_at) WHERE cycle_id IS NOT NULL`,
+      `CREATE INDEX IF NOT EXISTS tasks_triage_merged_into_idx ON tasks (triage_merged_into_task_id) WHERE triage_merged_into_task_id IS NOT NULL`,
+      `CREATE INDEX IF NOT EXISTS user_workspace_ooo_delegations_delegation_idx ON user_workspace_ooo_delegations (delegation_id)`,
+      `CREATE INDEX IF NOT EXISTS approval_delegations_active_ws_idx ON approval_delegations (workspace_id, ends_at_ms) WHERE revoked_at_ms IS NULL`,
+    ],
+  },
 ];

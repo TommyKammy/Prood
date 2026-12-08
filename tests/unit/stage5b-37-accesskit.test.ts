@@ -296,4 +296,49 @@ describe("Stage 5B PR 37 Unit: AccessKit I3-02 Policy, Evaluator & Rollback", ()
     expect(serialized).not.toContain("usr_secret_actor");
     expect(serialized).not.toContain("wks_secret_tenant");
   });
+
+  it("restricts audit_log AccessKit resource policy to ws_admin and prj_admin only (Hardening-5Ba)", () => {
+    const evaluator = createProodAccessKitEvaluator({ mode: "dual" });
+    const check = (
+      action: "read" | "list" | "export" | "write" | "delete" | "admin",
+      wsRole: WorkspaceRole,
+      pmRole: ProjectRole | null,
+      legacyAllowed: boolean,
+    ) =>
+      evaluator.evaluate({
+        entryPoint: "api",
+        action,
+        resourceType: "audit_log",
+        resourceId: "prj_1",
+        workspaceId: "wks_audit",
+        projectVisibility: "workspace",
+        projectArchived: false,
+        projectDeleted: false,
+        actorUserId: "usr_actor",
+        actorType: "human",
+        actorActive: true,
+        workspaceRole: wsRole,
+        projectMembershipRole: pmRole,
+        effectiveRole: resolveEffectiveProjectRole({
+          workspaceRole: wsRole,
+          projectVisibility: "workspace",
+          projectMembershipRole: pmRole,
+        }),
+        accessEpoch: `v1:${wsRole}:${pmRole ?? "none"}:1`,
+        expectedAccessEpoch: `v1:${wsRole}:${pmRole ?? "none"}:1`,
+        legacyAllowed,
+      });
+
+    for (const action of ["read", "list", "export", "write", "delete"] as const) {
+      expect(check(action, "member", null, true).allowed).toBe(false);
+      expect(check(action, "viewer", null, true).allowed).toBe(false);
+      expect(check(action, "member", "member", true).allowed).toBe(false);
+      expect(check(action, "member", "viewer", true).allowed).toBe(false);
+    }
+
+    expect(check("read", "member", "admin", true).allowed).toBe(true);
+    expect(check("export", "member", "admin", true).allowed).toBe(true);
+    expect(check("read", "admin", null, true).allowed).toBe(true);
+    expect(check("export", "admin", null, true).allowed).toBe(true);
+  });
 });

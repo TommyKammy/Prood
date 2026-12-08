@@ -1308,7 +1308,7 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       if (!isValidEntityId("wks", workspaceId)) {
         return fail(404, "NOT_FOUND", "error.notFound");
       }
-      return trackedUow.run(async (repos) => {
+      return (trackedUow.runReadOnly ?? trackedUow.run)(async (repos) => {
         const actorUser = actor.userId
           ? await repos.users.findById(actor.userId)
           : null;
@@ -1344,11 +1344,14 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         for (const deleg of activeDelegations) {
           if (!activeDelegationByFromUser.has(deleg.fromUserId)) {
             const delegateUser = usersById.get(deleg.toUserId);
+            if (!delegateUser || delegateUser.disabledAt !== null) {
+              continue;
+            }
             activeDelegationByFromUser.set(deleg.fromUserId, {
               delegationId: deleg.id,
               delegatedToUserId: deleg.toUserId,
               delegatedToDisplayName:
-                delegateUser?.displayName ?? delegateUser?.email ?? null,
+                delegateUser.displayName ?? delegateUser.email ?? null,
             });
           }
         }
@@ -1707,6 +1710,43 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             workspaceId,
             targetUserId,
           );
+        const nowMs = deps.clock.now().getTime();
+        const revokedDelegations =
+          (await repos.workflowApprovals?.revokeAllActiveDelegationsForUser?.({
+            workspaceId,
+            userId: targetUserId,
+            revokedAtMs: nowMs,
+          })) ?? [];
+        for (const deleg of revokedDelegations) {
+          await appendOutbox(repos, {
+            workspaceId: deleg.workspaceId,
+            projectId: null,
+            eventType: "approval.delegation.revoked",
+            action: "approval.delegation.revoke",
+            outcome: "succeeded",
+            actor,
+            targetType: "approval_delegation",
+            targetId: deleg.id,
+            reasonCode: null,
+            payload: {
+              delegationId: deleg.id,
+              from: deleg.fromUserId,
+              to: deleg.toUserId,
+              revokedAt: nowMs,
+              reason: "workspace_member_removed",
+            },
+          });
+        }
+        await repos.users.deleteOooDelegationLinksByUser?.(
+          targetUserId,
+          workspaceId,
+        );
+        if (revokedDelegations.length > 0) {
+          await repos.users.deleteOooDelegationLinksByDelegationIds?.(
+            revokedDelegations.map((d) => d.id),
+          );
+        }
+        await repos.portfolios?.deleteUserCapacity?.(workspaceId, targetUserId);
         await appendOutbox(repos, {
           workspaceId,
           projectId: null,
@@ -3454,6 +3494,38 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             nowIso,
             nowIso,
           );
+          const nowMs = Date.parse(nowIso);
+          const revokedDelegations =
+            (await repos.workflowApprovals?.revokeAllActiveDelegationsForUser?.({
+              userId: targetUserId,
+              revokedAtMs: nowMs,
+            })) ?? [];
+          for (const deleg of revokedDelegations) {
+            await appendOutbox(repos, {
+              workspaceId: deleg.workspaceId,
+              projectId: null,
+              eventType: "approval.delegation.revoked",
+              action: "approval.delegation.revoke",
+              outcome: "succeeded",
+              actor,
+              targetType: "approval_delegation",
+              targetId: deleg.id,
+              reasonCode: null,
+              payload: {
+                delegationId: deleg.id,
+                from: deleg.fromUserId,
+                to: deleg.toUserId,
+                revokedAt: nowMs,
+                reason: "user_disabled",
+              },
+            });
+          }
+          await repos.users.deleteOooDelegationLinksByUser?.(targetUserId);
+          if (revokedDelegations.length > 0) {
+            await repos.users.deleteOooDelegationLinksByDelegationIds?.(
+              revokedDelegations.map((d) => d.id),
+            );
+          }
         }
         const identities = await repos.users.listAuthIdentitiesForUser(
           targetUserId,
