@@ -84,9 +84,11 @@ async function createIsolatedDb(): Promise<KyselyBackedDatabaseClient> {
 function createHeaderSessionAuth(
   sessionsByToken: Map<string, AuthSessionInfo>,
   mcpResource: string,
+  onHandlerCall?: () => void,
 ): AuthPort & McpTokenVerifier {
   return {
     async handler() {
+      onHandlerCall?.();
       return new Response("Not Found", { status: 404 });
     },
     async getSession(headers: Headers) {
@@ -350,7 +352,10 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
     const baseURL = `http://127.0.0.1:${addr.port}`;
     const mcpResource = `${baseURL}/mcp`;
 
-    const auth = createHeaderSessionAuth(sessions, mcpResource);
+    let authHandlerCalls = 0;
+    const auth = createHeaderSessionAuth(sessions, mcpResource, () => {
+      authHandlerCalls += 1;
+    });
     const policy = resolveAuditBackpressurePolicyFromEnv({
       PROOD_AUDIT_BACKPRESSURE_MODE: "enforce",
       PROOD_AUDIT_BACKPRESSURE_MAX_PENDING: "5",
@@ -420,6 +425,23 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
     expect(((await statusHealthy.json()) as AuditBackpressureStatusResponse).active).toBe(
       false,
     );
+
+    const healthyInviteRes = await fetch(
+      `${baseURL}/api/v1/workspaces/${workspaceId}/invitations`,
+      {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          email: "invited-signup@example.com",
+          role: "member",
+        }),
+      },
+    );
+    expect(healthyInviteRes.status).toBe(201);
+    const { token: rawInviteToken } = (await healthyInviteRes.json()) as {
+      token: string;
+    };
+    expect(rawInviteToken.length).toBeGreaterThan(0);
 
     // 2. Non-instance-admin is denied access to /api/v1/admin/audit-backpressure
     const memberStatus = await fetch(
@@ -545,6 +567,32 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
     );
     expect(blockedRulePublishRes.status).toBe(503);
     expect(blockedRulePublishRes.headers.get("retry-after")).toBe("42");
+
+    // Invited sign-up MUST fail closed BEFORE Better Auth creates credentials or records auth.failed
+    const authCallsBeforeInviteSignup = authHandlerCalls;
+    const blockedInvitedSignupRes = await fetch(
+      `${baseURL}/api/auth/sign-up/email`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: baseURL },
+        body: JSON.stringify({
+          email: "invited-signup@example.com",
+          password: "StrongPassword!123",
+          name: "Invited User",
+          inviteToken: rawInviteToken,
+        }),
+      },
+    );
+    expect(blockedInvitedSignupRes.status).toBe(503);
+    expect(blockedInvitedSignupRes.headers.get("retry-after")).toBe("42");
+    expect(blockedInvitedSignupRes.headers.get("cache-control")).toBe(
+      "no-store",
+    );
+    expect(
+      ((await blockedInvitedSignupRes.json()) as { error: { code: string } })
+        .error.code,
+    ).toBe("AUDIT_BACKPRESSURE");
+    expect(authHandlerCalls).toBe(authCallsBeforeInviteSignup);
 
     // 5. Category A MCP destructive tool MUST be blocked with 503 AUDIT_BACKPRESSURE
     const mcpClient = new Client({

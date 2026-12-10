@@ -201,7 +201,7 @@ export async function startWorkerProcess(
     telemetry = createOtelTelemetryFromEnv(env, {
       defaultServiceName: "prood-worker",
     });
-    const retryOptions = resolveWorkerOutboxRetryOptions(process.env);
+    const retryOptions = resolveWorkerOutboxRetryOptions(env);
     const auditBackpressurePolicy = resolveAuditBackpressurePolicyFromEnv(env, {
       retracedConfigured: Boolean(outboxDispatcher),
     });

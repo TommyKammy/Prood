@@ -58,6 +58,7 @@ import {
   createSessionMiddleware,
   createTrustedOriginMiddleware,
   errorBody,
+  sendWorkResult,
   type AppEnv,
   type RouteRateLimitOptions,
 } from "./middleware.js";
@@ -586,6 +587,14 @@ export function createApp(deps: AppDeps): Hono {
             403,
           );
         }
+        if (inviteToken && deps.auditBackpressure) {
+          const blocked = await deps.auditBackpressure.assertAllowed(
+            "workspace.invitation.accept",
+          );
+          if (blocked) {
+            return sendWorkResult(c, blocked);
+          }
+        }
         const res = await auth.handler(c.req.raw);
         if (res.ok && inviteToken) {
           interface SignUpPayload {
@@ -622,6 +631,12 @@ export function createApp(deps: AppDeps): Hono {
             });
             if (!consumed.ok) {
               await auth.deleteCredentialUser?.(authSubject).catch(() => undefined);
+              if (
+                consumed.status === 503 &&
+                consumed.code === "AUDIT_BACKPRESSURE"
+              ) {
+                return sendWorkResult(c, consumed);
+              }
               await recordAuthFailure(path, "SIGNUP_RESTRICTED");
               return c.json(
                 errorBody("FORBIDDEN", "error.signupRestricted"),
