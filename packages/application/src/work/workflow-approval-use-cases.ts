@@ -243,6 +243,7 @@ export interface WorkflowApprovalFaultHooks {
   beforeCommit?(): void;
   afterCommit?(): void;
   receiptLookup?(): void;
+  beforeApplyWrite?(): Promise<void> | void;
 }
 
 export interface WorkflowApprovalUseCasesDeps {
@@ -3079,6 +3080,8 @@ export function createWorkflowApprovalUseCases(
                 return saveAndRefuse("conflict");
               }
 
+              await deps.faultHooks?.beforeApplyWrite?.();
+
               const updatedTask = await repos.tasks.update(task.id, {
                 dueOn: operation.requestedDueOn,
                 bumpSubjectContentVersion: true,
@@ -3997,6 +4000,8 @@ export function createWorkflowApprovalUseCases(
                         }
                       }
 
+                      await deps.faultHooks?.beforeApplyWrite?.();
+
                       const recordVersions: Record<string, number> = {};
                       for (const change of changeRows) {
                         const beforeTask = taskMap.get(change.taskId)!;
@@ -4318,6 +4323,8 @@ export function createWorkflowApprovalUseCases(
                         reason: "conflict",
                       });
                     }
+
+                    await deps.faultHooks?.beforeApplyWrite?.();
 
                     const updatedTask = await repos.tasks.update(task.id, {
                       dueOn: operation.requestedDueOn,
