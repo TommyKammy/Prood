@@ -444,6 +444,13 @@ export function registerAdminRoutes(
     requireSessionWithCore,
     async (c) => {
       noStore(c);
+      if (authProfile === "enterprise") {
+        await deps.recordAuthFailure?.(
+          c.req.path,
+          "PASSWORD_RESET_DISABLED_IN_ENTERPRISE",
+        );
+        return c.json(errorBody("FORBIDDEN", "error.enterpriseAuthOnly"), 403);
+      }
       if (!workUseCases) {
         return unavailable(c);
       }

@@ -635,6 +635,12 @@ export function createBetterAuthAdapter(
         .updateTable("users")
         .set({ tokens_valid_after: nowIso, updated_at: nowIso })
         .where("id", "=", target.userId)
+        .where((eb) =>
+          eb.or([
+            eb("tokens_valid_after", "is", null),
+            eb("tokens_valid_after", "<", nowIso),
+          ]),
+        )
         .execute();
     },
 
@@ -811,24 +817,30 @@ export function createBetterAuthAdapter(
               description: "Session has been revoked or expired",
             };
           }
-          if (
-            proodUser?.tokensValidAfter != null &&
-            new Date(authSession.createdAt).getTime() <
-              Date.parse(proodUser.tokensValidAfter)
-          ) {
-            return {
-              ok: false,
-              status: 401,
-              error: "invalid_token",
-              description: "Access token has been revoked",
-            };
+          if (proodUser?.tokensValidAfter != null) {
+            const validAfterMs = Date.parse(proodUser.tokensValidAfter);
+            const sessionCreatedMs = new Date(authSession.createdAt).getTime();
+            if (
+              !Number.isFinite(validAfterMs) ||
+              !Number.isFinite(sessionCreatedMs) ||
+              sessionCreatedMs <= validAfterMs
+            ) {
+              return {
+                ok: false,
+                status: 401,
+                error: "invalid_token",
+                description: "Access token has been revoked",
+              };
+            }
           }
         } else if (proodUser?.tokensValidAfter != null) {
+          const validAfterMs = Date.parse(proodUser.tokensValidAfter);
           const issuedAt = verifiedPayload.iat;
           if (
+            !Number.isFinite(validAfterMs) ||
             typeof issuedAt !== "number" ||
             !Number.isFinite(issuedAt) ||
-            issuedAt * 1000 <= Date.parse(proodUser.tokensValidAfter)
+            issuedAt * 1000 <= validAfterMs
           ) {
             return {
               ok: false,

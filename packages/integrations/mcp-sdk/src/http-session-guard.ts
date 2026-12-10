@@ -4,6 +4,48 @@ import type { ProodMcpServerDeps, ProodMcpSessionAuth } from "./types.js";
 const DEFAULT_SESSION_IDLE_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_ACTIVE_SESSIONS = 1000;
 const DEFAULT_MAX_SESSIONS_PER_PRINCIPAL = 20;
+const MAX_MCP_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
+
+async function readBoundedRequestText(
+  request: Request,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false; status: 413 }> {
+  const declaredLen = request.headers.get("content-length");
+  if (declaredLen !== null && declaredLen.trim() !== "") {
+    const parsedLen = Number(declaredLen);
+    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      return { ok: false, status: 413 };
+    }
+  }
+  if (!request.body) {
+    return { ok: true, text: "" };
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, status: 413 };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, text: new TextDecoder().decode(merged) };
+}
 
 export function sanitizeHeaderValue(value: string): string {
   return value
@@ -64,7 +106,11 @@ export function jsonRpcErrorResponse(
 }
 
 export interface McpSessionTransportHandle {
-  handleRequest(request: Request, parsedBody?: unknown): Promise<Response>;
+  handleRequest(
+    request: Request,
+    parsedBody?: unknown,
+    sessionAuth?: ProodMcpSessionAuth,
+  ): Promise<Response>;
   updateAuth(sessionAuth: ProodMcpSessionAuth): void;
   checkSecondaryScopes?(
     parsedBody: unknown,
@@ -83,12 +129,14 @@ export interface McpTransportDriver {
 }
 
 interface ActiveSessionEntry {
+  ownerProvider: string;
   ownerSubject: string;
   ownerClientId: string;
   handle: McpSessionTransportHandle;
   lastActivityAtMs: number;
   tokenExpiresAtMs: number;
   closed: boolean;
+  closePromise?: Promise<void>;
   queue: Promise<void>;
 }
 
@@ -138,11 +186,12 @@ export function createProodMcpHttpHandler(
   const activeSessions = new Map<string, ActiveSessionEntry>();
 
   async function closeSessionEntry(entry: ActiveSessionEntry): Promise<void> {
-    if (entry.closed) {
-      return;
+    if (entry.closePromise) {
+      return entry.closePromise;
     }
     entry.closed = true;
-    await entry.handle.close();
+    entry.closePromise = entry.handle.close().catch(() => undefined);
+    return entry.closePromise;
   }
 
   function collectExpiredEvictions(nowMs: number): ActiveSessionEntry[] {
@@ -321,16 +370,23 @@ export function createProodMcpHttpHandler(
         );
       }
 
+      const tokenProvider = authResult.token.authProvider ?? "";
       const sessionAuth: ProodMcpSessionAuth = {
         ...authResult.token,
       };
       const sessionId = request.headers.get("mcp-session-id");
 
       if (request.method === "POST") {
+        const bodyRead = await readBoundedRequestText(
+          request,
+          MAX_MCP_REQUEST_BODY_BYTES,
+        );
+        if (!bodyRead.ok) {
+          return jsonRpcErrorResponse(413, -32000, "Payload too large");
+        }
         let parsedBody: unknown;
         try {
-          const text = await request.text();
-          parsedBody = text ? JSON.parse(text) : undefined;
+          parsedBody = bodyRead.text ? JSON.parse(bodyRead.text) : undefined;
         } catch {
           return jsonRpcErrorResponse(400, -32700, "Parse error");
         }
@@ -341,6 +397,7 @@ export function createProodMcpHttpHandler(
             return jsonRpcErrorResponse(404, -32001, "Session not found");
           }
           if (
+            existing.ownerProvider !== tokenProvider ||
             existing.ownerSubject !== authResult.token.subject ||
             existing.ownerClientId !== authResult.token.clientId
           ) {
@@ -381,7 +438,11 @@ export function createProodMcpHttpHandler(
               );
               return scopeError;
             }
-            return existing.handle.handleRequest(request, parsedBody);
+            return existing.handle.handleRequest(
+              request,
+              parsedBody,
+              sessionAuth,
+            );
           });
         }
 
@@ -413,6 +474,7 @@ export function createProodMcpHttpHandler(
             }
             if (handle) {
               activeSessions.set(newSessionId, {
+                ownerProvider: tokenProvider,
                 ownerSubject: authResult.token.subject,
                 ownerClientId: authResult.token.clientId,
                 handle,
@@ -446,7 +508,7 @@ export function createProodMcpHttpHandler(
         }
 
         try {
-          return await handle.handleRequest(request, parsedBody);
+          return await handle.handleRequest(request, parsedBody, sessionAuth);
         } finally {
           if (pendingEvictionCloses.length > 0) {
             await Promise.allSettled(pendingEvictionCloses);
@@ -470,6 +532,7 @@ export function createProodMcpHttpHandler(
         return jsonRpcErrorResponse(404, -32001, "Session not found");
       }
       if (
+        existing.ownerProvider !== tokenProvider ||
         existing.ownerSubject !== authResult.token.subject ||
         existing.ownerClientId !== authResult.token.clientId
       ) {
@@ -484,12 +547,24 @@ export function createProodMcpHttpHandler(
         );
       }
 
-      touchSession(sessionId, existing, nowMs, authResult.token);
-      existing.handle.updateAuth(sessionAuth);
-      const response = await existing.handle.handleRequest(request);
       if (request.method === "DELETE") {
         activeSessions.delete(sessionId);
+        const response = await existing.handle.handleRequest(
+          request,
+          undefined,
+          sessionAuth,
+        );
         await closeSessionEntry(existing);
+        return response;
+      }
+
+      const response = await existing.handle.handleRequest(
+        request,
+        undefined,
+        sessionAuth,
+      );
+      if (response.status < 400 && !existing.closed && activeSessions.get(sessionId) === existing) {
+        touchSession(sessionId, existing, nowMs, authResult.token);
       }
       return response;
     },

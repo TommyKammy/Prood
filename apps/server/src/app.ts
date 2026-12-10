@@ -224,11 +224,15 @@ export function createApp(deps: AppDeps): Hono {
       })();
       const isWildcardMatch = !matched || matched === "*" || matched.endsWith("/*");
       const routeTemplate =
-        !isWildcardMatch
-          ? matched
-          : statusCode === 404
+        matched === "/mcp" || matched === "/mcp/*"
+          ? statusCode === 404
             ? "/unmatched"
-            : normalizeHttpRouteTemplate(c.req.path);
+            : "/mcp"
+          : !isWildcardMatch
+            ? matched
+            : statusCode === 404
+              ? "/unmatched"
+              : normalizeHttpRouteTemplate(c.req.path);
       const durationMs = Math.max(0, Date.now() - startMs);
       try {
         span?.end(statusCode >= 500 ? "error" : "ok", {
@@ -555,7 +559,14 @@ export function createApp(deps: AppDeps): Hono {
         if (path === "/api/auth/jwks") {
           return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
         }
-        if (path === "/api/auth/enterprise/break-glass" && !enterpriseBreakGlassEnabled) {
+        if (path === "/api/auth/enterprise/break-glass" && method !== "POST") {
+          return c.json(errorBody("VALIDATION_ERROR", "error.methodNotAllowed"), 405);
+        }
+        if (
+          method === "POST" &&
+          path === "/api/auth/enterprise/break-glass" &&
+          !enterpriseBreakGlassEnabled
+        ) {
           await workUseCases?.recordBreakGlassEvent({
             outcome: "denied",
             path,
