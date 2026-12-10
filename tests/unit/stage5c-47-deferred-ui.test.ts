@@ -838,4 +838,219 @@ describe("Stage 5C PR 47 Deferred UI Unit Tests", () => {
       afterTaskId: null,
     });
   });
+
+  it("enforces ARIA state, modifier-key pass-through, click fallback, prototype-safe icons, and Tab-safe startOn blur (Hardening-5Cc)", async () => {
+    const win = installDom();
+    const { t } = makeI18n("en");
+    const host = win.document.createElement("div") as unknown as HTMLElement;
+    const ta = win.document.createElement("textarea") as unknown as HTMLTextAreaElement;
+    win.document.body.append(ta as unknown as never, host as unknown as never);
+
+    const ctrl = new MentionPopoverController({
+      textarea: ta,
+      host,
+      t,
+      getMembers: () => makeMembers(),
+      isDisabled: () => false,
+    });
+
+    ta.value = "@ali";
+    ta.selectionStart = ta.value.length;
+    ta.selectionEnd = ta.value.length;
+    ta.dispatchEvent(new win.Event("input") as unknown as Event);
+
+    const pop = host.querySelector<HTMLElement>("[data-mention-popover]")!;
+    expect(pop.hidden).toBe(false);
+    expect(pop.getAttribute("role")).toBe("listbox");
+    expect(ta.getAttribute("aria-expanded")).toBe("true");
+    expect(ta.getAttribute("aria-controls")).toBe(pop.id);
+    expect(ta.getAttribute("aria-activedescendant")).toBe(`${pop.id}-opt-0`);
+
+    // Modified Enter keys (Cmd+Enter / Ctrl+Enter / Shift+Enter) must pass through untouched
+    for (const init of [
+      { metaKey: true },
+      { ctrlKey: true },
+      { shiftKey: true },
+    ]) {
+      const ev = new win.KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      }) as unknown as KeyboardEvent;
+      ta.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(false);
+      expect(pop.hidden).toBe(false);
+    }
+
+    // Empty match switches popover role to status (valid ARIA without orphan option elements)
+    ta.value = "@nobody_matches_xyz";
+    ta.selectionStart = ta.value.length;
+    ta.selectionEnd = ta.value.length;
+    ta.dispatchEvent(new win.Event("input") as unknown as Event);
+    expect(pop.hidden).toBe(false);
+    expect(pop.getAttribute("role")).toBe("status");
+    expect(ta.getAttribute("aria-expanded")).toBe("false");
+    expect(ta.hasAttribute("aria-activedescendant")).toBe(false);
+
+    // Non-primary mousedown (button: 2) is ignored, while click fallback still selects
+    ta.value = "@ali";
+    ta.selectionStart = ta.value.length;
+    ta.selectionEnd = ta.value.length;
+    ta.dispatchEvent(new win.Event("input") as unknown as Event);
+    const aliceOpt = host.querySelector<HTMLButtonElement>(
+      '[data-mention-option="alice@example.com"]',
+    )!;
+    aliceOpt.dispatchEvent(
+      new win.MouseEvent("mousedown", {
+        button: 2,
+        bubbles: true,
+        cancelable: true,
+      }) as unknown as MouseEvent,
+    );
+    expect(pop.hidden).toBe(false);
+    aliceOpt.dispatchEvent(
+      new win.MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+      }) as unknown as MouseEvent,
+    );
+    expect(pop.hidden).toBe(true);
+    expect(ta.value).toBe("@alice@example.com ");
+    ctrl.destroy();
+
+    // Controller instantiated while textarea & host are detached (edit panel pattern) still syncs ARIA once mounted
+    const detachedTa = win.document.createElement("textarea") as unknown as HTMLTextAreaElement;
+    const detachedHost = win.document.createElement("div") as unknown as HTMLElement;
+    const deferredMountCtrl = new MentionPopoverController({
+      textarea: detachedTa,
+      host: detachedHost,
+      t,
+      getMembers: () => makeMembers(),
+      isDisabled: () => false,
+    });
+    win.document.body.append(detachedTa as unknown as never, detachedHost as unknown as never);
+    detachedTa.value = "@ali";
+    detachedTa.selectionStart = detachedTa.value.length;
+    detachedTa.selectionEnd = detachedTa.value.length;
+    detachedTa.dispatchEvent(new win.Event("input") as unknown as Event);
+    const deferredPop = detachedHost.querySelector<HTMLElement>("[data-mention-popover]")!;
+    expect(detachedTa.getAttribute("aria-controls")).toBe(deferredPop.id);
+    expect(detachedTa.getAttribute("aria-activedescendant")).toBe(`${deferredPop.id}-opt-0`);
+    deferredMountCtrl.destroy();
+
+    // Unknown or Object.prototype property icon name returns null instead of empty icon span
+    const tabsHost = renderProjectViewTabs({
+      i18n: makeI18n("en"),
+      tabs: [
+        {
+          id: "vtb_00000000000000000000000099" as ProjectViewTabId,
+          workspaceId: WS_ID,
+          projectId: PRJ_ID,
+          name: "Proto Tab",
+          viewKind: "list",
+          position: 1,
+          layout: normalizeViewLayout({}, "section"),
+          filters: {},
+          isDefault: false,
+          icon: "toString",
+          version: 1,
+          createdBy: USR_ADMIN,
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        } satisfies ProjectViewTabDto,
+      ],
+      activeView: "list",
+      activeCustomTabId: null,
+      canManage: true,
+      loading: false,
+      error: "",
+      formOpen: false,
+      nameDraft: "",
+      kindDraft: "list",
+      iconDraft: "",
+      saveFilters: false,
+      makeDefault: false,
+      renamingTabId: null,
+      renameDraft: "",
+      renameIconDraft: "",
+      submitting: false,
+      onSelectBuiltin: () => undefined,
+      onSelectTab: () => undefined,
+      onToggleForm: () => undefined,
+      onNameChange: () => undefined,
+      onKindChange: () => undefined,
+      onIconChange: () => undefined,
+      onSaveFiltersChange: () => undefined,
+      onMakeDefaultChange: () => undefined,
+      onSubmit: () => undefined,
+      onCancelForm: () => undefined,
+      onStartRename: () => undefined,
+      onRenameDraftChange: () => undefined,
+      onRenameIconChange: () => undefined,
+      onRenameSubmit: () => undefined,
+      onCancelRename: () => undefined,
+      onMove: () => undefined,
+      onMakeDefault: () => undefined,
+      onDelete: () => undefined,
+    });
+    expect(tabsHost.querySelector('[data-view-tab-icon="toString"]')).toBeNull();
+
+    // startInput blur to clearStartBtn via Tab keeps edit mode alive until blurring elsewhere
+    resetTaskListState();
+    const listHost = win.document.createElement("div") as unknown as HTMLElement;
+    win.document.body.append(listHost as unknown as never);
+    listHost.replaceChildren(
+      renderTaskListView({
+        project: makeProject("admin"),
+        tasks: [makeTask({ id: TSK_1, title: "Date Task", startOn: "2026-12-05" })],
+        sections: [
+          {
+            id: SEC_1,
+            workspaceId: WS_ID,
+            projectId: PRJ_ID,
+            name: "Default",
+            sortOrder: "00010",
+            createdBy: USR_ADMIN,
+            createdAt: "2026-12-01T00:00:00.000Z",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+            version: 1,
+          } satisfies ProjectSectionDto,
+        ],
+        i18n: makeI18n("en"),
+        draftTitle: "",
+        draftStatusId: "",
+        creating: false,
+        createError: "",
+        createNotice: "",
+        loadError: "",
+        highlightedTaskId: null,
+        layout: {},
+        onDraftChange: () => undefined,
+        onSubmitCreate: () => undefined,
+      }),
+    );
+    listHost
+      .querySelector<HTMLButtonElement>(`[data-inline-edit-start="${TSK_1}"]`)!
+      .click();
+    const startInput = listHost.querySelector<HTMLInputElement>(
+      `[data-inline-start-input="${TSK_1}"]`,
+    )!;
+    const clearStartBtn = listHost.querySelector<HTMLButtonElement>(
+      `[data-inline-clear-start="${TSK_1}"]`,
+    )!;
+    expect(startInput).not.toBeNull();
+    startInput.dispatchEvent(
+      new win.FocusEvent("blur", { relatedTarget: clearStartBtn as never }) as unknown as FocusEvent,
+    );
+    expect(
+      listHost.querySelector(`[data-inline-start-input="${TSK_1}"]`),
+    ).not.toBeNull();
+    clearStartBtn.dispatchEvent(
+      new win.FocusEvent("blur", { relatedTarget: null }) as unknown as FocusEvent,
+    );
+    expect(
+      listHost.querySelector(`[data-inline-start-input="${TSK_1}"]`),
+    ).toBeNull();
+  });
 });

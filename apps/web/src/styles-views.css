@@ -155,6 +155,14 @@
   padding: 1.5rem;
 }
 
+.prood-break-glass-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  border-top: 1px solid var(--prood-border);
+  padding-top: 0.75rem;
+}
+
 .prood-login-title {
   margin: 0;
   font-size: 1rem;
@@ -4058,7 +4066,7 @@ dialog.prood-shortcuts-dialog::backdrop {
 
 .prood-mention-meta {
   font-size: 0.78rem;
-  color: var(--prood-fg-muted);
+  color: var(--prood-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4077,7 +4085,7 @@ dialog.prood-shortcuts-dialog::backdrop {
   margin: 0;
   padding: 0.4rem 0.6rem;
   font-size: 0.85rem;
-  color: var(--prood-fg-muted);
+  color: var(--prood-muted);
 }
 
 .prood-inline-date-wrap {
@@ -4090,7 +4098,7 @@ dialog.prood-shortcuts-dialog::backdrop {
   margin: 0 0 0.2rem;
   font-size: 0.75rem;
   font-weight: 600;
-  color: var(--prood-fg-muted);
+  color: var(--prood-muted);
 }
 
 .prood-column-config-row {
@@ -4110,8 +4118,8 @@ dialog.prood-shortcuts-dialog::backdrop {
   padding: 0.45rem 0.75rem;
   font-size: 0.82rem;
   font-weight: 600;
-  color: var(--prood-fg-muted);
-  background: var(--prood-surface-2);
+  color: var(--prood-muted);
+  background: var(--prood-surface-subtle);
   border-bottom: 1px solid var(--prood-border);
 }
 
@@ -4127,7 +4135,7 @@ dialog.prood-shortcuts-dialog::backdrop {
   padding-bottom: 0.2rem;
   font-size: 0.8rem;
   font-weight: 600;
-  color: var(--prood-fg-muted);
+  color: var(--prood-muted);
   border-bottom: 1px solid var(--prood-border);
 }
 

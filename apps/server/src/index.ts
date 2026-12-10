@@ -283,7 +283,8 @@ export async function runAdminCli(
 ): Promise<number> {
   const env = deps.env ?? process.env;
   const writeLine = deps.writeLine ?? ((line: string) => console.log(line));
-  const commandArgs = argv[0] === "admin" ? argv.slice(1) : argv;
+  const afterAdmin = argv[0] === "admin" ? argv.slice(1) : argv;
+  const commandArgs = afterAdmin[0] === "--" ? afterAdmin.slice(1) : afterAdmin;
 
   let parsed: ReturnType<typeof parseCliArgs>;
   try {

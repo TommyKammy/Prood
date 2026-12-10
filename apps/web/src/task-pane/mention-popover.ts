@@ -110,11 +110,14 @@ export interface MentionPopoverOptions {
   isDisabled: () => boolean;
 }
 
+let nextMentionPopoverId = 0;
+
 /**
  * Attaches an accessible `@mention` candidate listbox to a comment `<textarea>`
  * (including inside TimelineKit's open Shadow DOM) while respecting IME composition.
  */
 export class MentionPopoverController {
+  private readonly listboxId = `prood-mention-listbox-${++nextMentionPopoverId}`;
   private readonly popoverEl: HTMLElement;
   private composing = false;
   private destroyed = false;
@@ -189,6 +192,7 @@ export class MentionPopoverController {
       kb.stopPropagation();
       this.activeIndex = (this.activeIndex + 1) % this.candidates.length;
       this.render();
+      this.scrollActiveOptionIntoView();
       return;
     }
     if (kb.key === "ArrowUp") {
@@ -197,9 +201,18 @@ export class MentionPopoverController {
       this.activeIndex =
         (this.activeIndex - 1 + this.candidates.length) % this.candidates.length;
       this.render();
+      this.scrollActiveOptionIntoView();
       return;
     }
-    if (kb.key === "Enter" || kb.key === "Tab") {
+    const isPlainEnter =
+      kb.key === "Enter" &&
+      !kb.metaKey &&
+      !kb.ctrlKey &&
+      !kb.altKey &&
+      !kb.shiftKey;
+    const isPlainTab =
+      kb.key === "Tab" && !kb.metaKey && !kb.ctrlKey && !kb.altKey;
+    if (isPlainEnter || isPlainTab) {
       kb.preventDefault();
       kb.stopPropagation();
       const chosen =
@@ -216,6 +229,7 @@ export class MentionPopoverController {
 
   constructor(private readonly opts: MentionPopoverOptions) {
     this.popoverEl = el("div", {
+      id: this.listboxId,
       cls: "prood-mention-popover",
       attrs: {
         role: "listbox",
@@ -253,6 +267,31 @@ export class MentionPopoverController {
     this.activeIndex = 0;
     this.popoverEl.hidden = true;
     this.popoverEl.replaceChildren();
+    this.clearTextareaAria();
+  }
+
+  private hasSameAriaRoot(): boolean {
+    if (
+      typeof this.opts.textarea.getRootNode === "function" &&
+      typeof this.popoverEl.getRootNode === "function"
+    ) {
+      return this.opts.textarea.getRootNode() === this.popoverEl.getRootNode();
+    }
+    return true;
+  }
+
+  private clearTextareaAria(): void {
+    const ta = this.opts.textarea;
+    ta.removeAttribute("aria-expanded");
+    ta.removeAttribute("aria-controls");
+    ta.removeAttribute("aria-activedescendant");
+  }
+
+  private scrollActiveOptionIntoView(): void {
+    const activeEl = this.popoverEl.querySelector<HTMLElement>(
+      ".prood-mention-option.is-active",
+    );
+    activeEl?.scrollIntoView?.({ block: "nearest" });
   }
 
   destroy(): void {
@@ -332,7 +371,9 @@ export class MentionPopoverController {
       return;
     }
     this.popoverEl.hidden = false;
+    const ta = this.opts.textarea;
     if (this.candidates.length === 0) {
+      this.popoverEl.setAttribute("role", "status");
       this.popoverEl.replaceChildren(
         el("p", {
           cls: "prood-mention-empty",
@@ -340,7 +381,20 @@ export class MentionPopoverController {
           text: this.opts.t("mention.empty"),
         }),
       );
+      ta.setAttribute("aria-expanded", "false");
+      ta.removeAttribute("aria-controls");
+      ta.removeAttribute("aria-activedescendant");
       return;
+    }
+    this.popoverEl.setAttribute("role", "listbox");
+    const activeOptionId = `${this.listboxId}-opt-${this.activeIndex}`;
+    ta.setAttribute("aria-expanded", "true");
+    if (this.hasSameAriaRoot()) {
+      ta.setAttribute("aria-controls", this.listboxId);
+      ta.setAttribute("aria-activedescendant", activeOptionId);
+    } else {
+      ta.removeAttribute("aria-controls");
+      ta.removeAttribute("aria-activedescendant");
     }
     const nodes = this.candidates.map((member, index) => {
       const active = index === this.activeIndex;
@@ -348,6 +402,7 @@ export class MentionPopoverController {
       return el(
         "button",
         {
+          id: `${this.listboxId}-opt-${index}`,
           type: "button",
           cls: active ? "prood-mention-option is-active" : "prood-mention-option",
           attrs: {
@@ -359,7 +414,14 @@ export class MentionPopoverController {
           },
           on: {
             mousedown: (event) => {
+              if ((event as MouseEvent).button !== 0) {
+                return;
+              }
               // Keep focus inside textarea so blur does not close before selection.
+              event.preventDefault();
+              this.acceptCandidate(member);
+            },
+            click: (event) => {
               event.preventDefault();
               this.acceptCandidate(member);
             },

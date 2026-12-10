@@ -185,7 +185,8 @@ const VIEW_TAB_ICON_PATHS: Record<string, string> = {
 };
 
 function renderTabIconBadge(iconId: string | null | undefined): HTMLElement | null {
-  if (!iconId) return null;
+  if (!iconId || !Object.hasOwn(VIEW_TAB_ICON_PATHS, iconId)) return null;
+  const pathD = VIEW_TAB_ICON_PATHS[iconId]!;
   const badge = el("span", {
     cls: "prood-view-tab-icon",
     attrs: {
@@ -193,8 +194,7 @@ function renderTabIconBadge(iconId: string | null | undefined): HTMLElement | nu
       "aria-hidden": "true",
     },
   });
-  const pathD = VIEW_TAB_ICON_PATHS[iconId];
-  if (pathD && typeof document !== "undefined") {
+  if (typeof document !== "undefined") {
     const ns = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(ns, "svg");
     svg.setAttribute("viewBox", "0 0 16 16");
