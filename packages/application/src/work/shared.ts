@@ -34,6 +34,10 @@ import {
 import type { IdGenerator } from "../id.js";
 import type { Clock } from "../index.js";
 import type { AiSecretCipherPort } from "../ai-ports.js";
+import type {
+  AuditBackpressureGuard,
+  HighRiskAuditOperation,
+} from "../audit-backpressure.js";
 import type { AuditLogReaderPort } from "../audit.js";
 import type { AuthPort } from "../auth.js";
 import type {
@@ -47,6 +51,7 @@ import type {
   IssueKeyNamespaceRecord,
   IssueKeyPrefixRecord,
   OutboxEventRecord,
+  OutboxRepository,
   ProjectRecord,
   ProjectStatusRecord,
   TaskIssueKeyView,
@@ -88,6 +93,7 @@ export interface WorkUseCaseDeps {
   automationHttpExecutor?: AutomationHttpExecutorPort;
   authzEvaluator?: AuthorizationEvaluatorPort;
   secretCipher?: AiSecretCipherPort;
+  auditBackpressure?: AuditBackpressureGuard;
 }
 
 export const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -1240,9 +1246,23 @@ export function createWorkRuntime(deps: WorkUseCaseDeps) {
     });
   }
 
+  async function checkAuditBackpressure<T>(
+    operation: HighRiskAuditOperation,
+    outbox?: OutboxRepository,
+  ): Promise<Extract<WorkUseCaseResult<T>, { ok: false }> | null> {
+    if (!deps.auditBackpressure) {
+      return null;
+    }
+    return deps.auditBackpressure.assertAllowed<T>(
+      operation,
+      outbox ? { outbox } : undefined,
+    );
+  }
+
   return {
     deps,
     trackedUow,
+    checkAuditBackpressure,
     appendOutbox,
     rebalanceSiblingsInOwnTx,
     lockTaskChainInTx,

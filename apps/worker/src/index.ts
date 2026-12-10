@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import {
   createRealtimeUseCases,
   createSystemIdGenerator,
+  resolveAuditBackpressurePolicyFromEnv,
   type Clock,
   type PostgresTxidGuardMode,
 } from "@prood/application";
@@ -201,10 +202,14 @@ export async function startWorkerProcess(
       defaultServiceName: "prood-worker",
     });
     const retryOptions = resolveWorkerOutboxRetryOptions(env);
+    const auditBackpressurePolicy = resolveAuditBackpressurePolicyFromEnv(env, {
+      retracedConfigured: Boolean(outboxDispatcher),
+    });
     const worker = createProodWorker({
       uow: db.uow,
       authzEvaluator,
       telemetry,
+      auditBackpressurePolicy,
       ...retryOptions,
       ...(processOptions.clock ? { clock: processOptions.clock } : {}),
       ...(outboxDispatcher ? { outboxDispatcher } : {}),

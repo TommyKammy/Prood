@@ -12,6 +12,7 @@ import {
   type UserId,
   type WorkspaceId,
 } from "@prood/domain";
+import type { AuditBackpressureGuard } from "../audit-backpressure.js";
 import type { IdGenerator } from "../id.js";
 import type { Clock } from "../index.js";
 import type {
@@ -100,6 +101,7 @@ export interface RulePublicationUseCasesDeps {
   readonly uow: UnitOfWork;
   readonly idGenerator: IdGenerator;
   readonly clock: Clock;
+  readonly auditBackpressure?: AuditBackpressureGuard;
 }
 
 /**
@@ -299,6 +301,8 @@ export function createRulePublicationUseCases(deps: RulePublicationUseCasesDeps)
         candidateObj.id.length > 0
           ? candidateObj.id
           : null;
+
+      await deps.auditBackpressure?.enforceOrThrow("automation.rule.publish");
 
       for (let attempt = 0; attempt < MAX_PUBLISH_CONFLICT_ATTEMPTS; attempt += 1) {
         const outcome = await deps.uow.run<RulePublishOutcome | null>(

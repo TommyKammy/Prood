@@ -16,11 +16,13 @@ import {
 } from "node:zlib";
 import {
   createAttachmentUseCases,
+  createAuditBackpressureGuard,
   createRealtimeHub,
   createRealtimeUseCases,
   createSystemIdGenerator,
   createWorkflowApprovalUseCases,
   createWorkUseCases,
+  resolveAuditBackpressurePolicyFromEnv,
   type Clock,
   type PostgresTxidGuardMode,
   type TelemetryPort,
@@ -1598,6 +1600,15 @@ export async function startNodeServer(): Promise<void> {
     // write and read paths.
     const retracedClient: RetracedClient | undefined =
       createRetracedClientFromEnv(process.env);
+    const auditBackpressurePolicy = resolveAuditBackpressurePolicyFromEnv(
+      process.env,
+      { retracedConfigured: Boolean(retracedClient) },
+    );
+    const auditBackpressure = createAuditBackpressureGuard({
+      uow: db.uow,
+      clock,
+      policy: auditBackpressurePolicy,
+    });
 
     const attachmentStorage = createAttachmentStorageFromEnv(process.env);
     const attachmentLimits = resolveAttachmentLimitsFromEnv(process.env);
@@ -1612,6 +1623,7 @@ export async function startNodeServer(): Promise<void> {
       clock,
       realtimeHub: writeRealtimeHub,
       authzEvaluator,
+      auditBackpressure,
       ...(parsedNoteMaxBytes !== undefined
         ? { maxNoteBytes: parsedNoteMaxBytes }
         : {}),
@@ -1622,6 +1634,7 @@ export async function startNodeServer(): Promise<void> {
       clock,
       storage: attachmentStorage,
       authzEvaluator,
+      auditBackpressure,
       ...(attachmentLimits.maxBytes !== undefined
         ? { maxBytes: attachmentLimits.maxBytes }
         : {}),
@@ -1632,6 +1645,7 @@ export async function startNodeServer(): Promise<void> {
       clock,
       realtimeHub: writeRealtimeHub,
       authzEvaluator,
+      auditBackpressure,
     });
 
     telemetry = createOtelTelemetryFromEnv(process.env, {
@@ -1646,6 +1660,7 @@ export async function startNodeServer(): Promise<void> {
       clock,
       realtimeHub: writeRealtimeHub,
       authzEvaluator,
+      auditBackpressure,
       knowledgeUseCases,
       attachmentUseCases,
       workflowApprovals,
@@ -1683,6 +1698,7 @@ export async function startNodeServer(): Promise<void> {
       mcpAuth: auth,
       mcpHandler,
       authzEvaluator,
+      auditBackpressure,
       telemetry,
       trustedOrigins: [origin],
       realtimeHub: writeRealtimeHub,
@@ -1756,6 +1772,8 @@ export async function startNodeServer(): Promise<void> {
           realtimeHub: writeRealtimeHub,
           authzEvaluator,
           telemetry,
+          auditBackpressure,
+          auditBackpressurePolicy,
           ...embeddedWorkerRetryOptions,
           ...(embeddedOutboxDispatcher
             ? { outboxDispatcher: embeddedOutboxDispatcher }

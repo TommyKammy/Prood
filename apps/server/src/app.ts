@@ -10,12 +10,14 @@ import {
   createRulePublicationUseCases,
   createWorkUseCases,
   createWorkflowApprovalUseCases,
+  isAuditBackpressureError,
   isEmailVerificationRequiredError,
   isIdentityConflictError,
   isUserDisabledError,
   type AiNoteCreatorPort,
   type AiSecretCipherPort,
   type AttachmentStoragePort,
+  type AuditBackpressureGuard,
   type AuditLogReaderPort,
   type AuthPort,
   type AuthProfile,
@@ -49,12 +51,14 @@ import {
   type LocaleCode,
 } from "@prood/domain";
 import {
+  applyAuditBackpressureHeaders,
   createActorResolver,
   createMutatingApiGuardMiddleware,
   createRouteRateLimiter,
   createSessionMiddleware,
   createTrustedOriginMiddleware,
   errorBody,
+  sendWorkResult,
   type AppEnv,
   type RouteRateLimitOptions,
 } from "./middleware.js";
@@ -140,6 +144,7 @@ export interface AppDeps {
   routeRateLimit?: RouteRateLimitOptions | false;
   authzEvaluator?: AuthorizationEvaluatorPort;
   telemetry?: TelemetryPort;
+  auditBackpressure?: AuditBackpressureGuard;
 }
 
 /**
@@ -243,7 +248,14 @@ export function createApp(deps: AppDeps): Hono {
     }
   });
 
-  app.onError((_err, c) => {
+  app.onError((err, c) => {
+    if (isAuditBackpressureError(err)) {
+      applyAuditBackpressureHeaders(c, err.details);
+      return c.json(
+        errorBody(err.code, err.messageKey, { details: err.details }),
+        503,
+      );
+    }
     return c.json(errorBody("INTERNAL_ERROR", "error.generic"), 500);
   });
 
@@ -325,6 +337,9 @@ export function createApp(deps: AppDeps): Hono {
             : {}),
           ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
           ...(deps.aiSecretCipher ? { secretCipher: deps.aiSecretCipher } : {}),
+          ...(deps.auditBackpressure
+            ? { auditBackpressure: deps.auditBackpressure }
+            : {}),
         })
       : null;
     const realtimeUseCases = hasCoreDeps
@@ -363,6 +378,9 @@ export function createApp(deps: AppDeps): Hono {
             ? { maxNoteBytes: deps.noteMaxBytes }
             : {}),
           ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
+          ...(deps.auditBackpressure
+            ? { auditBackpressure: deps.auditBackpressure }
+            : {}),
         })
       : null;
     const attachmentUseCases =
@@ -376,6 +394,9 @@ export function createApp(deps: AppDeps): Hono {
               ? { maxBytes: deps.attachmentMaxBytes }
               : {}),
             ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
+            ...(deps.auditBackpressure
+              ? { auditBackpressure: deps.auditBackpressure }
+              : {}),
           })
         : null;
     const workflowApprovalUseCases =
@@ -387,6 +408,9 @@ export function createApp(deps: AppDeps): Hono {
             clock: deps.clock,
             realtimeHub: deps.realtimeHub,
             ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
+            ...(deps.auditBackpressure
+              ? { auditBackpressure: deps.auditBackpressure }
+              : {}),
           })
         : null);
     const rulePublicationUseCases = hasCoreDeps
@@ -394,6 +418,9 @@ export function createApp(deps: AppDeps): Hono {
           uow: deps.uow!,
           idGenerator: deps.idGenerator!,
           clock: deps.clock,
+          ...(deps.auditBackpressure
+            ? { auditBackpressure: deps.auditBackpressure }
+            : {}),
         })
       : null;
     const aiNoteCreator: AiNoteCreatorPort | undefined = knowledgeUseCases
@@ -415,7 +442,10 @@ export function createApp(deps: AppDeps): Hono {
             if (!created.ok) {
               return {
                 ok: false as const,
-                status: created.status === 422 ? 400 : created.status,
+                status:
+                  created.status === 422 || created.status === 503
+                    ? 400
+                    : created.status,
                 code: created.code,
                 messageKey: created.messageKey,
               };
@@ -442,6 +472,9 @@ export function createApp(deps: AppDeps): Hono {
             : {}),
           ...(aiNoteCreator ? { aiNoteCreator } : {}),
           ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
+          ...(deps.auditBackpressure
+            ? { auditBackpressure: deps.auditBackpressure }
+            : {}),
         })
       : null;
 
@@ -554,6 +587,14 @@ export function createApp(deps: AppDeps): Hono {
             403,
           );
         }
+        if (inviteToken && deps.auditBackpressure) {
+          const blocked = await deps.auditBackpressure.assertAllowed(
+            "workspace.invitation.accept",
+          );
+          if (blocked) {
+            return sendWorkResult(c, blocked);
+          }
+        }
         const res = await auth.handler(c.req.raw);
         if (res.ok && inviteToken) {
           interface SignUpPayload {
@@ -590,6 +631,12 @@ export function createApp(deps: AppDeps): Hono {
             });
             if (!consumed.ok) {
               await auth.deleteCredentialUser?.(authSubject).catch(() => undefined);
+              if (
+                consumed.status === 503 &&
+                consumed.code === "AUDIT_BACKPRESSURE"
+              ) {
+                return sendWorkResult(c, consumed);
+              }
               await recordAuthFailure(path, "SIGNUP_RESTRICTED");
               return c.json(
                 errorBody("FORBIDDEN", "error.signupRestricted"),
@@ -922,6 +969,10 @@ export function createApp(deps: AppDeps): Hono {
       workUseCases,
       identityUseCases,
       auth,
+      clock: deps.clock,
+      ...(deps.auditBackpressure
+        ? { auditBackpressure: deps.auditBackpressure }
+        : {}),
       authProfile,
       recordAuthFailure,
       requireSessionWithCore,

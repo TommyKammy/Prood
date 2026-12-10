@@ -167,6 +167,8 @@ export const viewsJaMessages = {
     "このインスタンスでは監査ストアが設定されていません。管理者に Retraced の有効化を依頼してください。",
   "error.auditUnavailable":
     "監査ストアを一時的に利用できません。しばらくしてからもう一度お試しください。",
+  "error.auditBackpressure":
+    "監査バックログが容量上限に達したため、高リスクな変更操作を一時停止しています。参照やセキュリティ停止操作は引き続き利用可能です。しばらくしてから再試行してください。",
   "error.auditForbidden": "この範囲の監査イベントを閲覧する権限がありません。",
   "error.validation": "送信されたリクエストデータが無効です。",
   "error.emailVerificationRequired": "このアカウントを連携する前にメール認証が必要です。",

@@ -62,6 +62,7 @@ export function createHealthCheckUseCase(deps: HealthCheckDeps) {
 }
 
 export * from "./audit.js";
+export * from "./audit-backpressure.js";
 export * from "./automation.js";
 export * from "./automation-compiler.js";
 export * from "./draflow-publication.js";

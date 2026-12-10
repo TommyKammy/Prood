@@ -142,6 +142,7 @@ export function createTaskUseCases(
     loadTaskContextInTx,
     resolveTaskRefInTx,
     verifyCrossProjectParentReadableInTx,
+    checkAuditBackpressure,
   } = runtime;
   const {
     partitionMovingSubtreeInTx,
@@ -3761,6 +3762,9 @@ export function createTaskUseCases(
       options?: { workspaceId?: WorkspaceId },
     ): Promise<WorkUseCaseResult<DeleteTaskResponse>> {
       if (actor.channel === "automation") return fail(403, "FORBIDDEN", "error.forbidden");
+      const blocked =
+        await checkAuditBackpressure<DeleteTaskResponse>("task.delete");
+      if (blocked) return blocked;
       for (let attempt = 0; attempt < MAX_START_LOCK_RETRIES + 2; attempt += 1) {
         try {
           return await trackedUow.run(async (repos) => {

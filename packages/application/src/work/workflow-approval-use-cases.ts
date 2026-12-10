@@ -85,6 +85,7 @@ import {
   type WorkspaceId,
 } from "@prood/domain";
 import { routeTaskEvent } from "../automation.js";
+import type { AuditBackpressureGuard } from "../audit-backpressure.js";
 import type { AuthorizationEvaluatorPort } from "../authz-port.js";
 import type { Clock } from "../index.js";
 import type { IdGenerator } from "../id.js";
@@ -258,6 +259,7 @@ export interface WorkflowApprovalUseCasesDeps {
   allowedStepIds?: readonly string[];
   faultHooks?: WorkflowApprovalFaultHooks;
   authzEvaluator?: AuthorizationEvaluatorPort;
+  auditBackpressure?: AuditBackpressureGuard;
 }
 
 export interface WorkflowAnswerInput {
@@ -641,6 +643,9 @@ export function createWorkflowApprovalUseCases(
     clock: deps.clock,
     realtimeHub: deps.realtimeHub,
     ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
+    ...(deps.auditBackpressure
+      ? { auditBackpressure: deps.auditBackpressure }
+      : {}),
   });
   const issueKeyHelpers = createIssueKeyHelpers(workRuntime);
   const recurrenceHooks: {
@@ -1176,6 +1181,7 @@ export function createWorkflowApprovalUseCases(
       if (!Number.isSafeInteger(input.approvalMs) || input.approvalMs <= 0) {
         throw new RangeError("Invalid approvalMs");
       }
+      await deps.auditBackpressure?.enforceOrThrow("approval.policy.upsert");
       const nowIso = deps.clock.now().toISOString();
       return deps.uow.run((repos) =>
         repos.approvalPolicies.upsert({
@@ -1198,6 +1204,9 @@ export function createWorkflowApprovalUseCases(
       if (!isValidWorkflowApprovalId(input.policyId)) {
         throw new RangeError("Invalid policyId");
       }
+      await deps.auditBackpressure?.enforceOrThrow(
+        "approval.policy.approvers.set",
+      );
       const updatedAt = deps.clock.now().toISOString();
       return deps.uow.run((repos) =>
         repos.approvalPolicies.updateApprovers({
@@ -1827,6 +1836,7 @@ export function createWorkflowApprovalUseCases(
       }
 
       const requestedOnBehalfOf = input.onBehalfOfUserId ?? null;
+      await deps.auditBackpressure?.enforceOrThrow("approval.answer");
 
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
@@ -2109,6 +2119,7 @@ export function createWorkflowApprovalUseCases(
       if (!isValidWorkflowApprovalId(input.requestKey)) {
         return { status: "refused", reason: "invalid_input" };
       }
+      await deps.auditBackpressure?.enforceOrThrow("approval.reassign");
 
       const checkExistingReassignmentKey = async (
         repos: TransactionRepositories,
@@ -2425,6 +2436,7 @@ export function createWorkflowApprovalUseCases(
       if (!isValidWorkflowApprovalId(input.requestKey)) {
         return { status: "refused", reason: "invalid_period" };
       }
+      await deps.auditBackpressure?.enforceOrThrow("approval.delegate");
 
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
@@ -2856,6 +2868,7 @@ export function createWorkflowApprovalUseCases(
           ? { ...parsed, replayed: true }
           : { ...parsed };
       };
+      await deps.auditBackpressure?.enforceOrThrow("approval.operation.execute");
 
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {

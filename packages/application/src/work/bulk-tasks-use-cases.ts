@@ -194,6 +194,7 @@ export function createBulkTaskUseCases(
     collectSameProjectDescendantsInTx,
     propagateSectionToLockedSameProjectDescendantsInTx,
     evaluateProjectAuthz,
+    checkAuditBackpressure,
   } = runtime;
 
   async function buildBulkTaskDtosInTx(
@@ -473,6 +474,9 @@ export function createBulkTaskUseCases(
       const sortedTaskIds = [...taskIds].sort((a, b) =>
         a < b ? -1 : a > b ? 1 : 0,
       );
+      const blocked =
+        await checkAuditBackpressure<BulkTaskEditResponse>("task.bulk_edit");
+      if (blocked) return blocked;
       let didRebalance = false;
 
       for (

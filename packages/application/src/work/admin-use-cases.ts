@@ -346,7 +346,13 @@ function actorForUser(user: UserRecord): AuditActorContext {
 }
 
 export function createAdminUseCases(runtime: WorkRuntime) {
-  const { deps, trackedUow, appendOutbox, evaluateProjectAuthz } = runtime;
+  const {
+    deps,
+    trackedUow,
+    appendOutbox,
+    evaluateProjectAuthz,
+    checkAuditBackpressure,
+  } = runtime;
 
   function requireAuth(explicit?: AuthPort): AuthPort {
     const auth = explicit ?? deps.auth;
@@ -1110,6 +1116,10 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         requestedDomains = normalized;
       }
       const nowIso = deps.clock.now().toISOString();
+      const blocked = await checkAuditBackpressure<InstanceSignupPolicyResponse>(
+        "admin.signup_policy.update",
+      );
+      if (blocked) return blocked;
 
       return trackedUow.run(async (repos) => {
         const actorUser = actor.userId
@@ -1307,6 +1317,9 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
       const nowIso = deps.clock.now().toISOString();
+      const blocked =
+        await checkAuditBackpressure<CreateWorkspaceResponse>("workspace.create");
+      if (blocked) return blocked;
 
       return trackedUow.run(async (repos) => {
         const actorUser = actor.userId
@@ -1508,6 +1521,10 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       if (rawEmail && !email) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked = await checkAuditBackpressure<WorkspaceMemberResponse>(
+        "workspace.member.add",
+      );
+      if (blocked) return blocked;
       const nowIso = deps.clock.now().toISOString();
 
       const result = await runWorkTx(trackedUow, async (repos) => {
@@ -1596,6 +1613,10 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       if (typeof role !== "string" || !isValidWorkspaceRole(role)) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked = await checkAuditBackpressure<WorkspaceMemberResponse>(
+        "workspace.member.role.update",
+      );
+      if (blocked) return blocked;
       const nowIso = deps.clock.now().toISOString();
 
       const result = await trackedUow.run(async (repos) => {
@@ -1734,6 +1755,10 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       workspaceId: WorkspaceId,
       targetUserId: UserId,
     ): Promise<WorkUseCaseResult<RemoveWorkspaceMemberResponse>> {
+      const blocked = await checkAuditBackpressure<RemoveWorkspaceMemberResponse>(
+        "workspace.member.remove",
+      );
+      if (blocked) return blocked;
       const result = await trackedUow.run(async (repos) => {
         // Lock the workspace row so concurrent admin removals/demotions/disables serialize.
         const lockedWorkspace = await (repos.workspaces.findByIdForUpdate
@@ -1930,6 +1955,11 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       if (ttlHours === null) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked =
+        await checkAuditBackpressure<CreateWorkspaceInvitationResponse>(
+          "workspace.invitation.create",
+        );
+      if (blocked) return blocked;
       const now = deps.clock.now();
       const nowIso = now.toISOString();
       const expiresAt = isoAfterMs(now, ttlHours * 60 * 60_000);
@@ -2077,6 +2107,10 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       if (!token) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked = await checkAuditBackpressure<AcceptInvitationResponse>(
+        "workspace.invitation.accept",
+      );
+      if (blocked) return blocked;
       const nowIso = deps.clock.now().toISOString();
 
       if (input.existingActor) {
@@ -2458,6 +2492,10 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       if (!normalizedEmail || !token) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked = await checkAuditBackpressure<AcceptInvitationResponse>(
+        "workspace.invitation.accept",
+      );
+      if (blocked) return blocked;
       const nowIso = deps.clock.now().toISOString();
 
       const result = await runWorkTx(trackedUow, async (repos) => {
@@ -2602,6 +2640,10 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       if (!normalizedEmail || !token) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked = await checkAuditBackpressure<AcceptInvitationResponse>(
+        "workspace.invitation.accept",
+      );
+      if (blocked) return blocked;
       const nowIso = deps.clock.now().toISOString();
 
       const result = await trackedUow.run(async (repos) => {
@@ -2828,6 +2870,10 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       if (typeof role !== "string" || !isValidProjectRole(role)) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked = await checkAuditBackpressure<ProjectMemberResponse>(
+        "project.member.upsert",
+      );
+      if (blocked) return blocked;
       const nowIso = deps.clock.now().toISOString();
       let notifyWorkspaceId: WorkspaceId | null = null;
       const result = await trackedUow.run(async (repos) => {
@@ -2938,6 +2984,10 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       if (typeof role !== "string" || !isValidProjectRole(role)) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked = await checkAuditBackpressure<ProjectMemberResponse>(
+        "project.member.role.update",
+      );
+      if (blocked) return blocked;
       const nowIso = deps.clock.now().toISOString();
       let notifyWorkspaceId: WorkspaceId | null = null;
       const result = await trackedUow.run(async (repos) => {
@@ -3040,6 +3090,10 @@ export function createAdminUseCases(runtime: WorkRuntime) {
       projectId: ProjectId,
       targetUserId: UserId,
     ): Promise<WorkUseCaseResult<RemoveProjectMemberResponse>> {
+      const blocked = await checkAuditBackpressure<RemoveProjectMemberResponse>(
+        "project.member.remove",
+      );
+      if (blocked) return blocked;
       let notifyWorkspaceId: WorkspaceId | null = null;
       const result = await trackedUow.run(async (repos) => {
         const resolved = await resolveManagedProject(

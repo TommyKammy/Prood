@@ -373,6 +373,7 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
     appendOutbox,
     collectProjectTasksInTx,
     evaluateProjectAuthz,
+    checkAuditBackpressure,
   } = runtime;
 
   return {
@@ -444,6 +445,10 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked = await checkAuditBackpressure<WorkspaceSettingsResponse>(
+        "workspace.settings.update",
+      );
+      if (blocked) return blocked;
 
       return trackedUow.run(async (repos) => {
         const workspace = await repos.workspaces.findById(workspaceId);
@@ -666,6 +671,10 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked = await checkAuditBackpressure<EnableDevProjectResponse>(
+        "project.dev.enable",
+      );
+      if (blocked) return blocked;
 
       return runWorkTx(trackedUow, async (repos) => {
         // Lock the project row FOR UPDATE on Postgres so concurrent task creation waits and never skips keys.
@@ -905,6 +914,10 @@ export function createIssueKeyUseCases(runtime: WorkRuntime) {
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked = await checkAuditBackpressure<ProjectDevSettingsResponse>(
+        "project.dev.settings.update",
+      );
+      if (blocked) return blocked;
 
       return runWorkTx(trackedUow, async (repos) => {
         const project = await repos.projects.findByIdForUpdate(projectId);

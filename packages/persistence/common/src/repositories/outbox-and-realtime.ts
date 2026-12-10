@@ -249,25 +249,77 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
             expired_leases: number | string;
             failed: number | string;
             delivered: number | string;
+            oldest_undelivered_at: string | null;
           }>`
             SELECT
               COALESCE(SUM(CASE WHEN delivery_status = 'pending' THEN 1 ELSE 0 END), 0) AS pending,
               COALESCE(SUM(CASE WHEN delivery_status = 'leased' THEN 1 ELSE 0 END), 0) AS leased,
               COALESCE(SUM(CASE WHEN delivery_status = 'leased' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ${nowIso} THEN 1 ELSE 0 END), 0) AS expired_leases,
               COALESCE(SUM(CASE WHEN delivery_status = 'failed' THEN 1 ELSE 0 END), 0) AS failed,
-              COALESCE(SUM(CASE WHEN delivery_status = 'delivered' THEN 1 ELSE 0 END), 0) AS delivered
+              COALESCE(SUM(CASE WHEN delivery_status = 'delivered' THEN 1 ELSE 0 END), 0) AS delivered,
+              MIN(CASE WHEN delivery_status IN ('pending', 'leased', 'failed') THEN occurred_at ELSE NULL END) AS oldest_undelivered_at
             FROM outbox_events
           `.execute(executor),
         mapError,
         assertActive,
       );
       const row = res.rows[0];
+      const oldest = row?.oldest_undelivered_at ?? null;
+      const nowMs = Date.parse(nowIso);
+      const oldestMs = oldest !== null ? Date.parse(oldest) : Number.NaN;
+      const ageSeconds =
+        oldest !== null && Number.isFinite(nowMs) && Number.isFinite(oldestMs)
+          ? Math.max(0, Math.floor((nowMs - oldestMs) / 1000))
+          : null;
       return {
         pending: Number(row?.pending ?? 0),
         leased: Number(row?.leased ?? 0),
         expiredLeases: Number(row?.expired_leases ?? 0),
         failed: Number(row?.failed ?? 0),
         delivered: Number(row?.delivered ?? 0),
+        oldestUndeliveredOccurredAt: oldest,
+        oldestUndeliveredAgeSeconds: ageSeconds,
+      };
+    },
+
+    async getUndeliveredBacklogStats(nowIso: string) {
+      const res = await runQuery(
+        () =>
+          sql<{
+            pending: number | string;
+            leased: number | string;
+            failed: number | string;
+            oldest_undelivered_at: string | null;
+          }>`
+            SELECT
+              COALESCE(SUM(CASE WHEN delivery_status = 'pending' THEN 1 ELSE 0 END), 0) AS pending,
+              COALESCE(SUM(CASE WHEN delivery_status = 'leased' THEN 1 ELSE 0 END), 0) AS leased,
+              COALESCE(SUM(CASE WHEN delivery_status = 'failed' THEN 1 ELSE 0 END), 0) AS failed,
+              MIN(occurred_at) AS oldest_undelivered_at
+            FROM outbox_events
+            WHERE delivery_status IN ('pending', 'leased', 'failed')
+          `.execute(executor),
+        mapError,
+        assertActive,
+      );
+      const row = res.rows[0];
+      const pending = Number(row?.pending ?? 0);
+      const leased = Number(row?.leased ?? 0);
+      const failed = Number(row?.failed ?? 0);
+      const oldest = row?.oldest_undelivered_at ?? null;
+      const nowMs = Date.parse(nowIso);
+      const oldestMs = oldest !== null ? Date.parse(oldest) : Number.NaN;
+      const ageSeconds =
+        oldest !== null && Number.isFinite(nowMs) && Number.isFinite(oldestMs)
+          ? Math.max(0, Math.floor((nowMs - oldestMs) / 1000))
+          : null;
+      return {
+        pending,
+        leased,
+        failed,
+        undelivered: pending + leased + failed,
+        oldestUndeliveredOccurredAt: oldest,
+        oldestUndeliveredAgeSeconds: ageSeconds,
       };
     },
 

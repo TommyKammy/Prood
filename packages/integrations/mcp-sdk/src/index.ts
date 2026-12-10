@@ -1,6 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import type { McpHttpHandler } from "@prood/application";
+import {
+  isAuditBackpressureError,
+  type McpHttpHandler,
+} from "@prood/application";
 import {
   buildUnauthorizedResponse,
   createProodMcpHttpHandler,
@@ -114,6 +117,18 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
                 return {
                   isError: true,
                   content: [{ type: "text" as const, text: error.message }],
+                };
+              }
+              if (isAuditBackpressureError(error)) {
+                const bpErr = new McpToolExecutionError(
+                  error.status,
+                  error.code,
+                  error.messageKey,
+                  { details: error.details },
+                );
+                return {
+                  isError: true,
+                  content: [{ type: "text" as const, text: bpErr.message }],
                 };
               }
               const masked = new McpToolExecutionError(

@@ -1595,6 +1595,17 @@ export interface OutboxQueueStats {
   expiredLeases: number;
   failed: number;
   delivered: number;
+  oldestUndeliveredOccurredAt?: string | null;
+  oldestUndeliveredAgeSeconds?: number | null;
+}
+
+export interface OutboxBacklogStats {
+  pending: number;
+  leased: number;
+  failed: number;
+  undelivered: number;
+  oldestUndeliveredOccurredAt: string | null;
+  oldestUndeliveredAgeSeconds: number | null;
 }
 
 export interface ClaimOutboxInput {
@@ -1638,6 +1649,7 @@ export interface OutboxRepository {
   markDelivered?(input: MarkOutboxDeliveredInput): Promise<boolean>;
   markRetry?(input: MarkOutboxRetryInput): Promise<boolean>;
   getQueueStats?(nowIso: string): Promise<OutboxQueueStats>;
+  getUndeliveredBacklogStats?(nowIso: string): Promise<OutboxBacklogStats>;
   purgeDeliveredBefore?(beforeIso: string, limit?: number): Promise<number>;
 }
 

@@ -168,6 +168,8 @@ export const viewsEnMessages = {
     "The audit store is not configured for this instance. Ask an administrator to enable Retraced.",
   "error.auditUnavailable":
     "The audit store is temporarily unavailable. Please try again later.",
+  "error.auditBackpressure":
+    "High-risk write operations are temporarily paused because the audit backlog reached capacity. Reads and security controls remain available; please retry shortly.",
   "error.auditForbidden":
     "You do not have permission to view audit events for this scope.",
   "error.validation": "The submitted request data is invalid.",

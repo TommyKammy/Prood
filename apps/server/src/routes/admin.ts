@@ -1,8 +1,11 @@
 import type { Hono, MiddlewareHandler } from "hono";
-import type {
-  AuthPort,
-  AuthProfile,
-  createWorkUseCases,
+import {
+  createDisabledAuditBackpressureStatus,
+  type AuditBackpressureGuard,
+  type AuthPort,
+  type AuthProfile,
+  type Clock,
+  type createWorkUseCases,
 } from "@prood/application";
 import type {
   AcceptInvitationRequest,
@@ -39,6 +42,8 @@ export interface AdminRouteDeps {
   workUseCases: ReturnType<typeof createWorkUseCases> | null;
   identityUseCases: IdentityUseCases | null;
   auth: AuthPort;
+  clock?: Clock;
+  auditBackpressure?: AuditBackpressureGuard;
   authProfile?: AuthProfile;
   recordAuthFailure?: AuthFailureRecorder;
   requireSessionWithCore: MiddlewareHandler<AppEnv>;
@@ -702,6 +707,35 @@ export function registerAdminRoutes(
         body,
       );
       return sendWorkResult(c, result, 201);
+    },
+  );
+
+  app.get(
+    "/api/v1/admin/audit-backpressure",
+    requireSessionWithCore,
+    async (c) => {
+      noStore(c);
+      if (!identityUseCases) {
+        return unavailable(c);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) {
+        return actorResult.response;
+      }
+      const profile = await identityUseCases.getCurrentUserProfile(
+        c.get("session"),
+      );
+      if (!profile.user.isInstanceAdmin) {
+        return c.json(errorBody("FORBIDDEN", "error.forbidden"), 403);
+      }
+      if (!deps.auditBackpressure) {
+        const nowIso = (deps.clock?.now() ?? new Date()).toISOString();
+        return c.json(createDisabledAuditBackpressureStatus(nowIso), 200);
+      }
+      const status = await deps.auditBackpressure.getStatus({
+        bypassCache: true,
+      });
+      return c.json(status, 200);
     },
   );
 }

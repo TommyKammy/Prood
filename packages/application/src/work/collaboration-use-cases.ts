@@ -322,6 +322,7 @@ export function createCollaborationUseCases(
     buildVisibleProjectDtosInTx,
     resolveTaskRefInTx,
     evaluateProjectAuthz,
+    checkAuditBackpressure,
   } = runtime;
 
   function runRead<T>(
@@ -2087,6 +2088,10 @@ export function createCollaborationUseCases(
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked = await checkAuditBackpressure<TaskApprovalResponse>(
+        "task.approval.decide",
+      );
+      if (blocked) return blocked;
 
       return trackedUow.run(async (repos) => {
         const loaded = await loadReadableTask<TaskApprovalResponse>(
@@ -4190,6 +4195,9 @@ export function createCollaborationUseCases(
       if (itemType === "note" && !isValidEntityId("not", itemId)) {
         return fail(404, "NOT_FOUND", "error.notFound");
       }
+      const blocked =
+        await checkAuditBackpressure<PurgeTrashResponse>("trash.purge");
+      if (blocked) return blocked;
       return trackedUow.run(async (repos) => {
         const context = await resolveWorkspaceContextInTx(
           repos,
