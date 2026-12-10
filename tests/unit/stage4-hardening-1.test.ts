@@ -327,6 +327,12 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
 
     let isRunning = true;
     const fakeWorker = {
+      getHealth: () => ({
+        ok: isRunning,
+        workerId: "wrk_test_metrics",
+        running: isRunning,
+        lastError: null,
+      }),
       getMetrics: async (): Promise<ProodWorkerMetrics> => ({
         workerId: "wrk_test_metrics",
         running: isRunning,

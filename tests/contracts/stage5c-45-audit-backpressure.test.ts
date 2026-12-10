@@ -23,6 +23,7 @@ import {
   type TaskResponse,
 } from "@prood/contracts";
 import type { ProjectId, TaskPublicId, UserId, WorkspaceId } from "@prood/domain";
+import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
 import { createAiSecretCipher } from "@prood/integration-llm";
 import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import { createLocalFsAttachmentStorage } from "@prood/integration-storage";
@@ -373,6 +374,13 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
     const storageDir = mkdtempSync(join(tmpdir(), "prood-bp-att-"));
     cleanups.push(async () => rmSync(storageDir, { recursive: true, force: true }));
 
+    const knowledgeUseCases = createKnowledgeUseCases({
+      uow: db.uow,
+      idGenerator,
+      clock,
+      auditBackpressure,
+    });
+
     const mcpHandler = createProodMcpServer({
       resource: mcpResource,
       tokenVerifier: auth,
@@ -380,6 +388,7 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
       idGenerator,
       clock,
       auditBackpressure,
+      knowledgeUseCases,
       trustedOrigins: [baseURL],
     });
 
@@ -521,6 +530,7 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
       },
     );
     expect(blockedScheduleRes.status).toBe(503);
+    expect(blockedScheduleRes.headers.get("retry-after")).toBe("42");
 
     const blockedAiRes = await fetch(
       `${baseURL}/api/v1/workspaces/${workspaceId}/ai/settings`,
@@ -638,6 +648,64 @@ describe(`Stage 5C PR 45 Retraced Capacity-Stop [${targetDb}]`, () => {
       { headers: { "x-test-session": "admin-tok" } },
     );
     expect(checkSecondaryTask.status).toBe(200);
+
+    // 5b. OOO approval delegation & schedules creation must return 503 + Retry-After,
+    // while disabling OOO (Category B revocation) stays allowed
+    const blockedDelegateRes = await fetch(
+      `${baseURL}/api/v1/me/out-of-office`,
+      {
+        method: "PUT",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          enabled: true,
+          workspaceId,
+          delegateApprovalsToUserId: memberUserId,
+          message: "Out of office",
+        }),
+      },
+    );
+    expect(blockedDelegateRes.status).toBe(503);
+    expect(blockedDelegateRes.headers.get("retry-after")).toBe("42");
+
+    const allowedDisableOooRes = await fetch(
+      `${baseURL}/api/v1/me/out-of-office`,
+      {
+        method: "PUT",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          enabled: false,
+          delegateApprovalsToUserId: null,
+        }),
+      },
+    );
+    expect(allowedDisableOooRes.status).toBe(200);
+
+    // Seed a note before backpressure test would also block delete_note: verify Category B create_note then Category A delete_note
+    const createdNoteDuringBp = await mcpClient.callTool({
+      name: "create_note",
+      arguments: {
+        workspaceId,
+        title: "BP Temp Note",
+      },
+    });
+    expect(createdNoteDuringBp.isError).not.toBe(true);
+    const createdNoteId = (
+      JSON.parse(
+        (createdNoteDuringBp.content as Array<{ text: string }>)[0]!.text,
+      ) as { note: { id: string } }
+    ).note.id;
+    const mcpDeleteNote = await mcpClient.callTool({
+      name: "delete_note",
+      arguments: { noteId: createdNoteId },
+    });
+    expect(mcpDeleteNote.isError).toBe(true);
+    expect(
+      (
+        JSON.parse(
+          (mcpDeleteNote.content as Array<{ text: string }>)[0]!.text,
+        ) as { error: { status: number; code: string } }
+      ).error,
+    ).toMatchObject({ status: 503, code: "AUDIT_BACKPRESSURE" });
 
     // 6. Category B ALWAYS-ALLOWED operations MUST succeed during Capacity-Stop
     // 6a. MCP read tools

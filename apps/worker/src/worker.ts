@@ -163,6 +163,13 @@ export interface ProodWorkerOptions {
   onError?: (error: unknown, phase: WorkerPhase) => void;
 }
 
+export interface WorkerHealthSnapshot {
+  readonly ok: boolean;
+  readonly workerId: string;
+  readonly running: boolean;
+  readonly lastError: { phase: WorkerPhase; message: string } | null;
+}
+
 export interface ProodWorker {
   readonly workerId: string;
   start(): Promise<void>;
@@ -174,6 +181,7 @@ export interface ProodWorker {
   runApprovalExpiryOnce(): Promise<number>;
   runSchedulesOnce(): Promise<number>;
   runEmailNotificationsOnce(): Promise<ProcessEmailNotificationsResult>;
+  getHealth(): WorkerHealthSnapshot;
   getMetrics(): Promise<ProodWorkerMetrics>;
 }
 
@@ -584,7 +592,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
           clock.now().getTime() + retryDelayMs(event.attempts),
         ).toISOString();
         try {
-          await options.uow.run(async (repos) => {
+          const markedRetry = await options.uow.run(async (repos) => {
             if (!repos.outbox.markRetry) {
               throw new Error("outbox.markRetry is not implemented");
             }
@@ -596,6 +604,9 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
               terminal,
             });
           });
+          if (terminal && markedRetry) {
+            queueUpdated = true;
+          }
         } catch (retryError) {
           reportError(retryError, "outbox");
         }
@@ -832,6 +843,15 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       retracedConfigured: Boolean(options.outboxDispatcher),
     });
 
+  function getHealth(): WorkerHealthSnapshot {
+    return {
+      ok: running,
+      workerId,
+      running,
+      lastError,
+    };
+  }
+
   async function getMetrics(): Promise<ProodWorkerMetrics> {
     const nowIso = clock.now().toISOString();
     const queues = await runRead(async (repos) => {
@@ -1013,6 +1033,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     runApprovalExpiryOnce,
     runSchedulesOnce,
     runEmailNotificationsOnce,
+    getHealth,
     getMetrics,
   };
 }

@@ -131,10 +131,11 @@ function parseBoundedIntEnv(
   maxValue: number | undefined,
   fallback: number,
 ): number {
-  if (raw === undefined || raw.trim() === "") {
+  const trimmed = raw?.trim() ?? "";
+  if (trimmed === "") {
     return fallback;
   }
-  const parsed = Number(raw.trim());
+  const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
   if (
     !Number.isSafeInteger(parsed) ||
     parsed < minValue ||
@@ -303,14 +304,9 @@ export function createAuditBackpressureGuard(deps: {
         oldestUndeliveredAgeSeconds: stats.oldestUndeliveredAgeSeconds ?? null,
       };
     }
-    return {
-      pending: 0,
-      leased: 0,
-      failed: 0,
-      undelivered: 0,
-      oldestUndeliveredOccurredAt: null,
-      oldestUndeliveredAgeSeconds: null,
-    };
+    throw new Error(
+      "Outbox repository does not implement getUndeliveredBacklogStats or getQueueStats",
+    );
   }
 
   async function readBacklogStats(nowIso: string): Promise<OutboxBacklogStats> {
@@ -382,7 +378,8 @@ export function createAuditBackpressureGuard(deps: {
       if (
         outcome.shouldCache &&
         policy.cacheTtlMs > 0 &&
-        probeGen === cacheGeneration
+        probeGen === cacheGeneration &&
+        (!cached || probeStartedAtMs >= cached.fetchedAtMs)
       ) {
         cached = {
           fetchedAtMs: probeStartedAtMs,
@@ -425,7 +422,8 @@ export function createAuditBackpressureGuard(deps: {
     if (
       result.shouldCache &&
       policy.cacheTtlMs > 0 &&
-      result.probeGen === cacheGeneration
+      result.probeGen === cacheGeneration &&
+      (!cached || result.probeStartedAtMs >= cached.fetchedAtMs)
     ) {
       cached = {
         fetchedAtMs: result.probeStartedAtMs,
