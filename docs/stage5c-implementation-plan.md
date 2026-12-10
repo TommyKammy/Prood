@@ -352,3 +352,39 @@ flowchart LR
 | **OD-06** | **コラボ候補の製品需要順位** | リアクション・Markdown 遅延レンダラ・公開共有リンク・受付フォームのうち Stage 5C で実際に導入する機能と優先順位 | Product Owner | **PR 48 / PR 49**（着手判定） |
 | **OD-07** | **`ENG-02`（SBOM / 脆弱性監視 SLA）導入** | [`docs/project-profile.md`](./project-profile.md) で `Minor Adjustment` とされている CycloneDX SBOM 自動生成・依存監査 CI を PR 42 以降または PR 50 に組み込むか | Tech Lead / Security | PR 42b / **PR 50** |
 | **OD-08** | **`ADR-036`（AI 代理委譲と MCP 一括削除）** | `SEC-04` により保留中の AI エージェント代理委譲・高リスク MCP 一括操作解放を Stage 5C で扱うか、Stage 6+ へ送るか | Product Owner / Architect | PR 42（Registry 分類）/ スコープ外判断 |
+
+---
+
+## 6. Stage 5C 実施結果・Production Gate 判定（PR 50 時点）
+
+> [!IMPORTANT]
+> **Production Gate 判定（`2026-12-10` / PR 50）**: **`Conditional Go`**
+> Core トラック（**PR 42 / 42b / 43 / 45 / 47 / 50**）はすべて完了し、SQLite および PostgreSQL 16・18 の両実 DB・実ブラウザ Playwright E2E・不変ガードレール（Schema `v44`、Eager Shell `6,286 B` gzip `<= 12,288 B`、boundary violation 0、strict CSP 違反 0）を充足しました。条件付き・需要駆動項目（PR 44 / 46 / 48 / 49、`ADR-036`、`OD-07`）および実ベンダーテナント（Okta / Entra ID / Keycloak）での実機疎通、Safari 実機支援技術、OTel Collector 本番 SLO は引き続き明示的な条件付き・未検証範囲として分離管理します。
+
+### 6.1 PR 実施実績サマリ
+
+| PR | 内容 | 状態 | マージ PR / 基準 SHA | 主な成果・ADR |
+| --- | --- | --- | --- | --- |
+| **PR 42 (`5C-01`)** | MCP 76 ツール Registry 抽出 & 公式 SDK 互換評価 | **完了** | PR #86 (`f1b9fc8`) | 共通 76 ツールカタログ＋`MCP_WITHHELD_TOOLS` (7 本) 抽出、[adr-0013](./adr-0013-mcp-sdk-evaluation.md) で移行採用決定 |
+| **PR 42b (`5C-01b`)** | 公式 `@modelcontextprotocol/sdk` 本番移行・`fastmcp` 撤去 | **完了** | PR #87 (`c005c50`) | `@prood/integration-mcp-sdk` 切替、`fastmcp` 完全撤去、切替前後 OTel スパン比較・ロールバック手順記録（`adr-0013`） |
+| **PR 43 (`5C-02`)** | Enterprise 認証プロファイル分離 & 外部 OIDC / JWKS RS | **完了** | PR #88 (`175248b`) | `PROOD_AUTH_PROFILE=standalone\|enterprise`、`@prood/integration-enterprise-oidc`、break-glass 統制、[adr-0014](./adr-0014-stage5c-enterprise-idp.md) |
+| **PR 45 (`5C-03`)** | Retraced Outbox Capacity-Stop（高リスク更新遮断） | **完了** | PR #89 (`169e805`) | `PROOD_AUDIT_BACKPRESSURE_*` による `503 AUDIT_BACKPRESSURE` fail-closed 停止と自動復旧、[adr-0015](./adr-0015-stage5c-retraced-capacity-stop.md) |
+| **PR 47 (`5C-05`)** | Stage 4.5 / 5B 繰り越し UI 補完 | **完了** | PR #90 (`d17749c`) | `@mention` 候補（IME/`readOnly` 保護）、List `startOn` 編集、`createdBy` フィルタ、`subGroupBy`/`columnOrder`/`showEmptyGroups`/`tab.icon` |
+| **PR 50 (`5C-08`)** | Stage 5C 出口検証・ドキュメント統合・Production Gate 判定 | **完了** | 本 PR | 両実 DB 出口バックアップ復元試験 (`tests/contracts/stage5c-exit-backup.test.ts`)、横断 Playwright E2E (`tests/e2e/stage5c-exit.spec.ts`)、`benchmarks.md` / `project-profile.md` / `deployment-and-recovery.md` 統合 |
+| **PR 44 (`5C-02b`)** | Enterprise SAML 2.0 / SCIM 2.0 連携 | **条件付き保留** | — | 顧客 IdP での SAML/SCIM 必須化が確定するまで OIDC + JIT + 手動/API 失効で運用 |
+| **PR 46 (`5C-04`)** | S3 Object Lock 長期監査保全アーカイブ | **条件付き保留** | — | 法規/規程上の WORM モード・年数・対象ストレージ確定後に着手 |
+| **PR 48 (`5C-06`)** | リアクション & Markdown 遅延レンダラ | **需要待ち保留** | — | 実需要・Nobita 非混同スコープ確定後に着手 |
+| **PR 49 (`5C-07`)** | 公開読み取り専用リンク & 受付フォーム | **需要待ち保留** | — | 実需要確定＋専任セキュリティ ADR 承認後に着手 |
+
+### 6.2 未決事項（`OD-01` 〜 `OD-08`）の解決状況
+
+| ID | 論点 | Stage 5C 時点の決定・状態 |
+| --- | --- | --- |
+| **OD-01** | 公式 MCP SDK 移行採否 | **解決済み（`PR 42 / 42b`, `ADR-0013`）**: 公式 `@modelcontextprotocol/sdk` を本番採用し `fastmcp` 撤去完了 |
+| **OD-02** | 対象 Enterprise IdP と SAML/SCIM 要否 | **第一弾確定（`PR 43`, `ADR-0014`）**: 標準 OIDC 1.0 + JWKS 採用。実テナント（Okta/Entra/Keycloak）疎通と SAML/SCIM (`PR 44`) は後続条件付き |
+| **OD-03** | break-glass 管理アカウント運用 | **解決済み（`PR 43`, `ADR-0014`）**: 既定無効、明示許可リスト＋有効管理者限定＋既定 30 分 TTL＋レート制限＋監査記録 |
+| **OD-04** | Retraced Capacity-Stop 閾値・対象分類 | **解決済み（`PR 45`, `ADR-0015`）**: `undelivered >= 10000` / `oldestUndeliveredAgeSeconds >= 1800` / `failed >= 100`、高リスク更新のみ `503`・読取/無効化継続 |
+| **OD-05** | S3 Object Lock 保全要件 | **保留（`PR 46` 条件）**: 要件定義確定待ち |
+| **OD-06** | コラボ候補の製品需要順位 | **保留（`PR 48 / 49` 条件）**: 需要確定および公開リンク用セキュリティ ADR 承認待ち |
+| **OD-07** | `ENG-02`（CycloneDX SBOM / 脆弱性 SLA CI） | **後続継続課題**: `pnpm-lock.yaml` 固定・`fastmcp` 撤去まで実施済み。CI 自動 SBOM 生成は後続 PR で導入可 |
+| **OD-08** | `ADR-036`（AI 代理委譲と MCP 一括削除） | **Stage 6+ へ送付（保留継続）**: 対象 7 ツールは共通 Tool Registry の `MCP_WITHHELD_TOOLS` として明示非開放を維持 |

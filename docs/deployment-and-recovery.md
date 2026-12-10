@@ -373,3 +373,20 @@ Per [`docs/adr-0013-mcp-sdk-evaluation.md`](./adr-0013-mcp-sdk-evaluation.md), `
    - **Emergency activation**: Set `PROOD_ENTERPRISE_BREAK_GLASS_ENABLED=true`, list pre-seeded instance-admin email(s) in `PROOD_ENTERPRISE_BREAK_GLASS_EMAILS` (startup fails closed if empty), optionally tighten `PROOD_ENTERPRISE_BREAK_GLASS_SESSION_TTL_SECONDS` (default `1800`, max `14400`), and restart `prood-server`.
    - Authenticate via `POST /api/auth/enterprise/break-glass` (CSRF-guarded via `Origin` / `Sec-Fetch-Site`; enforces allowlist, `disabled_at IS NULL`, `is_instance_admin = true`, and matching `"better-auth"` credential binding).
    - **Immediate revocation & post-incident cleanup**: Set `PROOD_ENTERPRISE_BREAK_GLASS_ENABLED=false` and restart `prood-server`, revoke active admin sessions (updating `users.tokens_valid_after`), and audit every `auth.break_glass.succeeded` and `auth.break_glass.denied` event in `outbox_events` / Retraced.
+
+---
+
+## 13. Stage 5C Production Readiness Checklist & Exit Gate Summary (`PR 50`)
+
+Before cutting traffic to a Stage 5C release (`Conditional Go` per [`docs/project-profile.md`](./project-profile.md) and [`docs/stage5c-implementation-plan.md`](./stage5c-implementation-plan.md)):
+
+1. **Auth Profile & IdP Boundary Pre-Flight**:
+   - Confirm `PROOD_AUTH_PROFILE` matches topology (`standalone` for embedded Better Auth/OAuth AS, `enterprise` for external OIDC + JWKS).
+   - In `enterprise` mode, verify `PROOD_OIDC_ISSUER` (HTTPS, exact trailing-slash match), `PROOD_OIDC_CLIENT_ID`, `PROOD_OIDC_MCP_RESOURCE` / `PROOD_OIDC_MCP_AUDIENCE`, and optional MFA requirements (`PROOD_OIDC_REQUIRED_ACR_VALUES` / `PROOD_OIDC_REQUIRED_AMR_VALUES`), seed the first instance admin with `pnpm admin -- external-admin`, keep `PROOD_ENTERPRISE_BREAK_GLASS_ENABLED=false` during normal operation, and confirm `GET /.well-known/oauth-protected-resource` points to the external issuer while `POST /api/auth/sign-up/email` and `/.well-known/oauth-authorization-server` are rejected/disabled.
+   - Before first production rollout against a specific vendor tenant (`Okta`, `Entra ID`, `Keycloak`), execute a live smoke test verifying ID-token/UserInfo claims (`email_verified`, `acr`/`amr`), JWKS key rotation, and `sign-out` token cutoff.
+2. **Official MCP SDK & AccessKit `dual` Pre-Flight**:
+   - Confirm `POST /mcp` serves the shared 76-tool catalog via `@prood/integration-mcp-sdk` (note client-visible validation prefix & `DELETE /mcp` `200` status in §11) and verify instance-admin diagnostics on `GET /api/v1/admin/accesskit/status` before enabling `PROOD_ACCESSKIT_MODE=dual`.
+3. **Retraced Capacity-Stop & Restore Readiness**:
+   - Verify `PROOD_AUDIT_BACKPRESSURE_MODE=enforce` is active when `PROOD_RETRACED_URL` is configured, monitor `GET /api/v1/admin/audit-backpressure` and worker `/metrics` (`outbox.backpressureActive`, `outbox.oldestUndeliveredAgeSeconds`), and rehearse backup/restore using `tests/contracts/stage5c-exit-backup.test.ts` (confirming `prood restore finalize` clears stale leases, restores PR 47 task/view-tab state, preserves Enterprise OIDC identities & `tokens_valid_after`, and drains outbox backlog cleanly).
+4. **Strict CSP & Web Shell Budget Gate**:
+   - Re-verify `pnpm measure:shell` remains `<= 12,288 B` gzip (`6,286 B` measured) and run `tests/e2e/stage5c-exit.spec.ts` against target DB to confirm 0 CSP violations, 0 console/page errors, and TimelineKit `@mention` / `startOn` / view-layout / OIDC SSO parity.

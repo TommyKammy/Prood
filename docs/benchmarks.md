@@ -210,3 +210,38 @@ Dataset: **2 workspaces**, **4 projects** (general + development, workspace + pr
 | Explicit unverified scope | — | — | Real-device Safari/VoiceOver/NVDA screen-reader passes, physical mobile touch D&D ergonomics, and multi-node horizontal scaling benchmarks |
 
 - **Reproducible exit evidence**: `tests/unit/stage45-32-task-detail.test.ts`, `tests/unit/stage45-hardening-b.test.ts`, `tests/contracts/stage45-hardening-a.test.ts`, `tests/e2e/stage45-30-31-shell-list-board.spec.ts`, `tests/e2e/stage45-32-exit-journey.spec.ts`, `scripts/bench-stage45.mjs`.
+
+---
+
+### Stage 5C Exit Verification Evidence (PR 50, Schema v44)
+
+Measured on 2026-12-10 (Apple M3 Ultra, macOS arm64, Node.js v22.23.0, schema `v44`) after `pnpm build` via `pnpm measure:shell`, `pnpm check:boundaries`, `pnpm test:unit`, `pnpm test:db:sqlite`, and `tests/e2e/stage5c-exit.spec.ts`:
+
+#### 1. Eager Web Shell Critical-Path Transfer (0 B Growth vs `1551f7a` Stage 5B Baseline)
+
+| Asset | Raw (B) | Gzip-9 (B) | Brotli-11 (B) |
+|---|---:|---:|---:|
+| `index.html` | 372 | 250 | 157 |
+| `assets/shell-2QC3NFWV.js` | 6,192 | 1,933 | 1,698 |
+| Eager chunks (4 chunks, incl. `src/i18n/shell-en.ts` = 1,340 B) | 4,451 | 2,269 | 1,976 |
+| `assets/shell-CO77D7XZ.css` | 5,694 | 1,834 | 1,510 |
+| **TOTAL** | **16,709** | **6,286** | **5,341** |
+
+- **Stage 3/5C Target (`<= 12,288 B` gzip)**: **PASS** (`6,286 B`, `6,002 B` headroom; Brotli `5,341 B`, unchanged across Stage 5C PR 42 / 42b / 43 / 45 / 47 / 50).
+- **Hard Gate (`<= 16,384 B` gzip)**: **PASS**.
+- TimelineKit `@mention` popover (`apps/web/src/task-pane/mention-popover.ts`), List `startOn` inline edit, `subGroupBy` / `columnOrder` / `tab.icon` / `createdBy` UI, and `views-{en,ja}.ts` remain strictly inside lazy chunks outside the eager shell critical path (`pnpm check:boundaries` 0 violations).
+
+#### 2. Local Verification Measurements (`PROOD_TEST_DB=sqlite`) & Dual-DB Matrix
+
+| Suite / Gate | SQLite (Local WAL) | PostgreSQL 16 / 18 | Notes |
+|---|---|---|---|
+| Build, Typecheck & Boundary Check (`pnpm build && pnpm typecheck && pnpm check:boundaries`) | **PASS** (0 violations) | Shared CI (`CI/common`) | Enforces AST boundary rules, zero-dep `@prood/domain`, and strict CSP web bundle |
+| Unit Suite (`pnpm test:unit`) | **61 files / 614 passed** | Shared CI (`CI/common`) | Includes 76-tool MCP catalog, OIDC/JWKS helpers, Capacity-Stop policy, and PR 47 UI DOM/IME tests |
+| DB Contracts (`pnpm test:db:sqlite` / `CI postgres 16 & 18`) | **64 files: 424 passed \| 4 skipped** | **PASS in CI (`postgres 16` & `18`)** | Includes `tests/contracts/stage5c-exit-backup.test.ts` (4 PG-only contracts skipped on SQLite) |
+| SSE 50-conn live write tx SLA (`db-sla`) | **`p95 2.37 ms`** (`median 1.57 ms`, `max 3.66 ms`; e2e `p95 2.77 ms`) | **PASS in CI (`postgres 16` & `18`, `<= 50 ms`)** | Target `<= 50 ms` p95 with 50 concurrent live SSE streams |
+| Stage 5C Exit Cross-Cutting Playwright E2E (`tests/e2e/stage5c-exit.spec.ts`) | **1 passed (5.9 s)** | **PASS in CI (`e2e postgres 16` & `18`)** | Enterprise OIDC PKCE browser login, AccessKit `dual`, PR 47 UI, external JWKS `@modelcontextprotocol/sdk`, Capacity-Stop `503` + drain recovery, 0 CSP/page/console errors |
+| Full Playwright E2E Corpus (`27` `.spec.ts` files + WebKit/Firefox Nobita IME) | **PASS in CI (`e2e sqlite` + `cross-browser`)** | **PASS in CI (`e2e postgres 16` & `18`)** | Includes `stage5c-47-deferred-ui.spec.ts` (`3/3` local SQLite pass) |
+| MCP SDK OTel Span Parity (`ADR-0013`) | **Verified (`PR 42b`)** | Verified (`PR 42b` dual-DB OTLP tests) | Direct span count/name/parent-child/attribute/redaction parity recorded against `fastmcp` before removal |
+| Explicit unverified scope (`ARC-08` / `ENG-04`) | — | — | Live external IdP tenant verification (`Okta` / `Entra ID` / `Keycloak`), `SAML 2.0` / `SCIM 2.0` (`PR 44`), `S3 Object Lock` WORM archive (`PR 46`), Safari real-device assistive technology, and production OTel Collector SLOs |
+
+- **Reproducible Stage 5C Exit Evidence**: `docs/adr-0013-mcp-sdk-evaluation.md`, `docs/adr-0014-stage5c-enterprise-idp.md`, `docs/adr-0015-stage5c-retraced-capacity-stop.md`, `tests/contracts/stage5c-exit-backup.test.ts`, `tests/e2e/stage5c-exit.spec.ts`.
