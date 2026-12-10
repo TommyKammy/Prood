@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createAuditBackpressureGuard,
   createSystemIdGenerator,
+  createWorkflowApprovalUseCases,
   DEFAULT_AUDIT_BACKPRESSURE_CACHE_TTL_MS,
   DEFAULT_AUDIT_BACKPRESSURE_MAX_AGE_SECONDS,
   DEFAULT_AUDIT_BACKPRESSURE_MAX_FAILED,
@@ -10,10 +11,14 @@ import {
   evaluateAuditBackpressure,
   resolveAuditBackpressurePolicyFromEnv,
   type McpTokenVerifier,
+  type OutboxEventRecord,
   type UnitOfWork,
 } from "@prood/application";
 import { MCP_WRITE_SCOPE } from "@prood/contracts";
+import type { UserId, WorkspaceId } from "@prood/domain";
 import { createProodMcpToolRegistry } from "@prood/integration-mcp-sdk";
+import { RetracedDispatchError } from "@prood/integration-retraced";
+import { createProodWorker, startWorkerMetricsServer } from "@prood/worker";
 
 describe("Stage 5C PR 45: Audit Backpressure Policy & Guard (unit)", () => {
   it("resolves env defaults fail-closed and rejects invalid configuration", () => {
@@ -369,5 +374,296 @@ describe("Stage 5C PR 45: Audit Backpressure Policy & Guard (unit)", () => {
       code: "AUDIT_BACKPRESSURE",
       messageKey: "error.auditBackpressure",
     });
+  });
+
+  it("rejects non-decimal numeric literals in env config and fails closed on missing stats methods (Hardening-5Cb)", async () => {
+    for (const bad of ["0x10", "1e3", "+5", "10.0", "1_000", "-1"]) {
+      expect(() =>
+        resolveAuditBackpressurePolicyFromEnv({
+          PROOD_AUDIT_BACKPRESSURE_MAX_PENDING: bad,
+        }),
+      ).toThrow(RangeError);
+    }
+
+    const uowMissingStats = {
+      runReadOnly: async <T>(fn: (repos: unknown) => Promise<T>): Promise<T> =>
+        fn({ outbox: {} }),
+      run: async <T>(fn: (repos: unknown) => Promise<T>): Promise<T> =>
+        fn({ outbox: {} }),
+    } as unknown as UnitOfWork;
+
+    const guard = createAuditBackpressureGuard({
+      uow: uowMissingStats,
+      clock: { now: () => new Date("2026-12-10T03:00:00.000Z") },
+      policy: resolveAuditBackpressurePolicyFromEnv({
+        PROOD_AUDIT_BACKPRESSURE_MODE: "enforce",
+      }),
+    });
+
+    const denied = await guard.assertAllowed("approval.delegate");
+    expect(denied?.status).toBe(503);
+    expect(denied?.details?.reasons).toEqual(["probe_failed"]);
+  });
+
+  it("keeps newer cached probe result when an older-timestamped probe finishes later (Hardening-5Cb)", async () => {
+    let nowMs = Date.parse("2026-12-10T03:10:00.000Z");
+    let resolveSlowOldProbe!: () => void;
+
+    const uow = {
+      runReadOnly: async <T>(fn: (repos: unknown) => Promise<T>): Promise<T> =>
+        fn({
+          outbox: {
+            getUndeliveredBacklogStats: async () => ({
+              pending: 0,
+              leased: 0,
+              failed: 0,
+              undelivered: 0,
+              oldestUndeliveredOccurredAt: null,
+              oldestUndeliveredAgeSeconds: null,
+            }),
+          },
+        }),
+      run: async () => {
+        throw new Error("unused");
+      },
+    } as unknown as UnitOfWork;
+
+    const guard = createAuditBackpressureGuard({
+      uow,
+      clock: { now: () => new Date(nowMs) },
+      policy: resolveAuditBackpressurePolicyFromEnv({
+        PROOD_AUDIT_BACKPRESSURE_MODE: "enforce",
+        PROOD_AUDIT_BACKPRESSURE_MAX_PENDING: "5",
+        PROOD_AUDIT_BACKPRESSURE_CACHE_TTL_MS: "5000",
+      }),
+    });
+
+    const olderProbe = guard.getStatus({
+      outbox: {
+        getUndeliveredBacklogStats: async () => {
+          await new Promise<void>((r) => {
+            resolveSlowOldProbe = r;
+          });
+          return {
+            pending: 99,
+            leased: 0,
+            failed: 0,
+            undelivered: 99,
+            oldestUndeliveredOccurredAt: null,
+            oldestUndeliveredAgeSeconds: null,
+          };
+        },
+      } as never,
+    });
+    await Promise.resolve();
+
+    nowMs += 100;
+    const newerStatus = await guard.getStatus({ bypassCache: true });
+    expect(newerStatus.active).toBe(false);
+
+    resolveSlowOldProbe();
+    await olderProbe;
+
+    const cachedAfter = await guard.getStatus();
+    expect(cachedAfter.active).toBe(false);
+  });
+
+  it("uses synchronous worker.getHealth() on /healthz and invalidates cache on terminal markRetry (Hardening-5Cb)", async () => {
+    const getMetricsSpy = vi.fn(async () => {
+      throw new Error("/healthz must not query DB via getMetrics()");
+    });
+    const fakeWorker = {
+      workerId: "wrk_sync_health",
+      start: async () => undefined,
+      stop: async () => undefined,
+      runOutboxBatchOnce: async () => 0,
+      runAutomationOnce: async () => false,
+      runRetentionOnce: async () => ({
+        realtimeEventsDeleted: 0,
+        outboxEventsDeleted: 0,
+        automationDeliveriesDeleted: 0,
+        emailNotificationsDeleted: 0,
+        auditLogsDeleted: 0,
+      }),
+      runAttachmentGcOnce: async () => null,
+      runApprovalExpiryOnce: async () => 0,
+      runSchedulesOnce: async () => 0,
+      runEmailNotificationsOnce: async () => ({
+        digestedCount: 0,
+        dispatchedCount: 0,
+        failedCount: 0,
+      }),
+      getHealth: () => ({
+        ok: true,
+        workerId: "wrk_sync_health",
+        running: true,
+        lastError: null,
+      }),
+      getMetrics: getMetricsSpy,
+    };
+
+    const server = await startWorkerMetricsServer({
+      worker: fakeWorker as never,
+      host: "127.0.0.1",
+      port: 0,
+    });
+    try {
+      const healthRes = await fetch(`${server.url}/healthz`);
+      expect(healthRes.status).toBe(200);
+      expect(await healthRes.json()).toEqual({
+        ok: true,
+        workerId: "wrk_sync_health",
+        running: true,
+        lastError: null,
+      });
+      expect(getMetricsSpy).not.toHaveBeenCalled();
+    } finally {
+      await server.close();
+    }
+
+    const invalidateCache = vi.fn();
+    const event: OutboxEventRecord = {
+      id: "out_1" as never,
+      eventId: "evt_1" as never,
+      schemaVersion: 1,
+      workspaceId: "wks_1" as WorkspaceId,
+      projectId: null,
+      eventType: "task.created",
+      action: "task.create",
+      outcome: "succeeded",
+      actorUserId: "usr_1" as UserId,
+      actorType: "user",
+      channel: "web",
+      targetType: "task",
+      targetId: "tsk_1",
+      reasonCode: null,
+      payload: {},
+      occurredAt: "2026-12-10T03:00:00.000Z",
+      deliveryStatus: "leased",
+      attempts: 1,
+      nextAttemptAt: "2026-12-10T03:00:00.000Z",
+      leaseOwner: "wrk_term",
+      leaseExpiresAt: "2026-12-10T03:05:00.000Z",
+      lastError: null,
+      deliveredAt: null,
+      createdAt: "2026-12-10T03:00:00.000Z",
+    };
+    let claimedOnce = false;
+    const worker = createProodWorker({
+      workerId: "wrk_term",
+      clock: { now: () => new Date("2026-12-10T03:00:00.000Z") },
+      uow: {
+        run: async <T>(fn: (repos: unknown) => Promise<T>): Promise<T> =>
+          fn({
+            outbox: {
+              claimNext: async () => {
+                if (claimedOnce) return [];
+                claimedOnce = true;
+                return [event];
+              },
+              markRetry: async () => true,
+            },
+          }),
+      } as unknown as UnitOfWork,
+      auditBackpressure: {
+        invalidateCache,
+      } as never,
+      outboxDispatcher: async () => {
+        throw new RetracedDispatchError("Bad request", {
+          retryable: false,
+          statusCode: 400,
+        });
+      },
+    });
+    const claimedCount = await worker.runOutboxBatchOnce();
+    expect(claimedCount).toBe(1);
+    expect(invalidateCache).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns retryable from host command port apply under active backpressure without mutating (Hardening-5Cb)", async () => {
+    const workspaceId = "wks_01hzzzzzzzzzzzzzzzzzzzzzz" as WorkspaceId;
+    const guard = createAuditBackpressureGuard({
+      uow: {
+        runReadOnly: async <T>(fn: (repos: unknown) => Promise<T>): Promise<T> =>
+          fn({
+            outbox: {
+              getUndeliveredBacklogStats: async () => ({
+                pending: 50,
+                leased: 0,
+                failed: 0,
+                undelivered: 50,
+                oldestUndeliveredOccurredAt: "2026-12-10T00:00:00.000Z",
+                oldestUndeliveredAgeSeconds: 1800,
+              }),
+            },
+          }),
+        run: async () => {
+          throw new Error("unused");
+        },
+      } as unknown as UnitOfWork,
+      clock: { now: () => new Date("2026-12-10T03:20:00.000Z") },
+      policy: resolveAuditBackpressurePolicyFromEnv({
+        PROOD_AUDIT_BACKPRESSURE_MODE: "enforce",
+        PROOD_AUDIT_BACKPRESSURE_MAX_PENDING: "5",
+      }),
+    });
+
+    const saveResult = vi.fn();
+    const approvals = createWorkflowApprovalUseCases({
+      uow: {
+        run: async <T>(fn: (repos: unknown) => Promise<T>): Promise<T> =>
+          fn({
+            workspaces: {
+              findById: async () => ({ id: workspaceId, name: "WS" }),
+            },
+            workflowCommands: {
+              findResult: async () => null,
+              saveResult,
+            },
+            approvalOperations: {
+              findByWorkspaceAndIdForUpdate: async () => ({
+                id: "aop_01hzzzzzzzzzzzzzzzzzzzzzz",
+                workspaceId,
+                operationType: "change_set",
+                requesterUserId: "usr_01hzzzzzzzzzzzzzzzzzzzzzz",
+                immutableSnapshotRef: "aps_1",
+              }),
+            },
+            memberships: {
+              findByWorkspaceAndUser: async () => ({
+                workspaceId,
+                userId: "usr_01hzzzzzzzzzzzzzzzzzzzzzz",
+                role: "admin",
+              }),
+            },
+            outbox: {
+              getUndeliveredBacklogStats: async () => ({
+                pending: 50,
+                leased: 0,
+                failed: 0,
+                undelivered: 50,
+                oldestUndeliveredOccurredAt: "2026-12-10T00:00:00.000Z",
+                oldestUndeliveredAgeSeconds: 1800,
+              }),
+            },
+          }),
+      } as unknown as UnitOfWork,
+      idGenerator: createSystemIdGenerator(),
+      clock: { now: () => new Date("2026-12-10T03:20:00.000Z") },
+      auditBackpressure: guard,
+    });
+
+    const port = approvals.createHostCommandPort(workspaceId);
+    const outcome = await port.execute(
+      {
+        type: "apply",
+        commandId: "cmd_01hzzzzzzzzzzzzzzzzzzzzzz",
+        operationId: "aop_01hzzzzzzzzzzzzzzzzzzzzzz",
+        input: {},
+      },
+      new AbortController().signal,
+    );
+    expect(outcome).toEqual({ status: "retryable" });
+    expect(saveResult).not.toHaveBeenCalled();
   });
 });

@@ -543,6 +543,7 @@ async function startStage5cEnterpriseHost(params: {
     clock,
     realtimeHub,
     authzEvaluator,
+    auditBackpressure,
   });
   const attachmentStorage = createLocalFsAttachmentStorage({
     rootDir: params.attachmentDir,
@@ -553,6 +554,7 @@ async function startStage5cEnterpriseHost(params: {
     clock,
     storage: attachmentStorage,
     authzEvaluator,
+    auditBackpressure,
   });
   const workflowApprovals = createWorkflowApprovalUseCases({
     uow: params.db.uow,
@@ -871,6 +873,39 @@ describe(`Stage 5C Exit Backup & Recovery Contract (${targetDb})`, () => {
 
     await primaryHost.closeServer();
 
+    // Seed an active 'leased' outbox_events row before taking backup so we verify
+    // finalizeRestore() clears stale leases back to 'pending'
+    const leasedOutboxId = createSystemIdGenerator().next("out");
+    await primaryDb.kysely
+      .insertInto("outbox_events")
+      .values({
+        id: leasedOutboxId,
+        event_id: createSystemIdGenerator().next("evt"),
+        schema_version: 1,
+        workspace_id: workspaceId,
+        project_id: projectId,
+        event_type: "task.created",
+        action: "task.create",
+        outcome: "succeeded",
+        actor_user_id: provisionedAdminId,
+        actor_type: "user",
+        channel: "web",
+        target_type: "task",
+        target_id: preservedTaskId,
+        reason_code: null,
+        payload_json: "{}",
+        occurred_at: new Date(getNowMs()).toISOString(),
+        delivery_status: "leased",
+        attempts: 1,
+        next_attempt_at: new Date(getNowMs()).toISOString(),
+        lease_owner: "wrk_pre_backup_stale",
+        lease_expires_at: new Date(getNowMs() + 60_000).toISOString(),
+        last_error: null,
+        delivered_at: null,
+        created_at: new Date(getNowMs()).toISOString(),
+      })
+      .execute();
+
     // 5. Encrypted Backup -> Wrong-Key Rejection -> Encrypted Restore -> Finalize Restore
     const backupKey = parseBackupKeyMaterial(randomBytes(32));
     const wrongKey = parseBackupKeyMaterial(randomBytes(32));
@@ -953,6 +988,17 @@ describe(`Stage 5C Exit Backup & Recovery Contract (${targetDb})`, () => {
     });
     const finalized = await realtimeUc.finalizeRestore();
     expect(finalized.epoch).toBeTruthy();
+
+    const restoredLeasedRow = await restoredDb.kysely
+      .selectFrom("outbox_events")
+      .select(["delivery_status", "lease_owner", "lease_expires_at"])
+      .where("id", "=", leasedOutboxId)
+      .executeTakeFirst();
+    expect(restoredLeasedRow).toEqual({
+      delivery_status: "pending",
+      lease_owner: null,
+      lease_expires_at: null,
+    });
     await primaryDb.close();
 
     // 6. Boot fresh Enterprise Host on Restored DB

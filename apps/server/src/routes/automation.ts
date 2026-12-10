@@ -5,6 +5,7 @@ import {
   errorBody,
   hasJsonContentType,
   parseJsonBody,
+  sendWorkResult,
   type AppEnv,
   type createActorResolver,
 } from "../middleware.js";
@@ -140,16 +141,7 @@ export function registerAutomationRoutes(
               rule,
               body,
             );
-      if (!result.ok) {
-        return c.json(
-          errorBody(result.code, result.messageKey, {
-            currentVersion: result.currentVersion,
-            details: result.details,
-          }),
-          result.status,
-        );
-      }
-      return c.json(result.data);
+      return sendWorkResult<unknown>(c, result, 200);
     },
   );
 }

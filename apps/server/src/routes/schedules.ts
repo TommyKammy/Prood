@@ -8,6 +8,7 @@ import { isValidEntityId } from "@prood/domain";
 import {
   errorBody,
   parseJsonBody,
+  sendWorkResult,
   type AppEnv,
   type createActorResolver,
 } from "../middleware.js";
@@ -41,16 +42,7 @@ export function registerScheduleRoutes(
         return c.json(errorBody("NOT_FOUND", "error.notFound"), 404);
       }
       const result = await workUseCases.listScheduledJobs(actor.actor, projectId);
-      if (!result.ok) {
-        return c.json(
-          errorBody(result.code, result.messageKey, {
-            currentVersion: result.currentVersion,
-            details: result.details,
-          }),
-          result.status,
-        );
-      }
-      return c.json(result.data, 200);
+      return sendWorkResult(c, result, 200);
     },
   );
 
@@ -77,16 +69,7 @@ export function registerScheduleRoutes(
         projectId,
         body as unknown as CreateScheduledJobRequest,
       );
-      if (!result.ok) {
-        return c.json(
-          errorBody(result.code, result.messageKey, {
-            currentVersion: result.currentVersion,
-            details: result.details,
-          }),
-          result.status,
-        );
-      }
-      return c.json(result.data, 201);
+      return sendWorkResult(c, result, 201);
     },
   );
 
@@ -115,16 +98,7 @@ export function registerScheduleRoutes(
         jobId,
         body as unknown as UpdateScheduledJobRequest,
       );
-      if (!result.ok) {
-        return c.json(
-          errorBody(result.code, result.messageKey, {
-            currentVersion: result.currentVersion,
-            details: result.details,
-          }),
-          result.status,
-        );
-      }
-      return c.json(result.data, 200);
+      return sendWorkResult(c, result, 200);
     },
   );
 
@@ -148,16 +122,7 @@ export function registerScheduleRoutes(
         projectId,
         jobId,
       );
-      if (!result.ok) {
-        return c.json(
-          errorBody(result.code, result.messageKey, {
-            currentVersion: result.currentVersion,
-            details: result.details,
-          }),
-          result.status,
-        );
-      }
-      return c.json(result.data, 200);
+      return sendWorkResult(c, result, 200);
     },
   );
 
@@ -190,16 +155,7 @@ export function registerScheduleRoutes(
         jobId,
         limit,
       );
-      if (!result.ok) {
-        return c.json(
-          errorBody(result.code, result.messageKey, {
-            currentVersion: result.currentVersion,
-            details: result.details,
-          }),
-          result.status,
-        );
-      }
-      return c.json(result.data, 200);
+      return sendWorkResult(c, result, 200);
     },
   );
 }

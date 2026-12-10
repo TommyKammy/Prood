@@ -62,29 +62,27 @@ export async function startWorkerMetricsServer(input: {
     }
 
     if (pathname === "/healthz") {
-      void input.worker
-        .getMetrics()
-        .then((metrics) => {
-          res.statusCode = metrics.running ? 200 : 503;
-          res.setHeader("content-type", "application/json; charset=utf-8");
-          if (method === "HEAD") {
-            res.end();
-            return;
-          }
-          res.end(
-            JSON.stringify({
-              ok: metrics.running,
-              workerId: metrics.workerId,
-              running: metrics.running,
-              lastError: metrics.lastError,
-            }),
-          );
-        })
-        .catch(() => {
-          res.statusCode = 503;
-          res.setHeader("content-type", "application/json; charset=utf-8");
-          res.end(method === "HEAD" ? undefined : JSON.stringify({ ok: false }));
-        });
+      try {
+        const health = input.worker.getHealth();
+        res.statusCode = health.running ? 200 : 503;
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        if (method === "HEAD") {
+          res.end();
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            ok: health.ok,
+            workerId: health.workerId,
+            running: health.running,
+            lastError: health.lastError,
+          }),
+        );
+      } catch {
+        res.statusCode = 503;
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        res.end(method === "HEAD" ? undefined : JSON.stringify({ ok: false }));
+      }
       return;
     }
 

@@ -3715,6 +3715,18 @@ export function createWorkflowApprovalUseCases(
                         reason: "forbidden",
                       });
                     }
+                    if (deps.auditBackpressure) {
+                      const blocked = await deps.auditBackpressure.assertAllowed(
+                        "approval.operation.execute",
+                        { outbox: repos.outbox },
+                      );
+                      if (blocked) {
+                        return {
+                          result: { status: "retryable" as const },
+                          mutated: false,
+                        };
+                      }
+                    }
 
                     if (
                       operation.operationType ===

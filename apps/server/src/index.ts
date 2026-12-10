@@ -1918,6 +1918,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
       process.exitCode = code;
     });
   } else {
-    void startNodeServer();
+    void startNodeServer().catch((error) => {
+      console.error("Failed to start Prood server:", error);
+      process.exitCode = 1;
+    });
   }
 }

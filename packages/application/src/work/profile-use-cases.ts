@@ -28,7 +28,14 @@ import {
   type WorkspaceId,
 } from "@prood/domain";
 import type { TransactionRepositories, UserRecord } from "../persistence.js";
-import { fail, isPlainObject, runWorkTx, type WorkRuntime, type WorkUseCaseResult } from "./shared.js";
+import {
+  fail,
+  isPlainObject,
+  RollbackWorkResultError,
+  runWorkTx,
+  type WorkRuntime,
+  type WorkUseCaseResult,
+} from "./shared.js";
 
 export interface WorkspaceOooDelegationSummary {
   delegationId: ApprovalDelegationId;
@@ -117,7 +124,7 @@ async function resolveWorkspaceOooDelegationSummary(
 }
 
 export function createProfileUseCases(runtime: WorkRuntime) {
-  const { deps, trackedUow } = runtime;
+  const { deps, trackedUow, checkAuditBackpressure } = runtime;
 
   async function revokeLinkedDelegationInTx(
     repos: TransactionRepositories,
@@ -658,6 +665,14 @@ export function createProfileUseCases(runtime: WorkRuntime) {
                 delegatedToDisplayName: targetUser.displayName,
               };
             } else {
+              const blocked =
+                await checkAuditBackpressure<UpdateUserOutOfOfficeResponse>(
+                  "approval.delegate",
+                  repos.outbox,
+                );
+              if (blocked) {
+                throw new RollbackWorkResultError(blocked);
+              }
               if (existingLink) {
                 await revokeLinkedDelegationInTx(
                   repos,
@@ -797,6 +812,23 @@ export function createProfileUseCases(runtime: WorkRuntime) {
                   ),
                   repos.users.findById(existing.toUserId),
                 ]);
+
+              const willRecreateDelegation =
+                syncEndsMs > nowMs &&
+                Boolean(fromMembership) &&
+                Boolean(toMembership) &&
+                Boolean(delegateUser) &&
+                delegateUser!.disabledAt === null;
+              if (willRecreateDelegation) {
+                const blocked =
+                  await checkAuditBackpressure<UpdateUserOutOfOfficeResponse>(
+                    "approval.delegate",
+                    repos.outbox,
+                  );
+                if (blocked) {
+                  throw new RollbackWorkResultError(blocked);
+                }
+              }
 
               const revoked = await revokeLinkedDelegationInTx(
                 repos,
