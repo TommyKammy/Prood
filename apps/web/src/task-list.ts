@@ -1468,9 +1468,11 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               rerenderContainer();
             }
           },
-          blur: () => {
+          blur: (raw) => {
+            const focusEvent = raw as FocusEvent;
             if (
               startActionActive ||
+              focusEvent.relatedTarget === clearStartBtn ||
               !startInput.isConnected ||
               state.editingStartTaskId !== task.id
             ) {
@@ -1494,6 +1496,22 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           mousedown: (event) => {
             event.preventDefault();
             startActionActive = true;
+          },
+          mouseleave: () => {
+            startActionActive = false;
+          },
+          blur: (raw) => {
+            startActionActive = false;
+            const focusEvent = raw as FocusEvent;
+            if (
+              focusEvent.relatedTarget === startInput ||
+              !clearStartBtn.isConnected ||
+              state.editingStartTaskId !== task.id
+            ) {
+              return;
+            }
+            clearEditModes(state);
+            rerenderContainer();
           },
           click: () => {
             startActionActive = false;

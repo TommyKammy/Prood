@@ -213,6 +213,13 @@ test.describe("Stage 5C PR 47 Deferred UI Completion (Real Browser)", () => {
     await adminPage.locator('[data-list-column-move-up="dueOn"]').click();
     await adminPage.locator("[data-list-columns-toggle]").click();
 
+    const reorderedColumnOrder = await adminPage
+      .locator("[data-list-col-header]")
+      .evaluateAll((els) => els.map((el) => el.getAttribute("data-list-col-header")));
+    expect(reorderedColumnOrder.indexOf("dueOn")).toBeLessThan(
+      reorderedColumnOrder.indexOf("startOn"),
+    );
+
     await adminPage.locator("[data-list-subgroup-by]").selectOption("status");
     await adminPage.locator("[data-list-show-empty-groups]").uncheck();
 
@@ -226,7 +233,7 @@ test.describe("Stage 5C PR 47 Deferred UI Completion (Real Browser)", () => {
     await expect(customTab.locator('[data-view-tab-icon="rocket"]')).toBeVisible();
     const tabId = (await customTab.getAttribute("data-custom-view-tab"))!;
 
-    // Select custom tab so layout persists, reload, and verify icon + subGroupBy + showEmptyGroups persisted
+    // Select custom tab so layout persists, reload, and verify columnOrder + icon + subGroupBy + showEmptyGroups persisted
     await customTab.click();
     await adminPage.reload();
     await adminPage.locator(`[data-custom-view-tab="${tabId}"]`).click();
@@ -235,6 +242,10 @@ test.describe("Stage 5C PR 47 Deferred UI Completion (Real Browser)", () => {
     ).toBeVisible();
     await expect(adminPage.locator("[data-list-subgroup-by]")).toHaveValue("status");
     await expect(adminPage.locator("[data-list-show-empty-groups]")).not.toBeChecked();
+    const reloadedColumnOrder = await adminPage
+      .locator("[data-list-col-header]")
+      .evaluateAll((els) => els.map((el) => el.getAttribute("data-list-col-header")));
+    expect(reloadedColumnOrder).toEqual(reorderedColumnOrder);
 
     // Edit tab icon from rocket -> star
     await adminPage.locator(`[data-rename-view-tab="${tabId}"]`).click();

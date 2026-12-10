@@ -405,10 +405,12 @@ export class ProodLoginFormElement extends BaseElement {
       return "/";
     }
     const candidate = `${window.location.pathname}${window.location.search}`;
+    const pathOnly = candidate.split(/[?#]/)[0] ?? "";
     if (
       !candidate.startsWith("/") ||
       candidate.startsWith("//") ||
-      candidate === "/login"
+      pathOnly === "/login" ||
+      pathOnly === "/login/"
     ) {
       return "/";
     }
@@ -496,7 +498,7 @@ export class ProodLoginFormElement extends BaseElement {
         const bgForm = el(
           "form",
           {
-            cls: "prood-login-form",
+            cls: "prood-break-glass-form",
             attrs: {
               "data-break-glass-form": "true",
               "aria-busy": String(this.busy),
@@ -680,14 +682,22 @@ export class ProodLoginFormElement extends BaseElement {
       }
 
       const errData = (await res.json().catch(() => null)) as {
-        error?: string;
+        error?: string | { messageKey?: unknown; code?: unknown };
         code?: string;
       } | null;
+      const structuredMessageKey =
+        errData?.error &&
+        typeof errData.error === "object" &&
+        typeof errData.error.messageKey === "string"
+          ? errData.error.messageKey
+          : null;
       if (
         res.status === 400 &&
         (errData?.error === "invalid_signature" || errData?.code === "invalid_signature")
       ) {
         this.errorMessage = this.i18n.t("auth.oauthQueryExpired");
+      } else if (structuredMessageKey) {
+        this.errorMessage = translateApiError(this.i18n, structuredMessageKey);
       } else if (res.status >= 500) {
         this.errorMessage = this.i18n.t("auth.serverError");
       } else {

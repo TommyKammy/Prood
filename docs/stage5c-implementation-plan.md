@@ -1,7 +1,7 @@
 # Prood Stage 5C 実装計画書（企業向け連携・運用堅牢化・コラボレーション深化）
 
 > [!IMPORTANT]
-> 本計画書は、Thread 内の [stage45_to_5_roadmap.md](file:///Users/tsinfra/.gemini/antigravity/brain/c653bcde-a837-4532-b00f-a72b0b2610e5/stage45_to_5_roadmap.md)（v2.1）を上位方針としつつ、Stage 5B 修正 3 本取り込み後の最新 `origin/main` の実コード・テスト・ADR・[project-profile.md](./project-profile.md) と照合して作成した **Stage 5C 実装計画** です。
+> 本計画書は、Stage 4.5 〜 Stage 5 統合実装計画（v2.1）を上位方針としつつ、Stage 5B 修正 3 本取り込み後の最新 `origin/main` の実コード・テスト・ADR・[project-profile.md](./project-profile.md) と照合して作成した **Stage 5C 実装計画** です。
 > 実装は **`1 PR = 1 delta`** を厳守し、コア要件（必須プロファイル・運用安全性）と需要／運用要件確定後に着手する条件付き PR を明確に分離します。
 
 ---
@@ -20,7 +20,7 @@
 
 ### 1.2 上位参照文書
 
-- 統合ロードマップ v2.1: [stage45_to_5_roadmap.md](file:///Users/tsinfra/.gemini/antigravity/brain/c653bcde-a837-4532-b00f-a72b0b2610e5/stage45_to_5_roadmap.md)
+- 統合ロードマップ方針: Stage 4.5 〜 Stage 5 統合実装計画 v2.1（本計画書・各 ADR の上位方針）
 - リポジトリ正本ドキュメント: [project-profile.md](./project-profile.md)、[architecture-decisions.md](./architecture-decisions.md)、[mcp-oauth-interop.md](./mcp-oauth-interop.md)、[deployment-and-recovery.md](./deployment-and-recovery.md)、[benchmarks.md](./benchmarks.md)
 - 既存 ADR: [adr-0001](./adr-0001-cloudflare-workers-portability.md) 〜 [adr-0012](./adr-0012-stage5b-profile-ooo-and-otel.md)（特に [adr-0003-retraced-delivery-and-scope.md](./adr-0003-retraced-delivery-and-scope.md)、[adr-0004](./adr-0004-stage3-nobita-csp-and-attachments.md)、[adr-0005](./adr-0005-stage35-timelinekit-task-timeline.md)、[adr-0008](./adr-0008-stage5b-accesskit-shadow-dual.md)）
 - Composable Architecture Standard v0.1: `01_Standard.md`、`06_Application_Integration.md`、`12_Acceptance_Checklist.md`

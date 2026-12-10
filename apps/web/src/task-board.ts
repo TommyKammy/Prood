@@ -792,6 +792,24 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
           : event.clientY < rect.top + rect.height / 2
             ? "before"
             : "after";
+      const sameColumn =
+        activeGroupBy === "section"
+          ? dragged.sectionId === targetSectionId
+          : dragged.statusId === targetStatusId;
+      if (sameColumn && activeSubGroupBy !== "none") {
+        const draggedSub =
+          columnEl
+            .querySelector(`[data-board-card="${dragged.id}"]`)
+            ?.closest("[data-board-subgroup]")
+            ?.getAttribute("data-board-subgroup") ?? null;
+        const dropSub =
+          (event.target as Element | null)
+            ?.closest("[data-board-subgroup]")
+            ?.getAttribute("data-board-subgroup") ?? null;
+        if (!dropSub || !draggedSub || dropSub !== draggedSub) {
+          return;
+        }
+      }
       if (targetId === dragged.id) return;
       const neighbors = computeBoardDropNeighbors(
         columnTasks,

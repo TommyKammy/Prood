@@ -37,6 +37,7 @@ export class TaskPaneCommentsSection {
   private mentionMembersProjectId: ProjectId | null = null;
   private mentionLoadGeneration = 0;
   private composerMention: MentionPopoverController | null = null;
+  private composerMentionHost: HTMLElement | null = null;
   private composerTextarea: HTMLTextAreaElement | null = null;
   private composerShadowObserver: MutationObserver | null = null;
   private editMention: MentionPopoverController | null = null;
@@ -51,6 +52,7 @@ export class TaskPaneCommentsSection {
     this.composerShadowObserver = null;
     this.composerMention?.destroy();
     this.composerMention = null;
+    this.composerMentionHost = null;
     this.composerTextarea = null;
     this.editMention?.destroy();
     this.editMention = null;
@@ -328,9 +330,14 @@ export class TaskPaneCommentsSection {
       const ta = shadow.querySelector<HTMLTextAreaElement>(
         "textarea.composer-text",
       );
-      if (ta && ta !== this.composerTextarea) {
+      if (
+        ta &&
+        (ta !== this.composerTextarea ||
+          mentionHost !== this.composerMentionHost)
+      ) {
         this.composerMention?.destroy();
         this.composerTextarea = ta;
+        this.composerMentionHost = mentionHost;
         this.composerMention = new MentionPopoverController({
           textarea: ta,
           host: mentionHost,
@@ -411,10 +418,32 @@ export class TaskPaneCommentsSection {
         },
       });
       editInput.value = this.commentEditDraft;
+      const editMentionHost = el("div", {
+        cls: "prood-mention-host",
+        attrs: { "data-task-pane-edit-mention-host": commentId },
+      });
+      this.editMention = new MentionPopoverController({
+        textarea: editInput,
+        host: editMentionHost,
+        t: this.host.t,
+        getMembers: () =>
+          this.mentionMembersProjectId === this.host.getProject().id
+            ? this.mentionMembers
+            : [],
+        isDisabled: () =>
+          this.host.isDestroyed() ||
+          this.host.isDeleted() ||
+          !this.host.canWrite() ||
+          this.commentBusyId === commentId,
+      });
+      void this.ensureMentionMembersLoaded();
       editInput.addEventListener("input", () => {
         this.commentEditDraft = editInput.value;
       });
       editInput.addEventListener("keydown", (event) => {
+        if (event.defaultPrevented) {
+          return;
+        }
         const keyboard = event as KeyboardEvent;
         if (keyboard.key === "Escape" && !isImeComposing(keyboard)) {
           event.preventDefault();
@@ -433,69 +462,48 @@ export class TaskPaneCommentsSection {
         }
       });
       nodes.push(
-        (() => {
-          const editMentionHost = el("div", {
-            cls: "prood-mention-host",
-            attrs: { "data-task-pane-edit-mention-host": commentId },
-          });
-          this.editMention = new MentionPopoverController({
-            textarea: editInput,
-            host: editMentionHost,
-            t: this.host.t,
-            getMembers: () =>
-              this.mentionMembersProjectId === this.host.getProject().id
-                ? this.mentionMembers
-                : [],
-            isDisabled: () =>
-              this.host.isDestroyed() ||
-              this.host.isDeleted() ||
-              !this.host.canWrite() ||
-              this.commentBusyId === commentId,
-          });
-          void this.ensureMentionMembersLoaded();
-          return el(
-            "div",
-            {
-              cls: "prood-task-timeline-action-panel",
-              attrs: {
-                role: "region",
-                "aria-label": t("taskPane.commentEditTitle"),
-                "data-task-pane-comment-edit-dialog": commentId,
-              },
+        el(
+          "div",
+          {
+            cls: "prood-task-timeline-action-panel",
+            attrs: {
+              role: "region",
+              "aria-label": t("taskPane.commentEditTitle"),
+              "data-task-pane-comment-edit-dialog": commentId,
             },
-            el("p", {
-              cls: "prood-task-timeline-action-title",
-              text: t("taskPane.commentEditTitle"),
+          },
+          el("p", {
+            cls: "prood-task-timeline-action-title",
+            text: t("taskPane.commentEditTitle"),
+          }),
+          editInput,
+          editMentionHost,
+          el(
+            "div",
+            { cls: "prood-workbench-row" },
+            el("button", {
+              type: "button",
+              cls: "prood-btn-primary prood-btn-compact",
+              text: t("taskPane.commentSave"),
+              disabled: busy,
+              attrs: { "data-task-pane-comment-save": commentId },
+              on: { click: () => void this.saveEdit(commentId) },
             }),
-            editInput,
-            editMentionHost,
-            el(
-              "div",
-              { cls: "prood-workbench-row" },
-              el("button", {
-                type: "button",
-                cls: "prood-btn-primary prood-btn-compact",
-                text: t("taskPane.commentSave"),
-                disabled: busy,
-                attrs: { "data-task-pane-comment-save": commentId },
-                on: { click: () => void this.saveEdit(commentId) },
-              }),
-              el("button", {
-                type: "button",
-                cls: "prood-btn-secondary prood-btn-compact",
-                text: t("taskPane.commentCancel"),
-                disabled: busy,
-                attrs: { "data-task-pane-comment-cancel": commentId },
-                on: {
-                  click: () => {
-                    this.clearActionPanels();
-                    this.renderActionsHost();
-                  },
+            el("button", {
+              type: "button",
+              cls: "prood-btn-secondary prood-btn-compact",
+              text: t("taskPane.commentCancel"),
+              disabled: busy,
+              attrs: { "data-task-pane-comment-cancel": commentId },
+              on: {
+                click: () => {
+                  this.clearActionPanels();
+                  this.renderActionsHost();
                 },
-              }),
-            ),
-          );
-        })(),
+              },
+            }),
+          ),
+        ),
       );
     }
     if (this.deletingCommentId !== null && canWrite && !deleted) {

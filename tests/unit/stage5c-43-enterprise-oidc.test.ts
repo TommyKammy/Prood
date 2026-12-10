@@ -16,6 +16,7 @@ import {
   resolveAuthProfileFromEnv,
   resolveEnterpriseOidcConfigFromEnv,
 } from "@prood/integration-enterprise-oidc";
+import { runAdminCli } from "@prood/server";
 
 describe("Stage 5C PR 43 Enterprise OIDC config validation", () => {
   it("resolves PROOD_AUTH_PROFILE fail-closed", () => {
@@ -414,5 +415,91 @@ describe("@prood/web ProodLoginFormElement Enterprise profile", () => {
       ([url]) => url === "/api/auth/enterprise/break-glass",
     );
     expect(bgCall).toBeTruthy();
+  });
+
+  it("prevents /login SSO redirect loops, uses separate break-glass class, surfaces structured error.messageKey, and accepts leading -- in admin CLI (Hardening-5Cc)", async () => {
+    const win = new Window({ url: "https://prood.example.com/login?foo=bar" });
+    const doc = win.document as unknown as Document;
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("HTMLElement", win.HTMLElement);
+    vi.stubGlobal("HTMLInputElement", win.HTMLInputElement);
+    vi.stubGlobal("Element", win.Element);
+    vi.stubGlobal("Node", win.Node);
+    vi.stubGlobal("CustomEvent", win.CustomEvent);
+    vi.stubGlobal("Event", win.Event);
+    vi.stubGlobal("customElements", win.customElements);
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/v1/auth/profile") {
+        return new Response(
+          JSON.stringify({
+            profile: "enterprise",
+            localPasswordLoginEnabled: false,
+            oidcLoginPath: "/api/auth/enterprise/login",
+            breakGlassEnabled: true,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === "/api/auth/sign-in/email") {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: "AUDIT_BACKPRESSURE",
+              status: 503,
+              messageKey: "error.auditBackpressure",
+            },
+          }),
+          { status: 503, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const web = await import("@prood/web");
+    web.registerProodLoginForm();
+    const formEl = doc.createElement("prood-login-form") as unknown as InstanceType<
+      typeof web.ProodLoginFormElement
+    >;
+    const i18n = web.createI18n();
+    formEl.setI18n(i18n);
+    doc.body.appendChild(formEl as unknown as Node);
+
+    for (let i = 0; i < 20; i += 1) {
+      await Promise.resolve();
+      if (doc.querySelector('[data-auth-profile="enterprise"]') !== null) break;
+    }
+
+    const ssoHref = doc
+      .querySelector<HTMLAnchorElement>("[data-enterprise-sso-link]")
+      ?.getAttribute("href");
+    expect(ssoHref).toBe("/api/auth/enterprise/login?return_to=%2F");
+
+    doc.querySelector<HTMLButtonElement>("[data-break-glass-toggle]")!.click();
+    const bgForm = doc.querySelector<HTMLFormElement>("[data-break-glass-form]")!;
+    expect(bgForm.classList.contains("prood-break-glass-form")).toBe(true);
+    expect(bgForm.classList.contains("prood-login-form")).toBe(false);
+
+    formEl.setAuthProfile({
+      profile: "standalone",
+      localPasswordLoginEnabled: true,
+      oidcLoginPath: null,
+      breakGlassEnabled: false,
+    });
+    formEl.setCredentials("user@example.com", "Password123!");
+    await formEl.submit();
+    expect(formEl.getErrorMessage()).toBe(i18n.t("error.auditBackpressure"));
+
+    const lines: string[] = [];
+    const exitCode = await runAdminCli(
+      ["admin", "--", "external-admin"],
+      { writeLine: (line) => lines.push(line) },
+    );
+    expect(exitCode).toBe(1);
+    expect(lines[0]).not.toContain("Unknown command");
+    expect(lines[0]).toContain("external-admin");
   });
 });
