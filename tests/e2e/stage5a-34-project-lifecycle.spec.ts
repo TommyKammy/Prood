@@ -110,7 +110,7 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
 
   // Open task once so it enters Recents, close TaskPane, switch to Settings on same project,
   // then click recent task item -> must switch back to List and visibly open TaskPane.
-  await adminPage.locator("[data-task-row]", { hasText: "Checklist Task" }).click();
+  await adminPage.locator("[data-task-row]", { hasText: "Checklist Task" }).locator('th[scope="row"]').click();
   await expect(adminPage.locator("[data-task-pane]")).toBeVisible();
   await expect(
     adminPage.locator("[data-sidebar-recents] [data-recent-item]", {
@@ -194,7 +194,7 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
   const clonedTaskRow = adminPage.locator("[data-task-row]", { hasText: "Checklist Task" });
   const clonedTaskId = await clonedTaskRow.getAttribute("data-task-row");
   expect(clonedTaskId).toBeTruthy();
-  await clonedTaskRow.click();
+  await clonedTaskRow.locator('th[scope="row"]').click();
   await expect(adminPage.locator("[data-task-pane]")).toBeVisible();
   await expect(
     adminPage.locator(`[data-sidebar-recents] [data-recent-item="${clonedTaskId}"]`),

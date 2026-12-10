@@ -120,6 +120,7 @@ test("Recurrence editor spawns next task on complete, CSV export neutralizes for
   // 2) Configure Recurrence in Task Pane and trigger on completion
   await page
     .locator("[data-task-row]", { hasText: "=1+1 Formula Task" })
+    .locator('th[scope="row"]')
     .click();
   await page.locator("[data-task-pane]").waitFor();
 

@@ -100,7 +100,7 @@ test("TaskPane attachment upload renders inline image under strict CSP with Cont
   const consoleBaseline = consoleErrors.length;
 
   await page.locator(`[data-project-id="${projectId}"]`).click();
-  await page.locator(`[data-task-row="${taskId}"]`).click();
+  await page.locator(`[data-task-row="${taskId}"] th[scope="row"]`).click();
   await expect(page.locator("[data-task-pane]")).toBeVisible();
   const fileInput = page.locator("[data-task-pane-attachment-input]");
   await expect(fileInput).toBeVisible();
