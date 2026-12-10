@@ -4,7 +4,13 @@ import type {
   ProjectViewLayoutDto,
   TaskDto,
 } from "@prood/contracts";
-import type { SectionId, StatusId, TaskPublicId } from "@prood/domain";
+import {
+  PROJECT_VIEW_SUB_GROUP_BY_VALUES,
+  type ProjectViewSubGroupBy,
+  type SectionId,
+  type StatusId,
+  type TaskPublicId,
+} from "@prood/domain";
 import { createTask } from "./api.js";
 import { el } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
@@ -18,7 +24,11 @@ import {
   updateProjectSection,
   updateTask,
 } from "./task-api.js";
-import { groupTasksForView, normalizeViewLayout } from "./workspace/task-view-model.js";
+import {
+  groupTasksForView,
+  normalizeViewLayout,
+  subGroupTasksForView,
+} from "./workspace/task-view-model.js";
 import { milestoneBadge, renderTaskProgressBar } from "./task-list/state.js";
 
 export interface BoardViewOptions {
@@ -239,6 +249,11 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     opts.layout?.groupBy === "section" || opts.layout?.groupBy === "status"
       ? opts.layout.groupBy
       : defaultGroupBy;
+  let activeSubGroupBy: ProjectViewSubGroupBy =
+    opts.layout?.subGroupBy && opts.layout.subGroupBy !== activeGroupBy
+      ? opts.layout.subGroupBy
+      : "none";
+  let activeShowEmptyGroups = opts.layout?.showEmptyGroups !== false;
 
   let boardTasks = opts.tasks
     .filter((task) => task.parentTaskId === null)
@@ -805,6 +820,57 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     });
   }
 
+  function populateColumnCards(
+    cardsWrap: HTMLElement,
+    columnKey: string,
+    columnTasks: TaskDto[],
+    sectionIdForCards: SectionId | null,
+    visibleTaskIds: TaskPublicId[],
+  ): void {
+    if (columnTasks.length === 0) {
+      cardsWrap.appendChild(
+        el("p", { cls: "prood-count", text: t("board.empty") }),
+      );
+      return;
+    }
+    const subGroups = subGroupTasksForView(
+      columnTasks,
+      project,
+      {
+        groupBy: activeGroupBy,
+        subGroupBy: activeSubGroupBy,
+        sortBy: opts.layout?.sortBy ?? "manual",
+        sortDir: opts.layout?.sortDir ?? "asc",
+      },
+      i18n,
+    );
+    if (!subGroups) {
+      for (const task of columnTasks) {
+        visibleTaskIds.push(task.id);
+        cardsWrap.appendChild(card(task, columnTasks, sectionIdForCards));
+      }
+      return;
+    }
+    for (const sub of subGroups) {
+      const subWrap = el(
+        "div",
+        {
+          cls: "prood-board-subgroup",
+          attrs: { "data-board-subgroup": `${columnKey}:${sub.key}` },
+        },
+        el("h3", {
+          cls: "prood-board-subgroup-title",
+          text: `${sub.label} (${formatTaskCount(sub.tasks.length)})`,
+        }),
+      );
+      for (const task of sub.tasks) {
+        visibleTaskIds.push(task.id);
+        subWrap.appendChild(card(task, columnTasks, sectionIdForCards));
+      }
+      cardsWrap.appendChild(subWrap);
+    }
+  }
+
   function renderColumns(): void {
     const next: HTMLElement[] = [];
     const visibleTaskIds: TaskPublicId[] = [];
@@ -815,7 +881,13 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         project,
         sections,
         normalizeViewLayout(
-          { ...(opts.layout ?? {}), groupBy: "section", sortBy: "manual", sortDir: "asc" },
+          {
+            ...(opts.layout ?? {}),
+            groupBy: "section",
+            sortBy: "manual",
+            sortDir: "asc",
+            showEmptyGroups: activeShowEmptyGroups,
+          },
           "section",
         ),
         i18n,
@@ -824,16 +896,13 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         const sec = group.section;
         const columnTasks = group.tasks;
         const cardsWrap = el("div", { cls: "prood-board-cards" });
-        if (columnTasks.length === 0) {
-          cardsWrap.appendChild(
-            el("p", { cls: "prood-count", text: t("board.empty") }),
-          );
-        } else {
-          for (const task of columnTasks) {
-            visibleTaskIds.push(task.id);
-            cardsWrap.appendChild(card(task, columnTasks, group.sectionId));
-          }
-        }
+        populateColumnCards(
+          cardsWrap,
+          `section:${group.key}`,
+          columnTasks,
+          group.sectionId,
+          visibleTaskIds,
+        );
 
         let headTitle: HTMLElement;
         if (canWrite && sec && boardState.renamingSectionId === sec.id) {
@@ -1118,7 +1187,10 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       }
     } else {
       const columns = groupBoardColumns(project, boardTasks);
-      for (const column of columns) {
+      const filteredColumns = activeShowEmptyGroups
+        ? columns
+        : columns.filter((col) => col.tasks.length > 0);
+      for (const column of filteredColumns) {
         const columnTasks = column.tasks;
         const statusName =
           column.statusId === null
@@ -1126,17 +1198,14 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
             : (project.statuses.find((status) => status.id === column.statusId)
                 ?.name ?? t("board.column.noStatus"));
         const cardsWrap = el("div", { cls: "prood-board-cards" });
-        if (columnTasks.length === 0) {
-          cardsWrap.appendChild(
-            el("p", { cls: "prood-count", text: t("board.empty") }),
-          );
-        } else {
-          for (const task of columnTasks) {
-            visibleTaskIds.push(task.id);
-            cardsWrap.appendChild(card(task, columnTasks, null));
-          }
-        }
         const columnKey = `status:${column.statusId ?? "none"}`;
+        populateColumnCards(
+          cardsWrap,
+          columnKey,
+          columnTasks,
+          null,
+          visibleTaskIds,
+        );
         const columnEl = el(
           "section",
           {
@@ -1193,6 +1262,61 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     );
   }
 
+  const emitBoardLayout = () => {
+    opts.onLayoutChange?.({
+      ...(opts.layout ?? {}),
+      groupBy: activeGroupBy,
+      subGroupBy: activeSubGroupBy,
+      showEmptyGroups: activeShowEmptyGroups,
+    });
+  };
+
+  const syncSubGroupDisabledOptions = () => {
+    for (const option of subGroupSelect.options) {
+      option.disabled = option.value !== "none" && option.value === activeGroupBy;
+    }
+    subGroupSelect.value = activeSubGroupBy;
+  };
+
+  const subGroupSelect = el(
+    "select",
+    {
+      cls: "prood-select prood-select-compact",
+      attrs: {
+        "data-board-subgroup-by": true,
+        "aria-label": t("board.subGroupByLabel"),
+      },
+      on: {
+        change: () => {
+          activeSubGroupBy = subGroupSelect.value as ProjectViewSubGroupBy;
+          emitBoardLayout();
+          renderColumns();
+        },
+      },
+    },
+    ...PROJECT_VIEW_SUB_GROUP_BY_VALUES.map((axis) =>
+      el("option", {
+        val: axis,
+        disabled: axis !== "none" && axis === activeGroupBy,
+        selected: activeSubGroupBy === axis,
+        text: t(`list.subGroupBy.${axis}`),
+      }),
+    ),
+  );
+
+  const showEmptyColumnsCheckbox = el("input", {
+    type: "checkbox",
+    checked: activeShowEmptyGroups,
+    attrs: { "data-board-show-empty-groups": true },
+    on: {
+      change: () => {
+        activeShowEmptyGroups = showEmptyColumnsCheckbox.checked;
+        emitBoardLayout();
+        renderColumns();
+      },
+    },
+  });
+
   const groupSelect = el(
     "select",
     {
@@ -1205,7 +1329,11 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         change: () => {
           const value = groupSelect.value === "section" ? "section" : "status";
           activeGroupBy = value;
-          opts.onLayoutChange?.({ ...(opts.layout ?? {}), groupBy: value });
+          if (activeSubGroupBy === value) {
+            activeSubGroupBy = "none";
+          }
+          syncSubGroupDisabledOptions();
+          emitBoardLayout();
           renderColumns();
         },
       },
@@ -1230,6 +1358,18 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       { cls: "prood-toolbar-item" },
       el("span", { cls: "prood-label", text: t("board.groupByLabel") }),
       groupSelect,
+    ),
+    el(
+      "label",
+      { cls: "prood-toolbar-item" },
+      el("span", { cls: "prood-label", text: t("board.subGroupByLabel") }),
+      subGroupSelect,
+    ),
+    el(
+      "label",
+      { cls: "prood-checkbox-row prood-toolbar-item" },
+      showEmptyColumnsCheckbox,
+      el("span", { text: t("board.showEmptyGroups") }),
     ),
     opts.onOpenShortcuts
       ? el("button", {

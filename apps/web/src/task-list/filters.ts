@@ -2,7 +2,7 @@ import { el, fieldGroup } from "../dom.js";
 import type { I18nInstance } from "../i18n/messages.js";
 import type { TaskFilterState } from "../api.js";
 import { loadProjectMembersCached, peekProjectMembersCached } from "../task-api.js";
-import { appendAssigneeOptions, type TaskListViewOptions } from "./state.js";
+import { appendAssigneeOptions, appendCreatedByOptions, type TaskListViewOptions } from "./state.js";
 
 const DUE_BUCKET_VALUES = [
   "overdue",
@@ -93,7 +93,7 @@ export function renderFilterBar(
           ? { section: current.section }
           : {}),
       assignee: assignee.value,
-      ...(current.createdBy ? { createdBy: current.createdBy } : {}),
+      ...(createdBySelect.value ? { createdBy: createdBySelect.value } : {}),
       dueBucket: dueBucket.value,
       taskKind: taskKind.value,
       completion: completion.value as TaskFilterState["completion"],
@@ -203,6 +203,12 @@ export function renderFilterBar(
     cls: "prood-select",
     attrs: { "data-task-filter": "assignee" },
   });
+  const createdBySelect = el("select", {
+    id: "prood-filter-created-by",
+    cls: "prood-select",
+    attrs: { "data-task-filter": "createdBy" },
+  });
+  const currentCreatedBy = current.createdBy ?? "";
   const cached = peekProjectMembersCached(project.id);
   appendAssigneeOptions(
     assignee,
@@ -210,10 +216,25 @@ export function renderFilterBar(
     current.assignee,
     t,
   );
+  appendCreatedByOptions(
+    createdBySelect,
+    cached?.members ?? [],
+    currentCreatedBy,
+    t,
+  );
   if (!cached?.fresh) {
     void loadProjectMembersCached(project.id).then((members) => {
-      if (typeof document !== "undefined" && assignee.isConnected) {
+      if (typeof document === "undefined") return;
+      if (assignee.isConnected) {
         appendAssigneeOptions(assignee, members, assignee.value, t);
+      }
+      if (createdBySelect.isConnected) {
+        appendCreatedByOptions(
+          createdBySelect,
+          members,
+          createdBySelect.value,
+          t,
+        );
       }
     });
   }
@@ -303,6 +324,7 @@ export function renderFilterBar(
   for (const control of [
     status,
     assignee,
+    createdBySelect,
     dueBucket,
     taskKind,
     completion,
@@ -395,6 +417,7 @@ export function renderFilterBar(
       ? fieldGroup("prood-filter-section", t("filter.section"), sectionSelect)
       : null,
     fieldGroup("prood-filter-assignee", t("filter.assignee"), assignee),
+    fieldGroup("prood-filter-created-by", t("filter.createdBy"), createdBySelect),
     fieldGroup("prood-filter-due", t("filter.dueBucket"), dueBucket),
     fieldGroup("prood-filter-task-kind", t("filter.taskKind"), taskKind),
     fieldGroup("prood-filter-completion", t("filter.completion"), completion),

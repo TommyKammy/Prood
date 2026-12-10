@@ -3999,3 +3999,141 @@ dialog.prood-shortcuts-dialog::backdrop {
   background: var(--prood-accent-tint);
   color: var(--prood-accent-tint-fg);
 }
+
+/* Stage 5C PR 47: Deferred UI controls (@mention, inline startOn, layout, tab icon) */
+.prood-mention-host {
+  position: relative;
+  margin-top: 0.35rem;
+}
+
+.prood-mention-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  max-height: 15rem;
+  overflow-y: auto;
+  padding: 0.3rem;
+  border: 1px solid var(--prood-border-strong);
+  border-radius: var(--prood-radius-md);
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  box-shadow: 0 8px 24px var(--prood-shadow);
+}
+
+.prood-mention-popover[hidden] {
+  display: none;
+}
+
+.prood-mention-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid transparent;
+  border-radius: var(--prood-radius-sm);
+  background: transparent;
+  color: var(--prood-fg);
+  font: inherit;
+  font-size: 0.875rem;
+  text-align: start;
+  cursor: pointer;
+}
+
+.prood-mention-option:hover,
+.prood-mention-option.is-active {
+  background: var(--prood-accent-tint);
+  color: var(--prood-accent-tint-fg);
+}
+
+.prood-mention-option:focus-visible {
+  outline: 2px solid var(--prood-accent);
+  outline-offset: 1px;
+}
+
+.prood-mention-name {
+  font-weight: 600;
+}
+
+.prood-mention-meta {
+  font-size: 0.78rem;
+  color: var(--prood-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prood-mention-ooo {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.1rem 0.35rem;
+  border-radius: var(--prood-radius-sm);
+  background: var(--prood-warning-bg);
+  color: var(--prood-warning);
+}
+
+.prood-mention-empty {
+  margin: 0;
+  padding: 0.4rem 0.6rem;
+  font-size: 0.85rem;
+  color: var(--prood-fg-muted);
+}
+
+.prood-inline-date-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.prood-column-config-heading {
+  margin: 0 0 0.2rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--prood-fg-muted);
+}
+
+.prood-column-config-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.prood-column-order-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+
+.prood-subgroup-row td {
+  padding: 0.45rem 0.75rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--prood-fg-muted);
+  background: var(--prood-surface-2);
+  border-bottom: 1px solid var(--prood-border);
+}
+
+.prood-board-subgroup {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 0.6rem;
+}
+
+.prood-board-subgroup-title {
+  margin: 0;
+  padding-bottom: 0.2rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--prood-fg-muted);
+  border-bottom: 1px solid var(--prood-border);
+}
+
+.prood-view-tab-icon {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-end: 0.35rem;
+  vertical-align: -0.1em;
+}

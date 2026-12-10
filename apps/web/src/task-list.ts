@@ -47,6 +47,9 @@ import {
   computeListDropNeighbors,
   groupTasksForView,
   normalizeViewLayout,
+  resolveOrderedListColumns,
+  subGroupTasksForView,
+  type ListDataColumnId,
   type TaskViewGroup,
 } from "./workspace/task-view-model.js";
 
@@ -799,11 +802,19 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const showAssigneeColumn = !hiddenColumns.has("assignee");
   const showStartColumn =
     !hiddenColumns.has("startOn") &&
-    tasks.some((item) => item.startOn !== null);
+    (tasks.some((item) => item.startOn !== null) || opts.layout !== undefined);
   const showDueColumn =
     !hiddenColumns.has("dueOn") &&
     (tasks.some((item) => item.dueOn !== null) || opts.layout !== undefined);
   const showProgressColumn = !hiddenColumns.has("progress");
+  const orderedDataColumns = resolveOrderedListColumns(layout.columnOrder, {
+    section: showSectionColumn,
+    status: showStatusColumn,
+    assignee: showAssigneeColumn,
+    startOn: showStartColumn,
+    dueOn: showDueColumn,
+    progress: showProgressColumn,
+  });
 
   const statusById = new Map(project.statuses.map((st) => [st.id, st.name]));
   const statusCategoryById = new Map(
@@ -903,23 +914,21 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   ];
   if (showKeyColumn) headCells.push(el("th", { attrs: { scope: "col" }, text: t("task.col.key") }));
   headCells.push(el("th", { attrs: { scope: "col" }, text: t("task.col.title") }));
-  if (showSectionColumn) {
-    headCells.push(el("th", { attrs: { scope: "col" }, text: t("list.col.section") }));
-  }
-  if (showStatusColumn) {
-    headCells.push(el("th", { attrs: { scope: "col" }, text: t("task.col.status") }));
-  }
-  if (showAssigneeColumn) {
-    headCells.push(el("th", { attrs: { scope: "col" }, text: t("task.col.assignee") }));
-  }
-  if (showStartColumn) {
-    headCells.push(el("th", { attrs: { scope: "col" }, text: t("list.col.startOn") }));
-  }
-  if (showDueColumn) {
-    headCells.push(el("th", { attrs: { scope: "col" }, text: t("list.col.dueOn") }));
-  }
-  if (showProgressColumn) {
-    headCells.push(el("th", { attrs: { scope: "col" }, text: t("list.col.progress") }));
+  const columnHeaderLabelKey: Record<ListDataColumnId, MessageKey> = {
+    section: "list.col.section",
+    status: "task.col.status",
+    assignee: "task.col.assignee",
+    startOn: "list.col.startOn",
+    dueOn: "list.col.dueOn",
+    progress: "list.col.progress",
+  };
+  for (const colId of orderedDataColumns) {
+    headCells.push(
+      el("th", {
+        attrs: { scope: "col", "data-list-col-header": colId },
+        text: t(columnHeaderLabelKey[colId]),
+      }),
+    );
   }
   headCells.push(el("th", { attrs: { scope: "col" }, text: t("task.col.publicId") }));
 
@@ -1416,16 +1425,126 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         )
       : null;
 
+    let startCellContent: string | HTMLElement = task.startOn ?? "—";
+    if (canWrite && state.editingStartTaskId === task.id) {
+      let startActionActive = false;
+      const commitStartDate = (nextVal: string | null) => {
+        if (nextVal === task.startOn) {
+          clearEditModes(state);
+          rerenderContainer();
+          return;
+        }
+        if (nextVal !== null && task.dueOn !== null && nextVal > task.dueOn) {
+          state.errorText = t("error.invalidDateRange");
+          clearEditModes(state);
+          rerenderContainer();
+          return;
+        }
+        clearEditModes(state);
+        rerenderContainer();
+        void runMutation(() =>
+          updateTask(task.id, {
+            startOn: nextVal,
+            expectedVersion: resolveTaskVersion(task),
+          }),
+        );
+      };
+      const startInput = el("input", {
+        type: "date",
+        cls: "prood-input prood-input-compact",
+        val: task.startOn ?? "",
+        attrs: {
+          "data-inline-start-input": task.id,
+          "aria-label": t("list.editStart"),
+        },
+        on: {
+          change: () => commitStartDate(startInput.value === "" ? null : startInput.value),
+          keydown: (raw) => {
+            const kb = raw as KeyboardEvent;
+            if (kb.key === "Escape" && !isImeComposing(kb)) {
+              kb.preventDefault();
+              clearEditModes(state);
+              rerenderContainer();
+            }
+          },
+          blur: () => {
+            if (
+              startActionActive ||
+              !startInput.isConnected ||
+              state.editingStartTaskId !== task.id
+            ) {
+              return;
+            }
+            clearEditModes(state);
+            rerenderContainer();
+          },
+        },
+      });
+      const clearStartBtn = el("button", {
+        type: "button",
+        cls: "prood-icon-btn",
+        attrs: {
+          "data-inline-clear-start": task.id,
+          "aria-label": t("list.clearStart"),
+          title: t("list.clearStart"),
+        },
+        text: "×",
+        on: {
+          mousedown: (event) => {
+            event.preventDefault();
+            startActionActive = true;
+          },
+          click: () => {
+            startActionActive = false;
+            commitStartDate(null);
+          },
+        },
+      });
+      scheduleFocus(startInput);
+      startCellContent = el(
+        "span",
+        { cls: "prood-inline-date-wrap" },
+        startInput,
+        clearStartBtn,
+      );
+    } else if (canWrite) {
+      startCellContent = el(
+        "span",
+        { cls: "prood-inline-cell-inner" },
+        el("span", { text: startCellContent }),
+        el(
+          "button",
+          {
+            type: "button",
+            cls: "prood-icon-btn prood-cell-edit-btn",
+            attrs: {
+              "data-inline-edit-start": task.id,
+              "aria-label": t("list.editStart"),
+              title: t("list.editStart"),
+            },
+            on: {
+              click: () => {
+                clearEditModes(state);
+                state.editingStartTaskId = task.id;
+                rerenderContainer();
+              },
+            },
+          },
+          makeSvgIcon("M11.5 2.5l2 2-7.5 7.5H4v-2l7.5-7.5z"),
+        ),
+      );
+    }
     const startCell = showStartColumn
       ? el(
           "td",
           {
+            cls: canWrite ? "prood-inline-cell" : undefined,
             attrs: {
               "data-label": t("list.col.startOn"),
               "data-task-start": task.startOn ?? "",
             },
           },
-          task.startOn ?? "—",
+          startCellContent,
         )
       : null;
 
@@ -1695,6 +1814,16 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       .filter(Boolean)
       .join(" ");
 
+    const dataCellsByCol: Record<ListDataColumnId, HTMLElement | null> = {
+      section: sectionCell,
+      status: statusCell,
+      assignee: assigneeCell,
+      startOn: startCell,
+      dueOn: dueCell,
+      progress: progressCell,
+    };
+    const orderedRowCells = orderedDataColumns.map((colId) => dataCellsByCol[colId]);
+
     const row = el(
       "tr",
       {
@@ -1737,12 +1866,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       leadingCell,
       keyCell,
       titleCell,
-      sectionCell,
-      statusCell,
-      assigneeCell,
-      startCell,
-      dueCell,
-      progressCell,
+      ...orderedRowCells,
       el(
         "td",
         { attrs: { "data-label": t("task.col.publicId") } },
@@ -2024,11 +2148,44 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           );
         }
       };
-      for (const task of group.tasks) {
-        const hasVisibleParent =
-          task.parentTaskId !== null && groupTaskIds.has(task.parentTaskId);
-        if (hasVisibleParent) continue;
-        appendTaskSubtree(task, false);
+      const subGroups = subGroupTasksForView(
+        group.tasks,
+        project,
+        layout,
+        i18n,
+        opts.asOfDate || opts.filters?.asOfDate,
+        opts.workspaceTimezone,
+      );
+      if (subGroups) {
+        for (const sub of subGroups) {
+          tbody.appendChild(
+            el(
+              "tr",
+              {
+                cls: "prood-subgroup-row",
+                attrs: { "data-list-subgroup": `${group.key}:${sub.key}` },
+              },
+              el("td", {
+                attrs: { colspan: colSpan },
+                text: `${sub.label} (${formatTaskCount(sub.tasks.length)})`,
+              }),
+            ),
+          );
+          const subTaskIds = new Set(sub.tasks.map((item) => item.id));
+          for (const task of sub.tasks) {
+            const hasVisibleParentInSub =
+              task.parentTaskId !== null && subTaskIds.has(task.parentTaskId);
+            if (hasVisibleParentInSub) continue;
+            appendTaskSubtree(task, false);
+          }
+        }
+      } else {
+        for (const task of group.tasks) {
+          const hasVisibleParent =
+            task.parentTaskId !== null && groupTaskIds.has(task.parentTaskId);
+          if (hasVisibleParent) continue;
+          appendTaskSubtree(task, false);
+        }
       }
 
       if (canWrite && !sectionsBlocked && showSectionChrome && layout.groupBy === "section") {

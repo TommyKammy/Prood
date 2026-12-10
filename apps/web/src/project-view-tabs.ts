@@ -153,6 +153,67 @@ export function taskFiltersToViewTabFilters(
 
 export type BuiltinProjectTabView = ProjectViewKind | "automation" | "dev-flow";
 
+export const PROJECT_VIEW_TAB_ICONS = [
+  "",
+  "list",
+  "board",
+  "calendar",
+  "timeline",
+  "star",
+  "flag",
+  "bug",
+  "rocket",
+  "target",
+  "folder",
+  "filter",
+  "clock",
+] as const;
+
+const VIEW_TAB_ICON_PATHS: Record<string, string> = {
+  list: "M3 4h10M3 8h10M3 12h10",
+  board: "M3 3h3v10H3zM7 3h3v7H7zM11 3h2v8h-2z",
+  calendar: "M3 4h10v9H3zM5 2v2M11 2v2M3 7h10",
+  timeline: "M2 5h6M6 8h7M4 11h6",
+  star: "M8 2.2l1.8 3.6 4 .6-2.9 2.8.7 4-3.6-1.9-3.6 1.9.7-4L2.2 6.4l4-.6z",
+  flag: "M4 2.5v11M4 3h7l-1.5 2.5L11 8H4",
+  bug: "M5 6h6v5a3 3 0 0 1-6 0zM6.5 4h3M2.5 7h2.5M11 7h2.5M3 10.5h2M11 10.5h2",
+  rocket: "M8 2.5c2.2 1.2 3.5 3.6 3.5 6.5l-3.5 2.5-3.5-2.5c0-2.9 1.3-5.3 3.5-6.5zM8 6.5v1",
+  target: "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM8 5.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4z",
+  folder: "M2.5 4h4l1.2 1.5h5.8V12.5h-11z",
+  filter: "M2.5 3.5h11l-4 4.8v4.2l-3-1.5V8.3z",
+  clock: "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM8 5v3l2.2 1.4",
+};
+
+function renderTabIconBadge(iconId: string | null | undefined): HTMLElement | null {
+  if (!iconId) return null;
+  const badge = el("span", {
+    cls: "prood-view-tab-icon",
+    attrs: {
+      "data-view-tab-icon": iconId,
+      "aria-hidden": "true",
+    },
+  });
+  const pathD = VIEW_TAB_ICON_PATHS[iconId];
+  if (pathD && typeof document !== "undefined") {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", "14");
+    svg.setAttribute("height", "14");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.5");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", pathD);
+    svg.appendChild(path);
+    badge.appendChild(svg);
+  }
+  return badge;
+}
+
 export interface ProjectViewTabsOptions {
   i18n: I18nInstance;
   tabs: ProjectViewTabDto[];
@@ -164,22 +225,26 @@ export interface ProjectViewTabsOptions {
   formOpen: boolean;
   nameDraft: string;
   kindDraft: ProjectViewKind;
+  iconDraft?: string;
   saveFilters: boolean;
   makeDefault: boolean;
   renamingTabId: ProjectViewTabId | null;
   renameDraft: string;
+  renameIconDraft?: string;
   submitting: boolean;
   onSelectBuiltin: (kind: BuiltinProjectTabView) => void;
   onSelectTab: (tab: ProjectViewTabDto) => void;
   onToggleForm: () => void;
   onNameChange: (name: string) => void;
   onKindChange: (kind: ProjectViewKind) => void;
+  onIconChange?: (icon: string) => void;
   onSaveFiltersChange: (checked: boolean) => void;
   onMakeDefaultChange: (checked: boolean) => void;
   onSubmit: () => void;
   onCancelForm: () => void;
   onStartRename: (tab: ProjectViewTabDto) => void;
   onRenameDraftChange: (name: string) => void;
+  onRenameIconChange?: (icon: string) => void;
   onRenameSubmit: (tab: ProjectViewTabDto) => void;
   onCancelRename: () => void;
   onMove: (tab: ProjectViewTabDto, direction: -1 | 1) => void;
@@ -192,18 +257,23 @@ function tabButton(
   active: boolean,
   attrs: Record<string, string | boolean>,
   onClick: () => void,
+  iconId?: string | null,
 ): HTMLButtonElement {
-  return el("button", {
-    type: "button",
-    cls: active ? "prood-view-tab is-active" : "prood-view-tab",
-    attrs: {
-      role: "tab",
-      "aria-selected": String(active),
-      ...attrs,
+  return el(
+    "button",
+    {
+      type: "button",
+      cls: active ? "prood-view-tab is-active" : "prood-view-tab",
+      attrs: {
+        role: "tab",
+        "aria-selected": String(active),
+        ...attrs,
+      },
+      on: { click: onClick },
     },
-    text: label,
-    on: { click: onClick },
-  });
+    renderTabIconBadge(iconId),
+    label,
+  );
 }
 
 /**
@@ -271,6 +341,7 @@ export function renderProjectViewTabs(
           ...(isActive ? { "data-active-custom-tab": tab.id } : {}),
         },
         () => opts.onSelectTab(tab),
+        tab.icon,
       ),
     );
     if (tab.isDefault) {
@@ -378,6 +449,46 @@ export function renderProjectViewTabs(
           },
         },
       });
+      const currentRenameIcon = opts.renameIconDraft ?? tab.icon ?? "";
+      const renameIconSelect = opts.onRenameIconChange
+        ? el(
+            "select",
+            {
+              cls: "prood-select prood-select-compact",
+              attrs: {
+                "data-rename-view-tab-icon": tab.id,
+                "aria-label": t("viewTabs.iconLabel"),
+              },
+              on: {
+                change: (event) =>
+                  opts.onRenameIconChange?.(
+                    (event.currentTarget as HTMLSelectElement).value,
+                  ),
+              },
+            },
+            ...PROJECT_VIEW_TAB_ICONS.map((iconId) =>
+              el("option", {
+                val: iconId,
+                selected: currentRenameIcon === iconId,
+                text: t(
+                  iconId === ""
+                    ? "viewTabs.icon.none"
+                    : (`viewTabs.icon.${iconId}` as const),
+                ),
+              }),
+            ),
+            currentRenameIcon !== "" &&
+              !PROJECT_VIEW_TAB_ICONS.includes(
+                currentRenameIcon as (typeof PROJECT_VIEW_TAB_ICONS)[number],
+              )
+              ? el("option", {
+                  val: currentRenameIcon,
+                  selected: true,
+                  text: currentRenameIcon,
+                })
+              : null,
+          )
+        : null;
       wrapper.appendChild(
         el(
           "form",
@@ -392,6 +503,7 @@ export function renderProjectViewTabs(
             },
           },
           renameInput,
+          renameIconSelect,
           renameSaveButton,
           el("button", {
             type: "button",
@@ -489,6 +601,34 @@ export function renderProjectViewTabs(
           change: () => opts.onMakeDefaultChange(defaultCheck.checked),
         },
       });
+      const currentIconDraft = opts.iconDraft ?? "";
+      const iconSelect = opts.onIconChange
+        ? el(
+            "select",
+            {
+              id: "prood-view-tab-icon",
+              cls: "prood-select",
+              attrs: { "data-view-tab-icon-select": true },
+              on: {
+                change: (event) =>
+                  opts.onIconChange?.(
+                    (event.currentTarget as HTMLSelectElement).value,
+                  ),
+              },
+            },
+            ...PROJECT_VIEW_TAB_ICONS.map((iconId) =>
+              el("option", {
+                val: iconId,
+                selected: currentIconDraft === iconId,
+                text: t(
+                  iconId === ""
+                    ? "viewTabs.icon.none"
+                    : (`viewTabs.icon.${iconId}` as const),
+                ),
+              }),
+            ),
+          )
+        : null;
       bar.appendChild(
         el(
           "form",
@@ -515,6 +655,14 @@ export function renderProjectViewTabs(
             el("span", { cls: "prood-label", text: t("viewTabs.kindLabel") }),
             kindSelect,
           ),
+          iconSelect
+            ? el(
+                "label",
+                { cls: "prood-field" },
+                el("span", { cls: "prood-label", text: t("viewTabs.iconLabel") }),
+                iconSelect,
+              )
+            : null,
           el(
             "label",
             { cls: "prood-checkbox-row" },
