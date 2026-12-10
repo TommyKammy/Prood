@@ -52,9 +52,18 @@ afterEach(async () => {
   }
 });
 
-describe(`Draflow P1 + H2-P1 host conformance (H1b + H2-P1: 80 cases, zero skipped) (${targetDb})`, () => {
-  it("runs all 80 kit 0.5.0 cases with zero skipped", () => {
-    expect(conformanceCases.length).toBe(80);
+describe(`Draflow P1 + H2-P1 host conformance (H1b + H2-P1 + C1: 84 cases, zero skipped) (${targetDb})`, () => {
+  it("runs all 84 kit 0.6.0 cases with zero skipped", () => {
+    expect(conformanceCases.length).toBe(84);
+    const ids = new Set(conformanceCases.map((c) => c.id));
+    for (const newId of [
+      "business.purpose",
+      "business.race-same-row",
+      "change-set.race",
+      "rule-publication.editor",
+    ]) {
+      expect(ids.has(newId)).toBe(true);
+    }
   });
 
   for (const check of conformanceCases) {

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -92,7 +93,14 @@ export async function openProodConformanceHost(
     };
   }
 
+  interface ApplyPauseHandle {
+    notifyReached(): void;
+    waitRelease: Promise<void>;
+    release(): void;
+  }
+
   let armedFault: FaultBoundary | undefined;
+  let pendingApplyPause: ApplyPauseHandle | undefined;
   const faultHooks: WorkflowApprovalFaultHooks = {
     beforeCommit() {
       if (armedFault === "beforeCommit") {
@@ -111,6 +119,15 @@ export async function openProodConformanceHost(
         armedFault = undefined;
         throw new Error("Injected fault during receipt lookup");
       }
+    },
+    async beforeApplyWrite() {
+      const pause = pendingApplyPause;
+      if (!pause) {
+        return;
+      }
+      pendingApplyPause = undefined;
+      pause.notifyReached();
+      await pause.waitRelease;
     },
   };
 
@@ -753,6 +770,37 @@ export async function openProodConformanceHost(
       },
     },
 
+    races: {
+      pauseApply() {
+        pendingApplyPause?.release();
+        const runInCallerContext = AsyncLocalStorage.snapshot();
+        let resolveReached!: () => void;
+        const reached = new Promise<void>((resolve) => {
+          resolveReached = resolve;
+        });
+        let resolveRelease!: () => void;
+        let released = false;
+        const waitRelease = new Promise<void>((resolve) => {
+          resolveRelease = resolve;
+        });
+        const release = () => {
+          if (released) return;
+          released = true;
+          resolveRelease();
+        };
+        pendingApplyPause = {
+          notifyReached: () => {
+            runInCallerContext(() => {
+              resolveReached();
+            });
+          },
+          waitRelease,
+          release,
+        };
+        return { reached, release };
+      },
+    },
+
     rulePublication: {
       async prepare(scene: Scene) {
         const publisher = idGenerator.next("usr");
@@ -774,6 +822,28 @@ export async function openProodConformanceHost(
           });
         });
         return { publisher };
+      },
+
+      async prepareEditor(scene: Scene) {
+        const editor = idGenerator.next("usr");
+        const nowIso = clock.now().toISOString();
+        await db.uow.run(async (repos) => {
+          await repos.users.create({
+            id: editor,
+            email: `editor.${editor}@example.com`,
+            displayName: "Rule Editor",
+            createdAt: nowIso,
+            isInstanceAdmin: false,
+          });
+          await repos.memberships.create({
+            id: idGenerator.next("mbr"),
+            workspaceId: scene.tenantId as WorkspaceId,
+            userId: editor,
+            role: "member",
+            createdAt: nowIso,
+          });
+        });
+        return { editor };
       },
 
       async publish(input) {
@@ -840,6 +910,8 @@ export async function openProodConformanceHost(
       : {}),
 
     async close(): Promise<void> {
+      pendingApplyPause?.release();
+      pendingApplyPause = undefined;
       await worker.stop();
       await cleanupDb();
     },
