@@ -81,6 +81,7 @@ export interface ListViewLocalState {
   editingTitleTaskId: TaskPublicId | null;
   editingStatusTaskId: TaskPublicId | null;
   editingAssigneeTaskId: TaskPublicId | null;
+  editingStartTaskId: TaskPublicId | null;
   editingDueTaskId: TaskPublicId | null;
   editingProgressTaskId: TaskPublicId | null;
   addingSubtaskFor: TaskPublicId | null;
@@ -167,6 +168,7 @@ export function getListState(
       editingTitleTaskId: null,
       editingStatusTaskId: null,
       editingAssigneeTaskId: null,
+      editingStartTaskId: null,
       editingDueTaskId: null,
       editingProgressTaskId: null,
       addingSubtaskFor: null,
@@ -225,6 +227,7 @@ export function getListState(
     activeListState.editingTitleTaskId = null;
     activeListState.editingStatusTaskId = null;
     activeListState.editingAssigneeTaskId = null;
+    activeListState.editingStartTaskId = null;
     activeListState.editingDueTaskId = null;
     activeListState.editingProgressTaskId = null;
     activeListState.addingSubtaskFor = null;
@@ -252,6 +255,7 @@ export function clearEditModes(state: ListViewLocalState): void {
   state.editingTitleTaskId = null;
   state.editingStatusTaskId = null;
   state.editingAssigneeTaskId = null;
+  state.editingStartTaskId = null;
   state.editingDueTaskId = null;
   state.editingProgressTaskId = null;
 }
@@ -402,6 +406,54 @@ export function appendAssigneeOptions(
           .map((token) => {
             if (token === "me") return t("filter.assigneeMe");
             if (token === "unassigned") return t("filter.assigneeUnassigned");
+            const member = members.find((item) => item.userId === token);
+            return member ? `${member.displayName} (${member.email})` : token;
+          })
+          .join(", ")
+      : selected;
+    options.push(el("option", { val: selected, text: label, selected: true }));
+  }
+  select.replaceChildren(...options);
+  select.value = selected;
+}
+
+export function appendCreatedByOptions(
+  select: HTMLSelectElement,
+  members: ProjectMemberDto[],
+  selected: string,
+  t: I18nInstance["t"],
+): void {
+  const options: HTMLOptionElement[] = [
+    el("option", {
+      val: "",
+      text: t("filter.createdByAll"),
+      selected: selected === "",
+    }),
+    el("option", {
+      val: "me",
+      text: t("filter.assigneeMe"),
+      selected: selected === "me",
+    }),
+  ];
+  for (const member of members) {
+    options.push(
+      el("option", {
+        val: member.userId,
+        text: `${member.displayName} (${member.email})`,
+        selected: selected === member.userId,
+      }),
+    );
+  }
+  if (
+    selected !== "" &&
+    selected !== "me" &&
+    !members.some((member) => member.userId === selected)
+  ) {
+    const label = selected.includes(",")
+      ? selected
+          .split(",")
+          .map((token) => {
+            if (token === "me") return t("filter.assigneeMe");
             const member = members.find((item) => item.userId === token);
             return member ? `${member.displayName} (${member.email})` : token;
           })

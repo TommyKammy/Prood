@@ -9,17 +9,33 @@ import type {
   ProjectViewGroupBy,
   ProjectViewSortBy,
   ProjectViewSortDir,
+  ProjectViewSubGroupBy,
   SectionId,
   StatusId,
   TaskPublicId,
 } from "@prood/domain";
 import type { I18nInstance } from "../i18n/messages.js";
 
+export const DEFAULT_LIST_DATA_COLUMNS = [
+  "section",
+  "status",
+  "assignee",
+  "startOn",
+  "dueOn",
+  "progress",
+] as const;
+
+export type ListDataColumnId = (typeof DEFAULT_LIST_DATA_COLUMNS)[number];
+
+const LIST_DATA_COLUMN_SET = new Set<string>(DEFAULT_LIST_DATA_COLUMNS);
+
 export interface NormalizedViewLayout {
   groupBy: ProjectViewGroupBy;
+  subGroupBy: ProjectViewSubGroupBy;
   sortBy: ProjectViewSortBy;
   sortDir: ProjectViewSortDir;
   hiddenColumns: ProjectViewColumnId[];
+  columnOrder: ProjectViewColumnId[];
   subtasksExpanded: boolean;
   showEmptyGroups: boolean;
 }
@@ -39,12 +55,42 @@ export function normalizeViewLayout(
 ): NormalizedViewLayout {
   return {
     groupBy: layout?.groupBy ?? defaultGroupBy,
+    subGroupBy: layout?.subGroupBy ?? "none",
     sortBy: layout?.sortBy ?? "manual",
     sortDir: layout?.sortDir ?? "asc",
     hiddenColumns: layout?.hiddenColumns ? [...layout.hiddenColumns] : [],
+    columnOrder: layout?.columnOrder ? [...layout.columnOrder] : [],
     subtasksExpanded: layout?.subtasksExpanded !== false,
     showEmptyGroups: layout?.showEmptyGroups !== false,
   };
+}
+
+/**
+ * Resolves the display order of configurable List data columns from `columnOrder`,
+ * appending any default columns not yet present cleanly.
+ */
+export function resolveOrderedListColumns(
+  columnOrder?: readonly ProjectViewColumnId[],
+  visibility?: Readonly<Partial<Record<ListDataColumnId, boolean>>>,
+): ListDataColumnId[] {
+  const ordered: ListDataColumnId[] = [];
+  const seen = new Set<string>();
+  for (const entry of columnOrder ?? []) {
+    if (LIST_DATA_COLUMN_SET.has(entry) && !seen.has(entry)) {
+      seen.add(entry);
+      ordered.push(entry as ListDataColumnId);
+    }
+  }
+  for (const col of DEFAULT_LIST_DATA_COLUMNS) {
+    if (!seen.has(col)) {
+      seen.add(col);
+      ordered.push(col);
+    }
+  }
+  if (!visibility) {
+    return ordered;
+  }
+  return ordered.filter((col) => visibility[col] !== false);
 }
 
 function compareManual(a: TaskDto, b: TaskDto): number {
@@ -307,6 +353,49 @@ export function groupTasksForView(
   return layout.showEmptyGroups
     ? groups
     : groups.filter((g) => g.tasks.length > 0);
+}
+
+/**
+ * Partitions a single group's tasks into secondary sub-groups for List and Board
+ * (`status`, `assignee`, `due`), returning `null` when sub-grouping is disabled
+ * or matches the primary axis.
+ */
+export function subGroupTasksForView(
+  tasks: readonly TaskDto[],
+  project: ProjectDto,
+  layout: Pick<
+    NormalizedViewLayout,
+    "groupBy" | "subGroupBy" | "sortBy" | "sortDir"
+  >,
+  i18n: I18nInstance,
+  asOfDate?: string,
+  workspaceTimezone?: string | null,
+): TaskViewGroup[] | null {
+  if (
+    layout.subGroupBy === "none" ||
+    layout.groupBy === "none" ||
+    layout.subGroupBy === layout.groupBy
+  ) {
+    return null;
+  }
+  return groupTasksForView(
+    tasks,
+    project,
+    [],
+    {
+      groupBy: layout.subGroupBy,
+      subGroupBy: "none",
+      sortBy: layout.sortBy,
+      sortDir: layout.sortDir,
+      hiddenColumns: [],
+      columnOrder: [],
+      subtasksExpanded: true,
+      showEmptyGroups: false,
+    },
+    i18n,
+    asOfDate,
+    workspaceTimezone,
+  );
 }
 
 /**

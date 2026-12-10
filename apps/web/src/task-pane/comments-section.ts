@@ -1,9 +1,16 @@
-import type { TaskCommentId } from "@prood/domain";
+import type { ProjectMemberDto } from "@prood/contracts";
+import type { ProjectId, TaskCommentId } from "@prood/domain";
 import { el } from "../dom.js";
 import type { MessageKey } from "../i18n/messages.js";
 import { isImeComposing } from "../ime.js";
-import { deleteTaskComment, updateTaskComment } from "../task-api.js";
+import {
+  deleteTaskComment,
+  loadProjectMembersCached,
+  peekProjectMembersCached,
+  updateTaskComment,
+} from "../task-api.js";
 import { getTheme } from "../theme.js";
+import { MentionPopoverController } from "./mention-popover.js";
 import type { TaskPaneSectionHost, TaskTimelineHandle } from "./types.js";
 
 async function loadTaskTimelineFeature() {
@@ -26,12 +33,29 @@ export class TaskPaneCommentsSection {
   private taskTimelineLoadError = "";
   private taskTimelineDraftPresent = false;
   private themeObserver: MutationObserver | null = null;
+  private mentionMembers: ProjectMemberDto[] = [];
+  private mentionMembersProjectId: ProjectId | null = null;
+  private mentionLoadGeneration = 0;
+  private composerMention: MentionPopoverController | null = null;
+  private composerTextarea: HTMLTextAreaElement | null = null;
+  private composerShadowObserver: MutationObserver | null = null;
+  private editMention: MentionPopoverController | null = null;
 
   constructor(private readonly host: TaskPaneSectionHost) {}
 
   destroy(): void {
+    this.mentionLoadGeneration += 1;
     this.themeObserver?.disconnect();
     this.themeObserver = null;
+    this.composerShadowObserver?.disconnect();
+    this.composerShadowObserver = null;
+    this.composerMention?.destroy();
+    this.composerMention = null;
+    this.composerTextarea = null;
+    this.editMention?.destroy();
+    this.editMention = null;
+    this.mentionMembers = [];
+    this.mentionMembersProjectId = null;
     this.taskTimeline?.destroy();
     this.taskTimeline = null;
   }
@@ -48,13 +72,75 @@ export class TaskPaneCommentsSection {
   }
 
   syncAuthContext(): void {
-    this.taskTimeline?.setAuthContext({
-      readonly: !this.host.canWrite() || this.host.isDeleted(),
-    });
+    const readonly = !this.host.canWrite() || this.host.isDeleted();
+    this.taskTimeline?.setAuthContext({ readonly });
+    if (readonly) {
+      this.closeMentionsAndClearMembers();
+    } else {
+      void this.ensureMentionMembersLoaded();
+      this.composerMention?.refresh();
+      this.editMention?.refresh();
+    }
   }
 
   setReadonly(readonly: boolean): void {
     this.taskTimeline?.setReadonly(readonly);
+    if (readonly) {
+      this.closeMentionsAndClearMembers();
+    } else {
+      void this.ensureMentionMembersLoaded();
+      this.composerMention?.refresh();
+      this.editMention?.refresh();
+    }
+  }
+
+  private closeMentionsAndClearMembers(): void {
+    this.mentionLoadGeneration += 1;
+    this.mentionMembers = [];
+    this.mentionMembersProjectId = null;
+    this.composerMention?.close();
+    this.editMention?.destroy();
+    this.editMention = null;
+  }
+
+  private async ensureMentionMembersLoaded(): Promise<void> {
+    if (
+      this.host.isDestroyed() ||
+      this.host.isDeleted() ||
+      !this.host.canWrite()
+    ) {
+      return;
+    }
+    const projectId = this.host.getProject().id;
+    const cached = peekProjectMembersCached(projectId);
+    if (cached) {
+      this.mentionMembersProjectId = projectId;
+      this.mentionMembers = cached.members;
+      this.composerMention?.refresh();
+      this.editMention?.refresh();
+      if (cached.fresh) {
+        return;
+      }
+    }
+    const gen = ++this.mentionLoadGeneration;
+    try {
+      const members = await loadProjectMembersCached(projectId);
+      if (
+        this.host.isDestroyed() ||
+        this.host.isDeleted() ||
+        !this.host.canWrite() ||
+        this.mentionLoadGeneration !== gen ||
+        this.host.getProject().id !== projectId
+      ) {
+        return;
+      }
+      this.mentionMembersProjectId = projectId;
+      this.mentionMembers = members;
+      this.composerMention?.refresh();
+      this.editMention?.refresh();
+    } catch {
+      // Non-fatal: mention autocomplete simply has no cached members on transient error.
+    }
   }
 
   async mount(): Promise<void> {
@@ -157,6 +243,8 @@ export class TaskPaneCommentsSection {
       if (this.taskTimeline.element.parentNode !== slot) {
         slot.replaceChildren(this.taskTimeline.element);
       }
+      this.ensureComposerMentionBound(slot);
+      void this.ensureMentionMembersLoaded();
       return;
     }
     if (this.taskTimelineLoadError) {
@@ -215,7 +303,62 @@ export class TaskPaneCommentsSection {
     confirmBtn?.focus();
   }
 
+  private ensureComposerMentionBound(slot: Element): void {
+    if (typeof document === "undefined" || !this.taskTimeline) return;
+    const commentsWrap =
+      slot.closest("[data-task-pane-comments]") ?? slot.parentElement;
+    if (!commentsWrap) return;
+    let mentionHost = commentsWrap.querySelector<HTMLElement>(
+      "[data-task-pane-mention-host]",
+    );
+    if (!mentionHost) {
+      mentionHost = el("div", {
+        cls: "prood-mention-host",
+        attrs: { "data-task-pane-mention-host": true },
+      });
+      slot.insertAdjacentElement("afterend", mentionHost);
+    }
+
+    const timelineKitEl = this.taskTimeline.element.querySelector(
+      "[data-task-pane-timeline-kit]",
+    );
+    const shadow = timelineKitEl?.shadowRoot ?? null;
+    const bindTextarea = () => {
+      if (this.host.isDestroyed() || !mentionHost || !shadow) return;
+      const ta = shadow.querySelector<HTMLTextAreaElement>(
+        "textarea.composer-text",
+      );
+      if (ta && ta !== this.composerTextarea) {
+        this.composerMention?.destroy();
+        this.composerTextarea = ta;
+        this.composerMention = new MentionPopoverController({
+          textarea: ta,
+          host: mentionHost,
+          t: this.host.t,
+          getMembers: () =>
+            this.mentionMembersProjectId === this.host.getProject().id
+              ? this.mentionMembers
+              : [],
+          isDisabled: () =>
+            this.host.isDestroyed() ||
+            this.host.isDeleted() ||
+            !this.host.canWrite(),
+        });
+      }
+    };
+    bindTextarea();
+    if (shadow && !this.composerShadowObserver && typeof MutationObserver !== "undefined") {
+      this.composerShadowObserver = new MutationObserver(() => bindTextarea());
+      this.composerShadowObserver.observe(shadow, {
+        childList: true,
+        subtree: true,
+      });
+    }
+  }
+
   clearActionPanels(): void {
+    this.editMention?.destroy();
+    this.editMention = null;
     this.editingCommentId = null;
     this.editingCommentVersion = null;
     this.editingCommentOriginalBody = "";
@@ -230,6 +373,8 @@ export class TaskPaneCommentsSection {
       "[data-task-pane-comment-actions-host]",
     );
     if (!hostEl) return;
+    this.editMention?.destroy();
+    this.editMention = null;
     const t = this.host.t;
     const canWrite = this.host.canWrite();
     const deleted = this.host.isDeleted();
@@ -288,47 +433,69 @@ export class TaskPaneCommentsSection {
         }
       });
       nodes.push(
-        el(
-          "div",
-          {
-            cls: "prood-task-timeline-action-panel",
-            attrs: {
-              role: "region",
-              "aria-label": t("taskPane.commentEditTitle"),
-              "data-task-pane-comment-edit-dialog": commentId,
-            },
-          },
-          el("p", {
-            cls: "prood-task-timeline-action-title",
-            text: t("taskPane.commentEditTitle"),
-          }),
-          editInput,
-          el(
+        (() => {
+          const editMentionHost = el("div", {
+            cls: "prood-mention-host",
+            attrs: { "data-task-pane-edit-mention-host": commentId },
+          });
+          this.editMention = new MentionPopoverController({
+            textarea: editInput,
+            host: editMentionHost,
+            t: this.host.t,
+            getMembers: () =>
+              this.mentionMembersProjectId === this.host.getProject().id
+                ? this.mentionMembers
+                : [],
+            isDisabled: () =>
+              this.host.isDestroyed() ||
+              this.host.isDeleted() ||
+              !this.host.canWrite() ||
+              this.commentBusyId === commentId,
+          });
+          void this.ensureMentionMembersLoaded();
+          return el(
             "div",
-            { cls: "prood-workbench-row" },
-            el("button", {
-              type: "button",
-              cls: "prood-btn-primary prood-btn-compact",
-              text: t("taskPane.commentSave"),
-              disabled: busy,
-              attrs: { "data-task-pane-comment-save": commentId },
-              on: { click: () => void this.saveEdit(commentId) },
-            }),
-            el("button", {
-              type: "button",
-              cls: "prood-btn-secondary prood-btn-compact",
-              text: t("taskPane.commentCancel"),
-              disabled: busy,
-              attrs: { "data-task-pane-comment-cancel": commentId },
-              on: {
-                click: () => {
-                  this.clearActionPanels();
-                  this.renderActionsHost();
-                },
+            {
+              cls: "prood-task-timeline-action-panel",
+              attrs: {
+                role: "region",
+                "aria-label": t("taskPane.commentEditTitle"),
+                "data-task-pane-comment-edit-dialog": commentId,
               },
+            },
+            el("p", {
+              cls: "prood-task-timeline-action-title",
+              text: t("taskPane.commentEditTitle"),
             }),
-          ),
-        ),
+            editInput,
+            editMentionHost,
+            el(
+              "div",
+              { cls: "prood-workbench-row" },
+              el("button", {
+                type: "button",
+                cls: "prood-btn-primary prood-btn-compact",
+                text: t("taskPane.commentSave"),
+                disabled: busy,
+                attrs: { "data-task-pane-comment-save": commentId },
+                on: { click: () => void this.saveEdit(commentId) },
+              }),
+              el("button", {
+                type: "button",
+                cls: "prood-btn-secondary prood-btn-compact",
+                text: t("taskPane.commentCancel"),
+                disabled: busy,
+                attrs: { "data-task-pane-comment-cancel": commentId },
+                on: {
+                  click: () => {
+                    this.clearActionPanels();
+                    this.renderActionsHost();
+                  },
+                },
+              }),
+            ),
+          );
+        })(),
       );
     }
     if (this.deletingCommentId !== null && canWrite && !deleted) {

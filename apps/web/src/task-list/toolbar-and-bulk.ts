@@ -7,9 +7,11 @@ import type {
 } from "@prood/contracts";
 import {
   MAX_BULK_TASK_IDS,
+  PROJECT_VIEW_SUB_GROUP_BY_VALUES,
   type ProjectViewColumnId,
   type ProjectViewGroupBy,
   type ProjectViewSortBy,
+  type ProjectViewSubGroupBy,
   type SectionId,
   type StatusId,
   type TaskPublicId,
@@ -35,6 +37,7 @@ import {
   type RunListMutation,
   type TaskListViewOptions,
 } from "./state.js";
+import { resolveOrderedListColumns } from "../workspace/task-view-model.js";
 
 /** Renders the List toolbar (`groupBy`, `sortBy`, subtasks expand/collapse, Columns, CSV, `?`) and binds popover dismiss. */
 export function buildListToolbar(params: {
@@ -167,6 +170,9 @@ export function buildListToolbar(params: {
     );
   }
 
+  const activeSubGroupBy: ProjectViewSubGroupBy = layout.subGroupBy ?? "none";
+  const activeShowEmptyGroups = layout.showEmptyGroups !== false;
+
   const groupSelect = el(
     "select",
     {
@@ -176,8 +182,15 @@ export function buildListToolbar(params: {
         "aria-label": t("list.groupByLabel"),
       },
       on: {
-        change: () =>
-          emitLayout({ groupBy: groupSelect.value as ProjectViewGroupBy }),
+        change: () => {
+          const nextGroup = groupSelect.value as ProjectViewGroupBy;
+          const resetSub =
+            nextGroup === "none" || nextGroup === activeSubGroupBy;
+          emitLayout({
+            groupBy: nextGroup,
+            ...(resetSub ? { subGroupBy: "none" } : {}),
+          });
+        },
       },
     },
     ...(["section", "status", "assignee", "due", "none"] as ProjectViewGroupBy[]).map(
@@ -189,6 +202,42 @@ export function buildListToolbar(params: {
         }),
     ),
   );
+
+  const subGroupSelect = el(
+    "select",
+    {
+      cls: "prood-select prood-select-compact",
+      disabled: layout.groupBy === "none",
+      attrs: {
+        "data-list-subgroup-by": true,
+        "aria-label": t("list.subGroupByLabel"),
+      },
+      on: {
+        change: () =>
+          emitLayout({
+            subGroupBy: subGroupSelect.value as ProjectViewSubGroupBy,
+          }),
+      },
+    },
+    ...PROJECT_VIEW_SUB_GROUP_BY_VALUES.map((axis) =>
+      el("option", {
+        val: axis,
+        disabled: axis !== "none" && axis === layout.groupBy,
+        selected: activeSubGroupBy === axis,
+        text: t(`list.subGroupBy.${axis}`),
+      }),
+    ),
+  );
+
+  const showEmptyGroupsCheckbox = el("input", {
+    type: "checkbox",
+    checked: activeShowEmptyGroups,
+    attrs: { "data-list-show-empty-groups": true },
+    on: {
+      change: () =>
+        emitLayout({ showEmptyGroups: showEmptyGroupsCheckbox.checked }),
+    },
+  });
 
   const sortSelect = el(
     "select",
@@ -229,16 +278,26 @@ export function buildListToolbar(params: {
     cls: "prood-columns-popover",
     attrs: { "data-list-columns-menu": true, hidden: !state.columnsMenuOpen },
   });
-  const toggleableColumns = [
-    "status",
-    "section",
-    "assignee",
-    "startOn",
-    "dueOn",
-    "progress",
-  ] as const;
-  for (const colId of toggleableColumns) {
+  toggleColumnsMenu.appendChild(
+    el("p", {
+      cls: "prood-column-config-heading",
+      text: t("list.columnsOrderHeading"),
+    }),
+  );
+  const toggleableColumns = resolveOrderedListColumns(layout.columnOrder);
+  const moveColumn = (index: number, delta: -1 | 1) => {
+    const nextIndex = index + delta;
+    if (nextIndex < 0 || nextIndex >= toggleableColumns.length) return;
+    const nextOrder = [...toggleableColumns];
+    [nextOrder[index], nextOrder[nextIndex]] = [
+      nextOrder[nextIndex]!,
+      nextOrder[index]!,
+    ];
+    emitLayout({ columnOrder: nextOrder });
+  };
+  toggleableColumns.forEach((colId, index) => {
     const visible = !hiddenColumns.has(colId);
+    const colLabel = t(`list.col.${colId}`);
     const checkbox = el("input", {
       type: "checkbox",
       checked: visible,
@@ -254,13 +313,45 @@ export function buildListToolbar(params: {
     });
     toggleColumnsMenu.appendChild(
       el(
-        "label",
-        { cls: "prood-checkbox-row" },
-        checkbox,
-        el("span", { text: t(`list.col.${colId}`) }),
+        "div",
+        { cls: "prood-column-config-row", attrs: { "data-list-column-row": colId } },
+        el(
+          "label",
+          { cls: "prood-checkbox-row" },
+          checkbox,
+          el("span", { text: colLabel }),
+        ),
+        el(
+          "span",
+          { cls: "prood-column-order-btns" },
+          el("button", {
+            type: "button",
+            cls: "prood-icon-btn",
+            disabled: index === 0,
+            attrs: {
+              "data-list-column-move-up": colId,
+              "aria-label": `${t("list.columnMoveUp")}: ${colLabel}`,
+              title: t("list.columnMoveUp"),
+            },
+            text: "↑",
+            on: { click: () => moveColumn(index, -1) },
+          }),
+          el("button", {
+            type: "button",
+            cls: "prood-icon-btn",
+            disabled: index === toggleableColumns.length - 1,
+            attrs: {
+              "data-list-column-move-down": colId,
+              "aria-label": `${t("list.columnMoveDown")}: ${colLabel}`,
+              title: t("list.columnMoveDown"),
+            },
+            text: "↓",
+            on: { click: () => moveColumn(index, 1) },
+          }),
+        ),
       ),
     );
-  }
+  });
 
   const columnsToggleBtn = el("button", {
     type: "button",
@@ -343,6 +434,18 @@ export function buildListToolbar(params: {
       { cls: "prood-toolbar-item" },
       el("span", { cls: "prood-label", text: t("list.groupByLabel") }),
       groupSelect,
+    ),
+    el(
+      "label",
+      { cls: "prood-toolbar-item" },
+      el("span", { cls: "prood-label", text: t("list.subGroupByLabel") }),
+      subGroupSelect,
+    ),
+    el(
+      "label",
+      { cls: "prood-checkbox-row prood-toolbar-item" },
+      showEmptyGroupsCheckbox,
+      el("span", { text: t("list.showEmptyGroups") }),
     ),
     el(
       "label",

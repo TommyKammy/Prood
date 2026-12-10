@@ -332,11 +332,13 @@ export class ShellWorkspaceRuntime {
   private viewTabFormOpen = false;
   private viewTabNameDraft = "";
   private viewTabKindDraft: ProjectViewKind = "list";
+  private viewTabIconDraft = "";
   private viewTabSaveFilters = true;
   private viewTabMakeDefault = false;
   private viewTabSubmitting = false;
   private renamingViewTabId: ProjectViewTabId | null = null;
   private renameViewTabDraft = "";
+  private renameViewTabIconDraft = "";
   private routeExplicitView = false;
   private allowDefaultViewTab = false;
   private defaultAppliedForProject: ProjectId | null = null;
@@ -1221,6 +1223,8 @@ export class ShellWorkspaceRuntime {
               i18n: this.host.i18n,
               loadError: this.taskLoadError,
               createError: this.taskCreateError,
+              asOfDate: this.taskFilters.asOfDate,
+              workspaceTimezone: this.workspaceSettings?.timezone ?? "UTC",
               selectedTaskId: this.activeTaskId,
               sections: this.sections,
               sectionsLoadError: this.sectionsLoadError,
@@ -1456,10 +1460,12 @@ export class ShellWorkspaceRuntime {
       formOpen: this.viewTabFormOpen,
       nameDraft: this.viewTabNameDraft,
       kindDraft: this.viewTabKindDraft,
+      iconDraft: this.viewTabIconDraft,
       saveFilters: this.viewTabSaveFilters,
       makeDefault: this.viewTabMakeDefault,
       renamingTabId: this.renamingViewTabId,
       renameDraft: this.renameViewTabDraft,
+      renameIconDraft: this.renameViewTabIconDraft,
       submitting: this.viewTabSubmitting,
       onSelectBuiltin: (kind) => this.selectBuiltinView(kind),
       onSelectTab: (tab) => this.selectCustomViewTab(tab),
@@ -1474,6 +1480,9 @@ export class ShellWorkspaceRuntime {
       onKindChange: (kind) => {
         this.viewTabKindDraft = kind;
       },
+      onIconChange: (icon) => {
+        this.viewTabIconDraft = icon;
+      },
       onSaveFiltersChange: (checked) => {
         this.viewTabSaveFilters = checked;
       },
@@ -1484,22 +1493,28 @@ export class ShellWorkspaceRuntime {
       onCancelForm: () => {
         this.viewTabFormOpen = false;
         this.viewTabNameDraft = "";
+        this.viewTabIconDraft = "";
         this.viewTabsError = "";
         this.render();
       },
       onStartRename: (tab) => {
         this.renamingViewTabId = tab.id;
         this.renameViewTabDraft = tab.name;
+        this.renameViewTabIconDraft = tab.icon ?? "";
         this.viewTabsError = "";
         this.render();
       },
       onRenameDraftChange: (name) => {
         this.renameViewTabDraft = name;
       },
+      onRenameIconChange: (icon) => {
+        this.renameViewTabIconDraft = icon;
+      },
       onRenameSubmit: (tab) => void this.submitRenameViewTab(tab),
       onCancelRename: () => {
         this.renamingViewTabId = null;
         this.renameViewTabDraft = "";
+        this.renameViewTabIconDraft = "";
         this.render();
       },
       onMove: (tab, direction) => void this.moveViewTab(tab, direction),
@@ -2767,9 +2782,11 @@ export class ShellWorkspaceRuntime {
     this.viewTabsError = "";
     this.viewTabFormOpen = false;
     this.viewTabNameDraft = "";
+    this.viewTabIconDraft = "";
     this.viewTabMakeDefault = false;
     this.renamingViewTabId = null;
     this.renameViewTabDraft = "";
+    this.renameViewTabIconDraft = "";
     this.sections = [];
     this.customFields = [];
     this.sectionsLoadedFor = null;
@@ -2835,8 +2852,10 @@ export class ShellWorkspaceRuntime {
     this.togglingFavorites.clear();
     this.viewTabFormOpen = false;
     this.viewTabNameDraft = "";
+    this.viewTabIconDraft = "";
     this.renamingViewTabId = null;
     this.renameViewTabDraft = "";
+    this.renameViewTabIconDraft = "";
     this.clearFeedback();
     this.liveNotice = "";
     this.creatingTask = false;
@@ -3657,9 +3676,11 @@ export class ShellWorkspaceRuntime {
       typeof crypto !== "undefined" && "randomUUID" in crypto
         ? crypto.randomUUID()
         : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const icon = this.viewTabIconDraft.trim();
     const res = await createProjectViewTab(projectId, {
       name,
       viewKind: this.viewTabKindDraft,
+      ...(icon ? { icon } : {}),
       ...(this.viewTabSaveFilters &&
       viewKindSupportsFilters(this.viewTabKindDraft)
         ? { filters: taskFiltersToViewTabFilters(this.taskFilters) }
@@ -3687,6 +3708,7 @@ export class ShellWorkspaceRuntime {
     }
     this.viewTabFormOpen = false;
     this.viewTabNameDraft = "";
+    this.viewTabIconDraft = "";
     this.viewTabMakeDefault = false;
     await this.reloadViewTabs(true);
   }
@@ -3696,12 +3718,17 @@ export class ShellWorkspaceRuntime {
     const projectId = this.activeProjectId;
     const name = this.renameViewTabDraft.trim();
     if (!workspaceId || !projectId || !name || this.viewTabSubmitting) return;
+    const nextIcon =
+      this.renameViewTabIconDraft.trim() === ""
+        ? null
+        : this.renameViewTabIconDraft.trim();
     const token = this.guard.begin("viewTabMutation", "authority");
     this.viewTabSubmitting = true;
     this.viewTabsError = "";
     this.render();
     const res = await updateProjectViewTab(projectId, tab.id, {
       name,
+      ...(nextIcon !== (tab.icon ?? null) ? { icon: nextIcon } : {}),
       expectedVersion: tab.version,
     });
     if (
@@ -3723,6 +3750,7 @@ export class ShellWorkspaceRuntime {
     }
     this.renamingViewTabId = null;
     this.renameViewTabDraft = "";
+    this.renameViewTabIconDraft = "";
     await this.reloadViewTabs(true);
   }
 
