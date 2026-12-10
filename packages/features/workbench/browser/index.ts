@@ -225,6 +225,13 @@ class WorkbenchController implements WorkbenchViewController {
     | null = null;
   private seq = 0;
   private destroyed = false;
+  private hasRendered = false;
+  private lastRenderState = {
+    busy: false,
+    loading: true,
+    error: "",
+    notice: "",
+  };
 
   private readonly refreshListener = (): void => {
     if (this.destroyed) return;
@@ -349,6 +356,7 @@ class WorkbenchController implements WorkbenchViewController {
     const mode = this.opts.mode;
     const workspaceId = this.opts.workspaceId;
     const seq = ++this.seq;
+    const prevDataJson = this.data ? JSON.stringify(this.data) : null;
     if (!silent) {
       this.loading = true;
       this.error = "";
@@ -369,6 +377,18 @@ class WorkbenchController implements WorkbenchViewController {
       this.error = "";
     } else {
       this.error = this.alertMessage(result);
+    }
+    if (
+      silent &&
+      this.hasRendered &&
+      result.ok &&
+      this.lastRenderState.busy === this.busy &&
+      this.lastRenderState.loading === this.loading &&
+      this.lastRenderState.error === this.error &&
+      this.lastRenderState.notice === this.notice &&
+      prevDataJson === JSON.stringify(result.data)
+    ) {
+      return;
     }
     this.render();
   }
@@ -391,8 +411,54 @@ class WorkbenchController implements WorkbenchViewController {
     }
   }
 
+  private captureFocusedSelector(): string | null {
+    if (typeof document === "undefined") return null;
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !this.element.contains(active)) {
+      return null;
+    }
+    const attrs = [
+      "data-approval-detail",
+      "data-change-set-detail",
+      "data-approval-review",
+      "data-approval-approve",
+      "data-approval-return",
+      "data-approval-reject",
+      "data-approval-card-heading",
+      "data-reassign-open",
+      "data-reassign-to",
+      "data-reassign-reason",
+      "data-reassign-submit",
+      "data-reassign-cancel",
+      "data-inbox-read",
+      "data-inbox-filter",
+      "data-inbox-mark-all",
+      "data-workbench-refresh",
+      "data-workbench-notice",
+      "data-workbench-error",
+      "data-workbench-task",
+      "data-workbench-project",
+      "data-workbench-inbox-link",
+      "data-trash-restore",
+      "data-trash-purge",
+    ];
+    for (const attr of attrs) {
+      const val = active.getAttribute(attr);
+      if (val !== null) {
+        if (val === "") {
+          return `[${attr}]`;
+        }
+        const escaped = val.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+        return `[${attr}="${escaped}"]`;
+      }
+    }
+    return null;
+  }
+
   private render(): void {
     if (typeof document === "undefined") return;
+    const preservedFocusSelector =
+      this.pendingFocus === null ? this.captureFocusedSelector() : null;
     this.applyRootAttributes();
     const nodes: Array<Node | null> = [];
     const title = this.opts.t(MODE_TITLE_KEYS[this.opts.mode]);
@@ -448,8 +514,23 @@ class WorkbenchController implements WorkbenchViewController {
         }),
       );
     }
+    this.hasRendered = true;
+    this.lastRenderState = {
+      busy: this.busy,
+      loading: this.loading,
+      error: this.error,
+      notice: this.notice,
+    };
     this.element.replaceChildren(...nodes.filter((node): node is Node => node !== null));
-    this.applyPendingFocus();
+    if (this.pendingFocus !== null) {
+      this.applyPendingFocus();
+    } else if (preservedFocusSelector !== null) {
+      const target =
+        this.element.querySelector<HTMLElement>(preservedFocusSelector);
+      if (target && !(target instanceof HTMLButtonElement && target.disabled)) {
+        target.focus({ preventScroll: true });
+      }
+    }
   }
 
   private applyPendingFocus(): void {
@@ -1731,12 +1812,16 @@ class WorkbenchController implements WorkbenchViewController {
     };
     this.render();
     await this.load(true);
-    if (!this.destroyed) {
+    if (
+      !this.destroyed &&
+      (typeof document === "undefined" ||
+        !this.element.contains(document.activeElement))
+    ) {
       this.pendingFocus = {
         kind: "selector",
         selector: "[data-workbench-notice]",
       };
-      this.render();
+      this.applyPendingFocus();
     }
   }
 
@@ -1827,9 +1912,13 @@ class WorkbenchController implements WorkbenchViewController {
     this.pendingFocus = { kind: "approval-index", index: prevIndex };
     this.render();
     await this.load(true);
-    if (!this.destroyed) {
+    if (
+      !this.destroyed &&
+      (typeof document === "undefined" ||
+        !this.element.contains(document.activeElement))
+    ) {
       this.pendingFocus = { kind: "approval-index", index: prevIndex };
-      this.render();
+      this.applyPendingFocus();
     }
   }
 

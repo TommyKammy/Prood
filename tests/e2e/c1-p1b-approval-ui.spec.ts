@@ -59,15 +59,11 @@ async function tabUntilFocused(
   target: Locator,
   maxTabs = 80,
 ): Promise<void> {
-  const handle = await target.elementHandle();
-  if (!handle) {
-    throw new Error("Target element handle not found for keyboard Tab loop");
-  }
+  await target.waitFor({ state: "attached" });
   for (let i = 0; i < maxTabs; i += 1) {
-    const isFocused = await page.evaluate(
-      (el) => document.activeElement === el,
-      handle,
-    );
+    const isFocused = await target
+      .evaluate((el) => document.activeElement === el)
+      .catch(() => false);
     if (isFocused) return;
     await page.keyboard.press("Tab");
   }

@@ -13,6 +13,25 @@ import {
 } from "../task-api.js";
 import { idempotencyKey, type TaskPaneSectionHost } from "./types.js";
 
+/** Returns whether any visible due-change or change-set approval still requires background polling. */
+export function needsDueChangeSectionPoll(
+  dueChangeRequests: readonly DueChangeRequestDto[],
+  changeSetApprovals: readonly TaskChangeSetApprovalDto[],
+): boolean {
+  const latestDue = dueChangeRequests[0];
+  const needsDuePoll =
+    (latestDue !== undefined &&
+      latestDue.status === "applied" &&
+      latestDue.calendar.status !== "reflected") ||
+    dueChangeRequests.some(
+      (req) => req.status === "pending" || req.status === "approved",
+    );
+  const needsCsPoll = changeSetApprovals.some(
+    (cs) => cs.status === "pending" || cs.status === "approved",
+  );
+  return needsDuePoll || needsCsPoll;
+}
+
 /** Manages H2-P1/C1 due-change and change-set approval state, actions, and polling. */
 export class TaskPaneDueChangeSection {
   private dueChangeRequests: DueChangeRequestDto[] = [];
@@ -97,17 +116,14 @@ export class TaskPaneDueChangeSection {
   private schedulePollIfNeeded(): void {
     this.clearPoll();
     if (this.host.isDestroyed() || this.host.isDeleted()) return;
-    const latest = this.dueChangeRequests[0];
-    const latestCs = this.changeSetApprovals[0];
-    const needsDuePoll =
-      latest !== undefined &&
-      (latest.status === "pending" ||
-        latest.status === "approved" ||
-        (latest.status === "applied" && latest.calendar.status !== "reflected"));
-    const needsCsPoll =
-      latestCs !== undefined &&
-      (latestCs.status === "pending" || latestCs.status === "approved");
-    if (!needsDuePoll && !needsCsPoll) return;
+    if (
+      !needsDueChangeSectionPoll(
+        this.dueChangeRequests,
+        this.changeSetApprovals,
+      )
+    ) {
+      return;
+    }
     this.dueChangePollTimer = setTimeout(() => {
       this.dueChangePollTimer = null;
       void this.load(true);

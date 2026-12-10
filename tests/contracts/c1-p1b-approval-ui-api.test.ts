@@ -450,4 +450,99 @@ describe(`C1-P1b Approval UI API contracts (${targetDb})`, () => {
       cancellationSource: "withdrawn",
     });
   });
+
+  it("prefers an unanswered delegated slot in Task Pane & detail views when two ALL-mode assignees delegate to the same user", async () => {
+    const app = await openApp();
+    const wsQuery = `?workspaceId=${encodeURIComponent(app.scene.tenantId)}`;
+    const nowMs = app.host.clock.now();
+
+    const dlg1 = await app.host.delegation!.delegate({
+      tenantId: app.scene.tenantId,
+      from: app.scene.approver,
+      to: app.scene.member,
+      startsAt: nowMs - 60_000,
+      endsAt: nowMs + 86_400_000,
+      requestKey: "dlg-dual-1",
+    });
+    expect(dlg1.status).toBe("delegated");
+    const dlg2 = await app.host.delegation!.delegate({
+      tenantId: app.scene.tenantId,
+      from: app.scene.secondApprover,
+      to: app.scene.member,
+      startsAt: nowMs - 60_000,
+      endsAt: nowMs + 86_400_000,
+      requestKey: "dlg-dual-2",
+    });
+    expect(dlg2.status).toBe("delegated");
+
+    const { operationId, requestId } = await openDueChange(
+      app,
+      "2027-04-01",
+      app.scene.allPolicy,
+    );
+
+    const firstAns = await authedFetch(
+      app,
+      app.scene.member,
+      `/api/v1/approval-requests/${encodeURIComponent(requestId)}/answer${wsQuery}`,
+      {
+        method: "POST",
+        body: {
+          answer: "approve",
+          onBehalfOfUserId: app.scene.approver,
+          requestKey: "k-dual-1",
+        },
+      },
+    );
+    expect(firstAns.status).toBe(200);
+    expect(await firstAns.json()).toMatchObject({ status: "recorded" });
+
+    const taskPaneRes = await authedFetch(
+      app,
+      app.scene.member,
+      `/api/v1/tasks/${encodeURIComponent(app.taskRef)}/due-change-requests${wsQuery}`,
+    );
+    expect(taskPaneRes.status).toBe(200);
+    const taskPaneJson = (await taskPaneRes.json()) as ListDueChangeRequestsResponse;
+    const dueReq = taskPaneJson.items.find((item) => item.operationId === operationId);
+    expect(dueReq).toMatchObject({
+      operationId,
+      approvalRequestId: requestId,
+      canAnswer: true,
+      unanswerableReason: null,
+      onBehalfOfUserId: app.scene.secondApprover,
+    });
+
+    const detailRes = await authedFetch(
+      app,
+      app.scene.member,
+      `/api/v1/approval-requests/${encodeURIComponent(requestId)}${wsQuery}`,
+    );
+    expect(detailRes.status).toBe(200);
+    const detailJson = (await detailRes.json()) as ApprovalRequestDetailResponse;
+    expect(detailJson.approval).toMatchObject({
+      requestId,
+      canAnswer: true,
+      unanswerableReason: null,
+    });
+
+    const secondAns = await authedFetch(
+      app,
+      app.scene.member,
+      `/api/v1/approval-requests/${encodeURIComponent(requestId)}/answer${wsQuery}`,
+      {
+        method: "POST",
+        body: {
+          answer: "approve",
+          onBehalfOfUserId: app.scene.secondApprover,
+          requestKey: "k-dual-2",
+        },
+      },
+    );
+    expect(secondAns.status).toBe(200);
+    expect(await secondAns.json()).toMatchObject({
+      status: "accepted",
+      result: "approved",
+    });
+  });
 });

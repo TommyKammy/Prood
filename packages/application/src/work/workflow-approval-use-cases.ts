@@ -990,6 +990,7 @@ export function createWorkflowApprovalUseCases(
     operation: ApprovalOperationRecord,
     assignees: readonly UserId[],
     nowMs: number,
+    answeredSlots?: ReadonlySet<UserId>,
   ): Promise<UserId | undefined> {
     if (
       actorUserId === approval.requestedBy ||
@@ -998,6 +999,7 @@ export function createWorkflowApprovalUseCases(
     ) {
       return undefined;
     }
+    let firstAnsweredSlot: UserId | undefined;
     for (const assigneeId of assignees) {
       const [hasDelegation, delegatorActive] = await Promise.all([
         repos.workflowApprovals.hasActiveDelegation({
@@ -1015,10 +1017,13 @@ export function createWorkflowApprovalUseCases(
         ),
       ]);
       if (hasDelegation && delegatorActive) {
-        return assigneeId;
+        if (!answeredSlots?.has(assigneeId)) {
+          return assigneeId;
+        }
+        firstAnsweredSlot ??= assigneeId;
       }
     }
-    return undefined;
+    return firstAnsweredSlot;
   }
 
   async function computeAnswerabilityForActor(
@@ -1085,6 +1090,7 @@ export function createWorkflowApprovalUseCases(
         operation,
         assignees,
         nowMs,
+        answeredSlots,
       ));
     const slotUserId = directAssigned ? actorUserId : delegatedSlot;
 
