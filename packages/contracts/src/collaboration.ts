@@ -258,20 +258,57 @@ export type DueChangeRequestStatus =
   | "expired"
   | "canceled";
 
+export type ApprovalUnanswerableReason =
+  | "expired"
+  | "already_answered"
+  | "stale_subject"
+  | "not_assigned_or_forbidden";
+
+export type ApprovalCancellationSource = "withdrawn" | "workflow_canceled";
+
 export type DueChangeCalendarState =
   | { status: "pending" }
   | { status: "reflected"; reference?: string };
 
 export interface DueChangeRequestDto {
   operationId: ApprovalOperationId;
+  operationType?: "task.dueChange";
+  purpose?: string;
   taskRef: TaskPublicId;
   requestedDueOn: string;
   previousDueOn: string | null;
+  subjectContentVersion?: number;
   status: DueChangeRequestStatus;
   decisionReason?: "returned";
+  cancellationSource?: ApprovalCancellationSource | null;
   calendar: DueChangeCalendarState;
   approvalRequestId: TaskApprovalId | null;
   requesterUserId: UserId;
+  canAnswer?: boolean;
+  unanswerableReason?: ApprovalUnanswerableReason | null;
+  onBehalfOfUserId?: UserId;
+  onBehalfOfName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TaskChangeSetApprovalDto {
+  operationId: ApprovalOperationId;
+  operationType: "agent.taskChangeSet";
+  purpose: string;
+  status: ChangeSetRequestStatus;
+  decisionReason?: "returned";
+  cancellationSource?: ApprovalCancellationSource | null;
+  approvalRequestId: TaskApprovalId | null;
+  immutableSnapshotRef: ApprovalSnapshotId | null;
+  subjectContentVersion: number;
+  targetCount: number;
+  agent: string | null;
+  requesterUserId: UserId;
+  canAnswer?: boolean;
+  unanswerableReason?: ApprovalUnanswerableReason | null;
+  onBehalfOfUserId?: UserId;
+  onBehalfOfName?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -291,6 +328,7 @@ export interface DueChangeRequestResponse {
 export interface ListDueChangeRequestsResponse {
   contractVersion: typeof CONTRACT_VERSION;
   items: DueChangeRequestDto[];
+  changeSets?: TaskChangeSetApprovalDto[];
 }
 
 export interface WithdrawDueChangeRequestBody {
@@ -380,11 +418,13 @@ export interface PendingApprovalRequestDto {
   requestId: TaskApprovalId;
   operationId: ApprovalOperationId;
   operationType?: "task.dueChange" | "agent.taskChangeSet";
+  purpose?: string;
   mode?: WorkflowApprovalMode;
   taskRef: TaskPublicId;
   taskTitle: string;
   requestedDueOn: string;
   currentDueOn: string | null;
+  subjectContentVersion?: number;
   delayDays: number;
   requester: string;
   requesterUserId?: UserId;
@@ -395,6 +435,8 @@ export interface PendingApprovalRequestDto {
   immutableSnapshotRef?: ApprovalSnapshotId | null;
   snapshotDigest?: string | null;
   changes?: ChangeSetTaskDiffDto[];
+  canAnswer?: boolean;
+  unanswerableReason?: ApprovalUnanswerableReason | null;
   onBehalfOfUserId?: UserId;
   onBehalfOfName?: string;
   assignees?: ApprovalAssigneeSummaryDto[];
@@ -405,6 +447,7 @@ export interface ApprovalRequestDetailDto {
   requestId: TaskApprovalId;
   operationId: ApprovalOperationId;
   operationType: "task.dueChange" | "agent.taskChangeSet";
+  purpose?: string;
   mode?: WorkflowApprovalMode;
   status: TaskApprovalStatus;
   decisionReason?: "returned";
@@ -415,6 +458,7 @@ export interface ApprovalRequestDetailDto {
   taskTitle: string;
   requestedDueOn: string;
   currentDueOn: string | null;
+  subjectContentVersion?: number;
   delayDays: number;
   targetCount: number;
   dueAt: string | null;
@@ -423,6 +467,8 @@ export interface ApprovalRequestDetailDto {
   immutableSnapshotRef: ApprovalSnapshotId | null;
   snapshot: ApprovalSnapshotDto | null;
   receipt: WorkflowApprovalReceipt | null;
+  canAnswer?: boolean;
+  unanswerableReason?: ApprovalUnanswerableReason | null;
   assignees?: ApprovalAssigneeSummaryDto[];
   reassignments?: WorkflowApprovalReassignmentRecord[];
 }

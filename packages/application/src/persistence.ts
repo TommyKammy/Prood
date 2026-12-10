@@ -2202,6 +2202,12 @@ export interface ApprovalOperationRepository {
     workspaceId: WorkspaceId,
     taskId: TaskPublicId,
   ): Promise<ApprovalOperationRecord[]>;
+  listChangeSetOperationsByTask?(
+    workspaceId: WorkspaceId,
+    taskId: TaskPublicId,
+  ): Promise<
+    Array<{ operation: ApprovalOperationRecord; taskSubjectContentVersion: number }>
+  >;
   listByWorkspaceAndType(
     workspaceId: WorkspaceId,
     operationType: WorkflowOperationType,
@@ -2358,7 +2364,16 @@ export interface WorkflowApprovalRepository {
     userId: UserId,
     nowMs: number,
   ): Promise<TaskApprovalRecord[]>;
+  listInboxAssignedForUser?(
+    workspaceId: WorkspaceId,
+    userId: UserId,
+  ): Promise<TaskApprovalRecord[]>;
   listPendingDelegatedForUser(
+    workspaceId: WorkspaceId,
+    userId: UserId,
+    nowMs: number,
+  ): Promise<Array<{ approval: TaskApprovalRecord; onBehalfOfUserId: UserId }>>;
+  listInboxDelegatedForUser?(
     workspaceId: WorkspaceId,
     userId: UserId,
     nowMs: number,
