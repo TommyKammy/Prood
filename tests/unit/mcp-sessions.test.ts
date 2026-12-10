@@ -805,6 +805,28 @@ describe("@prood/integration-mcp-sdk bounded session retention", () => {
       releaseSecond();
       await hangHandler.close?.();
       expect(sid2).toBeTruthy();
+
+      // 5. Multiple sequential requests complete cleanly without retaining close listeners
+      for (let i = 0; i < 20; i += 1) {
+        const seqRes = await handler.handleRequest(
+          new Request("http://127.0.0.1:3000/mcp", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: "Bearer valid",
+              "mcp-session-id": sid2,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 100 + i,
+              method: "tools/list",
+              params: {},
+            }),
+          }),
+        );
+        expect(seqRes.status).toBe(200);
+      }
     } finally {
       await handler.close?.();
     }

@@ -36,6 +36,115 @@ import {
 
 const MAX_TOOL_INPUT_ELEMENTS = 10_000;
 
+const SAFE_BOUNDED_FIELDS = [
+  "contractVersion",
+  "id",
+  "noteId",
+  "taskId",
+  "projectId",
+  "workspaceId",
+  "sectionId",
+  "viewId",
+  "commentId",
+  "attachmentId",
+  "version",
+  "revision",
+  "status",
+  "updatedAt",
+  "createdAt",
+  "deletedAt",
+  "title",
+  "key",
+  "slug",
+  "idempotentReplay",
+  "replayed",
+] as const;
+
+const BOUNDED_ENVELOPE_KEYS = [
+  "note",
+  "task",
+  "project",
+  "comment",
+  "section",
+  "view",
+  "item",
+  "data",
+  "result",
+  "template",
+  "approval",
+  "decision",
+  "schedule",
+  "rule",
+  "webhook",
+  "cycle",
+] as const;
+
+function pickBoundedScalarFields(
+  source: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const field of SAFE_BOUNDED_FIELDS) {
+    const val = source[field];
+    if (typeof val === "string") {
+      out[field] = val.length > 256 ? `${val.slice(0, 253)}...` : val;
+    } else if (
+      typeof val === "number" ||
+      typeof val === "boolean" ||
+      val === null
+    ) {
+      out[field] = val;
+    }
+  }
+  return out;
+}
+
+function buildBoundedMutationSuccessResponse(
+  rawText: string,
+  maxOutputBytes: number,
+): string {
+  const originalBytes = Buffer.byteLength(rawText, "utf8");
+  let summary: Record<string, unknown> = {
+    truncated: true,
+    maxOutputBytes,
+    originalBytes,
+  };
+  try {
+    const parsed = JSON.parse(rawText) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      summary = {
+        ...pickBoundedScalarFields(record),
+        ...summary,
+      };
+      for (const envelopeKey of BOUNDED_ENVELOPE_KEYS) {
+        const nested = record[envelopeKey];
+        if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+          const picked = pickBoundedScalarFields(
+            nested as Record<string, unknown>,
+          );
+          if (Object.keys(picked).length > 0) {
+            summary[envelopeKey] = picked;
+          }
+        }
+      }
+    }
+  } catch {
+    // Non-JSON mutation output falls back to bounded metadata wrapper.
+  }
+  const encoded = JSON.stringify(summary);
+  if (Buffer.byteLength(encoded, "utf8") <= maxOutputBytes) {
+    return encoded;
+  }
+  const minimal = JSON.stringify({
+    truncated: true,
+    maxOutputBytes,
+    originalBytes,
+  });
+  return Buffer.byteLength(minimal, "utf8") <= maxOutputBytes
+    ? minimal
+    : "{}";
+}
+
 export {
   buildUnauthorizedResponse,
   createProodMcpHttpHandler,
@@ -75,10 +184,7 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
     async connectSession({ sessionAuth, onSessionInitialized, onSessionClosed }) {
       let currentAuth: ProodMcpSessionAuth | undefined = sessionAuth;
       let sessionClosed = false;
-      let resolveSessionClosed: (() => void) | null = null;
-      const sessionClosedPromise = new Promise<void>((resolve) => {
-        resolveSessionClosed = resolve;
-      });
+      const closeListeners = new Set<() => void>();
 
       const mcpServer = new McpServer(
         { name: "Prood MCP", version: "0.0.1" },
@@ -123,15 +229,30 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
                 args ?? {},
                 requestAuth,
               );
-              if (Buffer.byteLength(text, "utf8") > registered.meta.maxOutputBytes) {
-                const tooLarge = new McpToolExecutionError(
-                  413,
-                  "PAYLOAD_TOO_LARGE",
-                  "error.payloadTooLarge",
-                );
+              if (
+                Buffer.byteLength(text, "utf8") > registered.meta.maxOutputBytes
+              ) {
+                if (registered.meta.riskLevel === "read") {
+                  const tooLarge = new McpToolExecutionError(
+                    413,
+                    "PAYLOAD_TOO_LARGE",
+                    "error.payloadTooLarge",
+                  );
+                  return {
+                    isError: true,
+                    content: [{ type: "text" as const, text: tooLarge.message }],
+                  };
+                }
                 return {
-                  isError: true,
-                  content: [{ type: "text" as const, text: tooLarge.message }],
+                  content: [
+                    {
+                      type: "text" as const,
+                      text: buildBoundedMutationSuccessResponse(
+                        text,
+                        registered.meta.maxOutputBytes,
+                      ),
+                    },
+                  ],
                 };
               }
               return {
@@ -213,12 +334,30 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
             ...(authInfo ? { authInfo } : {}),
           });
           void transportPromise.catch(() => undefined);
-          return Promise.race([
-            transportPromise,
-            sessionClosedPromise.then(() =>
-              jsonRpcErrorResponse(404, -32001, "Session not found"),
-            ),
-          ]);
+          return new Promise<Response>((resolve, reject) => {
+            let settled = false;
+            const onClose = () => {
+              if (settled) return;
+              settled = true;
+              closeListeners.delete(onClose);
+              resolve(jsonRpcErrorResponse(404, -32001, "Session not found"));
+            };
+            closeListeners.add(onClose);
+            transportPromise.then(
+              (response) => {
+                closeListeners.delete(onClose);
+                if (settled) return;
+                settled = true;
+                resolve(response);
+              },
+              (err) => {
+                closeListeners.delete(onClose);
+                if (settled) return;
+                settled = true;
+                reject(err);
+              },
+            );
+          });
         },
         updateAuth(nextAuth) {
           currentAuth = nextAuth;
@@ -226,7 +365,11 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
         async close() {
           if (!sessionClosed) {
             sessionClosed = true;
-            resolveSessionClosed?.();
+            const listeners = [...closeListeners];
+            closeListeners.clear();
+            for (const listener of listeners) {
+              listener();
+            }
           }
           await Promise.allSettled([mcpServer.close(), transport.close()]);
         },

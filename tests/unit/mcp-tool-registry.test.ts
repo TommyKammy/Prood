@@ -545,4 +545,173 @@ describe("MCP HTTP/session guard [@prood/integration-mcp-sdk] (5C-01b)", () => {
         await handler.close?.();
       }
     });
+
+    it("returns a bounded success summary instead of failing after committing an oversized mutation", async () => {
+      const nowMsRef = { value: Date.UTC(2026, 2, 1, 12, 0, 0) };
+      const baseDeps = createTestDeps(nowMsRef);
+      const uow = {
+        run: async (fn: (repos: unknown) => Promise<unknown>) =>
+          fn({
+            users: {
+              findByAuthIdentity: async () => ({
+                id: "usr_01jf8x9z2k3m4n5p6q7r8s9t0v",
+                email: "note-writer@example.com",
+                displayName: "Note Writer",
+                isInstanceAdmin: false,
+                disabledAt: null,
+                tokensValidAfter: null,
+              }),
+            },
+            memberships: {
+              listSummariesForUser: async () => [],
+            },
+          }),
+      } as unknown as UnitOfWork;
+
+      let committedCount = 0;
+      const oversizedDocJson = JSON.stringify({
+        type: "doc",
+        content: [{ type: "paragraph", text: "n".repeat(600_000) }],
+      });
+      const knowledge = {
+        createNote: async () => {
+          committedCount += 1;
+          return {
+            ok: true as const,
+            data: {
+              contractVersion: CONTRACT_VERSION,
+              note: {
+                id: "note_created_large_1",
+                workspaceId: "ws_1",
+                projectId: null,
+                title: "Large Note",
+                icon: null,
+                docJson: oversizedDocJson,
+                version: 1,
+                createdAt: "2026-03-01T12:00:00.000Z",
+                updatedAt: "2026-03-01T12:00:00.000Z",
+                deletedAt: null,
+              },
+            },
+          };
+        },
+        updateNote: async () => {
+          committedCount += 1;
+          return {
+            ok: true as const,
+            data: {
+              contractVersion: CONTRACT_VERSION,
+              note: {
+                id: "note_updated_large_1",
+                workspaceId: "ws_1",
+                projectId: null,
+                title: "Updated Large Note",
+                icon: null,
+                docJson: oversizedDocJson,
+                version: 4,
+                createdAt: "2026-03-01T12:00:00.000Z",
+                updatedAt: "2026-03-01T12:05:00.000Z",
+                deletedAt: null,
+              },
+            },
+          };
+        },
+      } as unknown as KnowledgeMcpPort;
+
+      const handler = createProodMcpServer({
+        ...baseDeps,
+        uow,
+        knowledgeUseCases: knowledge,
+      });
+
+      try {
+        const sid = await initializeMcpSession(handler, "Bearer valid");
+        const createRes = await handler.handleRequest(
+          new Request("http://127.0.0.1:3000/mcp", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: "Bearer valid",
+              "mcp-session-id": sid,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 43,
+              method: "tools/call",
+              params: {
+                name: "create_note",
+                arguments: {
+                  workspaceId: "ws_1",
+                  title: "Large Note",
+                  docJson: oversizedDocJson,
+                },
+              },
+            }),
+          }),
+        );
+        expect(createRes.status).toBe(200);
+        const createBody = parseJsonRpcResponse(await createRes.text()) as {
+          result?: { isError?: boolean; content?: Array<{ text?: string }> };
+        };
+        expect(createBody.result?.isError).not.toBe(true);
+        const createRawText = createBody.result?.content?.[0]?.text ?? "";
+        expect(Buffer.byteLength(createRawText, "utf8")).toBeLessThanOrEqual(
+          524_288,
+        );
+        const createPayload = JSON.parse(createRawText) as {
+          truncated?: boolean;
+          originalBytes?: number;
+          note?: { id?: string; version?: number; docJson?: unknown };
+        };
+        expect(createPayload.truncated).toBe(true);
+        expect(createPayload.originalBytes).toBeGreaterThan(524_288);
+        expect(createPayload.note?.id).toBe("note_created_large_1");
+        expect(createPayload.note?.version).toBe(1);
+        expect(createPayload.note?.docJson).toBeUndefined();
+
+        const updateRes = await handler.handleRequest(
+          new Request("http://127.0.0.1:3000/mcp", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: "Bearer valid",
+              "mcp-session-id": sid,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 44,
+              method: "tools/call",
+              params: {
+                name: "update_note",
+                arguments: {
+                  noteId: "note_updated_large_1",
+                  expectedVersion: 3,
+                  docJson: oversizedDocJson,
+                },
+              },
+            }),
+          }),
+        );
+        expect(updateRes.status).toBe(200);
+        const updateBody = parseJsonRpcResponse(await updateRes.text()) as {
+          result?: { isError?: boolean; content?: Array<{ text?: string }> };
+        };
+        expect(updateBody.result?.isError).not.toBe(true);
+        const updatePayload = JSON.parse(
+          updateBody.result?.content?.[0]?.text ?? "{}",
+        ) as {
+          truncated?: boolean;
+          note?: { id?: string; version?: number; docJson?: unknown };
+        };
+        expect(updatePayload.truncated).toBe(true);
+        expect(updatePayload.note?.id).toBe("note_updated_large_1");
+        expect(updatePayload.note?.version).toBe(4);
+        expect(updatePayload.note?.docJson).toBeUndefined();
+        expect(committedCount).toBe(2);
+      } finally {
+        await handler.close?.();
+      }
+    });
 });

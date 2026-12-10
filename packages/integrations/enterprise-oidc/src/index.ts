@@ -1009,7 +1009,12 @@ export function createEnterpriseOidcAdapter(
       await recordFailure(path, "OIDC_NONCE_MISMATCH");
       return failWithTxClear(401, "UNAUTHORIZED", "error.unauthorized");
     }
-    if (idPayload.azp !== undefined && idPayload.azp !== config.clientId) {
+    const hasMultipleAudiences =
+      Array.isArray(idPayload.aud) && idPayload.aud.length > 1;
+    if (
+      (idPayload.azp !== undefined && idPayload.azp !== config.clientId) ||
+      (hasMultipleAudiences && idPayload.azp !== config.clientId)
+    ) {
       await recordFailure(path, "OIDC_AZP_MISMATCH");
       return failWithTxClear(401, "UNAUTHORIZED", "error.unauthorized");
     }

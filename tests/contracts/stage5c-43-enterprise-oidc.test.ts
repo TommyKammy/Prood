@@ -206,6 +206,8 @@ interface MockOidcUserSpec {
   acr?: string;
   amr?: string[];
   nonceOverride?: string;
+  audOverride?: string | string[];
+  azpOverride?: string;
   scope?: string;
   omitEmailFromIdToken?: boolean;
   omitEmailVerifiedFromIdToken?: boolean;
@@ -388,10 +390,13 @@ async function startLocalOidcServer(
       const idPayload: Record<string, unknown> = {
         iss: issuer,
         sub: record.spec.sub,
-        aud: OIDC_CLIENT_ID,
+        aud: record.spec.audOverride ?? OIDC_CLIENT_ID,
         iat: nowSec,
         exp: nowSec + 300,
         nonce: record.spec.nonceOverride ?? record.nonce,
+        ...(record.spec.azpOverride !== undefined
+          ? { azp: record.spec.azpOverride }
+          : {}),
         ...(record.spec.acr ? { acr: record.spec.acr } : {}),
         ...(record.spec.amr ? { amr: record.spec.amr } : {}),
       };
@@ -2517,5 +2522,57 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
       new Request(`${server.baseURL}/api/auth/enterprise/login`),
     );
     expect(downgradedRes.status).toBe(502);
+
+    // Multi-audience ID token without azp is rejected; with matching azp succeeds
+    const completeCallback = async (spec: MockOidcUserSpec) => {
+      oidc.setNextAuthSpec(spec);
+      const loginRes = await fetch(
+        `${server.baseURL}/api/auth/enterprise/login`,
+        { redirect: "manual" },
+      );
+      expect(loginRes.status).toBe(302);
+      const jar = new CookieJar();
+      jar.updateFrom(loginRes);
+      const authzRes = await fetch(loginRes.headers.get("location")!, {
+        redirect: "manual",
+      });
+      expect(authzRes.status).toBe(302);
+      return fetch(authzRes.headers.get("location")!, {
+        redirect: "manual",
+        headers: { cookie: jar.toHeader() },
+      });
+    };
+
+    const multiAudNoAzpRes = await completeCallback({
+      sub: "oidc_multi_aud_no_azp",
+      email: "multi.aud@example.com",
+      email_verified: true,
+      acr: "urn:mfa:2fa",
+      amr: ["pwd", "mfa"],
+      audOverride: [OIDC_CLIENT_ID, "other-relying-party"],
+    });
+    expect(multiAudNoAzpRes.status).toBe(401);
+
+    const wrongAzpRes = await completeCallback({
+      sub: "oidc_wrong_azp",
+      email: "wrong.azp@example.com",
+      email_verified: true,
+      acr: "urn:mfa:2fa",
+      amr: ["pwd", "mfa"],
+      audOverride: OIDC_CLIENT_ID,
+      azpOverride: "other-relying-party",
+    });
+    expect(wrongAzpRes.status).toBe(401);
+
+    const multiAudValidAzpRes = await completeCallback({
+      sub: "oidc_multi_aud_valid_azp",
+      email: "multi.aud.ok@example.com",
+      email_verified: true,
+      acr: "urn:mfa:2fa",
+      amr: ["pwd", "mfa"],
+      audOverride: [OIDC_CLIENT_ID, "other-relying-party"],
+      azpOverride: OIDC_CLIENT_ID,
+    });
+    expect(multiAudValidAzpRes.status).toBe(302);
   });
 });
