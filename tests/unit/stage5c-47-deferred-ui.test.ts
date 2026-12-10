@@ -919,6 +919,26 @@ describe("Stage 5C PR 47 Deferred UI Unit Tests", () => {
     expect(ta.value).toBe("@alice@example.com ");
     ctrl.destroy();
 
+    // Controller instantiated while textarea & host are detached (edit panel pattern) still syncs ARIA once mounted
+    const detachedTa = win.document.createElement("textarea") as unknown as HTMLTextAreaElement;
+    const detachedHost = win.document.createElement("div") as unknown as HTMLElement;
+    const deferredMountCtrl = new MentionPopoverController({
+      textarea: detachedTa,
+      host: detachedHost,
+      t,
+      getMembers: () => makeMembers(),
+      isDisabled: () => false,
+    });
+    win.document.body.append(detachedTa as unknown as never, detachedHost as unknown as never);
+    detachedTa.value = "@ali";
+    detachedTa.selectionStart = detachedTa.value.length;
+    detachedTa.selectionEnd = detachedTa.value.length;
+    detachedTa.dispatchEvent(new win.Event("input") as unknown as Event);
+    const deferredPop = detachedHost.querySelector<HTMLElement>("[data-mention-popover]")!;
+    expect(detachedTa.getAttribute("aria-controls")).toBe(deferredPop.id);
+    expect(detachedTa.getAttribute("aria-activedescendant")).toBe(`${deferredPop.id}-opt-0`);
+    deferredMountCtrl.destroy();
+
     // Unknown or Object.prototype property icon name returns null instead of empty icon span
     const tabsHost = renderProjectViewTabs({
       i18n: makeI18n("en"),

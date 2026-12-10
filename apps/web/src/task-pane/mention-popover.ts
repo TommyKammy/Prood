@@ -119,7 +119,6 @@ let nextMentionPopoverId = 0;
 export class MentionPopoverController {
   private readonly listboxId = `prood-mention-listbox-${++nextMentionPopoverId}`;
   private readonly popoverEl: HTMLElement;
-  private readonly syncTextareaAria: boolean;
   private composing = false;
   private destroyed = false;
   private activeMatch: MentionQueryMatch | null = null;
@@ -240,11 +239,6 @@ export class MentionPopoverController {
       },
     });
     opts.host.replaceChildren(this.popoverEl);
-    this.syncTextareaAria =
-      typeof opts.textarea.getRootNode === "function" &&
-      typeof this.popoverEl.getRootNode === "function"
-        ? opts.textarea.getRootNode() === this.popoverEl.getRootNode()
-        : true;
 
     const ta = opts.textarea;
     ta.addEventListener("compositionstart", this.onCompositionStart);
@@ -276,13 +270,21 @@ export class MentionPopoverController {
     this.clearTextareaAria();
   }
 
+  private hasSameAriaRoot(): boolean {
+    if (
+      typeof this.opts.textarea.getRootNode === "function" &&
+      typeof this.popoverEl.getRootNode === "function"
+    ) {
+      return this.opts.textarea.getRootNode() === this.popoverEl.getRootNode();
+    }
+    return true;
+  }
+
   private clearTextareaAria(): void {
     const ta = this.opts.textarea;
     ta.removeAttribute("aria-expanded");
-    if (this.syncTextareaAria) {
-      ta.removeAttribute("aria-controls");
-      ta.removeAttribute("aria-activedescendant");
-    }
+    ta.removeAttribute("aria-controls");
+    ta.removeAttribute("aria-activedescendant");
   }
 
   private scrollActiveOptionIntoView(): void {
@@ -380,18 +382,19 @@ export class MentionPopoverController {
         }),
       );
       ta.setAttribute("aria-expanded", "false");
-      if (this.syncTextareaAria) {
-        ta.removeAttribute("aria-controls");
-        ta.removeAttribute("aria-activedescendant");
-      }
+      ta.removeAttribute("aria-controls");
+      ta.removeAttribute("aria-activedescendant");
       return;
     }
     this.popoverEl.setAttribute("role", "listbox");
     const activeOptionId = `${this.listboxId}-opt-${this.activeIndex}`;
     ta.setAttribute("aria-expanded", "true");
-    if (this.syncTextareaAria) {
+    if (this.hasSameAriaRoot()) {
       ta.setAttribute("aria-controls", this.listboxId);
       ta.setAttribute("aria-activedescendant", activeOptionId);
+    } else {
+      ta.removeAttribute("aria-controls");
+      ta.removeAttribute("aria-activedescendant");
     }
     const nodes = this.candidates.map((member, index) => {
       const active = index === this.activeIndex;
