@@ -1,4 +1,6 @@
 import type {
+  AnswerApprovalRequestBody,
+  AnswerApprovalRequestResponse,
   ApiErrorResponse,
   BulkTaskEditRequest,
   BulkTaskEditResponse,
@@ -338,6 +340,17 @@ export const withdrawDueChangeRequest = (
 ) =>
   apiRequest<DueChangeRequestResponse>(
     `/api/v1/due-change-requests/${encodeURIComponent(operationId)}/withdraw?workspaceId=${encodeURIComponent(workspaceId)}`,
+    "POST",
+    body,
+  );
+
+export const answerWorkflowApprovalRequest = (
+  requestId: TaskApprovalId,
+  workspaceId: WorkspaceId,
+  body: AnswerApprovalRequestBody,
+) =>
+  apiRequest<AnswerApprovalRequestResponse>(
+    `/api/v1/approval-requests/${encodeURIComponent(requestId)}/answer?workspaceId=${encodeURIComponent(workspaceId)}`,
     "POST",
     body,
   );

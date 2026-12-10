@@ -3,6 +3,7 @@ import {
   type AnswerApprovalRequestBody,
   type AnswerApprovalRequestResponse,
   type ApprovalAssigneeSummaryDto,
+  type ApprovalCancellationSource,
   type ApprovalDelegationDto,
   type ApprovalDelegationStatus,
   type ApprovalRequestDetailDto,
@@ -10,6 +11,7 @@ import {
   type ApprovalSnapshotDto,
   type ApprovalSnapshotPayloadDto,
   type ApprovalSnapshotResponse,
+  type ApprovalUnanswerableReason,
   type ChangeSetFieldDiffDto,
   type ChangeSetRequestDto,
   type ChangeSetRequestResponse,
@@ -30,6 +32,7 @@ import {
   type ReassignApprovalRequestBody,
   type ReassignApprovalRequestResponse,
   type RevokeApprovalDelegationResponse,
+  type TaskChangeSetApprovalDto,
   type WithdrawDueChangeRequestBody,
 } from "@prood/contracts";
 import {
@@ -910,6 +913,550 @@ export function createWorkflowApprovalUseCases(
       fallbackTaskId,
     );
     return access.active;
+  }
+
+  function resolveApprovalCancellationSource(
+    approvals: readonly TaskApprovalRecord[],
+  ): ApprovalCancellationSource | null {
+    return approvals.some(
+      (a) =>
+        a.status === "cancelled" &&
+        a.cancelIdempotencyKey !== null &&
+        a.cancelIdempotencyKey !== undefined,
+    )
+      ? "workflow_canceled"
+      : "withdrawn";
+  }
+
+  async function computeOperationSubjectStale(
+    repos: TransactionRepositories,
+    workspaceId: WorkspaceId,
+    operation: ApprovalOperationRecord,
+    preloadedTask?: Awaited<ReturnType<typeof repos.tasks.findById>>,
+  ): Promise<boolean> {
+    if (operation.state === "stale") {
+      return true;
+    }
+    if (operation.operationType === WORKFLOW_OPERATION_TYPES.changeSet) {
+      const changeRows = await repos.approvalOperations.listChangesByOperation(
+        workspaceId,
+        operation.id,
+      );
+      if (changeRows.length === 0) {
+        return false;
+      }
+      for (const change of changeRows) {
+        const targetTask = await repos.tasks.findById(change.taskId);
+        if (
+          !targetTask ||
+          targetTask.workspaceId !== workspaceId ||
+          targetTask.deletedAt !== null
+        ) {
+          return true;
+        }
+        const currentVer = targetTask.subjectContentVersion ?? 1;
+        if (
+          currentVer !== change.subjectContentVersion ||
+          (change.hasStatusChange &&
+            targetTask.statusId !== change.previousStatusId) ||
+          (change.hasAssigneeChange &&
+            targetTask.assigneeId !== change.previousAssigneeId) ||
+          (change.hasDueOnChange && targetTask.dueOn !== change.previousDueOn)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+    const task =
+      preloadedTask !== undefined
+        ? preloadedTask
+        : await repos.tasks.findById(operation.taskId);
+    if (!task || task.workspaceId !== workspaceId || task.deletedAt !== null) {
+      return true;
+    }
+    const currentVer = task.subjectContentVersion ?? 1;
+    return (
+      currentVer !== operation.subjectContentVersion ||
+      task.dueOn !== operation.previousDueOn
+    );
+  }
+
+  async function resolveActorDelegationSlot(
+    repos: TransactionRepositories,
+    workspaceId: WorkspaceId,
+    actorUserId: UserId,
+    approval: TaskApprovalRecord,
+    operation: ApprovalOperationRecord,
+    assignees: readonly UserId[],
+    nowMs: number,
+    answeredSlots?: ReadonlySet<UserId>,
+  ): Promise<UserId | undefined> {
+    if (
+      actorUserId === approval.requestedBy ||
+      (operation.agentId && actorUserId === operation.agentId) ||
+      assignees.includes(actorUserId)
+    ) {
+      return undefined;
+    }
+    let firstAnsweredSlot: UserId | undefined;
+    for (const assigneeId of assignees) {
+      const [hasDelegation, delegatorActive] = await Promise.all([
+        repos.workflowApprovals.hasActiveDelegation({
+          workspaceId,
+          fromUserId: assigneeId,
+          toUserId: actorUserId,
+          nowMs,
+        }),
+        isUserActiveForOperation(
+          repos,
+          workspaceId,
+          assigneeId,
+          operation,
+          approval.taskId,
+        ),
+      ]);
+      if (hasDelegation && delegatorActive) {
+        if (!answeredSlots?.has(assigneeId)) {
+          return assigneeId;
+        }
+        firstAnsweredSlot ??= assigneeId;
+      }
+    }
+    return firstAnsweredSlot;
+  }
+
+  async function computeAnswerabilityForActor(
+    repos: TransactionRepositories,
+    input: {
+      workspaceId: WorkspaceId;
+      actorUserId: UserId;
+      operation: ApprovalOperationRecord;
+      approval: TaskApprovalRecord | null;
+      assignees: readonly UserId[];
+      answeredSlots: ReadonlySet<UserId>;
+      isSubjectStale: boolean;
+      activeForOperation: boolean;
+      nowMs: number;
+      preferredOnBehalfOfUserId?: UserId;
+    },
+  ): Promise<{
+    canAnswer: boolean;
+    unanswerableReason: ApprovalUnanswerableReason | null;
+    onBehalfOfUserId?: UserId;
+  }> {
+    const {
+      workspaceId,
+      actorUserId,
+      operation,
+      approval,
+      assignees,
+      answeredSlots,
+      isSubjectStale,
+      activeForOperation,
+      nowMs,
+      preferredOnBehalfOfUserId,
+    } = input;
+    if (!approval) {
+      return { canAnswer: false, unanswerableReason: null };
+    }
+    if (
+      approval.status === "expired" ||
+      (approval.status === "pending" &&
+        approval.dueAtMs !== null &&
+        approval.dueAtMs !== undefined &&
+        nowMs >= approval.dueAtMs)
+    ) {
+      return { canAnswer: false, unanswerableReason: "expired" };
+    }
+    if (approval.status === "cancelled" || operation.state === "canceled") {
+      return { canAnswer: false, unanswerableReason: null };
+    }
+    if (operation.state === "committed") {
+      return { canAnswer: false, unanswerableReason: null };
+    }
+    if (approval.status === "approved" || approval.status === "rejected") {
+      return { canAnswer: false, unanswerableReason: "already_answered" };
+    }
+
+    const directAssigned = assignees.includes(actorUserId);
+    const delegatedSlot =
+      preferredOnBehalfOfUserId ??
+      (await resolveActorDelegationSlot(
+        repos,
+        workspaceId,
+        actorUserId,
+        approval,
+        operation,
+        assignees,
+        nowMs,
+        answeredSlots,
+      ));
+    const slotUserId = directAssigned ? actorUserId : delegatedSlot;
+
+    if (!slotUserId) {
+      return {
+        canAnswer: false,
+        unanswerableReason: "not_assigned_or_forbidden",
+      };
+    }
+    if (
+      actorUserId === approval.requestedBy ||
+      (operation.agentId && actorUserId === operation.agentId)
+    ) {
+      return {
+        canAnswer: false,
+        unanswerableReason: "not_assigned_or_forbidden",
+      };
+    }
+    if (answeredSlots.has(slotUserId)) {
+      return {
+        canAnswer: false,
+        unanswerableReason: "already_answered",
+        ...(delegatedSlot ? { onBehalfOfUserId: delegatedSlot } : {}),
+      };
+    }
+    if (isSubjectStale) {
+      return {
+        canAnswer: false,
+        unanswerableReason: "stale_subject",
+        ...(delegatedSlot ? { onBehalfOfUserId: delegatedSlot } : {}),
+      };
+    }
+    if (!activeForOperation) {
+      return {
+        canAnswer: false,
+        unanswerableReason: "not_assigned_or_forbidden",
+      };
+    }
+    return {
+      canAnswer: true,
+      unanswerableReason: null,
+      ...(delegatedSlot ? { onBehalfOfUserId: delegatedSlot } : {}),
+    };
+  }
+
+  async function buildDueChangeRequestDto(
+    repos: TransactionRepositories,
+    operation: ApprovalOperationRecord,
+    nowMs: number,
+    options?: {
+      actorUserId?: UserId;
+      task?: Awaited<ReturnType<typeof repos.tasks.findById>>;
+      actorActive?: boolean;
+    },
+  ): Promise<DueChangeRequestDto> {
+    const approvals = await repos.workflowApprovals.listByOperation(
+      operation.workspaceId,
+      operation.id,
+    );
+    const approval =
+      approvals.length > 0 ? approvals[approvals.length - 1]! : null;
+    const reflections = await repos.workflowCommands.listReflections(
+      operation.workspaceId,
+      operation.id,
+    );
+    const cmdResults = await repos.workflowCommands.listResultsByOperation(
+      operation.workspaceId,
+      operation.id,
+    );
+
+    const calendarReflected = [...reflections]
+      .reverse()
+      .find((r) => r.target === "calendar" && r.status === "reflected");
+    const calendar: DueChangeCalendarState = calendarReflected
+      ? {
+          status: "reflected",
+          ...(calendarReflected.reference !== null
+            ? { reference: calendarReflected.reference }
+            : {}),
+        }
+      : { status: "pending" };
+
+    const applyRefused = cmdResults.some((r) => {
+      if (r.commandType !== "apply") return false;
+      try {
+        const parsed = JSON.parse(r.outcomeJson) as { status?: string };
+        return parsed.status === "refused";
+      } catch {
+        return false;
+      }
+    });
+
+    const hasRejected = approvals.some((a) => a.status === "rejected");
+    const hasExpired = approvals.some(
+      (a) =>
+        a.status === "expired" ||
+        (a.status === "pending" &&
+          a.dueAtMs !== null &&
+          a.dueAtMs !== undefined &&
+          nowMs >= a.dueAtMs),
+    );
+    const hasCancelled = approvals.some((a) => a.status === "cancelled");
+    const latestApproved = approval?.status === "approved";
+
+    let status: DueChangeRequestStatus;
+    if (hasRejected) {
+      status = "rejected";
+    } else if (hasExpired) {
+      status = "expired";
+    } else if (operation.state === "canceled" || hasCancelled) {
+      status = "canceled";
+    } else if (
+      operation.state === "stale" ||
+      (latestApproved && operation.state !== "committed" && applyRefused)
+    ) {
+      status = "notApplied";
+    } else if (operation.state === "committed") {
+      status = "applied";
+    } else if (latestApproved) {
+      status = "approved";
+    } else {
+      status = "pending";
+    }
+
+    const updatedAt =
+      approval && approval.updatedAt > operation.updatedAt
+        ? approval.updatedAt
+        : operation.updatedAt;
+    let decisionReason: "returned" | undefined;
+    if (status === "rejected" && approval) {
+      const receipt =
+        await repos.workflowApprovals.findReceiptByWorkspaceAndApproval(
+          operation.workspaceId,
+          approval.id,
+        );
+      if (receipt?.reason === "returned") {
+        decisionReason = "returned";
+      }
+    }
+    const cancellationSource =
+      status === "canceled" ? resolveApprovalCancellationSource(approvals) : null;
+
+    let canAnswer = false;
+    let unanswerableReason: ApprovalUnanswerableReason | null = null;
+    let onBehalfOfUserId: UserId | undefined;
+    let onBehalfOfName: string | undefined;
+
+    if (options?.actorUserId && approval) {
+      const [assignees, answers, isSubjectStale] = await Promise.all([
+        repos.workflowApprovals.listAssignees(approval.id),
+        repos.workflowApprovals.listAnswers(approval.id),
+        computeOperationSubjectStale(
+          repos,
+          operation.workspaceId,
+          operation,
+          options.task,
+        ),
+      ]);
+      const answeredSlots = new Set(answers.map((a) => a.slotUserId));
+      const activeForOperation =
+        options.actorActive ??
+        (await isUserActiveForOperation(
+          repos,
+          operation.workspaceId,
+          options.actorUserId,
+          operation,
+          operation.taskId,
+        ));
+      const evalRes = await computeAnswerabilityForActor(repos, {
+        workspaceId: operation.workspaceId,
+        actorUserId: options.actorUserId,
+        operation,
+        approval,
+        assignees,
+        answeredSlots,
+        isSubjectStale,
+        activeForOperation,
+        nowMs,
+      });
+      canAnswer = evalRes.canAnswer;
+      unanswerableReason = evalRes.unanswerableReason;
+      onBehalfOfUserId = evalRes.onBehalfOfUserId;
+      if (onBehalfOfUserId) {
+        const delegator = await repos.users.findById(onBehalfOfUserId);
+        onBehalfOfName = formatUserDisplayName(
+          delegator ?? undefined,
+          onBehalfOfUserId,
+        );
+      }
+    }
+
+    return {
+      operationId: operation.id,
+      operationType: WORKFLOW_OPERATION_TYPES.dueChange,
+      purpose: operation.purpose,
+      taskRef: operation.taskId,
+      requestedDueOn: operation.requestedDueOn,
+      previousDueOn: operation.previousDueOn,
+      subjectContentVersion: operation.subjectContentVersion,
+      status,
+      ...(decisionReason ? { decisionReason } : {}),
+      ...(cancellationSource ? { cancellationSource } : {}),
+      calendar,
+      approvalRequestId: approval ? approval.id : null,
+      requesterUserId: operation.requesterUserId,
+      ...(options?.actorUserId
+        ? {
+            canAnswer,
+            unanswerableReason,
+            ...(onBehalfOfUserId ? { onBehalfOfUserId, onBehalfOfName } : {}),
+          }
+        : {}),
+      createdAt: operation.createdAt,
+      updatedAt,
+    };
+  }
+
+  async function buildTaskChangeSetApprovalDto(
+    repos: TransactionRepositories,
+    operation: ApprovalOperationRecord,
+    taskSubjectContentVersion: number,
+    nowMs: number,
+    actorUserId: UserId,
+  ): Promise<TaskChangeSetApprovalDto> {
+    const approvals = await repos.workflowApprovals.listByOperation(
+      operation.workspaceId,
+      operation.id,
+    );
+    const approval =
+      approvals.length > 0 ? approvals[approvals.length - 1]! : null;
+    const cmdResults = await repos.workflowCommands.listResultsByOperation(
+      operation.workspaceId,
+      operation.id,
+    );
+    const applyRefused = cmdResults.some((r) => {
+      if (r.commandType !== "apply") return false;
+      try {
+        const parsed = JSON.parse(r.outcomeJson) as { status?: string };
+        return parsed.status === "refused";
+      } catch {
+        return false;
+      }
+    });
+    const hasRejected = approvals.some((a) => a.status === "rejected");
+    const hasExpired = approvals.some(
+      (a) =>
+        a.status === "expired" ||
+        (a.status === "pending" &&
+          a.dueAtMs !== null &&
+          a.dueAtMs !== undefined &&
+          nowMs >= a.dueAtMs),
+    );
+    const hasCancelled = approvals.some((a) => a.status === "cancelled");
+    const latestApproved = approval?.status === "approved";
+
+    let status: ChangeSetRequestStatus;
+    if (hasRejected) {
+      status = "rejected";
+    } else if (hasExpired) {
+      status = "expired";
+    } else if (operation.state === "canceled" || hasCancelled) {
+      status = "canceled";
+    } else if (
+      operation.state === "stale" ||
+      (latestApproved && operation.state !== "committed" && applyRefused)
+    ) {
+      status = "notApplied";
+    } else if (operation.state === "committed") {
+      status = "applied";
+    } else if (latestApproved) {
+      status = "approved";
+    } else {
+      status = "pending";
+    }
+
+    const receipt = approval
+      ? await repos.workflowApprovals.findReceiptByWorkspaceAndApproval(
+          operation.workspaceId,
+          approval.id,
+        )
+      : null;
+    const decisionReason =
+      status === "rejected" && receipt?.reason === "returned"
+        ? ("returned" as const)
+        : undefined;
+    const cancellationSource =
+      status === "canceled" ? resolveApprovalCancellationSource(approvals) : null;
+    const snapshotRecord = operation.immutableSnapshotRef
+      ? await repos.workflowApprovals.findSnapshotByWorkspaceAndId(
+          operation.workspaceId,
+          operation.immutableSnapshotRef,
+        )
+      : null;
+    const snapshot = snapshotRecord ? parseSnapshotRecord(snapshotRecord) : null;
+    const targetCount = snapshot?.payload.targetCount ?? 0;
+
+    let canAnswer = false;
+    let unanswerableReason: ApprovalUnanswerableReason | null = null;
+    let onBehalfOfUserId: UserId | undefined;
+    let onBehalfOfName: string | undefined;
+    if (approval) {
+      const [assignees, answers, isSubjectStale, activeForOperation] =
+        await Promise.all([
+          repos.workflowApprovals.listAssignees(approval.id),
+          repos.workflowApprovals.listAnswers(approval.id),
+          computeOperationSubjectStale(repos, operation.workspaceId, operation),
+          isUserActiveForOperation(
+            repos,
+            operation.workspaceId,
+            actorUserId,
+            operation,
+            operation.taskId,
+          ),
+        ]);
+      const answeredSlots = new Set(answers.map((a) => a.slotUserId));
+      const evalRes = await computeAnswerabilityForActor(repos, {
+        workspaceId: operation.workspaceId,
+        actorUserId,
+        operation,
+        approval,
+        assignees,
+        answeredSlots,
+        isSubjectStale,
+        activeForOperation,
+        nowMs,
+      });
+      canAnswer = evalRes.canAnswer;
+      unanswerableReason = evalRes.unanswerableReason;
+      onBehalfOfUserId = evalRes.onBehalfOfUserId;
+      if (onBehalfOfUserId) {
+        const delegator = await repos.users.findById(onBehalfOfUserId);
+        onBehalfOfName = formatUserDisplayName(
+          delegator ?? undefined,
+          onBehalfOfUserId,
+        );
+      }
+    }
+
+    const updatedAt =
+      approval && approval.updatedAt > operation.updatedAt
+        ? approval.updatedAt
+        : operation.updatedAt;
+
+    return {
+      operationId: operation.id,
+      operationType: WORKFLOW_OPERATION_TYPES.changeSet,
+      purpose: operation.purpose,
+      status,
+      ...(decisionReason ? { decisionReason } : {}),
+      ...(cancellationSource ? { cancellationSource } : {}),
+      approvalRequestId: approval ? approval.id : null,
+      immutableSnapshotRef:
+        receipt?.immutableSnapshotRef ??
+        approval?.immutableSnapshotRef ??
+        operation.immutableSnapshotRef ??
+        null,
+      subjectContentVersion: taskSubjectContentVersion,
+      targetCount,
+      agent: operation.agentId ?? null,
+      requesterUserId: operation.requesterUserId,
+      canAnswer,
+      unanswerableReason,
+      ...(onBehalfOfUserId ? { onBehalfOfUserId, onBehalfOfName } : {}),
+      createdAt: operation.createdAt,
+      updatedAt,
+    };
   }
 
   async function findPrimaryApprovalForOperation(
@@ -4701,110 +5248,14 @@ export function createWorkflowApprovalUseCases(
         return fail(401, "UNAUTHORIZED", "error.unauthorized");
       }
 
-      const buildDto = async (
+      const buildDto = (
         repos: TransactionRepositories,
         operation: ApprovalOperationRecord,
         nowMs: number,
-      ): Promise<DueChangeRequestDto> => {
-        const approvals = await repos.workflowApprovals.listByOperation(
-          operation.workspaceId,
-          operation.id,
-        );
-        const approval =
-          approvals.length > 0 ? approvals[approvals.length - 1]! : null;
-        const reflections = await repos.workflowCommands.listReflections(
-          operation.workspaceId,
-          operation.id,
-        );
-        const cmdResults = await repos.workflowCommands.listResultsByOperation(
-          operation.workspaceId,
-          operation.id,
-        );
-
-        const calendarReflected = [...reflections]
-          .reverse()
-          .find((r) => r.target === "calendar" && r.status === "reflected");
-        const calendar: DueChangeCalendarState = calendarReflected
-          ? {
-              status: "reflected",
-              ...(calendarReflected.reference !== null
-                ? { reference: calendarReflected.reference }
-                : {}),
-            }
-          : { status: "pending" };
-
-        const applyRefused = cmdResults.some((r) => {
-          if (r.commandType !== "apply") return false;
-          try {
-            const parsed = JSON.parse(r.outcomeJson) as { status?: string };
-            return parsed.status === "refused";
-          } catch {
-            return false;
-          }
+      ): Promise<DueChangeRequestDto> =>
+        buildDueChangeRequestDto(repos, operation, nowMs, {
+          actorUserId,
         });
-
-        const hasRejected = approvals.some((a) => a.status === "rejected");
-        const hasExpired = approvals.some(
-          (a) =>
-            a.status === "expired" ||
-            (a.status === "pending" &&
-              a.dueAtMs !== null &&
-              a.dueAtMs !== undefined &&
-              nowMs >= a.dueAtMs),
-        );
-        const hasCancelled = approvals.some((a) => a.status === "cancelled");
-        const latestApproved = approval?.status === "approved";
-
-        let status: DueChangeRequestStatus;
-        if (hasRejected) {
-          status = "rejected";
-        } else if (hasExpired) {
-          status = "expired";
-        } else if (operation.state === "canceled" || hasCancelled) {
-          status = "canceled";
-        } else if (
-          operation.state === "stale" ||
-          (latestApproved && operation.state !== "committed" && applyRefused)
-        ) {
-          status = "notApplied";
-        } else if (operation.state === "committed") {
-          status = "applied";
-        } else if (latestApproved) {
-          status = "approved";
-        } else {
-          status = "pending";
-        }
-
-        const updatedAt =
-          approval && approval.updatedAt > operation.updatedAt
-            ? approval.updatedAt
-            : operation.updatedAt;
-        let decisionReason: "returned" | undefined;
-        if (status === "rejected" && approval) {
-          const receipt =
-            await repos.workflowApprovals.findReceiptByWorkspaceAndApproval(
-              operation.workspaceId,
-              approval.id,
-            );
-          if (receipt?.reason === "returned") {
-            decisionReason = "returned";
-          }
-        }
-
-        return {
-          operationId: operation.id,
-          taskRef: operation.taskId,
-          requestedDueOn: operation.requestedDueOn,
-          previousDueOn: operation.previousDueOn,
-          status,
-          ...(decisionReason ? { decisionReason } : {}),
-          calendar,
-          approvalRequestId: approval ? approval.id : null,
-          requesterUserId: operation.requesterUserId,
-          createdAt: operation.createdAt,
-          updatedAt,
-        };
-      };
 
       const resolveTaskForActor = async (
         repos: TransactionRepositories,
@@ -5177,110 +5628,40 @@ export function createWorkflowApprovalUseCases(
         const newestFirst = [...ops].reverse();
         const items: DueChangeRequestDto[] = [];
         for (const operation of newestFirst) {
-          const approvals = await repos.workflowApprovals.listByOperation(
-            operation.workspaceId,
-            operation.id,
+          items.push(
+            await buildDueChangeRequestDto(repos, operation, nowMs, {
+              actorUserId,
+              task,
+              actorActive: taskReadAuthz.allowed,
+            }),
           );
-          const approval =
-            approvals.length > 0 ? approvals[approvals.length - 1]! : null;
-          const reflections = await repos.workflowCommands.listReflections(
-            operation.workspaceId,
-            operation.id,
-          );
-          const cmdResults =
-            await repos.workflowCommands.listResultsByOperation(
-              operation.workspaceId,
-              operation.id,
-            );
-          const calendarReflected = [...reflections]
-            .reverse()
-            .find((r) => r.target === "calendar" && r.status === "reflected");
-          const calendar: DueChangeCalendarState = calendarReflected
-            ? {
-                status: "reflected",
-                ...(calendarReflected.reference !== null
-                  ? { reference: calendarReflected.reference }
-                  : {}),
-              }
-            : { status: "pending" };
-          const applyRefused = cmdResults.some((r) => {
-            if (r.commandType !== "apply") return false;
-            try {
-              const parsed = JSON.parse(r.outcomeJson) as { status?: string };
-              return parsed.status === "refused";
-            } catch {
-              return false;
-            }
-          });
-          const hasRejected = approvals.some((a) => a.status === "rejected");
-          const hasExpired = approvals.some(
-            (a) =>
-              a.status === "expired" ||
-              (a.status === "pending" &&
-                a.dueAtMs !== null &&
-                a.dueAtMs !== undefined &&
-                nowMs >= a.dueAtMs),
-          );
-          const hasCancelled = approvals.some((a) => a.status === "cancelled");
-          const latestApproved = approval?.status === "approved";
-
-          let status: DueChangeRequestStatus;
-          if (hasRejected) {
-            status = "rejected";
-          } else if (hasExpired) {
-            status = "expired";
-          } else if (operation.state === "canceled" || hasCancelled) {
-            status = "canceled";
-          } else if (
-            operation.state === "stale" ||
-            (latestApproved &&
-              operation.state !== "committed" &&
-              applyRefused)
-          ) {
-            status = "notApplied";
-          } else if (operation.state === "committed") {
-            status = "applied";
-          } else if (latestApproved) {
-            status = "approved";
-          } else {
-            status = "pending";
-          }
-
-          const updatedAt =
-            approval && approval.updatedAt > operation.updatedAt
-              ? approval.updatedAt
-              : operation.updatedAt;
-          let decisionReason: "returned" | undefined;
-          if (status === "rejected" && approval) {
-            const receipt =
-              await repos.workflowApprovals.findReceiptByWorkspaceAndApproval(
-                operation.workspaceId,
-                approval.id,
-              );
-            if (receipt?.reason === "returned") {
-              decisionReason = "returned";
-            }
-          }
-
-          items.push({
-            operationId: operation.id,
-            taskRef: operation.taskId,
-            requestedDueOn: operation.requestedDueOn,
-            previousDueOn: operation.previousDueOn,
-            status,
-            ...(decisionReason ? { decisionReason } : {}),
-            calendar,
-            approvalRequestId: approval ? approval.id : null,
-            requesterUserId: operation.requesterUserId,
-            createdAt: operation.createdAt,
-            updatedAt,
-          });
         }
+
+        const changeSetEntries = repos.approvalOperations.listChangeSetOperationsByTask
+          ? await repos.approvalOperations.listChangeSetOperationsByTask(
+              task.workspaceId,
+              task.id,
+            )
+          : [];
+        const changeSets: TaskChangeSetApprovalDto[] = [];
+        for (const entry of [...changeSetEntries].reverse()) {
+          changeSets.push(
+            await buildTaskChangeSetApprovalDto(
+              repos,
+              entry.operation,
+              entry.taskSubjectContentVersion,
+              nowMs,
+              actorUserId,
+            ),
+          );
+        }
+
         return {
           ok: true,
           data: {
             contractVersion: CONTRACT_VERSION,
             items,
+            changeSets,
           },
         };
       });
@@ -6228,21 +6609,30 @@ export function createWorkflowApprovalUseCases(
             entries.push({ approval });
           }
         } else {
-          const direct =
-            await repos.workflowApprovals.listPendingAssignedForUser(
-              workspaceId,
-              actorUserId,
-              nowMs,
-            );
+          const direct = repos.workflowApprovals.listInboxAssignedForUser
+            ? await repos.workflowApprovals.listInboxAssignedForUser(
+                workspaceId,
+                actorUserId,
+              )
+            : await repos.workflowApprovals.listPendingAssignedForUser(
+                workspaceId,
+                actorUserId,
+                nowMs,
+              );
           for (const approval of direct) {
             entries.push({ approval });
           }
-          const delegated =
-            await repos.workflowApprovals.listPendingDelegatedForUser(
-              workspaceId,
-              actorUserId,
-              nowMs,
-            );
+          const delegated = repos.workflowApprovals.listInboxDelegatedForUser
+            ? await repos.workflowApprovals.listInboxDelegatedForUser(
+                workspaceId,
+                actorUserId,
+                nowMs,
+              )
+            : await repos.workflowApprovals.listPendingDelegatedForUser(
+                workspaceId,
+                actorUserId,
+                nowMs,
+              );
           for (const entry of delegated) {
             entries.push(entry);
           }
@@ -6257,8 +6647,9 @@ export function createWorkflowApprovalUseCases(
               workspaceId,
               approval.operationId,
             );
-          if (!operation || operation.state !== "open") continue;
+          if (!operation || operation.state === "committed" || operation.state === "canceled") continue;
 
+          let activeForOperation = true;
           if (scope === "mine") {
             const active = await isUserActiveForOperation(
               repos,
@@ -6268,7 +6659,7 @@ export function createWorkflowApprovalUseCases(
               operation.taskId,
             );
             if (!active) continue;
-          } else if (deps.authzEvaluator && deps.authzEvaluator.getMode() !== "off") {
+          } else {
             const access = await evaluateOperationTaskReadAccess(
               repos,
               workspaceId,
@@ -6276,7 +6667,10 @@ export function createWorkflowApprovalUseCases(
               operation,
               operation.taskId,
             );
-            if (access.deniedByDual) continue;
+            if (deps.authzEvaluator && deps.authzEvaluator.getMode() !== "off" && access.deniedByDual) {
+              continue;
+            }
+            activeForOperation = access.active;
           }
 
           const assigneeIds = await repos.workflowApprovals.listAssignees(
@@ -6330,15 +6724,34 @@ export function createWorkflowApprovalUseCases(
               ? parseSnapshotRecord(snapshotRecord)
               : null;
             const targetCount = snapshot?.payload.targetCount ?? 0;
+            const isSubjectStale = await computeOperationSubjectStale(
+              repos,
+              workspaceId,
+              operation,
+            );
+            const answerability = await computeAnswerabilityForActor(repos, {
+              workspaceId,
+              actorUserId,
+              operation,
+              approval,
+              assignees: assigneeIds,
+              answeredSlots,
+              isSubjectStale,
+              activeForOperation,
+              nowMs,
+              preferredOnBehalfOfUserId: onBehalfOfUserId,
+            });
             items.push({
               requestId: approval.id,
               operationId: operation.id,
               operationType: WORKFLOW_OPERATION_TYPES.changeSet,
+              purpose: operation.purpose,
               mode: approval.approvalMode ?? "single",
               taskRef: operation.taskId,
               taskTitle: `Agent change set (${targetCount} tasks)`,
               requestedDueOn: "",
               currentDueOn: null,
+              subjectContentVersion: operation.subjectContentVersion,
               delayDays: 0,
               requester,
               requesterUserId: operation.requesterUserId,
@@ -6349,6 +6762,8 @@ export function createWorkflowApprovalUseCases(
               immutableSnapshotRef: operation.immutableSnapshotRef ?? null,
               snapshotDigest: snapshot?.contentDigest ?? null,
               changes: snapshot?.payload.changes ?? [],
+              canAnswer: answerability.canAnswer,
+              unanswerableReason: answerability.unanswerableReason,
               ...(onBehalfOfUserId
                 ? { onBehalfOfUserId, onBehalfOfName }
                 : {}),
@@ -6366,6 +6781,24 @@ export function createWorkflowApprovalUseCases(
           ) {
             continue;
           }
+          const isSubjectStale = await computeOperationSubjectStale(
+            repos,
+            workspaceId,
+            operation,
+            task,
+          );
+          const answerability = await computeAnswerabilityForActor(repos, {
+            workspaceId,
+            actorUserId,
+            operation,
+            approval,
+            assignees: assigneeIds,
+            answeredSlots,
+            isSubjectStale,
+            activeForOperation,
+            nowMs,
+            preferredOnBehalfOfUserId: onBehalfOfUserId,
+          });
           const delayDays = computeDelayDays(
             operation.previousDueOn,
             operation.requestedDueOn,
@@ -6376,15 +6809,19 @@ export function createWorkflowApprovalUseCases(
             requestId: approval.id,
             operationId: operation.id,
             operationType: WORKFLOW_OPERATION_TYPES.dueChange,
+            purpose: operation.purpose,
             mode: approval.approvalMode ?? "single",
             taskRef: task.id,
             taskTitle: task.title,
             requestedDueOn: operation.requestedDueOn,
             currentDueOn: task.dueOn,
+            subjectContentVersion: operation.subjectContentVersion,
             delayDays,
             requester,
             requesterUserId: operation.requesterUserId,
             dueAt,
+            canAnswer: answerability.canAnswer,
+            unanswerableReason: answerability.unanswerableReason,
             ...(onBehalfOfUserId
               ? { onBehalfOfUserId, onBehalfOfName }
               : {}),
@@ -6532,6 +6969,24 @@ export function createWorkflowApprovalUseCases(
           at: entry.reassignedAtMs,
         }));
 
+        const isSubjectStale = await computeOperationSubjectStale(
+          repos,
+          workspaceId,
+          operation,
+          isChangeSet ? undefined : task,
+        );
+        const detailAnswerability = await computeAnswerabilityForActor(repos, {
+          workspaceId,
+          actorUserId,
+          operation,
+          approval,
+          assignees,
+          answeredSlots,
+          isSubjectStale,
+          activeForOperation: opAccess.active,
+          nowMs: nowDate.getTime(),
+        });
+
         return {
           ok: true,
           data: {
@@ -6542,6 +6997,7 @@ export function createWorkflowApprovalUseCases(
               operationType: isChangeSet
                 ? WORKFLOW_OPERATION_TYPES.changeSet
                 : WORKFLOW_OPERATION_TYPES.dueChange,
+              purpose: operation.purpose,
               mode: approval.approvalMode ?? "single",
               status: approval.status,
               ...(receipt?.reason === "returned"
@@ -6556,6 +7012,7 @@ export function createWorkflowApprovalUseCases(
                 : (task?.title ?? operation.taskId),
               requestedDueOn: operation.requestedDueOn,
               currentDueOn: task?.dueOn ?? operation.previousDueOn,
+              subjectContentVersion: operation.subjectContentVersion,
               delayDays,
               targetCount,
               dueAt:
@@ -6567,6 +7024,8 @@ export function createWorkflowApprovalUseCases(
               immutableSnapshotRef: snapshotRef,
               snapshot,
               receipt: receipt ? toReceiptView(receipt) : null,
+              canAnswer: detailAnswerability.canAnswer,
+              unanswerableReason: detailAnswerability.unanswerableReason,
               assignees: assigneeSummaries,
               reassignments,
             },
@@ -6850,6 +7309,71 @@ export function createWorkflowApprovalUseCases(
         requestKey = normalized;
       } else {
         requestKey = deps.idGenerator.next("evt");
+      }
+
+      const staleRejection = await runRead(async (repos) => {
+        const approval = await repos.workflowApprovals.findByWorkspaceAndId(
+          workspaceId,
+          requestId,
+        );
+        if (!approval || !approval.operationId || approval.status !== "pending") {
+          return false;
+        }
+        const nowMs = deps.clock.now().getTime();
+        if (
+          approval.dueAtMs !== null &&
+          approval.dueAtMs !== undefined &&
+          nowMs >= approval.dueAtMs
+        ) {
+          return false;
+        }
+        const existingByKey = await repos.workflowApprovals.findAnswerByKey(
+          workspaceId,
+          requestKey,
+        );
+        if (existingByKey) {
+          return false;
+        }
+        const operation = await repos.approvalOperations.findByWorkspaceAndId(
+          workspaceId,
+          approval.operationId,
+        );
+        if (!operation) {
+          return false;
+        }
+        const [assignees, answers, isSubjectStale, activeForOperation] =
+          await Promise.all([
+            repos.workflowApprovals.listAssignees(approval.id),
+            repos.workflowApprovals.listAnswers(approval.id),
+            computeOperationSubjectStale(repos, workspaceId, operation),
+            isUserActiveForOperation(
+              repos,
+              workspaceId,
+              actorUserId,
+              operation,
+              approval.taskId,
+            ),
+          ]);
+        if (!isSubjectStale || !activeForOperation) {
+          return false;
+        }
+        const answeredSlots = new Set(answers.map((entry) => entry.slotUserId));
+        const evalRes = await computeAnswerabilityForActor(repos, {
+          workspaceId,
+          actorUserId,
+          operation,
+          approval,
+          assignees,
+          answeredSlots,
+          isSubjectStale,
+          activeForOperation,
+          nowMs,
+          preferredOnBehalfOfUserId: onBehalfOfUserId,
+        });
+        return evalRes.unanswerableReason === "stale_subject";
+      });
+      if (staleRejection) {
+        return fail(409, "CONFLICT", "error.approvalStaleSubject");
       }
 
       const outcome = await this.answerApproval({
