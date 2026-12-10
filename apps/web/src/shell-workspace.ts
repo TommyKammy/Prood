@@ -1223,6 +1223,8 @@ export class ShellWorkspaceRuntime {
               i18n: this.host.i18n,
               loadError: this.taskLoadError,
               createError: this.taskCreateError,
+              asOfDate: this.taskFilters.asOfDate,
+              workspaceTimezone: this.workspaceSettings?.timezone ?? "UTC",
               selectedTaskId: this.activeTaskId,
               sections: this.sections,
               sectionsLoadError: this.sectionsLoadError,

@@ -637,4 +637,180 @@ describe("Stage 5C PR 47 Deferred UI Unit Tests", () => {
     renameIconSel.dispatchEvent(new win.Event("change", { bubbles: true }) as unknown as Event);
     expect(onRenameIconChange).toHaveBeenCalledWith("star");
   });
+
+  it("keeps List cross-subgroup parent/child inside own subgroups, honors Board asOfDate/timezone in due subgroups, and scopes Board move buttons to displayed subgroup", async () => {
+    const win = installDom();
+    const i18n = makeI18n("en");
+    const TSK_CHILD = "tsk_00000000000000000000000003" as TaskPublicId;
+    const sections: ProjectSectionDto[] = [
+      {
+        id: SEC_1,
+        workspaceId: WS_ID,
+        projectId: PRJ_ID,
+        name: "Section One",
+        sortOrder: "00010",
+        version: 1,
+        createdBy: USR_ADMIN,
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      },
+    ];
+
+    // 1. Cross-subgroup parent (Todo) & child (Done) under subGroupBy="status"
+    const parentTask = makeTask({
+      id: TSK_1,
+      title: "Parent Todo",
+      sectionId: SEC_1,
+      statusId: STS_TODO,
+      sortOrder: "00010",
+    });
+    const childTask = makeTask({
+      id: TSK_CHILD,
+      title: "Child Done",
+      parentTaskId: TSK_1,
+      sectionId: SEC_1,
+      statusId: STS_DONE,
+      sortOrder: "00020",
+    });
+    const listView = renderTaskListView({
+      project: makeProject("admin"),
+      tasks: [parentTask, childTask],
+      sections,
+      i18n,
+      draftTitle: "",
+      draftStatusId: "",
+      creating: false,
+      createError: "",
+      createNotice: "",
+      loadError: "",
+      highlightedTaskId: null,
+      layout: { groupBy: "section", subGroupBy: "status" },
+      onDraftChange: () => undefined,
+      onSubmitCreate: () => undefined,
+    });
+    const rows = Array.from(
+      listView.querySelectorAll<HTMLTableRowElement>(
+        "[data-list-subgroup], [data-task-row]",
+      ),
+    ).map((row) =>
+      row.getAttribute("data-list-subgroup") ?? row.getAttribute("data-task-row"),
+    );
+    expect(rows).toEqual([
+      `${SEC_1}:${STS_TODO}`,
+      TSK_1,
+      `${SEC_1}:${STS_DONE}`,
+      TSK_CHILD,
+    ]);
+    // Parent in Todo must NOT expose a misleading collapse toggle for child in Done
+    expect(
+      listView.querySelector(`[data-subtask-toggle="${TSK_1}"]`),
+    ).toBeNull();
+
+    // 2. Board due subgroups honor asOfDate / workspaceTimezone
+    const dueTask = makeTask({
+      id: TSK_1,
+      title: "Due AsOf Today",
+      dueOn: "2026-12-15",
+      statusId: STS_TODO,
+    });
+    const boardDue = renderBoardView({
+      project: makeProject("admin"),
+      tasks: [dueTask],
+      sections,
+      i18n,
+      asOfDate: "2026-12-15",
+      workspaceTimezone: "Asia/Tokyo",
+      selectedTaskId: null,
+      layout: { groupBy: "status", subGroupBy: "due" },
+      onSelectTask: () => undefined,
+      onRefresh: () => undefined,
+    });
+    expect(
+      boardDue.querySelector(
+        `[data-board-subgroup="status:${STS_TODO}:today"] [data-board-card="${TSK_1}"]`,
+      ),
+    ).not.toBeNull();
+
+    // 3. Board reorder controls use the displayed subgroup (interleaved Alice-1, Bob-1, Alice-2)
+    const reorderFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      return new Response(
+        JSON.stringify({
+          contractVersion: "v1",
+          task: makeTask({
+            id: TSK_1,
+            title: "Alice-1",
+            assigneeId: USR_ALICE,
+            sortOrder: "00035",
+          }),
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    globalThis.fetch = reorderFetch as unknown as typeof fetch;
+
+    const alice1 = makeTask({
+      id: TSK_1,
+      title: "Alice-1",
+      assigneeId: USR_ALICE,
+      assigneeDisplayName: "Alice",
+      statusId: STS_TODO,
+      sortOrder: "00010",
+    });
+    const bob1 = makeTask({
+      id: TSK_2,
+      title: "Bob-1",
+      assigneeId: USR_BOB,
+      assigneeDisplayName: "Bob",
+      statusId: STS_TODO,
+      sortOrder: "00020",
+    });
+    const alice2 = makeTask({
+      id: TSK_CHILD,
+      title: "Alice-2",
+      assigneeId: USR_ALICE,
+      assigneeDisplayName: "Alice",
+      statusId: STS_TODO,
+      sortOrder: "00030",
+    });
+    const boardSubReorder = renderBoardView({
+      project: makeProject("admin"),
+      tasks: [alice1, bob1, alice2],
+      sections,
+      i18n,
+      selectedTaskId: null,
+      layout: { groupBy: "status", subGroupBy: "assignee" },
+      onSelectTask: () => undefined,
+      onRefresh: () => undefined,
+    });
+    win.document.body.append(boardSubReorder as unknown as never);
+
+    // Bob is alone in his subgroup -> both up and down disabled
+    expect(
+      boardSubReorder.querySelector<HTMLButtonElement>(`[data-board-move-up="${TSK_2}"]`)
+        ?.disabled,
+    ).toBe(true);
+    expect(
+      boardSubReorder.querySelector<HTMLButtonElement>(`[data-board-move-down="${TSK_2}"]`)
+        ?.disabled,
+    ).toBe(true);
+    // Alice-2 is last in Alice's subgroup -> down disabled
+    expect(
+      boardSubReorder.querySelector<HTMLButtonElement>(
+        `[data-board-move-down="${TSK_CHILD}"]`,
+      )?.disabled,
+    ).toBe(true);
+    // Clicking Alice-1 down swaps with Alice-2 (beforeTaskId: TSK_CHILD), NOT Bob-1 (TSK_2)
+    const alice1Down = boardSubReorder.querySelector<HTMLButtonElement>(
+      `[data-board-move-down="${TSK_1}"]`,
+    )!;
+    expect(alice1Down.disabled).toBe(false);
+    alice1Down.click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(reorderFetch).toHaveBeenCalledTimes(1);
+    const reorderBody = JSON.parse(String(reorderFetch.mock.calls[0]![1]!.body));
+    expect(reorderBody).toEqual({
+      beforeTaskId: TSK_CHILD,
+      afterTaskId: null,
+    });
+  });
 });

@@ -945,11 +945,12 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   function buildTaskRow(
     task: TaskDto,
     group: TaskViewGroup,
-    groupTaskIds: ReadonlySet<TaskPublicId>,
+    allowedTaskIds: ReadonlySet<TaskPublicId>,
+    scopeTasks: readonly TaskDto[],
     isChild = false,
   ): HTMLElement {
     const subTasks = (childrenByParent.get(task.id) ?? []).filter((sub) =>
-      groupTaskIds.has(sub.id),
+      allowedTaskIds.has(sub.id),
     );
     const hasSubtasks = subTasks.length > 0;
     const isParentCollapsed = !isParentExpanded(task.id);
@@ -1756,7 +1757,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         : null;
 
     const siblingScope = allowManualDnd
-      ? group.tasks.filter((item) => item.parentTaskId === task.parentTaskId)
+      ? scopeTasks.filter((item) => item.parentTaskId === task.parentTaskId)
       : [];
     const siblingIndex = allowManualDnd
       ? siblingScope.findIndex((item) => item.id === task.id)
@@ -1907,9 +1908,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         if (!dragTaskId || dragTaskId === task.id) return;
         const dragged = tasks.find((item) => item.id === dragTaskId);
         if (
-          layout.groupBy !== "section" &&
-          layout.groupBy !== "none" &&
-          (!dragged || !group.tasks.some((item) => item.id === dragged.id))
+          ((layout.groupBy !== "section" && layout.groupBy !== "none") ||
+            (layout.subGroupBy !== undefined && layout.subGroupBy !== "none")) &&
+          (!dragged || !scopeTasks.some((item) => item.id === dragged.id))
         ) {
           return;
         }
@@ -1926,9 +1927,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         const draggedTask = tasks.find((item) => item.id === draggedId);
         if (!draggedTask) return;
         if (
-          layout.groupBy !== "section" &&
-          layout.groupBy !== "none" &&
-          !group.tasks.some((item) => item.id === draggedTask.id)
+          ((layout.groupBy !== "section" && layout.groupBy !== "none") ||
+            (layout.subGroupBy !== undefined && layout.subGroupBy !== "none")) &&
+          !scopeTasks.some((item) => item.id === draggedTask.id)
         ) {
           return;
         }
@@ -1943,7 +1944,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           draggedTask.parentTaskId === null &&
           effectiveTarget.parentTaskId !== null
         ) {
-          const byId = new Map(group.tasks.map((item) => [item.id, item]));
+          const byId = new Map(scopeTasks.map((item) => [item.id, item]));
           let cur: TaskDto | undefined = effectiveTarget;
           const seen = new Set<TaskPublicId>();
           while (cur && cur.parentTaskId !== null && !seen.has(cur.id)) {
@@ -1960,7 +1961,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         ) {
           return;
         }
-        const dropScope = group.tasks.filter(
+        const dropScope = scopeTasks.filter(
           (item) => item.parentTaskId === draggedTask.parentTaskId,
         );
         const neighbors = computeListDropNeighbors(
@@ -2053,18 +2054,26 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     if (!isGroupCollapsed) {
       const groupTaskIds = new Set(group.tasks.map((item) => item.id));
       const renderedIds = new Set<TaskPublicId>();
-      const appendTaskSubtree = (task: TaskDto, isChild: boolean): void => {
+      const appendTaskSubtree = (
+        task: TaskDto,
+        isChild: boolean,
+        allowedTaskIds: ReadonlySet<TaskPublicId>,
+        scopeTasks: readonly TaskDto[],
+      ): void => {
         if (renderedIds.has(task.id)) return;
         renderedIds.add(task.id);
         visibleTaskIds.push(task.id);
-        tbody.appendChild(buildTaskRow(task, group, groupTaskIds, isChild));
-        const subChildren = group.tasks.filter(
-          (candidate) => candidate.parentTaskId === task.id,
+        tbody.appendChild(
+          buildTaskRow(task, group, allowedTaskIds, scopeTasks, isChild),
+        );
+        const subChildren = scopeTasks.filter(
+          (candidate) =>
+            candidate.parentTaskId === task.id && allowedTaskIds.has(candidate.id),
         );
         const expanded = isParentExpanded(task.id);
         if (expanded) {
           for (const sub of subChildren) {
-            appendTaskSubtree(sub, true);
+            appendTaskSubtree(sub, true, allowedTaskIds, scopeTasks);
           }
         }
         if (canWrite && state.addingSubtaskFor === task.id) {
@@ -2176,7 +2185,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             const hasVisibleParentInSub =
               task.parentTaskId !== null && subTaskIds.has(task.parentTaskId);
             if (hasVisibleParentInSub) continue;
-            appendTaskSubtree(task, false);
+            appendTaskSubtree(task, false, subTaskIds, sub.tasks);
           }
         }
       } else {
@@ -2184,7 +2193,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           const hasVisibleParent =
             task.parentTaskId !== null && groupTaskIds.has(task.parentTaskId);
           if (hasVisibleParent) continue;
-          appendTaskSubtree(task, false);
+          appendTaskSubtree(task, false, groupTaskIds, group.tasks);
         }
       }
 

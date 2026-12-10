@@ -37,6 +37,8 @@ export interface BoardViewOptions {
   i18n: I18nInstance;
   loadError?: string;
   createError?: string;
+  asOfDate?: string;
+  workspaceTimezone?: string | null;
   selectedTaskId: TaskPublicId | null;
   sections?: ProjectSectionDto[];
   sectionsLoadError?: string;
@@ -419,12 +421,14 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     task: TaskDto,
     direction: "up" | "down",
     groupSectionId: SectionId | null,
+    scopeTasks?: readonly TaskDto[],
   ): void {
     if (activeGroupBy === "section" && sectionsBlocked) return;
     const colTasks =
-      activeGroupBy === "section"
+      scopeTasks ??
+      (activeGroupBy === "section"
         ? sectionColumnTasksFor(groupSectionId)
-        : statusColumnTasksFor(task.statusId);
+        : statusColumnTasksFor(task.statusId));
     const neighbors = computeBoardReorder(colTasks, task.id, direction);
     if (!neighbors) return;
     void runMutation(task.id, () =>
@@ -632,7 +636,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
               disabled: index <= 0 || (activeGroupBy === "section" && sectionsBlocked),
               text: "↑",
               on: {
-                click: () => moveWithinColumn(task, "up", groupSectionId),
+                click: () => moveWithinColumn(task, "up", groupSectionId, columnTasks),
               },
             }),
             el("button", {
@@ -647,7 +651,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
                 (activeGroupBy === "section" && sectionsBlocked),
               text: "↓",
               on: {
-                click: () => moveWithinColumn(task, "down", groupSectionId),
+                click: () => moveWithinColumn(task, "down", groupSectionId, columnTasks),
               },
             }),
             el(
@@ -839,10 +843,12 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       {
         groupBy: activeGroupBy,
         subGroupBy: activeSubGroupBy,
-        sortBy: opts.layout?.sortBy ?? "manual",
-        sortDir: opts.layout?.sortDir ?? "asc",
+        sortBy: "manual",
+        sortDir: "asc",
       },
       i18n,
+      opts.asOfDate,
+      opts.workspaceTimezone,
     );
     if (!subGroups) {
       for (const task of columnTasks) {
@@ -865,7 +871,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       );
       for (const task of sub.tasks) {
         visibleTaskIds.push(task.id);
-        subWrap.appendChild(card(task, columnTasks, sectionIdForCards));
+        subWrap.appendChild(card(task, sub.tasks, sectionIdForCards));
       }
       cardsWrap.appendChild(subWrap);
     }
@@ -891,6 +897,8 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
           "section",
         ),
         i18n,
+        opts.asOfDate,
+        opts.workspaceTimezone,
       );
       for (const group of groups) {
         const sec = group.section;
