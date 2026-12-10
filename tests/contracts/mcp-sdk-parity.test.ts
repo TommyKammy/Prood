@@ -1212,5 +1212,37 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
       "http DELETE:200",
       "http POST:404",
     ]);
+
+    // S8 (Hardening-5Ca): /mcp/* wildcard unauthenticated probes collapse http.route to "/mcp"
+    activeCid = "cid-s8-wildcard";
+    const wildcardRes = await fetch(`${baseURL}/mcp/attacker_cardinality_probe_12345`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-correlation-id": "cid-s8-wildcard",
+      },
+      body: "{}",
+    });
+    expect(wildcardRes.status).toBe(401);
+    const s8 = await drain();
+    expect(s8.spans).toHaveLength(1);
+    expect(attrMap(s8.spans[0]!)["http.route"]).toBe("/mcp");
+
+    // S9 (Hardening-5Ca): non-get_my_profile unexpected error emits redacted OTel error span
+    activeCid = "cid-s9-unexpected";
+    failOnUowRunCountdown = 2;
+    const s9Res = await adminClient.callTool({
+      name: "list_projects",
+      arguments: { workspaceId: wsId },
+    });
+    expect(s9Res.isError).toBe(true);
+    const s9Err = parseToolText<McpToolErrorPayload>(s9Res as never);
+    expect(s9Err.error.status).toBe(500);
+    const s9 = await drain();
+    assertClean(s9.rawJson);
+    const s9Tool = s9.spans.find((s) => s.name === "mcp.tool.list_projects");
+    expect(s9Tool).toBeTruthy();
+    expect(s9Tool?.status.code).toBe(2);
+    expect(attrMap(s9Tool!)["exception.message_redacted"]).toContain("[REDACTED]");
   });
 });

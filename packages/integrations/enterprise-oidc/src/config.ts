@@ -32,6 +32,7 @@ export interface EnterpriseOidcConfig {
   requiredAmrValues: string[];
   sessionTtlSeconds: number;
   clockToleranceSeconds: number;
+  allowInsecureHttp?: boolean;
   breakGlass: EnterpriseBreakGlassConfig;
 }
 
@@ -100,7 +101,21 @@ function parseNonNegativeIntOr(
   return num;
 }
 
-function assertValidExternalUrl(
+export function isLoopbackExternalUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return (
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "::1" ||
+      parsed.hostname === "[::1]"
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function assertValidExternalUrl(
   rawUrl: string,
   envName: string,
   allowInsecureHttp: boolean,
@@ -328,6 +343,7 @@ export function resolveEnterpriseOidcConfigFromEnv(
     requiredAmrValues,
     sessionTtlSeconds,
     clockToleranceSeconds,
+    allowInsecureHttp,
     breakGlass: {
       enabled: breakGlassEnabled,
       allowlistedEmails,

@@ -2272,4 +2272,250 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
       userId: bgUser.id,
     });
   });
+
+  it("revokes break-glass sessions when disabled/unlisted, ignores X-Forwarded-For, blocks oversized bodies & Enterprise password-reset-token, and rejects discovery http downgrade (Hardening-5Ca)", async () => {
+    const db = await createIsolatedDb();
+    let nowMs = Date.now();
+    const oidc = await startLocalOidcServer(() => nowMs);
+
+    const server = await startProodHost(db, {
+      profile: "enterprise",
+      issuer: oidc.issuer,
+      getNowMs: () => nowMs,
+      breakGlass: {
+        enabled: true,
+        allowlistedEmails: ["emergency5ca@example.com"],
+        sessionTtlSeconds: 1800,
+      },
+    });
+
+    const userId = await (async () => {
+      await enableExampleDomainSignups(db);
+      const bootstrapPort = createBetterAuthAdapter({
+        db,
+        secret: AUTH_SECRET,
+        baseURL: server.baseURL,
+        trustedOrigins: [server.baseURL],
+        mcpResource: server.mcpResource,
+      });
+      const idUseCases = createIdentityUseCases({
+        uow: db.uow,
+        idGenerator: createSystemIdGenerator(),
+        clock: { now: () => new Date(nowMs) },
+      });
+      const cred = await bootstrapPort.createCredentialUser!({
+        email: "emergency5ca@example.com",
+        displayName: "BG 5Ca",
+        password: "BgSecret5Ca!99",
+        emailVerified: true,
+      });
+      const resolved = await idUseCases.resolveProodUser({
+        sessionId: "seed_bg5ca",
+        authProvider: cred.authProvider,
+        authSubject: cred.authSubject,
+        email: "emergency5ca@example.com",
+        emailVerified: true,
+        name: "BG 5Ca",
+        expiresAt: new Date(nowMs + 60_000).toISOString(),
+      });
+      await db.kysely
+        .updateTable("users")
+        .set({ is_instance_admin: 1 })
+        .where("id", "=", resolved.id)
+        .execute();
+      return resolved.id;
+    })();
+
+    // Log in with Break-Glass
+    const bgLogin = await fetch(`${server.baseURL}/api/auth/enterprise/break-glass`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: server.baseURL },
+      body: JSON.stringify({
+        email: "emergency5ca@example.com",
+        password: "BgSecret5Ca!99",
+      }),
+    });
+    expect(bgLogin.status).toBe(200);
+    const bgJar = new CookieJar();
+    bgJar.updateFrom(bgLogin);
+
+    // Password reset token issuance must be blocked in Enterprise mode
+    const wsRes = await fetch(`${server.baseURL}/api/v1/workspaces`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        cookie: bgJar.toHeader(),
+        origin: server.baseURL,
+      },
+      body: JSON.stringify({ name: "BG 5Ca WS", slug: "bg-5ca-ws" }),
+    });
+    expect(wsRes.status).toBe(201);
+    const wsId = ((await wsRes.json()) as CreateWorkspaceResponse).workspace.id;
+    const resetIssue = await fetch(
+      `${server.baseURL}/api/v1/workspaces/${wsId}/members/${userId}/password-reset-token`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: bgJar.toHeader(),
+          origin: server.baseURL,
+        },
+        body: "{}",
+      },
+    );
+    expect(resetIssue.status).toBe(403);
+
+    // Oversized >16 KiB Break-Glass body returns 413 PAYLOAD_TOO_LARGE
+    const largeRes = await fetch(`${server.baseURL}/api/auth/enterprise/break-glass`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: server.baseURL },
+      body: JSON.stringify({ email: "emergency5ca@example.com", password: "x".repeat(20_000) }),
+    });
+    expect(largeRes.status).toBe(413);
+
+    // Rotating X-Forwarded-For cannot reset per-source or per-email limits
+    let saw429 = false;
+    for (let i = 0; i < 6; i += 1) {
+      const spoofed = await fetch(`${server.baseURL}/api/auth/enterprise/break-glass`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: server.baseURL,
+          "x-forwarded-for": `203.0.113.${10 + i}`,
+        },
+        body: JSON.stringify({
+          email: "emergency5ca@example.com",
+          password: "WrongPassword!",
+        }),
+      });
+      if (spoofed.status === 429) {
+        saw429 = true;
+        break;
+      }
+    }
+    expect(saw429).toBe(true);
+
+    // Restart with Break-Glass DISABLED -> pre-existing Break-Glass cookie immediately returns 401
+    const restartedDisabled = createEnterpriseOidcAdapter({
+      config: {
+        issuer: oidc.issuer,
+        clientId: OIDC_CLIENT_ID,
+        clientSecret: OIDC_CLIENT_SECRET,
+        providerId: OIDC_PROVIDER_ID,
+        discoveryUrl: `${oidc.issuer}/.well-known/openid-configuration`,
+        scopes: ["openid", "profile", "email"],
+        mcpResource: server.mcpResource,
+        mcpAudiences: [server.mcpResource],
+        requiredAcrValues: [],
+        requiredAmrValues: [],
+        sessionTtlSeconds: 3600,
+        clockToleranceSeconds: 10,
+        breakGlass: {
+          enabled: false,
+          allowlistedEmails: [],
+          sessionTtlSeconds: 900,
+        },
+      },
+      secret: AUTH_SECRET,
+      baseURL: server.baseURL,
+      uow: db.uow,
+      idGenerator: createSystemIdGenerator(),
+      clock: { now: () => new Date(nowMs) },
+    });
+    expect(
+      await restartedDisabled.getSession(new Headers({ cookie: bgJar.toHeader() })),
+    ).toBeNull();
+
+    // Restart with Break-Glass ENABLED for different email -> removed admin cookie still rejected
+    const restartedOtherList = createEnterpriseOidcAdapter({
+      config: {
+        issuer: oidc.issuer,
+        clientId: OIDC_CLIENT_ID,
+        clientSecret: OIDC_CLIENT_SECRET,
+        providerId: OIDC_PROVIDER_ID,
+        discoveryUrl: `${oidc.issuer}/.well-known/openid-configuration`,
+        scopes: ["openid", "profile", "email"],
+        mcpResource: server.mcpResource,
+        mcpAudiences: [server.mcpResource],
+        requiredAcrValues: [],
+        requiredAmrValues: [],
+        sessionTtlSeconds: 3600,
+        clockToleranceSeconds: 10,
+        breakGlass: {
+          enabled: true,
+          allowlistedEmails: ["different-admin@example.com"],
+          sessionTtlSeconds: 900,
+        },
+      },
+      secret: AUTH_SECRET,
+      baseURL: server.baseURL,
+      uow: db.uow,
+      idGenerator: createSystemIdGenerator(),
+      clock: { now: () => new Date(nowMs) },
+    });
+    expect(
+      await restartedOtherList.getSession(new Headers({ cookie: bgJar.toHeader() })),
+    ).toBeNull();
+
+    // GET when disabled returns 405 without inserting outbox rows
+    const disabledHost = await startProodHost(db, {
+      profile: "enterprise",
+      issuer: oidc.issuer,
+      getNowMs: () => nowMs,
+    });
+    const outboxBeforeGet = (
+      await db.kysely.selectFrom("outbox_events").select(["id"]).execute()
+    ).length;
+    const getBgDisabled = await fetch(
+      `${disabledHost.baseURL}/api/auth/enterprise/break-glass`,
+    );
+    expect(getBgDisabled.status).toBe(405);
+    const outboxAfterGet = (
+      await db.kysely.selectFrom("outbox_events").select(["id"]).execute()
+    ).length;
+    expect(outboxAfterGet).toBe(outboxBeforeGet);
+
+    // Discovery returning HTTP endpoint when allowInsecureHttp is false fails closed
+    const downgradeAdapter = createEnterpriseOidcAdapter({
+      config: {
+        issuer: "https://idp.example.com",
+        clientId: OIDC_CLIENT_ID,
+        clientSecret: OIDC_CLIENT_SECRET,
+        providerId: "oidc:idp.example.com",
+        discoveryUrl: "https://idp.example.com/.well-known/openid-configuration",
+        scopes: ["openid", "profile", "email"],
+        mcpResource: server.mcpResource,
+        mcpAudiences: [server.mcpResource],
+        requiredAcrValues: [],
+        requiredAmrValues: [],
+        sessionTtlSeconds: 3600,
+        clockToleranceSeconds: 10,
+        allowInsecureHttp: false,
+        breakGlass: {
+          enabled: false,
+          allowlistedEmails: [],
+          sessionTtlSeconds: 900,
+        },
+      },
+      secret: AUTH_SECRET,
+      baseURL: server.baseURL,
+      uow: db.uow,
+      idGenerator: createSystemIdGenerator(),
+      clock: { now: () => new Date(nowMs) },
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            issuer: "https://idp.example.com",
+            authorization_endpoint: "https://idp.example.com/authorize",
+            token_endpoint: "http://idp.example.com/token",
+            jwks_uri: "https://idp.example.com/jwks",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    });
+    const downgradedRes = await downgradeAdapter.handler(
+      new Request(`${server.baseURL}/api/auth/enterprise/login`),
+    );
+    expect(downgradedRes.status).toBe(502);
+  });
 });

@@ -95,6 +95,26 @@ import {
   type WorkUseCaseResult,
 } from "./shared.js";
 
+async function advanceUserTokensValidAfter(
+  repos: TransactionRepositories,
+  userId: UserId,
+  prevTokensValidAfter: string | null | undefined,
+  nowIso: string,
+): Promise<void> {
+  const existingMs = prevTokensValidAfter ? Date.parse(prevTokensValidAfter) : NaN;
+  const nextIso = new Date(
+    Math.max(
+      Date.parse(nowIso),
+      Number.isFinite(existingMs) ? existingMs + 1 : 0,
+    ),
+  ).toISOString();
+  if (repos.users.advanceTokensValidAfter) {
+    await repos.users.advanceTokensValidAfter(userId, nextIso, nowIso);
+    return;
+  }
+  await repos.users.setTokensValidAfter(userId, nextIso, nowIso);
+}
+
 const DEFAULT_BOOTSTRAP_TTL_MINUTES = 15;
 const MAX_BOOTSTRAP_TTL_MINUTES = 60;
 const DEFAULT_INVITATION_TTL_HOURS = 24;
@@ -3442,7 +3462,12 @@ export function createAdminUseCases(runtime: WorkRuntime) {
         if (!consumed) {
           return deny(record.workspaceId, "ALREADY_CONSUMED");
         }
-        await repos.users.setTokensValidAfter(user.id, nowIso, nowIso);
+        await advanceUserTokensValidAfter(
+          repos,
+          user.id,
+          user.tokensValidAfter,
+          nowIso,
+        );
         const identities = await repos.users.listAuthIdentitiesForUser(user.id);
         await appendOutbox(repos, {
           workspaceId: record.workspaceId,
@@ -3648,9 +3673,10 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           };
         }
         if (disabled) {
-          await repos.users.setTokensValidAfter(
+          await advanceUserTokensValidAfter(
+            repos,
             targetUserId,
-            nowIso,
+            updated.tokensValidAfter,
             nowIso,
           );
           const nowMs = Date.parse(nowIso);

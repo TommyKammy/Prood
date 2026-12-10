@@ -581,4 +581,232 @@ describe("@prood/integration-mcp-sdk bounded session retention", () => {
 
     await handler.close?.();
   });
+
+  it("rejects oversized POST /mcp payloads with 413, prevents DELETE hang mid-flight, isolates per-request authInfo, and binds ownerProvider (Hardening-5Ca)", async () => {
+    const nowMs = { value: Date.UTC(2026, 0, 1, 0, 0, 0) };
+    let resolveInFlight!: () => void;
+    let enteredInFlight!: () => void;
+    const inFlightEntered = new Promise<void>((r) => {
+      enteredInFlight = r;
+    });
+    const inFlightGate = new Promise<void>((r) => {
+      resolveInFlight = r;
+    });
+
+    const tokenVerifier: McpTokenVerifier = {
+      async verifyBearerToken(headers) {
+        const auth = headers.get("authorization");
+        if (auth === "Bearer other-provider") {
+          return {
+            ok: true,
+            token: {
+              authProvider: "oidc:other",
+              issuer: "https://other-idp.example.com",
+              subject: "ba_sub_1",
+              clientId: "client_1",
+              scopes: [MCP_REQUIRED_WHOAMI_SCOPE],
+              audience: "http://127.0.0.1:3000/mcp",
+              expiresAt: Math.floor(nowMs.value / 1000) + 300,
+            },
+          };
+        }
+        if (auth === "Bearer limited") {
+          return {
+            ok: true,
+            token: {
+              authProvider: "better-auth",
+              issuer: "http://127.0.0.1:3000/api/auth",
+              subject: "ba_sub_1",
+              clientId: "client_1",
+              scopes: ["openid"],
+              audience: "http://127.0.0.1:3000/mcp",
+              expiresAt: Math.floor(nowMs.value / 1000) + 300,
+            },
+          };
+        }
+        return {
+          ok: true,
+          token: {
+            authProvider: "better-auth",
+            issuer: "http://127.0.0.1:3000/api/auth",
+            subject: "ba_sub_1",
+            clientId: "client_1",
+            scopes: [MCP_REQUIRED_WHOAMI_SCOPE],
+            audience: "http://127.0.0.1:3000/mcp",
+            expiresAt: Math.floor(nowMs.value / 1000) + 300,
+          },
+        };
+      },
+      getProtectedResourceMetadata: () => ({}),
+      getAuthorizationServerMetadata: async () => ({}),
+    };
+
+    const uow = {
+      run: async (fn: (repos: unknown) => Promise<unknown>) => {
+        enteredInFlight();
+        await inFlightGate;
+        return fn({
+          users: {
+            findByAuthIdentity: async () => ({
+              id: "usr_1",
+              email: "a@example.com",
+              displayName: "A",
+              isInstanceAdmin: false,
+              disabledAt: null,
+              tokensValidAfter: null,
+            }),
+          },
+          memberships: { listSummariesForUser: async () => [] },
+        });
+      },
+    } as unknown as UnitOfWork;
+
+    const handler = createProodMcpServer({
+      resource: "http://127.0.0.1:3000/mcp",
+      tokenVerifier,
+      uow,
+      idGenerator: { next: () => "usr_1" as never },
+      clock: { now: () => new Date(nowMs.value) },
+    });
+
+    try {
+      // 1. > 4 MiB POST body fails fail-closed with 413 before JSON.parse
+      const hugeBody = "x".repeat(4 * 1024 * 1024 + 256);
+      const hugeRes = await handler.handleRequest(
+        new Request("http://127.0.0.1:3000/mcp", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            authorization: "Bearer valid",
+          },
+          body: hugeBody,
+        }),
+      );
+      expect(hugeRes.status).toBe(413);
+
+      // 2. ownerProvider mismatch rejected with 403
+      const sid = await initializeMcpSession(handler, "Bearer valid");
+      const otherProviderRes = await handler.handleRequest(
+        new Request("http://127.0.0.1:3000/mcp", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            authorization: "Bearer other-provider",
+            "mcp-session-id": sid,
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+        }),
+      );
+      expect(otherProviderRes.status).toBe(403);
+
+      // 3. Concurrent GET /mcp with reduced scopes does NOT overwrite in-flight POST authInfo
+      const postPromise = handler.handleRequest(
+        new Request("http://127.0.0.1:3000/mcp", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            authorization: "Bearer valid",
+            "mcp-session-id": sid,
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "whoami", arguments: {} },
+          }),
+        }),
+      );
+      await inFlightEntered;
+      const getLimitedRes = await handler.handleRequest(
+        new Request("http://127.0.0.1:3000/mcp", {
+          method: "GET",
+          headers: {
+            accept: "text/event-stream",
+            authorization: "Bearer limited",
+            "mcp-session-id": sid,
+          },
+        }),
+      );
+      await getLimitedRes.body?.cancel().catch(() => undefined);
+      resolveInFlight();
+
+      const postRes = await postPromise;
+      expect(postRes.status).toBe(200);
+      const postText = await postRes.text();
+      expect(postText).toContain("usr_1");
+
+      // 4. DELETE while another POST is in flight + second POST queued settles without hanging
+      let releaseSecond!: () => void;
+      const secondEntered = new Promise<void>((r) => {
+        enteredInFlight = r;
+      });
+      const secondGate = new Promise<void>((r) => {
+        releaseSecond = r;
+      });
+      // Swap uow behavior via a hung handler session using second session
+      const sid2 = await initializeMcpSession(handler, "Bearer valid");
+      const hangHandler = createProodMcpServer({
+        resource: "http://127.0.0.1:3000/mcp",
+        tokenVerifier,
+        uow: {
+          run: async () => {
+            enteredInFlight();
+            await secondGate;
+            return null;
+          },
+        } as unknown as UnitOfWork,
+        idGenerator: { next: () => "usr_1" as never },
+        clock: { now: () => new Date(nowMs.value) },
+      });
+      const hSid = await initializeMcpSession(hangHandler, "Bearer valid");
+      const inFlightPost = hangHandler.handleRequest(
+        new Request("http://127.0.0.1:3000/mcp", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            authorization: "Bearer valid",
+            "mcp-session-id": hSid,
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 3,
+            method: "tools/call",
+            params: { name: "whoami", arguments: {} },
+          }),
+        }),
+      );
+      await secondEntered;
+      const queuedPost = hangHandler.handleRequest(
+        new Request("http://127.0.0.1:3000/mcp", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            authorization: "Bearer valid",
+            "mcp-session-id": hSid,
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/list", params: {} }),
+        }),
+      );
+      const delRes = await hangHandler.handleRequest(
+        new Request("http://127.0.0.1:3000/mcp", {
+          method: "DELETE",
+          headers: { authorization: "Bearer valid", "mcp-session-id": hSid },
+        }),
+      );
+      expect(delRes.status).toBe(200);
+      const [settled1, settled2] = await Promise.all([inFlightPost, queuedPost]);
+      expect(settled1.status).toBe(404);
+      expect(settled2.status).toBe(404);
+      releaseSecond();
+      await hangHandler.close?.();
+      expect(sid2).toBeTruthy();
+    } finally {
+      await handler.close?.();
+    }
+  });
 });

@@ -26,6 +26,8 @@ import {
   type JSONWebKeySet,
 } from "jose";
 import {
+  assertValidExternalUrl,
+  isLoopbackExternalUrl,
   resolveAuthProfileFromEnv,
   resolveEnterpriseOidcConfigFromEnv,
   type EnterpriseBreakGlassConfig,
@@ -34,6 +36,8 @@ import {
 } from "./config.js";
 
 export {
+  assertValidExternalUrl,
+  isLoopbackExternalUrl,
   resolveAuthProfileFromEnv,
   resolveEnterpriseOidcConfigFromEnv,
   type EnterpriseBreakGlassConfig,
@@ -44,6 +48,7 @@ export {
 const JWKS_CACHE_TTL_MS = 60_000;
 const JWKS_FORCED_REFRESH_COOLDOWN_MS = 10_000;
 const DISCOVERY_CACHE_TTL_MS = 300_000;
+const OIDC_FETCH_TIMEOUT_MS = 10_000;
 const OIDC_TX_TTL_SECONDS = 300;
 const MAX_CONSUMED_TX_IDS = 4096;
 const MAX_REVOKED_SIDS = 4096;
@@ -51,6 +56,8 @@ const BREAK_GLASS_WINDOW_MS = 60_000;
 const BREAK_GLASS_MAX_PER_EMAIL = 5;
 const BREAK_GLASS_MAX_PER_SOURCE = 20;
 const BREAK_GLASS_MAX_BUCKETS = 4096;
+const BREAK_GLASS_MAX_BODY_BYTES = 16_384;
+const BREAK_GLASS_AUDIT_MAX_PER_REASON = 8;
 const OIDC_TX_COOKIE_NAME = "prood_oidc_tx";
 const ENT_SESSION_COOKIE_NAME = "prood_ent_session";
 
@@ -412,6 +419,83 @@ export function createEnterpriseOidcAdapter(
     string,
     { count: number; resetAtMs: number }
   >();
+  const breakGlassDeniedAuditBuckets = new Map<
+    string,
+    { count: number; resetAtMs: number }
+  >();
+  const allowInsecureHttp =
+    config.allowInsecureHttp ?? isLoopbackExternalUrl(config.issuer);
+  const normalizedAllowlist = new Set(
+    config.breakGlass.allowlistedEmails.map((entry) => normalizeEmail(entry)),
+  );
+
+  async function fetchWithGuard(
+    url: string,
+    init: RequestInit = {},
+  ): Promise<Response> {
+    const validatedUrl = assertValidExternalUrl(
+      url,
+      "oidcEndpoint",
+      allowInsecureHttp,
+      { preserveExact: true },
+    );
+    return fetchFn(validatedUrl, {
+      ...init,
+      redirect: "error",
+      signal: init.signal ?? AbortSignal.timeout(OIDC_FETCH_TIMEOUT_MS),
+    });
+  }
+
+  async function readBoundedBreakGlassBody(
+    request: Request,
+  ): Promise<
+    | { ok: true; value: Record<string, unknown> | null }
+    | { ok: false; status: 413 }
+  > {
+    const declaredLen = request.headers.get("content-length");
+    if (declaredLen !== null && declaredLen.trim() !== "") {
+      const parsedLen = Number(declaredLen);
+      if (Number.isFinite(parsedLen) && parsedLen > BREAK_GLASS_MAX_BODY_BYTES) {
+        return { ok: false, status: 413 };
+      }
+    }
+    if (!request.body) {
+      return { ok: true, value: null };
+    }
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > BREAK_GLASS_MAX_BODY_BYTES) {
+          await reader.cancel().catch(() => undefined);
+          return { ok: false, status: 413 };
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(merged)) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return { ok: true, value: parsed as Record<string, unknown> };
+      }
+      return { ok: true, value: null };
+    } catch {
+      return { ok: true, value: null };
+    }
+  }
 
   let cachedDiscovery: { data: OidcDiscoveryMetadata; fetchedAtMs: number } | null =
     null;
@@ -441,9 +525,31 @@ export function createEnterpriseOidcAdapter(
     reasonCode: string;
     userId?: UserId | null;
     detail?: string;
+    sourceKey?: string;
   }): Promise<void> {
     if (!options.onBreakGlassEvent) return;
-    await options.onBreakGlassEvent(input).catch(() => undefined);
+    if (input.outcome === "denied") {
+      const throttleKey = `${input.sourceKey ?? "global"}:${input.reasonCode}`;
+      const bucket = consumeRateBudget(
+        breakGlassDeniedAuditBuckets,
+        throttleKey,
+        BREAK_GLASS_AUDIT_MAX_PER_REASON,
+        BREAK_GLASS_WINDOW_MS,
+        clock.now().getTime(),
+      );
+      if (!bucket.allowed) {
+        return;
+      }
+    }
+    await options
+      .onBreakGlassEvent({
+        outcome: input.outcome,
+        path: input.path,
+        reasonCode: input.reasonCode,
+        ...(input.userId !== undefined ? { userId: input.userId } : {}),
+        ...(input.detail !== undefined ? { detail: input.detail } : {}),
+      })
+      .catch(() => undefined);
   }
 
   async function getDiscoveryMetadata(
@@ -478,7 +584,7 @@ export function createEnterpriseOidcAdapter(
       return cachedDiscovery.data;
     }
 
-    const res = await fetchFn(config.discoveryUrl, {
+    const res = await fetchWithGuard(config.discoveryUrl, {
       headers: { accept: "application/json" },
     });
     if (!res.ok) {
@@ -493,24 +599,55 @@ export function createEnterpriseOidcAdapter(
         `OIDC discovery issuer mismatch: expected "${config.issuer}", received "${raw.issuer}"`,
       );
     }
+    const authEpRaw =
+      config.authorizationEndpoint ??
+      (typeof raw.authorization_endpoint === "string"
+        ? raw.authorization_endpoint
+        : "");
+    const tokenEpRaw =
+      config.tokenEndpoint ??
+      (typeof raw.token_endpoint === "string" ? raw.token_endpoint : "");
+    const jwksUriRaw =
+      config.jwksUri ??
+      (typeof raw.jwks_uri === "string" ? raw.jwks_uri : "");
+    const userinfoEpRaw =
+      config.userinfoEndpoint ??
+      (typeof raw.userinfo_endpoint === "string" ? raw.userinfo_endpoint : "");
+    if (!authEpRaw || !tokenEpRaw || !jwksUriRaw) {
+      throw new Error("OIDC discovery missing required endpoints or jwks_uri");
+    }
     const merged: OidcDiscoveryMetadata = {
       ...raw,
       issuer,
-      authorization_endpoint:
-        config.authorizationEndpoint ?? raw.authorization_endpoint ?? "",
-      token_endpoint: config.tokenEndpoint ?? raw.token_endpoint ?? "",
-      jwks_uri: config.jwksUri ?? raw.jwks_uri ?? "",
-      ...((config.userinfoEndpoint ?? raw.userinfo_endpoint)
-        ? { userinfo_endpoint: config.userinfoEndpoint ?? raw.userinfo_endpoint }
+      authorization_endpoint: assertValidExternalUrl(
+        authEpRaw,
+        "authorization_endpoint",
+        allowInsecureHttp,
+        { preserveExact: true },
+      ),
+      token_endpoint: assertValidExternalUrl(
+        tokenEpRaw,
+        "token_endpoint",
+        allowInsecureHttp,
+        { preserveExact: true },
+      ),
+      jwks_uri: assertValidExternalUrl(
+        jwksUriRaw,
+        "jwks_uri",
+        allowInsecureHttp,
+        { preserveExact: true },
+      ),
+      ...(userinfoEpRaw
+        ? {
+            userinfo_endpoint: assertValidExternalUrl(
+              userinfoEpRaw,
+              "userinfo_endpoint",
+              allowInsecureHttp,
+              { preserveExact: true },
+            ),
+          }
         : {}),
     };
-    if (
-      !merged.authorization_endpoint ||
-      !merged.token_endpoint ||
-      !merged.jwks_uri
-    ) {
-      throw new Error("OIDC discovery missing required endpoints or jwks_uri");
-    }
     cachedDiscovery = { data: merged, fetchedAtMs: nowMs };
     return merged;
   }
@@ -542,7 +679,7 @@ export function createEnterpriseOidcAdapter(
 
     const refreshPromise = (async () => {
       const meta = await getDiscoveryMetadata(forceRefresh);
-      const jwksRes = await fetchFn(meta.jwks_uri, {
+      const jwksRes = await fetchWithGuard(meta.jwks_uri, {
         headers: { accept: "application/json" },
       });
       if (!jwksRes.ok) {
@@ -836,7 +973,7 @@ export function createEnterpriseOidcAdapter(
 
     let tokenJson: Record<string, unknown>;
     try {
-      const tokenRes = await fetchFn(discovery.token_endpoint, {
+      const tokenRes = await fetchWithGuard(discovery.token_endpoint, {
         method: "POST",
         headers: tokenHeaders,
         body: tokenBody,
@@ -872,11 +1009,7 @@ export function createEnterpriseOidcAdapter(
       await recordFailure(path, "OIDC_NONCE_MISMATCH");
       return failWithTxClear(401, "UNAUTHORIZED", "error.unauthorized");
     }
-    if (
-      Array.isArray(idPayload.aud) &&
-      idPayload.aud.length > 1 &&
-      idPayload.azp !== config.clientId
-    ) {
+    if (idPayload.azp !== undefined && idPayload.azp !== config.clientId) {
       await recordFailure(path, "OIDC_AZP_MISMATCH");
       return failWithTxClear(401, "UNAUTHORIZED", "error.unauthorized");
     }
@@ -911,9 +1044,9 @@ export function createEnterpriseOidcAdapter(
 
     const rawAccessToken =
       typeof tokenJson.access_token === "string" ? tokenJson.access_token : "";
-    if ((!email || idEmailVerified !== true) && discovery.userinfo_endpoint && rawAccessToken) {
+    if ((!email || idEmailVerified === undefined) && discovery.userinfo_endpoint && rawAccessToken) {
       try {
-        const uiRes = await fetchFn(discovery.userinfo_endpoint, {
+        const uiRes = await fetchWithGuard(discovery.userinfo_endpoint, {
           headers: {
             authorization: `Bearer ${rawAccessToken}`,
             accept: "application/json",
@@ -1040,12 +1173,9 @@ export function createEnterpriseOidcAdapter(
     }
 
     const nowMs = clock.now().getTime();
-    const forwardedFor = request.headers.get("x-forwarded-for");
-    const realIp = request.headers.get("x-real-ip");
-    const sourceKey =
-      (forwardedFor ? forwardedFor.split(",")[0]?.trim() : "") ||
-      realIp?.trim() ||
-      "direct";
+    // Unauthenticated client headers (X-Forwarded-For / X-Real-IP) must never
+    // partition or bypass break-glass rate limits without a trusted proxy layer.
+    const sourceKey = "global";
     const sourceBudget = consumeRateBudget(
       breakGlassSourceBuckets,
       sourceKey,
@@ -1058,6 +1188,7 @@ export function createEnterpriseOidcAdapter(
         outcome: "denied",
         path,
         reasonCode: "BREAK_GLASS_RATE_LIMITED",
+        sourceKey,
       });
       return new Response(
         JSON.stringify({
@@ -1075,15 +1206,17 @@ export function createEnterpriseOidcAdapter(
       );
     }
 
-    let body: { email?: unknown; password?: unknown } | null = null;
-    try {
-      const parsed = (await request.json()) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        body = parsed as { email?: unknown; password?: unknown };
-      }
-    } catch {
-      body = null;
+    const bodyResult = await readBoundedBreakGlassBody(request);
+    if (!bodyResult.ok) {
+      await recordBreakGlass({
+        outcome: "denied",
+        path,
+        reasonCode: "BREAK_GLASS_PAYLOAD_TOO_LARGE",
+        sourceKey,
+      });
+      return jsonError(413, "PAYLOAD_TOO_LARGE", "error.payloadTooLarge");
     }
+    const body = bodyResult.value;
     const email =
       typeof body?.email === "string" ? normalizeEmail(body.email) : "";
     const password = typeof body?.password === "string" ? body.password : "";
@@ -1092,8 +1225,19 @@ export function createEnterpriseOidcAdapter(
         outcome: "denied",
         path,
         reasonCode: "BREAK_GLASS_VALIDATION_ERROR",
+        sourceKey,
       });
       return jsonError(400, "VALIDATION_ERROR", "error.validation");
+    }
+
+    if (!normalizedAllowlist.has(email)) {
+      await recordBreakGlass({
+        outcome: "denied",
+        path,
+        reasonCode: "BREAK_GLASS_NOT_ALLOWLISTED",
+        sourceKey,
+      });
+      return jsonError(403, "FORBIDDEN", "error.forbidden");
     }
 
     const emailBudget = consumeRateBudget(
@@ -1108,6 +1252,7 @@ export function createEnterpriseOidcAdapter(
         outcome: "denied",
         path,
         reasonCode: "BREAK_GLASS_RATE_LIMITED",
+        sourceKey,
       });
       return new Response(
         JSON.stringify({
@@ -1123,15 +1268,6 @@ export function createEnterpriseOidcAdapter(
           },
         },
       );
-    }
-
-    if (!config.breakGlass.allowlistedEmails.includes(email)) {
-      await recordBreakGlass({
-        outcome: "denied",
-        path,
-        reasonCode: "BREAK_GLASS_NOT_ALLOWLISTED",
-      });
-      return jsonError(403, "FORBIDDEN", "error.forbidden");
     }
 
     const dbUser = await uow.run((repos) => repos.users.findByEmail(email));
@@ -1288,8 +1424,14 @@ export function createEnterpriseOidcAdapter(
     if (user.disabledAt != null) {
       return null;
     }
-    if (isBreakGlass && !user.isInstanceAdmin) {
-      return null;
+    if (isBreakGlass || authProvider === "better-auth") {
+      if (
+        !config.breakGlass.enabled ||
+        !user.isInstanceAdmin ||
+        !normalizedAllowlist.has(normalizeEmail(user.email))
+      ) {
+        return null;
+      }
     }
     if (user.tokensValidAfter != null) {
       const validAfterMs = Date.parse(user.tokensValidAfter);
@@ -1398,22 +1540,29 @@ export function createEnterpriseOidcAdapter(
     },
 
     async revokeUserSessions(target: AuthUserTarget): Promise<void> {
-      const nowIso = clock.now().toISOString();
       await uow.run(async (repos) => {
-        if (repos.users.advanceTokensValidAfter) {
-          await repos.users.advanceTokensValidAfter(target.userId, nowIso, nowIso);
-          return;
-        }
         const latestUser = await repos.users.findById(target.userId);
         const existingMs = latestUser?.tokensValidAfter
           ? Date.parse(latestUser.tokensValidAfter)
           : 0;
         const revokeMs = Math.max(
           clock.now().getTime(),
-          Number.isFinite(existingMs) ? existingMs : 0,
+          Number.isFinite(existingMs) ? existingMs + 1 : 0,
         );
         const revokeIso = new Date(revokeMs).toISOString();
-        await repos.users.setTokensValidAfter(target.userId, revokeIso, revokeIso);
+        if (repos.users.advanceTokensValidAfter) {
+          await repos.users.advanceTokensValidAfter(
+            target.userId,
+            revokeIso,
+            revokeIso,
+          );
+          return;
+        }
+        await repos.users.setTokensValidAfter(
+          target.userId,
+          revokeIso,
+          revokeIso,
+        );
       });
       await options.breakGlassRevoker?.revokeUserSessions?.(target);
     },
@@ -1498,7 +1647,7 @@ export function createEnterpriseOidcAdapter(
       }
 
       if (
-        typeof verifiedPayload.resource === "string" &&
+        verifiedPayload.resource !== undefined &&
         verifiedPayload.resource !== config.mcpResource
       ) {
         return {
@@ -1601,11 +1750,13 @@ export function createEnterpriseOidcAdapter(
             };
           }
           if (user.tokensValidAfter != null) {
+            const validAfterMs = Date.parse(user.tokensValidAfter);
             const issuedAt = verifiedPayload.iat;
             if (
+              !Number.isFinite(validAfterMs) ||
               typeof issuedAt !== "number" ||
               !Number.isFinite(issuedAt) ||
-              issuedAt * 1000 <= Date.parse(user.tokensValidAfter)
+              issuedAt * 1000 <= validAfterMs
             ) {
               return {
                 ok: false,
@@ -1632,11 +1783,13 @@ export function createEnterpriseOidcAdapter(
             };
           }
           if (accessCheck.user.tokensValidAfter != null) {
+            const validAfterMs = Date.parse(accessCheck.user.tokensValidAfter);
             const issuedAt = verifiedPayload.iat;
             if (
+              !Number.isFinite(validAfterMs) ||
               typeof issuedAt !== "number" ||
               !Number.isFinite(issuedAt) ||
-              issuedAt * 1000 <= Date.parse(accessCheck.user.tokensValidAfter)
+              issuedAt * 1000 <= validAfterMs
             ) {
               return {
                 ok: false,

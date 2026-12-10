@@ -1093,6 +1093,7 @@ export function createProodMcpToolRegistry(
     }),
     scopes: [MCP_WRITE_SCOPE],
     annotations: {
+      destructiveHint: true,
       readOnlyHint: false,
       title: "Delete project view",
     },
@@ -1417,6 +1418,7 @@ export function createProodMcpToolRegistry(
     annotations: {
       destructiveHint: false,
       idempotentHint: true,
+      readOnlyHint: false,
       title: "Upsert task recurrence",
     },
     execute: async (args, sessionAuth) => {
@@ -1473,6 +1475,7 @@ export function createProodMcpToolRegistry(
     annotations: {
       destructiveHint: true,
       idempotentHint: true,
+      readOnlyHint: false,
       title: "Delete task recurrence",
     },
     execute: async (args, sessionAuth) => {
@@ -1639,6 +1642,7 @@ export function createProodMcpToolRegistry(
       .strict(),
     scopes: [MCP_WRITE_SCOPE],
     annotations: {
+      destructiveHint: true,
       readOnlyHint: false,
       title: "Delete project section",
     },
@@ -2058,6 +2062,7 @@ export function createProodMcpToolRegistry(
     }),
     scopes: [MCP_WRITE_SCOPE],
     annotations: {
+      destructiveHint: true,
       readOnlyHint: false,
       idempotentHint: true,
       title: "Delete task dependency",
@@ -2221,6 +2226,7 @@ export function createProodMcpToolRegistry(
     }),
     scopes: [MCP_WRITE_SCOPE],
     annotations: {
+      destructiveHint: true,
       readOnlyHint: false,
       idempotentHint: true,
       title: "Delete task comment",
@@ -2554,6 +2560,7 @@ export function createProodMcpToolRegistry(
     }),
     scopes: [MCP_WRITE_SCOPE],
     annotations: {
+      destructiveHint: true,
       readOnlyHint: false,
       title: "Purge trash item",
     },
@@ -3518,11 +3525,19 @@ export function createProodMcpToolRegistry(
           actor,
           args.workspaceId as WorkspaceId | undefined,
         );
-        span?.end(result.ok ? "ok" : "error");
+        try {
+          span?.end(result.ok ? "ok" : "error");
+        } catch {
+          // ignore telemetry close failure
+        }
         return unwrapWorkResult(result);
       } catch (err) {
-        span?.recordException(err);
-        span?.end("error");
+        try {
+          span?.recordException(err);
+          span?.end("error");
+        } catch {
+          // ignore telemetry close failure
+        }
         throw err;
       }
     },

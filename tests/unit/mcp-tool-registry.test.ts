@@ -472,4 +472,77 @@ describe("MCP HTTP/session guard [@prood/integration-mcp-sdk] (5C-01b)", () => {
       }
       expect(CONTRACT_VERSION).toBeTruthy();
     });
+
+    it("sets destructiveHint: true on all destructive tools and enforces maxOutputBytes at runtime (Hardening-5Ca)", async () => {
+      for (const meta of MCP_TOOL_CATALOG) {
+        if (meta.riskLevel === "destructive") {
+          expect(
+            meta.annotations.destructiveHint,
+            `${meta.name} must declare destructiveHint: true`,
+          ).toBe(true);
+        }
+      }
+
+      const nowMsRef = { value: Date.UTC(2026, 2, 1, 12, 0, 0) };
+      const baseDeps = createTestDeps(nowMsRef);
+      const uow = {
+        run: async (fn: (repos: unknown) => Promise<unknown>) =>
+          fn({
+            users: {
+              findByAuthIdentity: async () => ({
+                id: "usr_01jf8x9z2k3m4n5p6q7r8s9t0v",
+                email: "large@example.com",
+                displayName: "x".repeat(80_000),
+                isInstanceAdmin: false,
+                disabledAt: null,
+                tokensValidAfter: null,
+              }),
+            },
+            memberships: {
+              listSummariesForUser: async () => [],
+            },
+          }),
+      } as unknown as UnitOfWork;
+
+      const handler = createProodMcpServer({
+        ...baseDeps,
+        uow,
+      });
+
+      try {
+        const sid = await initializeMcpSession(handler, "Bearer valid");
+        const callRes = await handler.handleRequest(
+          new Request("http://127.0.0.1:3000/mcp", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: "Bearer valid",
+              "mcp-session-id": sid,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 42,
+              method: "tools/call",
+              params: { name: "whoami", arguments: {} },
+            }),
+          }),
+        );
+        expect(callRes.status).toBe(200);
+        const body = parseJsonRpcResponse(await callRes.text()) as {
+          result?: { isError?: boolean; content?: Array<{ text?: string }> };
+        };
+        expect(body.result?.isError).toBe(true);
+        const errPayload = JSON.parse(body.result?.content?.[0]?.text ?? "{}") as {
+          error?: { status?: number; code?: string; messageKey?: string };
+        };
+        expect(errPayload.error).toMatchObject({
+          status: 413,
+          code: "PAYLOAD_TOO_LARGE",
+          messageKey: "error.payloadTooLarge",
+        });
+      } finally {
+        await handler.close?.();
+      }
+    });
 });

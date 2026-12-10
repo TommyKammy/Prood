@@ -74,6 +74,11 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
     requiredScopes: registry.requiredScopes,
     async connectSession({ sessionAuth, onSessionInitialized, onSessionClosed }) {
       let currentAuth: ProodMcpSessionAuth | undefined = sessionAuth;
+      let sessionClosed = false;
+      let resolveSessionClosed: (() => void) | null = null;
+      const sessionClosedPromise = new Promise<void>((resolve) => {
+        resolveSessionClosed = resolve;
+      });
 
       const mcpServer = new McpServer(
         { name: "Prood MCP", version: "0.0.1" },
@@ -88,7 +93,10 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
           inputSchema?: unknown;
           annotations?: unknown;
         },
-        cb: (args: Record<string, unknown>) => Promise<{
+        cb: (
+          args: Record<string, unknown>,
+          extra?: { authInfo?: { extra?: Record<string, unknown> } },
+        ) => Promise<{
           isError?: boolean;
           content: Array<{ type: "text"; text: string }>;
         }>,
@@ -103,12 +111,29 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
             inputSchema: registered.parameters,
             annotations: registered.meta.annotations,
           },
-          async (args) => {
+          async (args, extra) => {
+            const extraAuth = (
+              extra?.authInfo?.extra as
+                | { proodSessionAuth?: ProodMcpSessionAuth }
+                | undefined
+            )?.proodSessionAuth;
+            const requestAuth = extraAuth ?? currentAuth;
             try {
               const text = await registered.execute(
                 args ?? {},
-                currentAuth,
+                requestAuth,
               );
+              if (Buffer.byteLength(text, "utf8") > registered.meta.maxOutputBytes) {
+                const tooLarge = new McpToolExecutionError(
+                  413,
+                  "PAYLOAD_TOO_LARGE",
+                  "error.payloadTooLarge",
+                );
+                return {
+                  isError: true,
+                  content: [{ type: "text" as const, text: tooLarge.message }],
+                };
+              }
               return {
                 content: [{ type: "text" as const, text }],
               };
@@ -130,6 +155,19 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
                   isError: true,
                   content: [{ type: "text" as const, text: bpErr.message }],
                 };
+              }
+              if (registered.meta.name !== "get_my_profile") {
+                try {
+                  const errSpan = deps.telemetry?.startSpan({
+                    name: `mcp.tool.${registered.meta.name}`,
+                    kind: "server",
+                    attributes: { "prood.channel": "mcp" },
+                  });
+                  errSpan?.recordException(error);
+                  errSpan?.end("error");
+                } catch {
+                  // telemetry failures must never fail MCP error handling
+                }
               }
               const masked = new McpToolExecutionError(
                 500,
@@ -155,16 +193,41 @@ export function createProodMcpServer(deps: ProodMcpServerDeps): McpHttpHandler {
       await mcpServer.connect(transport);
 
       return {
-        handleRequest(request, parsedBody) {
-          return transport.handleRequest(
-            request,
-            parsedBody !== undefined ? { parsedBody } : undefined,
-          );
+        handleRequest(request, parsedBody, reqAuth) {
+          if (sessionClosed) {
+            return Promise.resolve(
+              jsonRpcErrorResponse(404, -32001, "Session not found"),
+            );
+          }
+          const activeAuth = reqAuth ?? currentAuth;
+          const authInfo = activeAuth
+            ? {
+                token: "verified",
+                clientId: activeAuth.clientId,
+                scopes: [...activeAuth.scopes],
+                extra: { proodSessionAuth: activeAuth },
+              }
+            : undefined;
+          const transportPromise = transport.handleRequest(request, {
+            ...(parsedBody !== undefined ? { parsedBody } : {}),
+            ...(authInfo ? { authInfo } : {}),
+          });
+          void transportPromise.catch(() => undefined);
+          return Promise.race([
+            transportPromise,
+            sessionClosedPromise.then(() =>
+              jsonRpcErrorResponse(404, -32001, "Session not found"),
+            ),
+          ]);
         },
         updateAuth(nextAuth) {
           currentAuth = nextAuth;
         },
         async close() {
+          if (!sessionClosed) {
+            sessionClosed = true;
+            resolveSessionClosed?.();
+          }
           await Promise.allSettled([mcpServer.close(), transport.close()]);
         },
       };
