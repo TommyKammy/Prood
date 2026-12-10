@@ -571,12 +571,28 @@ export function createRouteRateLimiter(
   };
 }
 
+export function applyAuditBackpressureHeaders(
+  c: Context,
+  details?: Record<string, unknown>,
+): void {
+  const rawRetry = details?.retryAfterSeconds;
+  const retryAfter =
+    typeof rawRetry === "number" && Number.isFinite(rawRetry) && rawRetry >= 1
+      ? Math.trunc(rawRetry)
+      : 30;
+  c.header("Retry-After", String(retryAfter));
+  c.header("Cache-Control", "no-store");
+}
+
 export function sendWorkResult<T>(
   c: Context,
   result: WorkUseCaseResult<T>,
   successStatus: 200 | 201 = 200,
 ): Response {
   if (!result.ok) {
+    if (result.status === 503 && result.code === "AUDIT_BACKPRESSURE") {
+      applyAuditBackpressureHeaders(c, result.details);
+    }
     return c.json(
       errorBody(result.code, result.messageKey, {
         currentVersion: result.currentVersion,

@@ -250,6 +250,7 @@ export function createDevFlowUseCases(
     resolveReadableProjectRefInTx,
     resolveTaskRefInTx,
     loadTaskContextInTx,
+    checkAuditBackpressure,
   } = runtime;
 
   function runRead<T>(
@@ -2085,6 +2086,10 @@ export function createDevFlowUseCases(
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
       }
+      const blocked = await checkAuditBackpressure<ProjectGithubWebhookResponse>(
+        "project.github_webhook.upsert",
+      );
+      if (blocked) return blocked;
 
       return runWorkTx(trackedUow, async (repos) => {
         const writable =
@@ -2233,6 +2238,11 @@ export function createDevFlowUseCases(
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked =
+        await checkAuditBackpressure<DeleteProjectGithubWebhookResponse>(
+          "project.github_webhook.delete",
+        );
+      if (blocked) return blocked;
 
       return trackedUow.run(async (repos) => {
         const writable =

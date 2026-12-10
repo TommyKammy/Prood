@@ -3,6 +3,7 @@ import {
   evaluateProjectAuthzInTx,
   resolveActorProjectRole,
   resolveTaskEffectiveProject,
+  type AuditBackpressureGuard,
   type AuthorizationEvaluatorPort,
   type Clock,
   type IdGenerator,
@@ -73,11 +74,12 @@ export type KnowledgeUseCaseResult<T> =
   | { ok: true; status: 200 | 201; data: T }
   | {
       ok: false;
-      status: 400 | 401 | 403 | 404 | 409 | 413 | 422;
+      status: 400 | 401 | 403 | 404 | 409 | 413 | 422 | 503;
       code: ApiErrorCode;
       messageKey: string;
       currentVersion?: number;
       detail?: string;
+      details?: Record<string, unknown>;
     };
 
 export interface KnowledgeUseCasesDeps {
@@ -87,6 +89,7 @@ export interface KnowledgeUseCasesDeps {
   realtimeHub?: RealtimeHub;
   maxNoteBytes?: number;
   authzEvaluator?: AuthorizationEvaluatorPort;
+  auditBackpressure?: AuditBackpressureGuard;
 }
 
 class ConcurrentNoteIdempotencyConflict extends Error {
@@ -103,10 +106,14 @@ function ok<T>(
 }
 
 function fail<T>(
-  status: 400 | 401 | 403 | 404 | 409 | 413 | 422,
+  status: 400 | 401 | 403 | 404 | 409 | 413 | 422 | 503,
   code: ApiErrorCode,
   messageKey: string,
-  extra?: { currentVersion?: number; detail?: string },
+  extra?: {
+    currentVersion?: number;
+    detail?: string;
+    details?: Record<string, unknown>;
+  },
 ): Extract<KnowledgeUseCaseResult<T>, { ok: false }> {
   return {
     ok: false,
@@ -117,6 +124,7 @@ function fail<T>(
       ? { currentVersion: extra.currentVersion }
       : {}),
     ...(extra?.detail !== undefined ? { detail: extra.detail } : {}),
+    ...(extra?.details !== undefined ? { details: extra.details } : {}),
   };
 }
 
@@ -1874,6 +1882,17 @@ export function createKnowledgeUseCases(deps: KnowledgeUseCasesDeps) {
       }
       const idempotencyKey = keyParsed.key;
       const noteId = noteIdRaw as NoteId;
+      if (deps.auditBackpressure) {
+        const blocked =
+          await deps.auditBackpressure.assertAllowed<DeleteNoteResponse>(
+            "note.delete",
+          );
+        if (blocked) {
+          return fail(503, blocked.code, blocked.messageKey, {
+            details: blocked.details,
+          });
+        }
+      }
       const requestFingerprint = await sha256StringHex(JSON.stringify({ noteId }));
 
       for (let attempt = 0; attempt < 2; attempt += 1) {

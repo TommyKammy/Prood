@@ -68,7 +68,8 @@ export type ApiErrorCode =
   | "RATE_LIMITED"
   | "INTERNAL_ERROR"
   | "SERVICE_UNAVAILABLE"
-  | "AUDIT_UNAVAILABLE";
+  | "AUDIT_UNAVAILABLE"
+  | "AUDIT_BACKPRESSURE";
 
 export * from "./ai.js";
 export * from "./attachments.js";
@@ -410,6 +411,7 @@ export interface McpToolErrorPayload {
     status: number;
     messageKey: string;
     currentVersion?: number;
+    details?: Record<string, unknown>;
   };
 }
 

@@ -406,6 +406,7 @@ export function createScheduleUseCases(
     collectProjectTasksInTx,
     rebalanceSiblingsInOwnTx,
     evaluateProjectAuthz,
+    checkAuditBackpressure,
   } = runtime;
 
   async function resolveWorkspaceTimezoneInTx(
@@ -486,6 +487,10 @@ export function createScheduleUseCases(
       if (!parsedCron) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked = await checkAuditBackpressure<ScheduledJobResponse>(
+        "schedule.job.create",
+      );
+      if (blocked) return blocked;
 
       return trackedUow.run(async (repos) => {
         const project = await repos.projects.findById(projectId);
@@ -622,6 +627,10 @@ export function createScheduleUseCases(
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked = await checkAuditBackpressure<ScheduledJobResponse>(
+        "schedule.job.update",
+      );
+      if (blocked) return blocked;
 
       return trackedUow.run(async (repos) => {
         const project = await repos.projects.findById(projectId);
@@ -795,6 +804,10 @@ export function createScheduleUseCases(
       projectId: ProjectId,
       jobId: ScheduledJobId,
     ): Promise<WorkUseCaseResult<{ deleted: true }>> {
+      const blocked = await checkAuditBackpressure<{ deleted: true }>(
+        "schedule.job.delete",
+      );
+      if (blocked) return blocked;
       return trackedUow.run(async (repos) => {
         const project = await repos.projects.findById(projectId);
         if (!project) {

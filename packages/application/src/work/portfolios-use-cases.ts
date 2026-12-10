@@ -122,7 +122,7 @@ function emptyStatusBreakdown(): Record<ProjectHealthStatus | "unset", number> {
  * project/task authorization and single-snapshot aggregation semantics (`AC-37`).
  */
 export function createPortfolioUseCases(runtime: WorkRuntime) {
-  const { deps, trackedUow, appendOutbox } = runtime;
+  const { deps, trackedUow, appendOutbox, checkAuditBackpressure } = runtime;
 
   function runRead<T>(
     fn: (repos: TransactionRepositories) => Promise<T>,
@@ -728,6 +728,9 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
       ) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked =
+        await checkAuditBackpressure<DeletePortfolioResponse>("portfolio.delete");
+      if (blocked) return blocked;
 
       return runWorkTx(trackedUow, async (repos) => {
         const wsCtx =

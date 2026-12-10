@@ -5,6 +5,7 @@ import {
 } from "@prood/application";
 import { buildContentDispositionHeader } from "@prood/domain";
 import {
+  applyAuditBackpressureHeaders,
   createActorResolver,
   errorBody,
   parseOptionalJsonBody,
@@ -88,11 +89,15 @@ function respondAttachmentResult<T>(
   if (result.ok) {
     return c.json(result.data, result.status);
   }
+  if (result.status === 503 && result.code === "AUDIT_BACKPRESSURE") {
+    applyAuditBackpressureHeaders(c, result.details);
+  }
   return c.json(
     errorBody(result.code, result.messageKey, {
       ...(result.currentVersion !== undefined
         ? { currentVersion: result.currentVersion }
         : {}),
+      ...(result.details !== undefined ? { details: result.details } : {}),
     }),
     result.status,
   );

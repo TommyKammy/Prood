@@ -82,3 +82,36 @@ export interface AuditExportJsonPayload {
   truncated: boolean;
   events: AuditEventDto[];
 }
+
+export type AuditBackpressureMode = "off" | "enforce";
+
+export type AuditBackpressureReason =
+  | "max_pending_exceeded"
+  | "max_age_exceeded"
+  | "max_failed_exceeded"
+  | "probe_failed";
+
+export interface AuditBackpressurePolicyDto {
+  mode: AuditBackpressureMode;
+  maxPending: number;
+  maxAgeSeconds: number;
+  maxFailed: number;
+  cacheTtlMs: number;
+  retryAfterSeconds: number;
+}
+
+export interface AuditBackpressureStatusResponse {
+  contractVersion: 1;
+  active: boolean;
+  mode: AuditBackpressureMode;
+  reasons: AuditBackpressureReason[];
+  undelivered: number;
+  pending: number;
+  leased: number;
+  failed: number;
+  oldestUndeliveredOccurredAt: string | null;
+  oldestUndeliveredAgeSeconds: number | null;
+  evaluatedAt: string;
+  policy: AuditBackpressurePolicyDto;
+  rejectedCount: number;
+}

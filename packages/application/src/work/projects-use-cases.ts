@@ -231,6 +231,7 @@ export function createProjectUseCases(runtime: WorkRuntime) {
     resolveReadableProjectRefInTx,
     evaluateProjectAuthz,
     buildVisibleProjectDtosInTx,
+    checkAuditBackpressure,
   } = runtime;
 
   return {
@@ -765,6 +766,14 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           });
         }
 
+        if (nextVisibility !== undefined && project.visibility !== nextVisibility) {
+          const blocked = await checkAuditBackpressure<ProjectResponse>(
+            "project.visibility.update",
+            repos.outbox,
+          );
+          if (blocked) return blocked;
+        }
+
         const nowIso = deps.clock.now().toISOString();
         const updated = await repos.projects.update(project.id, {
           ...(nextName !== undefined ? { name: nextName } : {}),
@@ -875,6 +884,9 @@ export function createProjectUseCases(runtime: WorkRuntime) {
       if (!expectedVersionParsed.ok) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked =
+        await checkAuditBackpressure<ProjectResponse>("project.archive");
+      if (blocked) return blocked;
 
       return trackedUow.run(async (repos) => {
         const project = await repos.projects.findByIdIncludingLifecycle(
@@ -1030,6 +1042,9 @@ export function createProjectUseCases(runtime: WorkRuntime) {
       if (!expectedVersionParsed.ok) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked =
+        await checkAuditBackpressure<ProjectResponse>("project.restore");
+      if (blocked) return blocked;
 
       return trackedUow.run(async (repos) => {
         const project = await repos.projects.findByIdIncludingLifecycle(
@@ -1233,6 +1248,9 @@ export function createProjectUseCases(runtime: WorkRuntime) {
       if (!expectedVersionParsed.ok) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      const blocked =
+        await checkAuditBackpressure<DeleteProjectResponse>("project.delete");
+      if (blocked) return blocked;
 
       return trackedUow.run(async (repos) => {
         const project = await repos.projects.findByIdIncludingLifecycle(
@@ -1403,6 +1421,9 @@ export function createProjectUseCases(runtime: WorkRuntime) {
       const includeSections = input?.includeSections ?? true;
       const includeTasks = input?.includeTasks ?? false;
       const includeViewTabs = input?.includeViewTabs ?? true;
+      const blocked =
+        await checkAuditBackpressure<ProjectResponse>("project.clone");
+      if (blocked) return blocked;
 
       try {
         return await trackedUow.run(async (repos) => {

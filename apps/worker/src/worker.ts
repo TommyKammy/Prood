@@ -4,9 +4,12 @@ import {
   createSystemIdGenerator,
   createWorkUseCases,
   createWorkflowApprovalUseCases,
+  evaluateAuditBackpressure,
+  resolveAuditBackpressurePolicyFromEnv,
   type AiExecutionStats,
   type AttachmentGcResult,
   type AttachmentStoragePort,
+  type AuditBackpressureGuard,
   type AuthorizationEvaluatorPort,
   type AutomationDeliveryStats,
   type Clock,
@@ -28,6 +31,11 @@ import {
   type UnitOfWork,
   type WorkflowApprovalUseCases,
 } from "@prood/application";
+import type {
+  AuditBackpressureMode,
+  AuditBackpressurePolicyDto,
+  AuditBackpressureReason,
+} from "@prood/contracts";
 import { RetracedDispatchError } from "@prood/integration-retraced";
 import { DraflowDispatchError } from "./draflow-client.js";
 
@@ -70,10 +78,19 @@ export interface WorkerRetentionState {
   lastResult: RetentionPurgeResult | null;
 }
 
+export interface WorkerOutboxMetrics extends OutboxQueueStats {
+  undelivered?: number;
+  oldestUndeliveredOccurredAt?: string | null;
+  oldestUndeliveredAgeSeconds?: number | null;
+  backpressureActive?: boolean;
+  backpressureMode?: AuditBackpressureMode;
+  backpressureReasons?: AuditBackpressureReason[];
+}
+
 export interface ProodWorkerMetrics {
   workerId: string;
   running: boolean;
-  outbox: OutboxQueueStats | null;
+  outbox: WorkerOutboxMetrics | null;
   automation: AutomationDeliveryStats | null;
   schedules: ScheduledJobStats | null;
   email: EmailNotificationStats | null;
@@ -139,6 +156,8 @@ export interface ProodWorkerOptions {
   realtimeHub?: RealtimeHub;
   authzEvaluator?: AuthorizationEvaluatorPort;
   telemetry?: TelemetryPort;
+  auditBackpressure?: AuditBackpressureGuard;
+  auditBackpressurePolicy?: AuditBackpressurePolicyDto;
   clock?: Clock;
   idGenerator?: IdGenerator;
   onError?: (error: unknown, phase: WorkerPhase) => void;
@@ -471,6 +490,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     });
 
     counters.outboxClaimed += claimed.length;
+    let queueUpdated = false;
     for (const event of claimed) {
       // Before dispatching each item in the batch, verify/refresh its lease if
       // more than half the lease window has elapsed so slow earlier dispatches
@@ -524,6 +544,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
         });
         if (marked) {
           counters.outboxDelivered += 1;
+          queueUpdated = true;
           try {
             options.telemetry?.recordOutboxDispatch({
               outcome: "delivered",
@@ -580,6 +601,9 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
         }
         reportError(error, "outbox");
       }
+    }
+    if (queueUpdated) {
+      options.auditBackpressure?.invalidateCache();
     }
     return claimed.length;
   }
@@ -801,6 +825,13 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     }
   }
 
+  const resolvedBackpressurePolicy =
+    options.auditBackpressurePolicy ??
+    options.auditBackpressure?.policy ??
+    resolveAuditBackpressurePolicyFromEnv({}, {
+      retracedConfigured: Boolean(options.outboxDispatcher),
+    });
+
   async function getMetrics(): Promise<ProodWorkerMetrics> {
     const nowIso = clock.now().toISOString();
     const queues = await runRead(async (repos) => {
@@ -821,10 +852,38 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
         : null;
       return { outbox, automation, schedules, email, ai };
     });
+    let enrichedOutbox: WorkerOutboxMetrics | null = null;
+    if (queues.outbox) {
+      const undelivered =
+        queues.outbox.pending + queues.outbox.leased + queues.outbox.failed;
+      const oldestOccurredAt = queues.outbox.oldestUndeliveredOccurredAt ?? null;
+      const oldestAgeSeconds = queues.outbox.oldestUndeliveredAgeSeconds ?? null;
+      const evalResult = evaluateAuditBackpressure(
+        {
+          pending: queues.outbox.pending,
+          leased: queues.outbox.leased,
+          failed: queues.outbox.failed,
+          undelivered,
+          oldestUndeliveredOccurredAt: oldestOccurredAt,
+          oldestUndeliveredAgeSeconds: oldestAgeSeconds,
+        },
+        resolvedBackpressurePolicy,
+        nowIso,
+      );
+      enrichedOutbox = {
+        ...queues.outbox,
+        undelivered,
+        oldestUndeliveredOccurredAt: oldestOccurredAt,
+        oldestUndeliveredAgeSeconds: oldestAgeSeconds,
+        backpressureActive: evalResult.active,
+        backpressureMode: evalResult.mode,
+        backpressureReasons: evalResult.reasons,
+      };
+    }
     return {
       workerId,
       running,
-      outbox: queues.outbox,
+      outbox: enrichedOutbox,
       automation: queues.automation,
       schedules: queues.schedules,
       email: queues.email,

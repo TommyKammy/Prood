@@ -182,6 +182,7 @@ export function createCsvUseCases(
     resolveReadableProjectRefInTx,
     buildProjectTaskListInTx,
     evaluateProjectAuthz,
+    checkAuditBackpressure,
   } = runtime;
 
   async function startCsvExport(
@@ -203,6 +204,10 @@ export function createCsvUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
     }
+
+    const blocked =
+      await checkAuditBackpressure<StartCsvExportResponse>("csv.export.start");
+    if (blocked) return blocked;
 
     const downloadToken = generateExportToken();
     const tokenHash = await hashExportToken(downloadToken);
@@ -305,6 +310,11 @@ export function createCsvUseCases(
     ) {
       return fail(400, "VALIDATION_ERROR", "error.validation");
     }
+
+    const blocked = await checkAuditBackpressure<GenerateCsvExportResponse>(
+      "csv.export.generate",
+    );
+    if (blocked) return blocked;
 
     const providedHash = await hashExportToken(rawInput.downloadToken.trim());
 
@@ -501,6 +511,11 @@ export function createCsvUseCases(
       return fail(400, "VALIDATION_ERROR", "error.validation");
     }
 
+    const blocked = await checkAuditBackpressure<GenerateCsvExportResponse>(
+      "csv.export.generate",
+    );
+    if (blocked) return blocked;
+
     const providedHash = await hashExportToken(rawInput.downloadToken.trim());
 
     return trackedUow.run(async (repos) => {
@@ -683,6 +698,9 @@ export function createCsvUseCases(
         details: { errors: parsed.errors },
       });
     }
+    const blocked =
+      await checkAuditBackpressure<ImportTasksCsvResponse>("csv.import");
+    if (blocked) return blocked;
 
     let didRebalance = false;
     for (let attempt = 0; attempt < 3; attempt += 1) {

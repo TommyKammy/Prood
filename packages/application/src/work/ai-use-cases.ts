@@ -66,6 +66,7 @@ import {
   compileRuleToDraflowWorkflow,
   inspectDraflowWorkflowConstraints,
 } from "../automation-compiler.js";
+import type { AuditBackpressureGuard } from "../audit-backpressure.js";
 import type { IdGenerator } from "../id.js";
 import type { AuthorizationEvaluatorPort } from "../authz-port.js";
 import type { Clock } from "../index.js";
@@ -96,6 +97,7 @@ export interface AiUseCasesDeps {
   readonly aiSecretCipher?: AiSecretCipherPort;
   readonly aiNoteCreator?: AiNoteCreatorPort;
   readonly authzEvaluator?: AuthorizationEvaluatorPort;
+  readonly auditBackpressure?: AuditBackpressureGuard;
 }
 
 const MAX_SOURCE_TASKS = 10;
@@ -1283,6 +1285,14 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
         timeoutMsInput = rawInput.timeoutMs;
+      }
+
+      if (deps.auditBackpressure) {
+        const blocked =
+          await deps.auditBackpressure.assertAllowed<WorkspaceAiSettingsResponse>(
+            "ai.settings.update",
+          );
+        if (blocked) return blocked;
       }
 
       // Phase 1: check membership + admin role before touching cipher.

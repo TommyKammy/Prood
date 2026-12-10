@@ -28,6 +28,7 @@ import {
   type TaskPublicId,
   type WorkspaceId,
 } from "@prood/domain";
+import type { AuditBackpressureGuard } from "./audit-backpressure.js";
 import type { AuthorizationEvaluatorPort } from "./authz-port.js";
 import type { IdGenerator } from "./id.js";
 import type { Clock } from "./index.js";
@@ -52,6 +53,7 @@ export type AttachmentUseCaseResult<T> =
       code: ApiErrorCode;
       messageKey: string;
       currentVersion?: number;
+      details?: Record<string, unknown>;
     };
 
 function ok<T>(
@@ -65,7 +67,7 @@ function fail<T>(
   status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 503,
   code: ApiErrorCode,
   messageKey: string,
-  extra?: { currentVersion?: number },
+  extra?: { currentVersion?: number; details?: Record<string, unknown> },
 ): Extract<AttachmentUseCaseResult<T>, { ok: false }> {
   return {
     ok: false,
@@ -75,6 +77,7 @@ function fail<T>(
     ...(extra?.currentVersion !== undefined
       ? { currentVersion: extra.currentVersion }
       : {}),
+    ...(extra?.details !== undefined ? { details: extra.details } : {}),
   };
 }
 
@@ -154,6 +157,7 @@ export interface AttachmentUseCasesDeps {
   maxBytes?: number;
   resolveOwnerAccess?: AttachmentOwnerAccessResolver;
   authzEvaluator?: AuthorizationEvaluatorPort;
+  auditBackpressure?: AuditBackpressureGuard;
 }
 
 export interface UploadAttachmentInput {
@@ -1165,6 +1169,17 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
       }
 
       const attachmentId = input.attachmentId;
+      if (deps.auditBackpressure) {
+        const blocked =
+          await deps.auditBackpressure.assertAllowed<DeleteAttachmentResponse>(
+            "attachment.delete",
+          );
+        if (blocked) {
+          return fail(503, blocked.code, blocked.messageKey, {
+            details: blocked.details,
+          });
+        }
+      }
       const requestFingerprint = await sha256StringHex(
         JSON.stringify({ attachmentId }),
       );

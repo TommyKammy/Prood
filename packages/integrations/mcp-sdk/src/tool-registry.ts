@@ -715,6 +715,9 @@ export function createProodMcpToolRegistry(
     clock: deps.clock,
     realtimeHub: deps.realtimeHub,
     ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
+    ...(deps.auditBackpressure
+      ? { auditBackpressure: deps.auditBackpressure }
+      : {}),
   });
   const workflowApprovals =
     deps.workflowApprovals ??
@@ -724,13 +727,16 @@ export function createProodMcpToolRegistry(
       clock: deps.clock,
       realtimeHub: deps.realtimeHub,
       ...(deps.authzEvaluator ? { authzEvaluator: deps.authzEvaluator } : {}),
+      ...(deps.auditBackpressure
+        ? { auditBackpressure: deps.auditBackpressure }
+        : {}),
     });
 
   function throwMcpToolError(
     status: number,
     code: ApiErrorCode,
     messageKey: string,
-    extra?: { currentVersion?: number },
+    extra?: { currentVersion?: number; details?: Record<string, unknown> },
   ): never {
     throw new McpToolExecutionError(status, code, messageKey, extra);
   }
@@ -768,6 +774,7 @@ export function createProodMcpToolRegistry(
     if (!result.ok) {
       throwMcpToolError(result.status, result.code, result.messageKey, {
         currentVersion: result.currentVersion,
+        ...(result.details !== undefined ? { details: result.details } : {}),
       });
     }
     return JSON.stringify(result.data);
@@ -786,15 +793,31 @@ export function createProodMcpToolRegistry(
       sessionAuth: ProodMcpSessionAuth | undefined,
     ) => Promise<string>;
   }): void {
+    const meta = buildToolMetadata({
+      name: def.name,
+      description: def.description,
+      scopes: def.scopes,
+      annotations: def.annotations,
+    });
     tools.push({
-      meta: buildToolMetadata({
-        name: def.name,
-        description: def.description,
-        scopes: def.scopes,
-        annotations: def.annotations,
-      }),
+      meta,
       parameters: def.parameters,
-      execute: def.execute,
+      execute: async (args, sessionAuth) => {
+        if (meta.riskLevel === "destructive" && deps.auditBackpressure) {
+          const blocked =
+            await deps.auditBackpressure.assertAllowed<never>(
+              "mcp.destructive_tool",
+            );
+          if (blocked) {
+            throwMcpToolError(blocked.status, blocked.code, blocked.messageKey, {
+              ...(blocked.details !== undefined
+                ? { details: blocked.details }
+                : {}),
+            });
+          }
+        }
+        return def.execute(args, sessionAuth);
+      },
     });
   }
 

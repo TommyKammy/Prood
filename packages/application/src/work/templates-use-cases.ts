@@ -217,6 +217,7 @@ export function createTemplateUseCases(
     appendOutbox,
     rebalanceSiblingsInOwnTx,
     evaluateProjectAuthz,
+    checkAuditBackpressure,
   } = runtime;
 
   async function resolveBaseIsoDateInTx(
@@ -1756,6 +1757,11 @@ export function createTemplateUseCases(
           overrideStatus = input.projectStatus;
         }
       }
+
+      const blocked = await checkAuditBackpressure<ApplyProjectTemplateResponse>(
+        "project.template.apply",
+      );
+      if (blocked) return blocked;
 
       let didRebalance = false;
 

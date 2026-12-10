@@ -11,6 +11,7 @@ import type {
 } from "@prood/contracts";
 import { DEFAULT_NOTE_MAX_BYTES, HARD_NOTE_MAX_BYTES } from "@prood/domain";
 import {
+  applyAuditBackpressureHeaders,
   errorBody,
   type AppEnv,
   type createActorResolver,
@@ -32,12 +33,16 @@ function respondKnowledgeResult<T>(
   if (result.ok) {
     return c.json(result.data, result.status);
   }
+  if (result.status === 503 && result.code === "AUDIT_BACKPRESSURE") {
+    applyAuditBackpressureHeaders(c, result.details);
+  }
   return c.json(
     errorBody(result.code, result.messageKey, {
       ...(result.currentVersion !== undefined
         ? { currentVersion: result.currentVersion }
         : {}),
       ...(result.detail ? { detail: result.detail } : {}),
+      ...(result.details !== undefined ? { details: result.details } : {}),
     }),
     result.status,
   );

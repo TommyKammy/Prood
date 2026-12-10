@@ -109,6 +109,7 @@ export function createAutomationUseCases(
     collectProjectTasksInTx,
     rebalanceSiblingsInOwnTx,
     evaluateProjectAuthz,
+    checkAuditBackpressure,
   } = runtime;
 
   async function allowedValue(
@@ -670,6 +671,12 @@ export function createAutomationUseCases(
       const stop = op === "stop";
       const checkGrants = op === "check_grants";
       const preview = op === "preview";
+      if (op === "publish") {
+        const blocked = await checkAuditBackpressure<never>(
+          "automation.rule.manage",
+        );
+        if (blocked) return blocked;
+      }
 
       const recordPublishDenial = async (
         workspaceId: WorkspaceId,

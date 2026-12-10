@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import type {
+  AuditBackpressureGuard,
   AuthorizationEvaluatorPort,
   Clock,
   IdGenerator,
@@ -33,6 +34,7 @@ export type McpPortResult<T> =
       code: ApiErrorCode;
       messageKey: string;
       currentVersion?: number;
+      details?: Record<string, unknown>;
     };
 
 export interface KnowledgeMcpPort {
@@ -95,6 +97,7 @@ export interface ProodMcpServerDeps {
   attachmentUseCases?: AttachmentMcpPort;
   workflowApprovals?: WorkflowApprovalUseCases;
   telemetry?: TelemetryPort;
+  auditBackpressure?: AuditBackpressureGuard;
   onWhoamiExecuted?: () => void;
   onAuthFailure?: (info: {
     path: string;
@@ -149,13 +152,14 @@ export class McpToolExecutionError extends Error {
   readonly code: ApiErrorCode;
   readonly messageKey: string;
   readonly currentVersion?: number;
+  readonly details?: Record<string, unknown>;
   readonly payload: McpToolErrorPayload;
 
   constructor(
     status: number,
     code: ApiErrorCode,
     messageKey: string,
-    extra?: { currentVersion?: number },
+    extra?: { currentVersion?: number; details?: Record<string, unknown> },
   ) {
     const payload: McpToolErrorPayload = {
       contractVersion: CONTRACT_VERSION,
@@ -166,6 +170,7 @@ export class McpToolExecutionError extends Error {
         ...(extra?.currentVersion !== undefined
           ? { currentVersion: extra.currentVersion }
           : {}),
+        ...(extra?.details !== undefined ? { details: extra.details } : {}),
       },
     };
     super(JSON.stringify(payload));
@@ -174,6 +179,7 @@ export class McpToolExecutionError extends Error {
     this.code = code;
     this.messageKey = messageKey;
     this.currentVersion = extra?.currentVersion;
+    this.details = extra?.details;
     this.payload = payload;
   }
 }
