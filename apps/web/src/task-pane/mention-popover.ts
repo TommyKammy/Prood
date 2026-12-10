@@ -159,8 +159,17 @@ export class MentionPopoverController {
     this.updateFromTextarea();
   };
 
+  private isInteractionBlocked(): boolean {
+    const ta = this.opts.textarea;
+    return this.destroyed || this.opts.isDisabled() || ta.disabled || ta.readOnly;
+  }
+
   private readonly onKeyDown = (raw: Event): void => {
     if (!this.activeMatch) return;
+    if (this.isInteractionBlocked()) {
+      this.close();
+      return;
+    }
     const kb = raw as KeyboardEvent;
     if (this.composing || isImeComposing(kb)) {
       return;
@@ -229,7 +238,7 @@ export class MentionPopoverController {
 
   refresh(): void {
     if (this.destroyed) return;
-    if (this.opts.isDisabled() || this.opts.textarea.disabled) {
+    if (this.isInteractionBlocked()) {
       this.close();
       return;
     }
@@ -262,7 +271,7 @@ export class MentionPopoverController {
   }
 
   private updateFromTextarea(): void {
-    if (this.destroyed || this.opts.isDisabled() || this.opts.textarea.disabled) {
+    if (this.isInteractionBlocked()) {
       this.close();
       return;
     }
@@ -294,7 +303,10 @@ export class MentionPopoverController {
   }
 
   private acceptCandidate(member: ProjectMemberDto): void {
-    if (!this.activeMatch || this.destroyed || this.opts.isDisabled()) return;
+    if (!this.activeMatch || this.isInteractionBlocked()) {
+      this.close();
+      return;
+    }
     const ta = this.opts.textarea;
     const updated = applyMentionSelection(
       ta.value,

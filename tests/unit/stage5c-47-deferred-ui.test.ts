@@ -278,6 +278,31 @@ describe("Stage 5C PR 47 Deferred UI Unit Tests", () => {
     ctrl.refresh();
     expect(pop.hidden).toBe(true);
 
+    // Pending composer submission (textarea.readOnly = true) must block opening and accepting
+    disabled = false;
+    ta.readOnly = true;
+    ta.value = "@ali";
+    ta.selectionStart = ta.value.length;
+    ta.selectionEnd = ta.value.length;
+    ta.dispatchEvent(new win.Event("click") as unknown as Event);
+    expect(pop.hidden).toBe(true);
+
+    // If readOnly flips on after popover opened, clicking an option must close and leave text intact
+    ta.readOnly = false;
+    ta.dispatchEvent(new win.Event("click") as unknown as Event);
+    expect(pop.hidden).toBe(false);
+    const aliceOpt = host.querySelector<HTMLButtonElement>(
+      '[data-mention-option="alice@example.com"]',
+    )!;
+    ta.readOnly = true;
+    const beforeCount = inputEvents.length;
+    aliceOpt.dispatchEvent(
+      new win.MouseEvent("mousedown", { bubbles: true, cancelable: true }) as unknown as MouseEvent,
+    );
+    expect(pop.hidden).toBe(true);
+    expect(ta.value).toBe("@ali");
+    expect(inputEvents.length).toBe(beforeCount);
+
     ctrl.destroy();
   });
 
