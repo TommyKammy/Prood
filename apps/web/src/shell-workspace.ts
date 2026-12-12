@@ -1339,6 +1339,8 @@ export class ShellWorkspaceRuntime {
           content.appendChild(
             this.renderKnowledgeFn({
               workspaceId: wsId,
+              userId: this.host.sessionProfile?.user.id,
+              projectName: (id) => this.projects.find(project => project.id === id)?.name,
               projectId: activeProject?.id ?? null,
               canWrite,
               locale: this.host.i18n.getLocale(),

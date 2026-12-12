@@ -1,3 +1,4 @@
+import { icon, noteLibrary } from "./library.js";
 import { docToJSON, type Doc, type PageInfo } from "@nobita/core";
 import {
   defineNobitaEditor,
@@ -34,12 +35,14 @@ import {
 
 export interface KnowledgeViewOptions {
   workspaceId: WorkspaceId;
+  userId?: string;
+  projectName?: (id: ProjectId) => string | undefined;
   projectId: ProjectId | null;
   canWrite: boolean;
   locale: LocaleCode;
   t: (key: string, params?: Record<string, string | number>) => string;
   onOpenTask?: (taskId: TaskPublicId) => void;
-  /** Opens this note after the initial list load without auto-selecting another. */
+  /** Bypass the library for an explicit search result or deep link. */
   initialNoteId?: NoteId;
 }
 
@@ -195,8 +198,6 @@ export function createKnowledgeView(
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let loadListSeq = 0;
   let loadNoteSeq = 0;
-  let needsInitialAutoSelect = true;
-  let explicitNoteRequested = false;
   let pendingDoc: Doc | null = null;
   let editorEl: NobitaEditorElement | null = null;
   let applyingRemoteDoc = false;
@@ -204,7 +205,10 @@ export function createKnowledgeView(
   const resolvedPageMap = new Map<string, NoteResolvedPageDto>();
 
   // Layout containers
-  const sidebar = el("aside", "prood-knowledge-sidebar");
+  const library = noteLibrary(options, id => {
+    if (activeNote?.id !== id || conflictCurrentVersion !== null) void openNote(id);
+  });
+  const sidebar = el("div", "prood-knowledge-sidebar");
   const sidebarHeader = el("div", "prood-knowledge-sidebar-header");
   const searchInput = el("input", "prood-input prood-knowledge-search");
   searchInput.type = "search";
@@ -238,7 +242,7 @@ export function createKnowledgeView(
       if (scopeMode === choice.mode) return;
       scopeMode = choice.mode;
       syncScopeButtons();
-      void loadNotesList(false);
+      void loadNotesList();
     });
     scopeButtons.set(choice.mode, btn);
     scopeBar.append(btn);
@@ -250,22 +254,40 @@ export function createKnowledgeView(
   createBtn.setAttribute("data-knowledge-create", "true");
   createBtn.hidden = !options.canWrite;
 
-  sidebarHeader.append(searchInput, scopeBar, createBtn);
+  const heading = el("div", "prood-note-heading");
+  heading.append(el("h1", undefined, options.t("nav.notes")), el("p", undefined, options.t("knowledge.subtitle")));
+  const search = el("label", "prood-note-search");
+  search.append(icon("search"), searchInput);
+  createBtn.prepend(icon("plus"));
+  sidebarHeader.append(heading, search, createBtn);
+  const libraryHead = el("div", "prood-note-library-head");
+  const listHeading = el("h2", undefined, options.t("knowledge.library"));
+  const count = el("span", "prood-count");
+  count.setAttribute("role", "status");
+  listHeading.append(count);
+  const filters = el("div", "prood-note-filters");
+  filters.append(scopeBar, library.sort);
+  libraryHead.append(listHeading, filters);
+  library.sort.addEventListener("change", renderNoteList);
   const noteListHost = el("div", "prood-knowledge-list");
   noteListHost.setAttribute("data-knowledge-list", "true");
-  sidebar.append(sidebarHeader, noteListHost);
+  noteListHost.setAttribute("aria-busy", "true");
+  const collection = el("div", "prood-note-collection");
+  collection.append(libraryHead, noteListHost);
+  sidebar.append(sidebarHeader, library.feature, collection, library.aside);
+  library.feature.hidden = library.aside.hidden = library.sort.hidden = true;
 
   const mainPane = el("div", "prood-knowledge-main");
   const toolbar = el("div", "prood-knowledge-toolbar");
   const statusBadge = el("span", "prood-count prood-knowledge-status");
   statusBadge.setAttribute("data-knowledge-save-status", "true");
 
-  const saveBtn = el("button", "prood-btn", options.t("knowledge.save"));
+  const saveBtn = el("button", "prood-btn-primary", options.t("knowledge.save"));
   saveBtn.type = "button";
   saveBtn.setAttribute("data-knowledge-save", "true");
   saveBtn.hidden = !options.canWrite;
 
-  const historyBtn = el("button", "prood-btn", options.t("knowledge.history"));
+  const historyBtn = el("button", "prood-btn-secondary", options.t("knowledge.history"));
   historyBtn.type = "button";
   historyBtn.setAttribute("data-knowledge-history-toggle", "true");
 
@@ -274,7 +296,29 @@ export function createKnowledgeView(
   deleteBtn.setAttribute("data-knowledge-delete", "true");
   deleteBtn.hidden = !options.canWrite;
 
-  toolbar.append(statusBadge, saveBtn, historyBtn, deleteBtn);
+  const back = el("button", "prood-btn-secondary prood-note-back", options.t("knowledge.back"));
+  back.type = "button";
+  back.dataset.knowledgeBack = "true";
+  back.prepend(icon("back"));
+  back.addEventListener("click", async () => {
+    const current = activeNote;
+    if (!current || createBtn.disabled || !(await ensureSavedBeforeLeave()) || destroyed || current.id !== activeNote?.id) return;
+    loadNoteSeq++;
+    clearSaveTimer();
+    activeNote = null;
+    editorEl = null;
+    editorHost.replaceChildren();
+    errorText = statusText = "";
+    deleteArmed = false;
+    historyOpen = false;
+    renderHistory();
+    renderStatus();
+    renderBanners();
+    renderNoteList();
+    const previous = noteListHost.querySelector<HTMLButtonElement>(`[data-knowledge-note-id="${CSS.escape(current.id)}"]`);
+    (previous ?? searchInput).focus();
+  });
+  toolbar.append(back, statusBadge, historyBtn, saveBtn, deleteBtn);
 
   const bannerHost = el("div", "prood-knowledge-banners");
   const toastHost = el("div", "prood-knowledge-toast-host");
@@ -285,9 +329,11 @@ export function createKnowledgeView(
 
   const bodyRow = el("div", "prood-knowledge-body-row");
   bodyRow.append(editorHost, historyHost);
-  mainPane.append(toolbar, bannerHost, toastHost, bodyRow);
-
-  root.append(sidebar, mainPane);
+  mainPane.hidden = true;
+  mainPane.append(toolbar, bodyRow);
+  const layout = el("div", "prood-knowledge-layout");
+  layout.append(sidebar, mainPane);
+  root.append(bannerHost, toastHost, layout);
 
   function clearSaveTimer(): void {
     if (saveTimer !== null) {
@@ -384,36 +430,19 @@ export function createKnowledgeView(
   }
 
   function renderNoteList(): void {
-    noteListHost.replaceChildren();
-    if (notes.length === 0) {
-      const empty = el("p", "prood-count", options.t("knowledge.emptyList"));
-      empty.setAttribute("data-knowledge-empty", "true");
-      noteListHost.append(empty);
-      return;
+    const opening = mainPane.hidden && !!activeNote;
+    mainPane.hidden = !activeNote;
+    root.classList.toggle("is-editing", !!activeNote);
+    count.textContent = String(notes.length);
+    library.render(noteListHost, notes, activeNote?.id, !!searchQuery.trim());
+    if (opening) {
+      back.focus({ preventScroll: true });
+      back.scrollIntoView({ block: "nearest" });
     }
-    const ul = el("ul", "prood-knowledge-note-items");
-    for (const item of notes) {
-      const li = el("li");
-      const btn = el(
-        "button",
-        `prood-knowledge-note-btn${activeNote?.id === item.id ? " is-active" : ""}`,
-      );
-      btn.type = "button";
-      btn.setAttribute("data-knowledge-note-id", item.id);
-      const titleSpan = el("span", "prood-knowledge-note-title", item.title || "Untitled");
-      const metaSpan = el("span", "prood-count", `v${item.version}`);
-      btn.append(titleSpan, metaSpan);
-      btn.addEventListener("click", () => {
-        if (activeNote?.id === item.id && conflictCurrentVersion === null) return;
-        void openNote(item.id);
-      });
-      li.append(btn);
-      ul.append(li);
-    }
-    noteListHost.append(ul);
   }
 
   function renderHistory(): void {
+    historyBtn.setAttribute("aria-expanded", String(historyOpen && !!activeNote));
     historyHost.replaceChildren();
     if (!historyOpen || !activeNote) {
       historyHost.hidden = true;
@@ -422,12 +451,13 @@ export function createKnowledgeView(
     historyHost.hidden = false;
     const header = el("div", "prood-knowledge-history-header");
     header.append(el("h3", "prood-view-subtitle", options.t("knowledge.history")));
-    const closeBtn = el("button", "prood-btn", "×");
+    const closeBtn = el("button", "prood-btn-secondary", "×");
     closeBtn.type = "button";
     closeBtn.setAttribute("aria-label", options.t("knowledge.closeHistory"));
     closeBtn.addEventListener("click", () => {
       historyOpen = false;
-      historyHost.hidden = true;
+      renderHistory();
+      historyBtn.focus();
     });
     header.append(closeBtn);
     historyHost.append(header);
@@ -443,11 +473,11 @@ export function createKnowledgeView(
       const info = el("div", "prood-knowledge-revision-info");
       info.append(
         el("strong", undefined, `v${rev.version} — ${rev.title}`),
-        el("span", "prood-count", rev.createdAt),
+        el("span", "prood-count", new Date(rev.createdAt).toLocaleString(options.locale)),
       );
       li.append(info);
       if (options.canWrite) {
-        const restoreBtn = el("button", "prood-btn", options.t("knowledge.restore"));
+        const restoreBtn = el("button", "prood-btn-secondary", options.t("knowledge.restore"));
         restoreBtn.type = "button";
         restoreBtn.setAttribute("data-knowledge-restore-revision", rev.id);
         restoreBtn.setAttribute("data-knowledge-restore-version", String(rev.version));
@@ -596,10 +626,8 @@ export function createKnowledgeView(
     }
   }
 
-  async function loadNotesList(selectFirstIfNone = false): Promise<void> {
-    if (selectFirstIfNone) {
-      needsInitialAutoSelect = true;
-    }
+  async function loadNotesList(): Promise<void> {
+    noteListHost.setAttribute("aria-busy", "true");
     const seq = ++loadListSeq;
     await awaitWorkspaceDraftSaves(options.workspaceId);
     if (destroyed || seq !== loadListSeq) return;
@@ -616,28 +644,21 @@ export function createKnowledgeView(
     const url = `/api/v1/workspaces/${encodeURIComponent(options.workspaceId)}/notes${qs ? `?${qs}` : ""}`;
     const res = await fetchJson<ListNotesResponse | SearchNotesResponse>(url);
     if (destroyed || seq !== loadListSeq) return;
+    noteListHost.setAttribute("aria-busy", "false");
     if (!res.ok) {
+      notes = [];
+      renderNoteList();
+      noteListHost.replaceChildren();
       errorText = options.t("knowledge.loadError");
       renderBanners();
       return;
     }
+    if (errorText === options.t("knowledge.loadError")) {
+      errorText = "";
+      renderBanners();
+    }
     notes = res.data.notes;
     renderNoteList();
-
-    const shouldAutoSelect =
-      (selectFirstIfNone || needsInitialAutoSelect) && !explicitNoteRequested;
-    if (shouldAutoSelect && !activeNote && notes.length > 0) {
-      needsInitialAutoSelect = false;
-      await openNote(notes[0]!.id);
-    } else if (!activeNote && notes.length === 0) {
-      needsInitialAutoSelect = false;
-      editorHost.replaceChildren(
-        el("div", "prood-empty", options.t("knowledge.selectOrCreate")),
-      );
-      renderStatus();
-    } else if (activeNote) {
-      needsInitialAutoSelect = false;
-    }
   }
 
   async function ensureSavedBeforeLeave(): Promise<boolean> {
@@ -654,7 +675,7 @@ export function createKnowledgeView(
     noteId: NoteId,
     openOpts: { discardPending?: boolean } = {},
   ): Promise<void> {
-    needsInitialAutoSelect = false;
+    if (createBtn.disabled) return;
     if (!openOpts.discardPending) {
       const canLeave = await ensureSavedBeforeLeave();
       if (!canLeave || destroyed) return;
@@ -973,8 +994,9 @@ export function createKnowledgeView(
   }
 
   async function handleCreateNote(): Promise<void> {
-    if (!options.canWrite) return;
-    if (!(await ensureSavedBeforeLeave()) || destroyed) return;
+    if (!options.canWrite || createBtn.disabled) return;
+    if (!(await ensureSavedBeforeLeave()) || destroyed || createBtn.disabled) return;
+    loadNoteSeq++;
     const lockedEditor = editorEl;
     if (lockedEditor) {
       lockedEditor.setAttribute("readonly", "");
@@ -1010,7 +1032,12 @@ export function createKnowledgeView(
       preserveAndFlushCurrentDraft();
     }
     const created = res.data.note;
-    needsInitialAutoSelect = false;
+    if (searchQuery) {
+      if (searchTimer !== null) clearTimeout(searchTimer);
+      searchQuery = searchInput.value = "";
+      void loadNotesList();
+    }
+    deleteArmed = false;
     activeNote = created;
     pendingDoc = null;
     dirty = false;
@@ -1075,7 +1102,7 @@ export function createKnowledgeView(
     mountEditorForNote(activeNote);
     renderBanners();
     renderStatus();
-    void loadNotesList(false);
+    void loadNotesList();
     void loadRevisions(activeNote.id);
   }
 
@@ -1115,15 +1142,12 @@ export function createKnowledgeView(
     dirty = false;
     conflictCurrentVersion = null;
     editorEl = null;
-    editorHost.replaceChildren(
-      el("div", "prood-empty", options.t("knowledge.selectOrCreate")),
-    );
+    editorHost.replaceChildren();
+    historyOpen = false;
     renderNoteList();
     renderHistory();
     renderStatus();
-    if (notes.length > 0) {
-      void openNote(notes[0]!.id);
-    }
+    searchInput.focus();
   }
 
   // Event listeners
@@ -1147,10 +1171,11 @@ export function createKnowledgeView(
 
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   searchInput.addEventListener("input", () => {
+    loadListSeq++;
     searchQuery = searchInput.value;
     if (searchTimer !== null) clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
-      void loadNotesList(false);
+      void loadNotesList();
     }, 200);
   });
 
@@ -1209,7 +1234,7 @@ export function createKnowledgeView(
 
   function handleRealtimeEvent(): void {
     if (destroyed) return;
-    void loadNotesList(false);
+    void loadNotesList();
     if (activeNote) {
       const noteId = activeNote.id;
       void (async () => {
@@ -1304,21 +1329,14 @@ export function createKnowledgeView(
   }
 
   renderStatus();
-  if (options.initialNoteId) {
-    needsInitialAutoSelect = false;
-    explicitNoteRequested = true;
-    void loadNotesList(false);
-    void openNote(options.initialNoteId);
-  } else {
-    void loadNotesList(true);
-  }
+  historyBtn.setAttribute("aria-expanded", "false");
+  void loadNotesList();
+  if (options.initialNoteId) void openNote(options.initialNoteId);
 
   return {
     element: root,
     handleRealtimeEvent,
     openNote(noteId: NoteId): Promise<void> {
-      explicitNoteRequested = true;
-      needsInitialAutoSelect = false;
       return openNote(noteId);
     },
     destroy(): void {

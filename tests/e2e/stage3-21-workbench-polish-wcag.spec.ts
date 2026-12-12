@@ -1097,6 +1097,10 @@ test("Stage 3 PR 21: real-browser WCAG AA audit across all screens in light/dark
 
       // Notes with a Nobita code block inside the open shadow root.
       await visit("notes", "notes");
+      const firstNote = page.locator("[data-knowledge-note-id]").first();
+      await expect(firstNote).toBeVisible();
+      await expectWcagAa(page, "note library", label);
+      await firstNote.click();
       await expect(page.locator("[data-knowledge-editor]")).toBeVisible();
       await expect
         .poll(async () =>

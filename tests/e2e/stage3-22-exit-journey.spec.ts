@@ -330,6 +330,7 @@ test("Stage 3 exit journey: IME-safe search, Nobita conflict/history, attachment
   await signInPage(tab1, server.baseURL, ADMIN_EMAIL, ADMIN_PASSWORD, tab1Health);
   await selectProject(tab1, workspaceId, publicProject.id, tab1Health);
   await tab1.locator('[data-nav-view="notes"]').click();
+  await tab1.locator(`[data-knowledge-note-id="${sharedNoteId}"]`).click();
   await expect(tab1.locator("[data-knowledge-editor]")).toBeVisible();
   await expect(
     tab1.locator(`[data-knowledge-note-id="${sharedNoteId}"]`),
@@ -351,6 +352,7 @@ test("Stage 3 exit journey: IME-safe search, Nobita conflict/history, attachment
   await tab2.goto(
     `${server.baseURL}/?workspace=${workspaceId}&project=${publicProject.id}&view=notes`,
   );
+  await tab2.locator(`[data-knowledge-note-id="${sharedNoteId}"]`).click();
   await expect(tab2.locator("[data-knowledge-editor]")).toBeVisible();
   await expect(
     tab2.locator(`[data-knowledge-note-id="${sharedNoteId}"]`),
@@ -685,6 +687,7 @@ test("Stage 3 exit journey: IME-safe search, Nobita conflict/history, attachment
   await viewerPage.locator(`[data-project-id="${publicProject.id}"]`).click();
   await viewerPage.locator('[data-nav-view="notes"]').click();
   await expect(viewerPage.locator("[data-knowledge-view]")).toBeVisible();
+  await expect(viewerPage.locator("[data-knowledge-create]")).toBeHidden();
   await expect(
     viewerPage.locator(`[data-knowledge-note-id="${japaneseNoteId}"]`),
   ).toBeVisible();

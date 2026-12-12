@@ -157,6 +157,7 @@ test("Nobita Knowledge editor: Constructable Stylesheets CSP=0, IME composition 
   await signInPage(tab1, server.baseURL, ADMIN_EMAIL, ADMIN_PASSWORD);
   await tab1.click(`[data-project-id="${pubProjectId}"]`);
   await tab1.click('[data-nav-view="notes"]');
+  await tab1.locator(`[data-knowledge-note-id="${sharedNoteId}"]`).click();
   await expect(tab1.locator("[data-knowledge-editor]")).toBeVisible();
   await expect(
     tab1.locator(`[data-knowledge-note-id="${sharedNoteId}"]`),
@@ -178,6 +179,7 @@ test("Nobita Knowledge editor: Constructable Stylesheets CSP=0, IME composition 
 
   // 2. Open Tab 2 to the SAME note (v1) BEFORE Tab 1 saves
   await tab2.goto(`${server.baseURL}/?workspace=${workspaceId}&project=${pubProjectId}&view=notes`);
+  await tab2.locator(`[data-knowledge-note-id="${sharedNoteId}"]`).click();
   await expect(tab2.locator("[data-knowledge-editor]")).toBeVisible();
   await expect(
     tab2.locator(`[data-knowledge-note-id="${sharedNoteId}"]`),
@@ -546,6 +548,7 @@ test("Nobita Knowledge editor: Constructable Stylesheets CSP=0, IME composition 
   await tab2.click('[data-nav-view="list"]');
   await expect(tab2.locator("[data-knowledge-view]")).toHaveCount(0);
   await tab2.click('[data-nav-view="notes"]');
+  await tab2.locator(`[data-knowledge-note-id="${secondNoteId}"]`).click();
   await expect(tab2.locator("[data-knowledge-editor]")).toBeVisible();
   await expect(tab2.locator(`[data-knowledge-note-id="${secondNoteId}"]`)).toContainText(
     "Second Runbook Saved On View Switch",
@@ -772,4 +775,70 @@ test("Nobita Knowledge editor: typing '/' opens slash command menu instead of Se
       }),
     )
     .toEqual({ anchor: 5, focus: 3 });
+});
+
+test("Notes library filters, sorts and reopens favorites without losing pending edits", async ({ page }) => {
+  server = await startE2EServer();
+  const jar = await bootstrapAdmin(server);
+  const ws = await api<CreateWorkspaceResponse>(server.baseURL, "/api/v1/workspaces", {
+    method: "POST", jar, json: { name: "Library" },
+  });
+  const workspaceId = ws.data.workspace.id;
+  const base = `/api/v1/workspaces/${workspaceId}`;
+  const project = await api<ProjectResponse>(server.baseURL, base + "/projects", {
+    method: "POST", jar, json: { name: "Design", visibility: "workspace", kind: "general" },
+  });
+  const projectId = project.data.project.id;
+  const seed = async (title: string, scope: string | null) => {
+    const res = await api<NoteResponse>(server!.baseURL, base + "/notes", {
+      method: "POST", jar, json: { title, projectId: scope },
+    });
+    expect(res.status).toBe(201);
+    return res.data.note.id;
+  };
+  const alpha = await seed("Alpha", projectId);
+  await seed("Zulu", projectId);
+  await seed("Handbook", null);
+  await signInPage(page, server.baseURL, ADMIN_EMAIL, ADMIN_PASSWORD);
+  await page.goto(`${server.baseURL}/?workspace=${workspaceId}&project=${projectId}&view=notes`);
+  const cards = page.locator("[data-knowledge-note-id]");
+  const star = page.locator(`[data-note-star="${alpha}"]`);
+  const back = page.locator("[data-knowledge-back]");
+  const input = page.locator("[data-knowledge-search]");
+  await expect(cards).toHaveCount(2);
+  await expect(page.locator("[data-knowledge-editor]")).toHaveCount(0);
+  await page.locator(".prood-note-sort").selectOption("title");
+  await expect(cards.first()).toContainText("Alpha");
+  await star.click();
+  await page.reload();
+  await expect(star).toHaveAttribute("aria-pressed", "true");
+  await page.locator(".prood-note-section").first().getByRole("button", { name: "Alpha" }).click();
+  await expect(back).toBeVisible();
+  const block = page.locator("nobita-editor .nb-text").first();
+  await block.click();
+  await page.keyboard.type("LibraryKeyword");
+  await back.click();
+  await expect(page.locator(`[data-knowledge-note-id="${alpha}"]`)).toBeFocused();
+  const saved = await api<NoteResponse>(server.baseURL, `/api/v1/notes/${alpha}`, { jar });
+  expect(saved.data.note.docJson).toContain("LibraryKeyword");
+  await input.fill("LibraryKeyword");
+  await expect(cards).toHaveCount(1);
+  await expect(cards.first()).toContainText("LibraryKeyword");
+  await input.fill("NothingHere");
+  await expect(page.locator("[data-knowledge-empty]")).toContainText("No matching notes");
+  await input.clear();
+  await expect(cards).toHaveCount(2);
+  await page.locator('[data-knowledge-scope="workspace"]').click();
+  await expect(cards).toHaveCount(1);
+  await expect(cards.first()).toContainText("Handbook");
+  await expect(star).toHaveCount(0);
+  await page.locator('[data-knowledge-scope="all"]').click();
+  await expect(cards).toHaveCount(3);
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.locator("[data-knowledge-view]").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.locator(".prood-note-feature button").click();
+  await expect(page.locator("[data-knowledge-editor]")).toBeVisible();
+  await expect(page.locator(".prood-knowledge-sidebar")).toBeHidden();
+  await back.click();
+  await expect(cards).toHaveCount(3);
 });

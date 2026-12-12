@@ -2,6 +2,8 @@ import type { LocaleCode, NoteId, ProjectId, TaskPublicId, WorkspaceId } from "@
 
 export interface KnowledgeViewOptions {
   workspaceId: WorkspaceId;
+  userId?: string;
+  projectName?: (id: ProjectId) => string | undefined;
   projectId: ProjectId | null;
   canWrite: boolean;
   locale: LocaleCode;
@@ -77,7 +79,7 @@ export function renderKnowledgeView(options: KnowledgeViewOptions): HTMLElement 
   if (!featureModule) {
     throw new Error("Knowledge feature must be loaded before rendering");
   }
-  const key = `${options.workspaceId}:${options.projectId ?? ""}:${options.canWrite ? "w" : "r"}:${options.locale}`;
+  const key = `${options.userId ?? ""}:${options.workspaceId}:${options.projectId ?? ""}:${options.canWrite ? "w" : "r"}:${options.locale}`;
   if (!controller || controllerKey !== key) {
     disposeController();
     const requestedNoteId = pendingNoteId;
