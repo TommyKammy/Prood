@@ -196,6 +196,7 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   const doingSec = secRes.data.sections.find((s) => s.name === "Doing")!;
 
   // 2. Quick-add two tasks into Backlog section
+  await adminPage.locator(`[data-section-quick-open="${backlogSec.id}"]`).click();
   await adminPage
     .locator(`[data-section-quick-add="${backlogSec.id}"]`)
     .fill("Exit Task One");
@@ -271,7 +272,7 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
       `[data-task-row="${task1Id}"][data-task-section-id="${doingSec.id}"]`,
     ),
   ).toBeVisible();
-  await adminPage.locator(`[data-task-select="${task2Id}"]`).check();
+  await adminPage.locator(`[data-list-grip="${task2Id}"]`).click();
   await expect(adminPage.locator("[data-bulk-bar]")).toBeVisible();
   await adminPage.locator("[data-bulk-section]").selectOption(doingSec.id);
   await expect(
@@ -282,7 +283,7 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
 
   // 4. Open Task Detail from List row, test expand, overflow menu branch copy, section edit, subtask parent crumb & focus return
   await adminPage.locator(`[data-task-row="${task1Id}"]`).focus();
-  await adminPage.locator(`[data-task-row="${task1Id}"]`).press("Enter");
+  await adminPage.locator(`[data-task-row="${task1Id}"]`).press("Space");
   const pane = adminPage.locator("aside[data-task-pane]");
   await pane.locator("[data-task-pane-title]").waitFor();
   await expect(pane.locator("[data-task-pane-section]")).toHaveValue(
@@ -359,15 +360,16 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   // 5. Role downgrade (UI-01) & dirty Escape guard (H-7): member enters real dirty draft, Escape is blocked, admin demotes -> read-only & draft discarded
   await memberPage.locator("[data-workspace-select]").selectOption(workspaceId);
   await memberPage.locator(`[data-project-id="${devProject.id}"]`).click();
-  await memberPage.locator(`[data-task-row="${task2Id}"] th[scope="row"]`).click();
+  await memberPage.locator(`[data-task-row="${task2Id}"] [data-list-open-task]`).click();
   const memberPane = memberPage.locator("aside[data-task-pane]");
   await memberPane.locator("[data-task-pane-title]").waitFor();
-  await expect(memberPane.locator("[data-task-pane-save]")).toBeVisible();
+  await expect(memberPane.locator("[data-task-pane-save]")).toBeHidden();
 
   await memberPane
     .locator("[data-task-pane-description]")
     .fill("Member unsaved draft");
   await expect(memberPane.locator("[data-task-pane-dirty-indicator]")).toBeVisible();
+  await expect(memberPane.locator("[data-task-pane-save]")).toBeVisible();
   await memberPage.keyboard.press("Escape");
   await expect(memberPane).toBeVisible();
   await expect(memberPane.locator("[data-task-pane-description]")).toHaveValue(

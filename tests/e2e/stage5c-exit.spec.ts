@@ -746,7 +746,7 @@ test.describe("Stage 5C Exit Cross-Cutting E2E (Enterprise OIDC + MCP SDK + Capa
       });
 
       // 4. PR 47 Deferred UI under Enterprise Mode + AccessKit dual
-      await page.locator(`[data-task-row="${adminTaskId}"] th[scope="row"]`).click();
+      await page.locator(`[data-task-row="${adminTaskId}"] [data-list-open-task]`).click();
       await page.locator("aside[data-task-pane]").waitFor();
       const timeline = page.locator("aside[data-task-pane] timeline-kit");
       const composer = timeline.locator("[part~='composer'] textarea");
@@ -773,12 +773,18 @@ test.describe("Stage 5C Exit Cross-Cutting E2E (Enterprise OIDC + MCP SDK + Capa
         page.locator(`[data-task-row="${adminTaskId}"] [data-task-start="2026-12-10"]`),
       ).toBeVisible();
 
+      await page.click('[data-list-tool="filter"]');
+      await page.click("[data-filter-add]");
+      await page.click('[data-filter-choice="createdBy"]');
       await page.locator('[data-task-filter="createdBy"]').selectOption("me");
+      await page.click('[data-list-apply]');
       await expect(page.locator(`[data-task-row="${adminTaskId}"]`)).toBeVisible();
       await expect(page.locator(`[data-task-row="${memberTaskId}"]`)).toHaveCount(0);
+      await page.click('[data-list-tool="filter"]');
       await page.locator('[data-filter-chip="createdBy"]').click();
       await expect(page.locator(`[data-task-row="${memberTaskId}"]`)).toBeVisible();
 
+      await page.click('[data-list-tool="group"]');
       await page.locator("[data-list-subgroup-by]").selectOption("status");
       await page.locator("[data-add-view-tab]").click();
       await page.locator("[data-view-tab-name-input]").fill("Stage 5C Gate");

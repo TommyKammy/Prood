@@ -118,6 +118,7 @@ import {
 } from "./task-api.js";
 import type { TaskPaneController } from "./task-pane.js";
 import { DEFAULT_THEME, getTheme, setTheme, toggleTheme } from "./theme.js";
+import { createNavIcon } from "./nav-icons.js";
 import { canWriteProject } from "./project-permissions.js";
 import type { renderTimelineView } from "./timeline-view.js";
 import {
@@ -318,6 +319,7 @@ export class ShellWorkspaceRuntime {
   private clipboardLoadPromise: Promise<void> | null = null;
   private readonly realtimeBridge: WorkspaceRealtimeBridge;
   private liveNotice = "";
+  private unreadInboxCount: number | null = null;
 
   private sidebarWidth = DEFAULT_SIDEBAR_WIDTH;
   private sidebarCollapsed = false;
@@ -350,6 +352,9 @@ export class ShellWorkspaceRuntime {
       getActiveProjectId: () => this.activeProjectId,
       getTasks: () => this.tasks,
       setTasks: (tasks, highlightedTaskId, liveNotice) => {
+        // Feature-specific SSE listeners already received the event. Do not
+        // construct a partial list from individual patches on other screens.
+        if (!this.needsProjectTasks()) return;
         this.tasks = tasks;
         if (highlightedTaskId !== undefined) {
           this.highlightedTaskId = highlightedTaskId;
@@ -389,7 +394,10 @@ export class ShellWorkspaceRuntime {
             this.activeView === "board" ||
             (event.eventType === "task.csv_imported" &&
               isScheduleView(this.activeView)) ||
-            (isSectionDeleted && isScheduleView(this.activeView)));
+            // The timeline shows empty sections too. A concurrent section event
+            // invalidates the in-flight snapshot, so fetch its replacement.
+            (isSectionEvent && this.activeView === "timeline") ||
+            (isSectionDeleted && this.activeView === "calendar"));
 
         if (isSectionEvent) {
           if (eventProjectId) {
@@ -479,6 +487,17 @@ export class ShellWorkspaceRuntime {
             this.activeWorkspaceId,
             this.activeProjectId,
           );
+        }
+      },
+      { signal: controller.signal },
+    );
+    window.addEventListener(
+      "prood:inbox-unread",
+      (event) => {
+        const count = (event as CustomEvent<{ count?: unknown }>).detail?.count;
+        if (typeof count === "number" && Number.isFinite(count) && count !== this.unreadInboxCount) {
+          this.unreadInboxCount = count;
+          this.render();
         }
       },
       { signal: controller.signal },
@@ -610,6 +629,7 @@ export class ShellWorkspaceRuntime {
     this.activeCustomViewTabId = null;
     this.defaultAppliedForProject = null;
     this.allowDefaultViewTab = false;
+    this.unreadInboxCount = null;
     if (options.clearPreferences) {
       resetStoredUiPreferences();
       setTheme(DEFAULT_THEME, false);
@@ -722,6 +742,14 @@ export class ShellWorkspaceRuntime {
     void this.saveUiPreferences({ theme: next });
   }
 
+  private async applyLocaleChange(next: SupportedUiLocale): Promise<void> {
+    this.localeExplicitlySet = true;
+    storeLocale(next);
+    void this.saveUiPreferences({ locale: next });
+    await this.host.setLocale(next);
+    this.syncLocaleToggles();
+  }
+
   private async applyLocaleToggle(): Promise<void> {
     const next: SupportedUiLocale = this.host.i18n
       .getLocale()
@@ -729,11 +757,7 @@ export class ShellWorkspaceRuntime {
       .startsWith("ja")
       ? "en"
       : "ja";
-    this.localeExplicitlySet = true;
-    storeLocale(next);
-    void this.saveUiPreferences({ locale: next });
-    await this.host.setLocale(next);
-    this.syncLocaleToggles();
+    await this.applyLocaleChange(next);
   }
 
   private toggleSidebar(): void {
@@ -762,6 +786,12 @@ export class ShellWorkspaceRuntime {
       this.host.loginFormEl = null;
     }
 
+    const listViewport = root.querySelector<HTMLElement>("[data-list-scroll]");
+    const listScroll = listViewport && {
+      project: listViewport.dataset.listScroll,
+      left: listViewport.scrollLeft,
+      top: listViewport.scrollTop,
+    };
     const savedFocus = this.realtimeBridge.captureFocusState(root);
     const t = this.host.i18n.t;
     const route = this.routeKind();
@@ -792,14 +822,26 @@ export class ShellWorkspaceRuntime {
 
     root.innerHTML = "";
 
+    const isMultiWorkspace = memberships.length > 1;
+    const workspaceNameCounts = new Map<string, number>();
+    for (const membership of memberships) {
+      workspaceNameCounts.set(
+        membership.workspaceName,
+        (workspaceNameCounts.get(membership.workspaceName) ?? 0) + 1,
+      );
+    }
     const wsSelect = hasWorkspace
       ? el(
           "select",
           {
-            cls: "prood-select prood-ws-select",
+            cls: "prood-ws-heading-select",
             attrs: {
               "aria-label": t("aria.workspaceSelect"),
               "data-workspace-select": true,
+              "data-ws-multi": String(isMultiWorkspace),
+              title: isMultiWorkspace
+                ? t("aria.workspaceSelect")
+                : (activeMembership?.workspaceName ?? t("app.name")),
             },
             on: {
               change: (event) =>
@@ -808,93 +850,63 @@ export class ShellWorkspaceRuntime {
                 ),
             },
           },
-          ...memberships.map((membership) =>
-            el("option", {
+          ...memberships.map((membership) => {
+            const hasDuplicateName =
+              (workspaceNameCounts.get(membership.workspaceName) ?? 0) > 1;
+            return el("option", {
               val: membership.workspaceId,
               selected: membership.workspaceId === this.activeWorkspaceId,
-              text: t("auth.workspaceItem", {
-                name: membership.workspaceName,
-                slug: membership.workspaceSlug,
-                role: t(`role.${membership.role}`),
-              }),
-            }),
-          ),
+              text: hasDuplicateName
+                ? `${membership.workspaceName} (${membership.workspaceSlug})`
+                : membership.workspaceName,
+            });
+          }),
         )
       : null;
 
-    const nav = el(
-      "nav",
-      { cls: "prood-nav", attrs: { "aria-label": t("aria.mainNavigation") } },
-      ...(hasWorkspace
-        ? [
-            ...HEADER_NAV_VIEWS.map((view) =>
-              el("button", {
-                cls:
-                  this.activeView === view
-                    ? "prood-nav-btn is-active"
-                    : "prood-nav-btn",
-                attrs: {
-                  "data-nav-view": view,
-                  ...(this.activeView === view
-                    ? { "aria-current": "page" }
-                    : {}),
-                },
-                text: t(`nav.${view}`),
-                on: { click: () => this.switchView(view) },
-              }),
-            ),
-          ]
-        : []),
-    );
-
-    const actions = el(
-      "div",
-      { cls: "prood-actions" },
+    const activeProject =
       hasWorkspace
-        ? el(
-            "button",
-            {
-              type: "button",
-              cls: "prood-btn-secondary",
-              attrs: { "data-open-search": true },
-              on: { click: () => void this.openSearch() },
-            },
-            `${t("nav.search")} `,
-            el("kbd", { cls: "prood-kbd", text: t("nav.searchShortcut") }),
-          )
-        : null,
-      hasSession && !hasWorkspace
-        ? el("button", {
-            cls: "prood-btn-secondary",
-            disabled: this.host.signingOut,
-            text: this.host.signingOut
-              ? t("auth.signingOut")
-              : t("auth.signOutButton"),
-            on: { click: () => void this.host.signOut() },
-          })
-        : null,
-      this.createThemeToggle(),
-      this.createLocaleToggle(),
-    );
+        ? (this.projects.find((project) => project.id === this.activeProjectId) ?? null)
+        : null;
 
-    const header = el(
-      "header",
-      { cls: "prood-header" },
-      el(
+    const buildNonWorkspaceHeader = (): HTMLElement => {
+      const nav = el("nav", {
+        cls: "prood-nav",
+        attrs: { "aria-label": t("aria.mainNavigation") },
+      });
+      const actions = el(
         "div",
-        { cls: "prood-brand-group" },
-        el("div", { cls: "prood-brand", text: t("app.name") }),
-        wsSelect,
-      ),
-      nav,
-      actions,
-    );
+        { cls: "prood-actions" },
+        hasSession
+          ? el("button", {
+              cls: "prood-btn-secondary",
+              disabled: this.host.signingOut,
+              text: this.host.signingOut
+                ? t("auth.signingOut")
+                : t("auth.signOutButton"),
+              on: { click: () => void this.host.signOut() },
+            })
+          : null,
+        this.createThemeToggle("text"),
+        this.createLocaleToggle(),
+      );
+      return el(
+        "header",
+        { cls: "prood-header" },
+        el("div", { cls: "prood-brand-group" }, el("div", { cls: "prood-brand", text: t("app.name") })),
+        nav,
+        actions,
+      );
+    };
 
-    const main = el("main", { cls: "prood-main" });
+    root.classList.toggle("prood-shell-root--workspace", hasWorkspace);
+    const main = el("main", {
+      cls: hasWorkspace ? "prood-main prood-main--workspace" : "prood-main",
+    });
 
     if (this.host.authState === "loading") {
       main.appendChild(loadingEl(t));
-      root.append(header, main);
+      root.append(buildNonWorkspaceHeader(), main);
       return;
     }
 
@@ -910,7 +922,7 @@ export class ShellWorkspaceRuntime {
         main.appendChild(loadingEl(t));
         void this.ensureLoginForm();
       }
-      root.append(header, main);
+      root.append(buildNonWorkspaceHeader(), main);
       return;
     }
 
@@ -963,7 +975,7 @@ export class ShellWorkspaceRuntime {
             }),
           );
         }
-        root.append(header, main);
+        root.append(buildNonWorkspaceHeader(), main);
         return;
       }
 
@@ -1004,14 +1016,11 @@ export class ShellWorkspaceRuntime {
           void this.ensureEmptyWorkspaceView();
         }
         this.disposeAutomationFn?.();
-        root.append(header, main);
+        root.append(buildNonWorkspaceHeader(), main);
         return;
       }
 
       const content = el("div", { cls: "prood-content-pane" });
-      const activeProject =
-        this.projects.find((project) => project.id === this.activeProjectId) ??
-        null;
       if (this.activeView !== "automation" || !activeProject) {
         this.disposeAutomationFn?.();
       }
@@ -1056,6 +1065,7 @@ export class ShellWorkspaceRuntime {
               i18n: this.host.i18n,
               onOpenTask: (taskId) => void this.openTaskPane(taskId),
               onNavigate: (view) => this.switchView(view),
+              onOpenProject: (projectId) => void this.selectProject(projectId, true),
             }),
           );
         }
@@ -1208,6 +1218,7 @@ export class ShellWorkspaceRuntime {
                   });
                 }
               },
+              onSelectLocale: (locale) => void this.applyLocaleChange(locale),
             }),
           );
         }
@@ -1253,9 +1264,13 @@ export class ShellWorkspaceRuntime {
           content.appendChild(
             this.renderTimelineFn({
               mode: this.activeView,
+              timelinePreferenceKey: `prood:timeline:${user.id}:${activeProject.id}`,
+              selectedTaskId: this.activeTaskId,
+              customFields: this.customFields,
               project: activeProject,
               tasks: this.tasks,
               sections: this.sections,
+              sectionsLoadError: this.sectionsLoadError,
               workspaceTimezone: this.workspaceSettings?.timezone ?? "UTC",
               canWrite: canWriteProject(activeProject),
               i18n: this.host.i18n,
@@ -1264,11 +1279,9 @@ export class ShellWorkspaceRuntime {
               onResetFilters: () =>
                 this.setTaskFilters({ ...DEFAULT_TASK_FILTERS }),
               onSelectTask: (taskId) => void this.openTaskPane(taskId),
-              onTaskUpdated: (task) => void this.handlePaneTaskSaved(task),
-              onConflictReload: () => {
-                if (this.activeProjectId) {
-                  void this.loadProjectData(this.activeProjectId);
-                }
+              onTaskUpdated: (task) => this.handlePaneTaskSaved(task),
+              onRefresh: () => {
+                if (this.activeProjectId === activeProject.id) return this.loadProjectData(activeProject.id);
               },
             }),
           );
@@ -1365,16 +1378,32 @@ export class ShellWorkspaceRuntime {
               sectionsLoadError: this.sectionsLoadError,
               layout: this.activeViewLayout,
               onLayoutChange: (layout) => void this.handleViewLayoutChange(layout),
+              revealTaskId: this.activeTaskId && this.activeTaskId !== this.taskPaneTaskId
+                ? this.activeTaskId : undefined,
               onVisibleTaskIdsChange: (ids) => {
                 this.visibleTaskIds = ids;
+                this.taskPane?.updateNavigation();
               },
               onRefresh: () => {
-                if (this.activeProjectId) {
-                  void this.loadProjectData(this.activeProjectId);
-                }
+                if (this.activeProjectId === activeProject.id) return this.loadProjectData(activeProject.id);
               },
-              onSubmitCreateInSection: (title, statusId, sectionId) =>
-                this.handleCreateTask(title, statusId, sectionId),
+              onListTaskSaved: (task) => {
+                if (this.activeProjectId !== activeProject.id) return;
+                if (this.shouldFilterTasksForActiveView()) {
+                  void this.loadProjectData(activeProject.id);
+                  return;
+                }
+                const existing = this.tasks.find((item) => item.id === task.id);
+                if (existing && existing.version >= task.version) return;
+                this.tasks = existing
+                  ? this.tasks.map((item) => item.id === task.id ? task : item)
+                  : [...this.tasks, task];
+                if (task.parentTaskId && this.taskPaneTaskId === task.parentTaskId) {
+                  const parent = this.tasks.find((item) => item.id === task.parentTaskId);
+                  if (parent) this.taskPane?.reconcileTask(parent, this.tasks);
+                }
+                this.render();
+              },
               onOpenShortcuts: () => this.openShortcutsDialog(),
               onFiltersChange: (filters) => this.setTaskFilters(filters),
               onResetFilters: () =>
@@ -1387,15 +1416,15 @@ export class ShellWorkspaceRuntime {
                   this.taskKindDraft = taskKind;
                 }
               },
-              onSubmitCreate: (title, statusId, taskKind, customFields) =>
+              onSubmitCreate: (title, statusId, taskKind, customFields, sectionId) =>
                 void this.handleCreateTask(
                   title,
                   statusId,
-                  undefined,
+                  sectionId,
                   taskKind,
                   customFields,
                 ),
-              taskTemplates: this.taskTemplates,
+              getTaskTemplates: () => this.taskTemplates,
               selectedTaskTemplateId: this.selectedTaskTemplateId,
               applyingTaskTemplate: this.applyingTaskTemplate,
               onTaskTemplateChange: (tplId) => {
@@ -1418,8 +1447,10 @@ export class ShellWorkspaceRuntime {
               "data-sidebar-collapsed": String(this.sidebarCollapsed),
             },
           },
-          this.renderSidebar(activeMembership?.role ?? null),
-          content,
+          this.renderSidebar(activeMembership?.role ?? null, wsSelect),
+          // Measure the space left by the resizable sidebar before reserving pane width.
+          this.activeView === "list" || this.activeView === "timeline"
+            ? el("div", { cls: "prood-list-space" }, content) : content,
         ),
       );
       main.appendChild(
@@ -1435,8 +1466,15 @@ export class ShellWorkspaceRuntime {
       );
     }
 
-    root.append(header, main);
+    root.append(main);
     this.realtimeBridge.restoreFocusState(root, savedFocus);
+    if (listScroll && this.activeView === "list" && this.activeProjectId === listScroll.project) {
+      const viewport = root.querySelector<HTMLElement>("[data-list-scroll]");
+      if (viewport) {
+        viewport.scrollLeft = listScroll.left;
+        viewport.scrollTop = listScroll.top;
+      }
+    }
   }
 
   private signedOAuthQuery(): string | undefined {
@@ -1523,11 +1561,20 @@ export class ShellWorkspaceRuntime {
     });
   }
 
-  private renderSidebar(wsRole: WorkspaceRole | null): HTMLElement {
+  private renderSidebar(
+    wsRole: WorkspaceRole | null,
+    wsSelect: HTMLElement | null = null,
+  ): HTMLElement {
     const t = this.host.i18n.t;
-    const themeToggle = this.createThemeToggle();
-    const localeToggle = this.createLocaleToggle();
     const user = this.host.sessionProfile?.user;
+    const memberships = this.host.sessionProfile?.memberships ?? [];
+    const activeMembership =
+      memberships.find((m) => m.workspaceId === this.activeWorkspaceId) ?? null;
+    const workspaceName = activeMembership?.workspaceName ?? t("app.name");
+    const hasMultipleWorkspaces = memberships.length > 1;
+    const activeProjectListNav = Boolean(
+      this.activeProjectId && !isProjectView(this.activeView),
+    );
     if (!this.sidebarMod) {
       void this.ensureSidebar();
       return el(
@@ -1540,6 +1587,31 @@ export class ShellWorkspaceRuntime {
             "data-sidebar-collapsed": String(this.sidebarCollapsed),
           },
         },
+        el(
+          "div",
+          { cls: "prood-sidebar-head" },
+          wsSelect
+            ? el(
+                "div",
+                {
+                  cls: hasMultipleWorkspaces
+                    ? "prood-sidebar-ws-heading is-multi"
+                    : "prood-sidebar-ws-heading",
+                },
+                el("span", {
+                  cls: "prood-ws-monogram",
+                  attrs: { "aria-hidden": "true" },
+                  text: workspaceName.trim().slice(0, 1).toUpperCase(),
+                }),
+                el(
+                  "div",
+                  { cls: "prood-ws-select-wrap" },
+                  wsSelect,
+                  hasMultipleWorkspaces ? createNavIcon("chevron-down", 13) : null,
+                ),
+              )
+            : el("span", { cls: "prood-brand prood-sidebar-brand", text: t("app.name") }),
+        ),
         el(
           "div",
           { cls: "prood-sidebar-body" },
@@ -1562,6 +1634,26 @@ export class ShellWorkspaceRuntime {
               }),
             ),
           ),
+          activeProjectListNav && this.activeProjectId
+            ? el("button", {
+                type: "button",
+                cls: "prood-project-btn is-active",
+                attrs: {
+                  "data-project-id": this.activeProjectId,
+                  "data-nav-view": "list",
+                },
+                text:
+                  this.projects.find((p) => p.id === this.activeProjectId)?.name ??
+                  t("nav.list"),
+                on: {
+                  click: () => {
+                    if (this.activeProjectId) {
+                      void this.selectProject(this.activeProjectId, true);
+                    }
+                  },
+                },
+              })
+            : null,
           loadingEl(t),
         ),
         el(
@@ -1591,8 +1683,8 @@ export class ShellWorkspaceRuntime {
                   on: { click: () => void this.openInviteDialog() },
                 })
               : null,
+            this.createThemeToggle("icon"),
           ),
-          el("div", { cls: "prood-sidebar-utility-row" }, themeToggle, localeToggle),
         ),
       );
     }
@@ -1604,6 +1696,7 @@ export class ShellWorkspaceRuntime {
       role: wsRole,
       projects: this.projects,
       activeProjectId: this.activeProjectId,
+      activeProjectListNav,
       pendingDevRetry: isPendingDevRetry,
       newProjectOpen: this.newProjectOpen,
       newProjectName: this.newProjectName,
@@ -1617,13 +1710,17 @@ export class ShellWorkspaceRuntime {
       ),
       sidebarWidth: this.sidebarWidth,
       sidebarCollapsed: this.sidebarCollapsed,
-      themeToggle,
-      localeToggle,
+      workspaceSelect: wsSelect,
+      workspaceName,
+      hasMultipleWorkspaces,
+      themeToggle: this.createThemeToggle("icon"),
+      unreadInboxCount: this.unreadInboxCount,
       activeView: this.activeView,
       userDisplayName: user?.displayName,
       userEmail: user?.email,
       signingOut: this.host.signingOut,
       onSelectView: (view) => this.switchView(view),
+      onOpenSearch: () => void this.openSearch(),
       onOpenInvite: () => void this.openInviteDialog(),
       onSignOut: () => void this.host.signOut(),
       onToggleNewProject: () => {
@@ -1635,7 +1732,13 @@ export class ShellWorkspaceRuntime {
         }
         this.render();
       },
-      onSelectProject: (projectId) => void this.selectProject(projectId, false),
+      onSelectProject: (projectId) =>
+        void this.selectProject(
+          projectId,
+          isWorkbenchView(this.activeView) ||
+            this.activeView === "portfolios" ||
+            projectId === this.activeProjectId,
+        ),
       onNewProjectSubmit: () => void this.handleCreateProject(),
       onCancelNewProject: () => {
         this.resetNewProjectDraft();
@@ -1678,11 +1781,17 @@ export class ShellWorkspaceRuntime {
     });
   }
 
-  private createThemeToggle(): HTMLButtonElement {
+  private createThemeToggle(variant: "text" | "icon" = "text"): HTMLButtonElement {
     const button = el("button", {
       type: "button",
-      cls: "prood-btn-secondary prood-theme-toggle",
-      attrs: { "data-theme-toggle": true },
+      cls:
+        variant === "icon"
+          ? "prood-btn-secondary prood-theme-toggle prood-theme-icon-btn"
+          : "prood-btn-secondary prood-theme-toggle",
+      attrs:
+        variant === "icon"
+          ? { "data-theme-toggle": true, "data-theme-toggle-variant": "icon" }
+          : { "data-theme-toggle": true },
     });
     button.addEventListener("click", () => this.applyThemeToggle());
     this.updateThemeToggle(button);
@@ -1692,13 +1801,25 @@ export class ShellWorkspaceRuntime {
   private updateThemeToggle(button: HTMLButtonElement): void {
     const theme = getTheme();
     const t = this.host.i18n.t;
+    const tooltip = t(
+      theme === "dark" ? "theme.toggleToLight" : "theme.toggleToDark",
+    );
     button.setAttribute("data-theme-state", theme);
     button.setAttribute("aria-pressed", String(theme === "dark"));
-    button.setAttribute(
-      "aria-label",
-      t(theme === "dark" ? "theme.toggleToLight" : "theme.toggleToDark"),
-    );
-    button.textContent = t(theme === "dark" ? "theme.dark" : "theme.light");
+    button.setAttribute("aria-label", tooltip);
+    button.setAttribute("title", tooltip);
+    const label = t(theme === "dark" ? "theme.dark" : "theme.light");
+    if (button.getAttribute("data-theme-toggle-variant") === "icon") {
+      const icon = createNavIcon(theme === "dark" ? "sun" : "moon", 14);
+      const srLabel = el("span", { cls: "prood-sr-only", text: label });
+      if (icon) {
+        button.replaceChildren(icon, srLabel);
+      } else {
+        button.textContent = label;
+      }
+      return;
+    }
+    button.textContent = label;
   }
 
   syncThemeToggles(): void {
@@ -1721,6 +1842,7 @@ export class ShellWorkspaceRuntime {
   }
 
   private updateLocaleToggle(button: HTMLButtonElement): void {
+    if (button.hasAttribute("data-locale-option")) return;
     const isJapanese = this.host.i18n
       .getLocale()
       .toLowerCase()
@@ -1873,12 +1995,12 @@ export class ShellWorkspaceRuntime {
     palette.open();
   }
 
-  private syncRealtime(): void {
+  private syncRealtime(beforeSnapshot = false) {
     const wsId =
       this.host.authState === "authenticated" && !this.isSpecialRoute()
         ? this.activeWorkspaceId
         : null;
-    this.realtimeBridge.sync(wsId, this.activeUserId);
+    return this.realtimeBridge.sync(wsId, this.activeUserId, beforeSnapshot);
   }
 
   private ensureCopySupport(): Promise<void> {
@@ -2074,8 +2196,15 @@ export class ShellWorkspaceRuntime {
     ) {
       return;
     }
+    const initiallyExpanded = this.taskPane?.element.classList.contains("is-expanded");
     this.disposeTaskPane(true);
     this.taskPane = new mod.TaskPaneController({
+      initiallyExpanded,
+      getAdjacentTask: this.activeView === "list" ? direction => {
+        const order = this.visibleTaskIds ?? [];
+        const index = order.indexOf(taskId);
+        return index < 0 ? undefined : order[index + direction];
+      } : undefined,
       taskId,
       project,
       projects: this.projects,
@@ -2146,6 +2275,10 @@ export class ShellWorkspaceRuntime {
       this.isSpecialRoute() ||
       !isTaskPaneView(this.activeView);
     this.host.appendChild(this.taskPane.element);
+    if (this.activeView === "list" && !initiallyExpanded) {
+      this.host.querySelector<HTMLElement>(`[data-task-row="${taskId}"]`)
+        ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }
   }
 
   private disposeTaskPane(preserveFocusReturn = false): void {
@@ -2179,9 +2312,17 @@ export class ShellWorkspaceRuntime {
           : null;
     }
     if (this.activeTaskId !== taskId) {
+      const hadTaskList = this.needsProjectTasks();
       this.activeTaskId = taskId;
+      if (!hadTaskList && this.needsProjectTasks() && this.activeProjectId) {
+        void this.loadProjectData(this.activeProjectId);
+      }
       this.syncUrlState();
       this.render();
+    }
+    if (this.activeView === "timeline" ||
+        (this.activeView === "list" && this.visibleTaskIds?.includes(taskId))) {
+      this.taskPaneReturnFocusTaskId = taskId;
     }
     if (this.activeWorkspaceId) {
       void this.recordUserRecentItem(this.activeWorkspaceId, "task", taskId);
@@ -2194,12 +2335,35 @@ export class ShellWorkspaceRuntime {
     returnEl: HTMLElement | null,
   ): void {
     if (typeof document === "undefined") return;
+    if (returnTaskId && this.activeView === "timeline") {
+      const row = this.host.querySelector<HTMLElement>(
+        `[data-layout="compact"] [data-timeline-bar="${returnTaskId}"]`,
+      ) ?? this.host.querySelector<HTMLElement>(`[data-timeline-task="${returnTaskId}"]`)
+        ?? this.host.querySelector<HTMLElement>(`[data-timeline-unscheduled="${returnTaskId}"]`);
+      if (row) {
+        row.focus({ preventScroll: true });
+        row.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+        return;
+      }
+    }
     if (returnTaskId) {
       const originTarget = this.host.querySelector<HTMLElement>(
         `[data-task-row="${returnTaskId}"], [data-board-card="${returnTaskId}"]`,
       );
       if (originTarget && originTarget.tabIndex >= 0) {
-        originTarget.focus();
+        if (this.activeView === "list") {
+          // The pane remounts the list. Resolve the original control in the new row.
+          const field = returnEl?.getAttributeNames().find(name =>
+            name.startsWith("data-inline-edit-") || name === "data-list-open-task",
+          );
+          const control = field && returnEl?.getAttribute(field) === returnTaskId
+            ? originTarget.querySelector<HTMLElement>(`[${field}]`) : null;
+          const target = control ?? originTarget;
+          target.focus({ preventScroll: true });
+          target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+        } else {
+          originTarget.focus();
+        }
         return;
       }
     }
@@ -2758,6 +2922,15 @@ export class ShellWorkspaceRuntime {
     return this.searchPalettePromise;
   }
 
+  // Other screens load their own data (e.g. dashboard aggregates, automation
+  // rules and Dev Flow queues). Only a visible pane needs the project snapshot
+  // there, for parent lookup and dependency candidates.
+  private needsProjectTasks(): boolean {
+    return this.activeView === "list" || this.activeView === "board" ||
+      isScheduleView(this.activeView) ||
+      (this.activeTaskId !== null && isTaskPaneView(this.activeView));
+  }
+
   private shouldFilterTasksForActiveView(): boolean {
     if (!hasActiveTaskFilters(this.taskFilters)) return false;
     if (isFilterView(this.activeView)) return true;
@@ -3155,14 +3328,21 @@ export class ShellWorkspaceRuntime {
       this.workspaceLoadError = "";
       this.render();
     }
-    this.syncRealtime();
-
-    const [projRes, wsSettingsRes] = await Promise.all([
-      listProjects(workspaceId),
-      getWorkspaceSettings(workspaceId),
+    const ready = this.syncRealtime(true);
+    const snapshot = async () => {
+      if (ready) {
+        await ready;
+        if (!this.guard.isCurrent(token) || this.activeWorkspaceId !== workspaceId) return null;
+      }
+      return Promise.all([listProjects(workspaceId), getWorkspaceSettings(workspaceId)]);
+    };
+    const [workspace] = await Promise.all([
+      snapshot(),
       this.host.ensureViewMessages(),
       this.ensureActiveView(),
     ]);
+    if (!workspace) return;
+    const [projRes, wsSettingsRes] = workspace;
     if (
       !this.guard.isCurrent(token) ||
       this.activeWorkspaceId !== workspaceId
@@ -3258,11 +3438,11 @@ export class ShellWorkspaceRuntime {
     if (this.showArchivedProjects) {
       void this.refreshArchivedProjects(workspaceId);
     }
-    void this.refreshTemplates(workspaceId, this.activeProjectId);
     this.viewTabsLoadedFor = null;
     if (this.activeProjectId) {
       await this.loadProjectData(this.activeProjectId);
     } else {
+      void this.refreshTemplates(workspaceId, null);
       this.tasks = [];
       this.activeDevSettings = null;
       this.taskLoadError = "";
@@ -3273,7 +3453,9 @@ export class ShellWorkspaceRuntime {
 
   private async loadProjectData(projectId: ProjectId): Promise<void> {
     const token = this.guard.begin("projectData", "workspace");
-    this.realtimeBridge.beginProjectLoad();
+    const needsTasks = this.needsProjectTasks();
+    if (needsTasks) this.realtimeBridge.beginProjectLoad();
+    else this.realtimeBridge.clearPendingEvents();
     this.taskLoadError = "";
     if (this.activeWorkspaceId) {
       void this.refreshTemplates(this.activeWorkspaceId, projectId);
@@ -3299,7 +3481,7 @@ export class ShellWorkspaceRuntime {
 
     const [tasksRes, devRes, tabsRes, sectionsRes, customFieldsRes] =
       await Promise.all([
-        listProjectTasks(projectId, useFilter ? this.taskFilters : undefined),
+        needsTasks ? listProjectTasks(projectId, useFilter ? this.taskFilters : undefined) : null,
         getProjectDevSettings(projectId),
         needsViewTabs
           ? listProjectViewTabs(projectId)
@@ -3381,7 +3563,11 @@ export class ShellWorkspaceRuntime {
 
     const buffered = this.realtimeBridge.consumePendingEvents();
 
-    if (tasksRes.ok) {
+    if (!tasksRes) {
+      // Never expose the previous view's filtered or stale rows on the next switch.
+      this.tasks = [];
+      this.lastAppliedAsOfDate = "";
+    } else if (tasksRes.ok) {
       this.lastAppliedAsOfDate = tasksRes.data.filter?.asOfDate ?? "";
       const replayed =
         !useFilter && buffered && buffered.length > 0
@@ -3459,9 +3645,11 @@ export class ShellWorkspaceRuntime {
     if (shouldReload) {
       void this.loadProjectData(projectId);
     }
-    if (this.activeTaskId && !this.taskPane) {
+    // A URL can retain a task while the selected tab hides the pane. Mounting
+    // it here would fetch all subtasks even on Automation or Dashboard.
+    if (this.activeTaskId && !this.taskPane && isTaskPaneView(this.activeView)) {
       void this.openTaskPane(this.activeTaskId);
-    } else if (this.taskPane && this.taskPaneTaskId && tasksRes.ok) {
+    } else if (this.taskPane && this.taskPaneTaskId && tasksRes?.ok) {
       const matched =
         this.tasks.find((item) => item.id === this.taskPaneTaskId) ?? null;
       if (!useFilter || matched !== null) {
@@ -4077,7 +4265,7 @@ export class ShellWorkspaceRuntime {
     const workspaceId = this.activeWorkspaceId;
     const projectId = this.activeProjectId;
     if (!workspaceId || !projectId || this.creatingTask) return false;
-    const isListDraftCreate = sectionId === undefined && this.activeView === "list";
+    const isListDraftCreate = this.activeView === "list";
     const token = this.guard.begin("createTask", "authority");
     this.creatingTask = true;
     if (isListDraftCreate) {
@@ -4220,6 +4408,23 @@ export class ShellWorkspaceRuntime {
     await this.loadWorkspaceData(workspaceId);
   }
 
+  // Favorites and recents do not change the workspace content. Preserve
+  // the mounted list (including open editors) and the workspace selector.
+  private refreshSidebar(): void {
+    const current = this.host.ensureMountNodes()?.querySelector<HTMLElement>(".prood-sidebar");
+    if (!current || !this.sidebarMod) return;
+    const role = this.host.sessionProfile?.memberships.find(
+      m => m.workspaceId === this.activeWorkspaceId,
+    )?.role ?? null;
+    const savedFocus = this.realtimeBridge.captureFocusState(current);
+    const scroll = current.querySelector(".prood-sidebar-body")?.scrollTop ?? 0;
+    const next = this.renderSidebar(role, current.querySelector<HTMLElement>("[data-workspace-select]"));
+    current.replaceWith(next);
+    const body = next.querySelector(".prood-sidebar-body");
+    if (body) body.scrollTop = scroll;
+    this.realtimeBridge.restoreFocusState(next, savedFocus);
+  }
+
   private async refreshUserNavigation(workspaceId: WorkspaceId): Promise<void> {
     const token = this.guard.capture("workspaceData", "workspace");
     const [favRes, recRes] = await Promise.all([
@@ -4242,7 +4447,7 @@ export class ShellWorkspaceRuntime {
       changed = true;
     }
     if (changed) {
-      this.render();
+      this.refreshSidebar();
     }
   }
 
@@ -4289,7 +4494,7 @@ export class ShellWorkspaceRuntime {
           ),
       ),
     ].slice(0, 10);
-    this.render();
+    this.refreshSidebar();
   }
 
   private async handleToggleFavorite(
@@ -4600,7 +4805,10 @@ export class ShellWorkspaceRuntime {
     ) {
       return;
     }
-    let changed = false;
+    // The closed composer reads current templates on demand. A background
+    // response should never replace unrelated task rows or an open cell editor.
+    const composerOpen = this.activeView === "list" &&
+      this.host.ensureMountNodes()?.querySelector("[data-create-task-form]");
     if (taskRes.ok && Array.isArray(taskRes.data?.templates)) {
       this.taskTemplates = taskRes.data.templates;
       if (
@@ -4609,7 +4817,6 @@ export class ShellWorkspaceRuntime {
       ) {
         this.selectedTaskTemplateId = "";
       }
-      changed = true;
     }
     if (projectRes.ok && Array.isArray(projectRes.data?.templates)) {
       this.projectTemplates = projectRes.data.templates;
@@ -4619,10 +4826,11 @@ export class ShellWorkspaceRuntime {
       ) {
         this.newProjectTemplateId = "";
       }
-      changed = true;
     }
-    if (changed) {
+    if (this.activeView === "settings" || (composerOpen && taskRes.ok)) {
       this.render();
+    } else if (this.newProjectOpen && projectRes.ok) {
+      this.refreshSidebar();
     }
   }
 
@@ -5007,7 +5215,12 @@ export class ShellWorkspaceRuntime {
       ["B", "shortcuts.board"],
       ["D", "shortcuts.dashboard"],
       ["J / K", "shortcuts.moveSelection"],
-      ["Enter", "shortcuts.openTask"],
+      ["Space / Tab + Enter", "shortcuts.openTask"],
+      ["Enter / Shift + Enter", "shortcuts.insertRow"],
+      ["Tab + S", "taskPane.addSubtask"],
+      ["Tab + N", "sections.add"],
+      ["Shift + ↑ / ↓", "shortcuts.selectRows"],
+      ["⌘ / Ctrl + Enter", "bulk.complete"],
       ["Esc", "shortcuts.closePane"],
       ["?", "shortcuts.help"],
     ];

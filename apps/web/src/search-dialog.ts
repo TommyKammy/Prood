@@ -79,7 +79,7 @@ export class SearchPaletteController {
       cls: "prood-view-subtitle",
     });
     this.closeBtn = el("button", {
-      cls: "prood-btn-secondary",
+      cls: "prood-btn-secondary prood-btn-compact",
       attrs: { "data-search-close": true },
       on: { click: () => this.close() },
     });

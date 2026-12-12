@@ -263,7 +263,7 @@ describe("Stage 5A PR 35: Template domain validation & Web UI", () => {
     expect(onTemplateChange).toHaveBeenCalledWith(PTM_1);
 
     const onApplyTaskTemplate = vi.fn();
-    const listView = renderTaskListView({
+    const renderList = () => renderTaskListView({
       project: makeProject(),
       tasks: [] as TaskDto[],
       i18n,
@@ -280,7 +280,8 @@ describe("Stage 5A PR 35: Template domain validation & Web UI", () => {
       onDraftChange: () => {},
       onSubmitCreate: () => {},
     });
-    const applyBtn = listView.querySelector<HTMLButtonElement>(
+    renderList().querySelector<HTMLButtonElement>("[data-list-add]")!.click();
+    const applyBtn = renderList().querySelector<HTMLButtonElement>(
       "[data-apply-task-template-btn]",
     )!;
     expect(applyBtn).not.toBeNull();

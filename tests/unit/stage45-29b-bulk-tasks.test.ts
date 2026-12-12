@@ -54,6 +54,7 @@ describe("Stage 4.5 PR 29b: Bulk task domain & Retraced CRUD mapping", () => {
       "setSection",
       "setStatus",
       "setAssignee",
+      "shiftSchedule",
       "delete",
     ]);
 

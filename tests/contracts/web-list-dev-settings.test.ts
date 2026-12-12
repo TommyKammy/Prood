@@ -453,6 +453,7 @@ describe(`PR 09: Web List, Dev Settings & ⌘K Search (${targetDb})`, () => {
       browser.doc.querySelector("[data-project-kind]")?.getAttribute("data-project-kind"),
     ).toBe("general");
 
+    browser.doc.querySelector<HTMLButtonElement>("[data-list-add]")!.click();
     const genTitleInput = browser.doc.querySelector<HTMLInputElement>("[data-task-title-input]")!;
     genTitleInput.value = "General task alpha";
     genTitleInput.dispatchEvent(new browser.win.Event("input") as unknown as Event);
@@ -470,6 +471,7 @@ describe(`PR 09: Web List, Dev Settings & ⌘K Search (${targetDb})`, () => {
     expect(browser.doc.querySelector("[data-task-key]")).toBeNull();
     expect(browser.doc.querySelector('[data-copy-kind="key"]')).toBeNull();
 
+    browser.doc.querySelector<HTMLButtonElement>("[data-list-row-actions]")!.click();
     const generalIdEl = browser.doc.querySelector<HTMLElement>("[data-task-public-id]")!;
     const generalTaskId = generalIdEl.textContent!.trim();
     expect(generalTaskId.startsWith("tsk_")).toBe(true);
@@ -518,6 +520,7 @@ describe(`PR 09: Web List, Dev Settings & ⌘K Search (${targetDb})`, () => {
       browser.doc.querySelector("[data-project-prefix]")?.textContent?.trim(),
     ).toBe("PRD");
 
+    browser.doc.querySelector<HTMLButtonElement>("[data-list-add]")!.click();
     const devTitleInput = browser.doc.querySelector<HTMLInputElement>("[data-task-title-input]")!;
     devTitleInput.value = "認証フローのUI連携確認";
     devTitleInput.dispatchEvent(new browser.win.Event("input") as unknown as Event);
@@ -529,6 +532,7 @@ describe(`PR 09: Web List, Dev Settings & ⌘K Search (${targetDb})`, () => {
       () => browser.doc.querySelector('[data-task-key="PRD-1"]') !== null,
       "PRD-1 task rendered",
     );
+    browser.doc.querySelector<HTMLButtonElement>("[data-list-row-actions]")!.click();
     const devTaskId = browser.doc
       .querySelector<HTMLElement>("[data-task-public-id]")!
       .textContent!.trim();
@@ -554,9 +558,11 @@ describe(`PR 09: Web List, Dev Settings & ⌘K Search (${targetDb})`, () => {
       .getShell()
       .setI18n(browser.web.createI18n({ locale: "ja", catalogs: { ja: jaCatalog } }));
     await flushUi(2);
+    browser.doc.querySelector<HTMLButtonElement>("[data-list-add]")!.click();
     expect(
       browser.doc.querySelector("[data-create-task-submit]")?.textContent?.trim(),
     ).toBe("タスクを作成");
+    browser.doc.querySelector<HTMLButtonElement>("[data-list-row-actions]")!.click();
     expect(
       browser.doc.querySelector<HTMLElement>("[data-task-public-id]")?.textContent?.trim(),
     ).toBe(devTaskId);

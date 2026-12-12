@@ -222,6 +222,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
       dueOn: string | null;
       taskKind?: TaskKind;
       progress?: number;
+      interval?: { left: string | null; right: string };
       creationKind: "create" | "subtask" | "copy";
       copiedFromTaskId?: TaskPublicId;
       rebalanced?: boolean;
@@ -240,7 +241,9 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
     );
 
     let lastSortOrder: string | null;
-    if (repos.tasks.findLastSortOrder) {
+    if (params.interval) {
+      lastSortOrder = params.interval.left;
+    } else if (repos.tasks.findLastSortOrder) {
       lastSortOrder = await repos.tasks.findLastSortOrder(
         params.parentTaskId
           ? { parentTaskId: params.parentTaskId }
@@ -257,7 +260,7 @@ export function createIssueKeyHelpers(runtime: WorkRuntime) {
           );
       lastSortOrder = siblings[siblings.length - 1]?.sortOrder ?? null;
     }
-    const sortOrder = generateSortOrderBetween(lastSortOrder, null);
+    const sortOrder = generateSortOrderBetween(lastSortOrder, params.interval?.right ?? null);
     if (sortOrder === null || needsRebalance(sortOrder)) {
       throw new RebalanceRequiredRetryError(
         params.effectiveProject.id,

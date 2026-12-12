@@ -381,7 +381,7 @@ describe("Stage 5B Hardening-5Bb Web UI hardening", () => {
     const project = makeProject();
     const submitSpy = vi.fn();
 
-    const firstRender = renderTaskListView({
+    const renderFirst = () => renderTaskListView({
       project,
       tasks: applied.tasks,
       customFields: [reqCf],
@@ -396,7 +396,8 @@ describe("Stage 5B Hardening-5Bb Web UI hardening", () => {
       onDraftChange: () => undefined,
       onSubmitCreate: submitSpy,
     });
-    const cfInput1 = firstRender.querySelector<HTMLInputElement>(
+    renderFirst().querySelector<HTMLButtonElement>("[data-list-add]")!.click();
+    const cfInput1 = renderFirst().querySelector<HTMLInputElement>(
       `[data-create-cf-input="${cfTextId}"]`,
     )!;
     cfInput1.value = "Acme Corp";
@@ -424,7 +425,7 @@ describe("Stage 5B Hardening-5Bb Web UI hardening", () => {
     expect(cfInput2.value).toBe("Acme Corp");
 
     // Switching projects clears the create CF draft
-    const otherProjRender = renderTaskListView({
+    const renderOther = () => renderTaskListView({
       project: makeProject({ id: prjId2 }),
       tasks: [],
       customFields: [reqCf],
@@ -439,8 +440,9 @@ describe("Stage 5B Hardening-5Bb Web UI hardening", () => {
       onDraftChange: () => undefined,
       onSubmitCreate: submitSpy,
     });
+    renderOther().querySelector<HTMLButtonElement>("[data-list-add]")!.click();
     expect(
-      otherProjRender.querySelector<HTMLInputElement>(
+      renderOther().querySelector<HTMLInputElement>(
         `[data-create-cf-input="${cfTextId}"]`,
       )!.value,
     ).toBe("");
@@ -474,7 +476,7 @@ describe("Stage 5B Hardening-5Bb Web UI hardening", () => {
     const project = makeProject();
     const submitSpy = vi.fn();
 
-    const first = renderTaskListView({
+    const renderDraft = () => renderTaskListView({
       project,
       tasks: [],
       customFields: [multiDef(false)],
@@ -489,7 +491,9 @@ describe("Stage 5B Hardening-5Bb Web UI hardening", () => {
       onDraftChange: () => undefined,
       onSubmitCreate: submitSpy,
     });
-    const cbB = first.querySelector<HTMLInputElement>(`input[type="checkbox"][value="${optB}"]`)!;
+    renderDraft().querySelector<HTMLButtonElement>("[data-list-add]")!.click();
+    const renderWithDraft = renderDraft();
+    const cbB = renderWithDraft.querySelector<HTMLInputElement>(`input[type="checkbox"][value="${optB}"]`)!;
     cbB.checked = true;
     cbB.dispatchEvent(new Event("change"));
 

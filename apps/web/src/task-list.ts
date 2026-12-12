@@ -1,3 +1,4 @@
+import { projectCompletion } from "./task-completion.js";
 import type {
   CustomFieldDefinitionDto,
   ProjectMemberDto,
@@ -6,19 +7,17 @@ import type {
   TaskDto,
 } from "@prood/contracts";
 import {
-  isTaskCompleted,
-  type CustomFieldValue,
   type ProjectViewColumnId,
   type StatusId,
   type TaskKind,
   type TaskPublicId,
   type TaskTemplateId,
 } from "@prood/domain";
-import { createTask } from "./api.js";
 import { createCopyControl } from "./clipboard.js";
-import { alertBanner, el, fieldGroup } from "./dom.js";
+import { alertBanner, el } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 import { isImeComposing } from "./ime.js";
+import { captureFocusState, restoreFocusState } from "./realtime.js";
 import { canWriteProject } from "./project-permissions.js";
 import {
   loadProjectMembersCached,
@@ -26,8 +25,13 @@ import {
   reorderTask,
   updateTask,
 } from "./task-api.js";
-import { renderActiveFilterChips, renderFilterBar } from "./task-list/filters.js";
-import { appendAddSectionControl, buildSectionHeaderRow } from "./task-list/sections.js";
+import { renderFilterBar } from "./task-list/filters.js";
+import { projectPendingMoves } from "./task-list/pending-moves.js";
+import { createReparentControls, type SiblingMoves } from "./task-list/reparent.js";
+import { bindListNavigation } from "./task-list/keyboard.js";
+import { buildRequiredTaskFields } from "./task-list/required-fields.js";
+import { appendSectionQuickAdd, insertionKey } from "./task-list/section-quick-add.js";
+import { appendAddSectionControl, bindSectionDrag, buildSectionHeaderRow } from "./task-list/sections.js";
 import {
   advanceMutationVersions,
   approvalBadge,
@@ -39,6 +43,8 @@ import {
   renderTaskProgressBar,
   resetTaskListState,
   scheduleFocus,
+  type ListInsertion,
+  type ListMove,
   type RunListMutation,
   type TaskListViewOptions,
 } from "./task-list/state.js";
@@ -48,6 +54,7 @@ import {
   groupTasksForView,
   normalizeViewLayout,
   resolveOrderedListColumns,
+  resolveWorkspaceTodayIso,
   subGroupTasksForView,
   type ListDataColumnId,
   type TaskViewGroup,
@@ -116,13 +123,26 @@ function appendInlineAssigneeSelectOptions(
   select.value = selectedUserId;
 }
 
+// Browser hit testing follows the rendered glyphs, including mixed-width text and emoji.
+function titleCaret(event: MouseEvent): number | undefined {
+  if (!event.detail) return undefined; // Keyboard activation selects the whole title.
+  const button = event.currentTarget as HTMLButtonElement;
+  const { clientX: x, clientY: y } = event;
+  const pos = document.caretPositionFromPoint?.(x, y);
+  if (pos && pos.offsetNode === button.firstChild) return pos.offset;
+  const range = document.caretRangeFromPoint?.(x, y);
+  if (range && range.startContainer === button.firstChild) return range.startOffset;
+  return x < button.getBoundingClientRect().left + button.offsetWidth / 2 ? 0 : button.textContent?.length;
+}
+
 /** Renders the project List View table, toolbar, filters, bulk bar, and inline editing/reordering controls. */
 export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
-  const { project, tasks, i18n } = opts;
+  const { project, i18n } = opts;
   const { t, formatTaskCount } = i18n;
   const canWrite = canWriteProject(project);
   const sections = opts.sections ?? [];
-  const state = getListState(project, tasks);
+  const state = getListState(project, opts.tasks);
+  const tasks = projectPendingMoves(opts.tasks, state.pendingMoves);
   const sectionIdSet = new Set(sections.map((sec) => sec.id));
   for (const id of [...state.latestSectionVersions.keys()]) {
     if (!sectionIdSet.has(id)) {
@@ -146,16 +166,32 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   let liveDraftStatusId = opts.draftStatusId;
   let liveDraftTaskKind: TaskKind = opts.draftTaskKind ?? "task";
 
-  const rerenderContainer = () => {
+  const rerenderContainer = (focusSelector?: string) => {
     const parent = container.parentNode;
     if (!parent) return;
+    const savedFocus = focusSelector ? null : captureFocusState(container);
     const replacement = renderTaskListView({
       ...opts,
+      revealTaskId: undefined,
       draftTitle: liveDraftTitle,
       draftStatusId: liveDraftStatusId,
       draftTaskKind: liveDraftTaskKind,
     });
+    const oldTable = container.querySelector(".prood-table-wrap");
+    const newTable = replacement.querySelector(".prood-table-wrap");
+    const left = oldTable?.scrollLeft ?? 0;
+    const top = oldTable?.scrollTop ?? 0;
     parent.replaceChild(replacement, container);
+    if (newTable) {
+      newTable.scrollLeft = left;
+      newTable.scrollTop = top;
+    }
+    if (focusSelector) {
+      const target = replacement.querySelector<HTMLElement>(focusSelector);
+      target?.focus({ preventScroll: true });
+      if (target?.matches("[data-task-row], [data-list-insertion], [data-subtask-quick-add], [data-section-quick-add]")) target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }
+    else restoreFocusState(replacement, savedFocus);
   };
   state.rerenderLatest = rerenderContainer;
 
@@ -262,13 +298,28 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         text: formatTaskCount(tasks.length),
       });
 
+  let updateSearch: (() => void) | undefined;
   const container = el(
     "section",
-    { cls: "prood-panel", attrs: { "aria-label": t("aria.taskList") } },
+    { cls: "prood-panel prood-list-panel", attrs: { "aria-label": t("aria.taskList") } },
     el("div", { cls: "prood-view-header" }, titleRow, countEl),
   );
 
+  if (state.pendingCreateSubmit && !opts.creating) {
+    if (!opts.createError) {
+      state.createCustomFieldDrafts.clear();
+      state.createOpen = Boolean(opts.draftTitle);
+      state.createSection = null;
+    }
+    state.pendingCreateSubmit = false;
+  }
+  function showCreate(open: boolean) {
+    state.toolbarPanel = null;
+    state.createOpen = open;
+    rerenderContainer(open ? "[data-task-title-input]" : "[data-list-add]");
+  }
   const toolbar = buildListToolbar({
+    opts, showCreate, onSearch: () => updateSearch?.(),
     state,
     project: opts.project,
     canWrite,
@@ -298,11 +349,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       }),
     );
   }
-  container.append(renderFilterBar(opts));
-  const chipsEl = renderActiveFilterChips(opts);
-  if (chipsEl) container.appendChild(chipsEl);
-
-  if (canWrite) {
+  if (canWrite && state.createOpen) {
     const titleInput = el("input", {
       id: "prood-new-task-title",
       cls: "prood-input",
@@ -346,6 +393,13 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       }),
     );
     kindSelect.value = liveDraftTaskKind;
+    const sectionSelect = sections.length ? el("select", {
+      cls: "prood-select", attrs: { "data-create-section": true, "aria-label": t("filter.section") },
+      on: { change: () => { state.createSection = sectionSelect!.value as ProjectSectionDto["id"] || null; } },
+    }, el("option", { val: "", text: t("sections.noSection") }),
+      ...sections.map(sec => el("option", { val: sec.id, text: sec.name, selected: state.createSection === sec.id })),
+    ) : null;
+    if (state.createSection && !sectionIdSet.has(state.createSection)) state.createSection = null;
     const emitDraft = () => {
       liveDraftTitle = titleInput.value;
       liveDraftStatusId = (statusSelect.value as StatusId | "") || "";
@@ -357,328 +411,78 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     statusSelect.addEventListener("change", emitDraft);
     kindSelect.addEventListener("change", emitDraft);
 
-    const requiredDefs = (opts.customFields ?? []).filter(
-      (f) => f.deletedAt === null && f.required,
-    );
-    if (state.pendingCreateSubmit && !opts.creating) {
-      if (!opts.createError) {
-        state.createCustomFieldDrafts.clear();
-      }
-      state.pendingCreateSubmit = false;
-    }
-    const activeReqIds = new Set(requiredDefs.map((d) => d.id));
-    for (const draftKey of Array.from(state.createCustomFieldDrafts.keys())) {
-      if (!activeReqIds.has(draftKey as CustomFieldDefinitionDto["id"])) {
-        state.createCustomFieldDrafts.delete(draftKey);
-      }
-    }
-    const requiredFieldGetters: Array<() => [string, CustomFieldValue | null]> =
-      [];
-    const requiredFieldNodes: HTMLElement[] = [];
-    for (const def of requiredDefs) {
-      const controlId = `prood-new-task-cf-${def.id}`;
-      const existingDraft = state.createCustomFieldDrafts.get(def.id);
-      let getValue: () => CustomFieldValue | null = () => null;
-      let control: HTMLElement;
-      switch (def.fieldType) {
-        case "text": {
-          const inp = el("input", {
-            id: controlId,
-            type: "text",
-            cls: "prood-input prood-input-compact",
-            val: typeof existingDraft === "string" ? existingDraft : "",
-            required: true,
-            attrs: { "data-create-cf-input": def.id },
-            on: {
-              input: () => {
-                if (inp.value === "") state.createCustomFieldDrafts.delete(def.id);
-                else state.createCustomFieldDrafts.set(def.id, inp.value);
-              },
-            },
-          });
-          getValue = () => (inp.value === "" ? null : inp.value);
-          control = inp;
-          break;
-        }
-        case "number": {
-          const inp = el("input", {
-            id: controlId,
-            type: "number",
-            cls: "prood-input prood-input-compact",
-            val: typeof existingDraft === "number" ? String(existingDraft) : "",
-            required: true,
-            attrs: { step: "any", "data-create-cf-input": def.id },
-            on: {
-              input: () => {
-                if (inp.value.trim() === "") {
-                  state.createCustomFieldDrafts.delete(def.id);
-                } else {
-                  const n = Number(inp.value);
-                  if (Number.isFinite(n)) state.createCustomFieldDrafts.set(def.id, n);
-                  else state.createCustomFieldDrafts.delete(def.id);
-                }
-              },
-            },
-          });
-          getValue = () => {
-            if (inp.value.trim() === "") return null;
-            const n = Number(inp.value);
-            return Number.isFinite(n) ? n : null;
-          };
-          control = inp;
-          break;
-        }
-        case "date": {
-          const inp = el("input", {
-            id: controlId,
-            type: "date",
-            cls: "prood-input prood-input-compact",
-            val: typeof existingDraft === "string" ? existingDraft : "",
-            required: true,
-            attrs: { "data-create-cf-input": def.id },
-            on: {
-              change: () => {
-                if (inp.value === "") state.createCustomFieldDrafts.delete(def.id);
-                else state.createCustomFieldDrafts.set(def.id, inp.value);
-              },
-            },
-          });
-          getValue = () => (inp.value === "" ? null : inp.value);
-          control = inp;
-          break;
-        }
-        case "boolean": {
-          const initBool =
-            existingDraft === true
-              ? "true"
-              : existingDraft === false
-                ? "false"
-                : "";
-          const sel = el(
-            "select",
-            {
-              id: controlId,
-              cls: "prood-select",
-              required: true,
-              attrs: { "data-create-cf-input": def.id },
-              on: {
-                change: () => {
-                  if (sel.value === "true") state.createCustomFieldDrafts.set(def.id, true);
-                  else if (sel.value === "false") state.createCustomFieldDrafts.set(def.id, false);
-                  else state.createCustomFieldDrafts.delete(def.id);
-                },
-              },
-            },
-            el("option", { val: "", text: t("taskPane.customFields.unset"), selected: initBool === "" }),
-            el("option", { val: "true", text: t("taskPane.customFields.boolTrue"), selected: initBool === "true" }),
-            el("option", { val: "false", text: t("taskPane.customFields.boolFalse"), selected: initBool === "false" }),
-          );
-          sel.value = initBool;
-          getValue = () =>
-            sel.value === "true" ? true : sel.value === "false" ? false : null;
-          control = sel;
-          break;
-        }
-        case "single_select": {
-          const activeOpts = def.options.filter((o) => !o.archived);
-          const initOpt = typeof existingDraft === "string" ? existingDraft : "";
-          const validInitOpt = activeOpts.some((o) => o.id === initOpt) ? initOpt : "";
-          if (typeof existingDraft === "string" && !validInitOpt) {
-            state.createCustomFieldDrafts.delete(def.id);
-          }
-          const sel = el(
-            "select",
-            {
-              id: controlId,
-              cls: "prood-select",
-              required: true,
-              attrs: { "data-create-cf-input": def.id },
-              on: {
-                change: () => {
-                  if (sel.value === "") state.createCustomFieldDrafts.delete(def.id);
-                  else state.createCustomFieldDrafts.set(def.id, sel.value);
-                },
-              },
-            },
-            el("option", { val: "", text: t("taskPane.customFields.unset"), selected: validInitOpt === "" }),
-            ...activeOpts.map((opt) =>
-              el("option", { val: opt.id, text: opt.label, selected: validInitOpt === opt.id }),
-            ),
-          );
-          sel.value = validInitOpt;
-          getValue = () => (sel.value === "" ? null : sel.value);
-          control = sel;
-          break;
-        }
-        case "multi_select": {
-          const activeOpts = def.options.filter((o) => !o.archived);
-          const activeOptIds = new Set<string>(activeOpts.map((o) => o.id));
-          const selected = new Set<string>(
-            (Array.isArray(existingDraft) ? existingDraft : []).filter((id) =>
-              activeOptIds.has(id),
-            ),
-          );
-          if (Array.isArray(existingDraft)) {
-            if (selected.size > 0) {
-              state.createCustomFieldDrafts.set(def.id, Array.from(selected));
-            } else {
-              state.createCustomFieldDrafts.delete(def.id);
-            }
-          }
-          const row = el(
-            "div",
-            {
-              id: controlId,
-              cls: "prood-row prood-row-wrap prood-row-gap-xs",
-              attrs: { "data-create-cf-input": def.id },
-            },
-            ...activeOpts.map((opt) => {
-              const cb = el("input", {
-                type: "checkbox",
-                val: opt.id,
-                checked: selected.has(opt.id),
-                on: {
-                  change: () => {
-                    if (cb.checked) selected.add(opt.id);
-                    else selected.delete(opt.id);
-                    if (selected.size > 0) {
-                      state.createCustomFieldDrafts.set(def.id, Array.from(selected));
-                    } else {
-                      state.createCustomFieldDrafts.delete(def.id);
-                    }
-                  },
-                },
-              });
-              return el(
-                "label",
-                { cls: "prood-checkbox-row" },
-                cb,
-                el("span", { text: opt.label }),
-              );
-            }),
-          );
-          getValue = () =>
-            selected.size > 0 ? Array.from(selected) : null;
-          control = row;
-          break;
-        }
-        case "user": {
-          const members = peekProjectMembersCached(project.id)?.members ?? [];
-          if (members.length === 0) {
-            void loadProjectMembersCached(project.id);
-          }
-          const initUser = typeof existingDraft === "string" ? existingDraft : "";
-          const sel = el(
-            "select",
-            {
-              id: controlId,
-              cls: "prood-select",
-              required: true,
-              attrs: { "data-create-cf-input": def.id },
-              on: {
-                change: () => {
-                  if (sel.value === "") state.createCustomFieldDrafts.delete(def.id);
-                  else state.createCustomFieldDrafts.set(def.id, sel.value);
-                },
-              },
-            },
-            el("option", { val: "", text: t("taskPane.customFields.unset"), selected: initUser === "" }),
-            ...members.map((m) =>
-              el("option", { val: m.userId, text: m.displayName, selected: initUser === m.userId }),
-            ),
-          );
-          if (members.some((m) => m.userId === initUser)) {
-            sel.value = initUser;
-          }
-          if (members.length === 0) {
-            void loadProjectMembersCached(project.id).then((loaded) => {
-              if (!sel.isConnected) return;
-              for (const m of loaded) {
-                if (!Array.from(sel.options).some((o) => o.value === m.userId)) {
-                  sel.appendChild(
-                    el("option", {
-                      val: m.userId,
-                      text: m.displayName,
-                      selected: m.userId === state.createCustomFieldDrafts.get(def.id),
-                    }),
-                  );
-                }
-              }
-              const restored = state.createCustomFieldDrafts.get(def.id);
-              if (typeof restored === "string" && loaded.some((m) => m.userId === restored)) {
-                sel.value = restored;
-              }
-            });
-          }
-          getValue = () => (sel.value === "" ? null : sel.value);
-          control = sel;
-          break;
-        }
-      }
-      requiredFieldGetters.push(() => [def.id, getValue()]);
-      requiredFieldNodes.push(
-        fieldGroup(
-          controlId,
-          `${def.name} *`,
-          control,
-          "prood-field",
-        ),
-      );
-    }
+    const required = buildRequiredTaskFields(opts, state.createCustomFieldDrafts, "prood-new-task");
 
     container.appendChild(
       el(
         "form",
         {
-          cls: "prood-inline-form",
+          cls: "prood-inline-form prood-task-create-bar",
           attrs: { "data-create-task-form": true },
           on: {
+            keydown: (event) => {
+              const key = event as KeyboardEvent;
+              if (isImeComposing(key) || key.key !== "Escape") return;
+              key.preventDefault();
+              key.stopPropagation();
+              showCreate(false);
+            },
             submit: (e) => {
               e.preventDefault();
               state.pendingCreateSubmit = true;
-              if (requiredFieldGetters.length > 0) {
-                const cfValues: Record<string, CustomFieldValue> = {};
-                for (const getter of requiredFieldGetters) {
-                  const [fid, val] = getter();
-                  if (val !== null) cfValues[fid] = val;
-                }
+              if (required.nodes.length) {
                 opts.onSubmitCreate(
                   titleInput.value,
                   (statusSelect.value || null) as StatusId | null,
                   kindSelect.value === "milestone" ? "milestone" : "task",
-                  cfValues,
+                  required.values(),
+                  ...(state.createSection ? [state.createSection] as const : []),
                 );
                 return;
               }
-              opts.onSubmitCreate(
-                titleInput.value,
-                (statusSelect.value || null) as StatusId | null,
-                ...(kindSelect.value === "milestone"
-                  ? ["milestone" as const]
-                  : []),
-              );
+              const statusId = (statusSelect.value || null) as StatusId | null;
+              if (state.createSection) {
+                opts.onSubmitCreate(titleInput.value, statusId, liveDraftTaskKind, undefined, state.createSection);
+              } else if (kindSelect.value === "milestone") {
+                opts.onSubmitCreate(titleInput.value, statusId, "milestone");
+              } else {
+                opts.onSubmitCreate(titleInput.value, statusId);
+              }
             },
           },
         },
-        fieldGroup(
-          "prood-new-task-title",
-          t("task.titleLabel"),
+        el(
+          "div",
+          { cls: "prood-grow" },
+          el("label", {
+            cls: "prood-sr-only",
+            attrs: { for: "prood-new-task-title" },
+            text: t("task.titleLabel"),
+          }),
           titleInput,
-          "prood-field prood-grow",
         ),
-        fieldGroup(
-          "prood-new-task-status",
-          t("task.statusLabel"),
+        el(
+          "div",
+          { cls: "prood-status-col" },
+          el("label", {
+            cls: "prood-sr-only",
+            attrs: { for: "prood-new-task-status" },
+            text: t("task.statusLabel"),
+          }),
           statusSelect,
-          "prood-field prood-status-col",
         ),
-        fieldGroup(
-          "prood-new-task-kind",
-          t("task.kindLabel"),
+        el(
+          "div",
+          { cls: "prood-kind-col" },
+          el("label", {
+            cls: "prood-sr-only",
+            attrs: { for: "prood-new-task-kind" },
+            text: t("task.kindLabel"),
+          }),
           kindSelect,
-          "prood-field prood-kind-col",
         ),
-        ...requiredFieldNodes,
+        sectionSelect,
+        ...required.nodes,
         el("button", {
           type: "submit",
           cls: "prood-btn-primary",
@@ -686,10 +490,11 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           attrs: { "data-create-task-submit": true },
           text: opts.creating ? t("task.creating") : t("action.createTask"),
         }),
+        el("button", { cls: "prood-icon-btn", text: "×", attrs: { "aria-label": t("action.close") }, on: { click: () => showCreate(false) } }),
       ),
     );
 
-    const taskTemplates = opts.taskTemplates ?? [];
+    const taskTemplates = opts.getTaskTemplates?.() ?? opts.taskTemplates ?? [];
     if (taskTemplates.length > 0 && opts.onApplyTaskTemplate) {
       const selectedTplId =
         opts.selectedTaskTemplateId &&
@@ -744,7 +549,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         ),
       );
     }
-  } else {
+  } else if (!canWrite) {
     container.appendChild(
       el("p", {
         cls: "prood-notice",
@@ -817,27 +622,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   });
 
   const statusById = new Map(project.statuses.map((st) => [st.id, st.name]));
-  const statusCategoryById = new Map(
-    project.statuses.map((st) => [st.id, st.category]),
-  );
+  const completion = projectCompletion(project, resolveTaskVersion);
   const sectionById = new Map(sections.map((s) => [s.id, s]));
   const sectionsBlocked = Boolean(opts.sectionsLoadError);
-
-  if (canWrite && state.selectedTaskIds.size > 0) {
-    container.appendChild(
-      buildBulkActionBar({
-        project,
-        tasks,
-        sections,
-        sectionsBlocked,
-        state,
-        t,
-        opts,
-        runMutation,
-        rerenderContainer,
-      }),
-    );
-  }
 
   if (tasks.length === 0 && sections.length === 0) {
     opts.onVisibleTaskIdsChange?.([]);
@@ -862,14 +649,19 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     return container;
   }
 
-  const childrenByParent = new Map<TaskPublicId, TaskDto[]>();
-  for (const task of tasks) {
-    if (task.parentTaskId) {
-      const list = childrenByParent.get(task.parentTaskId) ?? [];
-      list.push(task);
-      childrenByParent.set(task.parentTaskId, list);
+  // Index once per sorted group. Rows and drop targets share the same sibling order.
+  function indexScope(items: readonly TaskDto[]) {
+    const siblings = new Map<TaskPublicId | null, TaskDto[]>();
+    const positions = new Map<TaskPublicId, number>();
+    for (const item of items) {
+      const list = siblings.get(item.parentTaskId) ?? [];
+      positions.set(item.id, list.length);
+      list.push(item);
+      siblings.set(item.parentTaskId, list);
     }
+    return { siblings, positions };
   }
+  type RowScope = ReturnType<typeof indexScope>;
 
   const groups: TaskViewGroup[] = groupTasksForView(
     tasks,
@@ -880,40 +672,48 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     opts.asOfDate || opts.filters?.asOfDate,
     opts.workspaceTimezone,
   );
+  // A child opened from the details pane can be inside a collapsed branch.
+  if (opts.revealTaskId && !state.searchOpen) {
+    const group = groups.find(item => item.tasks.some(task => task.id === opts.revealTaskId));
+    if (group) {
+      state.collapsedGroups.delete(`${layout.groupBy}:${group.key}`);
+      const byId = new Map(group.tasks.map(task => [task.id, task]));
+      let parent = byId.get(opts.revealTaskId)?.parentTaskId;
+      const seen = new Set<TaskPublicId>();
+      while (parent && !seen.has(parent)) {
+        seen.add(parent);
+        state.expandedParents.add(parent);
+        state.collapsedParents.delete(parent);
+        parent = byId.get(parent)?.parentTaskId;
+      }
+    }
+  }
   const visibleTaskIds: TaskPublicId[] = [];
 
+  function selectRow(id: TaskPublicId, range: boolean, focusSelector: string) {
+    const selected = state.selectedTaskIds;
+    if (range) {
+      const end = visibleTaskIds.indexOf(id);
+      const start = state.selectionAnchor ? visibleTaskIds.indexOf(state.selectionAnchor) : -1;
+      selected.clear();
+      if (start < 0) selected.add(id);
+      else for (const taskId of visibleTaskIds.slice(Math.min(start, end), Math.max(start, end) + 1)) selected.add(taskId);
+    } else if (selected.has(id)) {
+      selected.delete(id);
+    } else {
+      selected.add(id);
+    }
+    if (!range || !state.selectionAnchor || !visibleTaskIds.includes(state.selectionAnchor)) state.selectionAnchor = id;
+    state.bulkConfirmDelete = false;
+    paintSelection(focusSelector);
+  }
+
   const headCells: HTMLElement[] = [
-    el(
-      "th",
-      {
-        cls: "prood-col-select",
-        attrs: { scope: "col", "aria-label": t("bulk.selectAll") },
-      },
-      canWrite && tasks.length > 0
-        ? el("input", {
-            type: "checkbox",
-            checked: tasks.length > 0 && state.selectedTaskIds.size === tasks.length,
-            attrs: {
-              "data-task-select-all": true,
-              "aria-label": t("bulk.selectAll"),
-            },
-            on: {
-              change: (event) => {
-                const checked = (event.target as HTMLInputElement).checked;
-                state.selectedTaskIds.clear();
-                state.bulkConfirmDelete = false;
-                if (checked) {
-                  for (const item of tasks) state.selectedTaskIds.add(item.id);
-                }
-                rerenderContainer();
-              },
-            },
-          })
-        : null,
-    ),
+    el("th", { cls: "prood-col-select", attrs: { scope: "col", "aria-label": t("list.rowActions") } }),
   ];
-  if (showKeyColumn) headCells.push(el("th", { attrs: { scope: "col" }, text: t("task.col.key") }));
-  headCells.push(el("th", { attrs: { scope: "col" }, text: t("task.col.title") }));
+  if (showKeyColumn) headCells.push(el("th", { attrs: { scope: "col", "data-list-key-column": true }, text: t("task.col.key") }));
+  headCells.push(el("th", { cls: "prood-col-title", attrs: { scope: "col" }, text: t("task.col.title") }));
+  const todayIso = opts.asOfDate || resolveWorkspaceTodayIso(opts.workspaceTimezone);
   const columnHeaderLabelKey: Record<ListDataColumnId, MessageKey> = {
     section: "list.col.section",
     status: "task.col.status",
@@ -930,10 +730,101 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       }),
     );
   }
-  headCells.push(el("th", { attrs: { scope: "col" }, text: t("task.col.publicId") }));
 
   const colSpan = headCells.length;
   let dragTaskId: TaskPublicId | null = null;
+  let markedRow: HTMLElement | null = null;
+  const rowsById = new Map<TaskPublicId, HTMLElement>();
+  const tasksById = new Map(tasks.map((task) => [task.id, task]));
+
+  function clearDropMark() {
+    markedRow?.removeAttribute("data-drop-edge");
+    markedRow = null;
+  }
+
+  function markDrop(row: HTMLElement, edge: "before" | "after") {
+    if (row === markedRow && row.dataset.dropEdge === edge) return;
+    clearDropMark();
+    row.dataset.dropEdge = edge;
+    markedRow = row;
+  }
+
+  function moveListTask(task: TaskDto, placement: ListMove["placement"]) {
+    const move: ListMove = { taskId: task.id, placement };
+    // A second drop can be based on this tab's still-visible optimistic move.
+    const predecessor = [...state.pendingMoves].reverse().find((pending) => pending.taskId === task.id);
+    state.pendingMoves.add(move);
+    rerenderContainer(`[data-task-row="${task.id}"]`);
+    void runMutation(async () => {
+      try {
+        if (predecessor && !predecessor.savedUpdatedAt) return { ok: true };
+        const res = await reorderTask(task.id, {
+          ...placement,
+          expectedUpdatedAt: predecessor?.savedUpdatedAt ?? task.updatedAt,
+        });
+        if (res.ok) move.savedUpdatedAt = res.data.task.updatedAt;
+        const conflict = !res.ok && res.code === "VERSION_CONFLICT";
+        if (conflict) {
+          state.pendingMoves.delete(move);
+          if (isListStateCurrent(state)) {
+            state.errorText = t("list.reorderConflict");
+            state.rerenderLatest?.();
+          }
+        }
+        if (isListStateCurrent(state)) await opts.onRefresh?.();
+        return conflict
+          ? { ...res, messageKey: "list.reorderConflict" }
+          : res;
+      } finally {
+        state.pendingMoves.delete(move);
+        if (isListStateCurrent(state)) state.rerenderLatest?.();
+      }
+    }, false);
+  }
+
+  function registerDropTarget(
+    target: HTMLElement,
+    resolve: (source: TaskDto, clientY: number) => {
+      row: HTMLElement;
+      edge: "before" | "after";
+      update: Parameters<typeof reorderTask>[1];
+    } | null,
+  ) {
+    function resolveEvent(event: DragEvent) {
+      const source = dragTaskId && tasksById.get(dragTaskId);
+      const drop = source && resolve(source, event.clientY);
+      if (!source || !drop) {
+        clearDropMark();
+        return;
+      }
+      event.preventDefault();
+      return { source, drop };
+    }
+    function previewDrop(event: DragEvent) {
+      const result = resolveEvent(event);
+      if (!result) return;
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      markDrop(result.drop.row, result.drop.edge);
+    }
+    // Chrome can enter a different child control before the next dragover.
+    target.addEventListener("dragenter", previewDrop);
+    target.addEventListener("dragover", previewDrop);
+    target.addEventListener("dragleave", (event) => {
+      if (!(event.relatedTarget instanceof Node && target.contains(event.relatedTarget))) clearDropMark();
+    });
+    target.addEventListener("drop", (event) => {
+      const result = resolveEvent(event);
+      clearDropMark();
+      dragTaskId = null;
+      if (!result) return;
+      moveListTask(result.source, result.drop.update);
+    });
+  }
+
+  const moves = new Map<TaskPublicId, SiblingMoves>();
+  const reparent = createReparentControls(container, state, opts, runMutation, canWrite
+    ? id => selectRow(id, false, '[data-task-row="' + id + '"]')
+    : null, moves);
   const allowManualDnd = canWrite && layout.sortBy === "manual" && !sectionsBlocked;
   const showSectionChrome = sections.length > 0 || layout.groupBy !== "section";
 
@@ -942,23 +833,50 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       ? !state.collapsedParents.has(taskId)
       : state.expandedParents.has(taskId);
 
+  const manualSections = allowManualDnd && layout.groupBy === "section" && (!layout.subGroupBy || layout.subGroupBy === "none");
+  const subtreeEnds = new Map<TaskPublicId, TaskPublicId>();
+  function beginInsertion(insertion: Omit<ListInsertion, "draft" | "fields">) {
+    const previous = state.insertion;
+    if (previous && (previous.draft || previous.fields?.size)) {
+      state.insertionDrafts.set(insertionKey(previous), { draft: previous.draft, fields: previous.fields });
+    }
+    const key = insertionKey(insertion);
+    clearEditModes(state);
+    state.insertion = { ...insertion, draft: "", ...state.insertionDrafts.get(key) };
+    state.insertionDrafts.delete(key);
+    state.collapsedGroups.delete(`${layout.groupBy}:${insertion.groupKey}`);
+    // An inline composer opened on a search-only row needs its ancestors
+    // mounted as well when the list renders again.
+    let parentId = insertion.parentId;
+    const ancestors = new Set<TaskPublicId>();
+    while (parentId && !ancestors.has(parentId)) {
+      ancestors.add(parentId);
+      state.expandedParents.add(parentId);
+      state.collapsedParents.delete(parentId);
+      parentId = state.searchOpen ? tasksById.get(parentId)?.parentTaskId ?? null : null;
+    }
+    rerenderContainer(insertion.originId
+      ? `[data-list-insertion="${insertion.originId}"]`
+      : insertion.parentId
+        ? `[data-subtask-quick-add="${insertion.parentId}"]`
+        : `[data-section-quick-add="${insertion.groupKey}"]`);
+  }
+
   function buildTaskRow(
     task: TaskDto,
     group: TaskViewGroup,
-    allowedTaskIds: ReadonlySet<TaskPublicId>,
-    scopeTasks: readonly TaskDto[],
-    isChild = false,
+    scope: RowScope,
+    depth = 0,
   ): HTMLElement {
-    const subTasks = (childrenByParent.get(task.id) ?? []).filter((sub) =>
-      allowedTaskIds.has(sub.id),
-    );
+    const isChild = depth > 0;
+    const subTasks = scope.siblings.get(task.id) ?? [];
     const hasSubtasks = subTasks.length > 0;
     const isParentCollapsed = !isParentExpanded(task.id);
 
     const keyCell = showKeyColumn
       ? el(
           "td",
-          { attrs: { "data-label": t("task.col.key") } },
+          { attrs: { "data-label": t("task.col.key"), "data-list-key-column": true } },
           task.issueKey
             ? el(
                 "div",
@@ -980,32 +898,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         )
       : null;
 
-    const selectCheckbox = canWrite
-      ? el("input", {
-          type: "checkbox",
-          checked: state.selectedTaskIds.has(task.id),
-          attrs: {
-            "data-task-select": task.id,
-            "aria-label": t("bulk.selectTask", { title: task.title }),
-          },
-          on: {
-            change: () => {
-              state.bulkConfirmDelete = false;
-              if (state.selectedTaskIds.has(task.id)) {
-                state.selectedTaskIds.delete(task.id);
-              } else {
-                state.selectedTaskIds.add(task.id);
-              }
-              rerenderContainer();
-            },
-          },
-        })
-      : null;
-
-    const statusCategory = task.statusId
-      ? (statusCategoryById.get(task.statusId) ?? null)
-      : null;
-    const effectivelyCompleted = isTaskCompleted(task, statusCategory);
+    const { completed: effectivelyCompleted, toggle } = completion(task);
 
     const completeBtn = canWrite
       ? el(
@@ -1026,23 +919,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             },
             on: {
               click: () => {
-                const reopenStatus =
-                  effectivelyCompleted && statusCategory === "done"
-                    ? ([...project.statuses]
-                        .sort((a, b) => a.position - b.position)
-                        .find((st) => st.category !== "done")?.id ?? null)
-                    : undefined;
-                void runMutation(() =>
-                  updateTask(task.id, {
-                    completedAt: effectivelyCompleted
-                      ? null
-                      : new Date().toISOString(),
-                    ...(reopenStatus !== undefined
-                      ? { statusId: reopenStatus }
-                      : {}),
-                    expectedVersion: resolveTaskVersion(task),
-                  }),
-                );
+                void runMutation(toggle);
               },
             },
           },
@@ -1054,28 +931,33 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         )
       : null;
 
-    const editTitleBtn = canWrite
-      ? el(
-          "button",
-          {
-            type: "button",
-            cls: "prood-icon-btn prood-inline-edit-trigger",
-            attrs: {
-              "data-inline-edit-title": task.id,
-              "aria-label": t("list.editTitle"),
-              title: t("list.editTitle"),
-            },
-            on: {
-              click: () => {
-                clearEditModes(state);
-                state.editingTitleTaskId = task.id;
-                rerenderContainer();
-              },
-            },
+    function editValue(
+      field: "assignee" | "due",
+      value: string,
+      label: string,
+      beginEdit: () => void,
+    ): HTMLButtonElement {
+      return el("button", {
+        type: "button",
+        cls: "prood-list-edit-value",
+        text: value,
+        attrs: { [`data-inline-edit-${field}`]: task.id, "aria-label": `${label}: ${value}`, title: field === "assignee" && value !== "—" ? value : label },
+        on: {
+          click: () => {
+            clearEditModes(state);
+            beginEdit();
+            rerenderContainer();
           },
-          makeSvgIcon("M11.5 2.5l2 2-8 8H3.5v-2l8-8z"),
-        )
-      : null;
+        },
+      });
+    }
+
+    function cancelCellEdit(event: KeyboardEvent, field: "title" | "assignee" | "due" | "status" | "start" | "progress") {
+      event.preventDefault();
+      event.stopPropagation();
+      clearEditModes(state);
+      rerenderContainer(`[data-inline-edit-${field}="${task.id}"]`);
+    }
 
     const subToggleBtn = hasSubtasks
       ? el(
@@ -1085,6 +967,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             cls: "prood-icon-btn",
             attrs: {
               "data-subtask-toggle": task.id,
+              disabled: state.searchOpen,
               "aria-expanded": String(!isParentCollapsed),
               "aria-label": isParentCollapsed
                 ? t("list.expandSubtasks")
@@ -1115,64 +998,18 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
 
     const leadingCell = el(
       "td",
-      { cls: "prood-list-leading-cell prood-leading-controls" },
-      selectCheckbox,
-      completeBtn,
-      editTitleBtn,
+      { cls: "prood-list-leading-cell", attrs: canWrite ? { "data-list-gutter": task.id, title: t("bulk.selectTask", { title: task.title }) } : {} },
+      el("span", { cls: "prood-leading-controls" },
+      canWrite ? el("span", {
+        cls: "prood-list-grip",
+        attrs: { "data-list-grip": task.id, title: allowManualDnd ? t("list.dragToMove") : t("bulk.selectTask", { title: task.title }) },
+        text: allowManualDnd ? "⠿" : "",
+      }) : null,
       subToggleBtn,
+      completeBtn),
     );
 
-    let titleCellContent: HTMLElement | Array<HTMLElement | null>;
-    if (canWrite && state.editingTitleTaskId === task.id) {
-      const titleInput = el("input", {
-        type: "text",
-        cls: "prood-input prood-inline-title-input",
-        val: state.titleDrafts.get(task.id) ?? task.title,
-        attrs: {
-          "data-inline-title-input": task.id,
-          autofocus: true,
-        },
-        on: {
-          input: () => {
-            state.titleDrafts.set(task.id, titleInput.value);
-          },
-          keydown: (raw) => {
-            const event = raw as KeyboardEvent;
-            if (isImeComposing(event)) return;
-            if (event.key === "Escape") {
-              event.preventDefault();
-              clearEditModes(state);
-              rerenderContainer();
-            } else if (event.key === "Enter") {
-              event.preventDefault();
-              const nextTitle = titleInput.value.trim();
-              if (!nextTitle) return;
-              if (nextTitle === task.title) {
-                clearEditModes(state);
-                rerenderContainer();
-                return;
-              }
-              void runMutation(() =>
-                updateTask(task.id, {
-                  title: nextTitle,
-                  expectedVersion: resolveTaskVersion(task),
-                }),
-              ).then((ok) => {
-                if (ok) {
-                  state.titleDrafts.delete(task.id);
-                  if (state.editingTitleTaskId === task.id) {
-                    clearEditModes(state);
-                  }
-                  state.rerenderLatest?.();
-                }
-              });
-            }
-          },
-        },
-      });
-      scheduleFocus(titleInput);
-      titleCellContent = titleInput;
-    } else {
+    function customFieldBadges() {
       const cfBadges: HTMLElement[] = [];
       if (task.customFields && opts.customFields) {
         const cfMembers = peekProjectMembersCached(project.id)?.members;
@@ -1189,28 +1026,107 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           );
         }
       }
-      titleCellContent = [
-        milestoneBadge(task, t),
-        el("span", {
-          cls: effectivelyCompleted
-            ? "prood-task-title is-completed prood-row-title-completed"
-            : "prood-task-title",
-          text: task.title,
-        }),
-        approvalBadge(task, t),
-        ...cfBadges,
-      ];
+      return cfBadges;
     }
-    const titleCell = el(
-      "th",
-      {
-        cls: isChild ? "prood-subtask-title-cell" : undefined,
-        attrs: { scope: "row" },
-      },
-      ...(Array.isArray(titleCellContent)
-        ? titleCellContent
-        : [titleCellContent]),
-    );
+
+    const titleLine = el("div", { cls: "prood-list-title-line" });
+    const titleCell = el("th", {
+      cls: isChild ? "prood-col-title prood-subtask-title-cell" : "prood-col-title",
+      attrs: { scope: "row" },
+    }, titleLine);
+    if (isChild) titleCell.style.paddingInlineStart = `${depth * 1.25}rem`;
+    let currentTitle = state.pendingTitles.get(task.id)?.title ?? task.title;
+    const titleText = el("span", {
+      cls: effectivelyCompleted
+        ? "prood-task-title is-completed prood-row-title-completed"
+        : "prood-task-title",
+    });
+    function showTitle() {
+      titleText.title = currentTitle;
+      titleText.replaceChildren(canWrite ? el("button", {
+        cls: "prood-list-edit-value",
+        text: currentTitle,
+        attrs: {
+          "data-inline-edit-title": task.id,
+          "aria-label": t("list.editTitle") + ": " + currentTitle,
+        },
+        on: { click: event => {
+          const caret = titleCaret(event as MouseEvent);
+          clearEditModes(state);
+          state.editingTitleTaskId = task.id;
+          editTitle(caret);
+        } },
+      }) : currentTitle);
+    }
+    function editTitle(caret?: number) {
+      const input = el("input", {
+        type: "text",
+        cls: "prood-input prood-inline-title-input",
+        val: state.titleDrafts.get(task.id) ?? currentTitle,
+        attrs: { "data-inline-title-input": task.id, "aria-label": t("list.editTitle") },
+        on: {
+          input: () => state.titleDrafts.set(task.id, input.value),
+          blur: (event) => {
+            // A shell refresh can detach the focused input. Its replacement owns the draft.
+            if ((event as FocusEvent).relatedTarget) finish(false);
+            else queueMicrotask(() => { if (input.isConnected) finish(false); });
+          },
+          keydown: (raw) => {
+            const event = raw as KeyboardEvent;
+            if (isImeComposing(event)) return;
+            if (event.key === "Escape") cancelCellEdit(event, "title");
+            if (event.key === "Enter") {
+              event.preventDefault();
+              if (input.value.trim()) finish(true);
+            }
+          },
+        },
+      });
+      function finish(restoreFocus: boolean) {
+        if (state.editingTitleTaskId !== task.id || !isListStateCurrent(state)) return;
+        const title = input.value.trim() || currentTitle;
+        clearEditModes(state);
+        // Keep the neighboring cell mounted between pointer-down and click.
+        const changed = title !== currentTitle;
+        currentTitle = title;
+        showTitle();
+        if (restoreFocus) titleText.querySelector("button")?.focus();
+        if (!changed) return;
+        const submission = { title };
+        state.pendingTitles.set(task.id, submission);
+        void runMutation(async () => {
+          const result = await updateTask(task.id, { title, expectedVersion: resolveTaskVersion(task) });
+          if (!isListStateCurrent(state)) return result;
+          if (state.pendingTitles.get(task.id) === submission) {
+            state.pendingTitles.delete(task.id);
+            if (!result.ok && !state.titleDrafts.has(task.id)) {
+              state.titleDrafts.set(task.id, title);
+              if (restoreFocus && document.activeElement?.getAttribute("data-inline-edit-title") === task.id) {
+                state.editingTitleTaskId = task.id;
+              }
+            }
+          }
+          if (result.ok) {
+            if (opts.onListTaskSaved) opts.onListTaskSaved(result.data.task);
+            else opts.onRefresh?.();
+          }
+          return result;
+        }, false);
+      }
+      const selectTitle = !state.titleDrafts.has(task.id);
+      queueMicrotask(() => {
+        if (!input.isConnected) return;
+        input.focus({ preventScroll: true });
+        if (caret !== undefined) input.setSelectionRange(caret, caret);
+        else if (selectTitle) input.select();
+      });
+      titleText.replaceChildren(input);
+    }
+    if (canWrite && state.editingTitleTaskId === task.id) editTitle();
+    else showTitle();
+    const titleContent = el("div", { cls: "prood-list-title-content" },
+      milestoneBadge(task, t), titleText, approvalBadge(task, t), ...customFieldBadges());
+    titleLine.append(titleContent);
 
     const sectionCell = showSectionColumn
       ? el("td", {
@@ -1224,63 +1140,13 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         })
       : null;
 
-    let statusCellContent: string | HTMLElement =
-      (task.statusId && statusById.get(task.statusId)) || "—";
-    if (canWrite && state.editingStatusTaskId === task.id) {
-      const sel = el(
-        "select",
-        {
-          cls: "prood-select prood-select-compact",
-          attrs: { "data-inline-status-select": task.id },
-          on: {
-            change: () => {
-              const val = sel.value === "none" ? null : (sel.value as StatusId);
-              clearEditModes(state);
-              rerenderContainer();
-              void runMutation(() =>
-                updateTask(task.id, {
-                  statusId: val,
-                  expectedVersion: resolveTaskVersion(task),
-                }),
-              );
-            },
-            keydown: (raw) => {
-              const kb = raw as KeyboardEvent;
-              if (kb.key === "Escape" && !isImeComposing(kb)) {
-                kb.preventDefault();
-                clearEditModes(state);
-                rerenderContainer();
-              }
-            },
-            blur: () => {
-              if (!sel.isConnected || state.editingStatusTaskId !== task.id) {
-                return;
-              }
-              clearEditModes(state);
-              rerenderContainer();
-            },
-          },
-        },
-        el("option", {
-          val: "none",
-          text: t("taskPane.statusNone"),
-          selected: task.statusId === null,
-        }),
-        ...project.statuses.map((st) =>
-          el("option", {
-            val: st.id,
-            text: st.name,
-            selected: task.statusId === st.id,
-          }),
-        ),
-      );
-      scheduleFocus(sel);
-      statusCellContent = sel;
-    } else if (canWrite) {
-      statusCellContent = el(
+    const statusLabel = (task.statusId && statusById.get(task.statusId)) || "—";
+    function statusTrigger() {
+      return el(
         "span",
         { cls: "prood-inline-cell-inner" },
-        el("span", { text: statusCellContent }),
+        el("span", { cls: "prood-status-dot", attrs: { "aria-hidden": "true" } }),
+        el("span", { text: statusLabel }),
         el(
           "button",
           {
@@ -1303,11 +1169,68 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         ),
       );
     }
+    let statusCellContent: string | HTMLElement = statusLabel;
+    if (canWrite && state.editingStatusTaskId === task.id) {
+      const sel = el(
+        "select",
+        {
+          cls: "prood-select prood-select-compact",
+          attrs: { "data-inline-status-select": task.id },
+          on: {
+            change: () => {
+              const val = sel.value === "none" ? null : (sel.value as StatusId);
+              clearEditModes(state);
+              rerenderContainer();
+              void runMutation(() =>
+                updateTask(task.id, {
+                  statusId: val,
+                  expectedVersion: resolveTaskVersion(task),
+                }),
+              );
+            },
+            keydown: (raw) => {
+              const kb = raw as KeyboardEvent;
+              if (kb.key === "Escape" && !isImeComposing(kb)) {
+                cancelCellEdit(kb, "status");
+              }
+            },
+            blur: () => queueMicrotask(() => {
+              if (!sel.isConnected || state.editingStatusTaskId !== task.id) return;
+              state.editingStatusTaskId = null;
+              sel.replaceWith(statusTrigger());
+            }),
+          },
+        },
+        el("option", {
+          val: "none",
+          text: t("taskPane.statusNone"),
+          selected: task.statusId === null,
+        }),
+        ...project.statuses.map((st) =>
+          el("option", {
+            val: st.id,
+            text: st.name,
+            selected: task.statusId === st.id,
+          }),
+        ),
+      );
+      scheduleFocus(sel);
+      statusCellContent = sel;
+    } else if (canWrite) {
+      statusCellContent = statusTrigger();
+    } else {
+      statusCellContent = el(
+        "span",
+        { cls: "prood-inline-cell-inner" },
+        el("span", { cls: "prood-status-dot", attrs: { "aria-hidden": "true" } }),
+        el("span", { text: statusCellContent }),
+      );
+    }
     const statusCell = showStatusColumn
       ? el(
           "td",
           {
-            cls: canWrite ? "prood-inline-cell" : undefined,
+            cls: canWrite ? "prood-inline-cell prood-col-nowrap" : "prood-col-nowrap",
             attrs: {
               "data-label": t("task.col.status"),
               "data-task-status": task.statusId ?? "",
@@ -1317,6 +1240,10 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         )
       : null;
 
+    const assigneeTrigger = () =>
+      editValue("assignee", task.assigneeDisplayName ?? task.assigneeId ?? "—", t("list.editAssignee"), () => {
+        state.editingAssigneeTaskId = task.id;
+      });
     let assigneeCellContent: string | HTMLElement =
       task.assigneeDisplayName ?? task.assigneeId ?? "—";
     if (canWrite && state.editingAssigneeTaskId === task.id) {
@@ -1329,7 +1256,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           change: () => {
             const val = sel.value === "" ? null : sel.value;
             clearEditModes(state);
-            rerenderContainer();
+            rerenderContainer(`[data-inline-edit-assignee="${task.id}"]`);
             void runMutation(() =>
               updateTask(task.id, {
                 assigneeId: val as TaskDto["assigneeId"],
@@ -1340,18 +1267,16 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           keydown: (raw) => {
             const kb = raw as KeyboardEvent;
             if (kb.key === "Escape" && !isImeComposing(kb)) {
-              kb.preventDefault();
-              clearEditModes(state);
-              rerenderContainer();
+              cancelCellEdit(kb, "assignee");
             }
           },
-          blur: () => {
+          blur: () => queueMicrotask(() => {
             if (!sel.isConnected || state.editingAssigneeTaskId !== task.id) {
               return;
             }
-            clearEditModes(state);
-            rerenderContainer();
-          },
+            state.editingAssigneeTaskId = null;
+            sel.replaceWith(assigneeTrigger());
+          }),
         },
       });
       appendInlineAssigneeSelectOptions(
@@ -1386,37 +1311,13 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       scheduleFocus(sel);
       assigneeCellContent = sel;
     } else if (canWrite) {
-      assigneeCellContent = el(
-        "span",
-        { cls: "prood-inline-cell-inner" },
-        el("span", { text: assigneeCellContent }),
-        el(
-          "button",
-          {
-            type: "button",
-            cls: "prood-icon-btn prood-cell-edit-btn",
-            attrs: {
-              "data-inline-edit-assignee": task.id,
-              "aria-label": t("list.editAssignee"),
-              title: t("list.editAssignee"),
-            },
-            on: {
-              click: () => {
-                clearEditModes(state);
-                state.editingAssigneeTaskId = task.id;
-                rerenderContainer();
-              },
-            },
-          },
-          makeSvgIcon("M11.5 2.5l2 2-7.5 7.5H4v-2l7.5-7.5z"),
-        ),
-      );
+      assigneeCellContent = assigneeTrigger();
     }
     const assigneeCell = showAssigneeColumn
       ? el(
           "td",
           {
-            cls: canWrite ? "prood-inline-cell" : undefined,
+            cls: canWrite ? "prood-inline-cell prood-col-nowrap" : "prood-col-nowrap",
             attrs: {
               "data-label": t("task.col.assignee"),
               "data-task-assignee": task.assigneeId ?? "",
@@ -1426,6 +1327,33 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         )
       : null;
 
+    function startTrigger() {
+      return el(
+        "span",
+        { cls: "prood-inline-cell-inner" },
+        el("span", { text: task.startOn ?? "—" }),
+        el(
+          "button",
+          {
+            type: "button",
+            cls: "prood-icon-btn prood-cell-edit-btn",
+            attrs: {
+              "data-inline-edit-start": task.id,
+              "aria-label": t("list.editStart"),
+              title: t("list.editStart"),
+            },
+            on: {
+              click: () => {
+                clearEditModes(state);
+                state.editingStartTaskId = task.id;
+                rerenderContainer();
+              },
+            },
+          },
+          makeSvgIcon("M11.5 2.5l2 2-7.5 7.5H4v-2l7.5-7.5z"),
+        ),
+      );
+    }
     let startCellContent: string | HTMLElement = task.startOn ?? "—";
     if (canWrite && state.editingStartTaskId === task.id) {
       let startActionActive = false;
@@ -1463,9 +1391,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           keydown: (raw) => {
             const kb = raw as KeyboardEvent;
             if (kb.key === "Escape" && !isImeComposing(kb)) {
-              kb.preventDefault();
-              clearEditModes(state);
-              rerenderContainer();
+              cancelCellEdit(kb, "start");
             }
           },
           blur: (raw) => {
@@ -1478,8 +1404,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             ) {
               return;
             }
-            clearEditModes(state);
-            rerenderContainer();
+            state.editingStartTaskId = null;
+            startCell?.replaceChildren(startTrigger());
           },
         },
       });
@@ -1510,8 +1436,8 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
             ) {
               return;
             }
-            clearEditModes(state);
-            rerenderContainer();
+            state.editingStartTaskId = null;
+            startCell?.replaceChildren(startTrigger());
           },
           click: () => {
             startActionActive = false;
@@ -1527,37 +1453,13 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         clearStartBtn,
       );
     } else if (canWrite) {
-      startCellContent = el(
-        "span",
-        { cls: "prood-inline-cell-inner" },
-        el("span", { text: startCellContent }),
-        el(
-          "button",
-          {
-            type: "button",
-            cls: "prood-icon-btn prood-cell-edit-btn",
-            attrs: {
-              "data-inline-edit-start": task.id,
-              "aria-label": t("list.editStart"),
-              title: t("list.editStart"),
-            },
-            on: {
-              click: () => {
-                clearEditModes(state);
-                state.editingStartTaskId = task.id;
-                rerenderContainer();
-              },
-            },
-          },
-          makeSvgIcon("M11.5 2.5l2 2-7.5 7.5H4v-2l7.5-7.5z"),
-        ),
-      );
+      startCellContent = startTrigger();
     }
     const startCell = showStartColumn
       ? el(
           "td",
           {
-            cls: canWrite ? "prood-inline-cell" : undefined,
+            cls: canWrite ? "prood-inline-cell prood-col-nowrap" : "prood-col-nowrap",
             attrs: {
               "data-label": t("list.col.startOn"),
               "data-task-start": task.startOn ?? "",
@@ -1567,18 +1469,22 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         )
       : null;
 
+    const dueTrigger = () =>
+      editValue("due", task.dueOn ?? "—", t("list.editDue"), () => {
+        state.editingDueTaskId = task.id;
+      });
     let dueCellContent: string | HTMLElement = task.dueOn ?? "—";
     if (canWrite && state.editingDueTaskId === task.id) {
       const dateInput = el("input", {
         type: "date",
         cls: "prood-input prood-input-compact",
         val: task.dueOn ?? "",
-        attrs: { "data-inline-due-input": task.id },
+        attrs: { "data-inline-due-input": task.id, "aria-label": t("list.editDue") },
         on: {
           change: () => {
             const val = dateInput.value === "" ? null : dateInput.value;
             clearEditModes(state);
-            rerenderContainer();
+            rerenderContainer(`[data-inline-edit-due="${task.id}"]`);
             void runMutation(() =>
               updateTask(task.id, {
                 dueOn: val,
@@ -1589,54 +1495,36 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           keydown: (raw) => {
             const kb = raw as KeyboardEvent;
             if (kb.key === "Escape" && !isImeComposing(kb)) {
-              kb.preventDefault();
-              clearEditModes(state);
-              rerenderContainer();
+              cancelCellEdit(kb, "due");
             }
           },
-          blur: () => {
+          blur: () => queueMicrotask(() => {
             if (!dateInput.isConnected || state.editingDueTaskId !== task.id) {
               return;
             }
-            clearEditModes(state);
-            rerenderContainer();
-          },
+            state.editingDueTaskId = null;
+            dateInput.replaceWith(dueTrigger());
+          }),
         },
       });
       scheduleFocus(dateInput);
       dueCellContent = dateInput;
     } else if (canWrite) {
-      dueCellContent = el(
-        "span",
-        { cls: "prood-inline-cell-inner" },
-        el("span", { text: dueCellContent }),
-        el(
-          "button",
-          {
-            type: "button",
-            cls: "prood-icon-btn prood-cell-edit-btn",
-            attrs: {
-              "data-inline-edit-due": task.id,
-              "aria-label": t("list.editDue"),
-              title: t("list.editDue"),
-            },
-            on: {
-              click: () => {
-                clearEditModes(state);
-                state.editingDueTaskId = task.id;
-                rerenderContainer();
-              },
-            },
-          },
-          makeSvgIcon("M11.5 2.5l2 2-7.5 7.5H4v-2l7.5-7.5z"),
-        ),
-      );
+      dueCellContent = dueTrigger();
     }
+    const isOverdueDue =
+      !effectivelyCompleted && Boolean(task.dueOn && task.dueOn < todayIso);
     const dueCell = showDueColumn
       ? el(
           "td",
           {
-            cls: canWrite ? "prood-inline-cell" : undefined,
+            cls: [
+              canWrite ? "prood-inline-cell" : "",
+              "prood-col-nowrap",
+              isOverdueDue ? "prood-due-overdue" : "",
+            ]
+              .filter(Boolean)
+              .join(" "),
             attrs: {
               "data-label": t("list.col.dueOn"),
               "data-task-due": task.dueOn ?? "",
@@ -1646,24 +1534,50 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         )
       : null;
 
+    function progressTrigger(progress: number) {
+      const barEl = renderTaskProgressBar(progress);
+      return canWrite
+        ? el(
+            "span",
+            { cls: "prood-inline-cell-inner" },
+            barEl,
+            el(
+              "button",
+              {
+                type: "button",
+                cls: "prood-icon-btn prood-cell-edit-btn",
+                attrs: {
+                  "data-inline-edit-progress": task.id,
+                  "aria-label": t("list.editProgress"),
+                  title: t("list.editProgress"),
+                },
+                on: {
+                  click: () => {
+                    clearEditModes(state);
+                    state.editingProgressTaskId = task.id;
+                    rerenderContainer();
+                  },
+                },
+              },
+              makeSvgIcon("M11.5 2.5l2 2-7.5 7.5H4v-2l7.5-7.5z"),
+            ),
+          )
+        : barEl;
+    }
     let progressCellContent: HTMLElement | null = null;
     if (showProgressColumn) {
       if (canWrite && state.editingProgressTaskId === task.id) {
         let committed = false;
-        const commitProgress = () => {
+        const commitProgress = (restoreFocus: boolean) => {
           if (committed) return;
           committed = true;
           const raw = Number(progressInput.value);
           clearEditModes(state);
-          rerenderContainer();
-          if (
-            !Number.isInteger(raw) ||
-            raw < 0 ||
-            raw > 100 ||
-            raw === task.progress
-          ) {
-            return;
-          }
+          const valid = Number.isInteger(raw) && raw >= 0 && raw <= 100;
+          const trigger = progressTrigger(valid ? raw : task.progress);
+          progressInput.replaceWith(trigger);
+          if (restoreFocus) trigger.querySelector("button")?.focus();
+          if (!valid || raw === task.progress) return;
           void runMutation(() =>
             updateTask(task.id, {
               progress: raw,
@@ -1686,54 +1600,25 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               const kb = raw as KeyboardEvent;
               if (isImeComposing(kb)) return;
               if (kb.key === "Escape") {
-                kb.preventDefault();
                 committed = true;
-                clearEditModes(state);
-                rerenderContainer();
+                cancelCellEdit(kb, "progress");
               } else if (kb.key === "Enter") {
                 kb.preventDefault();
-                commitProgress();
+                commitProgress(true);
               }
             },
             blur: () => {
               if (!progressInput.isConnected || state.editingProgressTaskId !== task.id) {
                 return;
               }
-              commitProgress();
+              commitProgress(false);
             },
           },
         });
         scheduleFocus(progressInput);
         progressCellContent = progressInput;
       } else {
-        const barEl = renderTaskProgressBar(task.progress);
-        progressCellContent = canWrite
-          ? el(
-              "span",
-              { cls: "prood-inline-cell-inner" },
-              barEl,
-              el(
-                "button",
-                {
-                  type: "button",
-                  cls: "prood-icon-btn prood-cell-edit-btn",
-                  attrs: {
-                    "data-inline-edit-progress": task.id,
-                    "aria-label": t("list.editProgress"),
-                    title: t("list.editProgress"),
-                  },
-                  on: {
-                    click: () => {
-                      clearEditModes(state);
-                      state.editingProgressTaskId = task.id;
-                      rerenderContainer();
-                    },
-                  },
-                },
-                makeSvgIcon("M11.5 2.5l2 2-7.5 7.5H4v-2l7.5-7.5z"),
-              ),
-            )
-          : barEl;
+        progressCellContent = progressTrigger(task.progress);
       }
     }
     const progressCell = showProgressColumn
@@ -1751,7 +1636,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       : null;
 
     const addSubtaskBtn =
-      canWrite && !task.parentTaskId
+      canWrite && !sectionsBlocked
         ? el(
             "button",
             {
@@ -1764,9 +1649,10 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               },
               on: {
                 click: () => {
-                  state.addingSubtaskFor =
-                    state.addingSubtaskFor === task.id ? null : task.id;
-                  rerenderContainer();
+                  beginInsertion({
+                    originId: task.id, groupKey: group.key, parentId: task.id, sectionId: task.sectionId,
+                    beforeId: !state.searchOpen && manualSections ? subTasks[0]?.id : undefined,
+                  });
                 },
               },
             },
@@ -1774,14 +1660,27 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           )
         : null;
 
-    const siblingScope = allowManualDnd
-      ? scopeTasks.filter((item) => item.parentTaskId === task.parentTaskId)
-      : [];
-    const siblingIndex = allowManualDnd
-      ? siblingScope.findIndex((item) => item.id === task.id)
-      : -1;
+    const openTask = opts.onSelectTask ? el("button", {
+      cls: "prood-icon-btn prood-list-open",
+      attrs: { "data-list-open-task": task.id, "aria-label": t("aria.taskRow", { title: task.title }), title: t("aria.taskRow", { title: task.title }) },
+      on: { click: () => opts.onSelectTask?.(task.id) },
+    }, makeSvgIcon("M5 3h8v8M13 3l-9 9")) : null;
+    addSubtaskBtn?.classList.add("prood-list-subtask-add");
+    titleLine.append(el("span", { cls: "prood-row-actions" },
+      addSubtaskBtn, reparent.trigger(task), openTask));
+    if (hasSubtasks) {
+      subToggleBtn?.setAttribute("title", t("list.subtaskCount", { count: subTasks.length }));
+      titleContent.append(el("button", {
+        type: "button", cls: "prood-list-child-count", disabled: state.searchOpen,
+        attrs: { "data-subtask-count": task.id, "data-count": subTasks.length, "aria-label": t("list.subtaskCount", { count: subTasks.length }),
+          "aria-expanded": String(!isParentCollapsed) },
+        on: { click: () => subToggleBtn?.click() },
+      }));
+    }
+    const siblingScope = scope.siblings.get(task.parentTaskId) ?? [];
+    const siblingIndex = scope.positions.get(task.id) ?? -1;
     const moveSiblingTask = (direction: "up" | "down"): void => {
-      if (!allowManualDnd || siblingIndex < 0) return;
+      if (state.searchOpen || !allowManualDnd || siblingIndex < 0) return;
       const swapIndex = direction === "up" ? siblingIndex - 1 : siblingIndex + 1;
       const targetSibling = siblingScope[swapIndex];
       if (!targetSibling) return;
@@ -1792,43 +1691,20 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         direction === "up" ? "before" : "after",
       );
       if (!neighbors) return;
-      void runMutation(() => reorderTask(task.id, neighbors));
+      moveListTask(task, neighbors);
     };
-    const moveUpBtn = allowManualDnd
-      ? el("button", {
-          type: "button",
-          cls: "prood-icon-btn",
-          disabled: siblingIndex <= 0,
-          attrs: {
-            "data-list-move-up": task.id,
-            "aria-label": t("board.card.moveUp"),
-            title: t("board.card.moveUp"),
-          },
-          text: "↑",
-          on: { click: () => moveSiblingTask("up") },
-        })
-      : null;
-    const moveDownBtn = allowManualDnd
-      ? el("button", {
-          type: "button",
-          cls: "prood-icon-btn",
-          disabled: siblingIndex < 0 || siblingIndex >= siblingScope.length - 1,
-          attrs: {
-            "data-list-move-down": task.id,
-            "aria-label": t("board.card.moveDown"),
-            title: t("board.card.moveDown"),
-          },
-          text: "↓",
-          on: { click: () => moveSiblingTask("down") },
-        })
-      : null;
+    if (allowManualDnd && siblingIndex >= 0) {
+      moves.set(task.id, {
+        up: siblingIndex > 0 ? () => moveSiblingTask("up") : undefined,
+        down: siblingIndex < siblingScope.length - 1 ? () => moveSiblingTask("down") : undefined,
+      });
+    }
 
     const rowClasses = [
       opts.highlightedTaskId === task.id || opts.selectedTaskId === task.id
         ? "prood-row-highlight"
         : "",
       isChild ? "prood-subtask-row" : "",
-      state.selectedTaskIds.has(task.id) ? "is-selected" : "",
     ]
       .filter(Boolean)
       .join(" ");
@@ -1849,6 +1725,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         cls: rowClasses || undefined,
         attrs: {
           "data-task-row": task.id,
+          "data-task-depth": depth,
           "data-task-kind": task.taskKind,
           ...(task.sectionId ? { "data-task-section-id": task.sectionId } : {}),
           ...(allowManualDnd ? { draggable: "true" } : {}),
@@ -1863,7 +1740,12 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           ? {
               click: (event) => {
                 const target = event.target as Element | null;
-                if (target?.closest("button, a, input, select, textarea")) return;
+                if (target?.closest("button, a, input, select, textarea, [data-list-grip]")) return;
+                const cell = target?.closest("td.prood-inline-cell");
+                if (cell && canWrite) {
+                  cell.querySelector<HTMLButtonElement>("button[data-inline-edit-status], button[data-inline-edit-assignee], button[data-inline-edit-start], button[data-inline-edit-due], button[data-inline-edit-progress]")?.click();
+                  return;
+                }
                 opts.onSelectTask!(task.id);
               },
               keydown: (event) => {
@@ -1873,8 +1755,14 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                 ) {
                   return;
                 }
-                const key = (event as KeyboardEvent).key;
-                if (key === "Enter" || key === " ") {
+                const kb = event as KeyboardEvent;
+                if (kb.metaKey || kb.ctrlKey || kb.altKey) return;
+                if (kb.key === "Enter" && !state.searchOpen && manualSections) {
+                  event.preventDefault();
+                  const beforeId = kb.shiftKey ? task.id : siblingScope[siblingIndex + 1]?.id;
+                  beginInsertion({ originId: task.id, groupKey: group.key, parentId: task.parentTaskId,
+                    sectionId: task.sectionId, beforeId });
+                } else if (kb.key === "Enter" || kb.key === " ") {
                   event.preventDefault();
                   opts.onSelectTask!(task.id);
                 }
@@ -1886,34 +1774,43 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       keyCell,
       titleCell,
       ...orderedRowCells,
-      el(
-        "td",
-        { attrs: { "data-label": t("task.col.publicId") } },
-        el(
-          "div",
-          { cls: "prood-id-cell" },
-          el("code", {
-            id: `id-${task.id}`,
-            cls: "prood-mono",
-            attrs: { "data-task-public-id": task.id },
-            text: task.id,
-          }),
-          createCopyControl({
-            targetId: `id-${task.id}`,
-            buttonText: t("action.copyId"),
-            screenReaderSuffix: task.id,
-            copyKind: "id",
-          }),
-          moveUpBtn,
-          moveDownBtn,
-          addSubtaskBtn,
-        ),
-      ),
     );
+
+    if (canWrite) {
+      // Handle row gestures before a title or other display cell enters edit mode.
+      const handleSelection = (event: MouseEvent) => {
+        const gutter = (event.target as Element).closest("[data-list-gutter]");
+        if (!gutter && !event.shiftKey && !event.metaKey && !event.ctrlKey) return;
+        const control = (event.target as Element).closest("a,button,input,select,textarea,[contenteditable]");
+        if (control && !control.matches(".prood-list-edit-value, .prood-cell-edit-btn")) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        selectRow(task.id, event.shiftKey, `[data-task-row="${task.id}"]`);
+      };
+      row.addEventListener("click", handleSelection, true);
+      // macOS sends contextmenu in place of click for Control + primary click.
+      row.addEventListener("contextmenu", (event) => {
+        if (event.ctrlKey) handleSelection(event);
+        else if (!(event.target as Element).closest("input, select, textarea, a, [contenteditable]")) {
+          event.preventDefault();
+          reparent?.openMenu(task, event.clientX, event.clientY);
+        }
+      }, true);
+      row.addEventListener("mousedown", (event) => {
+        if (event.shiftKey && !(event.target as Element).closest("input,select,textarea,[contenteditable]")) {
+          event.preventDefault(); // Keep Shift-click from selecting table text.
+        }
+      });
+    }
 
     if (allowManualDnd) {
       row.addEventListener("dragstart", (event) => {
+        if (event.target !== row && (event.target as Element | null)?.closest?.("button, input, select, textarea, a")) {
+          event.preventDefault();
+          return;
+        }
         dragTaskId = task.id;
+        reparent?.beginPaneDrop(task, row);
         event.dataTransfer?.setData("text/plain", task.id);
         if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
         row.classList.add("is-dragging");
@@ -1921,39 +1818,18 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       row.addEventListener("dragend", () => {
         dragTaskId = null;
         row.classList.remove("is-dragging");
+        clearDropMark();
       });
-      row.addEventListener("dragover", (event) => {
-        if (!dragTaskId || dragTaskId === task.id) return;
-        const dragged = tasks.find((item) => item.id === dragTaskId);
+      registerDropTarget(row, (draggedTask, clientY) => {
+        if (draggedTask.id === task.id) return null;
         if (
           ((layout.groupBy !== "section" && layout.groupBy !== "none") ||
             (layout.subGroupBy !== undefined && layout.subGroupBy !== "none")) &&
-          (!dragged || !scopeTasks.some((item) => item.id === dragged.id))
-        ) {
-          return;
-        }
-        event.preventDefault();
-        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-      });
-      row.addEventListener("drop", (event) => {
-        event.preventDefault();
-        const draggedId =
-          dragTaskId ??
-          (event.dataTransfer?.getData("text/plain") as TaskPublicId);
-        dragTaskId = null;
-        if (!draggedId || draggedId === task.id) return;
-        const draggedTask = tasks.find((item) => item.id === draggedId);
-        if (!draggedTask) return;
-        if (
-          ((layout.groupBy !== "section" && layout.groupBy !== "none") ||
-            (layout.subGroupBy !== undefined && layout.subGroupBy !== "none")) &&
-          !scopeTasks.some((item) => item.id === draggedTask.id)
-        ) {
-          return;
-        }
+          !scope.positions.has(draggedTask.id)
+        ) return null;
         const rect = row.getBoundingClientRect();
         const position =
-          rect.height > 0 && event.clientY < rect.top + rect.height / 2
+          rect.height > 0 && clientY < rect.top + rect.height / 2
             ? "before"
             : "after";
         let effectiveTarget: TaskDto = task;
@@ -1962,14 +1838,13 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           draggedTask.parentTaskId === null &&
           effectiveTarget.parentTaskId !== null
         ) {
-          const byId = new Map(scopeTasks.map((item) => [item.id, item]));
           let cur: TaskDto | undefined = effectiveTarget;
           const seen = new Set<TaskPublicId>();
           while (cur && cur.parentTaskId !== null && !seen.has(cur.id)) {
             seen.add(cur.id);
-            cur = byId.get(cur.parentTaskId);
+            cur = tasksById.get(cur.parentTaskId);
           }
-          if (!cur || cur.parentTaskId !== null) return;
+          if (!cur || cur.parentTaskId !== null) return null;
           effectiveTarget = cur;
           effectivePosition = "after";
         }
@@ -1977,35 +1852,39 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           effectiveTarget.parentTaskId !== draggedTask.parentTaskId ||
           effectiveTarget.id === draggedTask.id
         ) {
-          return;
+          return null;
         }
-        const dropScope = scopeTasks.filter(
-          (item) => item.parentTaskId === draggedTask.parentTaskId,
-        );
+        const dropScope = scope.siblings.get(draggedTask.parentTaskId) ?? [];
         const neighbors = computeListDropNeighbors(
           dropScope,
           draggedTask.id,
           effectiveTarget.id,
           effectivePosition,
         );
-        if (!neighbors) return;
+        if (!neighbors) return null;
         const sectionUpdate =
           layout.groupBy === "section" &&
           draggedTask.sectionId !== group.sectionId
             ? { sectionId: group.sectionId }
             : {};
-        void runMutation(() =>
-          reorderTask(draggedTask.id, {
-            ...neighbors,
-            ...sectionUpdate,
-          }),
-        );
+        // The drop line follows the last real descendant, never a composer or footer.
+        const markerId = effectivePosition === "after"
+          ? subtreeEnds.get(effectiveTarget.id) ?? effectiveTarget.id
+          : effectiveTarget.id;
+        const marker = rowsById.get(markerId);
+        if (!marker) return null;
+        return { row: marker, edge: effectivePosition, update: { ...neighbors, ...sectionUpdate } };
       });
     }
 
+    rowsById.set(task.id, row);
     return row;
   }
 
+  // A search temporarily reveals collapsed branches. Keep the normal rows,
+  // their editors and their original order mounted throughout.
+  const revealForSearch: Array<() => void> = [];
+  const temporaryRows: HTMLElement[] = [];
   const bodies: HTMLElement[] = [];
   for (const group of groups) {
     const tbody = el("tbody", {
@@ -2015,6 +1894,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     const isGroupCollapsed =
       showSectionChrome && state.collapsedGroups.has(collapseKey);
 
+    const openFooter = () => beginInsertion({
+      originId: null, groupKey: group.key, parentId: null, sectionId: group.sectionId,
+    });
     if (showSectionChrome) {
       const headerRow = buildSectionHeaderRow({
         project,
@@ -2033,146 +1915,91 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
         rerenderContainer,
       });
 
-      if (allowManualDnd && layout.groupBy === "section") {
-        headerRow.addEventListener("dragover", (event) => {
-          if (!dragTaskId) return;
-          event.preventDefault();
-          if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      if (canWrite && !sectionsBlocked && layout.groupBy === "section") {
+        const add = el("button", {
+          type: "button", cls: "prood-section-toggle",
+          attrs: { "data-section-add-task": group.key, "aria-label": t("sections.addTask"), title: t("sections.addTask") },
+          text: "+",
+          on: { click: () => {
+            const first = group.tasks.find(task => !task.parentTaskId);
+            if (!state.searchOpen && first && manualSections) {
+              beginInsertion({ originId: first.id, groupKey: group.key, parentId: null, sectionId: group.sectionId, beforeId: first.id });
+            } else {
+              openFooter();
+            }
+          } },
         });
-        headerRow.addEventListener("drop", (event) => {
-          event.preventDefault();
-          const draggedId =
-            dragTaskId ??
-            (event.dataTransfer?.getData("text/plain") as TaskPublicId);
-          dragTaskId = null;
-          const dragged = tasks.find((item) => item.id === draggedId);
-          if (!dragged || dragged.parentTaskId !== null) return;
-          const siblingScope = group.tasks.filter(
-            (item) => item.parentTaskId === null,
-          );
-          const neighbors = computeListDropNeighbors(
-            siblingScope,
-            dragged.id,
-            null,
-            "end",
-          );
-          if (!neighbors) return;
-          void runMutation(() =>
-            reorderTask(dragged.id, {
-              ...neighbors,
-              sectionId: group.sectionId,
-            }),
-          );
+        const header = headerRow.querySelector(".prood-section-header-left");
+        header?.insertBefore(add, header.querySelector("[data-section-actions]"));
+      }
+      if (allowManualDnd && layout.groupBy === "section") {
+        registerDropTarget(headerRow, (dragged) => {
+          if (dragged.parentTaskId !== null) return null;
+          const roots = group.tasks.filter((item) => item.parentTaskId === null);
+          const neighbors = computeListDropNeighbors(roots, dragged.id, null, "end");
+          if (!neighbors) return null;
+          const visibleRows = tbody.querySelectorAll<HTMLElement>("[data-task-row]");
+          return {
+            row: visibleRows[visibleRows.length - 1] ?? headerRow,
+            edge: "after",
+            update: { ...neighbors, sectionId: group.sectionId },
+          };
         });
       }
 
       tbody.appendChild(headerRow);
     }
 
-    if (!isGroupCollapsed) {
-      const groupTaskIds = new Set(group.tasks.map((item) => item.id));
+    const populateGroup = (temporary: boolean) => {
       const renderedIds = new Set<TaskPublicId>();
-      const appendTaskSubtree = (
-        task: TaskDto,
-        isChild: boolean,
-        allowedTaskIds: ReadonlySet<TaskPublicId>,
-        scopeTasks: readonly TaskDto[],
-      ): void => {
-        if (renderedIds.has(task.id)) return;
-        renderedIds.add(task.id);
-        visibleTaskIds.push(task.id);
-        tbody.appendChild(
-          buildTaskRow(task, group, allowedTaskIds, scopeTasks, isChild),
-        );
-        const subChildren = scopeTasks.filter(
-          (candidate) =>
-            candidate.parentTaskId === task.id && allowedTaskIds.has(candidate.id),
-        );
-        const expanded = isParentExpanded(task.id);
-        if (expanded) {
-          for (const sub of subChildren) {
-            appendTaskSubtree(sub, true, allowedTaskIds, scopeTasks);
+      const childFooters = new Map<TaskPublicId, HTMLTableRowElement>();
+      const appendScope = (items: readonly TaskDto[]) => {
+        const scope = indexScope(items);
+        const appendTaskSubtree = (task: TaskDto, depth: number, before?: ChildNode | null): void => {
+          const extra = temporary || before !== undefined;
+          if (rowsById.has(task.id)) return;
+          const row = buildTaskRow(task, group, scope, depth);
+          tbody.insertBefore(row, before ?? null);
+          if (extra) temporaryRows.push(row);
+          else {
+            renderedIds.add(task.id);
+            visibleTaskIds.push(task.id);
           }
-        }
-        if (canWrite && state.addingSubtaskFor === task.id) {
-          const subInput = el("input", {
-            type: "text",
-            cls: "prood-input prood-input-compact",
-            val: state.subtaskDrafts.get(task.id) ?? "",
-            placeholder: t("taskPane.subtaskPlaceholder"),
-            attrs: { "data-inline-subtask-input": task.id },
-            on: {
-              input: () => state.subtaskDrafts.set(task.id, subInput.value),
-              keydown: (raw) => {
-                const kb = raw as KeyboardEvent;
-                if (kb.key === "Escape" && !isImeComposing(kb)) {
-                  kb.preventDefault();
-                  state.addingSubtaskFor = null;
-                  rerenderContainer();
-                }
+          const children = scope.siblings.get(task.id);
+          if (!children?.length) return;
+          if (!extra && !isParentExpanded(task.id)) {
+            revealForSearch.push(() => {
+              const next = row.nextSibling;
+              for (const child of children) appendTaskSubtree(child, depth + 1, next);
+            });
+            return;
+          }
+          for (const child of children) appendTaskSubtree(child, depth + 1, before);
+          if (extra) return;
+          subtreeEnds.set(task.id, visibleTaskIds[visibleTaskIds.length - 1]!);
+          if (!canWrite || sectionsBlocked) return;
+          const footer = el("tr", {
+            cls: "prood-list-add-row prood-child-footer",
+            attrs: { "data-subtask-footer": task.id },
+          }, el("td", { attrs: { colspan: colSpan } },
+            el("button", {
+              cls: "prood-list-add-trigger",
+              text: t("taskPane.addSubtask"),
+              attrs: {
+                "data-subtask-quick-open": task.id,
+                "aria-label": t("list.addSubtaskTo", { title: task.title }),
               },
-            },
-          });
-          scheduleFocus(subInput);
-          tbody.appendChild(
-            el(
-              "tr",
-              { cls: "prood-subtask-quick-row prood-inline-quick-add-row" },
-              el(
-                "td",
-                { attrs: { colspan: colSpan } },
-                el(
-                  "form",
-                  {
-                    cls: "prood-inline-form",
-                    attrs: { "data-inline-subtask-form": task.id },
-                    on: {
-                      submit: (event) => {
-                        event.preventDefault();
-                        const title = subInput.value.trim();
-                        if (!title) return;
-                        state.subtaskDrafts.set(task.id, title);
-                        void runMutation(() =>
-                          createTask(project.id, {
-                            title,
-                            parentTaskId: task.id,
-                            ...(task.sectionId ? { sectionId: task.sectionId } : {}),
-                          }),
-                        ).then((created) => {
-                          if (created) {
-                            if (state.subtaskDrafts.get(task.id) === title) {
-                              state.subtaskDrafts.delete(task.id);
-                            }
-                            if (state.addingSubtaskFor === task.id) {
-                              state.addingSubtaskFor = null;
-                            }
-                            state.rerenderLatest?.();
-                          }
-                        });
-                      },
-                    },
-                  },
-                  subInput,
-                  el("button", {
-                    type: "submit",
-                    cls: "prood-btn-primary prood-btn-compact",
-                    text: t("taskPane.addSubtaskSubmit"),
-                  }),
-                  el("button", {
-                    type: "button",
-                    cls: "prood-btn-secondary prood-btn-compact",
-                    text: t("action.cancel"),
-                    on: {
-                      click: () => {
-                        state.addingSubtaskFor = null;
-                        rerenderContainer();
-                      },
-                    },
-                  }),
-                ),
-              ),
-            ),
-          );
+              on: { click: () => beginInsertion({
+                originId: null, groupKey: group.key, parentId: task.id, sectionId: task.sectionId,
+              }) },
+            }),
+          ));
+          footer.style.setProperty("--prood-child-indent", `${(depth + 1) * 1.25}rem`);
+          childFooters.set(task.id, footer);
+          tbody.appendChild(footer);
+        };
+        for (const task of items) {
+          if (!task.parentTaskId || !scope.positions.has(task.parentTaskId)) appendTaskSubtree(task, 0);
         }
       };
       const subGroups = subGroupTasksForView(
@@ -2185,126 +2012,52 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       );
       if (subGroups) {
         for (const sub of subGroups) {
-          tbody.appendChild(
-            el(
-              "tr",
-              {
-                cls: "prood-subgroup-row",
-                attrs: { "data-list-subgroup": `${group.key}:${sub.key}` },
-              },
-              el("td", {
-                attrs: { colspan: colSpan },
-                text: `${sub.label} (${formatTaskCount(sub.tasks.length)})`,
-              }),
-            ),
+          const heading = el(
+            "tr",
+            {
+              cls: "prood-subgroup-row",
+              attrs: { "data-list-subgroup": `${group.key}:${sub.key}` },
+            },
+            el("td", {
+              attrs: { colspan: colSpan },
+              text: `${sub.label} (${formatTaskCount(sub.tasks.length)})`,
+            }),
           );
-          const subTaskIds = new Set(sub.tasks.map((item) => item.id));
-          for (const task of sub.tasks) {
-            const hasVisibleParentInSub =
-              task.parentTaskId !== null && subTaskIds.has(task.parentTaskId);
-            if (hasVisibleParentInSub) continue;
-            appendTaskSubtree(task, false, subTaskIds, sub.tasks);
-          }
+          tbody.appendChild(heading);
+          if (temporary) temporaryRows.push(heading);
+          appendScope(sub.tasks);
         }
       } else {
-        for (const task of group.tasks) {
-          const hasVisibleParent =
-            task.parentTaskId !== null && groupTaskIds.has(task.parentTaskId);
-          if (hasVisibleParent) continue;
-          appendTaskSubtree(task, false, groupTaskIds, group.tasks);
-        }
+        appendScope(group.tasks);
       }
 
-      if (canWrite && !sectionsBlocked && showSectionChrome && layout.groupBy === "section") {
-        const quickInput = el("input", {
-          type: "text",
-          cls: "prood-input prood-input-compact",
-          val: state.sectionQuickDrafts.get(group.key) ?? "",
-          placeholder: t("sections.quickAddPlaceholder"),
-          attrs: { "data-section-quick-add": group.key },
-          on: {
-            input: () =>
-              state.sectionQuickDrafts.set(group.key, quickInput.value),
-            keydown: (raw) => {
-              const kb = raw as KeyboardEvent;
-              if (kb.key === "Escape" && !isImeComposing(kb)) {
-                kb.preventDefault();
-                state.sectionQuickDrafts.delete(group.key);
-                quickInput.value = "";
-              }
-            },
-          },
-        });
-        tbody.appendChild(
-          el(
-            "tr",
-            { cls: "prood-section-quick-row prood-inline-quick-add-row" },
-            el(
-              "td",
-              { attrs: { colspan: colSpan } },
-              el(
-                "form",
-                {
-                  cls: "prood-inline-form",
-                  attrs: { "data-section-quick-add-form": group.key },
-                  on: {
-                    submit: (event) => {
-                      event.preventDefault();
-                      const title = quickInput.value.trim();
-                      if (!title) return;
-                      state.sectionQuickDrafts.set(group.key, title);
-                      if (opts.onSubmitCreateInSection) {
-                        void Promise.resolve(
-                          opts.onSubmitCreateInSection(
-                            title,
-                            undefined,
-                            group.sectionId,
-                          ),
-                        ).then((created) => {
-                          if (
-                            created !== false &&
-                            isListStateCurrent(state) &&
-                            state.sectionQuickDrafts.get(group.key) === title
-                          ) {
-                            state.sectionQuickDrafts.delete(group.key);
-                            state.rerenderLatest?.();
-                          }
-                        });
-                      } else {
-                        void runMutation(() =>
-                          createTask(project.id, {
-                            title,
-                            ...(group.sectionId
-                              ? { sectionId: group.sectionId }
-                              : {}),
-                          }),
-                        ).then((created) => {
-                          if (
-                            created &&
-                            isListStateCurrent(state) &&
-                            state.sectionQuickDrafts.get(group.key) === title
-                          ) {
-                            state.sectionQuickDrafts.delete(group.key);
-                            state.rerenderLatest?.();
-                          }
-                        });
-                      }
-                    },
-                  },
-                },
-                quickInput,
+      if (canWrite && !temporary) {
+        const footer = !sectionsBlocked && layout.groupBy === "section"
+          ? el("tr", { cls: "prood-list-add-row" },
+              el("td", { attrs: { colspan: colSpan } },
                 el("button", {
-                  type: "submit",
-                  cls: "prood-btn-secondary prood-btn-compact",
-                  attrs: { "data-section-quick-add-submit": group.key },
-                  text: t("sections.quickAddSubmit"),
+                  cls: "prood-list-add-trigger",
+                  attrs: { "data-section-quick-open": group.key, "aria-label": group.label + " " + t("list.tools.add") },
+                  text: t("list.tools.add"), on: { click: openFooter },
                 }),
               ),
-            ),
-          ),
-        );
+            )
+          : null;
+        if (footer) tbody.append(footer);
+        const insertions = new Set([...state.sectionSubmissions].map(item => item.insertion));
+        if (state.insertion) insertions.add(state.insertion);
+        for (const insertion of insertions) {
+          if (insertion.groupKey !== group.key) continue;
+          const parent = insertion.parentId ? tasksById.get(insertion.parentId) : undefined;
+          if (insertion.originId === insertion.parentId && parent && !isParentExpanded(parent.id)) continue;
+          const targetFooter = insertion.parentId ? childFooters.get(insertion.parentId) ?? null : footer;
+          if (insertion.originId ? !renderedIds.has(insertion.originId) : !targetFooter) continue;
+          appendSectionQuickAdd(tbody, group, colSpan, state, opts, insertion, targetFooter, parent);
+        }
       }
-    }
+    };
+    if (isGroupCollapsed) revealForSearch.push(() => populateGroup(true));
+    else populateGroup(false);
 
     bodies.push(tbody);
   }
@@ -2321,6 +2074,20 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     ...bodies,
   );
 
+  if (canWrite && !sectionsBlocked && layout.groupBy === "section") {
+    bindSectionDrag(table, project, sections, runMutation, () => opts.onRefresh?.());
+  }
+  table.addEventListener("dragstart", event => {
+    if (!state.searchOpen) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+  bindListNavigation(table, {
+    container, state, visibleTaskIds, rowsById, canWrite, refresh: paintSelection,
+    moveSibling: (id, direction) => moves.get(id)?.[direction]?.(),
+    selectRange: id => selectRow(id, true, `[data-task-row="${id}"]`),
+  });
+
   container.appendChild(
     el(
       "div",
@@ -2330,6 +2097,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
           tabindex: 0,
           role: "region",
           "aria-labelledby": "prood-task-table-caption",
+          "data-list-scroll": project.id,
         },
       },
       table,
@@ -2347,6 +2115,159 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     );
   }
 
-  opts.onVisibleTaskIdsChange?.(visibleTaskIds);
+  const normalIds = [...visibleTaskIds];
+  let allIds = normalIds;
+  let searching = false;
+  let painted = new Set<TaskPublicId>();
+  const emptySearch = el("p", { cls: "prood-count", text: t("list.tools.noMatches"), attrs: { role: "status", hidden: true } });
+  container.append(emptySearch);
+
+  // Keep the live region mounted across changes so assistive technology hears each count.
+  const selectionStatus = el("span", {
+    cls: "prood-sr-only", attrs: { role: "status", "aria-atomic": "true", "data-list-selection-status": true },
+  });
+  if (canWrite) container.append(selectionStatus);
+  function paintSelection(focusSelector?: string) {
+    const visible = new Set(visibleTaskIds);
+    const selected = state.selectedTaskIds;
+    for (const id of selected) {
+      if (!visible.has(id)) {
+        selected.delete(id);
+        state.bulkConfirmDelete = false;
+      }
+    }
+    if (state.selectionAnchor && !visible.has(state.selectionAnchor)) state.selectionAnchor = null;
+    for (const id of new Set([...painted, ...selected])) {
+      const row = rowsById.get(id);
+      const active = selected.has(id);
+      if (!row || active === painted.has(id)) continue;
+      row.classList.toggle("is-selected", active);
+      const task = tasksById.get(id)!;
+      const label = t("aria.taskRow", { title: task.title });
+      row.setAttribute("aria-label", active ? label + ", " + t("list.tools.selected") : label);
+    }
+    if (selected.size !== painted.size) {
+      selectionStatus.textContent = t("bulk.selectedCount", { count: selected.size });
+    }
+    painted = new Set(selected);
+    container.querySelector(".prood-bulk-dock")?.remove();
+    if (canWrite && selected.size) {
+      container.append(el("div", { cls: "prood-bulk-dock" }, buildBulkActionBar({
+        project, tasks, sections, sectionsBlocked, state, t, opts, runMutation, visibleTaskIds,
+        rerenderContainer: paintSelection,
+        selectAll: () => {
+          for (const id of visibleTaskIds) selected.add(id);
+          state.bulkConfirmDelete = false;
+          paintSelection("[data-bulk-more]");
+        },
+      })));
+    }
+    if (focusSelector) {
+      const target = container.querySelector<HTMLElement>(focusSelector);
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }
+  }
+
+  const hiddenForSearch: HTMLElement[] = [];
+  function setSearchMode(open: boolean) {
+    searching = open;
+    if (open) {
+      for (const reveal of revealForSearch) reveal();
+      if (temporaryRows.length) {
+        allIds = Array.from(table.querySelectorAll<HTMLElement>("[data-task-row]"),
+          row => row.dataset.taskRow as TaskPublicId);
+      }
+    } else {
+      for (const row of temporaryRows) {
+        const id = row.dataset.taskRow as TaskPublicId | undefined;
+        if (id) {
+          rowsById.delete(id);
+          moves.delete(id);
+        }
+        row.remove();
+      }
+      temporaryRows.length = 0;
+      allIds = normalIds;
+    }
+    if (open) {
+      for (const control of table.querySelectorAll<HTMLElement>(
+        "[data-list-grip], [data-section-grip], [data-subtask-footer]",
+      )) {
+        if (control.hidden) continue;
+        hiddenForSearch.push(control);
+        control.hidden = true;
+      }
+    } else {
+      for (const control of hiddenForSearch) control.hidden = false;
+      hiddenForSearch.length = 0;
+    }
+    for (const button of table.querySelectorAll<HTMLButtonElement>(
+      "[data-section-collapse], [data-subtask-toggle], [data-subtask-count]",
+    )) {
+      button.disabled = open;
+      const section = button.dataset.sectionCollapse;
+      const expanded = open || (section !== undefined
+        ? !state.collapsedGroups.has(layout.groupBy + ":" + section)
+        : isParentExpanded((button.dataset.subtaskToggle ?? button.dataset.subtaskCount) as TaskPublicId));
+      button.setAttribute("aria-expanded", String(expanded));
+      if (section !== undefined) button.textContent = expanded ? "▾" : "▸";
+      else if (button.hasAttribute("data-subtask-toggle")) {
+        button.setAttribute("aria-label", t(expanded ? "list.collapseSubtasks" : "list.expandSubtasks"));
+        button.replaceChildren(makeSvgIcon(expanded ? "M4 6l4 4 4-4" : "M6 4l4 4-4 4") ?? "");
+      }
+    }
+  }
+
+  // Keep the input and its IME composition mounted while narrowing the loaded rows.
+  updateSearch = () => {
+    if (searching !== state.searchOpen) setSearchMode(state.searchOpen);
+    const query = state.searchText.trim().toLocaleLowerCase();
+    const matches = new Set<TaskPublicId>();
+    if (query) {
+      for (const task of tasks) {
+        if (!task.title.toLocaleLowerCase().includes(query)) continue;
+        let id: TaskPublicId | null = task.id;
+        while (id && !matches.has(id)) {
+          matches.add(id);
+          id = tasksById.get(id)?.parentTaskId ?? null;
+        }
+      }
+    }
+    visibleTaskIds.length = 0;
+    for (const id of allIds) {
+      const hidden = !!query && !matches.has(id);
+      const row = rowsById.get(id)!;
+      if (row.hidden !== hidden) row.hidden = hidden;
+      if (!hidden) visibleTaskIds.push(id);
+    }
+    for (const [index, body] of bodies.entries()) {
+      const total = query ? body.querySelectorAll("[data-task-row]:not([hidden])").length : groups[index]!.tasks.length;
+      body.hidden = !!query && total === 0;
+      const badge = body.querySelector(".prood-section-header-left .prood-badge");
+      if (badge) badge.textContent = formatTaskCount(total);
+      let showHeader = false;
+      for (let i = body.children.length - 1; i >= 0; i--) {
+        const item = body.children[i] as HTMLElement;
+        if (item.hasAttribute("data-list-subgroup")) {
+          item.hidden = !!query && !showHeader;
+          showHeader = false;
+        } else if (item.hasAttribute("data-task-row") && !item.hidden) showHeader = true;
+      }
+    }
+    emptySearch.hidden = !searching || visibleTaskIds.length > 0;
+    if (countEl) {
+      const count = searching ? visibleTaskIds.length : tasks.length;
+      countEl.textContent = formatTaskCount(count);
+      countEl.dataset.taskCount = String(count);
+    }
+    paintSelection();
+    opts.onVisibleTaskIdsChange?.([...visibleTaskIds]);
+  };
+  if (state.searchOpen) updateSearch();
+  else {
+    paintSelection();
+    opts.onVisibleTaskIdsChange?.(visibleTaskIds);
+  }
   return container;
 }

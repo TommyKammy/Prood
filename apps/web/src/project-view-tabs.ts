@@ -20,6 +20,7 @@ import { el } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
 import type { TaskFilterState } from "./api.js";
 import { apiRequest } from "./api.js";
+import { createNavIcon, type NavIconName } from "./nav-icons.js";
 
 export const listProjectViewTabs = (projectId: ProjectId) =>
   apiRequest<ProjectViewTabListResponse>(
@@ -185,8 +186,37 @@ const VIEW_TAB_ICON_PATHS: Record<string, string> = {
 };
 
 function renderTabIconBadge(iconId: string | null | undefined): HTMLElement | null {
-  if (!iconId || !Object.hasOwn(VIEW_TAB_ICON_PATHS, iconId)) return null;
-  const pathD = VIEW_TAB_ICON_PATHS[iconId]!;
+  if (!iconId) return null;
+  if (Object.hasOwn(VIEW_TAB_ICON_PATHS, iconId)) {
+    const pathD = VIEW_TAB_ICON_PATHS[iconId]!;
+    const badge = el("span", {
+      cls: "prood-view-tab-icon",
+      attrs: {
+        "data-view-tab-icon": iconId,
+        "aria-hidden": "true",
+      },
+    });
+    if (typeof document !== "undefined") {
+      const ns = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("viewBox", "0 0 16 16");
+      svg.setAttribute("width", "14");
+      svg.setAttribute("height", "14");
+      svg.setAttribute("aria-hidden", "true");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "1.5");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      const path = document.createElementNS(ns, "path");
+      path.setAttribute("d", pathD);
+      svg.appendChild(path);
+      badge.appendChild(svg);
+    }
+    return badge;
+  }
+  const svg = createNavIcon(iconId as NavIconName, 14);
+  if (!svg) return null;
   const badge = el("span", {
     cls: "prood-view-tab-icon",
     attrs: {
@@ -194,23 +224,7 @@ function renderTabIconBadge(iconId: string | null | undefined): HTMLElement | nu
       "aria-hidden": "true",
     },
   });
-  if (typeof document !== "undefined") {
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "0 0 16 16");
-    svg.setAttribute("width", "14");
-    svg.setAttribute("height", "14");
-    svg.setAttribute("aria-hidden", "true");
-    svg.setAttribute("fill", "none");
-    svg.setAttribute("stroke", "currentColor");
-    svg.setAttribute("stroke-width", "1.5");
-    svg.setAttribute("stroke-linecap", "round");
-    svg.setAttribute("stroke-linejoin", "round");
-    const path = document.createElementNS(ns, "path");
-    path.setAttribute("d", pathD);
-    svg.appendChild(path);
-    badge.appendChild(svg);
-  }
+  badge.appendChild(svg);
   return badge;
 }
 
@@ -300,13 +314,19 @@ export function renderProjectViewTabs(
   });
 
   for (const kind of PROJECT_VIEW_KINDS) {
-    const isActive = opts.activeView === kind && opts.activeCustomTabId === null;
+    const isCurrentView = opts.activeView === kind;
+    const isActive = isCurrentView && opts.activeCustomTabId === null;
     list.appendChild(
       tabButton(
         t(`nav.${kind}`),
         isActive,
-        { "data-builtin-view-tab": kind },
+        {
+          "data-builtin-view-tab": kind,
+          "data-nav-view": kind,
+          ...(isCurrentView ? { "aria-current": "page" } : {}),
+        },
         () => opts.onSelectBuiltin(kind),
+        kind,
       ),
     );
   }
@@ -315,8 +335,13 @@ export function renderProjectViewTabs(
     tabButton(
       t("nav.automation"),
       opts.activeView === "automation" && opts.activeCustomTabId === null,
-      { "data-builtin-view-tab": "automation" },
+      {
+        "data-builtin-view-tab": "automation",
+        "data-nav-view": "automation",
+        ...(opts.activeView === "automation" ? { "aria-current": "page" } : {}),
+      },
       () => opts.onSelectBuiltin("automation"),
+      "automation",
     ),
   );
 
@@ -324,8 +349,13 @@ export function renderProjectViewTabs(
     tabButton(
       t("nav.dev-flow"),
       opts.activeView === "dev-flow" && opts.activeCustomTabId === null,
-      { "data-builtin-view-tab": "dev-flow" },
+      {
+        "data-builtin-view-tab": "dev-flow",
+        "data-nav-view": "dev-flow",
+        ...(opts.activeView === "dev-flow" ? { "aria-current": "page" } : {}),
+      },
       () => opts.onSelectBuiltin("dev-flow"),
+      "dev-flow",
     ),
   );
 

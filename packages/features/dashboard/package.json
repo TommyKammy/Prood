@@ -20,7 +20,9 @@
   "dependencies": {
     "@prood/application": "workspace:*",
     "@prood/contracts": "workspace:*",
-    "@prood/domain": "workspace:*",
+    "@prood/domain": "workspace:*"
+  },
+  "devDependencies": {
     "echarts": "^6.1.0",
     "gridstack": "^14.1.1"
   }

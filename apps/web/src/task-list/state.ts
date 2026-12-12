@@ -4,6 +4,7 @@ import type {
   ProjectMemberDto,
   ProjectSectionDto,
   ProjectViewLayoutDto,
+  ReorderTaskRequest,
   TaskDto,
   TaskTemplateDto,
 } from "@prood/contracts";
@@ -36,18 +37,15 @@ export interface TaskListViewOptions {
   asOfDate?: string;
   workspaceTimezone?: string | null;
   selectedTaskId?: TaskPublicId | null;
+  revealTaskId?: TaskPublicId;
   sections?: ProjectSectionDto[];
   customFields?: CustomFieldDefinitionDto[];
   sectionsLoadError?: string;
   layout?: ProjectViewLayoutDto;
   onLayoutChange?: (layout: ProjectViewLayoutDto) => void;
   onVisibleTaskIdsChange?: (ids: TaskPublicId[]) => void;
-  onRefresh?: () => void;
-  onSubmitCreateInSection?: (
-    title: string,
-    statusId: StatusId | null | undefined,
-    sectionId: SectionId | null | undefined,
-  ) => Promise<boolean> | boolean | void;
+  onRefresh?: () => void | Promise<void>;
+  onListTaskSaved?: (task: TaskDto) => void;
   onOpenShortcuts?: () => void;
   onDraftChange: (
     title: string,
@@ -59,22 +57,63 @@ export interface TaskListViewOptions {
     statusId: StatusId | null,
     taskKind?: TaskKind,
     customFields?: Record<string, CustomFieldValue>,
+    sectionId?: SectionId | null,
   ) => void;
   onFiltersChange?: (filters: TaskFilterState) => void;
   onResetFilters?: () => void;
   onSelectTask?: (taskId: TaskPublicId) => void;
   taskTemplates?: TaskTemplateDto[];
+  getTaskTemplates?: () => readonly TaskTemplateDto[];
   selectedTaskTemplateId?: TaskTemplateId | "";
   applyingTaskTemplate?: boolean;
   onTaskTemplateChange?: (templateId: TaskTemplateId | "") => void;
   onApplyTaskTemplate?: (templateId: TaskTemplateId) => void;
 }
 
+export interface ListInsertion {
+  /** A null origin denotes a footer, scoped to parentId or to the whole section. */
+  originId: TaskPublicId | null;
+  groupKey: string;
+  parentId: TaskPublicId | null;
+  sectionId: SectionId | null;
+  beforeId?: TaskPublicId;
+  draft: string;
+  fields?: Map<string, CustomFieldValue>;
+}
+
+export interface SectionSubmission {
+  insertion: ListInsertion;
+  customFields?: Record<string, CustomFieldValue>;
+  key: string;
+  groupKey: string;
+  title: string;
+  error: string;
+  row?: HTMLTableRowElement;
+  redraw?: () => void;
+}
+
+export interface ListMove {
+  taskId: TaskPublicId;
+  placement: ReorderTaskRequest;
+  savedUpdatedAt?: string;
+}
+
+export interface ReparentDraft {
+  task: TaskDto;
+  candidates: TaskDto[] | null;
+  parentId: TaskPublicId | "";
+  busy: boolean;
+  error: string;
+}
+
 export interface ListViewLocalState {
+  reparentDraft: ReparentDraft | null;
   generation: number;
   projectId: string;
   role: ProjectDto["myRole"];
   selectedTaskIds: Set<TaskPublicId>;
+  selectionAnchor: TaskPublicId | null;
+  pendingMoves: Set<ListMove>;
   collapsedGroups: Set<string>;
   collapsedParents: Set<TaskPublicId>;
   expandedParents: Set<TaskPublicId>;
@@ -84,21 +123,27 @@ export interface ListViewLocalState {
   editingStartTaskId: TaskPublicId | null;
   editingDueTaskId: TaskPublicId | null;
   editingProgressTaskId: TaskPublicId | null;
-  addingSubtaskFor: TaskPublicId | null;
+  insertion: ListInsertion | null;
   renamingSectionId: SectionId | null;
   deletingSectionId: SectionId | null;
   deleteFallbackSectionId: SectionId | "";
   addSectionOpen: boolean;
-  columnsMenuOpen: boolean;
-  columnsMenuCleanup: (() => void) | null;
+  toolbarPanel: "filter" | "sort" | "group" | "options" | "add" | null;
+  searchOpen: boolean;
+  searchText: string;
+  createOpen: boolean;
+  createSection: SectionId | null;
+  toolbarCleanup: (() => void) | null;
+  filterDraft: Map<string, string[]>;
   bulkConfirmDelete: boolean;
   errorText: string;
   mutationQueue: Promise<void>;
   pendingMutations: number;
   latestTaskVersions: Map<TaskPublicId, number>;
   latestSectionVersions: Map<SectionId, number>;
-  subtaskDrafts: Map<TaskPublicId, string>;
-  sectionQuickDrafts: Map<string, string>;
+  sectionSubmissions: Set<SectionSubmission>;
+  pendingTitles: Map<TaskPublicId, { title: string }>;
+  insertionDrafts: Map<string, Pick<ListInsertion, "draft" | "fields">>;
   titleDrafts: Map<TaskPublicId, string>;
   sectionRenameDrafts: Map<SectionId, string>;
   addSectionDraft: string;
@@ -107,7 +152,7 @@ export interface ListViewLocalState {
   csvBusy: boolean;
   csvNotice: string;
   csvError: string;
-  rerenderLatest: (() => void) | null;
+  rerenderLatest: ((focusSelector?: string) => void) | null;
 }
 
 export type RunListMutation = (
@@ -124,8 +169,8 @@ let listGenerationCounter = 0;
  */
 export function resetTaskListState(): void {
   if (activeListState) {
-    activeListState.columnsMenuCleanup?.();
-    activeListState.columnsMenuCleanup = null;
+    activeListState.toolbarCleanup?.();
+    activeListState.toolbarCleanup = null;
     activeListState.rerenderLatest = null;
   }
   listGenerationCounter += 1;
@@ -155,13 +200,16 @@ export function getListState(
     activeListState.projectId !== project.id ||
     transitionedToReadOnly
   ) {
-    activeListState?.columnsMenuCleanup?.();
+    activeListState?.toolbarCleanup?.();
     listGenerationCounter += 1;
     activeListState = {
       generation: listGenerationCounter,
+      reparentDraft: null,
       projectId: project.id,
       role: canWrite ? project.myRole : "viewer",
       selectedTaskIds: new Set(),
+      selectionAnchor: null,
+      pendingMoves: new Set(),
       collapsedGroups: new Set(),
       collapsedParents: new Set(),
       expandedParents: new Set(),
@@ -171,21 +219,27 @@ export function getListState(
       editingStartTaskId: null,
       editingDueTaskId: null,
       editingProgressTaskId: null,
-      addingSubtaskFor: null,
+      insertion: null,
       renamingSectionId: null,
       deletingSectionId: null,
       deleteFallbackSectionId: "",
       addSectionOpen: false,
-      columnsMenuOpen: false,
-      columnsMenuCleanup: null,
+      toolbarPanel: null,
+      searchOpen: false,
+      searchText: "",
+      createOpen: false,
+      createSection: null,
+      toolbarCleanup: null,
+      filterDraft: new Map(),
       bulkConfirmDelete: false,
       errorText: "",
       mutationQueue: Promise.resolve(),
       pendingMutations: 0,
       latestTaskVersions: new Map(),
       latestSectionVersions: new Map(),
-      subtaskDrafts: new Map(),
-      sectionQuickDrafts: new Map(),
+      sectionSubmissions: new Set(),
+      pendingTitles: new Map(),
+      insertionDrafts: new Map(),
       titleDrafts: new Map(),
       sectionRenameDrafts: new Map(),
       addSectionDraft: "",
@@ -204,6 +258,7 @@ export function getListState(
   for (const id of [...activeListState.selectedTaskIds]) {
     if (!taskIdSet.has(id)) {
       activeListState.selectedTaskIds.delete(id);
+      activeListState.bulkConfirmDelete = false;
     }
   }
   for (const id of [...activeListState.titleDrafts.keys()]) {
@@ -230,7 +285,7 @@ export function getListState(
     activeListState.editingStartTaskId = null;
     activeListState.editingDueTaskId = null;
     activeListState.editingProgressTaskId = null;
-    activeListState.addingSubtaskFor = null;
+    activeListState.insertion = null;
     activeListState.renamingSectionId = null;
     activeListState.deletingSectionId = null;
     activeListState.deleteFallbackSectionId = "";
@@ -239,8 +294,7 @@ export function getListState(
     activeListState.pendingCreateSubmit = false;
     activeListState.bulkConfirmDelete = false;
     activeListState.errorText = "";
-    activeListState.subtaskDrafts.clear();
-    activeListState.sectionQuickDrafts.clear();
+    activeListState.insertionDrafts.clear();
     activeListState.titleDrafts.clear();
     activeListState.sectionRenameDrafts.clear();
     activeListState.addSectionDraft = "";

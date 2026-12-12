@@ -892,6 +892,15 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
     expect(consentPageRes.status).toBe(200);
     expect(consentPageRes.headers.get("x-frame-options")).toBe("DENY");
     const consentHtml = await consentPageRes.text();
+    expect(consentHtml).toContain('<link rel="icon" href="/favicon.ico"');
+    const icon = await fetch(new URL("/favicon.ico", server.baseURL));
+    expect(icon.status).toBe(200);
+    expect(icon.headers.get("content-type")).toBe("image/vnd.microsoft.icon");
+    expect(icon.headers.get("x-content-type-options")).toBe("nosniff");
+    const bytes = Buffer.from(await icon.arrayBuffer());
+    expect(bytes.subarray(0, 4)).toEqual(Buffer.from([0, 0, 1, 0]));
+    expect(bytes.readUInt16LE(4)).toBeGreaterThan(0);
+
     const hashedShellJsMatch = consentHtml.match(
       /src="(\/assets\/shell-[A-Za-z0-9_-]+\.js)"/,
     );

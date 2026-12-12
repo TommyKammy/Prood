@@ -1069,6 +1069,20 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     expect(listMid.map((t) => t.id)).toEqual([t1.id, t3.id, t2.id]);
     expect(listMid.every((t) => t.version === 1)).toBe(true);
 
+    // A legacy reorder must also invalidate a conditional drag from the old list.
+    const reorderPath = `/api/v1/tasks/${t3.id}/reorder`;
+    for (const invalid of [null, 123, "not-an-instant"]) {
+      const rejected = await server.webJson<ApiErrorResponse>(reorderPath, admin.jar, {
+        method: "POST", json: { afterTaskId: t1.id, expectedUpdatedAt: invalid },
+      });
+      expect(rejected.status).toBe(400);
+    }
+    const stale = await server.webJson<ApiErrorResponse>(reorderPath, admin.jar, {
+      method: "POST", json: { afterTaskId: t1.id, expectedUpdatedAt: t3.updatedAt },
+    });
+    expect(stale.status).toBe(409);
+    expect(stale.data.error.code).toBe("VERSION_CONFLICT");
+
     // Check PostgreSQL COLLATE "C" / SQLite BINARY behavior across case ('Zz' < 'a0')
     await db.kysely
       .updateTable("tasks")
@@ -1121,6 +1135,14 @@ describe(`Stage 2 PR 11b-2 v11 schema & API contracts (${targetDb})`, () => {
     expect(rebalanceLong.status).toBe(200);
     expect(rebalanceLong.data.task.sortOrder.length).toBeLessThanOrEqual(4);
     expect(rebalanceLong.data.task.version).toBe(1);
+
+    // Competing conditional writes after a rebalance have exactly one winner.
+    const competing = await Promise.all([t1.id, t2.id].map((afterTaskId) =>
+      server.webJson(reorderPath, admin.jar, {
+        method: "POST", json: { afterTaskId, expectedUpdatedAt: rebalanceLong.data.task.updatedAt },
+      }),
+    ));
+    expect(competing.map((res) => res.status).sort()).toEqual([200, 409]);
 
     // Subtasks keep their own sibling sort_order distinct from top-level tasks
     const sub1 = (

@@ -398,13 +398,8 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
       ),
     ).toBe(true);
 
-    // Select checkbox shows bulk action bar & triggers bulk edit
-    const cb = mount.querySelector<HTMLInputElement>(
-      `[data-task-select="${parent.id}"]`,
-    );
-    expect(cb).not.toBeNull();
-    cb!.checked = true;
-    cb!.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(mount.querySelector("[data-task-select], [data-task-select-all]")).toBeNull();
+    mount.querySelector<HTMLElement>(`[data-list-gutter="${parent.id}"]`)!.click();
     expect(mount.querySelector("[data-bulk-bar]")).not.toBeNull();
 
     const bulkComplete = mount.querySelector<HTMLButtonElement>("[data-bulk-complete]");
@@ -485,14 +480,7 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     );
     expect(statusCell?.textContent?.trim()).toBe("Todo");
     statusCell?.click();
-    expect(onSelectTask).toHaveBeenCalledTimes(1);
-    expect(onSelectTask).toHaveBeenCalledWith(parent.id);
-
-    const editStatusBtn = mount.querySelector<HTMLButtonElement>(
-      `[data-inline-edit-status="${parent.id}"]`,
-    );
-    editStatusBtn?.click();
-    expect(onSelectTask).toHaveBeenCalledTimes(1);
+    expect(onSelectTask).not.toHaveBeenCalled();
     expect(mount.querySelector(`[data-inline-status-select="${parent.id}"]`)).not.toBeNull();
 
     // Collapsing parent omits subtask from onVisibleTaskIdsChange
@@ -588,9 +576,9 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
         onSubmitCreate: () => {},
       }),
     );
-    const selectAll = mount.querySelector<HTMLInputElement>("[data-task-select-all]");
-    selectAll!.checked = true;
-    selectAll!.dispatchEvent(new Event("change", { bubbles: true }));
+    mount.querySelector<HTMLElement>("[data-list-gutter]")!.click();
+    mount.querySelector<HTMLButtonElement>("[data-bulk-select-all]")!.click();
+    mount.querySelector<HTMLButtonElement>("[data-allow-batches]")?.click();
     mount.querySelector<HTMLButtonElement>("[data-bulk-delete]")?.click();
     mount.querySelector<HTMLButtonElement>("[data-bulk-delete]")?.click();
     await new Promise((r) => setTimeout(r, 20));
@@ -675,9 +663,9 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
       }),
     );
 
-    const selectAll = mount.querySelector<HTMLInputElement>("[data-task-select-all]");
-    selectAll!.checked = true;
-    selectAll!.dispatchEvent(new Event("change", { bubbles: true }));
+    mount.querySelector<HTMLElement>("[data-list-gutter]")!.click();
+    mount.querySelector<HTMLButtonElement>("[data-bulk-select-all]")!.click();
+    mount.querySelector<HTMLButtonElement>("[data-allow-batches]")?.click();
 
     const statusSelect = mount.querySelector<HTMLSelectElement>("[data-bulk-status]");
     statusSelect!.value = "none";
@@ -689,13 +677,13 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     expect(mount.querySelector("[data-list-mutation-error]")).not.toBeNull();
     expect(
       mount.querySelector<HTMLInputElement>(
-        `[data-task-select="${manyTasks[0]!.id}"]`,
-      )?.checked,
+        `[data-task-row="${manyTasks[0]!.id}"]`,
+      )?.classList.contains("is-selected"),
     ).toBe(false);
     expect(
       mount.querySelector<HTMLInputElement>(
-        `[data-task-select="${manyTasks[100]!.id}"]`,
-      )?.checked,
+        `[data-task-row="${manyTasks[100]!.id}"]`,
+      )?.classList.contains("is-selected"),
     ).toBe(true);
   });
 
@@ -794,9 +782,9 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
       }),
     );
 
-    const selectAll = mount.querySelector<HTMLInputElement>("[data-task-select-all]");
-    selectAll!.checked = true;
-    selectAll!.dispatchEvent(new Event("change", { bubbles: true }));
+    mount.querySelector<HTMLElement>("[data-list-gutter]")!.click();
+    mount.querySelector<HTMLButtonElement>("[data-bulk-select-all]")!.click();
+    mount.querySelector<HTMLButtonElement>("[data-allow-batches]")?.click();
 
     const statusSelect = mount.querySelector<HTMLSelectElement>("[data-bulk-status]");
     statusSelect!.value = "none";
@@ -1119,6 +1107,7 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     );
 
     // Type into main task creation form, then trigger local rerender via row selection
+    mount.querySelector<HTMLButtonElement>("[data-list-add]")!.click();
     const draftInput = mount.querySelector<HTMLInputElement>("[data-task-title-input]");
     const draftStatus = mount.querySelector<HTMLSelectElement>("[data-task-status-select]");
     draftInput!.value = "Draft before select";
@@ -1126,7 +1115,7 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     draftStatus!.value = STS_DONE;
     draftStatus!.dispatchEvent(new Event("change", { bubbles: true }));
 
-    mount.querySelector<HTMLInputElement>(`[data-task-select="${t1.id}"]`)?.click();
+    mount.querySelector<HTMLInputElement>(`[data-list-gutter="${t1.id}"]`)?.click();
     expect(
       mount.querySelector<HTMLInputElement>("[data-task-title-input]")?.value,
     ).toBe("Draft before select");
@@ -1167,7 +1156,8 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     expect(
       blockedEl.querySelector(`[data-task-row="${t1.id}"]`)?.getAttribute("draggable"),
     ).toBeNull();
-    blockedEl.querySelector<HTMLInputElement>(`[data-task-select="${t1.id}"]`)?.click();
+    blockedEl.querySelector<HTMLButtonElement>("[data-bulk-clear]")?.click();
+    blockedEl.querySelector<HTMLElement>(`[data-list-gutter="${t1.id}"]`)?.click();
     expect(
       blockedEl.querySelector<HTMLSelectElement>("[data-bulk-section]")?.disabled,
     ).toBe(true);
@@ -1355,9 +1345,9 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
       }),
     );
 
-    const selectAll = mount.querySelector<HTMLInputElement>("[data-task-select-all]");
-    selectAll!.checked = true;
-    selectAll!.dispatchEvent(new Event("change", { bubbles: true }));
+    mount.querySelector<HTMLElement>("[data-list-gutter]")!.click();
+    mount.querySelector<HTMLButtonElement>("[data-bulk-select-all]")!.click();
+    mount.querySelector<HTMLButtonElement>("[data-allow-batches]")?.click();
 
     const bulkStatus = mount.querySelector<HTMLSelectElement>("[data-bulk-status]");
     bulkStatus!.value = STS_DONE;
@@ -1728,6 +1718,7 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
       statusId: STS_DONE,
       completedAt: null,
     });
+    let secFail = true;
     const requests: Array<{ url: string; method: string; body: unknown }> = [];
     vi.stubGlobal(
       "fetch",
@@ -1736,6 +1727,9 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
         const method = init?.method ?? "GET";
         const body = init?.body ? JSON.parse(String(init.body)) : null;
         requests.push({ url, method, body });
+        if (method === "POST" && url.endsWith("/tasks") && secFail) {
+          return new Response("{}", { status: 503 });
+        }
         if (url.includes("/members")) {
           await new Promise((r) => setTimeout(r, 10));
           return new Response(
@@ -1816,9 +1810,8 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
     expect(optsText).toContain("Bob Fresh");
 
     // Bulk assignee select also populates once members are in cache and selected task re-renders;
-    // section quick-add retains failed drafts and clears only on success;
+    // a failed section submission can be retried without overwriting the next draft;
     // headerless section group ignores collapse state stored under status:none.
-    let secFail = true;
     const renderSectionList = (groupBy: "status" | "section", withSections = true) =>
       renderTaskListView({
         project,
@@ -1834,17 +1827,13 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
         loadError: "",
         highlightedTaskId: null,
         selectedTaskId: null,
-        onSubmitCreateInSection: async () => {
-          if (secFail) return false;
-          mount.replaceChildren(renderSectionList(groupBy, withSections));
-          return true;
-        },
         onRefresh: () => {},
         onDraftChange: () => {},
         onSubmitCreate: () => {},
       });
 
     mount.replaceChildren(renderSectionList("section", true));
+    mount.querySelector<HTMLButtonElement>(`[data-section-quick-open="${SEC_1}"]`)!.click();
     const secQuick = mount.querySelector<HTMLInputElement>(
       `[data-section-quick-add="${SEC_1}"]`,
     );
@@ -1855,18 +1844,19 @@ describe("Stage 4.5 PR 31: renderTaskListView & renderBoardView", () => {
       ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await new Promise((r) => setTimeout(r, 15));
     mount.replaceChildren(renderSectionList("section", true));
-    expect(
-      mount.querySelector<HTMLInputElement>(`[data-section-quick-add="${SEC_1}"]`)?.value,
-    ).toBe("Keep section draft");
-
+    const failed = mount.querySelector<HTMLElement>("[data-section-submission]")!;
+    expect(failed.textContent).toContain("Keep section draft");
+    const nextInput = mount.querySelector<HTMLInputElement>(`[data-section-quick-add="${SEC_1}"]`)!;
+    nextInput.value = "Next draft";
+    nextInput.dispatchEvent(new Event("input", { bubbles: true }));
     secFail = false;
-    mount
-      .querySelector<HTMLFormElement>(`[data-section-quick-add-form="${SEC_1}"]`)
-      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    failed.querySelector("button")!.click();
     await new Promise((r) => setTimeout(r, 15));
-    expect(
-      mount.querySelector<HTMLInputElement>(`[data-section-quick-add="${SEC_1}"]`)?.value,
-    ).toBe("");
+    expect(mount.querySelector("[data-section-submission]")).toBeNull();
+    expect(nextInput.value).toBe("Next draft");
+    const creates = requests.filter((req) => req.method === "POST" && req.url.endsWith("/tasks"));
+    expect(creates).toHaveLength(2);
+    expect(creates[1]!.body).toEqual(creates[0]!.body);
 
     // Collapsing status "none" or unsectioned group does NOT hide tasks when header is hidden
     const unsectionedTask = makeTask({

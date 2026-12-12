@@ -234,6 +234,7 @@ test("Stage 2 Initial Release Journey: Web create -> concurrent MCP start_task -
 
   // --- Step 1: Admin creates REL-1 through the real Web UI ---
   await adminPage.locator(`[data-project-id="${devProject.id}"]`).click();
+  await adminPage.click('[data-list-add]');
   await adminPage.locator("[data-create-task-form]").waitFor();
   await adminPage.fill("#prood-new-task-title", "Ship Stage 2 Initial Release");
   await adminPage.click("[data-create-task-submit]");
@@ -366,7 +367,7 @@ test("Stage 2 Initial Release Journey: Web create -> concurrent MCP start_task -
   await statusDrilldown.click();
 
   // 3d. URL-filtered List view matches exact expected IDs ([releaseTaskId]).
-  await adminPage.locator("[data-task-filter-bar]").waitFor();
+  await adminPage.locator("[data-list-toolbar]").waitFor();
   await expect
     .poll(() => new URL(adminPage.url()).searchParams.get("status"))
     .toBe(customStartStatusId);

@@ -122,9 +122,10 @@ test("create custom field in Settings, edit value in Task Pane, filter & persist
   expect(fieldId).toMatch(/^cfd_/);
 
   await adminPage.click('[data-nav-view="list"]');
-  await adminPage.locator('[data-task-filter-bar]').waitFor();
+  await adminPage.locator('[data-list-toolbar]').waitFor();
 
-  await adminPage.getByText("Alpha Custom Task", { exact: true }).click();
+  await adminPage.locator("[data-task-row]", { hasText: "Alpha Custom Task" }).locator("[data-list-open-task]").click();
+  await adminPage.locator("[data-pane-group=fields] > summary").click();
   await adminPage.locator("[data-task-pane-custom-fields]").waitFor();
 
   const cfInput = adminPage.locator(`[data-task-cf-input="${fieldId}"]`);
@@ -140,9 +141,12 @@ test("create custom field in Settings, edit value in Task Pane, filter & persist
     adminPage.locator(`[data-task-cf-badge="${fieldId}"]`).first(),
   ).toContainText("Priority Tier: P0");
 
+  await adminPage.click('[data-list-tool="filter"]');
+  await adminPage.click("[data-filter-add]");
+  await adminPage.click('[data-filter-choice="cf"]');
   await adminPage.selectOption("[data-filter-cf-field]", fieldId!);
   await adminPage.fill("[data-filter-cf-value]", "P0");
-  await adminPage.click("[data-filter-cf-apply]");
+  await adminPage.click('[data-list-apply]');
 
   await expect(adminPage.locator("[data-task-row]")).toHaveCount(1);
   await expect(adminPage.locator("[data-task-row]").first()).toContainText(
@@ -150,6 +154,7 @@ test("create custom field in Settings, edit value in Task Pane, filter & persist
   );
 
   await adminPage.reload();
+  await adminPage.click('[data-list-tool="filter"]');
   await adminPage.locator("[data-filter-chips]").waitFor();
   await expect(adminPage.locator("[data-task-row]")).toHaveCount(1);
   await expect(adminPage.locator("[data-task-row]").first()).toContainText(

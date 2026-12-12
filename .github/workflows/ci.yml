@@ -32,6 +32,22 @@ jobs:
       - run: pnpm test:unit
       - run: pnpm measure:shell
 
+  distribution:
+    name: runtime image (SQLite, PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:ts
+      - run: docker build -t prood:ci .
+      - run: node --experimental-strip-types scripts/smoke-runtime.mjs prood:ci
+
   sqlite:
     name: sqlite (file persistence & FK)
     runs-on: ubuntu-latest

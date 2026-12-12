@@ -13,6 +13,22 @@ Prood ships two officially verified production topologies (both tested in CI and
 | **Single-Host SQLite** | `deploy/sqlite/docker-compose.yml` | Local SQLite WAL file (`/data/prood.sqlite`) | Embedded in server (`PROOD_EMBEDDED_WORKER=true`) | Backup pre-rotated `epoch` + `restore finalize` |
 | **Multi-Process PostgreSQL** | `deploy/postgres/docker-compose.yml` | PostgreSQL **16** or **18** | Separate `pnpm worker` replica(s) (`PROOD_EMBEDDED_WORKER=false`) | `MAX(txid) >= pg_snapshot_xmax(pg_current_snapshot())` (`PROOD_PG_TXID_GUARD_MODE=refuse`) + `restore finalize` |
 
+### Building and checking the runtime image
+
+Docker compiles the entire workspace, then installs the server and worker dependency graph into a fresh directory offline using the same frozen lockfile. Commit changes to `.pnpmfile.cjs` and the lockfile together. The hook keeps Better Auth's optional Vitest peer out of production. Browser libraries bundled by esbuild belong in the feature's development dependencies when no server code imports them.
+
+The image build checks for broken links, unexpected build tools and missing entry-point imports. To inventory an image and run the integration checks from a checkout with Node 22, pnpm and Docker, use the following commands.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build:ts
+docker build -t prood:local .
+docker run --rm -i --network none prood:local node --input-type=module - /app --inventory < scripts/check-runtime.mjs
+node --experimental-strip-types scripts/smoke-runtime.mjs prood:local
+```
+
+The inventory counts logical bytes of regular files in `/app` and distinct installed package name/version pairs. It excludes symlinks and does not count libraries embedded in browser bundles as installed packages. The smoke test creates disposable SQLite and PostgreSQL 16 environments, tests authentication, OAuth, MCP, both worker modes and encrypted backup, then removes the test containers and their volumes.
+
 ### First-Time Bootstrap (Zero Manual DB Edits)
 
 After bringing up the server (`PROOD_SIGNUP_MODE=invite_only` default):

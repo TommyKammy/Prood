@@ -383,6 +383,11 @@ export class TaskPaneApprovalsSection {
       nodes.push(this.renderApprovalForm());
     }
     hostEl.replaceChildren(...nodes.filter((node): node is Node => node !== null));
+    const pending = this.approvals.some((item) => item.status === "pending");
+    if (this.approvalError || (pending && !hostEl.hasAttribute("data-needs-action"))) {
+      hostEl.closest("details")?.setAttribute("open", "");
+    }
+    hostEl.toggleAttribute("data-needs-action", pending);
   }
 
   private async submitApprovalRequest(): Promise<void> {

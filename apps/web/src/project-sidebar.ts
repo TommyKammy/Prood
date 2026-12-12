@@ -18,6 +18,16 @@ import {
   type NewProjectFormOptions,
 } from "./project-form.js";
 import type { ShellView } from "./shell-views.js";
+import { createNavIcon } from "./nav-icons.js";
+
+function userInitials(name: string | undefined, email: string | undefined): string {
+  const source = (name || email || "?").trim();
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0]![0] ?? ""}${parts[1]![0] ?? ""}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
 
 export const SIDEBAR_WORKBENCH_VIEWS: readonly ShellView[] = [
   "home",
@@ -48,13 +58,19 @@ export interface ProjectSidebarOptions {
   workspaceDevEnabled: boolean;
   sidebarWidth?: number;
   sidebarCollapsed?: boolean;
+  workspaceSelect?: HTMLElement | null;
+  workspaceName?: string;
+  hasMultipleWorkspaces?: boolean;
+  activeProjectListNav?: boolean;
   themeToggle?: HTMLElement | null;
   localeToggle?: HTMLElement | null;
+  unreadInboxCount?: number | null;
   activeView?: ShellView;
   userDisplayName?: string;
   userEmail?: string;
   signingOut?: boolean;
   onSelectView?: (view: ShellView) => void;
+  onOpenSearch?: () => void;
   onOpenInvite?: () => void;
   onSignOut?: () => void;
   onToggleNewProject: () => void;
@@ -99,26 +115,61 @@ export function renderProjectSidebar(
   const collapsed = opts.sidebarCollapsed === true;
   let width = clampSidebarWidth(opts.sidebarWidth ?? 240);
 
-  const toggle = el("button", {
-    type: "button",
-    cls: "prood-btn-secondary prood-btn-compact prood-sidebar-toggle",
-    attrs: {
-      "data-sidebar-toggle": true,
-      "aria-expanded": String(!collapsed),
-      "aria-controls": "prood-sidebar-body",
-      "aria-label": collapsed ? t("sidebar.expand") : t("sidebar.collapse"),
-      title: collapsed ? t("sidebar.expand") : t("sidebar.collapse"),
+  const toggleIcon = createNavIcon(
+    collapsed ? "panel-left-open" : "panel-left-close",
+  );
+  const toggle = el(
+    "button",
+    {
+      type: "button",
+      cls: "prood-btn-secondary prood-btn-compact prood-sidebar-toggle",
+      attrs: {
+        "data-sidebar-toggle": true,
+        "aria-expanded": String(!collapsed),
+        "aria-controls": "prood-sidebar-body",
+        "aria-label": collapsed ? t("sidebar.expand") : t("sidebar.collapse"),
+        title: collapsed ? t("sidebar.expand") : t("sidebar.collapse"),
+      },
+      on: { click: () => opts.onToggleSidebar?.() },
     },
-    text: collapsed ? "»" : "«",
-    on: { click: () => opts.onToggleSidebar?.() },
-  });
+    toggleIcon ?? (collapsed ? "»" : "«"),
+  );
 
   const body = el("div", {
     id: "prood-sidebar-body",
     cls: "prood-sidebar-body",
   });
 
+  if (opts.onOpenSearch && !collapsed) {
+    body.appendChild(
+      el(
+        "button",
+        {
+          type: "button",
+          cls: "prood-sidebar-search-btn",
+          attrs: {
+            "data-open-search": true,
+            "data-sidebar-search": true,
+            "aria-label": t("nav.search"),
+          },
+          on: { click: () => opts.onOpenSearch?.() },
+        },
+        el(
+          "span",
+          { cls: "prood-sidebar-search-left" },
+          createNavIcon("search", 14),
+          t("nav.search"),
+        ),
+        el("kbd", { cls: "prood-kbd", text: t("nav.searchShortcut") }),
+      ),
+    );
+  }
+
   if (opts.onSelectView) {
+    const unreadCount =
+      typeof opts.unreadInboxCount === "number" && opts.unreadInboxCount > 0
+        ? opts.unreadInboxCount
+        : null;
     body.appendChild(
       el(
         "nav",
@@ -129,51 +180,33 @@ export function renderProjectSidebar(
             "aria-label": t("sidebar.workspaceNav"),
           },
         },
-        el("span", {
-          cls: "prood-sidebar-section-label",
-          text: t("sidebar.workspaceNav"),
-        }),
         ...SIDEBAR_WORKBENCH_VIEWS.map((view) => {
           const isActive = opts.activeView === view;
-          return el("button", {
-            type: "button",
-            cls: isActive
-              ? "prood-sidebar-nav-btn is-active"
-              : "prood-sidebar-nav-btn",
-            attrs: {
-              "data-nav-view": view,
-              ...(isActive ? { "aria-current": "page" } : {}),
+          return el(
+            "button",
+            {
+              type: "button",
+              cls: isActive
+                ? "prood-sidebar-nav-btn is-active"
+                : "prood-sidebar-nav-btn",
+              attrs: {
+                "data-nav-view": view,
+                ...(isActive ? { "aria-current": "page" } : {}),
+              },
+              on: { click: () => opts.onSelectView?.(view) },
             },
-            text: t(`nav.${view}`),
-            on: { click: () => opts.onSelectView?.(view) },
-          });
+            createNavIcon(view as Parameters<typeof createNavIcon>[0]),
+            el("span", { cls: "prood-sidebar-nav-label", text: t(`nav.${view}`) }),
+            view === "inbox" && unreadCount !== null
+              ? el("span", {
+                  cls: "prood-sidebar-count-badge",
+                  attrs: { "data-sidebar-inbox-count": unreadCount },
+                  text: String(unreadCount),
+                })
+              : null,
+          );
         }),
       ),
-    );
-  }
-
-  if (opts.newProjectOpen && opts.role && opts.role !== "viewer") {
-    body.appendChild(
-      renderNewProjectForm({
-        i18n: opts.i18n,
-        name: opts.newProjectName,
-        visibility: opts.newProjectVisibility,
-        enableDev: opts.newProjectEnableDev,
-        prefix: opts.newProjectPrefix,
-        creating: opts.creatingProject,
-        error: opts.newProjectError,
-        pendingDevRetry: opts.pendingDevRetry,
-        showDevOptions: opts.workspaceDevEnabled || opts.pendingDevRetry,
-        projectTemplates: opts.projectTemplates,
-        selectedTemplateId: opts.selectedProjectTemplateId,
-        onTemplateChange: opts.onProjectTemplateChange,
-        onNameChange: opts.onNameChange,
-        onVisibilityChange: opts.onVisibilityChange,
-        onDevToggle: opts.onDevToggle,
-        onPrefixChange: opts.onPrefixChange,
-        onSubmit: opts.onNewProjectSubmit,
-        onCancel: opts.onCancelNewProject,
-      }),
     );
   }
 
@@ -283,6 +316,58 @@ export function renderProjectSidebar(
     );
   }
 
+  const projectsSection = el(
+    "div",
+    { cls: "prood-sidebar-subsection prood-sidebar-projects-section" },
+    el(
+      "div",
+      { cls: "prood-sidebar-section-head" },
+      el("h2", { cls: "prood-section-heading", text: t("nav.projects") }),
+      opts.role && opts.role !== "viewer" && !collapsed
+        ? el(
+            "button",
+            {
+              type: "button",
+              cls: "prood-sidebar-add-btn",
+              attrs: {
+                "data-toggle-new-project": true,
+                "aria-expanded": String(opts.newProjectOpen),
+                title: t("action.newProject"),
+              },
+              on: { click: opts.onToggleNewProject },
+            },
+            createNavIcon("plus", 13),
+            t("action.newProject"),
+          )
+        : null,
+    ),
+  );
+
+  if (opts.newProjectOpen && opts.role && opts.role !== "viewer") {
+    projectsSection.appendChild(
+      renderNewProjectForm({
+        i18n: opts.i18n,
+        name: opts.newProjectName,
+        visibility: opts.newProjectVisibility,
+        enableDev: opts.newProjectEnableDev,
+        prefix: opts.newProjectPrefix,
+        creating: opts.creatingProject,
+        error: opts.newProjectError,
+        pendingDevRetry: opts.pendingDevRetry,
+        showDevOptions: opts.workspaceDevEnabled || opts.pendingDevRetry,
+        projectTemplates: opts.projectTemplates,
+        selectedTemplateId: opts.selectedProjectTemplateId,
+        onTemplateChange: opts.onProjectTemplateChange,
+        onNameChange: opts.onNameChange,
+        onVisibilityChange: opts.onVisibilityChange,
+        onDevToggle: opts.onDevToggle,
+        onPrefixChange: opts.onPrefixChange,
+        onSubmit: opts.onNewProjectSubmit,
+        onCancel: opts.onCancelNewProject,
+      }),
+    );
+  }
+
   const favoriteProjectIds = new Set(
     (opts.favorites ?? [])
       .filter((f) => f.targetType === "project")
@@ -290,11 +375,11 @@ export function renderProjectSidebar(
   );
 
   if (opts.projects.length === 0) {
-    body.appendChild(
+    projectsSection.appendChild(
       el("p", { cls: "prood-count", text: t("project.empty") }),
     );
   } else {
-    body.appendChild(
+    projectsSection.appendChild(
       el(
         "ul",
         { cls: "prood-project-list" },
@@ -313,6 +398,9 @@ export function renderProjectSidebar(
                   : "prood-project-btn",
                 attrs: {
                   "data-project-id": proj.id,
+                  ...(isSelected && opts.activeProjectListNav
+                    ? { "data-nav-view": "list" }
+                    : {}),
                   ...(isSelected ? { "aria-current": "true" } : {}),
                 },
                 on: { click: () => opts.onSelectProject(proj.id) },
@@ -387,6 +475,8 @@ export function renderProjectSidebar(
     );
   }
 
+  body.appendChild(projectsSection);
+
   if (opts.onToggleArchivedProjects) {
     const showArchived = opts.showArchivedProjects === true;
     const archivedList = opts.archivedProjects ?? [];
@@ -396,7 +486,7 @@ export function renderProjectSidebar(
         { cls: "prood-sidebar-subsection" },
         el("button", {
           type: "button",
-          cls: "prood-btn-secondary prood-btn-compact",
+          cls: "prood-sidebar-link-btn",
           attrs: {
             "data-toggle-archived-projects": true,
             "aria-expanded": String(showArchived),
@@ -458,14 +548,23 @@ export function renderProjectSidebar(
     );
   }
 
+  const hasAccountBlock = Boolean(
+    opts.userDisplayName || opts.userEmail || opts.onSignOut,
+  );
+  const inlineAccountTheme = !collapsed && hasAccountBlock ? (opts.themeToggle ?? null) : null;
+  const utilityRowItems: HTMLElement[] = [];
+  if (!collapsed && opts.themeToggle && !hasAccountBlock) {
+    utilityRowItems.push(opts.themeToggle);
+  }
+  if (!collapsed && opts.localeToggle) {
+    utilityRowItems.push(opts.localeToggle);
+  }
+
   const hasFooterControls = Boolean(
-    opts.themeToggle ||
-      opts.localeToggle ||
+    utilityRowItems.length > 0 ||
       opts.onSelectView ||
       (opts.role === "admin" && opts.onOpenInvite) ||
-      opts.onSignOut ||
-      opts.userDisplayName ||
-      opts.userEmail,
+      hasAccountBlock,
   );
   const footer = hasFooterControls
     ? el(
@@ -476,74 +575,159 @@ export function renderProjectSidebar(
         },
         opts.onSelectView
           ? el(
-              "div",
+              "nav",
               {
-                cls: "prood-sidebar-utility-row",
+                cls: "prood-sidebar-utility-nav",
                 attrs: { "aria-label": t("sidebar.utilities") },
               },
               ...SIDEBAR_UTILITY_VIEWS.map((view) => {
                 const isActive = opts.activeView === view;
-                return el("button", {
-                  type: "button",
-                  cls: isActive
-                    ? "prood-btn-secondary prood-btn-compact is-active"
-                    : "prood-btn-secondary prood-btn-compact",
-                  attrs: {
-                    "data-nav-view": view,
-                    ...(isActive ? { "aria-current": "page" } : {}),
+                return el(
+                  "button",
+                  {
+                    type: "button",
+                    cls: isActive
+                      ? "prood-sidebar-nav-btn is-active"
+                      : "prood-sidebar-nav-btn",
+                    attrs: {
+                      "data-nav-view": view,
+                      ...(isActive ? { "aria-current": "page" } : {}),
+                    },
+                    on: { click: () => opts.onSelectView?.(view) },
                   },
-                  text: t(`nav.${view}`),
-                  on: { click: () => opts.onSelectView?.(view) },
-                });
+                  createNavIcon(view as Parameters<typeof createNavIcon>[0]),
+                  t(`nav.${view}`),
+                );
               }),
               opts.role === "admin" && opts.onOpenInvite
-                ? el("button", {
-                    type: "button",
-                    cls: "prood-btn-secondary prood-btn-compact",
-                    attrs: { "data-open-invite-modal": true },
-                    text: t("sidebar.inviteMember"),
-                    on: { click: () => opts.onOpenInvite?.() },
-                  })
+                ? el(
+                    "button",
+                    {
+                      type: "button",
+                      cls: "prood-sidebar-nav-btn",
+                      attrs: { "data-open-invite-modal": true },
+                      on: { click: () => opts.onOpenInvite?.() },
+                    },
+                    createNavIcon("invite"),
+                    t("sidebar.inviteMember"),
+                  )
                 : null,
             )
           : null,
-        opts.themeToggle || opts.localeToggle
-          ? el(
-              "div",
-              { cls: "prood-sidebar-utility-row" },
-              opts.themeToggle ?? null,
-              opts.localeToggle ?? null,
-            )
+        utilityRowItems.length > 0
+          ? el("div", { cls: "prood-sidebar-utility-row" }, ...utilityRowItems)
           : null,
-        opts.userDisplayName || opts.userEmail || opts.onSignOut
+        hasAccountBlock
           ? el(
               "div",
               { cls: "prood-sidebar-account" },
-              opts.userDisplayName
-                ? el("strong", { text: opts.userDisplayName })
-                : null,
-              opts.userEmail
-                ? el("span", {
-                    cls: "prood-sidebar-account-email",
-                    text: opts.userEmail,
-                  })
+              opts.userDisplayName || opts.userEmail || inlineAccountTheme
+                ? el(
+                    "div",
+                    { cls: "prood-sidebar-account-head" },
+                    opts.userDisplayName || opts.userEmail
+                      ? el("span", {
+                          cls: "prood-avatar-circle",
+                          attrs: { "aria-hidden": "true" },
+                          text: userInitials(opts.userDisplayName, opts.userEmail),
+                        })
+                      : null,
+                    el(
+                      "div",
+                      { cls: "prood-sidebar-account-meta" },
+                      opts.userDisplayName
+                        ? el("strong", {
+                            cls: "prood-sidebar-account-name",
+                            text: opts.userDisplayName,
+                          })
+                        : null,
+                      opts.userEmail
+                        ? el("span", {
+                            cls: "prood-sidebar-account-email",
+                            text: opts.userEmail,
+                          })
+                        : null,
+                    ),
+                    inlineAccountTheme,
+                  )
                 : null,
               opts.onSignOut
-                ? el("button", {
-                    type: "button",
-                    cls: "prood-btn-secondary prood-btn-compact prood-btn-full",
-                    disabled: opts.signingOut,
-                    attrs: { "data-sidebar-signout": true },
-                    text: opts.signingOut
+                ? el(
+                    "button",
+                    {
+                      type: "button",
+                      cls: "prood-btn-secondary prood-btn-compact prood-btn-full",
+                      disabled: opts.signingOut,
+                      attrs: { "data-sidebar-signout": true },
+                      on: { click: () => opts.onSignOut?.() },
+                    },
+                    createNavIcon("signout", 14),
+                    opts.signingOut
                       ? t("auth.signingOut")
                       : t("auth.signOutButton"),
-                    on: { click: () => opts.onSignOut?.() },
-                  })
+                  )
                 : null,
             )
           : null,
       )
     : null;
+
+  const collapsedRail =
+    collapsed && (opts.onOpenSearch || opts.themeToggle)
+      ? el(
+          "div",
+          { cls: "prood-sidebar-collapsed-rail" },
+          opts.onOpenSearch
+            ? el(
+                "button",
+                {
+                  type: "button",
+                  cls: "prood-btn-secondary prood-btn-compact prood-sidebar-rail-btn",
+                  attrs: {
+                    "data-open-search": true,
+                    "data-sidebar-search": true,
+                    "aria-label": t("nav.search"),
+                    title: `${t("nav.search")} (${t("nav.searchShortcut")})`,
+                  },
+                  on: { click: () => opts.onOpenSearch?.() },
+                },
+                createNavIcon("search", 15),
+              )
+            : null,
+          opts.themeToggle
+            ? el(
+                "div",
+                { cls: "prood-sidebar-collapsed-bottom" },
+                opts.themeToggle,
+              )
+            : null,
+        )
+      : null;
+
+  const wsHeading = opts.workspaceSelect
+    ? el(
+        "div",
+        {
+          cls: opts.hasMultipleWorkspaces
+            ? "prood-sidebar-ws-heading is-multi"
+            : "prood-sidebar-ws-heading",
+        },
+        el("span", {
+          cls: "prood-ws-monogram",
+          attrs: { "aria-hidden": "true" },
+          text: (opts.workspaceName || t("app.name"))
+            .trim()
+            .slice(0, 1)
+            .toUpperCase(),
+        }),
+        el(
+          "div",
+          { cls: "prood-ws-select-wrap" },
+          opts.workspaceSelect,
+          opts.hasMultipleWorkspaces ? createNavIcon("chevron-down", 13) : null,
+        ),
+      )
+    : el("span", { cls: "prood-brand prood-sidebar-brand", text: t("app.name") });
 
   const aside = el(
     "aside",
@@ -558,17 +742,10 @@ export function renderProjectSidebar(
     el(
       "div",
       { cls: "prood-sidebar-head" },
-      el("h2", { cls: "prood-section-heading", text: t("nav.projects") }),
-      opts.role && opts.role !== "viewer" && !collapsed
-        ? el("button", {
-            cls: "prood-btn-secondary prood-btn-compact",
-            attrs: { "data-toggle-new-project": true },
-            text: t("action.newProject"),
-            on: { click: opts.onToggleNewProject },
-          })
-        : null,
+      wsHeading,
       toggle,
     ),
+    collapsedRail,
     body,
     footer,
   );

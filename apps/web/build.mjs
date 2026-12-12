@@ -309,6 +309,8 @@ writeFileSync(
 );
 copyFileSync(shellCssPath, resolve(distDir, "shell.css"));
 
+copyFileSync(resolve(__dirname, "public/favicon.ico"), resolve(distDir, "favicon.ico"));
+
 const publicHtml = readFileSync(resolve(__dirname, "public/index.html"), "utf8");
 const hashedHtml = publicHtml
   .replaceAll('href="/shell.css"', `href="${shellCssUrl}"`)

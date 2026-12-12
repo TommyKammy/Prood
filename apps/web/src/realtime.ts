@@ -344,6 +344,8 @@ export interface ShellRealtimeBridgeHost {
   getTasks(): readonly TaskDto[];
   setTasks(tasks: TaskDto[], highlightedTaskId?: TaskPublicId | null, liveNotice?: string): void;
   pushPendingEvent(event: RealtimeChangeEventDto): void;
+  /** True when an initial snapshot is already waiting for this cursor. */
+  consumeInitialReady?(workspaceId: WorkspaceId): boolean;
   reloadWorkspace(workspaceId: WorkspaceId): void;
   reloadProject(projectId: ProjectId): void;
   refreshSession(): void;
@@ -509,7 +511,7 @@ export function createShellRealtimeController(
   return createRealtimeController({
     onReady: (ev, initial) => {
       if (initial && host.getActiveWorkspaceId() === ev.workspaceId) {
-        host.reloadWorkspace(ev.workspaceId);
+        if (!host.consumeInitialReady?.(ev.workspaceId)) host.reloadWorkspace(ev.workspaceId);
         dispatchWorkbenchRefresh();
         dispatchDashboardRefresh();
         dispatchTimelineRefresh();

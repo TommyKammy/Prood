@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prood ｜ リストの比較案</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#202129;background:#f6f7f9;font:14px/1.5 system-ui,"Hiragino Sans",sans-serif}
+button{cursor:pointer;font:inherit;color:inherit;background:transparent;border:0}
+button:focus-visible{outline:2px solid #4f46e5;outline-offset:2px}
+header,nav,.tools,.project,.bar,.line,.group,.foot,.switch,.tabs,.props div,.name{display:flex;align-items:center}
+header{gap:18px;flex-wrap:wrap;padding:14px 24px;background:#fff;border-bottom:1px solid #e3e5e9}
+header b{font-size:15px} header small{color:#606672;margin-left:auto}
+.switch{padding:3px;gap:2px;background:#edeff3;border-radius:8px;font-size:13px}
+.switch button{padding:6px 14px;border-radius:6px}
+button[aria-pressed=true]{background:#21232a;color:white}
+main{max-width:1300px;margin:24px auto;padding:0 18px}
+.hint{font-size:13px;color:#545b6b;margin:0 0 12px}
+.sheet{background:white;border:1px solid #dedfe4;border-radius:12px;padding:14px 24px 26px;min-height:615px;position:relative;overflow:hidden}
+nav{border-bottom:1px solid #e5e7ec;justify-content:space-between;padding-bottom:10px}
+.tabs{gap:20px;font-weight:550;color:#505562;white-space:nowrap;overflow:hidden;font-size:13px}
+.tabs b{background:#eeeff3;color:#191a21;padding:5px 10px;border-radius:6px}
+.project{gap:8px;margin:20px 0 12px}
+.project b{font-size:20px;letter-spacing:-.04em}
+.project small,.group small{color:#515769;font-size:11px;font-weight:500}
+.project span{margin-left:auto;color:#6a707c;font-size:12px}
+.tools{justify-content:space-between;position:relative;margin-bottom:12px;font-size:13px}
+.add, .old nav small,.old .props span,.old .foot span,.old .bar span,.old .save span,.old .pane .top span{border:1px solid #e1e3e8;border-radius:6px;padding:5px 9px}
+.commands{display:flex;gap:18px;color:#474c56;align-items:center}
+.commands button{padding:5px}
+.commands button:hover,.name:hover,.foot:hover,.row:hover{background:#f5f6f8}
+.filter{display:none;position:absolute;z-index:4;top:38px;right:0;background:white;box-shadow:0 8px 30px #2223311f;border-radius:9px;border:1px solid #dedfe4;padding:16px;max-width:100%}
+[data-scene=filter] .filter{display:block}
+.filter span{display:inline-block;border:1px solid #dedfe4;border-radius:6px;padding:5px 9px;margin:4px 3px 4px 0}
+.filter p{margin:10px 0 0}
+.grid{--cols:minmax(285px,1fr) 13% 11% 14% 14% 12%;font-size:14px}
+.row{display:grid;grid-template-columns:var(--cols);align-items:center;height:36px;border-bottom:1px solid #eceef2}
+.row>span,.row>button{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:0}
+.row>span{font-size:13px;color:#545968}
+.row.head{font-size:12px;color:#646978;border-top:1px solid #e7e9ee}
+.row.head>span{font-size:12px;color:inherit}
+.head span:first-child,.foot{padding-left:60px}
+.group{height:48px;font-size:15px;font-weight:650;border-bottom:1px solid #e9ebf0;gap:9px}
+.group button{padding:6px 1px;font-weight:650}
+.group i,.row i{opacity:0;font-style:normal;font-size:13px;color:#545867}
+.group:hover i,.row:hover i,.row:focus-within i{opacity:1}
+.name{padding:0;text-align:left;gap:8px;height:30px;margin-right:12px}
+.name .lead{width:52px;flex:none;text-align:right;color:#5c6473;font-size:16px}
+.name:disabled{cursor:default}
+.name strong{font-weight:450;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.name i{margin-left:auto}
+.child .name{padding-left:24px}
+.foot{height:36px;font-size:13px;color:#6c717f}
+.last{padding:14px 3px;color:#606577}
+.bar,.pane,.extra,.save,.id,.oldOnly,.newOnly{display:none}
+body:not(.old) .newOnly{display:inline}
+body:not(.old) .child.newOnly{display:flex}
+.is-folded .child,.is-folded .child.newOnly{display:none!important}
+[data-scene=multi] .pick{background:#eef0ff}
+[data-scene=multi] .bar{display:flex;position:absolute;bottom:16px;left:50%;transform:translateX(-50%);gap:18px;color:#fff;background:#252732;border-radius:24px;padding:12px 22px;font-size:13px;white-space:nowrap;z-index:3;box-shadow:0 3px 12px #18192225}
+[data-scene=pane] .pane{display:block;position:absolute;inset:0 0 0 auto;width:min(420px,100%);border-left:1px solid #e2e4ea;background:white;padding:18px 22px;overflow:auto;box-shadow:-4px 0 18px #18192208;z-index:5}
+.top{display:flex;align-items:center;gap:10px;font-size:13px;flex-wrap:wrap}
+.top button{font-size:19px;margin-left:auto}
+.pane h2{font-size:20px;margin:22px 0}
+.pane h3{font-size:14px;margin:22px 0 10px}
+.props div{height:40px;gap:14px}
+.props label{width:90px;color:#676e7d;font-size:13px}
+.pane p{font-size:13px;color:#626878}
+body:not(.old)[data-scene=pane] .list{margin-right:420px}
+body:not(.old)[data-scene=pane] .row{grid-template-columns:minmax(0,1fr) 116px}
+body:not(.old)[data-scene=pane] .row>span:not(:first-child,:nth-child(5)),[data-scene=pane] .commands span{display:none}
+[data-scene=pane] .parent{background:#eef0ff}
+.old .list,.old .grid{border:1px solid #dee1e7;border-radius:10px;overflow:hidden}
+.old .list{margin-top:16px;padding:19px 22px}
+.old .project{margin-top:0}
+.old .project small,.old .group small,.old .name small{padding:3px 7px;background:#eff1f4;border-radius:16px}
+.old .grid{font-size:13px;--cols:minmax(250px,1fr) 11% 8% 14% 13% 19%}
+.old .head,.old .group{background:#f3f4f6;font-size:13px}
+.old .group{height:42px;padding-left:28px}
+.old .row:not(.head){height:40px}
+.old .name .lead{width:88px}
+.old .name i{margin-left:0}
+.old .foot,.old .head span:first-child{padding-left:96px}
+.old .foot.last{padding-left:0}
+.old .bar{background:white;color:#252733;border:1px solid #e1e3e8;border-radius:9px;gap:10px;width:90%;padding:8px 14px;overflow:auto}
+.old .bar span{background:white}
+.old .save,.old .extra,.old .id{display:block}
+.old .oldOnly{display:inline}
+.old .description.oldOnly{display:block}
+.old .extra{display:grid;grid-template-columns:1fr 1fr}
+.old .id{font-size:12px;color:#585e68}
+.old .pane h2{margin:6px 0;font-size:17px}
+.old .props{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.old .props div{display:grid;height:auto;gap:4px}
+.old .save{background:#f4f5f7;padding:13px;margin:10px 0}
+.old .save span{background:white}
+.old .pane .description{min-height:60px;border:1px solid #dedfe4;border-radius:6px;padding:8px}
+.old .child .lead{padding-right:0}
+.old .child .name{padding-left:0}
+.old .child strong{padding-left:22px}
+.old .row:hover .oldOnly{opacity:1}
+body:not(.old) .oldOnly { display:none }
+body:not(.old)[data-scene=multi] .sheet { padding-bottom:72px }
+.old .pane h3.oldOnly {display:block;margin:15px 0 2px}
+@media(max-width:1000px){
+.grid,.old .grid{--cols:minmax(0,1fr) 18% 20%}
+.row>span:not(:first-child,:nth-child(2),:nth-child(5)),.commands span,nav small,.project small{display:none}
+[data-scene=pane] .list{margin-right:0!important}
+.old .list{padding:12px}
+}
+@media(max-width:680px){
+main{margin:14px auto;padding:0 8px}.sheet{padding:10px}.switch button{padding:5px 8px}.grid,.old .grid{--cols:minmax(0,1fr) 24%}.row>span:nth-child(2),.project span{display:none}.row>span{font-size:11px}
+.sheet .bar{max-width:95%;overflow:auto;gap:10px}
+}
+</style>
+<header>
+<b>Prood　リスト比較</b>
+<div class="switch" aria-label="デザイン"><button data-mode="old" aria-pressed="false">現行</button><button data-mode="new" aria-pressed="true">改善案</button></div>
+<div class="switch" aria-label="状態"><button data-view="list" aria-pressed="true">一覧</button><button data-view="multi" aria-pressed="false">複数選択</button><button data-view="filter" aria-pressed="false">フィルター</button><button data-view="pane" aria-pressed="false">詳細</button></div>
+<small>比較用の模式図　架空のデータを使用</small>
+</header>
+<main>
+<p class="hint" aria-live="polite"></p>
+<div class="sheet">
+<nav><div class="tabs"><b>☰　一覧</b> ボード　 タイムライン　 カレンダー　 ダッシュボード　 ノート</div><small>ビューを追加</small></nav>
+<section class="list">
+<div class="project"><b>製品サイトの公開</b><small>一般</small><small>ワークスペース</small><span>6 件のタスク</span></div>
+<div class="tools"><span class="add">＋ タスクを追加　⌄</span><div class="commands"><button id="filter">≡ フィルター</button><span>↑↓ ソート　　グループ　　オプション</span>⌕</div>
+<div class="filter"><b>フィルター</b><p><span>自分</span><span>期限切れ</span><span>今日</span><span>未完了</span></p>
+<div class="extra"><span>すべてのステータス　⌄</span><span>すべてのセクション　⌄</span><span>すべての担当者　⌄</span><span>すべての作成者　⌄</span><span>すべての期限　⌄</span><span>すべての種別　⌄</span><span>すべて　⌄</span>☑ サブタスクを含める</div>
+<p><span class="oldOnly">リセット　　　適用</span><b class="newOnly">＋ 条件を追加</b></p></div></div>
+<div class="grid">
+<div class="row head"><span>タイトル</span><span>ステータス</span><span>担当者</span><span>開始日</span><span>期限日</span><span>進捗</span></div>
+<div id="tasks"></div>
+</div>
+<div class="foot last"><span>＋ セクションを追加</span></div>
+</section>
+<div class="bar"><b id="count">3 件選択中</b><span class="oldOnly">すべて選択</span><span>✓ 完了</span><span class="oldOnly">未完了に戻す</span><span>セクション</span><span class="oldOnly">ステータスを変更</span><span>担当者</span><span class="oldOnly">削除</span><span class="newOnly">…</span> ×</div>
+<aside class="pane"><div class="top"><span>◯ 完了にする</span><small class="id">tsk_…18　 IDをコピー　 バージョン 3</small><span>↑</span><span>↓</span><span>⤢</span><span>…</span><button id="close" aria-label="詳細を閉じる">×</button></div>
+<h3 class="oldOnly">タイトル</h3><h2>トップページの構成を決める</h2>
+<div class="extra"><h3>説明</h3></div><div class="description oldOnly"> </div>
+<div class="save"><span>破棄</span> <span>保存</span></div>
+<div class="props"><div><label>担当者</label><span>田中</span></div><div><label>期限日</label><span>12月17日</span></div><div><label>開始日</label><span>12月14日</span></div><div><label>ステータス</label><span>進行中</span></div><div><label>セクション</label><span>制作</span></div><div><label>サイクル</label><span>未割り当て</span></div></div>
+<h3 class="newOnly" style="margin-right:16px">説明</h3><p class="newOnly">説明を追加</p>
+<h3>サブタスク</h3><p>◯　見出しの文言を整える</p><p class="description">＋ サブタスクを追加</p>
+</aside>
+</div>
+</main>
+<script>
+const $=s=>document.querySelector(s), body=document.body;
+const tasks=['トップページの構成を決める','見出しの文言を整える','写真の候補を絞る','原稿を確認する','公開前の確認を依頼する','公開日を共有する'];
+tasks.forEach((task,i)=>{
+ if(i===0||i===4) $('#tasks').insertAdjacentHTML('beforeend','<div class="group">⌄ '+(i?'公開':'制作')+' <small class="oldOnly">'+(i?2:4)+' 件のタスク</small><i> ＋　…</i></div>');
+ const row=document.createElement('div');
+ row.className='row '+(i<3?'pick ':'')+(i===0?'parent':i===1?'child':'');
+ row.innerHTML='<button class="name"><span class="lead">'+(i===0?'⌄　':'')+'○</span><strong>'+task+'</strong>'+(i===0?'<small>1</small>':'')+'<i>↗　＋</i></button><span>· '+(i<2?'進行中':'未着手')+' <i class="oldOnly">✎</i></span><span>'+(i%2?'佐藤':'田中')+'</span><span>12月'+(14+i)+'日 <i class="oldOnly">✎</i></span><span>12月'+(17+i)+'日</span><span>'+(i<2?'50%':'0%')+' <i class="oldOnly">✎　↑ ↓ …</i></span>';
+ if(i===0){row.querySelector('button').onclick=()=>{body.classList.toggle('is-folded');$('#count').textContent=body.classList.contains('is-folded')?'2 件選択中':'3 件選択中';row.querySelector('.lead').textContent=body.classList.contains('is-folded')?'›　○':'⌄　○';}}
+ else row.querySelector('button').disabled=true;
+ $('#tasks').append(row);
+ if(i===1) $('#tasks').insertAdjacentHTML('beforeend','<div class="child foot newOnly" style="padding-left:84px">サブタスクを追加</div>');
+ if(i===3||i===5) $('#tasks').insertAdjacentHTML('beforeend','<div class="foot">タスクを追加</div>');
+});
+const hints={list:['外枠・リスト・表の3層。行にポインターを置くと各列の操作が現れます。','外枠を1層に。内側を同じ白い面にそろえ、見出しとタスクに強弱をつけます。'],multi:['一括操作を横に並べると、次の追加行が隠れます。','選択件数と頻用操作だけを中央に。削除と低頻度の操作は「…」にまとめます。'],filter:['開くと全ての条件が並びます。','よく使う条件と「条件を追加」を先に表示。'],pane:['右側をペインが覆い、期限日を比較しにくくなります。','一覧は名前と期限日を残して縮小。詳細は閲覧を優先し、編集時だけ入力枠を表示。']};
+function show(scene){
+ body.dataset.scene=scene;
+ if(scene==='multi') {body.classList.remove('is-folded');$('#count').textContent='3 件選択中';$('.parent .lead').textContent='⌄　○'}
+ document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.view===scene));
+ $('.hint').textContent=hints[scene][body.classList.contains('old')?0:1];
+}
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{
+ body.classList.toggle('old',b.dataset.mode==='old');
+ document.querySelectorAll('[data-mode]').forEach(c=>c.setAttribute('aria-pressed',c===b));show(body.dataset.scene);
+});
+document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>show(b.dataset.view));
+$('#filter').onclick=()=>show(body.dataset.scene==='filter'?'list':'filter');
+$('#close').onclick=()=>show('list');
+document.onkeydown=e=>{if(e.key==='Escape')show('list')};
+show('list');
+</script>
+</html>

@@ -1,4 +1,4 @@
-import { el, fieldGroup } from "../dom.js";
+import { el } from "../dom.js";
 import type { I18nInstance } from "../i18n/messages.js";
 import type { TaskFilterState } from "../api.js";
 import { loadProjectMembersCached, peekProjectMembersCached } from "../task-api.js";
@@ -52,7 +52,92 @@ function localizeDueBucketValue(raw: string, t: I18nInstance["t"]): string {
     .join(", ");
 }
 
-/** Renders the shared List & Board task filter bar. */
+function filterField(
+  labelFor: string,
+  labelText: string,
+  control: HTMLElement,
+): HTMLElement {
+  return el(
+    "span",
+    { cls: "prood-filter-item" },
+    el("label", { cls: "prood-sr-only", attrs: { for: labelFor }, text: labelText }),
+    control,
+  );
+}
+
+/** Renders a Billables-style quick-filter pill strip for one-click List filtering. */
+export function renderQuickFilterPills(
+  opts: Pick<
+    TaskListViewOptions,
+    "i18n" | "filters" | "onFiltersChange"
+  >,
+): HTMLElement {
+  const { t } = opts.i18n;
+  const current: TaskFilterState = opts.filters ?? {
+    status: "",
+    section: "",
+    assignee: "",
+    createdBy: "",
+    dueBucket: "",
+    taskKind: "",
+    completion: "all",
+    includeSubtasks: true,
+    asOfDate: "",
+    cf: [],
+  };
+
+  const emitPatch = (patch: Partial<TaskFilterState>) => {
+    opts.onFiltersChange?.({ ...current, ...patch });
+  };
+
+  const isMe = current.assignee === "me";
+  const isOverdue = current.dueBucket === "overdue";
+  const isToday = current.dueBucket === "today";
+  const isIncomplete = current.completion === "incomplete";
+
+  const pill = (
+    key: string,
+    label: string,
+    active: boolean,
+    onClick: () => void,
+  ) =>
+    el("button", {
+      type: "button",
+      cls: active ? "prood-quick-filter-pill is-active" : "prood-quick-filter-pill",
+      attrs: {
+        "data-quick-filter": key,
+        "aria-pressed": String(active),
+      },
+      text: label,
+      on: { click: onClick },
+    });
+
+  return el(
+    "div",
+    {
+      cls: "prood-quick-filters",
+      attrs: {
+        "data-task-quick-filters": true,
+        role: "group",
+        "aria-label": t("aria.taskFilters"),
+      },
+    },
+    pill("me", t("filter.assigneeMe"), isMe, () =>
+      emitPatch({ assignee: isMe ? "" : "me" }),
+    ),
+    pill("overdue", t("filter.due.overdue"), isOverdue, () =>
+      emitPatch({ dueBucket: isOverdue ? "" : "overdue" }),
+    ),
+    pill("today", t("filter.due.today"), isToday, () =>
+      emitPatch({ dueBucket: isToday ? "" : "today" }),
+    ),
+    pill("incomplete", t("filter.completionIncomplete"), isIncomplete, () =>
+      emitPatch({ completion: isIncomplete ? "all" : "incomplete" }),
+    ),
+  );
+}
+
+/** The List stages individual conditions. Other views apply their controls immediately. */
 export function renderFilterBar(
   opts: Pick<
     TaskListViewOptions,
@@ -64,6 +149,8 @@ export function renderFilterBar(
     | "onFiltersChange"
     | "onResetFilters"
   >,
+  mode: "instant" | "submit" = "instant",
+  draft: Map<string, string[]> = new Map(),
 ): HTMLElement {
   const { project, i18n, filters } = opts;
   const { t } = i18n;
@@ -84,7 +171,9 @@ export function renderFilterBar(
     cf: [],
   };
   let sectionSelect: HTMLSelectElement | null = null;
+  let customFilters = current.cf;
   const emit = () => {
+    const author = mode === "submit" && !draft.has("createdBy") ? current.createdBy : createdBySelect.value;
     opts.onFiltersChange?.({
       status: status.value,
       ...(sectionSelect
@@ -92,14 +181,16 @@ export function renderFilterBar(
         : current.section
           ? { section: current.section }
           : {}),
-      assignee: assignee.value,
-      ...(createdBySelect.value ? { createdBy: createdBySelect.value } : {}),
+      assignee: mode === "submit" && !draft.has("assignee") ? current.assignee : assignee.value,
+      ...(author ? { createdBy: author } : {}),
       dueBucket: dueBucket.value,
-      taskKind: taskKind.value,
+      taskKind: mode === "submit" && !draft.has("taskKind") ? current.taskKind : taskKind.value,
       completion: completion.value as TaskFilterState["completion"],
       includeSubtasks: includeSubtasks.checked,
       asOfDate: current.asOfDate,
-      ...(current.cf && current.cf.length > 0 ? { cf: current.cf } : {}),
+      ...(current.triage ? { triage: current.triage } : {}),
+      ...(current.cycle ? { cycle: current.cycle } : {}),
+      ...(customFilters?.length ? { cf: customFilters } : {}),
     });
   };
 
@@ -149,7 +240,7 @@ export function renderFilterBar(
     extraStatusOption,
   );
 
-  if (sections.length > 0 || (current.section ?? "") !== "") {
+  if (mode === "submit" || sections.length > 0 || (current.section ?? "") !== "") {
     const knownSectionIds = new Set<string>(sections.map((s) => s.id));
     const currentSection = current.section ?? "";
     const extraSection =
@@ -195,7 +286,7 @@ export function renderFilterBar(
       }),
       extraSection,
     );
-    sectionSelect.addEventListener("change", emit);
+    if (mode === "instant") sectionSelect.addEventListener("change", emit);
   }
 
   const assignee = el("select", {
@@ -208,35 +299,19 @@ export function renderFilterBar(
     cls: "prood-select",
     attrs: { "data-task-filter": "createdBy" },
   });
-  const currentCreatedBy = current.createdBy ?? "";
-  const cached = peekProjectMembersCached(project.id);
-  appendAssigneeOptions(
-    assignee,
-    cached?.members ?? [],
-    current.assignee,
-    t,
-  );
-  appendCreatedByOptions(
-    createdBySelect,
-    cached?.members ?? [],
-    currentCreatedBy,
-    t,
-  );
-  if (!cached?.fresh) {
-    void loadProjectMembersCached(project.id).then((members) => {
-      if (typeof document === "undefined") return;
-      if (assignee.isConnected) {
-        appendAssigneeOptions(assignee, members, assignee.value, t);
-      }
-      if (createdBySelect.isConnected) {
-        appendCreatedByOptions(
-          createdBySelect,
-          members,
-          createdBySelect.value,
-          t,
-        );
-      }
-    });
+  function populatePeople(select: HTMLSelectElement, value: string) {
+    const cached = peekProjectMembersCached(project.id);
+    const populate = select === assignee ? appendAssigneeOptions : appendCreatedByOptions;
+    populate(select, cached?.members ?? [], value, t);
+    if (!cached?.fresh) {
+      void loadProjectMembersCached(project.id).then(members => {
+        if (select.isConnected) populate(select, members, select.value, t);
+      });
+    }
+  }
+  if (mode === "instant") {
+    populatePeople(assignee, current.assignee);
+    populatePeople(createdBySelect, current.createdBy ?? "");
   }
   const knownDueBuckets = new Set<string>(DUE_BUCKET_VALUES);
   const extraDueBucketOption =
@@ -330,9 +405,10 @@ export function renderFilterBar(
     completion,
     includeSubtasks,
   ]) {
-    control.addEventListener("change", emit);
+    if (mode === "instant") control.addEventListener("change", emit);
   }
   const cfFilterControls: HTMLElement[] = [];
+  let readCustomFilter: (() => void) | undefined;
   if (customFieldDefs.length > 0) {
     const cfFieldSelect = el(
       "select",
@@ -356,53 +432,56 @@ export function renderFilterBar(
         placeholder: t("filter.customFieldValuePlaceholder"),
       },
     });
-    const cfApplyBtn = el("button", {
-      type: "button",
+    readCustomFilter = () => {
+      const fieldId = cfFieldSelect.value;
+      const def = customFieldDefs.find((d) => d.id === fieldId);
+      const rawVal =
+        def?.fieldType === "text"
+          ? cfValueInput.value
+          : cfValueInput.value.trim();
+      if (!fieldId || rawVal.length === 0) return;
+      let resolvedTokenVal = rawVal;
+      if (
+        def &&
+        (def.fieldType === "single_select" ||
+          def.fieldType === "multi_select") &&
+        rawVal !== "__empty__"
+      ) {
+        const byLabel = def.options.find(
+          (o) =>
+            o.label.toLocaleLowerCase("en-US") ===
+            rawVal.toLocaleLowerCase("en-US"),
+        );
+        if (byLabel) resolvedTokenVal = byLabel.id;
+      }
+      const token = `${fieldId}:${resolvedTokenVal}`;
+      const prevCf = (customFilters ?? []).filter(
+        (entry) => !entry.startsWith(`${fieldId}:`),
+      );
+      customFilters = [...prevCf, token];
+    };
+    cfFilterControls.push(
+      filterField("prood-filter-cf-field", t("filter.customField"), cfFieldSelect),
+      cfValueInput,
+    );
+    if (mode === "instant") cfFilterControls.push(el("button", {
       cls: "prood-btn-secondary prood-btn-compact",
       attrs: { "data-filter-cf-apply": true },
       text: t("filter.customFieldApply"),
-      on: {
-        click: () => {
-          const fieldId = cfFieldSelect.value;
-          const def = customFieldDefs.find((d) => d.id === fieldId);
-          const rawVal =
-            def?.fieldType === "text"
-              ? cfValueInput.value
-              : cfValueInput.value.trim();
-          if (!fieldId || rawVal.length === 0) return;
-          let resolvedTokenVal = rawVal;
-          if (
-            def &&
-            (def.fieldType === "single_select" ||
-              def.fieldType === "multi_select") &&
-            rawVal !== "__empty__"
-          ) {
-            const byLabel = def.options.find(
-              (o) =>
-                o.label.toLocaleLowerCase("en-US") ===
-                rawVal.toLocaleLowerCase("en-US"),
-            );
-            if (byLabel) resolvedTokenVal = byLabel.id;
-          }
-          const token = `${fieldId}:${resolvedTokenVal}`;
-          const prevCf = (current.cf ?? []).filter(
-            (entry) => !entry.startsWith(`${fieldId}:`),
-          );
-          opts.onFiltersChange?.({
-            ...current,
-            cf: [...prevCf, token],
-          });
-        },
-      },
-    });
-    cfFilterControls.push(
-      fieldGroup("prood-filter-cf-field", t("filter.customField"), cfFieldSelect),
-      cfValueInput,
-      cfApplyBtn,
-    );
+      on: { click: () => {
+        readCustomFilter?.();
+        if (customFilters !== current.cf) emit();
+      } },
+    }));
   }
 
-  return el(
+  const reset = el("button", {
+    cls: "prood-btn-secondary prood-btn-compact",
+    attrs: { "data-task-filter-reset": true },
+    text: t("filter.reset"),
+    on: { click: () => opts.onResetFilters?.() },
+  });
+  const form = el(
     "form",
     {
       cls: "prood-task-filters",
@@ -410,32 +489,108 @@ export function renderFilterBar(
         "data-task-filter-bar": true,
         "aria-label": t("aria.taskFilters"),
       },
-      on: { submit: (event) => event.preventDefault() },
+      on: { submit: (event) => {
+        event.preventDefault();
+        if (mode === "submit") {
+          readCustomFilter?.();
+          emit();
+        }
+      } },
     },
-    fieldGroup("prood-filter-status", t("filter.status"), status),
-    sectionSelect
-      ? fieldGroup("prood-filter-section", t("filter.section"), sectionSelect)
-      : null,
-    fieldGroup("prood-filter-assignee", t("filter.assignee"), assignee),
-    fieldGroup("prood-filter-created-by", t("filter.createdBy"), createdBySelect),
-    fieldGroup("prood-filter-due", t("filter.dueBucket"), dueBucket),
-    fieldGroup("prood-filter-task-kind", t("filter.taskKind"), taskKind),
-    fieldGroup("prood-filter-completion", t("filter.completion"), completion),
-    ...cfFilterControls,
-    el(
-      "label",
-      { cls: "prood-checkbox-row" },
-      includeSubtasks,
-      el("span", { text: t("filter.includeSubtasks") }),
-    ),
-    el("button", {
-      type: "button",
-      cls: "prood-btn-secondary prood-btn-compact",
-      attrs: { "data-task-filter-reset": true },
-      text: t("filter.reset"),
-      on: { click: () => opts.onResetFilters?.() },
-    }),
   );
+  const fields: Array<[string, string, HTMLSelectElement]> = [
+    ["status", t("filter.status"), status],
+    ...(sectionSelect ? [["section", t("filter.section"), sectionSelect] as [string, string, HTMLSelectElement]] : []),
+    ["assignee", t("filter.assignee"), assignee],
+    ["createdBy", t("filter.createdBy"), createdBySelect],
+    ["dueBucket", t("filter.dueBucket"), dueBucket],
+    ["taskKind", t("filter.taskKind"), taskKind],
+    ["completion", t("filter.completion"), completion],
+  ];
+  const subtaskCheck = el("label", { cls: "prood-checkbox-row prood-filter-check" },
+    includeSubtasks, el("span", { text: t("filter.includeSubtasks") }));
+  if (mode === "instant") {
+    form.append(...fields.map(([, label, select]) => filterField(select.id, label, select)),
+      ...cfFilterControls, subtaskCheck, reset);
+    return form;
+  }
+
+  // List only. Keep the quick filters independent of the draft submitted by Apply.
+  const rows = el("div", { cls: "prood-filter-rows" });
+  const choices = el("div", {
+    cls: "prood-filter-choices",
+    attrs: { hidden: true, role: "group", "aria-label": t("filter.add"), "data-filter-choices": true },
+  });
+  const apply = el("button", {
+    type: "submit", cls: "prood-btn-primary prood-btn-compact",
+    attrs: { hidden: true, "data-list-apply": true }, text: t("list.tools.apply"),
+  });
+  const add = el("button", {
+    cls: "prood-list-tool", text: "+ " + t("filter.add"),
+    attrs: { "data-filter-add": true, "aria-expanded": "false", "aria-label": t("filter.add") },
+    on: { click: () => {
+      choices.hidden = !choices.hidden;
+      add.setAttribute("aria-expanded", String(!choices.hidden));
+      if (!choices.hidden) choices.querySelector<HTMLButtonElement>("button:not([hidden])")?.focus();
+    } },
+  });
+
+  const editors = new Map<string, () => void>();
+  function choice(key: string, label: string, ...nodes: HTMLElement[]) {
+    const option = el("button", {
+      cls: "prood-popover-item", text: label, attrs: { "data-filter-choice": key },
+      on: { click: () => show(true) },
+    });
+    function show(focus = false) {
+      choices.hidden = true;
+      add.setAttribute("aria-expanded", "false");
+      option.hidden = true;
+      add.hidden = !choices.querySelector("button:not([hidden])");
+      const row = el("div", { cls: "prood-filter-row", attrs: { "data-filter-row": key } }, ...nodes);
+      const controls = Array.from(row.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select"));
+      const read = () => controls.map(c => c === includeSubtasks ? String(includeSubtasks.checked) : c.value);
+      function restore(values: string[]) {
+        controls.forEach((control, index) => {
+          const value = values[index] ?? "";
+          if (control === includeSubtasks) includeSubtasks.checked = value === "true";
+          else control.value = value;
+        });
+      }
+      if (key === "assignee") populatePeople(assignee, draft.get(key)?.[0] ?? current.assignee);
+      if (key === "createdBy") populatePeople(createdBySelect, draft.get(key)?.[0] ?? current.createdBy ?? "");
+      const original = read();
+      const saved = draft.get(key);
+      if (saved) restore(saved);
+      draft.set(key, read());
+      row.addEventListener("input", () => draft.set(key, read()));
+      row.addEventListener("change", () => draft.set(key, read()));
+      row.append(el("button", {
+        cls: "prood-icon-btn", text: "×", attrs: { "aria-label": t("action.cancel") + " " + label },
+        on: { click: () => {
+          restore(original);
+          draft.delete(key);
+          row.remove();
+          option.hidden = add.hidden = false;
+          apply.hidden = !rows.childElementCount;
+          add.focus();
+        } },
+      }));
+      rows.append(row);
+      apply.hidden = false;
+      if (focus) controls[0]?.focus();
+    }
+    editors.set(key, show);
+    choices.append(option);
+  }
+  for (const [key, label, select] of fields) {
+    choice(key, label, el("label", { attrs: { for: select.id }, text: label }), select);
+  }
+  choice("includeSubtasks", t("filter.includeSubtasks"), subtaskCheck);
+  if (cfFilterControls.length) choice("cf", t("filter.customField"), ...cfFilterControls);
+  for (const key of draft.keys()) editors.get(key)?.();
+  reset.className = "prood-list-tool";
+  form.append(rows, el("div", { cls: "prood-filter-actions" }, add, reset, apply), choices);
+  return form;
 }
 
 /** Renders active filter summary chips with localized labels and one-click clear actions. */
@@ -533,6 +688,21 @@ export function renderActiveFilterChips(
       key: "completion",
       label: `${t("filter.completion")}: ${completionLabel}`,
       clear: () => opts.onFiltersChange?.({ ...filters, completion: "all" }),
+    });
+  }
+  // These filters can also be inherited from a saved view or a deep link.
+  if (filters.cycle) {
+    chips.push({
+      key: "cycle",
+      label: `${t("devFlow.tab.cycles")}: ${filters.cycle}`,
+      clear: () => opts.onFiltersChange?.({ ...filters, cycle: "" }),
+    });
+  }
+  if (filters.triage) {
+    chips.push({
+      key: "triage",
+      label: `${t("devFlow.tab.triage")}: ${filters.triage}`,
+      clear: () => opts.onFiltersChange?.({ ...filters, triage: "" }),
     });
   }
   if (!filters.includeSubtasks) {

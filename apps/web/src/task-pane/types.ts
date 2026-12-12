@@ -11,6 +11,7 @@ import type { I18nInstance, MessageKey } from "../i18n/messages.js";
 export interface TaskTimelineHandle {
   readonly element: HTMLElement;
   refresh(): void;
+  setCommentsOnly(value: boolean): void;
   setReadonly(readonly: boolean): void;
   setTheme(theme: "light" | "dark"): void;
   setLocale(locale: "en" | "ja"): void;
@@ -39,6 +40,8 @@ export interface TaskPaneOptions {
   projects: ProjectDto[];
   getProjects?: () => ProjectDto[];
   getTasks?: () => readonly TaskDto[];
+  getAdjacentTask?: (direction: number) => TaskPublicId | undefined;
+  initiallyExpanded?: boolean;
   getSections?: (projectId: ProjectId) => readonly ProjectSectionDto[];
   loadSections?: (
     projectId: ProjectId,

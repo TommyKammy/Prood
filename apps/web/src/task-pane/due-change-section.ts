@@ -710,6 +710,14 @@ export class TaskPaneDueChangeSection {
     }
 
     hostEl.replaceChildren(...nodes.filter((node): node is Node => node !== null));
+    // Reveal actionable requests on arrival but respect a collapse during polling.
+    const needsAction = needsDueChangeSectionPoll(this.dueChangeRequests, this.changeSetApprovals) ||
+      latest?.decisionReason === "returned" ||
+      this.changeSetApprovals.some((item) => item.decisionReason === "returned");
+    if (this.dueChangeError || (needsAction && !hostEl.hasAttribute("data-needs-action"))) {
+      hostEl.closest("details")?.setAttribute("open", "");
+    }
+    hostEl.toggleAttribute("data-needs-action", needsAction);
     const openDialog = hostEl.querySelector<HTMLDialogElement>(
       "dialog[data-due-change-withdraw-dialog]",
     );

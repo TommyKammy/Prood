@@ -8,7 +8,7 @@ import type {
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
 
 export type WorkbenchViewMode = "home" | "my-tasks" | "inbox" | "trash";
-export type WorkbenchNavigateTarget = "inbox";
+export type WorkbenchNavigateTarget = "inbox" | "my-tasks";
 
 export interface WorkbenchViewOptions {
   mode: WorkbenchViewMode;

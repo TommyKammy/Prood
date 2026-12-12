@@ -70,7 +70,12 @@ export class TaskPaneAttachmentsSection {
       el(
         "div",
         { cls: "prood-attachment-upload" },
-        fileInput,
+        el(
+          "label",
+          { cls: "prood-pane-file", attrs: { title: t("taskPane.uploadAttachment") } },
+          fileInput,
+          el("span", { text: "＋ " + t("taskPane.attach") }),
+        ),
         this.uploadingAttachment
           ? el("span", {
               cls: "prood-count",

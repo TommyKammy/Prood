@@ -36,25 +36,40 @@ export class WorkspaceRealtimeBridge {
   private realtimeLoadPromise: Promise<void> | null = null;
   private pendingRtEvents: RealtimeChangeEventDto[] | null = null;
   private activeSessionKey: string | null = null;
+  private initialReady: { workspaceId: WorkspaceId; promise: Promise<void>; finish(): void } | null = null;
 
   constructor(callbacks: WorkspaceRealtimeBridgeCallbacks) {
     this.callbacks = callbacks;
   }
 
-  sync(wsId: WorkspaceId | null, userId?: string | null): void {
+  // If the cursor arrives promptly, start the first snapshot after it. Slow
+  // or unavailable streams must not block the UI. A late ready still reloads.
+  private waitForCursor(workspaceId: WorkspaceId): void {
+    let release!: () => void;
+    const promise = new Promise<void>((resolve) => { release = resolve; });
+    const finish = () => {
+      clearTimeout(timer);
+      this.initialReady = null;
+      release();
+    };
+    const timer = setTimeout(finish, 80);
+    this.initialReady = { workspaceId, promise, finish };
+  }
+
+  sync(wsId: WorkspaceId | null, userId?: string | null, beforeSnapshot = false): Promise<void> | undefined {
     if (!wsId) {
-      this.activeSessionKey = null;
-      this.realtime?.close();
+      this.close();
       return;
     }
     const nextKey = `${userId ?? ""}:${wsId}`;
-    if (this.activeSessionKey !== null && this.activeSessionKey !== nextKey) {
-      this.realtime?.close();
+    if (this.activeSessionKey !== nextKey) {
+      if (this.activeSessionKey !== null) this.close();
+      if (beforeSnapshot && typeof EventSource === "function") this.waitForCursor(wsId);
     }
     this.activeSessionKey = nextKey;
     if (this.realtime) {
       this.realtime.connect(wsId);
-      return;
+      return this.initialReady?.promise;
     }
     if (!this.realtimeLoadPromise && typeof EventSource === "function") {
       this.realtimeLoadPromise = import("../realtime.js")
@@ -67,6 +82,11 @@ export class WorkspaceRealtimeBridge {
             setTasks: this.callbacks.setTasks,
             pushPendingEvent: (event) => {
               this.pendingRtEvents?.push(event);
+            },
+            consumeInitialReady: (id) => {
+              if (this.initialReady?.workspaceId !== id) return false;
+              this.initialReady.finish();
+              return true;
             },
             reloadWorkspace: this.callbacks.reloadWorkspace,
             reloadProject: this.callbacks.reloadProject,
@@ -84,9 +104,11 @@ export class WorkspaceRealtimeBridge {
           this.realtimeLoadPromise = null;
         });
     }
+    return this.initialReady?.promise;
   }
 
   close(): void {
+    this.initialReady?.finish();
     this.activeSessionKey = null;
     this.realtime?.close();
   }

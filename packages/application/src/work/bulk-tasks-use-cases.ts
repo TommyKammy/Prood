@@ -11,6 +11,8 @@ import {
   canonicalizeIdempotencyPayload,
   isBulkTaskAction,
   isValidEntityId,
+  isValidTaskDateRange,
+  shiftScheduleDates,
   MAX_BULK_TASK_IDS,
   normalizeIdempotencyKey,
   type AuditActorContext,
@@ -58,6 +60,7 @@ function allowedKeysForAction(action: BulkTaskAction): Set<string> {
   if (action === "setSection") keys.add("sectionId");
   else if (action === "setStatus") keys.add("statusId");
   else if (action === "setAssignee") keys.add("assigneeId");
+  else if (action === "shiftSchedule") keys.add("scheduleShift");
   return keys;
 }
 
@@ -73,6 +76,7 @@ function validateAndNormalizeBulkInput(
       assigneeId?: UserId | null;
       idempotencyKey: string | null;
       fingerprint: string;
+      scheduleShift?: NonNullable<BulkTaskEditRequest["scheduleShift"]>;
       projectIdPlaceholderNeeded?: never;
     }
   | { ok: false } {
@@ -153,6 +157,16 @@ function validateAndNormalizeBulkInput(
     assigneeId = input.assigneeId;
   }
 
+  if (action === "shiftSchedule") {
+    const shift = input.scheduleShift;
+    if (!isPlainObject(shift) || !Number.isSafeInteger(shift.days) || shift.days === 0 ||
+        Object.keys(shift).some(k => k !== "days" && k !== "expectedVersions") ||
+        !isPlainObject(shift.expectedVersions) || Object.keys(shift.expectedVersions).length !== taskIds.length ||
+        !taskIds.every(id => Number.isSafeInteger(shift.expectedVersions[id]) && shift.expectedVersions[id]! > 0)) {
+      return { ok: false };
+    }
+  }
+
   let idempotencyKey: string | null = null;
   if (input.idempotencyKey !== undefined) {
     if (typeof input.idempotencyKey !== "string") {
@@ -172,6 +186,7 @@ function validateAndNormalizeBulkInput(
     ...(action === "setStatus" ? { statusId } : {}),
     ...(action === "setAssignee" ? { assigneeId } : {}),
     idempotencyKey,
+    ...(action === "shiftSchedule" ? { scheduleShift: input.scheduleShift! } : {}),
     fingerprint: "",
   };
 }
@@ -458,7 +473,7 @@ export function createBulkTaskUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
 
-      const { action, taskIds, sectionId, statusId, assigneeId, idempotencyKey } =
+      const { action, taskIds, sectionId, statusId, assigneeId, scheduleShift, idempotencyKey } =
         validated;
       const auditAction =
         action === "delete" ? "task.bulk_delete" : "task.bulk_update";
@@ -469,6 +484,7 @@ export function createBulkTaskUseCases(
         ...(action === "setSection" ? { sectionId } : {}),
         ...(action === "setStatus" ? { statusId } : {}),
         ...(action === "setAssignee" ? { assigneeId } : {}),
+        ...(scheduleShift ? { scheduleShift } : {}),
       });
 
       const sortedTaskIds = [...taskIds].sort((a, b) =>
@@ -699,6 +715,13 @@ export function createBulkTaskUseCases(
                       });
                       return fail(404, "NOT_FOUND", "error.notFound");
                     }
+                    if (scheduleShift) {
+                      const access = await evaluateProjectAuthz(repos, actor, project, {
+                        resourceType: "task", resourceId: rec.id, resourceVersion: rec.version,
+                        action: "read", legacyAllowed: canReadProject(role),
+                      });
+                      if (!access.allowed) return fail(404, "NOT_FOUND", "error.notFound");
+                    }
                     orderedLive.push(rec);
                   }
                   const liveDtos = await buildBulkTaskDtosInTx(
@@ -916,6 +939,28 @@ export function createBulkTaskUseCases(
               return fail(404, "NOT_FOUND", "error.notFound");
             }
             const { lockedById, lockedTasks } = lockCheck;
+            const shiftedDates = new Map<TaskPublicId, ReturnType<typeof shiftScheduleDates>>();
+            if (scheduleShift) {
+              // Validate the entire selection under the task locks before the first write.
+              for (const task of lockedTasks) {
+                for (const permission of ["read", "write"] as const) {
+                  const access = await evaluateProjectAuthz(repos, actor, project, {
+                    resourceType: "task", resourceId: task.id, resourceVersion: task.version, action: permission,
+                    legacyAllowed: permission === "read" ? canReadProject(role) : canWriteProjectTasks(role),
+                  });
+                  if (!access.allowed) return permission === "read"
+                    ? fail(404, "NOT_FOUND", "error.notFound") : fail(403, "FORBIDDEN", "error.forbidden");
+                }
+                if (task.version !== scheduleShift.expectedVersions[task.id]) {
+                  return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+                }
+                const dates = shiftScheduleDates(task, scheduleShift.days);
+                if ((!dates.startOn && !dates.dueOn) || !isValidTaskDateRange(dates.startOn, dates.dueOn)) {
+                  return fail(400, "VALIDATION_ERROR", "error.invalidDateRange");
+                }
+                shiftedDates.set(task.id, dates);
+              }
+            }
 
             if (action === "setSection" && sectionId != null) {
               const section = await repos.sections.findById(sectionId);
@@ -1170,7 +1215,9 @@ export function createBulkTaskUseCases(
               for (const id of sortedTaskIds) {
                 const existing = lockedById.get(id)!;
                 let updateInput: Parameters<typeof repos.tasks.update>[1];
-                if (action === "complete") {
+                if (action === "shiftSchedule") {
+                  updateInput = { ...shiftedDates.get(existing.id)!, updatedAt: nowIso };
+                } else if (action === "complete") {
                   updateInput = {
                     completedAt: existing.completedAt ?? nowIso,
                     updatedAt: nowIso,
@@ -1293,7 +1340,7 @@ export function createBulkTaskUseCases(
               }
 
               const changes: Record<string, unknown> =
-                action === "setSection"
+                scheduleShift ? { days: scheduleShift.days } : action === "setSection"
                   ? { sectionId: sectionId ?? null }
                   : action === "setStatus"
                     ? { statusId: statusId ?? null }

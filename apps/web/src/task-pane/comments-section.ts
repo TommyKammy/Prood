@@ -39,6 +39,8 @@ export class TaskPaneCommentsSection {
   private composerMention: MentionPopoverController | null = null;
   private composerMentionHost: HTMLElement | null = null;
   private composerTextarea: HTMLTextAreaElement | null = null;
+  private commentsOnly = true;
+  private composerSize: ResizeObserver | null = null;
   private composerShadowObserver: MutationObserver | null = null;
   private editMention: MentionPopoverController | null = null;
 
@@ -48,6 +50,7 @@ export class TaskPaneCommentsSection {
     this.mentionLoadGeneration += 1;
     this.themeObserver?.disconnect();
     this.themeObserver = null;
+    this.composerSize?.disconnect();
     this.composerShadowObserver?.disconnect();
     this.composerShadowObserver = null;
     this.composerMention?.destroy();
@@ -193,6 +196,7 @@ export class TaskPaneCommentsSection {
           this.taskTimelineDraftPresent = hasDraft || frozen;
         },
       });
+      this.taskTimeline.setCommentsOnly(this.commentsOnly);
       this.ensureThemeObserver();
       this.attachSlot();
     } catch {
@@ -232,6 +236,43 @@ export class TaskPaneCommentsSection {
     } else if (this.host.getState() && !this.taskTimelineLoading) {
       void this.mount();
     }
+  }
+
+  renderSwitcher(): HTMLElement {
+    const group = el("div", {
+      cls: "prood-pane-discussion",
+      attrs: {
+        role: "group",
+        "aria-label": this.host.t("taskPane.timeline"),
+        "data-task-pane-timeline-section": true,
+      },
+    });
+    for (const comments of [true, false]) {
+      const button = el("button", {
+        text: this.host.t(comments ? "taskPane.comments" : "taskPane.allActivity"),
+        attrs: {
+          "data-discussion": comments ? "comments" : "activity",
+          "aria-pressed": String(this.commentsOnly === comments),
+        },
+        on: { click: () => {
+          if (this.commentsOnly === comments) return;
+          this.commentsOnly = comments;
+          for (const item of group.querySelectorAll("[data-discussion]")) {
+            item.setAttribute("aria-pressed", String(item === button));
+          }
+          this.taskTimeline?.setCommentsOnly(comments);
+        } },
+      });
+      group.append(button);
+    }
+    const refresh = this.host.t("workbench.refresh");
+    group.append(el("button", {
+      cls: "prood-discussion-refresh",
+      text: "↻",
+      attrs: { "aria-label": refresh, title: refresh },
+      on: { click: () => this.refresh() },
+    }));
+    return group;
   }
 
   attachSlot(): void {
@@ -337,6 +378,14 @@ export class TaskPaneCommentsSection {
       ) {
         this.composerMention?.destroy();
         this.composerTextarea = ta;
+        const composer = ta.closest("[part~=composer]");
+        if (composer && typeof ResizeObserver !== "undefined") {
+          this.composerSize?.disconnect();
+          this.composerSize = new ResizeObserver(() => {
+            this.host.element.style.setProperty("--prood-composer-height", composer.clientHeight + "px");
+          });
+          this.composerSize.observe(composer);
+        }
         this.composerMentionHost = mentionHost;
         this.composerMention = new MentionPopoverController({
           textarea: ta,
@@ -355,6 +404,7 @@ export class TaskPaneCommentsSection {
     };
     bindTextarea();
     if (shadow && !this.composerShadowObserver && typeof MutationObserver !== "undefined") {
+      applyDiscussionStyles(shadow);
       this.composerShadowObserver = new MutationObserver(() => bindTextarea());
       this.composerShadowObserver.observe(shadow, {
         childList: true,
@@ -635,4 +685,59 @@ export class TaskPaneCommentsSection {
     this.renderActionsHost();
     this.refresh();
   }
+}
+
+// TimelineKit owns the form, submission state and accessible labels. Scope
+// the compact layout to this shadow root and keep strict style-src intact.
+function applyDiscussionStyles(shadow: ShadowRoot): void {
+  if (typeof CSSStyleSheet === "undefined" || !CSSStyleSheet.prototype.replaceSync ||
+      !("adoptedStyleSheets" in shadow)) return;
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(`
+    .heading, .field-label, .field-hint, .composer-label, .composer-hint, .audience-hint {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    .refresh, :host([data-comments-only]) .header, .empty, .status:empty, .list:empty { display: none; }
+    .header { padding: .45rem 0 0; border: none; gap: 0; }
+    .header-top { justify-content: flex-end; }
+    .controls { align-items: center; gap: .5rem; }
+    .controls :is(button, select) { min-height: 1.8rem; font-size: .8rem; padding: .25rem .5rem; }
+    .entry.family-comment:not(.internal) { padding: .3rem 0; border: 0; }
+    .entry + .entry.family-comment { padding-top: .8rem; border-top: 1px solid var(--timeline-border); }
+    .entry .meta { gap: .4rem; }
+    .entry .audience { border: 0; padding: 0; color: var(--timeline-muted); }
+    .entry .time { font-size: .75rem; }
+    /* The task pane does not have a separate entry detail screen. */
+    .entry .details { display: none; }
+    .entry .content { font-size: .875rem; }
+    .entry [part=entry-action] { padding: .2rem .4rem; font-size: .78rem; border-color: transparent; }
+    .submission-notice { border: none; padding: 0; font-size: .78rem; }
+    .status { margin-top: .9rem; }
+    .composer-text::placeholder { color: var(--timeline-muted); }
+    .list { padding-block: .4rem; }
+    .group-heading { font-size: .78rem; font-weight: 500; }
+    .composer-form { padding: .5rem .7rem; gap: .25rem; }
+    .composer-form:focus-within { border-color: var(--timeline-accent); }
+    .composer-text {
+      field-sizing: content;
+      min-height: 1.8rem;
+      max-height: min(8rem, 20dvh);
+      padding: .2rem 0;
+      border: none;
+      resize: none;
+      font-size: .875rem;
+      background: transparent;
+    }
+    .composer-text:focus-visible { outline: none; }
+    .composer-form:not(:focus-within):has(.composer-text:placeholder-shown) :is(.composer-actions, .audience-static) {
+      display: none;
+    }
+    .composer-buttons button { min-height: 2rem; font-size: .82rem; padding: .3rem .8rem; }
+    .audience-static, .composer-count { font-size: .75rem; color: var(--timeline-muted); }
+  `);
+  shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, sheet];
 }

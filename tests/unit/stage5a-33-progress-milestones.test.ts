@@ -227,7 +227,7 @@ describe("Stage 5A PR 33 unit: taskKind, progress, filter, sort, routing, UI", (
     const onSubmitCreate = vi.fn();
     const onDraftChange = vi.fn();
     const onFiltersChange = vi.fn();
-    const listEl = renderTaskListView({
+    let listEl = renderTaskListView({
       project: prj,
       tasks: [milestone, regular],
       i18n: makeI18n("en"),
@@ -263,16 +263,19 @@ describe("Stage 5A PR 33 unit: taskKind, progress, filter, sort, routing, UI", (
     expect(
       listEl.querySelector(`[data-task-row="${regular.id}"] [data-task-progress="70"]`),
     ).not.toBeNull();
+    listEl.querySelector<HTMLButtonElement>('[data-list-tool="filter"]')!.click();
     expect(listEl.querySelector('[data-filter-chip="taskKind"]')).not.toBeNull();
 
     // Quick create preserves draftTaskKind across rerenders and notifies on change
-    const titleInput = listEl.querySelector<HTMLInputElement>("[data-task-title-input]")!;
-    const kindSelect = listEl.querySelector<HTMLSelectElement>("[data-create-task-kind]")!;
+    listEl.querySelector<HTMLButtonElement>("[data-list-add]")!.click();
+    listEl = doc.querySelector<HTMLElement>(".prood-list-panel")!;
+    const titleInput = doc.querySelector<HTMLInputElement>("[data-task-title-input]")!;
+    const kindSelect = doc.querySelector<HTMLSelectElement>("[data-create-task-kind]")!;
     expect(kindSelect.value).toBe("milestone");
     kindSelect.value = "task";
     kindSelect.dispatchEvent(new Event("change"));
     expect(onDraftChange).toHaveBeenCalledWith("", STS_TODO, "task");
-    const form = listEl.querySelector<HTMLFormElement>("[data-create-task-form]")!;
+    const form = doc.querySelector<HTMLFormElement>("[data-create-task-form]")!;
     titleInput.value = "GA Date";
     kindSelect.value = "milestone";
     kindSelect.dispatchEvent(new Event("change"));

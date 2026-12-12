@@ -114,7 +114,7 @@ test.describe("Stage 5C PR 47 Deferred UI Completion (Real Browser)", () => {
   });
 
   test("triggers @mention autocomplete in TimelineKit composer with IME guard and delivers notification", async () => {
-    await adminPage.locator(`[data-task-row="${adminTaskId}"] th[scope="row"]`).click();
+    await adminPage.locator(`[data-task-row="${adminTaskId}"] [data-list-open-task]`).click();
     await adminPage.locator("aside[data-task-pane]").waitFor();
 
     const timeline = adminPage.locator("aside[data-task-pane] timeline-kit");
@@ -199,10 +199,15 @@ test.describe("Stage 5C PR 47 Deferred UI Completion (Real Browser)", () => {
 
   test("filters by createdBy, reorders columns, toggles subGroupBy/showEmptyGroups, creates/edits tab icon, and enforces Viewer readonly", async () => {
     // 1. createdBy filter dropdown narrows visible tasks and clears via chip
+    await adminPage.click('[data-list-tool="filter"]');
+    await adminPage.click("[data-filter-add]");
+    await adminPage.click('[data-filter-choice="createdBy"]');
     const createdByFilter = adminPage.locator('[data-task-filter="createdBy"]');
     await createdByFilter.selectOption("me");
+    await adminPage.click('[data-list-apply]');
     await expect(adminPage.locator(`[data-task-row="${adminTaskId}"]`)).toBeVisible();
     await expect(adminPage.locator(`[data-task-row="${memberTaskId}"]`)).toHaveCount(0);
+    await adminPage.click('[data-list-tool="filter"]');
     await expect(adminPage.locator('[data-filter-chip="createdBy"]')).toBeVisible();
     await adminPage.locator('[data-filter-chip="createdBy"]').click();
     await expect(adminPage.locator(`[data-task-row="${memberTaskId}"]`)).toBeVisible();
@@ -220,6 +225,7 @@ test.describe("Stage 5C PR 47 Deferred UI Completion (Real Browser)", () => {
       reorderedColumnOrder.indexOf("startOn"),
     );
 
+    await adminPage.click('[data-list-tool="group"]');
     await adminPage.locator("[data-list-subgroup-by]").selectOption("status");
     await adminPage.locator("[data-list-show-empty-groups]").uncheck();
 
@@ -263,11 +269,16 @@ test.describe("Stage 5C PR 47 Deferred UI Completion (Real Browser)", () => {
     await adminPage.locator("[data-board-show-empty-groups]").uncheck();
 
     // Viewer stays strictly read-only across List, View Tabs, and Task Pane
+    const child = await createTask(server, adminJar, projectId, {
+      title: "Read-only child", parentTaskId: adminTaskId,
+    });
     await viewerPage.reload();
     await viewerPage.locator("[data-list-toolbar]").waitFor();
+    await expect(viewerPage.locator(`[data-task-row="${child.id}"]`)).toBeVisible();
+    await expect(viewerPage.locator("[data-subtask-footer], [data-inline-add-subtask]")).toHaveCount(0);
     await expect(viewerPage.locator("[data-inline-edit-start]")).toHaveCount(0);
     await expect(viewerPage.locator("[data-view-tab-actions]")).toHaveCount(0);
-    await viewerPage.locator(`[data-task-row="${adminTaskId}"] th[scope="row"]`).click();
+    await viewerPage.locator(`[data-task-row="${adminTaskId}"] [data-list-open-task]`).click();
     await viewerPage.locator("aside[data-task-pane]").waitFor();
     await expect(viewerPage.locator("[data-mention-popover]")).toHaveCount(0);
   });

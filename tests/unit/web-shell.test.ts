@@ -558,6 +558,7 @@ describe("@prood/web async race regressions", () => {
       "project A initial task rendered",
     );
 
+    doc.querySelector<HTMLButtonElement>("[data-list-add]")!.click();
     const titleInput = doc.querySelector<HTMLInputElement>("[data-task-title-input]")!;
     titleInput.value = "Late Alpha Task";
     titleInput.dispatchEvent(new win.Event("input") as unknown as Event);
@@ -571,6 +572,7 @@ describe("@prood/web async race regressions", () => {
       "switched to project B",
     );
 
+    doc.querySelector<HTMLButtonElement>("[data-list-add]")!.click();
     const bTitleInput = doc.querySelector<HTMLInputElement>("[data-task-title-input]")!;
     bTitleInput.value = "Draft in Beta";
     bTitleInput.dispatchEvent(new win.Event("input") as unknown as Event);
@@ -869,6 +871,7 @@ describe("@prood/web async race regressions", () => {
       "project A loaded",
     );
 
+    doc.querySelector<HTMLButtonElement>("[data-list-add]")!.click();
     const taskInput = doc.querySelector<HTMLInputElement>("[data-task-title-input]")!;
     taskInput.value = "Late Alpha Task";
     taskInput.dispatchEvent(new win.Event("input") as unknown as Event);
@@ -888,9 +891,10 @@ describe("@prood/web async race regressions", () => {
     await waitForCondition(
       () =>
         shell.getActiveProjectId() === projB &&
-        doc.querySelector("[data-create-task-submit]") !== null,
+        doc.querySelector("[data-list-add]") !== null,
       "created project B active",
     );
+    doc.querySelector<HTMLButtonElement>("[data-list-add]")!.click();
     expect(doc.querySelector<HTMLButtonElement>("[data-create-task-submit]")!.disabled).toBe(
       false,
     );
@@ -1455,7 +1459,7 @@ describe("@prood/web async race regressions", () => {
     );
   });
 
-  it("hides TaskPane immediately when restored from URL on Settings view (4747595354)", async () => {
+  it("defers URL TaskPane and task requests on Settings until returning to List (4747595354)", async () => {
     const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(1));
     const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(2));
     const projA = generateEntityId("prj", 1_795_000_000_000, new Uint8Array(10).fill(3));
@@ -1463,8 +1467,10 @@ describe("@prood/web async race regressions", () => {
     const projectA = makeProject(wksA, projA, statusTodo, "Project Alpha");
     const taskA = makeTask(wksA, projA, statusTodo, 61, "Restored Pane Task");
 
+    const taskRequests: string[] = [];
     const { doc } = await mountMockedShell(
       async (path) => {
+        if (path.includes("/tasks")) taskRequests.push(path);
         if (path === "/api/v1/me") {
           return jsonResponse({
             contractVersion: CONTRACT_VERSION,
@@ -1522,15 +1528,20 @@ describe("@prood/web async race regressions", () => {
     );
 
     await waitForCondition(
-      () => doc.querySelector("aside[data-task-pane]") !== null,
-      "restored task pane mounted",
+      () => doc.querySelector("[data-workspace-settings-form]") !== null,
+      "settings rendered",
     );
-    const pane = doc.querySelector<HTMLElement>("aside[data-task-pane]")!;
-    expect(pane.hidden).toBe(true);
+    await flushUiTicks(4);
+    expect(doc.querySelector("aside[data-task-pane]")).toBeNull();
+    expect(taskRequests).toEqual([]);
 
-    // Switching back to List reveals the restored pane
     doc.querySelector<HTMLButtonElement>('[data-nav-view="list"]')!.click();
-    expect(pane.hidden).toBe(false);
+    await waitForCondition(
+      () => doc.querySelector("[data-task-pane-public-id]")?.textContent === taskA.id,
+      "the task selected in the URL opens on List",
+    );
+    expect(doc.querySelector<HTMLElement>("aside[data-task-pane]")!.hidden).toBe(false);
+    expect(taskRequests).toContain(`/api/v1/projects/${projA}/tasks`);
   });
 
   it("preserves dirty TaskPane drafts when switching projects or workspaces (4747667248)", async () => {
@@ -1942,10 +1953,11 @@ describe("@prood/web async race regressions", () => {
     });
 
     await waitForCondition(
-      () => doc.querySelector("[data-task-title-input]") !== null,
+      () => doc.querySelector("[data-list-add]") !== null,
       "task creation form rendered",
     );
 
+    doc.querySelector<HTMLButtonElement>("[data-list-add]")!.click();
     const input1 = doc.querySelector<HTMLInputElement>("[data-task-title-input]")!;
     input1.value = "First task";
     input1.dispatchEvent(new win.Event("input") as unknown as Event);
@@ -2245,7 +2257,7 @@ describe("@prood/web async race regressions", () => {
     // Return to List, then re-enter Settings with a deferred background reload
     doc.querySelector<HTMLButtonElement>('[data-nav-view="list"]')!.click();
     await waitForCondition(
-      () => doc.querySelector("[data-create-task-form]") !== null,
+      () => doc.querySelector("[data-list-add]") !== null,
       "returned to list",
     );
 
@@ -2378,7 +2390,7 @@ describe("@prood/web async race regressions", () => {
     // Return to List, then re-open Settings with a delayed background settings reload
     doc.querySelector<HTMLButtonElement>('[data-nav-view="list"]')!.click();
     await waitForCondition(
-      () => doc.querySelector("[data-create-task-form]") !== null,
+      () => doc.querySelector("[data-list-add]") !== null,
       "returned to list",
     );
 
@@ -2504,7 +2516,7 @@ describe("@prood/web async race regressions", () => {
 
     doc.querySelector<HTMLButtonElement>('[data-nav-view="list"]')!.click();
     await waitForCondition(
-      () => doc.querySelector("[data-create-task-form]") !== null,
+      () => doc.querySelector("[data-list-add]") !== null,
       "returned to list",
     );
 
@@ -2748,7 +2760,7 @@ describe("@prood/web async race regressions", () => {
     shell.remove();
   });
 
-  it("reconciles changes missed before initial SSE ready without reloading on subsequent ready frames", async () => {
+  it.each(["prompt", "late"])("reconciles a %s initial SSE ready without redundant snapshots", async timing => {
     const userId = generateEntityId("usr", 1_795_000_000_000, new Uint8Array(10).fill(21));
     const wksA = generateEntityId("wks", 1_795_000_000_000, new Uint8Array(10).fill(22));
     const projA = generateEntityId("prj", 1_795_000_000_000, new Uint8Array(10).fill(23));
@@ -2777,6 +2789,14 @@ describe("@prood/web async race regressions", () => {
       updatedAt: "2026-11-28T12:02:00.000Z",
     };
 
+    let cursorReady = false;
+    const initialReady = {
+      contractVersion: CONTRACT_VERSION,
+      type: "ready",
+      workspaceId: wksA,
+      projectId: null,
+      cursor: `v2:sq:epc_test:${wksA}:1`,
+    };
     const NativeEventTarget = globalThis.EventTarget;
     const NativeMessageEvent = globalThis.MessageEvent;
     const esInstances: Array<{
@@ -2788,8 +2808,10 @@ describe("@prood/web async race regressions", () => {
       constructor(public url: string) {
         super();
         esInstances.push(this);
+        if (timing === "prompt") queueMicrotask(() => this.emit("ready", initialReady));
       }
       emit(eventName: string, payload: unknown) {
+        if (eventName === "ready") cursorReady = true;
         this.dispatchEvent(
           new NativeMessageEvent(eventName, { data: JSON.stringify(payload) }),
         );
@@ -2822,10 +2844,24 @@ describe("@prood/web async race regressions", () => {
       cb(0);
       return 1;
     });
+    let taskTemplates = 0;
+    let projectTemplates = 0;
+    let deliverTemplates!: () => void;
+    const pendingTemplates = new Promise<void>(resolve => { deliverTemplates = resolve; });
+    const snapshotStarts: boolean[] = [];
     vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
       const raw = typeof input === "string" ? input : input.toString();
       const parsed = new URL(raw, "http://127.0.0.1:3000");
       const path = parsed.pathname + parsed.search;
+      if (parsed.pathname.endsWith("/task-templates")) {
+        taskTemplates++;
+        await pendingTemplates;
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, templates: [{ id: "template", name: "Daily" }] });
+      }
+      if (parsed.pathname.endsWith("/project-templates")) {
+        projectTemplates++;
+        return jsonResponse({ contractVersion: CONTRACT_VERSION, templates: [] });
+      }
       if (path === "/api/v1/me") {
         return jsonResponse({
           contractVersion: CONTRACT_VERSION,
@@ -2842,6 +2878,7 @@ describe("@prood/web async race regressions", () => {
         });
       }
       if (path === `/api/v1/workspaces/${wksA}/projects`) {
+        snapshotStarts.push(cursorReady);
         return jsonResponse({ contractVersion: CONTRACT_VERSION, projects: [projectA] });
       }
       if (path === `/api/v1/workspaces/${wksA}/settings`) {
@@ -2860,7 +2897,7 @@ describe("@prood/web async race regressions", () => {
         taskFetchCount += 1;
         return jsonResponse({
           contractVersion: CONTRACT_VERSION,
-          tasks: [taskFetchCount === 1 ? beforeTask : afterTask],
+          tasks: [cursorReady ? afterTask : beforeTask],
         });
       }
       if (path.endsWith("/dev-settings")) {
@@ -2885,27 +2922,25 @@ describe("@prood/web async race regressions", () => {
       () =>
         doc.querySelector(`[data-task-row="${beforeTask.id}"]`) !== null &&
         esInstances.length === 1,
-      "initial snapshot rendered before ready",
+      "initial snapshot rendered",
     );
     expect(taskFetchCount).toBe(1);
-    expect(
-      doc
-        .querySelector(`[data-task-row="${beforeTask.id}"] [data-task-status]`)
-        ?.getAttribute("data-task-status"),
-    ).toBe(statusTodo);
+    expect(taskTemplates).toBe(1);
+    expect(projectTemplates).toBe(1);
+    const firstRow = doc.querySelector("[data-task-row]");
+    deliverTemplates();
+    await flushUiTicks(4);
+    expect(doc.querySelector("[data-task-row]")).toBe(firstRow);
+    if (timing === "late") {
+      expect(doc.querySelector(`[data-task-row="${beforeTask.id}"] [data-task-status]`)
+        ?.getAttribute("data-task-status")).toBe(statusTodo);
+      esInstances[0]!.emit("ready", initialReady);
+    }
 
-    // Emit initial ready -> reconciles post-cursor state (e.g. task started before cursor)
-    esInstances[0]!.emit("ready", {
-      contractVersion: CONTRACT_VERSION,
-      type: "ready",
-      workspaceId: wksA,
-      projectId: null,
-      cursor: `v2:sq:epc_test:${wksA}:1`,
-    });
-
+    const expectedFetches = timing === "late" ? 2 : 1;
     await waitForCondition(
       () =>
-        taskFetchCount === 2 &&
+        taskFetchCount === expectedFetches &&
         doc
           .querySelector(`[data-task-row="${beforeTask.id}"] [data-task-status]`)
           ?.getAttribute("data-task-status") === statusProg,
@@ -2921,7 +2956,10 @@ describe("@prood/web async race regressions", () => {
       cursor: `v2:sq:epc_test:${wksA}:2`,
     });
     await flushUiTicks(4);
-    expect(taskFetchCount).toBe(2);
+    expect(taskFetchCount).toBe(expectedFetches);
+    expect(taskTemplates).toBe(expectedFetches);
+    expect(projectTemplates).toBe(expectedFetches);
+    expect(snapshotStarts).toEqual(timing === "late" ? [false, true] : [true]);
     shell.remove();
   });
 
@@ -3048,11 +3086,12 @@ describe("@prood/web async race regressions", () => {
 
     await waitForCondition(
       () =>
-        doc.querySelector("[data-task-title-input]") !== null &&
+        doc.querySelector("[data-list-add]") !== null &&
         esInstances.length === 1,
       "create-task input and SSE controller ready",
     );
 
+    doc.querySelector<HTMLButtonElement>("[data-list-add]")!.click();
     const originalInput = doc.querySelector<HTMLInputElement>("[data-task-title-input]")!;
     originalInput.focus();
     originalInput.value = "Draft typing title";
@@ -3652,9 +3691,10 @@ describe("@prood/web shell header, theme, and IME shortcuts", () => {
     await waitForCondition(
       () =>
         doc.querySelector('[data-nav-view="list"]') !== null &&
-        doc.querySelector("[data-task-title-input]") !== null,
+        doc.querySelector("[data-list-add]") !== null,
       "authenticated shell and task list ready",
     );
+    doc.querySelector<HTMLButtonElement>("[data-list-add]")!.click();
     await shell.setLocale("ja");
     await waitForCondition(
       () =>

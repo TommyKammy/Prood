@@ -94,7 +94,7 @@ async function selectWorkspaceAndProject(
 ): Promise<void> {
   await page.locator("select").first().selectOption(workspaceId);
   await page.locator(`[data-project-id="${projectId}"]`).click();
-  await expect(page.locator("[data-task-filter-bar]")).toBeVisible({
+  await expect(page.locator("[data-list-toolbar]")).toBeVisible({
     timeout: 10_000,
   });
 }
@@ -102,7 +102,7 @@ async function selectWorkspaceAndProject(
 async function openTask(page: Page, taskId: string): Promise<void> {
   const row = page.locator(`[data-task-row="${taskId}"]`);
   await row.waitFor();
-  await row.locator("th[scope='row']").click();
+  await row.locator("[data-list-open-task]").click();
   await expect(page.locator("aside[data-task-pane]")).toBeVisible({
     timeout: 10_000,
   });
@@ -193,6 +193,28 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
     const timelineA = pageA.locator("aside[data-task-pane] timeline-kit");
     const composerA = timelineA.locator("[part~='composer'] textarea");
     await expect(composerA).toBeVisible({ timeout: 10_000 });
+    await expect(composerA).toBeInViewport({ ratio: 1 });
+    const comments = pageA.locator("[data-discussion=comments]");
+    const activity = pageA.locator("[data-discussion=activity]");
+    const events = timelineA.locator("[part~=activity]");
+    await expect(comments).toHaveAttribute("aria-pressed", "true");
+    await expect(timelineA.locator(".status")).toContainText("No comments yet");
+    await expect(events).toHaveCount(0);
+    await composerA.fill("Keep my draft");
+    await activity.click();
+    await expect(events.first()).toBeVisible();
+    await expect(events.first()).toContainText("Task created");
+    await expect(composerA).toHaveValue("Keep my draft");
+    await comments.click();
+    await expect(events).toHaveCount(0);
+    await expect(composerA).toHaveValue("Keep my draft");
+    const fields = pageA.locator("[data-pane-group=fields]");
+    await expect(fields).not.toHaveAttribute("open");
+    await fields.locator("summary").click();
+    await expect(composerA).toBeInViewport({ ratio: 1 });
+    await fields.locator("[data-task-pane-progress]").scrollIntoViewIfNeeded();
+    await expect(composerA).toBeInViewport({ ratio: 1 });
+    await fields.locator("summary").click();
 
     const shadowStyleInfo = await timelineA.evaluate((el) => ({
       styleTagCount: el.shadowRoot?.querySelectorAll("style").length ?? -1,
@@ -415,8 +437,10 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
       "Admin v3 override",
     );
 
-    // 9. Switch to Japanese locale while TaskPane is open and verify live `dictionary: ja` re-render!
-    await pageA.locator("[data-locale-toggle]").last().click();
+    // 9. Switch to Japanese locale via Settings while TaskPane stays preserved and verify live `dictionary: ja` re-render!
+    await pageA.locator('[data-nav-view="settings"]').click();
+    await pageA.locator("[data-locale-toggle]").click();
+    await pageA.locator('[data-nav-view="list"]').click();
     await expect(timelineA.locator("[part~='list']")).toContainText(
       "この項目は削除されました",
       { timeout: 10_000 },

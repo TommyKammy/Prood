@@ -229,8 +229,9 @@ test.describe("Stage 5B Hardening-5Bc E2E (AccessKit dual, Viewer/SSE CF drafts,
     await expect(viewerPage.locator("[data-create-task-form]")).toHaveCount(0);
     await viewerPage
       .locator("[data-task-row]", { hasText: "Seeded Custom Field Task" })
-      .locator('th[scope="row"]')
+      .locator('[data-list-open-task]')
       .click();
+    await viewerPage.locator("[data-pane-group=fields] > summary").click();
     await viewerPage.locator("[data-task-pane-custom-fields]").waitFor();
     await expect(
       viewerPage.locator(`[data-task-cf-input="${reqField.id}"]`),
@@ -242,6 +243,7 @@ test.describe("Stage 5B Hardening-5Bc E2E (AccessKit dual, Viewer/SSE CF drafts,
     await adminPageA.goto(
       `/?workspace=${workspaceId}&project=${project.id}&view=list`,
     );
+    await adminPageA.click('[data-list-add]');
     await adminPageA.locator("[data-create-task-form]").waitFor();
     const titleInput = adminPageA.locator("[data-task-title-input]");
     const cfDraftSelect = adminPageA.locator(

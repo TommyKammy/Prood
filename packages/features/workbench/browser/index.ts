@@ -35,7 +35,7 @@ import type {
 } from "@prood/domain";
 
 export type WorkbenchMode = "home" | "my-tasks" | "inbox" | "trash";
-export type WorkbenchNavigateTarget = "inbox";
+export type WorkbenchNavigateTarget = "inbox" | "my-tasks";
 
 export interface WorkbenchViewOptions {
   mode: WorkbenchMode;
@@ -568,10 +568,19 @@ class WorkbenchController implements WorkbenchViewController {
     filterBtn?.focus();
   }
 
+  private emitInboxUnread(count: number): void {
+    if (typeof window === "undefined" || typeof CustomEvent !== "function") return;
+    window.dispatchEvent(new CustomEvent("prood:inbox-unread", { detail: { count } }));
+  }
+
   private renderData(data: ModeData): Array<Node | null> {
-    if (data.mode === "home") return this.renderHome(data.home);
+    if (data.mode === "home") {
+      this.emitInboxUnread(data.home.unreadInboxCount);
+      return this.renderHome(data.home);
+    }
     if (data.mode === "my-tasks") return this.renderMyTasks(data.myTasks);
     if (data.mode === "inbox") {
+      this.emitInboxUnread(data.inbox.unreadCount);
       return this.renderInbox(
         data.inbox,
         data.approvalRequests,
@@ -586,15 +595,90 @@ class WorkbenchController implements WorkbenchViewController {
     title: string,
     children: Array<Node | null>,
     emptyText: string,
+    extraCls?: string,
   ): HTMLElement {
     const present = children.filter((child): child is Node => child !== null);
+    const isEmpty = present.length === 0;
+    const sectionCls = [
+      "prood-workbench-section",
+      isEmpty ? "is-empty" : "",
+      extraCls ?? "",
+    ]
+      .filter(Boolean)
+      .join(" ");
     return el(
       "section",
-      { cls: "prood-workbench-section" },
-      el("h2", { cls: "prood-view-subtitle", text: title }),
-      ...(present.length > 0
-        ? present
-        : [el("p", { cls: "prood-count", text: emptyText })]),
+      { cls: sectionCls },
+      el(
+        "div",
+        { cls: "prood-workbench-section-head" },
+        el("h2", { cls: "prood-view-subtitle", text: title }),
+        el("span", {
+          cls: "prood-section-count",
+          text: String(present.length),
+        }),
+      ),
+      el(
+        "div",
+        { cls: "prood-workbench-section-body" },
+        ...(present.length > 0
+          ? present
+          : [el("p", { cls: "prood-count prood-workbench-empty", text: emptyText })]),
+      ),
+    );
+  }
+
+  private homeKpiCard(opts: {
+    label: string;
+    value: number;
+    caption?: string;
+    tone?: "neutral" | "danger" | "warning";
+    valueClass?: string;
+    attrs?: Record<string, string | number | boolean | null | undefined>;
+    onClick?: () => void;
+  }): HTMLElement {
+    const tone = opts.tone ?? "neutral";
+    const toneClass =
+      tone === "danger" && opts.value > 0
+        ? " is-danger"
+        : tone === "warning" && opts.value > 0
+          ? " is-warning"
+          : "";
+    const interactive = typeof opts.onClick === "function";
+    const valueCls = [
+      `prood-home-kpi-value${toneClass}`,
+      opts.valueClass ?? "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    return el(
+      interactive ? "button" : "div",
+      {
+        cls: interactive
+          ? "prood-home-kpi prood-home-kpi--interactive"
+          : "prood-home-kpi",
+        ...(opts.attrs ? { attrs: opts.attrs } : {}),
+        ...(interactive && opts.onClick ? { on: { click: opts.onClick } } : {}),
+      },
+      el(
+        "div",
+        { cls: "prood-home-kpi-top" },
+        el("span", { cls: "prood-home-kpi-label", text: opts.label }),
+        interactive
+          ? el("span", {
+              cls: "prood-home-kpi-arrow",
+              attrs: { "aria-hidden": "true" },
+              text: "→",
+            })
+          : null,
+      ),
+      el("span", {
+        cls: valueCls,
+        text: String(opts.value),
+      }),
+      opts.caption
+        ? el("span", { cls: "prood-home-kpi-caption", text: opts.caption })
+        : null,
     );
   }
 
@@ -620,6 +704,10 @@ class WorkbenchController implements WorkbenchViewController {
         },
         on: { click: () => this.opts.onOpenTask(task.id) },
       },
+      el("span", {
+        cls: "prood-status-dot",
+        attrs: { "aria-hidden": "true" },
+      }),
       task.issueKey
         ? el("code", { cls: "prood-key-badge", text: task.issueKey })
         : null,
@@ -637,44 +725,83 @@ class WorkbenchController implements WorkbenchViewController {
   private renderHome(home: HomeSummaryResponse): Array<Node | null> {
     const openTask = (task: TaskDto): HTMLElement =>
       this.taskButton(task);
+    const earliestDue = (tasks: readonly TaskDto[]): string | null => {
+      let earliest: string | null = null;
+      for (const t of tasks) {
+        if (t.dueOn && (earliest === null || t.dueOn < earliest)) {
+          earliest = t.dueOn;
+        }
+      }
+      return earliest;
+    };
+    const earliestOverdue = earliestDue(home.myOverdueTasks);
+    const earliestDueSoon = earliestDue(home.myTasksDueSoon);
+    const onNavigate = this.opts.onNavigate;
     return [
       el(
         "div",
-        { cls: "prood-workbench-grid" },
-        el(
-          "section",
-          { cls: "prood-workbench-section prood-workbench-inbox-card" },
-          el("h2", {
-            cls: "prood-view-subtitle",
-            text: this.opts.t("workbench.home.unread"),
+        { cls: "prood-home-kpis" },
+        this.homeKpiCard({
+          label: this.opts.t("workbench.home.overdue"),
+          value: home.myOverdueTasks.length,
+          caption: earliestOverdue
+            ? this.opts.t("workbench.dueOn", { date: earliestOverdue })
+            : this.opts.t("workbench.home.noOverdue"),
+          tone: "danger",
+          attrs: { "data-workbench-kpi": "overdue" },
+          ...(onNavigate ? { onClick: () => onNavigate("my-tasks") } : {}),
+        }),
+        this.homeKpiCard({
+          label: this.opts.t("workbench.home.dueSoon"),
+          value: home.myTasksDueSoon.length,
+          caption: earliestDueSoon
+            ? this.opts.t("workbench.dueOn", { date: earliestDueSoon })
+            : this.opts.t("workbench.home.noDueSoon"),
+          attrs: { "data-workbench-kpi": "due-soon" },
+          ...(onNavigate ? { onClick: () => onNavigate("my-tasks") } : {}),
+        }),
+        this.homeKpiCard({
+          label: this.opts.t("workbench.home.pendingForMe"),
+          value: home.pendingApprovalsForMe.length,
+          caption:
+            home.pendingApprovalsForMe.length > 0
+              ? this.opts.t("workbench.inbox.title")
+              : this.opts.t("workbench.home.noApprovals"),
+          tone: "warning",
+          attrs: { "data-workbench-kpi": "approvals" },
+          ...(onNavigate ? { onClick: () => onNavigate("inbox") } : {}),
+        }),
+        this.homeKpiCard({
+          label: this.opts.t("workbench.home.unread"),
+          value: home.unreadInboxCount,
+          caption: this.opts.t("workbench.home.unreadCta", {
+            count: home.unreadInboxCount,
           }),
-          el(
-            "button",
-            {
-              cls: "prood-workbench-unread",
-              attrs: { "data-workbench-inbox-link": true },
-              on: { click: () => this.opts.onNavigate?.("inbox") },
-            },
-            el("span", {
-              cls: "prood-workbench-unread-count",
-              text: String(home.unreadInboxCount),
-            }),
-            el("span", {
-              text: this.opts.t("workbench.home.unreadCta", {
-                count: home.unreadInboxCount,
-              }),
-            }),
-          ),
-        ),
+          valueClass: "prood-workbench-unread-count",
+          attrs: { "data-workbench-inbox-link": true },
+          onClick: () => onNavigate?.("inbox"),
+        }),
+      ),
+      el(
+        "div",
+        { cls: "prood-workbench-grid prood-workbench-grid--home" },
         this.section(
           this.opts.t("workbench.home.overdue"),
           home.myOverdueTasks.map(openTask),
           this.opts.t("workbench.home.noOverdue"),
+          "prood-workbench-section--primary",
         ),
         this.section(
           this.opts.t("workbench.home.dueSoon"),
           home.myTasksDueSoon.map(openTask),
           this.opts.t("workbench.home.noDueSoon"),
+          "prood-workbench-section--primary",
+        ),
+        this.section(
+          this.opts.t("workbench.home.projects"),
+          home.recentProjects.map((project) => this.projectRow(project)),
+          this.opts.t("workbench.home.noProjects"),
+          "prood-workbench-section--primary",
         ),
         this.section(
           this.opts.t("workbench.home.pendingForMe"),
@@ -689,11 +816,6 @@ class WorkbenchController implements WorkbenchViewController {
             this.approvalCard(approval),
           ),
           this.opts.t("workbench.home.noRequests"),
-        ),
-        this.section(
-          this.opts.t("workbench.home.projects"),
-          home.recentProjects.map((project) => this.projectRow(project)),
-          this.opts.t("workbench.home.noProjects"),
         ),
       ),
     ];
@@ -748,7 +870,37 @@ class WorkbenchController implements WorkbenchViewController {
 
   private projectRow(project: ProjectDto): HTMLElement {
     const content: Array<Node | null> = [
+      project.color
+        ? el("span", {
+            cls: "prood-project-color-dot",
+            attrs: {
+              "data-project-color": project.color,
+              "aria-hidden": "true",
+            },
+          })
+        : el("span", {
+            cls: "prood-status-dot",
+            attrs: { "aria-hidden": "true" },
+          }),
       el("span", { cls: "prood-workbench-task-title", text: project.name }),
+      el(
+        "span",
+        {
+          cls: "prood-project-health-track",
+          attrs: { "aria-hidden": "true" },
+        },
+        el("span", {
+          cls: "prood-project-health-fill",
+          attrs: { "data-project-status": project.projectStatus ?? "none" },
+        }),
+      ),
+      project.projectStatus
+        ? el("span", {
+            cls: "prood-project-status-badge",
+            attrs: { "data-project-status": project.projectStatus },
+            text: this.opts.t(`project.status.${project.projectStatus}`),
+          })
+        : null,
       el("span", {
         cls: "prood-badge",
         text: this.opts.t(`role.${project.myRole}`),
@@ -758,7 +910,7 @@ class WorkbenchController implements WorkbenchViewController {
       return el(
         "button",
         {
-          cls: "prood-workbench-task",
+          cls: "prood-workbench-task prood-workbench-project-row",
           attrs: {
             "data-workbench-project": project.id,
             "aria-label": this.opts.t("workbench.openProject", {
@@ -770,7 +922,7 @@ class WorkbenchController implements WorkbenchViewController {
         ...content,
       );
     }
-    return el("div", { cls: "prood-workbench-task" }, ...content);
+    return el("div", { cls: "prood-workbench-task prood-workbench-project-row" }, ...content);
   }
 
   private renderMyTasks(data: MyTasksResponse): Array<Node | null> {

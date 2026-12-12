@@ -6,6 +6,7 @@ export const BULK_TASK_ACTIONS = [
   "setSection",
   "setStatus",
   "setAssignee",
+  "shiftSchedule",
   "delete",
 ] as const;
 

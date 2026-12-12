@@ -99,7 +99,7 @@ async function selectWorkspaceAndProject(
 ): Promise<void> {
   await page.locator("select").first().selectOption(workspaceId);
   await page.locator(`[data-project-id="${projectId}"]`).click();
-  await expect(page.locator("[data-task-filter-bar]")).toBeVisible();
+  await expect(page.locator("[data-list-toolbar]")).toBeVisible();
 }
 
 function lazyWorkbenchAssetUrls(): string[] {
@@ -121,7 +121,7 @@ function lazyWorkbenchAssetUrls(): string[] {
 async function openTaskFromList(page: Page, taskId: string): Promise<void> {
   const row = page.locator(`[data-task-row="${taskId}"]`);
   await row.waitFor();
-  await row.locator("th[scope='row']").click();
+  await row.locator("[data-list-open-task]").click();
   await expect(page.locator("aside[data-task-pane]")).toBeVisible();
 }
 
@@ -293,7 +293,7 @@ test("Collaboration workbench: lazy load, comment IME/SSE inbox, revocation, app
     expect(myTasksText).not.toMatch(/portfolio|investment|budget/i);
 
     await adminPage.locator("[data-nav-view='list']").click();
-    await expect(adminPage.locator("[data-task-filter-bar]")).toBeVisible();
+    await expect(adminPage.locator("[data-list-toolbar]")).toBeVisible();
 
     // Member opens Inbox before the mention is created so SSE drives the update.
     await signIn(memberPage, server.baseURL, MEMBER_EMAIL, USER_PASSWORD, healthMember);
@@ -396,6 +396,7 @@ test("Collaboration workbench: lazy load, comment IME/SSE inbox, revocation, app
 
     // Approval request -> pending badges in List and Board -> approved badges.
     await openTaskFromList(adminPage, mainTask.id);
+    await pane.locator("[data-pane-group=requests] > summary").click();
     await expect(pane.locator("[data-task-pane-approval-request]")).toBeVisible();
     await pane.locator("[data-task-pane-approval-note]").fill("E2E approval please");
     await pane.locator("[data-task-pane-approval-request-submit]").click();
@@ -428,11 +429,13 @@ test("Collaboration workbench: lazy load, comment IME/SSE inbox, revocation, app
     await expect(timeline.locator("[part~='comment']")).toHaveCount(1, {
       timeout: 10_000,
     });
+    await expect(timeline.locator("[part~='activity']")).toHaveCount(0);
+    await pane.locator("[data-discussion=activity]").click();
     await expect(timeline.locator("[part~='activity']").filter({
-      hasText: "task.approval.request",
+      hasText: "Approval requested",
     })).toHaveCount(1, { timeout: 10_000 });
     await expect(timeline.locator("[part~='activity']").filter({
-      hasText: "task.approval.decide",
+      hasText: "Approval decided",
     })).toHaveCount(1, { timeout: 10_000 });
     await adminPage.locator("[data-task-pane-close]").click();
 

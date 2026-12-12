@@ -2,6 +2,7 @@ import type { TaskDto } from "@prood/contracts";
 import type { TaskPublicId } from "@prood/domain";
 import { createTask, listProjectTasks } from "../api.js";
 import { el } from "../dom.js";
+import { isImeComposing } from "../ime.js";
 import type { TaskPaneSectionHost } from "./types.js";
 
 /** Manages child subtasks loading, rendering, quick creation, and move guards. */
@@ -110,9 +111,17 @@ export class TaskPaneSubtasksSection {
       type: "text",
       val: this.subtaskTitleDraft,
       disabled: this.creatingSubtask || saving,
-      placeholder: t("taskPane.subtaskTitle"),
-      attrs: { "data-task-pane-subtask-title": true },
+      placeholder: "＋ " + t("taskPane.addSubtask"),
+      attrs: { "data-task-pane-subtask-title": true, "aria-label": t("taskPane.subtaskTitle") },
       on: {
+        keydown: raw => {
+          const key = raw as KeyboardEvent;
+          if (key.key !== "Escape" || isImeComposing(key) || !input.value) return;
+          key.preventDefault();
+          key.stopPropagation();
+          input.value = "";
+          this.subtaskTitleDraft = "";
+        },
         input: () => {
           this.subtaskTitleDraft = input.value;
         },
@@ -138,6 +147,7 @@ export class TaskPaneSubtasksSection {
             const submittedRaw = input.value;
             const title = submittedRaw.trim();
             if (!title || this.host.isSaving() || this.creatingSubtask) return;
+            const keepFocus = document.activeElement === input;
             this.creatingSubtask = true;
             input.disabled = true;
             button.disabled = true;
@@ -158,7 +168,10 @@ export class TaskPaneSubtasksSection {
                   "[data-task-pane-subtask-create]",
                 );
               const locked = !this.host.canWrite() || this.host.isDeleted();
-              if (activeInput) activeInput.disabled = locked;
+              if (activeInput) {
+                activeInput.disabled = locked;
+                if (keepFocus && document.activeElement === document.body) activeInput.focus({ preventScroll: true });
+              }
               if (activeButton) {
                 activeButton.disabled = locked;
                 activeButton.textContent = t("taskPane.addSubtask");

@@ -109,6 +109,7 @@ test("creates and applies Task & Project Templates via Settings, List view, and 
 
   // 2. Switch to List -> apply Task Template -> verify created task appears
   await adminPage.click('[data-nav-view="list"]');
+  await adminPage.click('[data-list-add]');
   await adminPage.locator("[data-apply-task-template-btn]").waitFor();
   await adminPage.click("[data-apply-task-template-btn]");
   await expect(

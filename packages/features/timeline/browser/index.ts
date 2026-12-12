@@ -1,17 +1,32 @@
+import { timelineActions, type TimelineActions } from "./actions.js";
+import { axisRange, type DayRange } from "./axis-range.js";
+import { scale, zoomOrder, renderAxis, panDays, type TimelineZoomLevel } from "./axis.js";
 import type {
   ProjectDependenciesResponse,
   ProjectDto,
   TaskDependencyDto,
+  TaskDependencyResponse,
+  CreateTaskDependencyRequest,
   TaskDto,
   TaskResponse,
 } from "@prood/contracts";
-import type { LocaleCode, TaskPublicId } from "@prood/domain";
+import { TimelineCellComposer, type CellTask } from "./cell-composer.js";
+import { beginDateDrop } from "./date-drop.js";
+import { beginRangeDrag, scrollTimelineAtEdge, type RangeAction } from "./range-drag.js";
+import { dependencyLineActions } from "./dependency-line-actions.js";
+import { beginDependencyDrag, dependencyPath } from "./dependency-drag.js";
+import { barWidthPx, compactTracks, compactDrop } from "./compact.js";
+import { actionSpace, externalLabels, labelGap, needsExternalLabel, statusTones, taskName, type TimelineColor } from "./bar-labels.js";
+import { timelineRows, timelineDrop, type TimelineGroup, type TimelineMove } from "./rows.js";
+import { MAX_BULK_TASK_IDS } from "@prood/domain";
+import type { LocaleCode, SectionId, TaskPublicId } from "@prood/domain";
 import {
   computeCriticalPath,
   dayNumberToIsoDate,
   dependencyEdgeKey,
   isoDateToDayNumber,
   resolveTaskSpanDays,
+  shiftScheduleDates,
 } from "@prood/domain/schedule";
 import {
   addDaysToIsoDate,
@@ -23,9 +38,30 @@ import {
 } from "@prood/domain/timezone";
 
 export type ScheduleViewMode = "timeline" | "calendar";
-export type TimelineZoomLevel = "day" | "week" | "month";
+export type { TimelineZoomLevel } from "./axis.js";
+export type TimelineSort = "manual" | "start" | "due" | "assignee";
+export interface TimelineTools {
+  today: string;
+  timezone: string;
+  zoom: TimelineZoomLevel;
+  levels: readonly TimelineZoomLevel[];
+  setZoom(level: TimelineZoomLevel): void;
+  pan(direction: -1 | 0 | 1): void;
+  compact: boolean;
+  setCompact(value: boolean): void;
+  sort: TimelineSort;
+  setSort(sort: TimelineSort): void;
+  color: TimelineColor;
+  setColor(value: TimelineColor): void;
+  tones: ReturnType<typeof statusTones>;
+  critical: boolean;
+  criticalDays: number;
+  toggleCritical(): void;
+  selection: HTMLElement;
+  signal: AbortSignal;
+}
 
-export interface ScheduleViewOptions {
+export interface ScheduleViewOptions extends TimelineActions {
   mode: ScheduleViewMode;
   project: ProjectDto;
   tasks: readonly TaskDto[];
@@ -34,8 +70,24 @@ export interface ScheduleViewOptions {
   locale: LocaleCode;
   t: (key: string, params?: Record<string, string | number>) => string;
   onSelectTask: (taskId: TaskPublicId) => void;
-  onTaskUpdated: (task: TaskDto) => void;
-  onConflictReload?: () => void;
+  onTaskUpdated: (task: TaskDto) => void | Promise<void>;
+  onShiftSchedules?: (tasks: readonly TaskDto[], days: number) => Promise<{ ok: boolean; code?: string }>;
+  onCreateTask?: (projectId: ProjectDto["id"], task: CellTask) => Promise<
+    { ok: true; data: TaskResponse } | { ok: false; messageKey: string }
+  >;
+  timelinePreferenceKey?: string;
+  selectedTaskId?: TaskPublicId | null;
+  renderToolbar?: (toolbar: HTMLElement, tools: TimelineTools) => void;
+  sectionControl?: HTMLElement;
+  getTimelineGroups?: (move: TimelineMove | null, sort: TimelineSort, tasks: readonly TaskDto[]) => readonly TimelineGroup[];
+  onReorder?: (id: TaskPublicId, placement: TimelineMove["placement"]) => Promise<{ ok: boolean; code?: string }>;
+  onCreateDependency?: (id: TaskPublicId, body: CreateTaskDependencyRequest) => Promise<
+    { ok: true; data: TaskDependencyResponse } | { ok: false; messageKey: string }
+  >;
+  onDeleteDependency?: (id: TaskPublicId, dependencyId: TaskDependencyDto["id"]) => Promise<
+    { ok: true } | { ok: false; messageKey: string }
+  >;
+  onConflictReload?: () => void | Promise<void>;
 }
 
 export interface ScheduleViewController {
@@ -45,13 +97,6 @@ export interface ScheduleViewController {
   destroy(): void;
 }
 
-const ZOOM_PX_PER_DAY: Record<TimelineZoomLevel, number> = {
-  day: 36,
-  week: 18,
-  month: 7,
-};
-
-const ZOOM_ORDER: readonly TimelineZoomLevel[] = ["month", "week", "day"];
 const ROW_HEIGHT = 38;
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -87,30 +132,6 @@ function effectiveTimezone(tz: string): string {
   return typeof tz === "string" && isValidIanaTimezone(tz)
     ? tz
     : DEFAULT_WORKSPACE_TIMEZONE;
-}
-
-function formatAxisLabel(
-  dayNumber: number,
-  locale: string,
-  zoom: TimelineZoomLevel,
-): string {
-  const iso = dayNumberToIsoDate(dayNumber);
-  const year = Number(iso.slice(0, 4));
-  const month = Number(iso.slice(5, 7));
-  const day = Number(iso.slice(8, 10));
-  const utcDate = new Date(Date.UTC(year, month - 1, day));
-  if (zoom === "month") {
-    return new Intl.DateTimeFormat(locale, {
-      year: "numeric",
-      month: "short",
-      timeZone: "UTC",
-    }).format(utcDate);
-  }
-  return new Intl.DateTimeFormat(locale, {
-    month: "short",
-    day: "numeric",
-    timeZone: "UTC",
-  }).format(utcDate);
 }
 
 function formatMonthHeading(year: number, month: number, locale: string): string {
@@ -206,16 +227,75 @@ export function createScheduleView(
   let destroyed = false;
   let zoom: TimelineZoomLevel = "day";
   let showCriticalPath = true;
+  let sort: TimelineSort = "manual";
+  let toolbarEvents: AbortController | null = null;
+  let sizeObserver: ResizeObserver | null = null;
+  let lastWidth = 0;
+  let zoomAnchor: number | null = null;
+  let reveal: TaskPublicId | null = opts.selectedTaskId ?? null;
   let dependencies: TaskDependencyDto[] = [];
+  const pendingLinks = new Set<string>();
   let depFetchSeq = 0;
   let depFetchInFlight = false;
   let depFetchTrailing = false;
   let noticeText = "";
-  let savingTaskIds = new Set<TaskPublicId>();
+  const pendingDates = new Map<TaskPublicId, Pick<TaskDto, "startOn" | "dueOn">>();
+  let selectedBars = new Set<TaskPublicId>();
+  let selectionAnchor: TaskPublicId | null = null;
+  const collapsedSections = new Set<SectionId | null>();
+  const collapsedParents = new Set<TaskPublicId>();
+  let trayExpanded = false;
+  let compact = false;
+  let color: TimelineColor = "standard";
+  function restoreTree() {
+    collapsedParents.clear();
+    compact = false;
+    color = "standard";
+    if (!opts.timelinePreferenceKey) return;
+    try {
+      const saved = localStorage.getItem(opts.timelinePreferenceKey + ":color");
+      if (saved === "status" || saved === "none") color = saved;
+      compact = localStorage.getItem(opts.timelinePreferenceKey + ":layout") === "compact";
+      const ids: unknown = JSON.parse(localStorage.getItem(opts.timelinePreferenceKey + ":collapsed") ?? "[]");
+      if (Array.isArray(ids)) for (const id of ids) {
+        if (typeof id === "string") collapsedParents.add(id as TaskPublicId);
+      }
+    } catch { /* Storage may be disabled. Keep the in-memory state. */ }
+  }
+  restoreTree();
+  function saveTree() {
+    if (opts.timelinePreferenceKey) {
+      try {
+        localStorage.setItem(opts.timelinePreferenceKey + ":collapsed", JSON.stringify([...collapsedParents]));
+      } catch { /* Still allow folding without storage. */ }
+    }
+  }
+  function toggleParent(id: TaskPublicId) {
+    if (!collapsedParents.delete(id)) collapsedParents.add(id);
+    saveTree();
+    render();
+  }
+  let pendingMove: TimelineMove | null = null;
+  let cancelTimelineDrag: (() => void) | null = null;
   let savedScrollLeft: number | null = null;
   let projectGeneration = 0;
   let windowFittedForProject = false;
   let userPanned = false;
+
+  const composer = new TimelineCellComposer(async task => {
+    if (!opts.canWrite || !opts.onCreateTask) return false;
+    const generation = projectGeneration;
+    setNotice("");
+    const result = await opts.onCreateTask(opts.project.id, task);
+    if (destroyed || generation !== projectGeneration) return false;
+    if (!result.ok) {
+      setNotice(opts.t(result.messageKey));
+      return false;
+    }
+    collapsedSections.delete(task.sectionId);
+    opts.onTaskUpdated(result.data.task);
+    return true;
+  });
 
   const initTodayIso = formatDateInTimezone(
     new Date(),
@@ -241,6 +321,8 @@ export function createScheduleView(
     noticeBar.textContent = text;
     noticeBar.hidden = !text;
   }
+
+  const directActions = timelineActions(bodyHost, () => opts, setNotice);
 
   function currentTodayIso(): string {
     return formatDateInTimezone(
@@ -333,6 +415,53 @@ export function createScheduleView(
     void runDependencyFetch();
   }
 
+  async function createLink(source: TaskPublicId, target: TaskPublicId, type: CreateTaskDependencyRequest["type"]) {
+    if (!opts.canWrite || !opts.onCreateDependency) return;
+    const key = type === "blocks" ? dependencyEdgeKey(source, target) : dependencyEdgeKey(target, source);
+    if (pendingLinks.has(key)) return;
+    const generation = projectGeneration;
+    pendingLinks.add(key);
+    setNotice("");
+    try {
+      const result = await opts.onCreateDependency(source, { targetTaskId: target, type });
+      if (destroyed || projectGeneration !== generation) return;
+      if (result.ok) {
+        const saved = result.data.dependency;
+        if (!dependencies.some((d) => d.id === saved.id)) {
+          dependencies = [...dependencies, saved];
+          render();
+        }
+      } else {
+        setNotice(opts.t(result.messageKey));
+      }
+      fetchDependencies(true);
+    } finally {
+      if (generation === projectGeneration) pendingLinks.delete(key);
+    }
+  }
+
+  async function removeLink(dep: TaskDependencyDto): Promise<void> {
+    if (!opts.canWrite || !opts.onDeleteDependency) return;
+    const key = dependencyEdgeKey(dep.blockerTaskId, dep.blockedTaskId);
+    if (pendingLinks.has(key)) return;
+    const generation = projectGeneration;
+    pendingLinks.add(key);
+    setNotice("");
+    try {
+      const result = await opts.onDeleteDependency(dep.blockerTaskId, dep.id);
+      if (destroyed || projectGeneration !== generation) return;
+      if (result.ok) {
+        dependencies = dependencies.filter((edge) => edge.id !== dep.id);
+        render();
+      } else {
+        setNotice(opts.t(result.messageKey));
+      }
+      fetchDependencies(true);
+    } finally {
+      if (generation === projectGeneration) pendingLinks.delete(key);
+    }
+  }
+
   async function commitScheduleUpdate(
     task: TaskDto,
     nextStartOn: string | null,
@@ -346,18 +475,19 @@ export function createScheduleView(
     if (nextStartOn === task.startOn && nextDueOn === task.dueOn) {
       return;
     }
-    if (savingTaskIds.has(task.id)) return;
+    if (pendingDates.has(task.id)) return;
     const genAtStart = projectGeneration;
     const projectIdAtStart = opts.project.id;
-    savingTaskIds.add(task.id);
+    pendingDates.set(task.id, { startOn: nextStartOn, dueOn: nextDueOn });
     setNotice("");
+    if (opts.mode === "timeline" && (compact || (!task.startOn && !task.dueOn))) render();
     const result = await patchTaskSchedule(task.id, {
       startOn: nextStartOn,
       dueOn: nextDueOn,
       expectedVersion: task.version,
     });
     if (genAtStart === projectGeneration) {
-      savingTaskIds.delete(task.id);
+      pendingDates.delete(task.id);
     }
     if (
       destroyed ||
@@ -394,10 +524,7 @@ export function createScheduleView(
       return { startOn: target, dueOn: target };
     }
     if (edge === "move") {
-      return {
-        startOn: curStart ? addDaysToIsoDate(curStart, deltaDays) : null,
-        dueOn: curDue ? addDaysToIsoDate(curDue, deltaDays) : null,
-      };
+      return shiftScheduleDates(task, deltaDays);
     }
     const baseStart = curStart ?? curDue!;
     const baseDue = curDue ?? curStart!;
@@ -411,103 +538,373 @@ export function createScheduleView(
     return { startOn: baseStart, dueOn: nextDue };
   }
 
+  async function commitGroupShift(tasks: readonly TaskDto[], days: number): Promise<void> {
+    if (!opts.canWrite || !opts.onShiftSchedules || tasks.some(task => pendingDates.has(task.id) || pendingMove?.taskId === task.id)) return;
+    const generation = projectGeneration;
+    const current = () => !destroyed && generation === projectGeneration;
+    for (const task of tasks) pendingDates.set(task.id, shiftScheduleDates(task, days));
+    setNotice("");
+    render();
+    try {
+      const result = await opts.onShiftSchedules(tasks, days);
+      if (!current()) return;
+      if (!result.ok) setNotice(opts.t(result.code === "VERSION_CONFLICT" ? "schedule.conflictReload" : "schedule.updateError"));
+      await opts.onConflictReload?.();
+    } catch {
+      if (current()) setNotice(opts.t("schedule.updateError"));
+    } finally {
+      if (current()) {
+        for (const task of tasks) pendingDates.delete(task.id);
+        render();
+      }
+    }
+  }
+
+  async function commitRowMove(task: TaskDto, placement: TimelineMove["placement"]): Promise<void> {
+    if (pendingMove || !opts.canWrite || !opts.onReorder) return;
+    const move = { taskId: task.id, placement };
+    pendingMove = move;
+    const current = () => !destroyed && pendingMove === move;
+    setNotice("");
+    render();
+    try {
+      const result = await opts.onReorder(task.id, placement);
+      if (!current()) return;
+      if (!result.ok) {
+        setNotice(opts.t(result.code === "VERSION_CONFLICT" ? "list.reorderConflict" : "schedule.updateError"));
+        pendingMove = null;
+        render();
+        await opts.onConflictReload?.();
+      }
+    } finally {
+      if (current()) {
+        pendingMove = null;
+        render();
+      }
+    }
+  }
+
+  function beginBarDrag(
+    event: PointerEvent, task: TaskDto, bar: HTMLElement, canvas: HTMLElement,
+    scroller: HTMLElement, pxPerDay: number, duration: number,
+    rows: ReturnType<typeof timelineRows>, lanes: HTMLElement, split: HTMLElement,
+    selection: { task: TaskDto; bar: HTMLElement }[],
+    range: DayRange, previewRange: (range?: DayRange) => void,
+  ): void {
+    if (event.button !== 0 || !event.isPrimary || cancelTimelineDrag || pendingMove?.taskId === task.id || pendingDates.has(task.id)) return;
+    event.stopPropagation();
+    const edge = event.target instanceof HTMLElement ? event.target.dataset.timelineResize : null;
+    const mode = edge === "start" || edge === "end" ? edge : "move";
+    if (selection.some(({ task }) => pendingDates.has(task.id) || pendingMove?.taskId === task.id)) return;
+    const peers = selection.filter(entry => entry.bar !== bar).map(entry => ({ bar: entry.bar, left: entry.bar.offsetLeft }));
+    const pointerId = event.pointerId;
+    const originX = event.clientX;
+    const originScroll = scroller.scrollLeft;
+    const origLeft = bar.offsetLeft;
+    const origWidth = bar.offsetWidth;
+    const preview = el("div", "prood-timeline-date-preview");
+    preview.setAttribute("role", "status");
+    preview.setAttribute("aria-atomic", "true");
+    preview.style.top = `${bar.getBoundingClientRect().top - canvas.getBoundingClientRect().top - 4}px`;
+    if (bar.parentElement?.style.top === "0px") {
+      preview.classList.add("is-first-track");
+      preview.style.top = "0";
+    }
+    canvas.append(preview);
+    bar.dataset.dragMode = mode;
+    bar.classList.add("is-dragging");
+    bar.focus({ preventScroll: true });
+    bar.setPointerCapture(pointerId);
+
+    let pointerX = originX;
+    let pointerY = event.clientY;
+    let axis: "row" | "date" | null = null;
+    let drop: ReturnType<typeof timelineDrop> = null;
+    let lastHalfRow = NaN;
+    let verticalScroller: Element | null = null;
+    const line = el("div", "prood-timeline-insertion");
+    if (compact) line.classList.add("is-section-drop");
+    const destination = el("span");
+    line.append(destination);
+    line.hidden = true;
+    split.append(line);
+    const ghost = el("div", "prood-timeline-row-ghost", task.title);
+    ghost.setAttribute("aria-hidden", "true");
+    ghost.style.left = `${origLeft}px`;
+    ghost.style.width = `${origWidth}px`;
+    ghost.hidden = true;
+    lanes.append(ghost);
+    let moved = false;
+    let frame = 0;
+    let delta = 0;
+    let dates: Pick<TaskDto, "startOn" | "dueOn"> = task;
+    function paint(snap = false): void {
+      const dx = pointerX - originX + scroller.scrollLeft - originScroll;
+      const dy = pointerY - event.clientY;
+      if (axis === null && Math.max(Math.abs(dx), Math.abs(dy)) > 5) {
+        axis = peers.length === 0 && mode === "move" && Math.abs(dy) > Math.abs(dx) ? "row" : "date";
+        moved = true;
+        if (axis === "row") {
+          bar.dataset.dragMode = "row";
+          verticalScroller = document.scrollingElement;
+          for (let node = split.parentElement; node; node = node.parentElement) {
+            if (node.scrollHeight > node.clientHeight && /^(auto|scroll)$/.test(getComputedStyle(node).overflowY)) {
+              verticalScroller = node;
+              break;
+            }
+          }
+        }
+      }
+      if (axis === "row") {
+        preview.hidden = true;
+        const laneRect = lanes.getBoundingClientRect();
+        const splitRect = split.getBoundingClientRect();
+        const y = pointerY - laneRect.top;
+        const halfRow = (compact || sort === "manual") && !pendingMove && opts.onReorder && pointerX >= splitRect.left && pointerX < splitRect.right
+          ? Math.floor(2 * y / ROW_HEIGHT) : -1;
+        if (halfRow !== lastHalfRow) {
+          lastHalfRow = halfRow;
+          drop = (compact ? compactDrop : timelineDrop)(rows, task, halfRow / 2);
+          if (drop && destination.textContent !== drop.group.label) destination.textContent = drop.group.label;
+        }
+        line.hidden = !drop;
+        ghost.hidden = !drop;
+        if (drop) {
+          if (compact) line.dataset.timelineDestination = drop.group.sectionId ?? "none";
+          line.style.top = `${laneRect.top - splitRect.top - split.clientTop + drop.boundary * ROW_HEIGHT}px`;
+          ghost.style.top = `${y - 13}px`;
+        }
+        return;
+      }
+      const limit = (duration - 1) * pxPerDay;
+      const bounded = mode === "start" ? Math.min(dx, limit) : mode === "end" ? Math.max(dx, -limit) : dx;
+      delta = moved ? Math.sign(bounded) * Math.round(Math.abs(bounded) / pxPerDay) : 0;
+      dates = delta ? shiftTaskDates(task, delta, mode) ?? task : task;
+      previewRange({
+        startDay: range.startDay + (mode === "end" ? 0 : delta),
+        endDay: range.endDay + (mode === "start" ? 0 : delta),
+      });
+      const offset = snap ? delta * pxPerDay : moved ? bounded : 0;
+      for (const peer of peers) peer.bar.style.left = `${peer.left + offset}px`;
+      if (mode !== "end") bar.style.left = `${origLeft + offset}px`;
+      if (mode !== "move") {
+        const width = duration * pxPerDay + (mode === "end" ? offset : -offset);
+        bar.style.width = `${Math.max(18, width)}px`;
+      }
+      const label = task.taskKind === "milestone"
+        ? dates.dueOn ?? dates.startOn ?? ""
+        : `${opts.t("list.col.startOn")} ${dates.startOn ?? "—"}　${opts.t("list.col.dueOn")} ${dates.dueOn ?? "—"}`;
+      const summary = peers.length
+        ? opts.t("timeline.shiftPreview", { count: selection.length, days: delta > 0 ? `+${delta}` : delta, dates: label })
+        : label;
+      if (summary !== preview.textContent) preview.textContent = summary;
+      const x = pointerX - scroller.getBoundingClientRect().left;
+      const width = preview.offsetWidth;
+      const left = Math.max(2, Math.min(x - width / 2, scroller.clientWidth - width - 2));
+      preview.style.left = `${scroller.scrollLeft + left}px`;
+    }
+
+    function scrollAtEdge(): void {
+      frame = 0;
+      if (!moved) return;
+      if (axis === "row") {
+        if (!verticalScroller) return;
+        const bounds = verticalScroller.getBoundingClientRect();
+        const top = Math.max(0, bounds.top);
+        const bottom = Math.min(window.innerHeight, bounds.bottom);
+        const distance = Math.min(pointerY - top, bottom - pointerY);
+        if (distance >= 32 || pointerX < split.getBoundingClientRect().left || pointerX > split.getBoundingClientRect().right) return;
+        const speed = Math.min(18, Math.ceil((32 - distance) / 2));
+        const before = verticalScroller.scrollTop;
+        verticalScroller.scrollTop += pointerY < (top + bottom) / 2 ? -speed : speed;
+        if (before !== verticalScroller.scrollTop) {
+          paint();
+          frame = requestAnimationFrame(scrollAtEdge);
+        }
+        return;
+      }
+      if (scrollTimelineAtEdge(scroller, pointerX)) {
+        paint();
+        frame = requestAnimationFrame(scrollAtEdge);
+      }
+    }
+    function onMove(ev: PointerEvent): void {
+      if (ev.pointerId !== pointerId) return;
+      pointerX = ev.clientX;
+      pointerY = ev.clientY;
+      paint();
+      if (!frame && moved) frame = requestAnimationFrame(scrollAtEdge);
+    }
+    function onScroll(): void { paint(); }
+    function cleanup(): void {
+      cancelTimelineDrag = null;
+      cancelAnimationFrame(frame);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("blur", cancel);
+      window.removeEventListener("scroll", onScroll, true);
+      bar.removeEventListener("pointermove", onMove);
+      bar.removeEventListener("pointerup", onUp);
+      bar.removeEventListener("pointercancel", onCancel);
+      bar.removeEventListener("lostpointercapture", onCancel);
+      if (bar.hasPointerCapture(pointerId)) bar.releasePointerCapture(pointerId);
+      bar.classList.remove("is-dragging");
+      delete bar.dataset.dragMode;
+      previewRange();
+      preview.remove();
+      line.remove();
+      ghost.remove();
+    }
+    function cancel(): void {
+      cleanup();
+      for (const peer of peers) peer.bar.style.left = `${peer.left}px`;
+      bar.style.left = `${origLeft}px`;
+      bar.style.width = `${origWidth}px`;
+    }
+    function onCancel(ev: PointerEvent): void {
+      if (ev.pointerId === pointerId) cancel();
+    }
+    function onKey(ev: KeyboardEvent): void {
+      if (ev.key !== "Escape") return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      cancel();
+    }
+    function onUp(ev: PointerEvent): void {
+      if (ev.pointerId !== pointerId) return;
+      pointerX = ev.clientX;
+      pointerY = ev.clientY;
+      paint(true);
+      cleanup();
+      if (axis === "row") {
+        if (compact && !drop) setNotice(opts.t(task.parentTaskId ? "timeline.moveParent" : "timeline.compactMove"));
+        else if (!compact && sort !== "manual") setNotice(opts.t("timeline.manualOnly"));
+        else if (drop) {
+          collapsedSections.delete(drop.group.sectionId);
+          void commitRowMove(task, drop.placement);
+        }
+      } else if (delta && peers.length) void commitGroupShift(selection.map(entry => entry.task), delta);
+      else if (delta) void commitScheduleUpdate(task, dates.startOn, dates.dueOn);
+      else if (!moved && mode === "move") opts.onSelectTask(task.id);
+    }
+    cancelTimelineDrag = cancel;
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("blur", cancel);
+    window.addEventListener("scroll", onScroll, true);
+    bar.addEventListener("pointermove", onMove);
+    bar.addEventListener("pointerup", onUp);
+    bar.addEventListener("pointercancel", onCancel);
+    bar.addEventListener("lostpointercapture", onCancel);
+    paint();
+  }
+
   function renderTimeline(): void {
     const todayIso = currentTodayIso();
     const todayDay = isoDateToDayNumber(todayIso);
-    const pxPerDay = ZOOM_PX_PER_DAY[zoom];
-    const totalWidth = windowSpanDays * pxPerDay;
-    const tz = effectiveTimezone(opts.workspaceTimezone);
-
-    const cp = computeCriticalPath(opts.tasks, dependencies);
-
-    // Toolbar
-    toolbar.replaceChildren();
-    const leftGroup = el("div", "prood-schedule-toolbar-group");
-    const zoomGroup = el("div", "prood-schedule-zoom-group");
-    zoomGroup.setAttribute("role", "group");
-    for (const level of ["day", "week", "month"] as const) {
-      const btn = el(
-        "button",
-        `prood-btn prood-schedule-zoom-btn${zoom === level ? " is-active" : ""}`,
-        opts.t(`timeline.zoom.${level}`),
-      );
-      btn.type = "button";
-      btn.setAttribute("data-timeline-zoom", level);
-      btn.setAttribute("aria-pressed", zoom === level ? "true" : "false");
-      btn.addEventListener("click", () => {
-        if (zoom === level) return;
-        zoom = level;
-        savedScrollLeft = null;
-        render();
-      });
-      zoomGroup.append(btn);
+    const pxPerDay = scale[zoom];
+    const tones = statusTones(opts.project.statuses);
+    const statuses = new Map(opts.project.statuses.map(s => [s.id, s.name]));
+    const labels = externalLabels(opts.t);
+    root.dataset.timelineColor = color;
+    // Sorting, packing and the tray must agree on dates while a drop is saving.
+    const tasks = pendingDates.size ? opts.tasks.map(task => {
+      const dates = pendingDates.get(task.id);
+      return dates ? { ...task, ...dates } : task;
+    }) : opts.tasks;
+    const cp = computeCriticalPath(tasks, dependencies);
+    // Keep the current viewport and a buffer on each side, including wide
+    // screens at low zoom. The axis renders calendar bands, not a cell grid.
+    const viewport = lastWidth || (typeof window !== "undefined" && window.innerWidth) || 1280;
+    const visibleDays = Math.ceil(viewport / pxPerDay);
+    const dayCount = Math.max(windowSpanDays, visibleDays + 42);
+    const totalWidth = dayCount * pxPerDay;
+    const selected = reveal && tasks.find(task => task.id === reveal);
+    const spanToShow = selected && resolveTaskSpanDays(selected);
+    if (spanToShow && (spanToShow.endDay < windowStartDay ||
+        spanToShow.startDay >= windowStartDay + dayCount)) {
+      windowStartDay = spanToShow.startDay - 14;
+      savedScrollLeft = null;
     }
 
-    const prevBtn = el("button", "prood-btn", opts.t("timeline.panPrev"));
-    prevBtn.type = "button";
-    prevBtn.setAttribute("data-timeline-pan", "prev");
-    prevBtn.addEventListener("click", () => {
-      const step = zoom === "month" ? 30 : zoom === "week" ? 14 : 7;
+    const scroller = el("div", "prood-timeline-scroller");
+    const selectionCount = el("span", "prood-timeline-selection-count");
+    selectionCount.setAttribute("role", "status");
+    function setZoom(next: TimelineZoomLevel): void {
+      if (next === zoom) return;
+      const width = scroller.clientWidth || viewport;
+      // At year scale one CSS pixel represents a day. Carry the exact date
+      // through consecutive zooms while the rounded scroll position still matches.
+      const measured = windowStartDay + (scroller.scrollLeft + width / 2) / pxPerDay;
+      if (zoomAnchor === null || Math.abs(zoomAnchor - measured) * pxPerDay > 0.50001) {
+        zoomAnchor = measured;
+      }
+      zoom = next;
+      const left = zoomAnchor - width / 2 / scale[next];
+      windowStartDay = Math.floor(left) - 14;
+      savedScrollLeft = (left - windowStartDay) * scale[next];
       userPanned = true;
-      windowStartDay -= step;
       render();
+    }
+    toolbar.className = "prood-schedule-toolbar prood-list-toolbar";
+    toolbar.replaceChildren();
+    toolbarEvents = new AbortController();
+    opts.renderToolbar?.(toolbar, {
+      today: todayIso, timezone: effectiveTimezone(opts.workspaceTimezone), zoom, levels: zoomOrder, setZoom, selection: selectionCount,
+      signal: toolbarEvents.signal, sort, compact,
+      setCompact(value) {
+        if (value === compact) return;
+        compact = value;
+        if (opts.timelinePreferenceKey) {
+          try {
+            localStorage.setItem(opts.timelinePreferenceKey + ":layout", compact ? "compact" : "list");
+          } catch { /* Preferences are optional. */ }
+        }
+        setNotice("");
+        render();
+      },
+      setSort(next) {
+        sort = next;
+        setNotice("");
+        render();
+      },
+      color, tones,
+      setColor(next) {
+        color = next;
+        root.dataset.timelineColor = next;
+        if (opts.timelinePreferenceKey) {
+          try { localStorage.setItem(opts.timelinePreferenceKey + ":color", next); }
+          catch { /* Keep the selected palette for this view. */ }
+        }
+      },
+      critical: showCriticalPath, criticalDays: cp.totalDurationDays,
+      toggleCritical() { showCriticalPath = !showCriticalPath; render(); },
+      pan(direction) {
+        zoomAnchor = null;
+        userPanned = true;
+        if (!direction) {
+          windowStartDay = todayDay - 14;
+          savedScrollLeft = Math.max(0, 14 * pxPerDay - 100);
+        } else {
+          const center = windowStartDay + Math.floor((scroller.scrollLeft + scroller.clientWidth / 2) / pxPerDay);
+          windowStartDay += panDays(center, zoom, direction, scroller.clientWidth);
+        }
+        render();
+      },
     });
-
-    const todayBtn = el("button", "prood-btn", opts.t("schedule.today"));
-    todayBtn.type = "button";
-    todayBtn.setAttribute("data-timeline-today", "true");
-    todayBtn.addEventListener("click", () => {
-      userPanned = true;
-      windowStartDay = todayDay - 14;
-      savedScrollLeft = Math.max(0, (todayDay - windowStartDay) * pxPerDay - 100);
-      render();
-    });
-
-    const nextBtn = el("button", "prood-btn", opts.t("timeline.panNext"));
-    nextBtn.type = "button";
-    nextBtn.setAttribute("data-timeline-pan", "next");
-    nextBtn.addEventListener("click", () => {
-      const step = zoom === "month" ? 30 : zoom === "week" ? 14 : 7;
-      userPanned = true;
-      windowStartDay += step;
-      render();
-    });
-
-    const cpBtn = el(
-      "button",
-      `prood-btn${showCriticalPath ? " is-active" : ""}`,
-      cp.totalDurationDays > 0
-        ? opts.t("timeline.criticalPathDays", { days: cp.totalDurationDays })
-        : opts.t("timeline.criticalPath"),
-    );
-    cpBtn.type = "button";
-    cpBtn.setAttribute("data-timeline-critical-toggle", "true");
-    cpBtn.setAttribute("aria-pressed", showCriticalPath ? "true" : "false");
-    cpBtn.addEventListener("click", () => {
-      showCriticalPath = !showCriticalPath;
-      render();
-    });
-
-    leftGroup.append(zoomGroup, prevBtn, todayBtn, nextBtn, cpBtn);
-
-    const tzBadge = el("span", "prood-count prood-schedule-tz", `${tz} · ${todayIso}`);
-    tzBadge.setAttribute("data-schedule-timezone", tz);
-    tzBadge.setAttribute("data-schedule-today", todayIso);
-    toolbar.append(leftGroup, tzBadge);
 
     // Body
     bodyHost.replaceChildren();
-    if (opts.tasks.length === 0) {
+    const canCreate = opts.canWrite && !!opts.onCreateTask;
+    if (opts.tasks.length === 0 && !canCreate) {
       bodyHost.append(el("div", "prood-empty", opts.t("schedule.emptyTasks")));
       return;
     }
 
     const split = el("div", "prood-timeline-split");
+    split.dataset.layout = compact ? "compact" : "list";
     const rail = el("div", "prood-timeline-rail");
-    const railHead = el("div", "prood-timeline-rail-head", opts.t("timeline.taskColumn"));
+    const railHead = el("div", "prood-timeline-rail-head", opts.t(compact ? "timeline.sectionColumn" : "timeline.taskColumn"));
     rail.append(railHead);
 
-    const scroller = el("div", "prood-timeline-scroller");
     scroller.setAttribute("data-timeline-scroller", "true");
     const canvas = el("div", "prood-timeline-canvas");
     canvas.style.width = `${totalWidth}px`;
@@ -515,25 +912,39 @@ export function createScheduleView(
     // Date axis header
     const axis = el("div", "prood-timeline-axis");
     axis.setAttribute("data-timeline-axis", "true");
-    const tickStep = zoom === "month" ? 14 : zoom === "week" ? 7 : 1;
-    for (let offset = 0; offset < windowSpanDays; offset += tickStep) {
-      const dayNum = windowStartDay + offset;
-      const tick = el(
-        "div",
-        `prood-timeline-tick${dayNum === todayDay ? " is-today" : ""}`,
-        formatAxisLabel(dayNum, opts.locale, zoom),
-      );
-      tick.style.left = `${offset * pxPerDay}px`;
-      tick.style.width = `${tickStep * pxPerDay}px`;
-      tick.setAttribute("data-timeline-day", dayNumberToIsoDate(dayNum));
-      axis.append(tick);
-    }
-
     const lanes = el("div", "prood-timeline-lanes");
-    lanes.style.height = `${opts.tasks.length * ROW_HEIGHT}px`;
+    renderAxis(axis, lanes, windowStartDay, dayCount, zoom, todayDay, opts.locale);
+    const range = axisRange(axis, scroller, windowStartDay, pxPerDay, opts.locale);
+    const groups = opts.getTimelineGroups?.(pendingMove, sort, tasks) ?? [
+      { sectionId: null, label: opts.t("sections.noSection"), tasks },
+    ];
+    // Details can navigate directly to a descendant of a folded task.
+    if (selected) {
+      collapsedSections.delete(selected.sectionId);
+      if (selected.parentTaskId && collapsedParents.size) {
+        const parents = new Map(opts.tasks.map(task => [task.id, task.parentTaskId]));
+        const previousSize = collapsedParents.size;
+        let id: TaskPublicId | null = selected.parentTaskId;
+        while (id && parents.has(id)) {
+          collapsedParents.delete(id);
+          const next = parents.get(id);
+          parents.delete(id);
+          id = next ?? null;
+        }
+        if (collapsedParents.size !== previousSize) saveTree();
+      }
+      if (!spanToShow) reveal = null;
+    }
+    const visible = timelineRows(groups, collapsedSections, collapsedParents, compact);
+    const packed = compact ? compactTracks(visible, pxPerDay, labels.width, sort !== "manual") : null;
+    const rows = packed ? packed.tracks.map(track => track.first) : visible;
+    if (rows.some(row => row.childCount)) rail.classList.add("has-subtasks");
+    const blankProjectRow = canCreate && !rows.length && groups[0];
+    if (blankProjectRow) rows.push({ group: blankProjectRow, task: null, depth: 0, childCount: 0 });
+    lanes.style.height = `${rows.length * ROW_HEIGHT}px`;
 
     // Today marker line
-    if (todayDay >= windowStartDay && todayDay < windowStartDay + windowSpanDays) {
+    if (todayDay >= windowStartDay && todayDay < windowStartDay + dayCount) {
       const todayLine = el("div", "prood-timeline-today-line");
       todayLine.setAttribute("data-timeline-today-line", todayIso);
       todayLine.style.left = `${(todayDay - windowStartDay) * pxPerDay}px`;
@@ -543,10 +954,193 @@ export function createScheduleView(
     // Track bar geometry for O(1) SVG dependency rendering without DOM reflow
     const barGeometry = new Map<
       TaskPublicId,
-      { left: number; right: number; centerY: number }
+      { task: TaskDto; span: DayRange; left: number; right: number; labelSpace: number; centerY: number; bar: HTMLElement; railRow: HTMLElement; label: string }
     >();
 
-    opts.tasks.forEach((task, index) => {
+    const indicators: Array<{
+      left: number; right: number; hint: HTMLElement; bar: HTMLElement; start: string; end: string;
+      canFlip: boolean; actionsBefore: boolean; index: number; railRow: HTMLElement; fold?: HTMLButtonElement;
+    }> = [];
+    const tooltip = el("div", "prood-timeline-hover-date");
+    tooltip.hidden = true;
+    tooltip.setAttribute("aria-hidden", "true");
+    canvas.append(tooltip);
+
+    const monthBands = Array.from(axis.querySelectorAll<HTMLElement>(".prood-timeline-axis-month"));
+    function updateIndicators() {
+      range.position();
+      const min = scroller.scrollLeft;
+      const max = min + scroller.clientWidth;
+      for (const band of monthBands) {
+        const left = parseFloat(band.style.left);
+        const visible = Math.min(max, left + parseFloat(band.style.width)) - Math.max(min, left);
+        band.classList.toggle("is-clipped", visible < (pxPerDay >= scale.month ? 86 : 46));
+      }
+      // Only one offscreen shortcut can occupy a shared track's left cell.
+      const nearest = new Map<number, { distance: number; row: HTMLElement }>();
+      for (const item of indicators) {
+        const before = item.right <= min;
+        const after = item.left >= max;
+        const direction = before ? "earlier" : after ? "later" : "";
+        if (item.hint.dataset.direction !== direction) {
+          item.hint.dataset.direction = direction;
+          item.bar.classList.toggle("is-offscreen", !!direction);
+          item.hint.hidden = !direction;
+          const date = before ? item.end : item.start;
+          const label = date.startsWith(todayIso.slice(0, 4)) ? date.slice(5) : date;
+          item.hint.textContent = before ? "← " + label : after ? label + " →" : "";
+          item.hint.title = direction ? opts.t("timeline." + direction) + " · " + item.start + " – " + item.end : "";
+        }
+        if (item.fold) {
+          // Leave the parent reachable when the control would be clipped on the left.
+          item.fold.hidden = item.left - min < 46 || item.left >= max;
+          item.railRow.classList.toggle("needs-fold", item.fold.hidden);
+        }
+        if (compact && direction) {
+          const distance = before ? min - item.right : item.left - max;
+          if (distance < (nearest.get(item.index)?.distance ?? Infinity)) {
+            nearest.set(item.index, { distance, row: item.railRow });
+          }
+        }
+        const nearEnd = !direction && max - item.right < 180 && item.left - min > max - item.right;
+        item.bar.classList.toggle("label-before", nearEnd && item.canFlip);
+        if (item.actionsBefore) item.bar.classList.toggle("actions-before", item.left - min >= actionSpace);
+      }
+      if (compact) for (const item of indicators) {
+        item.railRow.classList.toggle("is-nearest", nearest.get(item.index)?.row === item.railRow);
+      }
+    }
+
+    const canSelect = opts.canWrite && !!opts.onShiftSchedules;
+    let selectionSpan: DayRange | undefined;
+    function paintSelection() {
+      selectionSpan = undefined;
+      for (const [id, entry] of barGeometry) {
+        if (selectedBars.has(id)) {
+          const { startDay, endDay } = entry.span;
+          selectionSpan = selectionSpan ? {
+            startDay: Math.min(selectionSpan.startDay, startDay),
+            endDay: Math.max(selectionSpan.endDay, endDay),
+          } : entry.span;
+        }
+        if (canSelect) entry.bar.setAttribute("aria-pressed", String(selectedBars.has(id)));
+        entry.railRow.classList.toggle("is-selected", selectedBars.has(id));
+      }
+      range.select(selectionSpan);
+      selectionCount.textContent = selectedBars.size ? opts.t("bulk.selectedCount", { count: selectedBars.size }) : "";
+      selectionCount.hidden = selectedBars.size === 0;
+    }
+    function clearSelection() {
+      selectionAnchor = null;
+      if (selectedBars.size) {
+        selectedBars.clear();
+        paintSelection();
+      }
+    }
+    function selectBar(id: TaskPublicId, ev: MouseEvent | KeyboardEvent) {
+      if (!canSelect || !(ev.metaKey || ev.ctrlKey || ev.shiftKey)) return false;
+      const next = new Set(selectedBars);
+      if (ev.shiftKey && selectionAnchor && barGeometry.has(selectionAnchor)) {
+        const order = [...barGeometry.keys()];
+        const start = order.indexOf(selectionAnchor);
+        const end = order.indexOf(id);
+        if (!ev.ctrlKey && !ev.metaKey) next.clear();
+        for (const key of order.slice(Math.min(start, end), Math.max(start, end) + 1)) next.add(key);
+      } else {
+        if (!next.delete(id)) next.add(id);
+        selectionAnchor = id;
+      }
+      if (next.size <= MAX_BULK_TASK_IDS) {
+        selectedBars = next;
+        paintSelection();
+      } else setNotice(opts.t("timeline.selectionLimit", { count: MAX_BULK_TASK_IDS }));
+      ev.preventDefault();
+      ev.stopPropagation();
+      return true;
+    }
+    const groupFor = (id: TaskPublicId) => selectedBars.has(id) && selectedBars.size > 1
+      ? [...selectedBars].map(key => barGeometry.get(key)!) : [];
+    lanes.addEventListener("pointerdown", ev => {
+      if (ev.target instanceof Element && !ev.target.closest("[data-timeline-bar], [data-timeline-connector], [data-timeline-bar-fold], .prood-timeline-actions")) clearSelection();
+    }, true);
+
+    function drawRange(event: PointerEvent, surface: HTMLElement, action: RangeAction) {
+      if (!event.isPrimary || event.button !== 0 || cancelTimelineDrag) return;
+      cancelTimelineDrag = beginRangeDrag({
+        ...action, event, surface, scroller, canvas, firstDay: windowStartDay, dayCount, pxPerDay,
+        describe: (start, end) => `${opts.t("list.col.startOn")} ${start}　${opts.t("list.col.dueOn")} ${end}`,
+        finish: suppress => { cancelTimelineDrag = null; action.finish(suppress); },
+      });
+    }
+
+    const surfaces = new Map<TaskPublicId, HTMLElement | number | undefined>();
+    const groupTracks = new Map<TimelineGroup, number>();
+    function bindDateDrop(button: HTMLButtonElement, task: TaskDto, surface: HTMLElement, folded = false) {
+      button.classList.add("can-place");
+      button.title += " · " + opts.t("timeline.dragToDate");
+      let suppressClick = false;
+      button.addEventListener("pointerdown", event => {
+        if (!event.isPrimary || event.button !== 0 || cancelTimelineDrag || pendingDates.has(task.id)) return;
+        suppressClick = false;
+        cancelTimelineDrag = beginDateDrop({
+          event, surface, canvas, scroller, firstDay: windowStartDay, pxPerDay, title: task.title,
+          finish(suppress) {
+            suppressClick = suppress;
+            cancelTimelineDrag = null;
+          },
+          save(date) {
+            clearSelection();
+            if (folded) reveal = task.id;
+            void commitScheduleUpdate(task, date, date);
+          },
+        });
+      });
+      button.addEventListener("click", event => {
+        if (suppressClick && event.detail !== 0) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+      }, true);
+    }
+
+    function sectionButton(group: TimelineGroup) {
+      const header = el("button", "prood-timeline-section");
+      header.type = "button";
+      header.dataset.timelineSection = group.sectionId ?? "none";
+      header.setAttribute("aria-expanded", String(!collapsedSections.has(group.sectionId)));
+      header.textContent = group.label;
+      if (compact) {
+        header.title = group.label;
+        header.append(el("span", "prood-count", String(group.tasks.length)));
+      }
+      header.addEventListener("click", () => {
+        if (!collapsedSections.delete(group.sectionId)) collapsedSections.add(group.sectionId);
+        render();
+      });
+      return directActions.section(group, header);
+    }
+
+    // Each bar keeps its own connector hit area, even if several share a track.
+    // Only the first wrapper of each track is used as an empty-cell surface.
+    function renderEntry({ task, group, depth, childCount }: (typeof rows)[number], index: number,
+                         railHost: HTMLElement, first: boolean) {
+      const laneRow = el("div", "prood-timeline-lane-row");
+      if (first) laneRow.dataset.timelineTrack = String(index);
+      laneRow.style.top = `${index * ROW_HEIGHT}px`;
+      laneRow.style.height = `${ROW_HEIGHT}px`;
+      laneRow.dataset.sectionId = group.sectionId ?? "none";
+      if (!task) {
+        laneRow.classList.add("prood-timeline-section-lane");
+        lanes.append(laneRow);
+        if (blankProjectRow) {
+          rail.append(el("div", "prood-timeline-section", group.label));
+          return;
+        }
+        railHost.append(sectionButton(group));
+        return;
+      }
+      if (packed && first && rows[index - 1]?.group !== group) laneRow.classList.add("is-section-start");
+      laneRow.dataset.timelineLane = task.id;
       const isMilestone = task.taskKind === "milestone";
       const isCritical = showCriticalPath && cp.criticalTaskIds.has(task.id);
       const railRow = el(
@@ -555,34 +1149,52 @@ export function createScheduleView(
       );
       railRow.setAttribute("data-timeline-row", task.id);
       railRow.setAttribute("data-task-kind", task.taskKind);
+      railRow.dataset.sectionId = group.sectionId ?? "none";
       const railBtn = el("button", "prood-timeline-rail-btn");
       railBtn.type = "button";
-      const baseLabel = task.issueKey ? `${task.issueKey} ${task.title}` : task.title;
+      const baseLabel = taskName(task);
       const label = isMilestone ? `◆ ${baseLabel}` : baseLabel;
-      railBtn.textContent = label;
+      railBtn.append(el("span", "prood-timeline-name", label));
+      if (opts.selectedTaskId === task.id) railBtn.setAttribute("aria-current", "true");
       railBtn.title = label;
+      railBtn.dataset.timelineTask = task.id;
+      if (depth) railRow.style.paddingInlineStart = `min(${depth * 1.25}rem, 38%)`;
+      const foldButton = (onBar: boolean) => {
+        const expanded = !collapsedParents.has(task.id);
+        const toggle = el("button", "prood-timeline-fold", String(childCount));
+        toggle.type = "button";
+        if (onBar) toggle.dataset.timelineBarFold = task.id;
+        else toggle.dataset.timelineFold = task.id;
+        toggle.setAttribute("aria-expanded", String(expanded));
+        const action = opts.t(expanded ? "list.collapseSubtasks" : "list.expandSubtasks");
+        toggle.title = action + " · " + opts.t("list.subtaskCount", { count: childCount });
+        toggle.setAttribute("aria-label", label + " · " + toggle.title);
+        toggle.addEventListener("click", () => toggleParent(task.id));
+        toggle.addEventListener("keydown", ev => {
+          if (ev.isComposing || (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight")) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          if ((ev.key === "ArrowRight") !== expanded) toggleParent(task.id);
+        });
+        return toggle;
+      };
+      if (childCount) railRow.append(foldButton(false));
       railBtn.addEventListener("click", () => opts.onSelectTask(task.id));
       railRow.append(railBtn);
-      rail.append(railRow);
+      railHost.append(railRow);
 
-      const laneRow = el("div", "prood-timeline-lane-row");
-      laneRow.style.top = `${index * ROW_HEIGHT}px`;
-      laneRow.style.height = `${ROW_HEIGHT}px`;
-
-      const span = resolveTaskSpanDays(task);
-      const milestoneIso = isMilestone ? (task.dueOn ?? task.startOn) : null;
+      const { startOn, dueOn } = task;
+      const span = resolveTaskSpanDays({ taskKind: task.taskKind, startOn, dueOn });
+      const deadline = !isMilestone && !startOn ? dueOn : null;
       if (span) {
         const barLeft = (span.startDay - windowStartDay) * pxPerDay;
-        const barWidth = isMilestone
-          ? Math.max(pxPerDay, 24)
-          : Math.max(span.durationDays * pxPerDay, 18);
+        const fold = childCount ? foldButton(true) : undefined;
+        if (fold) {
+          fold.style.left = barLeft + "px";
+          laneRow.append(fold);
+        }
+        const barWidth = barWidthPx(isMilestone, span.durationDays, pxPerDay);
         const centerY = index * ROW_HEIGHT + ROW_HEIGHT / 2;
-        barGeometry.set(task.id, {
-          left: barLeft,
-          right: barLeft + barWidth,
-          centerY,
-        });
-
         const bar = el(
           "div",
           `prood-timeline-bar${isMilestone ? " is-milestone" : ""}${isCritical ? " is-critical" : ""}${task.completedAt ? " is-completed" : ""}`,
@@ -591,17 +1203,71 @@ export function createScheduleView(
         bar.setAttribute("data-timeline-bar", task.id);
         bar.setAttribute("data-task-kind", task.taskKind);
         bar.setAttribute("data-progress", String(task.progress));
-        bar.setAttribute("data-start-on", task.startOn ?? "");
-        bar.setAttribute("data-due-on", task.dueOn ?? "");
+        bar.setAttribute("data-start-on", startOn ?? "");
+        bar.setAttribute("data-due-on", dueOn ?? "");
         bar.setAttribute("data-critical", isCritical ? "true" : "false");
         bar.setAttribute("tabindex", "0");
         bar.setAttribute("role", "button");
-        bar.setAttribute(
-          "aria-label",
-          isMilestone
-            ? `${label} (${milestoneIso})`
-            : `${label} (${task.startOn ?? task.dueOn} - ${task.dueOn ?? task.startOn})`,
-        );
+        const start = dayNumberToIsoDate(span.startDay);
+        const end = dayNumberToIsoDate(span.endDay);
+        const dates = start === end ? start : start + " – " + end;
+        const kind = isMilestone ? opts.t("task.kind.milestone") : deadline ? labels.deadline(deadline) : "";
+        const status = (task.statusId && statuses.get(task.statusId)) || opts.t("project.status.none");
+        bar.dataset.timelineTone = (task.statusId && tones.get(task.statusId)) || "neutral";
+        if (deadline) bar.classList.add("is-deadline");
+        const hint = el("span", "prood-timeline-locator");
+        hint.hidden = true;
+        railBtn.append(hint);
+        const short = needsExternalLabel(isMilestone, barWidth);
+        const outside = short ? labels.width(task, deadline) : 0;
+        const labelSpace = short ? outside + labelGap : 0;
+        barGeometry.set(task.id, {
+          task, span, left: barLeft, right: barLeft + barWidth, centerY, bar, railRow,
+          label: baseLabel, labelSpace,
+        });
+        const room = packed?.beforeRoom.get(task.id) ?? Infinity;
+        indicators.push({ left: barLeft, right: barLeft + barWidth, hint, bar, start, end,
+          index, railRow, fold, canFlip: !fold && room >= Math.max(actionSpace, labelSpace),
+          actionsBefore: short && !fold && room >= actionSpace });
+        if (packed) {
+          bar.dataset.track = String(index);
+          const highlight = () => railRow.classList.add("is-inspecting");
+          const unhighlight = () => railRow.classList.remove("is-inspecting");
+          bar.addEventListener("pointerenter", highlight);
+          bar.addEventListener("pointerleave", unhighlight);
+          bar.addEventListener("focus", highlight);
+          bar.addEventListener("blur", unhighlight);
+        }
+        if (opts.selectedTaskId === task.id) bar.setAttribute("aria-current", "true");
+        if (short) bar.classList.add("is-short");
+        if (!deadline && (short || (barWidth >= 108 && !isCritical))) bar.classList.add("can-wrap");
+        const assignee = sort === "assignee"
+          ? task.assigneeDisplayName ?? task.assigneeId ?? opts.t("taskPane.unassigned") : "";
+        const showDates = () => {
+          if (cancelTimelineDrag || bar.classList.contains("is-dragging")) return;
+          range.inspect(span);
+          const detail = [deadline ? opts.t("timeline.deadline", { date: start }) : dates,
+            isMilestone && kind, assignee, stateText, isCritical && opts.t("timeline.criticalPath")].filter(Boolean).join(" · ");
+          tooltip.classList.toggle("is-first-track", index === 0);
+          tooltip.style.maxWidth = Math.max(0, scroller.clientWidth - 8) + "px";
+          tooltip.replaceChildren(el("span", "", baseLabel), el("span", "", detail));
+          tooltip.hidden = false;
+          const left = scroller.scrollLeft;
+          const width = tooltip.offsetWidth;
+          const middle = barLeft + barWidth / 2;
+          tooltip.style.left = Math.max(left + 2, Math.min(middle - width / 2,
+            left + scroller.clientWidth - width - 2)) + "px";
+          tooltip.style.top = index === 0 ? "0" : (axis.offsetHeight + index * ROW_HEIGHT + 1) + "px";
+        };
+        const hideDates = () => {
+          range.inspect();
+          tooltip.hidden = true;
+        };
+        bar.addEventListener("pointerenter", showDates);
+        bar.addEventListener("focus", showDates);
+        bar.addEventListener("pointerleave", hideDates);
+        bar.addEventListener("blur", hideDates);
+        bar.addEventListener("pointerdown", hideDates);
         bar.style.left = `${barLeft}px`;
         bar.style.width = `${barWidth}px`;
 
@@ -615,10 +1281,14 @@ export function createScheduleView(
           diamond.setAttribute("aria-hidden", "true");
           bar.append(diamond);
         }
-        const textSpan = el("span", "prood-timeline-bar-label", label);
+        const textSpan = el("span", "prood-timeline-bar-label");
+        textSpan.append(el("span", "prood-timeline-title", baseLabel));
+        if (deadline) textSpan.append(el("span", "prood-timeline-deadline", kind));
+        if (outside && (packed || fold)) textSpan.style.maxWidth = outside + "px";
         bar.append(textSpan);
 
         if (opts.canWrite) {
+          bar.classList.add("is-editable");
           if (!isMilestone) {
             const leftHandle = el("span", "prood-timeline-handle prood-timeline-handle-start");
             leftHandle.setAttribute("data-timeline-resize", "start");
@@ -627,87 +1297,28 @@ export function createScheduleView(
             bar.append(leftHandle, rightHandle);
           }
 
-          let dragMode: "move" | "start" | "end" | null = null;
-          let dragStartX = 0;
-          let draggedDeltaDays = 0;
-          let moved = false;
-
-          bar.addEventListener("pointerdown", (ev: PointerEvent) => {
-            if (ev.button !== 0) return;
-            const target = ev.target as HTMLElement | null;
-            const resizeAttr = isMilestone ? null : target?.getAttribute("data-timeline-resize");
-            dragMode =
-              resizeAttr === "start"
-                ? "start"
-                : resizeAttr === "end"
-                  ? "end"
-                  : "move";
-            dragStartX = ev.clientX;
-            draggedDeltaDays = 0;
-            moved = false;
-            bar.classList.add("is-dragging");
-            if (typeof bar.setPointerCapture === "function") {
-              try {
-                bar.setPointerCapture(ev.pointerId);
-              } catch {
-                // Synthetic pointer events in tests may not have an active pointer
-              }
+          if (opts.onCreateDependency) {
+            for (const edge of ["start", "end"] as const) {
+              const port = el("span", "prood-timeline-connector");
+              port.dataset.timelineConnector = edge;
+              port.title = opts.t(edge === "end" ? "timeline.linkSuccessor" : "timeline.linkPredecessor");
+              const inset = Math.min(14, barWidth / 3);
+              port.style.left = `${barLeft + (edge === "end" ? barWidth - inset : inset)}px`;
+              laneRow.append(port);
             }
-            ev.stopPropagation();
-          });
+          }
 
-          bar.addEventListener("pointermove", (ev: PointerEvent) => {
-            if (!dragMode) return;
-            const dx = ev.clientX - dragStartX;
-            if (Math.abs(dx) >= 3) moved = true;
-            const deltaDays = Math.round(dx / pxPerDay);
-            draggedDeltaDays = deltaDays;
-            if (dragMode === "move") {
-              bar.style.transform = `translateX(${deltaDays * pxPerDay}px)`;
-            } else if (dragMode === "end") {
-              const nextDays = Math.max(1, span.durationDays + deltaDays);
-              bar.style.width = `${Math.max(nextDays * pxPerDay, 18)}px`;
-            } else if (dragMode === "start") {
-              const clampedDelta = Math.min(deltaDays, span.durationDays - 1);
-              bar.style.transform = `translateX(${clampedDelta * pxPerDay}px)`;
-              const nextDays = Math.max(1, span.durationDays - clampedDelta);
-              bar.style.width = `${Math.max(nextDays * pxPerDay, 18)}px`;
-            }
-          });
-
-          const finishDrag = (ev: PointerEvent, cancel = false) => {
-            if (!dragMode) return;
-            const mode = dragMode;
-            const delta = draggedDeltaDays;
-            const didMove = moved;
-            dragMode = null;
-            bar.classList.remove("is-dragging");
-            bar.style.transform = "";
-            if (typeof bar.releasePointerCapture === "function") {
-              try {
-                bar.releasePointerCapture(ev.pointerId);
-              } catch {
-                // Ignore if capture was not set
-              }
-            }
-            if (cancel || !didMove || delta === 0) {
-              bar.style.width = `${barWidth}px`;
-              if (!cancel && !didMove) {
-                opts.onSelectTask(task.id);
-              }
+          if (canSelect) bar.title = opts.t("timeline.selectBarsHint");
+          bar.addEventListener("pointerdown", ev => {
+            if (ev.button !== 0 || !ev.isPrimary || cancelTimelineDrag) return;
+            if (selectBar(task.id, ev)) {
+              bar.focus({ preventScroll: true });
               return;
             }
-            const shifted = shiftTaskDates(task, delta, mode);
-            if (!shifted) {
-              bar.style.width = `${barWidth}px`;
-              setNotice(opts.t("schedule.invalidDateRange"));
-              return;
-            }
-            void commitScheduleUpdate(task, shifted.startOn, shifted.dueOn);
-          };
-
-          bar.addEventListener("pointerup", (ev) => finishDrag(ev, false));
-          bar.addEventListener("pointercancel", (ev) => finishDrag(ev, true));
+            if (!selectedBars.has(task.id) || (ev.target instanceof HTMLElement && ev.target.dataset.timelineResize)) clearSelection();
+            beginBarDrag(ev, task, bar, canvas, scroller, pxPerDay, span.durationDays, rows, lanes, split,
+              groupFor(task.id), selectionSpan ?? span, range.drag);
+          });
         } else {
           bar.addEventListener("click", () => opts.onSelectTask(task.id));
         }
@@ -715,6 +1326,12 @@ export function createScheduleView(
         // IME-safe keyboard schedule manipulation
         bar.addEventListener("keydown", (ev: KeyboardEvent) => {
           if (isImeComposingKey(ev)) return;
+          if (ev.key === " " && selectBar(task.id, ev)) return;
+          if (ev.key === "Escape" && selectedBars.size) {
+            ev.preventDefault();
+            clearSelection();
+            return;
+          }
           if (ev.key === "Enter" || ev.key === " ") {
             ev.preventDefault();
             opts.onSelectTask(task.id);
@@ -730,22 +1347,10 @@ export function createScheduleView(
             allBars[nextIdx]?.focus();
             return;
           }
-          if (ev.key === "+" || ev.key === "=") {
+          if (ev.key === "+" || ev.key === "=" || ev.key === "-") {
             ev.preventDefault();
-            const idx = ZOOM_ORDER.indexOf(zoom);
-            if (idx < ZOOM_ORDER.length - 1) {
-              zoom = ZOOM_ORDER[idx + 1]!;
-              render();
-            }
-            return;
-          }
-          if (ev.key === "-") {
-            ev.preventDefault();
-            const idx = ZOOM_ORDER.indexOf(zoom);
-            if (idx > 0) {
-              zoom = ZOOM_ORDER[idx - 1]!;
-              render();
-            }
+            const next = zoomOrder[zoomOrder.indexOf(zoom) + (ev.key === "-" ? 1 : -1)];
+            if (next) setZoom(next);
             return;
           }
           if (!opts.canWrite) return;
@@ -758,6 +1363,12 @@ export function createScheduleView(
                 : !isMilestone && ev.altKey
                   ? "start"
                   : "move";
+            const group = groupFor(task.id);
+            if (group.length && mode === "move") {
+              void commitGroupShift(group.map(entry => entry.task), delta);
+              return;
+            }
+            clearSelection();
             const shifted = shiftTaskDates(task, delta, mode);
             if (!shifted) {
               setNotice(opts.t("schedule.invalidDateRange"));
@@ -768,7 +1379,25 @@ export function createScheduleView(
         });
 
         laneRow.append(bar);
+        const controls = directActions.bindBar(task, bar, laneRow, barLeft, barWidth);
+        const completed = bar.classList.contains("is-completed");
+        const stateText = completed ? opts.t("timeline.completed") + " · " + status : status;
+        bar.setAttribute("aria-label", [baseLabel + " (" + dates + ")", kind, assignee, stateText].filter(Boolean).join(" · "));
+        if (completed) {
+          const tick = el("span", "prood-timeline-done", "✓");
+          tick.setAttribute("aria-hidden", "true");
+          bar.prepend(tick);
+        }
+        if (short && (room < actionSpace || fold)) {
+          bar.classList.add("actions-after-label");
+          bar.style.setProperty("--tl-label-space", labelSpace + "px");
+          controls.style.left = barLeft + barWidth + labelSpace + "px";
+        }
+        controls.addEventListener("pointerenter", showDates);
+        controls.addEventListener("pointerleave", hideDates);
+        controls.addEventListener("pointerdown", hideDates);
       } else if (opts.canWrite) {
+        railRow.classList.add("is-undated");
         const schedBtn = el(
           "button",
           "prood-timeline-unscheduled-btn",
@@ -777,26 +1406,73 @@ export function createScheduleView(
         schedBtn.type = "button";
         schedBtn.setAttribute("data-timeline-schedule", task.id);
         schedBtn.style.left = `${Math.max(0, (todayDay - windowStartDay) * pxPerDay)}px`;
-        schedBtn.addEventListener("click", () => {
-          void commitScheduleUpdate(task, todayIso, todayIso);
+        const surface = el("div", "prood-timeline-range-surface");
+        surfaces.set(task.id, surface);
+        bindDateDrop(railBtn, task, surface);
+        surface.dataset.timelineRange = task.id;
+        surface.style.top = laneRow.style.top;
+        surface.style.height = laneRow.style.height;
+        surface.title = opts.t("timeline.drawDates");
+        lanes.append(surface);
+        let suppressRangeClick = false;
+        const begin = (event: PointerEvent) => {
+          if (pendingDates.has(task.id)) return;
+          suppressRangeClick = false;
+          drawRange(event, surface, {
+            milestone: isMilestone, title: task.title,
+            finish: suppress => { suppressRangeClick = suppress; },
+            save: (start, end) => { void commitScheduleUpdate(task, start, end); },
+          });
+        };
+        surface.addEventListener("pointerdown", begin);
+        surface.addEventListener("click", event => {
+          if (suppressRangeClick) event.stopPropagation();
+        });
+        schedBtn.addEventListener("pointerdown", begin);
+        schedBtn.addEventListener("click", (event) => {
+          if (!suppressRangeClick || event.detail === 0) void commitScheduleUpdate(task, todayIso, todayIso);
         });
         laneRow.append(schedBtn);
+      } else {
+        railRow.classList.add("is-undated");
+        surfaces.set(task.id, undefined);
       }
 
       lanes.append(laneRow);
+    }
+
+    rows.forEach((row, index) => {
+      if (!groupTracks.has(row.group)) groupTracks.set(row.group, index);
+      const track = packed?.tracks[index];
+      const host = track && row.task ? el("div", "prood-timeline-track-names") : rail;
+      if (host !== rail) {
+        if (row.group !== rows[index - 1]?.group) {
+          host.classList.add("is-section-start");
+          host.append(sectionButton(row.group));
+        }
+        rail.append(host);
+      }
+      renderEntry(row, index, host, true);
+      for (const extra of track?.more ?? []) renderEntry(extra, index, host, false);
     });
+    // Undated roots have no track in compact mode. Preview them on their section.
+    for (const { task, index } of packed?.tray ?? []) surfaces.set(task.id, index);
+
+    for (const id of selectedBars) if (!barGeometry.has(id)) selectedBars.delete(id);
+    paintSelection();
 
     // SVG Dependency Connectors Overlay
     const svg = svgEl("svg", {
       class: "prood-timeline-deps",
       width: String(totalWidth),
-      height: String(opts.tasks.length * ROW_HEIGHT),
-      viewBox: `0 0 ${totalWidth} ${opts.tasks.length * ROW_HEIGHT}`,
+      height: String(rows.length * ROW_HEIGHT),
+      viewBox: `0 0 ${totalWidth} ${rows.length * ROW_HEIGHT}`,
       "aria-hidden": "true",
     });
     const defs = svgEl("defs");
     for (const [id, cls] of [
       ["prood-dep-arrow", "prood-timeline-dep-marker"],
+      ["prood-dep-arrow-preview", "prood-timeline-dep-marker-preview"],
       ["prood-dep-arrow-critical", "prood-timeline-dep-marker is-critical"],
       ["prood-dep-arrow-violated", "prood-timeline-dep-marker is-violated"],
     ] as const) {
@@ -816,6 +1492,9 @@ export function createScheduleView(
     }
     svg.append(defs);
 
+    const actions = opts.canWrite && opts.onDeleteDependency && dependencies.length
+      ? dependencyLineActions(lanes, scroller, opts.t("taskPane.removeDependency"), removeLink)
+      : null;
     for (const dep of dependencies) {
       const from = barGeometry.get(dep.blockerTaskId);
       const to = barGeometry.get(dep.blockedTaskId);
@@ -827,14 +1506,7 @@ export function createScheduleView(
       const y1 = from.centerY;
       const x2 = to.left;
       const y2 = to.centerY;
-      let d: string;
-      if (x2 >= x1 + 12) {
-        const midX = Math.round((x1 + x2) / 2);
-        d = `M ${x1} ${y1} L ${midX} ${y1} L ${midX} ${y2} L ${x2} ${y2}`;
-      } else {
-        const jogY = y1 < y2 ? y1 + ROW_HEIGHT / 2 : y1 - ROW_HEIGHT / 2;
-        d = `M ${x1} ${y1} L ${x1 + 10} ${y1} L ${x1 + 10} ${jogY} L ${x2 - 10} ${jogY} L ${x2 - 10} ${y2} L ${x2} ${y2}`;
-      }
+      const d = dependencyPath(x1, y1, x2, y2, ROW_HEIGHT, !!(from.labelSpace || to.labelSpace));
       const markerId = isViolated
         ? "prood-dep-arrow-violated"
         : isCrit
@@ -845,21 +1517,36 @@ export function createScheduleView(
         class: `prood-timeline-dep-path${isCrit ? " is-critical" : ""}${isViolated ? " is-violated" : ""}`,
         "marker-end": `url(#${markerId})`,
         "data-timeline-dep": dep.id,
+        "data-blocker-task-id": dep.blockerTaskId,
+        "data-blocked-task-id": dep.blockedTaskId,
         "data-critical": isCrit ? "true" : "false",
         "data-violated": isViolated ? "true" : "false",
       });
       svg.append(pathEl);
+      actions?.add(dep, pathEl, from, to);
     }
     lanes.append(svg);
+    lanes.addEventListener("pointerdown", (event) => {
+      const port = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>("[data-timeline-connector]") : null;
+      if (!port || !opts.canWrite || !opts.onCreateDependency) return;
+      event.stopPropagation();
+      if (!event.isPrimary || event.button !== 0 || cancelTimelineDrag) return;
+      const source = port.parentElement?.querySelector<HTMLElement>("[data-timeline-bar]");
+      if (!source) return;
+      cancelTimelineDrag = beginDependencyDrag({
+        event, port, source, svg, canvas, scroller, rowHeight: ROW_HEIGHT, dependencies,
+        t: opts.t, notify: setNotice, save: createLink, finish: () => { cancelTimelineDrag = null; },
+      });
+    });
 
-    // Drag-to-pan on empty timeline background
+    // Pan on the date axis and on background not claimed by an editing gesture.
     let panActive = false;
     let panStartX = 0;
     let panStartScroll = 0;
     scroller.addEventListener("pointerdown", (ev: PointerEvent) => {
       if (ev.button !== 0) return;
       const target = ev.target as HTMLElement | null;
-      if (target?.closest("[data-timeline-bar], button")) return;
+      if (target?.closest("[data-timeline-bar], [data-timeline-dep-hit], input, button")) return;
       panActive = true;
       panStartX = ev.clientX;
       panStartScroll = scroller.scrollLeft;
@@ -880,28 +1567,131 @@ export function createScheduleView(
 
     canvas.append(axis, lanes);
     scroller.append(canvas);
+    if (opts.sectionControl) rail.append(opts.sectionControl);
     split.append(rail, scroller);
+    // Use filtered group order, independent of folding and compact packing.
+    const unscheduled = groups.flatMap(group => group.tasks
+      .filter(task => !task.startOn && !task.dueOn)
+      .map(task => ({ group, task })));
+    if (unscheduled.length) {
+      const tray = el("div", "prood-timeline-tray");
+      const toggle = el("button", "prood-timeline-tray-toggle", opts.t("timeline.unscheduled"));
+      toggle.type = "button";
+      toggle.dataset.timelineTray = "toggle";
+      toggle.append(el("span", "prood-count", String(unscheduled.length)));
+      const items = el("div", "prood-timeline-tray-items");
+      function displayTray(open: boolean) {
+        trayExpanded = open;
+        toggle.setAttribute("aria-expanded", String(open));
+        items.hidden = !open;
+        if (!open || items.childElementCount) return;
+        const names = new Map(groups.flatMap(group => group.tasks.map(task => [task.id, task.title] as const)));
+        for (const { group, task } of unscheduled) {
+          const folded = !surfaces.has(task.id);
+          const title = task.issueKey ? task.issueKey + " " + task.title : task.title;
+          const parent = task.parentTaskId && names.get(task.parentTaskId);
+          const label = folded ? [group.label, parent, title].filter(Boolean).join(" › ") : title;
+          const button = el("button", "prood-timeline-tray-task", label);
+          button.type = "button";
+          button.dataset.timelineUnscheduled = task.id;
+          button.title = label;
+          if (opts.canWrite) {
+            const target = surfaces.get(task.id) ?? groupTracks.get(group);
+            if (typeof target === "number") {
+              const preview = el("div", "prood-timeline-tray-preview");
+              preview.style.top = target * ROW_HEIGHT + "px";
+              lanes.append(preview);
+              bindDateDrop(button, task, preview, folded);
+            } else if (target) bindDateDrop(button, task, target);
+          }
+          button.addEventListener("click", () => {
+            if (folded) {
+              reveal = task.id;
+              render();
+            }
+            opts.onSelectTask(task.id);
+          });
+          items.append(button);
+        }
+      }
+      toggle.addEventListener("click", () => displayTray(!trayExpanded));
+      displayTray(trayExpanded);
+      tray.append(toggle, items);
+      bodyHost.append(tray);
+    }
     bodyHost.append(split);
 
     const targetScrollLeft =
       savedScrollLeft !== null
         ? savedScrollLeft
         : Math.max(0, (todayDay - windowStartDay) * pxPerDay - 100);
-    const applyScroll = () => {
-      if (destroyed || !scroller.isConnected) return;
-      scroller.scrollLeft = targetScrollLeft;
-      if (scroller.clientWidth > 0) {
-        savedScrollLeft = scroller.scrollLeft;
+    const revealBar = (id: TaskPublicId) => {
+      const entry = barGeometry.get(id);
+      if (!entry) return;
+      const left = scroller.scrollLeft;
+      const room = scroller.clientWidth;
+      const width = entry.right - entry.left + entry.labelSpace;
+      if (entry.left < left + 8 || entry.left + width > left + room - 8) {
+        scroller.scrollLeft = Math.max(0, entry.left - Math.max(12, (room - width) / 2));
       }
     };
+    const applyScroll = () => {
+      if (destroyed || !scroller.isConnected || !scroller.clientWidth) return;
+      scroller.scrollLeft = targetScrollLeft;
+      if (reveal && barGeometry.has(reveal)) {
+        revealBar(reveal);
+        reveal = null;
+      } else if (opts.selectedTaskId && scroller.clientWidth < lastWidth) {
+        // A shell update can replace the scroller before its resize callback fires.
+        revealBar(opts.selectedTaskId);
+      }
+      lastWidth = scroller.clientWidth;
+      savedScrollLeft = scroller.scrollLeft;
+      updateIndicators();
+    };
+    if (typeof ResizeObserver !== "undefined") {
+      sizeObserver = new ResizeObserver(() => {
+        if (destroyed || !scroller.isConnected || !scroller.clientWidth) return;
+        const shrinking = scroller.clientWidth < lastWidth;
+        lastWidth = scroller.clientWidth;
+        if (lastWidth > totalWidth && !cancelTimelineDrag) {
+          render();
+          return;
+        }
+        if (shrinking && opts.selectedTaskId) {
+          revealBar(opts.selectedTaskId);
+          savedScrollLeft = scroller.scrollLeft;
+        }
+        updateIndicators();
+      });
+      sizeObserver.observe(scroller);
+    }
     if (scroller.isConnected && scroller.clientWidth > 0) {
       applyScroll();
     } else if (typeof requestAnimationFrame === "function") {
-      requestAnimationFrame(applyScroll);
+      // Shell and realtime updates mount a detached chart synchronously.
+      // Restore the date origin before the next pointer event can hit an
+      // unrelated cell. Only defer to a frame if mounting is still pending.
+      queueMicrotask(() => {
+        if (destroyed || !bodyHost.contains(scroller)) return;
+        if (scroller.isConnected && scroller.clientWidth) applyScroll();
+        else requestAnimationFrame(applyScroll);
+      });
+    }
+    if (canCreate) {
+      composer.bind({
+        axis, lanes, scroller, rows, firstDay: windowStartDay, dayCount, pxPerDay,
+        rowHeight: ROW_HEIGHT, placeholder: opts.t("task.titlePlaceholder"),
+        beginSelection: (event, surface, finish, save) => drawRange(event, surface, {
+          milestone: false, title: opts.t("action.createTask"), finish, save,
+        }),
+      });
     }
     scroller.addEventListener(
       "scroll",
       () => {
+        tooltip.hidden = true;
+        updateIndicators();
         if (scroller.isConnected && scroller.clientWidth > 0) {
           savedScrollLeft = scroller.scrollLeft;
         }
@@ -913,6 +1703,7 @@ export function createScheduleView(
   function renderCalendar(): void {
     const todayIso = currentTodayIso();
     const tz = effectiveTimezone(opts.workspaceTimezone);
+    toolbar.className = "prood-schedule-toolbar";
     const monthStr = `${String(calendarYear).padStart(4, "0")}-${String(calendarMonth).padStart(2, "0")}`;
 
     toolbar.replaceChildren();
@@ -1158,6 +1949,9 @@ export function createScheduleView(
     if (typeof document === "undefined") return null;
     const active = document.activeElement;
     if (!(active instanceof HTMLElement) || !root.contains(active)) return null;
+    if (active.hasAttribute("data-timeline-unlink") && active.dataset.blocker) {
+      return { primary: '[data-timeline-bar="' + escapeAttr(active.dataset.blocker) + '"]' };
+    }
     const barId = active.getAttribute("data-timeline-bar");
     if (barId) {
       return { primary: `[data-timeline-bar="${escapeAttr(barId)}"]` };
@@ -1173,7 +1967,18 @@ export function createScheduleView(
       };
     }
     const attrs = [
-      "data-timeline-zoom",
+      "data-timeline-rename",
+      "data-timeline-section-more",
+      "data-timeline-bar-fold",
+      "data-timeline-fold",
+      "data-timeline-task",
+      "data-timeline-tray",
+      "data-timeline-unscheduled",
+      "data-timeline-section",
+      "data-timeline-layout",
+      "data-timeline-scale",
+      "data-timeline-tool",
+      "data-zoom-step",
       "data-timeline-pan",
       "data-timeline-today",
       "data-timeline-critical-toggle",
@@ -1206,7 +2011,10 @@ export function createScheduleView(
 
   function render(): void {
     if (destroyed) return;
+    cancelTimelineDrag?.();
     const savedFocus = captureFocus();
+    toolbarEvents?.abort();
+    sizeObserver?.disconnect();
     root.setAttribute("data-schedule-view", opts.mode);
     if (opts.mode === "timeline") {
       renderTimeline();
@@ -1234,7 +2042,30 @@ export function createScheduleView(
     update(next: ScheduleViewOptions): void {
       const projectChanged = next.project.id !== opts.project.id;
       const tzChanged = next.workspaceTimezone !== opts.workspaceTimezone;
+      if (projectChanged || next.mode !== opts.mode || next.canWrite !== opts.canWrite) {
+        directActions.reset();
+        setNotice("");
+      }
+      if (projectChanged || next.mode !== "timeline" || !next.canWrite || !next.onCreateTask) composer.close();
+      if (projectChanged || next.mode !== "timeline" || !next.canWrite || !next.onShiftSchedules) {
+        selectedBars.clear();
+        selectionAnchor = null;
+      }
+      if (projectChanged || next.selectedTaskId !== opts.selectedTaskId) reveal = next.selectedTaskId ?? null;
+      if (next.selectedTaskId && !reveal) {
+        const selected = next.tasks.find(task => task.id === next.selectedTaskId);
+        const previous = opts.tasks.find(task => task.id === next.selectedTaskId);
+        if (selected && (previous?.startOn !== selected.startOn || previous?.dueOn !== selected.dueOn)) {
+          reveal = next.selectedTaskId;
+        }
+      }
+      const treeChanged = projectChanged || opts.timelinePreferenceKey !== next.timelinePreferenceKey;
       opts = next;
+      if (treeChanged) {
+        restoreTree();
+        sort = "manual";
+        trayExpanded = false;
+      }
       if (tzChanged) {
         const fresh = currentTodayIso();
         calendarYear = Number(fresh.slice(0, 4));
@@ -1242,7 +2073,12 @@ export function createScheduleView(
       }
       if (projectChanged) {
         projectGeneration += 1;
-        savingTaskIds.clear();
+        lastWidth = 0;
+        zoomAnchor = null;
+        pendingDates.clear();
+        pendingLinks.clear();
+        pendingMove = null;
+        collapsedSections.clear();
         savedScrollLeft = null;
         windowFittedForProject = false;
         userPanned = false;
@@ -1261,6 +2097,11 @@ export function createScheduleView(
       }
     },
     destroy(): void {
+      directActions.reset();
+      composer.close();
+      cancelTimelineDrag?.();
+      toolbarEvents?.abort();
+      sizeObserver?.disconnect();
       destroyed = true;
       if (typeof window !== "undefined") {
         window.removeEventListener("prood:timeline-refresh", onRefreshEvent);

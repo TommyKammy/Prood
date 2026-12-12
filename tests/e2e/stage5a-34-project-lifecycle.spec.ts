@@ -110,7 +110,7 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
 
   // Open task once so it enters Recents, close TaskPane, switch to Settings on same project,
   // then click recent task item -> must switch back to List and visibly open TaskPane.
-  await adminPage.locator("[data-task-row]", { hasText: "Checklist Task" }).locator('th[scope="row"]').click();
+  await adminPage.locator("[data-task-row]", { hasText: "Checklist Task" }).locator('[data-list-open-task]').click();
   await expect(adminPage.locator("[data-task-pane]")).toBeVisible();
   await expect(
     adminPage.locator("[data-sidebar-recents] [data-recent-item]", {
@@ -158,12 +158,16 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
 
   // Activate a source-project status filter, then clone with tasks from Settings
   // and verify cloned tasks still appear in List (source status filter must be reset).
+  await adminPage.click('[data-list-tool="filter"]');
+  await adminPage.click("[data-filter-add]");
+  await adminPage.click('[data-filter-choice="status"]');
   const firstStatusFilterVal = await adminPage
     .locator('[data-task-filter="status"] option')
     .nth(1)
     .getAttribute("value");
   expect(firstStatusFilterVal).toBeTruthy();
   await adminPage.locator('[data-task-filter="status"]').selectOption(firstStatusFilterVal!);
+  await adminPage.click('[data-list-apply]');
   await expect(adminPage.locator("[data-task-row]", { hasText: "Checklist Task" })).toBeVisible();
 
   // Clone project with tasks
@@ -178,6 +182,9 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
 
   // Switch to List on cloned project -> copied task is visible and source status filter reset
   await adminPage.locator('[data-nav-view="list"]').click();
+  await adminPage.click('[data-list-tool="filter"]');
+  await adminPage.click("[data-filter-add]");
+  await adminPage.click('[data-filter-choice="status"]');
   await expect(adminPage.locator('[data-task-filter="status"]')).toHaveValue("");
   await expect(adminPage.locator("[data-task-row]", { hasText: "Checklist Task" })).toBeVisible();
 
@@ -194,7 +201,7 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
   const clonedTaskRow = adminPage.locator("[data-task-row]", { hasText: "Checklist Task" });
   const clonedTaskId = await clonedTaskRow.getAttribute("data-task-row");
   expect(clonedTaskId).toBeTruthy();
-  await clonedTaskRow.locator('th[scope="row"]').click();
+  await clonedTaskRow.locator('[data-list-open-task]').click();
   await expect(adminPage.locator("[data-task-pane]")).toBeVisible();
   await expect(
     adminPage.locator(`[data-sidebar-recents] [data-recent-item="${clonedTaskId}"]`),
@@ -230,6 +237,7 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
   ).toBeVisible();
 
   // Deleting the task removes it from cached sidebar Recents immediately
+  await adminPage.locator("[data-pane-group=fields] > summary").click();
   await adminPage.locator("[data-task-pane-delete]").click();
   await adminPage.locator("[data-task-pane-delete-confirm]").click();
   await expect(

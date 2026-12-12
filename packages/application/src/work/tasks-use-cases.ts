@@ -84,6 +84,7 @@ import {
 } from "./shared.js";
 
 interface ValidatedCreateTaskInput {
+  readonly insertBeforeTaskId?: TaskPublicId;
   readonly title: string;
   readonly description: string;
   readonly inheritParentProject: boolean | undefined;
@@ -406,6 +407,10 @@ export function createTaskUseCases(
     if (!isPlainObject(input)) {
       return { ok: false, failure: fail(400, "VALIDATION_ERROR", "error.validation") };
     }
+    if (input.insertBeforeTaskId !== undefined &&
+        (typeof input.insertBeforeTaskId !== "string" || !isValidEntityId("tsk", input.insertBeforeTaskId))) {
+      return { ok: false, failure: fail(400, "VALIDATION_ERROR", "error.validation") };
+    }
     const title = typeof input.title === "string" ? input.title.trim() : "";
     if (!title) {
       return { ok: false, failure: fail(400, "VALIDATION_ERROR", "error.validation") };
@@ -525,6 +530,7 @@ export function createTaskUseCases(
         description:
           typeof input.description === "string" ? input.description : "",
         inheritParentProject: input.inheritParentProject,
+        insertBeforeTaskId: input.insertBeforeTaskId,
         explicitParentTaskId: input.parentTaskId ?? null,
         explicitParentTaskRef:
           input.parentTaskRef !== undefined && input.parentTaskRef !== null
@@ -684,11 +690,11 @@ export function createTaskUseCases(
       initialRole = resolvedProject.role;
     }
 
-    // Acquire shared project lock BEFORE locking tasks or reading/validating statuses
-    // so concurrent deleteProjectStatus() cannot drop a selected status mid-flight.
-    const lockedProject = await repos.projects.lockForTaskWrite(
-      effectiveProject.id,
-    );
+    // Positional inserts serialize with reorders before reading the sibling interval.
+    const { insertBeforeTaskId } = validated;
+    const lockedProject = insertBeforeTaskId
+      ? await repos.projects.findByIdForUpdate(effectiveProject.id)
+      : await repos.projects.lockForTaskWrite(effectiveProject.id);
     if (!lockedProject) {
       return fail(404, "NOT_FOUND", "error.notFound");
     }
@@ -808,6 +814,7 @@ export function createTaskUseCases(
       idempotencyKey !== null
         ? canonicalizeIdempotencyPayload({
             projectId: effectiveProject.id,
+            ...(insertBeforeTaskId ? { insertBeforeTaskId } : {}),
             parentTaskId: resolvedParentTaskId,
             inheritParentProject: resolvedParentTaskId
               ? input.inheritParentProject !== false
@@ -1064,8 +1071,28 @@ export function createTaskUseCases(
       }
     }
 
+    let interval: { left: string | null; right: string } | undefined;
+    if (insertBeforeTaskId) {
+      const siblings = resolvedParentTaskId
+        ? await repos.tasks.listSubtasks(resolvedParentTaskId)
+        : await repos.tasks.listTopLevelByProject(effectiveProject.id);
+      const index = siblings.findIndex(item => item.id === insertBeforeTaskId);
+      const anchor = siblings[index];
+      if (!anchor || (anchor.projectId && anchor.projectId !== effectiveProject.id) ||
+          anchor.sectionId !== (resolvedSectionId ?? null)) {
+        return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+      }
+      const access = await evaluateProjectAuthz(repos, actor, effectiveProject, {
+        resourceType: "task", resourceId: anchor.id, resourceVersion: anchor.version,
+        action: "read", legacyAllowed: canReadProject(initialRole),
+      });
+      if (!access.allowed) return fail(404, "NOT_FOUND", "error.notFound");
+      interval = { left: siblings[index - 1]?.sortOrder ?? null, right: anchor.sortOrder };
+    }
+
     const { task, issueKey } = await insertTaskAndIssueKeyInTx(repos, {
       actor,
+      interval,
       effectiveProject,
       storedProjectId,
       parentTaskId: resolvedParentTaskId,
@@ -1663,7 +1690,16 @@ export function createTaskUseCases(
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
 
+      const newParentId = patch.parentTaskId;
+      if (newParentId !== undefined && (
+        (newParentId !== null && (typeof newParentId !== "string" || !isValidEntityId("tsk", newParentId))) ||
+        patch.projectId !== undefined || patch.sectionId !== undefined
+      )) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
       const needsStatusOrProjectLock =
+        newParentId !== undefined ||
         patch.statusId !== undefined ||
         patch.sectionId !== undefined ||
         patch.cycleId !== undefined ||
@@ -1736,12 +1772,18 @@ export function createTaskUseCases(
               }
               projectIdsToLock.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
               for (const pid of projectIdsToLock) {
-                await repos.projects.lockForTaskWrite(pid);
+                if (newParentId !== undefined) {
+                  // Serialize tree changes, including opposite concurrent moves, before locking task rows.
+                  if (!await repos.projects.findByIdForUpdate(pid)) return fail(404, "NOT_FOUND", "error.notFound");
+                } else {
+                  await repos.projects.lockForTaskWrite(pid);
+                }
               }
 
               const extraLockSet = new Set<TaskPublicId>();
+              if (newParentId) extraLockSet.add(newParentId);
               if (
-                patch.sectionId !== undefined &&
+                (patch.sectionId !== undefined || newParentId !== undefined) &&
                 (patch.projectId === undefined ||
                   patch.projectId === discovered.ctx.effectiveProject.id)
               ) {
@@ -2011,6 +2053,39 @@ export function createTaskUseCases(
         }
 
         let resolvedSectionId: SectionId | null | undefined = patch.sectionId;
+        if (newParentId) {
+          const parent = resolvedCtx.lockedById?.get(newParentId);
+          const scope = parent && await resolveTaskEffectiveProject(repos, parent);
+          if (!parent || !scope || scope.project.id !== sourceProject.id) {
+            return fail(404, "NOT_FOUND", "error.notFound");
+          }
+          for (const action of ["read", "write"] as const) {
+            const access = await evaluateProjectAuthz(repos, actor, sourceProject, {
+              resourceType: "task", resourceId: parent.id, resourceVersion: parent.version, action,
+              legacyAllowed: action === "read" ? canReadProject(sourceRole) : canWriteProjectTasks(sourceRole),
+            });
+            if (!access.allowed) return action === "read"
+              ? fail(404, "NOT_FOUND", "error.notFound") : fail(403, "FORBIDDEN", "error.forbidden");
+          }
+          // Follow structural parents even past explicit project ownership boundaries.
+          const seen = new Set<TaskPublicId>([existing.id]);
+          let ancestor: TaskRecord | null = parent;
+          while (ancestor) {
+            if (seen.has(ancestor.id)) return fail(400, "VALIDATION_ERROR", "error.validation");
+            seen.add(ancestor.id);
+            ancestor = ancestor.parentTaskId ? await repos.tasks.findById(ancestor.parentTaskId) : null;
+          }
+          if (existing.projectId === null) {
+            // Inherited descendants must still be able to resolve their project after the move.
+            let frontier = [existing.id];
+            for (let depth = scope.depth + 1; frontier.length; depth++) {
+              if (depth >= MAX_PARENT_HOPS) return fail(400, "VALIDATION_ERROR", "error.validation");
+              frontier = (await repos.tasks.listSubtasksByParentIds(frontier))
+                .filter((child) => child.projectId === null).map((child) => child.id);
+            }
+          }
+          resolvedSectionId = parent.sectionId;
+        }
         if (patch.sectionId !== undefined && patch.sectionId !== null) {
           const section = await repos.sections.findById(patch.sectionId);
           if (!section || section.projectId !== targetProject.id) {
@@ -2055,17 +2130,13 @@ export function createTaskUseCases(
         }
 
         let moveSortOrder: string | undefined;
-        if (isMovingProject) {
-          const targetTopTasks = await repos.tasks.listTopLevelByProject(
-            targetProject.id,
-          );
-          const lastTarget = targetTopTasks[targetTopTasks.length - 1];
-          const nextSort = generateSortOrderBetween(
-            lastTarget?.sortOrder ?? null,
-            null,
-          );
+        if (isMovingProject || (newParentId !== undefined && existing.parentTaskId !== newParentId)) {
+          const siblings = newParentId
+            ? await repos.tasks.listSubtasks(newParentId)
+            : await repos.tasks.listTopLevelByProject(targetProject.id);
+          const nextSort = generateSortOrderBetween(siblings.at(-1)?.sortOrder ?? null, null);
           if (nextSort === null || needsRebalance(nextSort)) {
-            throw new RebalanceRequiredRetryError(targetProject.id, null);
+            throw new RebalanceRequiredRetryError(targetProject.id, newParentId ?? null);
           }
           moveSortOrder = nextSort;
         }
@@ -2084,13 +2155,10 @@ export function createTaskUseCases(
           ...(patch.description !== undefined
             ? { description: patch.description }
             : {}),
-          ...(isMovingProject
-            ? {
-                projectId: targetProject.id,
-                parentTaskId: null,
-                ...(moveSortOrder !== undefined ? { sortOrder: moveSortOrder } : {}),
-              }
-            : {}),
+          // Inherited children need explicit ownership when detached.
+          ...(isMovingProject || newParentId === null ? { projectId: targetProject.id, parentTaskId: null } : {}),
+          ...(newParentId !== undefined ? { parentTaskId: newParentId } : {}),
+          ...(moveSortOrder !== undefined ? { sortOrder: moveSortOrder } : {}),
           ...(resolvedStatusId !== undefined
             ? { statusId: resolvedStatusId }
             : {}),
@@ -2285,6 +2353,7 @@ export function createTaskUseCases(
               ...(patch.description !== undefined
                 ? { description: updated.description }
                 : {}),
+              ...(newParentId !== undefined ? { parentTaskId: updated.parentTaskId, sortOrder: updated.sortOrder } : {}),
               ...(isMovingProject ? { projectId: updated.projectId } : {}),
               ...(resolvedStatusId !== undefined
                 ? { statusId: updated.statusId }
@@ -3111,6 +3180,9 @@ export function createTaskUseCases(
       if (!isPlainObject(input)) {
         return fail(400, "VALIDATION_ERROR", "error.validation");
       }
+      if (input.expectedUpdatedAt !== undefined && !isValidIsoTimestamp(input.expectedUpdatedAt)) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
       const beforeTaskId = input.beforeTaskId ?? null;
       const afterTaskId = input.afterTaskId ?? null;
       if (
@@ -3412,11 +3484,20 @@ export function createTaskUseCases(
               return fail(403, "FORBIDDEN", "error.forbidden");
             }
 
+            if (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== existing.updatedAt) {
+              return fail(409, "VERSION_CONFLICT", "error.versionConflict", {
+                currentVersion: existing.version,
+              });
+            }
             if (beforeTaskId === existing.id || afterTaskId === existing.id) {
               return fail(400, "VALIDATION_ERROR", "error.validation");
             }
 
-            const nowIso = deps.clock.now().toISOString();
+            // Sort-only moves preserve the content version. Even two moves within one
+            // clock tick must issue different placement preconditions under the row lock.
+            const nowIso = new Date(Math.max(
+              deps.clock.now().getTime(), Date.parse(existing.updatedAt) + 1,
+            )).toISOString();
             const isSameSiblingScope = (candidate: TaskRecord): boolean => {
               if (candidate.workspaceId !== existing.workspaceId) {
                 return false;

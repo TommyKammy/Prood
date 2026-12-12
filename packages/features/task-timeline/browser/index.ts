@@ -14,6 +14,7 @@ import type {
   TimelineProviderError,
 } from "@timelinekit/core/controller";
 import type {
+  EntryRendererRegistry,
   TimelineCustomEvent,
   TimelineDictionary,
   TimelineEntryActionsResolver,
@@ -65,6 +66,7 @@ export interface TaskTimelineViewController {
   readonly element: HTMLElement;
   readonly timelineElement: TimelineKitElement;
   refresh(): void;
+  setCommentsOnly(value: boolean): void;
   setReadonly(readonly: boolean): void;
   setTheme(theme: "light" | "dark"): void;
   setLocale(locale: LocaleCode): void;
@@ -156,7 +158,7 @@ function resolveBrowserTimeZone(preferred?: string): string {
   return "UTC";
 }
 
-function buildDictionary(locale: LocaleCode): TimelineDictionary {
+function buildDictionary(locale: LocaleCode, commentsOnly = false): TimelineDictionary {
   const eventLabelsJa: Record<string, string> = {
     "eventType.comment.created": "コメント",
     "eventType.task.created": "タスク作成",
@@ -185,15 +187,53 @@ function buildDictionary(locale: LocaleCode): TimelineDictionary {
     "eventType.attachment.uploaded": "Attachment uploaded",
     "eventType.attachment.deleted": "Attachment deleted",
   };
+  const compact = {
+    "timeline.status.filtered": "",
+    "timeline.endOfHistory": "",
+    "timeline.status.countOne": "",
+    "timeline.status.count": "",
+  };
   if (locale === "ja") {
     return {
       ...timelineJa,
       ...eventLabelsJa,
+      ...compact,
+      "eventType.task.create": "タスク作成",
+      "eventType.task.update": "タスク更新",
+      "timeline.composer.placeholder": "コメントを追加…　@ でメンション",
+      "timeline.composer.submit.participants": "投稿",
+      ...(commentsOnly ? { "timeline.status.emptyFiltered": "コメントはまだありません。" } : {}),
     };
   }
   return {
     ...eventLabelsEn,
+    ...compact,
+    "eventType.task.create": "Task created",
+    "eventType.task.update": "Task updated",
+    "timeline.composer.placeholder": "Add a comment… @ to mention",
+    "timeline.composer.submit.participants": "Post",
+    ...(commentsOnly ? { "timeline.status.emptyFiltered": "No comments yet." } : {}),
   };
+}
+
+// Only translate Prood's machine-readable action names. Keep free-form
+// summaries, unknown events and all comment handling with TimelineKit.
+function activityRenderers(dictionary: TimelineDictionary): EntryRendererRegistry {
+  const renderers: Record<string, EntryRendererRegistry[string]> = {};
+  for (const [key, label] of Object.entries(dictionary)) {
+    if (!key.startsWith("eventType.") || key === "eventType.comment.created") continue;
+    const eventType = key.slice("eventType.".length);
+    renderers[eventType] = {
+      mount(target, entry) {
+        const text = document.createElement("p");
+        text.className = "summary";
+        text.textContent = /^(task|attachment)\.[a-z_.]+$/.test(entry.summary) ? label : entry.summary;
+        target.append(text);
+        return { destroy: () => text.remove() };
+      },
+    };
+  }
+  return renderers;
 }
 
 interface CachedCommentEntry {
@@ -472,6 +512,7 @@ export function createTaskTimelineView(
     }
   });
 
+  const dictionary = buildDictionary(currentLocale);
   timelineEl.configure({
     provider,
     context: {
@@ -479,7 +520,8 @@ export function createTaskTimelineView(
       viewerKey: options.viewerKey,
     },
     createSubmissionId: generateSubmissionId,
-    dictionary: buildDictionary(options.locale),
+    dictionary,
+    renderers: activityRenderers(dictionary),
     locale: bcp47Locale,
     timeZone,
     theme,
@@ -492,6 +534,12 @@ export function createTaskTimelineView(
   return {
     element: host,
     timelineElement: timelineEl,
+    setCommentsOnly(value) {
+      if (destroyed) return;
+      timelineEl.dictionary = buildDictionary(currentLocale, value);
+      timelineEl.toggleAttribute("data-comments-only", value);
+      timelineEl.filter = value ? { eventTypes: ["comment.created"] } : {};
+    },
     refresh() {
       if (destroyed) return;
       timelineEl.refresh();
@@ -512,7 +560,9 @@ export function createTaskTimelineView(
       if (destroyed || currentLocale === nextLocale) return;
       currentLocale = nextLocale;
       timelineEl.locale = nextLocale === "ja" ? "ja-JP" : "en-US";
-      timelineEl.dictionary = buildDictionary(nextLocale);
+      const next = buildDictionary(nextLocale, timelineEl.hasAttribute("data-comments-only"));
+      timelineEl.dictionary = next;
+      timelineEl.renderers = activityRenderers(next);
       timelineEl.entryActions = buildEntryActions();
     },
     setAuthContext(next) {

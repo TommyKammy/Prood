@@ -260,12 +260,13 @@ describe("Stage 4.5 Hardening-4.5b Frontend", () => {
     host.appendChild(list1);
 
     // Select TSK_1, start subtask draft, start section quick draft, and fire a mutation
-    host.querySelector<HTMLInputElement>(`[data-task-select="${TSK_1}"]`)!.click();
+    host.querySelector<HTMLInputElement>(`[data-list-gutter="${TSK_1}"]`)!.click();
     host.querySelector<HTMLButtonElement>(`[data-inline-add-subtask="${TSK_1}"]`)!.click();
     const subInput = host.querySelector<HTMLInputElement>(`[data-inline-subtask-input="${TSK_1}"]`)!;
     subInput.value = "Draft Sub";
     subInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
 
+    host.querySelector<HTMLButtonElement>(`[data-section-quick-open="${SEC_1}"]`)!.click();
     const quickInput = host.querySelector<HTMLInputElement>(`[data-section-quick-add="${SEC_1}"]`)!;
     quickInput.value = "Quick Draft";
     quickInput.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
@@ -321,6 +322,7 @@ describe("Stage 4.5 Hardening-4.5b Frontend", () => {
     });
     host.replaceChildren(memberAgain);
     expect(host.querySelector(`[data-inline-subtask-input="${TSK_1}"]`)).toBeNull();
+    host.querySelector<HTMLButtonElement>(`[data-section-quick-open="${SEC_1}"]`)!.click();
     expect(
       host.querySelector<HTMLInputElement>(`[data-section-quick-add="${SEC_1}"]`)?.value,
     ).toBe("");
@@ -370,7 +372,11 @@ describe("Stage 4.5 Hardening-4.5b Frontend", () => {
         const url = String(input);
         if (url.includes("/members")) {
           return Promise.resolve(
-            jsonResponse({ contractVersion: CONTRACT_VERSION, members: [] }),
+            // Empty results are not cached. Seed this check independently of row selection.
+            jsonResponse({
+              contractVersion: CONTRACT_VERSION,
+              members: [{ userId: USR_1, displayName: "U1", email: "u1@example.com", projectRole: "member" }],
+            }),
           );
         }
         return Promise.resolve(jsonResponse({ contractVersion: CONTRACT_VERSION }));
@@ -981,15 +987,16 @@ describe("Stage 4.5 Hardening-4.5b Frontend", () => {
     const sec1Group = host.querySelector(`[data-list-group="${SEC_1}"]`)!;
     expect(sec1Group.querySelector(`[data-subtask-toggle="${TSK_1}"]`)).toBeNull();
 
+    host.querySelector<HTMLButtonElement>('[data-list-tool="filter"]')!.click();
     expect(host.querySelector(`[data-filter-chip="dueBucket"]`)?.textContent).toContain("Next 7 days");
     expect(host.querySelector(`[data-filter-chip="completion"]`)?.textContent).toContain("Incomplete");
     expect(host.querySelector(`[data-filter-chip="assignee"]`)?.textContent).toContain("Me");
     expect(host.querySelector(`[data-filter-chip="createdBy"]`)?.textContent).toContain("Created by: Me");
 
-    host.querySelector<HTMLInputElement>(`[data-task-select="${TSK_1}"]`)!.click();
+    host.querySelector<HTMLInputElement>(`[data-list-gutter="${TSK_1}"]`)!.click();
     host.querySelector<HTMLButtonElement>("[data-bulk-delete]")!.click();
     expect(host.querySelector("[data-bulk-delete]")?.textContent).toBe("Confirm delete");
-    host.querySelector<HTMLInputElement>(`[data-task-select="${TSK_3}"]`)!.click();
+    host.querySelector<HTMLInputElement>(`[data-list-gutter="${TSK_3}"]`)!.click();
     expect(host.querySelector("[data-bulk-delete]")?.textContent).toBe("Delete");
 
     host.querySelector<HTMLButtonElement>("[data-list-columns-toggle]")!.click();
@@ -1047,6 +1054,7 @@ describe("Stage 4.5 Hardening-4.5b Frontend", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(Array.from(sel.options).some((opt) => opt.textContent === "Bob")).toBe(true);
 
+    host.querySelector<HTMLButtonElement>(`[data-list-row-actions="${TSK_3}"]`)!.click();
     const moveUp = host.querySelector<HTMLButtonElement>(`[data-list-move-up="${TSK_3}"]`)!;
     expect(moveUp.disabled).toBe(false);
     moveUp.click();
@@ -1056,6 +1064,7 @@ describe("Stage 4.5 Hardening-4.5b Frontend", () => {
     expect(postReorders[0]!.body).toEqual({
       beforeTaskId: null,
       afterTaskId: TSK_1,
+      expectedUpdatedAt: siblingInSec1.updatedAt,
     });
   });
 

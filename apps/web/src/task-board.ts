@@ -27,6 +27,7 @@ import {
 import {
   groupTasksForView,
   normalizeViewLayout,
+  resolveWorkspaceTodayIso,
   subGroupTasksForView,
 } from "./workspace/task-view-model.js";
 import { milestoneBadge, renderTaskProgressBar } from "./task-list/state.js";
@@ -242,6 +243,12 @@ function compareSections(a: ProjectSectionDto, b: ProjectSectionDto): number {
 export function renderBoardView(opts: BoardViewOptions): HTMLElement {
   const { project, i18n } = opts;
   const { t, formatTaskCount } = i18n;
+  const todayIso = opts.asOfDate || resolveWorkspaceTodayIso(opts.workspaceTimezone);
+  const doneStatusIds = new Set(
+    project.statuses
+      .filter((status) => status.category === "done")
+      .map((status) => status.id),
+  );
   const canWrite = canWriteProject(project);
   const sectionsBlocked = Boolean(opts.sectionsLoadError);
   let sections = [...(opts.sections ?? [])].sort(compareSections);
@@ -582,6 +589,10 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     groupSectionId: SectionId | null,
   ): HTMLElement {
     const index = columnTasks.findIndex((item) => item.id === task.id);
+    const isOverdueDue =
+      task.completedAt === null &&
+      !(task.statusId !== null && doneStatusIds.has(task.statusId)) &&
+      Boolean(task.dueOn && task.dueOn < todayIso);
     const cardEl = el(
       "article",
       {
@@ -608,7 +619,11 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         task.issueKey
           ? el("code", { cls: "prood-key-badge", text: task.issueKey })
           : null,
-        el("code", { cls: "prood-mono", text: task.id }),
+        el("code", {
+          cls: "prood-mono prood-public-id-chip prood-board-card-id",
+          attrs: { title: task.id },
+          text: task.id,
+        }),
       ),
       el("p", { cls: "prood-board-card-title", text: task.title }),
       task.progress > 0
@@ -621,7 +636,14 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
         el("span", {
           text: task.assigneeDisplayName ?? task.assigneeId ?? t("taskPane.unassigned"),
         }),
-        task.dueOn ? el("span", { text: task.dueOn }) : null,
+        task.dueOn
+          ? el("span", {
+              cls: isOverdueDue
+                ? "prood-board-card-due prood-due-overdue"
+                : "prood-board-card-due",
+              text: task.dueOn,
+            })
+          : null,
       ),
       canWrite
         ? el(

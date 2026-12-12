@@ -1271,6 +1271,49 @@ describe(`stage2 15a task filters (${targetDb})`, () => {
     }
   });
 
+  it("negotiates gzip only for large authorized task lists and preserves filter metadata", async () => {
+    const db = (await createIsolatedDb()).openClient();
+    await db.migrate();
+    await enableExampleDomainSignups(db);
+    const server = await startTestServer(db);
+    const scenario = await seedScenario(db, server, "encoding");
+    const get = (encoding: string, project = scenario.main, user = scenario.admin) =>
+      fetch(`${server.baseURL}/api/v1/projects/${project.id}/tasks?includeSubtasks=true`, {
+        headers: { cookie: user.jar.toHeader(), "Accept-Encoding": encoding },
+      });
+
+    const identity = await get("identity");
+    const plain = await identity.text();
+    expect(identity.headers.get("content-encoding")).toBeNull();
+    expect(identity.headers.get("vary")).toContain("Accept-Encoding");
+    expect(JSON.parse(plain).filter.includeSubtasks).toBe(true);
+    for (const [accept, expected] of [
+      ["br, gzip", "gzip"],
+      ["gzip;q=0, *;q=1", null],
+      ["br", null],
+      ["GZip;q=0.5", "gzip"],
+    ] as const) {
+      const response = await get(accept);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(response.headers.get("vary")).toContain("Accept-Encoding");
+      expect(response.headers.get("content-type")).toContain("application/json");
+      expect(response.headers.get("content-encoding")).toBe(expected);
+      // fetch decodes the wire representation before exposing the text.
+      expect(await response.text()).toBe(plain);
+    }
+
+    const small = await get("gzip", scenario.other);
+    expect(small.status).toBe(200);
+    expect(small.headers.get("content-encoding")).toBeNull();
+    expect((await small.json() as TaskListResponse).tasks.length).toBeGreaterThan(0);
+    const denied = await get("gzip", scenario.main, scenario.outsider);
+    expect(denied.status).toBe(404);
+    expect(denied.headers.get("content-encoding")).toBeNull();
+    expect(denied.headers.get("cache-control")).toBe("no-store");
+    expect((await denied.json() as ApiErrorResponse).error.code).toBe("NOT_FOUND");
+  });
+
   it("returns a uniform 404 for unreadable projects before validating filters", async () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();

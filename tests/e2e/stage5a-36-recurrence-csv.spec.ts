@@ -107,6 +107,7 @@ test("Recurrence editor spawns next task on complete, CSV export neutralizes for
   await expect(page.locator(`[data-project-id="${project.id}"]`)).toBeVisible();
 
   // 1) CSV Export download with formula neutralization
+  await page.click('[data-list-tool="options"]');
   const [download] = await Promise.all([
     page.waitForEvent("download"),
     page.locator("[data-list-csv-export]").click(),
@@ -120,10 +121,11 @@ test("Recurrence editor spawns next task on complete, CSV export neutralizes for
   // 2) Configure Recurrence in Task Pane and trigger on completion
   await page
     .locator("[data-task-row]", { hasText: "=1+1 Formula Task" })
-    .locator('th[scope="row"]')
+    .locator('[data-list-open-task]')
     .click();
   await page.locator("[data-task-pane]").waitFor();
 
+  await page.locator("[data-pane-group=fields] > summary").click();
   await page.locator("[data-recurrence-frequency]").selectOption("daily");
   await page.locator("[data-recurrence-interval]").fill("3");
   await page.locator("[data-recurrence-save]").click();

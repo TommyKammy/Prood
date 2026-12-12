@@ -670,6 +670,7 @@ export interface DeleteTaskResponse {
 export interface BulkTaskEditRequest {
   action: BulkTaskAction;
   taskIds: TaskPublicId[];
+  scheduleShift?: { days: number; expectedVersions: Record<string, number> };
   sectionId?: SectionId | null;
   statusId?: StatusId | null;
   assigneeId?: UserId | null;
@@ -697,6 +698,8 @@ export interface MoveTaskRequest {
 }
 
 export interface ReorderTaskRequest {
+  /** updatedAt of the source row when its placement was chosen. */
+  expectedUpdatedAt?: string;
   beforeTaskId?: TaskPublicId | null;
   afterTaskId?: TaskPublicId | null;
   sectionId?: SectionId | null;
@@ -768,6 +771,7 @@ export interface AppliedTaskFilterDto {
 }
 
 export interface CreateTaskRequest {
+  insertBeforeTaskId?: TaskPublicId;
   title: string;
   description?: string;
   parentTaskId?: TaskPublicId | null;
@@ -787,6 +791,7 @@ export interface CreateTaskRequest {
 }
 
 export interface UpdateTaskRequest {
+  parentTaskId?: TaskPublicId | null;
   title?: string;
   description?: string;
   projectId?: ProjectId;

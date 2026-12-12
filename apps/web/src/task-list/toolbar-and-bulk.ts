@@ -16,6 +16,8 @@ import {
   type StatusId,
   type TaskPublicId,
 } from "@prood/domain";
+import { renderActiveFilterChips, renderFilterBar, renderQuickFilterPills } from "./filters.js";
+import { createNavIcon } from "../nav-icons.js";
 import { el } from "../dom.js";
 import type { I18nInstance } from "../i18n/messages.js";
 import { isDialogEvent, isImeComposing } from "../ime.js";
@@ -32,7 +34,7 @@ import {
 import {
   advanceMutationVersions,
   isListStateCurrent,
-  scheduleFocus,
+  makeSvgIcon,
   type ListViewLocalState,
   type RunListMutation,
   type TaskListViewOptions,
@@ -49,7 +51,10 @@ export function buildListToolbar(params: {
   hiddenColumns: ReadonlySet<ProjectViewColumnId>;
   t: I18nInstance["t"];
   emitLayout: (patch: Partial<ProjectViewLayoutDto>) => void;
-  rerenderContainer: () => void;
+  rerenderContainer: (selector?: string) => void;
+  opts: TaskListViewOptions;
+  onSearch: () => void;
+  showCreate: (open: boolean) => void;
   onRefresh?: () => void;
   onOpenShortcuts?: () => void;
 }): HTMLElement {
@@ -276,7 +281,7 @@ export function buildListToolbar(params: {
 
   const toggleColumnsMenu = el("div", {
     cls: "prood-columns-popover",
-    attrs: { "data-list-columns-menu": true, hidden: !state.columnsMenuOpen },
+    attrs: { "data-list-columns-menu": true, hidden: true },
   });
   toggleColumnsMenu.appendChild(
     el("p", {
@@ -353,164 +358,214 @@ export function buildListToolbar(params: {
     );
   });
 
-  const columnsToggleBtn = el("button", {
-    type: "button",
-    cls: "prood-btn-secondary prood-btn-compact",
-    attrs: {
-      "data-list-columns-toggle": true,
-      "aria-expanded": String(state.columnsMenuOpen),
-    },
-    text: t("list.columnsButton"),
-    on: {
-      click: (event) => {
-        event.stopPropagation();
-        state.columnsMenuOpen = !state.columnsMenuOpen;
-        rerenderContainer();
-      },
-    },
-  });
-  const columnsWrap = el(
-    "div",
-    { cls: "prood-columns-popover-wrap" },
-    columnsToggleBtn,
-    toggleColumnsMenu,
+  const options = toggleColumnsMenu;
+  options.append(
+    el("button", {
+      cls: "prood-popover-item",
+      attrs: { "data-list-subtasks-toggle": true, "aria-pressed": String(layout.subtasksExpanded) },
+      text: layout.subtasksExpanded ? t("list.subtasksCollapse") : t("list.subtasksExpand"),
+      on: { click: () => {
+        state.collapsedParents.clear();
+        state.expandedParents.clear();
+        emitLayout({ subtasksExpanded: !layout.subtasksExpanded });
+      } },
+    }),
+    el("button", {
+      cls: "prood-popover-item", disabled: state.csvBusy,
+      attrs: { "data-list-csv-export": true },
+      text: state.csvBusy ? t("list.csv.exporting") : t("list.csv.export"),
+      on: { click: () => void runCsvExport() },
+    }),
   );
+  if (importControl) options.append(importControl);
+  if (params.onOpenShortcuts) options.append(el("button", {
+    cls: "prood-popover-item", text: t("shortcuts.open"),
+    attrs: { "data-open-shortcuts": true },
+    on: { click: () => { close(); params.onOpenShortcuts?.(); } },
+  }));
 
-  state.columnsMenuCleanup?.();
-  state.columnsMenuCleanup = null;
-  if (state.columnsMenuOpen && typeof document !== "undefined") {
-    const closeColumnsMenu = (refocus: boolean) => {
-      state.columnsMenuOpen = false;
-      state.columnsMenuCleanup?.();
-      state.columnsMenuCleanup = null;
-      rerenderContainer();
-      if (refocus) {
-        const liveToggle = document.querySelector<HTMLElement>(
-          "[data-list-columns-toggle]",
-        );
-        if (liveToggle) scheduleFocus(liveToggle);
-      }
-    };
-    const onPointerDown = (event: Event) => {
-      if (!columnsWrap.isConnected) {
-        state.columnsMenuCleanup?.();
-        state.columnsMenuCleanup = null;
-        return;
-      }
-      const target = event.target as Node | null;
-      if (target && columnsWrap.contains(target)) return;
-      closeColumnsMenu(false);
-    };
-    const onKeyDown = (event: Event) => {
-      if (!columnsWrap.isConnected) {
-        state.columnsMenuCleanup?.();
-        state.columnsMenuCleanup = null;
-        return;
-      }
-      const kb = event as KeyboardEvent;
-      if (
-        kb.key === "Escape" &&
-        !isImeComposing(kb) &&
-        !isDialogEvent(kb, toggleColumnsMenu)
-      ) {
-        kb.preventDefault();
-        kb.stopPropagation();
-        closeColumnsMenu(true);
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown, true);
-    state.columnsMenuCleanup = () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown, true);
-    };
+  const group = el("div", {},
+    el("label", { cls: "prood-toolbar-item" }, t("list.groupByLabel"), groupSelect),
+    el("label", { cls: "prood-toolbar-item" }, t("list.subGroupByLabel"), subGroupSelect),
+    el("label", { cls: "prood-checkbox-row" }, showEmptyGroupsCheckbox, t("list.showEmptyGroups")),
+  );
+  const sort = el("div", {}, el("div", { cls: "prood-toolbar-item" },
+    sortSelect, el("button", {
+      cls: "prood-btn-secondary prood-btn-compact", disabled: layout.sortBy === "manual",
+      attrs: { "data-list-sort-dir": layout.sortDir, "aria-label": t("list.sortDirToggle") },
+      text: layout.sortDir === "asc" ? "↑" : "↓",
+      on: { click: () => emitLayout({ sortDir: layout.sortDir === "asc" ? "desc" : "asc" }) },
+    }),
+  ));
+  const { opts } = params;
+  const filters = el("div", {});
+  const quickOptions = {
+    ...opts,
+    onFiltersChange: (next: NonNullable<TaskListViewOptions["filters"]>) => {
+      state.filterDraft.clear();
+      opts.onFiltersChange?.(next);
+    },
+  };
+  const chips = renderActiveFilterChips(quickOptions);
+  const count = chips?.childElementCount ?? 0;
+  function fillFilters() {
+    const bar = renderFilterBar({
+      ...opts,
+      onFiltersChange: next => {
+        close(true);
+        opts.onFiltersChange?.(next);
+      },
+      onResetFilters: () => {
+        state.filterDraft.clear();
+        opts.onResetFilters?.();
+      },
+    }, "submit", state.filterDraft);
+    if (!count) bar.querySelector("[data-task-filter-reset]")?.remove();
+    filters.replaceChildren(renderQuickFilterPills(quickOptions), ...(chips ? [chips] : []), bar);
   }
 
-  return el(
-    "div",
-    { cls: "prood-list-toolbar", attrs: { "data-list-toolbar": true } },
-    el(
-      "label",
-      { cls: "prood-toolbar-item" },
-      el("span", { cls: "prood-label", text: t("list.groupByLabel") }),
-      groupSelect,
-    ),
-    el(
-      "label",
-      { cls: "prood-toolbar-item" },
-      el("span", { cls: "prood-label", text: t("list.subGroupByLabel") }),
-      subGroupSelect,
-    ),
-    el(
-      "label",
-      { cls: "prood-checkbox-row prood-toolbar-item" },
-      showEmptyGroupsCheckbox,
-      el("span", { text: t("list.showEmptyGroups") }),
-    ),
-    el(
-      "label",
-      { cls: "prood-toolbar-item" },
-      el("span", { cls: "prood-label", text: t("list.sortByLabel") }),
-      sortSelect,
-    ),
-    el("button", {
-      type: "button",
-      cls: "prood-btn-secondary prood-btn-compact",
-      disabled: layout.sortBy === "manual",
+  const toolbar = el("div", { cls: "prood-list-toolbar", attrs: { "data-list-toolbar": true } });
+  type Panel = NonNullable<ListViewLocalState["toolbarPanel"]>;
+  const panels = new Map<Panel, { button: HTMLButtonElement; body: HTMLElement }>();
+  state.toolbarCleanup?.();
+  state.toolbarCleanup = null;
+  function close(refocus = false) {
+    const current = state.toolbarPanel && panels.get(state.toolbarPanel);
+    state.toolbarPanel = null;
+    state.filterDraft.clear();
+    state.toolbarCleanup?.();
+    state.toolbarCleanup = null;
+    if (!current) return;
+    current.body.hidden = true;
+    current.button.setAttribute("aria-expanded", "false");
+    if (refocus) current.button.focus();
+  }
+  function open(name: Panel, restoring = false) {
+    if (!restoring) close();
+    const panel = panels.get(name);
+    if (!panel) return;
+    if (name === "filter") fillFilters();
+    state.toolbarPanel = name;
+    panel.body.hidden = false;
+    panel.button.setAttribute("aria-expanded", "true");
+    const outside = (e: Event) => {
+      if ((e.target as Element)?.closest?.("dialog[open], [role=dialog]")) return;
+      if (!toolbar.isConnected || !panel.body.contains(e.target as Node) && !panel.button.contains(e.target as Node)) close();
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (!toolbar.isConnected) return close();
+      if (e.key !== "Escape" || isImeComposing(e) || isDialogEvent(e, panel.body)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const choices = panel.body.querySelector<HTMLElement>("[data-filter-choices]:not([hidden])");
+      if (choices) {
+        const trigger = panel.body.querySelector<HTMLButtonElement>("[data-filter-add]")!;
+        trigger.click();
+        trigger.focus();
+        return;
+      }
+      close(true);
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", escape, true);
+    state.toolbarCleanup = () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", escape, true);
+    };
+  }
+  function tool(name: Panel, label: string, path: string, body: HTMLElement) {
+    const button = el("button", {
+      cls: "prood-list-tool",
       attrs: {
-        "data-list-sort-dir": layout.sortDir,
-        "aria-label": t("list.sortDirToggle"),
+        "data-list-tool": name, "aria-label": label, title: label, "aria-expanded": "false",
+        "data-list-columns-toggle": name === "options",
       },
-      text: layout.sortDir === "asc" ? "↑" : "↓",
-      on: {
-        click: () =>
-          emitLayout({ sortDir: layout.sortDir === "asc" ? "desc" : "asc" }),
-      },
-    }),
-    el("button", {
-      type: "button",
-      cls: "prood-btn-secondary prood-btn-compact",
-      attrs: {
-        "data-list-subtasks-toggle": true,
-        "aria-pressed": String(layout.subtasksExpanded),
-      },
-      text: layout.subtasksExpanded
-        ? t("list.subtasksCollapse")
-        : t("list.subtasksExpand"),
-      on: {
-        click: () => {
-          state.collapsedParents.clear();
-          state.expandedParents.clear();
-          emitLayout({ subtasksExpanded: !layout.subtasksExpanded });
-        },
-      },
-    }),
-    columnsWrap,
-    project
-      ? el("button", {
-          type: "button",
-          cls: "prood-btn-secondary prood-btn-compact",
-          disabled: state.csvBusy,
-          attrs: { "data-list-csv-export": true },
-          text: state.csvBusy ? t("list.csv.exporting") : t("list.csv.export"),
-          on: { click: () => void runCsvExport() },
-        })
-      : null,
-    importControl,
-    params.onOpenShortcuts
-      ? el("button", {
-          type: "button",
-          cls: "prood-btn-secondary prood-btn-compact",
-          attrs: {
-            "data-open-shortcuts": true,
-            "aria-label": t("shortcuts.open"),
-            title: t("shortcuts.open"),
-          },
-          text: "?",
-          on: { click: () => params.onOpenShortcuts?.() },
-        })
-      : null,
+      on: { click: () => state.toolbarPanel === name ? close() : open(name) },
+    }, makeSvgIcon(path), name === "add" ? null : el("span", { text: label }));
+    body.classList.add("prood-list-popover");
+    body.dataset.listPanel = name;
+    body.hidden = true;
+    panels.set(name, { button, body });
+    return el("div", { cls: name === "options" ? "prood-columns-popover-wrap" : "prood-tool-wrap" }, button, body);
+  }
+  if (canWrite) {
+    const menu = el("div", {},
+      el("button", { cls: "prood-popover-item", text: t("list.tools.details"), on: { click: () => params.showCreate(true) } }),
+      opts.sectionsLoadError ? null : el("button", {
+        cls: "prood-popover-item", text: t("sections.add"), on: { click: () => {
+          close();
+          state.addSectionOpen = true;
+          params.rerenderContainer("[data-add-section-input]");
+        } },
+      }),
+    );
+    toolbar.append(el("div", { cls: "prood-list-add" },
+      el("button", {
+        cls: "prood-list-tool", attrs: { "data-list-add": true, "aria-expanded": String(state.createOpen) },
+        on: { click: () => params.showCreate(!state.createOpen) },
+      }, makeSvgIcon("M8 3v10M3 8h10"), t("list.tools.add")),
+      tool("add", t("list.tools.more"), "M4 6l4 4 4-4", menu),
+    ));
+  }
+  const filter = tool("filter", t("list.tools.filters"), "M2 4h12M4 8h8M6 12h4", filters);
+  if (count) filter.querySelector("button")!.append(el("b", { text: String(count) }));
+  const right = el("div", { cls: "prood-list-toolbar-right" },
+    filter,
+    tool("sort", layout.sortBy === "manual" ? t("list.tools.sort") : t(`list.sortBy.${layout.sortBy}`) + (layout.sortDir === "asc" ? " ↑" : " ↓"),
+      "M5 14V2L2 5M11 2v12l3-3", sort),
+    tool("group", t("list.tools.group"), "M2 3h12v4H2zM2 10h12v3H2z", group),
+    tool("options", t("list.tools.options"), "M2 5h3m3 0h6M2 11h6m3 0h3M5 3h3v4H5zM8 9h3v4H8z", options),
   );
+  const label = t("list.tools.search");
+  const searchButton = el("button", {
+    cls: "prood-list-tool", attrs: { "data-list-search-toggle": true },
+    on: { click: toggleSearch },
+  });
+  right.append(searchButton);
+  let searchInput: HTMLInputElement | null = null;
+  function toggleSearch() {
+    state.searchOpen = !state.searchOpen;
+    state.searchText = "";
+    renderSearch();
+    params.onSearch();
+    (searchInput ?? searchButton).focus({ preventScroll: true });
+  }
+  function renderSearch() {
+    const title = state.searchOpen ? t("action.close") : label;
+    searchButton.title = title;
+    searchButton.setAttribute("aria-label", title);
+    searchButton.setAttribute("aria-expanded", String(state.searchOpen));
+    const icon = state.searchOpen ? makeSvgIcon("M4 4l8 8M4 12l8-8") : createNavIcon("search");
+    searchButton.replaceChildren(icon ?? "");
+    if (!state.searchOpen) {
+      searchInput?.remove();
+      searchInput = null;
+      return;
+    }
+    const input = el("input", {
+      cls: "prood-input", type: "search", placeholder: label, val: state.searchText,
+      attrs: { "data-list-search": true, "aria-label": label, title: t("list.tools.searchHint") },
+    });
+    input.addEventListener("input", () => {
+      state.searchText = input.value;
+      params.onSearch();
+    });
+    input.addEventListener("keydown", e => {
+      if (e.key === "Escape" && !isImeComposing(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleSearch();
+      }
+    });
+    searchInput = input;
+    right.insertBefore(input, searchButton);
+  }
+  renderSearch();
+  toolbar.append(right);
+  if (state.toolbarPanel) open(state.toolbarPanel, true);
+  return toolbar;
 }
 
 /** Builds the floating multi-select bulk actions bar for List View. */
@@ -521,9 +576,11 @@ export function buildBulkActionBar(params: {
   sectionsBlocked: boolean;
   state: ListViewLocalState;
   t: I18nInstance["t"];
+  visibleTaskIds: TaskPublicId[];
+  selectAll: () => void;
   opts: Pick<TaskListViewOptions, "onRefresh">;
   runMutation: RunListMutation;
-  rerenderContainer: () => void;
+  rerenderContainer: (selector?: string) => void;
 }): HTMLElement {
   const {
     project,
@@ -537,10 +594,10 @@ export function buildBulkActionBar(params: {
     rerenderContainer,
   } = params;
 
-  const taskById = new Map(tasks.map((item) => [item.id, item]));
   const filterTopLevelDeleteTargets = (
     selectedIds: readonly TaskPublicId[],
   ): TaskPublicId[] => {
+    const taskById = new Map(tasks.map((item) => [item.id, item]));
     const selectedSet = new Set(selectedIds);
     return selectedIds.filter((id) => {
       let cur = taskById.get(id);
@@ -554,16 +611,29 @@ export function buildBulkActionBar(params: {
     });
   };
 
+  const needsBatches = state.selectedTaskIds.size > MAX_BULK_TASK_IDS;
+  const allowBatches = el("button", {
+    cls: "prood-btn-secondary prood-btn-compact", text: t("list.tools.allowBatches"),
+    attrs: { "data-allow-batches": true },
+    on: { click: () => {
+      actions.disabled = false;
+      extraActions.disabled = false;
+      warning.remove();
+    } },
+  });
+  const warning = el("div", { cls: "prood-bulk-warning" }, t("list.tools.batch", { limit: MAX_BULK_TASK_IDS }), allowBatches);
   const runBulkAction = (
     actionName: BulkTaskEditRequest["action"],
     buildBody: (chunkIds: TaskPublicId[]) => BulkTaskEditRequest,
   ): void => {
-    const selectedSnapshot = [...state.selectedTaskIds];
+    if (actions.disabled) return;
+    const selectedSnapshot = params.visibleTaskIds.filter(id => state.selectedTaskIds.has(id));
     const targetIds =
       actionName === "delete"
         ? filterTopLevelDeleteTargets(selectedSnapshot)
         : selectedSnapshot;
     if (targetIds.length === 0) return;
+    closeMore();
     if (actionName === "delete") {
       state.bulkConfirmDelete = false;
     }
@@ -670,6 +740,7 @@ export function buildBulkActionBar(params: {
     ...project.statuses.map((s) => el("option", { val: s.id, text: s.name })),
   );
 
+  let displayedMembers = peekProjectMembersCached(project.id)?.members;
   const bulkAssigneeSelect = el(
     "select",
     {
@@ -693,13 +764,21 @@ export function buildBulkActionBar(params: {
     },
     el("option", { val: "__prompt__", text: t("bulk.setAssignee") }),
     el("option", { val: "unassigned", text: t("taskPane.unassigned") }),
-    ...(peekProjectMembersCached(project.id)?.members ?? []).map((m) =>
+    ...(displayedMembers ?? []).map((m) =>
       el("option", { val: m.userId, text: m.displayName }),
     ),
   );
-  if (!peekProjectMembersCached(project.id)?.fresh) {
+  // Do not fetch members just because a row was selected. Warm the native
+  // picker on approach and support keyboard focus and touch activation.
+  let loadingMembers = false;
+  function prepareAssignees() {
+    const cached = peekProjectMembersCached(project.id);
+    if (loadingMembers || (cached?.fresh && cached.members === displayedMembers)) return;
+    loadingMembers = true;
     void loadProjectMembersCached(project.id).then((members) => {
+      loadingMembers = false;
       if (!isListStateCurrent(state) || !bulkAssigneeSelect.isConnected) return;
+      displayedMembers = members;
       const prevVal = bulkAssigneeSelect.value;
       bulkAssigneeSelect.replaceChildren(
         el("option", { val: "__prompt__", text: t("bulk.setAssignee") }),
@@ -712,77 +791,105 @@ export function buildBulkActionBar(params: {
     });
   }
 
-  return el(
-    "div",
-    {
-      cls: "prood-bulk-bar",
-      attrs: { role: "region", "data-bulk-bar": true },
-    },
+  bulkAssigneeSelect.addEventListener("pointerenter", prepareAssignees);
+  bulkAssigneeSelect.addEventListener("focus", prepareAssignees);
+  bulkAssigneeSelect.addEventListener("pointerdown", prepareAssignees);
+
+  // A labelled native select retains its keyboard and touch picker without showing
+  // the width of the longest section or member name in the floating bar.
+  function picker(select: HTMLSelectElement, label: string, path: string) {
+    return el("label", { cls: "prood-bulk-tool", attrs: { title: select.getAttribute("aria-label") } },
+      makeSvgIcon(path), el("span", { text: label }), makeSvgIcon("M4 6l4 4 4-4"), select);
+  }
+  const complete = el("button", {
+    cls: "prood-bulk-tool",
+    attrs: { "data-bulk-complete": true, "aria-label": t("bulk.complete"), title: t("bulk.complete") },
+    on: { click: () => runBulkAction("complete", taskIds => ({ action: "complete", taskIds })) },
+  }, makeSvgIcon("M3 8l3 3 7-7"), el("span", { text: t("filter.completionCompleted") }));
+  const actions = el("fieldset", { cls: "prood-bulk-actions", disabled: needsBatches },
+    complete,
+    picker(bulkSectionSelect, t("filter.section"), "M2 4h12M2 8h12M2 12h12"),
+    picker(bulkAssigneeSelect, t("filter.assignee"), "M11 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0M2 14c0-6 12-6 12 0"),
+  );
+
+  const deleteButton = el("button", {
+    cls: "prood-popover-item is-danger", attrs: { "data-bulk-delete": true },
+    text: t("bulk.delete"),
+    on: { click: () => {
+      if (!state.bulkConfirmDelete) {
+        state.bulkConfirmDelete = true;
+        deleteButton.textContent = t("bulk.confirmDelete");
+        return;
+      }
+      runBulkAction("delete", taskIds => ({ action: "delete", taskIds }));
+    } },
+  });
+  state.bulkConfirmDelete = false;
+  const extraActions = el("fieldset", { cls: "prood-bulk-actions", disabled: needsBatches },
+    el("button", {
+      cls: "prood-popover-item", text: t("bulk.reopen"), attrs: { "data-bulk-reopen": true },
+      on: { click: () => runBulkAction("reopen", taskIds => ({ action: "reopen", taskIds })) },
+    }),
+    bulkStatusSelect,
+    deleteButton,
+  );
+  const selectAll = el("button", {
+    cls: "prood-popover-item", text: t("bulk.selectAll"), attrs: { "data-bulk-select-all": true },
+    on: { click: params.selectAll },
+  });
+  const menu = el("div", {
+    cls: "prood-bulk-menu",
+    attrs: { hidden: true, "data-bulk-menu": true, role: "group", "aria-label": t("bulk.more") },
+  }, selectAll, extraActions);
+  function closeMore() {
+    menu.hidden = true;
+    more.setAttribute("aria-expanded", "false");
+    state.bulkConfirmDelete = false;
+    deleteButton.textContent = t("bulk.delete");
+  }
+  const more = el("button", {
+    cls: "prood-bulk-tool", text: "⋯",
+    attrs: { "data-bulk-more": true, "aria-label": t("bulk.more"), title: t("bulk.more"), "aria-expanded": "false" },
+    on: { click: () => {
+      if (!menu.hidden) return closeMore();
+      menu.hidden = false;
+      more.setAttribute("aria-expanded", "true");
+      selectAll.focus({ preventScroll: true });
+    } },
+  });
+  const disclosure = el("div", { cls: "prood-bulk-more" }, more, menu);
+  disclosure.addEventListener("focusout", event => {
+    if (!disclosure.contains(event.relatedTarget as Node | null)) closeMore();
+  });
+  disclosure.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || menu.hidden || isImeComposing(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeMore();
+    more.focus({ preventScroll: true });
+  });
+  const root = el("div", {
+    cls: "prood-bulk-bar",
+    attrs: { role: "group", "aria-label": t("bulk.selectedCount", { count: state.selectedTaskIds.size }), "data-bulk-bar": true },
+  },
+    needsBatches ? warning : null,
     el("span", {
       cls: "prood-bulk-count",
       attrs: { "data-bulk-count": String(state.selectedTaskIds.size) },
       text: t("bulk.selectedCount", { count: state.selectedTaskIds.size }),
     }),
+    actions,
+    disclosure,
     el("button", {
-      type: "button",
-      cls: "prood-btn-secondary prood-btn-compact",
-      attrs: { "data-bulk-complete": true },
-      text: t("bulk.complete"),
-      on: {
-        click: () =>
-          runBulkAction("complete", (chunkIds) => ({
-            action: "complete",
-            taskIds: chunkIds,
-          })),
-      },
-    }),
-    el("button", {
-      type: "button",
-      cls: "prood-btn-secondary prood-btn-compact",
-      attrs: { "data-bulk-reopen": true },
-      text: t("bulk.reopen"),
-      on: {
-        click: () =>
-          runBulkAction("reopen", (chunkIds) => ({
-            action: "reopen",
-            taskIds: chunkIds,
-          })),
-      },
-    }),
-    bulkSectionSelect,
-    bulkStatusSelect,
-    bulkAssigneeSelect,
-    el("button", {
-      type: "button",
-      cls: "prood-btn-secondary prood-btn-compact",
-      attrs: { "data-bulk-delete": true },
-      text: state.bulkConfirmDelete ? t("bulk.confirmDelete") : t("bulk.delete"),
-      on: {
-        click: () => {
-          if (!state.bulkConfirmDelete) {
-            state.bulkConfirmDelete = true;
-            rerenderContainer();
-            return;
-          }
-          runBulkAction("delete", (chunkIds) => ({
-            action: "delete",
-            taskIds: chunkIds,
-          }));
-        },
-      },
-    }),
-    el("button", {
-      type: "button",
-      cls: "prood-btn-secondary prood-btn-compact",
-      attrs: { "data-bulk-clear": true },
-      text: t("bulk.clear"),
-      on: {
-        click: () => {
-          state.selectedTaskIds.clear();
-          state.bulkConfirmDelete = false;
-          rerenderContainer();
-        },
-      },
-    }),
+      cls: "prood-bulk-tool", attrs: { "data-bulk-clear": true, "aria-label": t("bulk.clear"), title: t("bulk.clear") },
+      on: { click: () => {
+        const anchor = state.selectionAnchor ?? state.selectedTaskIds.values().next().value;
+        state.selectionAnchor = null;
+        state.selectedTaskIds.clear();
+        state.bulkConfirmDelete = false;
+        rerenderContainer(anchor ? `[data-task-row="${anchor}"]` : undefined);
+      } },
+    }, makeSvgIcon("M4 4l8 8M4 12l8-8")),
   );
+  return root;
 }

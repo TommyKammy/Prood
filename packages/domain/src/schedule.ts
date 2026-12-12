@@ -1,3 +1,4 @@
+import { addDaysToIsoDate } from "./task-filter.js";
 import { isValidIsoDate } from "./iso-date.js";
 import type { TaskKind } from "./task-kind.js";
 
@@ -180,6 +181,14 @@ export function resolveTaskSpanDays(
     startDay,
     endDay,
     durationDays: endDay - startDay + 1,
+  };
+}
+
+/** Translate the existing endpoints by civil days, preserving open-ended tasks. */
+export function shiftScheduleDates(task: { startOn?: string | null; dueOn?: string | null }, days: number) {
+  return {
+    startOn: task.startOn ? addDaysToIsoDate(task.startOn, days) : null,
+    dueOn: task.dueOn ? addDaysToIsoDate(task.dueOn, days) : null,
   };
 }
 

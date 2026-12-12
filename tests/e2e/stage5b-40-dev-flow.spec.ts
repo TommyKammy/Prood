@@ -228,6 +228,7 @@ test("covers Cycles, Triage -> Similar Duplicate Merge, GitHub Webhook setup, an
   await adminPage
     .locator("[data-cycle-tasks-panel] button", { hasText: "Fix webhook status sync" })
     .click();
+  await adminPage.locator("[data-pane-group=fields] > summary").click();
   await adminPage.locator('[data-task-pane-github-link="pull_request:55"]').waitFor();
   await expect(
     adminPage.locator('[data-task-pane-github-link="pull_request:55"]'),

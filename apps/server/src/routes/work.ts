@@ -1,3 +1,4 @@
+import { selectContentEncoding } from "../content-encoding.js";
 import type { Hono, MiddlewareHandler } from "hono";
 import type { createWorkUseCases } from "@prood/application";
 import type {
@@ -54,6 +55,8 @@ import {
   type AppEnv,
   type createActorResolver,
 } from "../middleware.js";
+
+const TASK_LIST_GZIP_MIN_BYTES = 4096;
 
 export interface WorkRouteDeps {
   workUseCases: ReturnType<typeof createWorkUseCases> | null;
@@ -226,7 +229,25 @@ export function registerWorkRoutes(
         projectId,
         parseTaskFilterQuery(c),
       );
-      return sendWorkResult(c, result);
+      if (!result.ok) return sendWorkResult(c, result);
+
+      // Only successful task collections are eligible. Keep the session's
+      // no-store policy, the complete DTOs and all SSE/streaming routes intact.
+      c.header("Vary", "Accept-Encoding", { append: true });
+      if (
+        typeof CompressionStream === "undefined" ||
+        selectContentEncoding(c.req.header("accept-encoding"), "gzip-only") !== "gzip"
+      ) {
+        return sendWorkResult(c, result);
+      }
+      const json = new TextEncoder().encode(JSON.stringify(result.data));
+      c.header("Content-Type", "application/json");
+      if (json.byteLength >= TASK_LIST_GZIP_MIN_BYTES) {
+        const body = new Response(json).body!;
+        c.header("Content-Encoding", "gzip");
+        return c.body(body.pipeThrough(new CompressionStream("gzip")));
+      }
+      return c.body(json);
     },
   );
 

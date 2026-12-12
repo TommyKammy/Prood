@@ -78,19 +78,19 @@ async function login(
   await page.fill('input[name="password"]', password);
   await page.click('[data-login-form] button[type="submit"]');
   await page.locator('[data-nav-view="list"]').waitFor();
-  await page.locator("[data-task-filter-bar]").waitFor();
+  await page.locator("[data-list-toolbar]").waitFor();
   return { context, page };
 }
 
 async function selectProject(page: Page, projectId: string): Promise<void> {
   await page.locator(`[data-project-id="${projectId}"]`).click();
-  await page.locator("[data-task-filter-bar]").waitFor();
+  await page.locator("[data-list-toolbar]").waitFor();
 }
 
 async function openTaskFromRow(page: Page, taskId: string): Promise<void> {
   const row = page.locator(`[data-task-row="${taskId}"]`);
   await row.waitFor();
-  await row.locator('th[scope="row"]').click();
+  await row.locator('[data-list-open-task]').click();
   await page.locator("aside[data-task-pane]").waitFor();
 }
 
@@ -157,6 +157,7 @@ test.afterAll(async () => {
 test("1. TaskPane edits, subtasks, copy, Board reorder/move, reload persistence", async () => {
   const page = adminPage;
   await selectProject(page, alpha.id);
+  await page.click('[data-list-add]');
   await page.fill("[data-task-title-input]", "Primary task");
   await page.click("[data-create-task-submit]");
   const row = page.locator("[data-task-row]", { hasText: "Primary task" });
@@ -180,6 +181,7 @@ test("1. TaskPane edits, subtasks, copy, Board reorder/move, reload persistence"
   await pane.locator("[data-task-pane-assignee]").selectOption(memberId);
   await pane.locator("[data-task-pane-status]").selectOption(statusInProgress);
 
+  await pane.locator("[data-pane-group=fields] > summary").click();
   await pane.locator("[data-task-pane-completed-at]").fill("not-a-date");
   await pane.locator("[data-task-pane-save]").click();
   await expect(pane.locator("[data-task-pane-banners]")).toContainText(
@@ -213,7 +215,7 @@ test("1. TaskPane edits, subtasks, copy, Board reorder/move, reload persistence"
   boardAId = (await createTask(server, adminJar, alpha.id, { title: "Board A" })).id;
   boardBId = (await createTask(server, adminJar, alpha.id, { title: "Board B" })).id;
   await page.reload();
-  await page.locator("[data-task-filter-bar]").waitFor();
+  await page.locator("[data-list-toolbar]").waitFor();
   await page.locator('[data-nav-view="board"]').click();
   await page.locator(`[data-board-column="${statusTodo}"]`).waitFor();
 
@@ -243,7 +245,7 @@ test("1. TaskPane edits, subtasks, copy, Board reorder/move, reload persistence"
     .toBe(true);
 
   await page.locator('[data-nav-view="list"]').click();
-  await page.locator("[data-task-filter-bar]").waitFor();
+  await page.locator("[data-list-toolbar]").waitFor();
   await expect.poll(async () => (await rowIds(page)).length).toBeGreaterThan(0);
   const listIds = await rowIds(page);
   const boardTodoIds = await columnCardIds(page, statusTodo);
@@ -311,9 +313,13 @@ test("2. List filters survive URL reload and match the 15a contract", async () =
     statusId: null,
   });
   await page.reload();
-  await page.locator("[data-task-filter-bar]").waitFor();
+  await page.locator("[data-list-toolbar]").waitFor();
 
+  await page.click('[data-list-tool="filter"]');
+  await page.click("[data-filter-add]");
+  await page.click('[data-filter-choice="status"]');
   await page.locator('[data-task-filter="status"]').selectOption(statusTodo);
+  await page.click('[data-list-apply]');
   await expect.poll(async () => queryParam(page, "status")).toBe(statusTodo);
   await expect
     .poll(async () => {
@@ -334,11 +340,16 @@ test("2. List filters survive URL reload and match the 15a contract", async () =
   await expect(page.locator(`[data-task-row="${fLater.id}"]`)).toHaveCount(0);
 
   await page.reload();
-  await page.locator("[data-task-filter-bar]").waitFor();
+  await page.locator("[data-list-toolbar]").waitFor();
+  await page.click('[data-list-tool="filter"]');
+  await page.click("[data-filter-add]");
+  await page.click('[data-filter-choice="status"]');
   await expect(page.locator('[data-task-filter="status"]')).toHaveValue(statusTodo);
   await expect(page.getByText("Filter Today")).toBeVisible();
   await expect(page.getByText("Filter No Status")).toHaveCount(0);
 
+  await page.click("[data-filter-add]");
+  await page.click('[data-filter-choice="assignee"]');
   await page.waitForFunction(
     (id) =>
       Boolean(document.querySelector(`[data-task-filter="assignee"] option[value="${id}"]`)),
@@ -350,6 +361,10 @@ test("2. List filters survive URL reload and match the 15a contract", async () =
       res.url().includes(`assignee=${encodeURIComponent(memberId)}`),
   );
   await page.locator('[data-task-filter="assignee"]').selectOption(memberId);
+  await page.click('[data-list-apply]');
+  await page.click('[data-list-tool="filter"]');
+  await page.click("[data-filter-add]");
+  await page.click('[data-filter-choice="assignee"]');
   await expect(page.locator('[data-task-filter="assignee"]')).toHaveValue(memberId);
   await expect.poll(async () => queryParam(page, "assignee")).toBe(memberId);
   const filteredRes = await filteredResPromise;
@@ -373,46 +388,70 @@ test("2. List filters survive URL reload and match the 15a contract", async () =
     .toEqual(expect.objectContaining({ ok: true }));
 
   await page.locator('[data-task-filter="assignee"]').selectOption("");
+  await page.click("[data-filter-add]");
+  await page.click('[data-filter-choice="dueBucket"]');
   await page.locator('[data-task-filter="dueBucket"]').selectOption("today");
+  await page.click('[data-list-apply]');
   await expect.poll(async () => queryParam(page, "dueBucket")).toBe("today");
   await page.reload();
-  await page.locator("[data-task-filter-bar]").waitFor();
+  await page.locator("[data-list-toolbar]").waitFor();
+  await page.click('[data-list-tool="filter"]');
+  await page.click("[data-filter-add]");
+  await page.click('[data-filter-choice="dueBucket"]');
   await expect(page.locator('[data-task-filter="dueBucket"]')).toHaveValue("today");
   await expect(page.getByText("Filter Today")).toBeVisible();
   await expect(page.getByText("Filter Later")).toHaveCount(0);
 
   await page.locator('[data-task-filter="dueBucket"]').selectOption("");
+  await page.click("[data-filter-add]");
+  await page.click('[data-filter-choice="completion"]');
   await page.locator('[data-task-filter="completion"]').selectOption("completed");
+  await page.click('[data-list-apply]');
   await expect.poll(async () => queryParam(page, "completion")).toBe("completed");
   await expect(page.getByText("Filter Completed")).toBeVisible();
   await expect(page.getByText("Filter Today")).toHaveCount(0);
   await page.reload();
-  await page.locator("[data-task-filter-bar]").waitFor();
+  await page.locator("[data-list-toolbar]").waitFor();
+  await page.click('[data-list-tool="filter"]');
+  await page.click("[data-filter-add]");
+  await page.click('[data-filter-choice="completion"]');
   await expect(page.locator('[data-task-filter="completion"]')).toHaveValue(
     "completed",
   );
 
   await page.locator("[data-task-filter-reset]").click();
   await expect.poll(async () => queryParam(page, "completion")).toBeNull();
+  await page.click("[data-filter-add]");
+  await page.click('[data-filter-choice="includeSubtasks"]');
   await page.locator('[data-task-filter="includeSubtasks"]').uncheck();
+  await page.click('[data-list-apply]');
   await expect.poll(async () => queryParam(page, "includeSubtasks")).toBe("false");
   await expect(page.getByText("Filter Subtask")).toHaveCount(0);
   await page.reload();
-  await page.locator("[data-task-filter-bar]").waitFor();
+  await page.locator("[data-list-toolbar]").waitFor();
+  await page.click('[data-list-tool="filter"]');
+  await page.click("[data-filter-add]");
+  await page.click('[data-filter-choice="includeSubtasks"]');
   await expect(page.locator('[data-task-filter="includeSubtasks"]')).not.toBeChecked();
   await expect(page.getByText("Filter Subtask")).toHaveCount(0);
 
   await page.goto(
     `/?workspace=${workspaceId}&project=${alpha.id}&view=list&status=${statusTodo}&dueBucket=today&asOfDate=${today}`,
   );
-  await page.locator("[data-task-filter-bar]").waitFor();
+  await page.locator("[data-list-toolbar]").waitFor();
+  await page.click('[data-list-tool="filter"]');
+  await page.click("[data-filter-add]");
+  await page.click('[data-filter-choice="status"]');
+  await page.click("[data-filter-add]");
+  await page.click('[data-filter-choice="dueBucket"]');
   await expect(page.locator('[data-task-filter="status"]')).toHaveValue(statusTodo);
   await expect(page.locator('[data-task-filter="dueBucket"]')).toHaveValue("today");
   expect(queryParam(page, "asOfDate")).toBe(today);
   await page.reload();
-  await page.locator("[data-task-filter-bar]").waitFor();
+  await page.locator("[data-list-toolbar]").waitFor();
   expect(queryParam(page, "asOfDate")).toBe(today);
 
+  await page.click('[data-list-tool="filter"]');
   await page.locator("[data-task-filter-reset]").click();
   await expect.poll(async () => queryParam(page, "status")).toBeNull();
   await expect(page.getByText("Filter Later")).toBeVisible();
@@ -429,7 +468,7 @@ test("3. MCP start_task reaches the open TaskPane through SSE and fresh opens", 
     title: "MCP After Task",
   });
   await page.reload();
-  await page.locator("[data-task-filter-bar]").waitFor();
+  await page.locator("[data-list-toolbar]").waitFor();
   await openTaskFromRow(page, mcpTask.id);
   const pane = page.locator("aside[data-task-pane]");
   await pane.locator("[data-task-pane-title]").waitFor();
@@ -474,7 +513,7 @@ test("4. Dirty draft is protected from SSE and 409 conflict, then reloads latest
     title: "Conflict Task",
   });
   await page.reload();
-  await page.locator("[data-task-filter-bar]").waitFor();
+  await page.locator("[data-list-toolbar]").waitFor();
   await openTaskFromRow(page, conflictTask.id);
   const pane = page.locator("aside[data-task-pane]");
   await pane.locator("[data-task-pane-title]").waitFor();
@@ -525,9 +564,10 @@ test("5. Delete, project move, viewers, private 404, and request guards", async 
     title: "Delete Me",
   });
   await page.reload();
-  await page.locator("[data-task-filter-bar]").waitFor();
+  await page.locator("[data-list-toolbar]").waitFor();
   await openTaskFromRow(page, deleteTask.id);
   const pane = page.locator("aside[data-task-pane]");
+  await pane.locator("[data-pane-group=fields] > summary").click();
   await pane.locator("[data-task-pane-delete]").click();
   await expect(pane.locator("[data-task-pane-delete]")).toHaveAttribute(
     "data-task-pane-delete-confirm",
@@ -542,8 +582,9 @@ test("5. Delete, project move, viewers, private 404, and request guards", async 
     title: "Move Me",
   });
   await page.reload();
-  await page.locator("[data-task-filter-bar]").waitFor();
+  await page.locator("[data-list-toolbar]").waitFor();
   await openTaskFromRow(page, moveTask.id);
+  await pane.locator("[data-pane-group=fields] > summary").click();
   await pane.locator("[data-task-pane-move-project]").selectOption(beta.id);
   await pane.locator("[data-task-pane-move-submit]").click();
   await expect.poll(async () => queryParam(page, "project")).toBe(beta.id);
@@ -653,7 +694,7 @@ test("6. IME-guarded shortcuts, keyboard navigation, and zero CSP/page errors", 
   await selectProject(page, alpha.id);
   await createTask(server, adminJar, alpha.id, { title: "Keyboard Task" });
   await page.reload();
-  await page.locator("[data-task-filter-bar]").waitFor();
+  await page.locator("[data-list-toolbar]").waitFor();
   await page.locator("body").click({ position: { x: 4, y: 4 } });
 
   await page.evaluate(() => {

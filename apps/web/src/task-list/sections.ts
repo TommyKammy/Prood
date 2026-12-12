@@ -31,7 +31,7 @@ export function buildSectionHeaderRow(params: {
   t: I18nInstance["t"];
   formatTaskCount: I18nInstance["formatTaskCount"];
   runMutation: RunListMutation;
-  rerenderContainer: () => void;
+  rerenderContainer: (focusSelector?: string) => void;
 }): HTMLElement {
   const {
     project,
@@ -56,6 +56,7 @@ export function buildSectionHeaderRow(params: {
     cls: "prood-section-toggle",
     attrs: {
       "data-section-collapse": group.key,
+      "aria-label": group.label,
       "aria-expanded": String(!isGroupCollapsed),
     },
     text: isGroupCollapsed ? "▸" : "▾",
@@ -73,6 +74,7 @@ export function buildSectionHeaderRow(params: {
 
   let titleEl: HTMLElement;
   if (canWrite && sec && state.renamingSectionId === sec.id) {
+    let submitting = false;
     const renameInput = el("input", {
       type: "text",
       cls: "prood-input prood-input-compact",
@@ -93,7 +95,17 @@ export function buildSectionHeaderRow(params: {
         },
       },
     });
+    renameInput.addEventListener("blur", event => {
+      const form = renameInput.form;
+      if (!form || (event.relatedTarget instanceof Node && form.contains(event.relatedTarget))) return;
+      if (form.isConnected && state.renamingSectionId === sec.id && !submitting && renameInput.value.trim() && renameInput.value.trim() !== sec.name) {
+        form.requestSubmit();
+      }
+    });
     scheduleFocus(renameInput);
+    if (!state.sectionRenameDrafts.has(sec.id)) queueMicrotask(() => {
+      if (renameInput.isConnected) renameInput.select();
+    });
     titleEl = el(
       "form",
       {
@@ -102,6 +114,7 @@ export function buildSectionHeaderRow(params: {
         on: {
           submit: (event) => {
             event.preventDefault();
+            if (submitting) return;
             const name = renameInput.value.trim();
             if (!name || name === sec.name) {
               state.sectionRenameDrafts.delete(sec.id);
@@ -109,12 +122,14 @@ export function buildSectionHeaderRow(params: {
               rerenderContainer();
               return;
             }
+            submitting = true;
             void runMutation(() =>
               updateProjectSection(project.id, sec.id, {
                 name,
                 expectedVersion: resolveSectionVersion(sec),
               }),
             ).then((ok) => {
+              submitting = false;
               if (ok) {
                 state.sectionRenameDrafts.delete(sec.id);
                 if (state.renamingSectionId === sec.id) {
@@ -150,6 +165,12 @@ export function buildSectionHeaderRow(params: {
       cls: "prood-list-section-name",
       attrs: { "data-section-name": group.key },
       text: group.label,
+      on: canWrite && sec && !sectionsBlocked ? {
+        click: () => {
+          state.renamingSectionId = sec.id;
+          rerenderContainer();
+        },
+      } : undefined,
     });
   }
 
@@ -157,10 +178,14 @@ export function buildSectionHeaderRow(params: {
     canWrite && !sectionsBlocked && sec
       ? el(
           "div",
-          { cls: "prood-section-header-actions" },
+          {
+            cls: "prood-section-menu",
+            id: "section-menu-" + sec.id,
+            attrs: { popover: "auto", "data-section-menu": sec.id, role: "group", "aria-label": group.label },
+          },
           el("button", {
             type: "button",
-            cls: "prood-btn-secondary prood-btn-compact",
+            cls: "prood-popover-item",
             attrs: { "data-section-rename": sec.id },
             text: t("sections.rename"),
             on: {
@@ -172,11 +197,11 @@ export function buildSectionHeaderRow(params: {
           }),
           el("button", {
             type: "button",
-            cls: "prood-btn-secondary prood-btn-compact",
+            cls: "prood-popover-item",
             attrs: { "data-section-move-up": sec.id },
             disabled:
               computeSectionReorderNeighbors(sections, sec.id, "up") === null,
-            text: "↑",
+            text: t("board.card.moveUp"),
             on: {
               click: () => {
                 const neighbors = computeSectionReorderNeighbors(
@@ -196,11 +221,11 @@ export function buildSectionHeaderRow(params: {
           }),
           el("button", {
             type: "button",
-            cls: "prood-btn-secondary prood-btn-compact",
+            cls: "prood-popover-item",
             attrs: { "data-section-move-down": sec.id },
             disabled:
               computeSectionReorderNeighbors(sections, sec.id, "down") === null,
-            text: "↓",
+            text: t("board.card.moveDown"),
             on: {
               click: () => {
                 const neighbors = computeSectionReorderNeighbors(
@@ -220,7 +245,7 @@ export function buildSectionHeaderRow(params: {
           }),
           el("button", {
             type: "button",
-            cls: "prood-btn-secondary prood-btn-compact",
+            cls: "prood-popover-item is-danger",
             attrs: { "data-section-delete": sec.id },
             text: t("sections.delete"),
             on: {
@@ -228,12 +253,63 @@ export function buildSectionHeaderRow(params: {
                 state.deletingSectionId =
                   state.deletingSectionId === sec.id ? null : sec.id;
                 state.deleteFallbackSectionId = "";
-                rerenderContainer();
+                rerenderContainer(`[data-section-delete-fallback="${sec.id}"]`);
               },
             },
           }),
         )
       : null;
+
+  let actions: HTMLButtonElement | null = null;
+  if (sectionControls && sec) {
+    const menu = sectionControls;
+    const trigger = el("button", {
+      cls: "prood-section-toggle",
+      text: "⋯",
+      attrs: {
+        "data-section-actions": sec.id, popovertarget: menu.id, "aria-expanded": "false",
+        "aria-label": t("sections.actions", { name: sec.name }), title: t("sections.actions", { name: sec.name }),
+      },
+    });
+    actions = trigger;
+    const close = () => {
+      menu.hidePopover();
+      trigger.focus({ preventScroll: true });
+    };
+    // Let the native invoker handle a second click and outside dismissal.
+    menu.addEventListener("beforetoggle", event => {
+      const open = (event as ToggleEvent).newState === "open";
+      trigger.setAttribute("aria-expanded", String(open));
+      if (!open) return;
+      requestAnimationFrame(() => {
+        if (!menu.matches(":popover-open")) return;
+        const rect = trigger.getBoundingClientRect();
+        const left = Math.min(rect.left, window.innerWidth - menu.offsetWidth - 8);
+        const top = rect.bottom + 4 + menu.offsetHeight <= window.innerHeight
+          ? rect.bottom + 4 : rect.top - menu.offsetHeight - 4;
+        menu.style.left = Math.max(8, left) + "px";
+        menu.style.top = Math.max(8, top) + "px";
+        menu.querySelector("button")?.focus({ preventScroll: true });
+      });
+    });
+    menu.addEventListener("click", event => {
+      if ((event.target as Element).closest("button")) close();
+    }, true);
+    menu.addEventListener("keydown", event => {
+      if (isImeComposing(event)) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        event.preventDefault();
+        event.stopPropagation();
+        const items = Array.from(menu.querySelectorAll<HTMLButtonElement>("button:enabled"));
+        const direction = event.key === "ArrowUp" ? -1 : 1;
+        items[(items.indexOf(event.target as HTMLButtonElement) + direction + items.length) % items.length]?.focus();
+      }
+    });
+  }
 
   let deleteConfirmEl: HTMLElement | null = null;
   if (canWrite && sec && state.deletingSectionId === sec.id) {
@@ -248,7 +324,7 @@ export function buildSectionHeaderRow(params: {
       "select",
       {
         cls: "prood-select prood-select-compact",
-        attrs: { "data-section-delete-fallback": sec.id },
+        attrs: { "data-section-delete-fallback": sec.id, "aria-label": t("sections.fallback") },
         on: {
           change: () => {
             state.deleteFallbackSectionId =
@@ -282,11 +358,12 @@ export function buildSectionHeaderRow(params: {
               kb.preventDefault();
               state.deletingSectionId = null;
               state.deleteFallbackSectionId = "";
-              rerenderContainer();
+              rerenderContainer(`[data-section-actions="${sec.id}"]`);
             }
           },
         },
       },
+      el("span", { text: t("sections.fallback") }),
       fallbackSelect,
       el("button", {
         type: "button",
@@ -317,7 +394,7 @@ export function buildSectionHeaderRow(params: {
           click: () => {
             state.deletingSectionId = null;
             state.deleteFallbackSectionId = "";
-            rerenderContainer();
+            rerenderContainer(`[data-section-actions="${sec.id}"]`);
           },
         },
       }),
@@ -339,12 +416,17 @@ export function buildSectionHeaderRow(params: {
         el(
           "div",
           { cls: "prood-section-header-left" },
+          canWrite && sec && !sectionsBlocked ? el("span", {
+            cls: "prood-list-grip", text: "⠿",
+            attrs: { "data-section-grip": sec.id, draggable: "true", title: t("sections.drag") },
+          }) : null,
           collapseBtn,
           titleEl,
           el("span", {
             cls: "prood-badge",
             text: formatTaskCount(group.tasks.length),
           }),
+          actions,
         ),
         sectionControls,
       ),
@@ -405,7 +487,7 @@ export function appendAddSectionControl(
       !state.editingStatusTaskId &&
       !state.editingAssigneeTaskId &&
       !state.editingDueTaskId &&
-      !state.addingSubtaskFor &&
+      !state.insertion &&
       !state.renamingSectionId
     ) {
       scheduleFocus(input);
@@ -456,4 +538,60 @@ export function appendAddSectionControl(
     );
   }
   container.appendChild(wrap);
+}
+
+/** Reorder a section as a unit, independently of task-row drag targets. */
+export function bindSectionDrag(
+  table: HTMLElement, project: ProjectDto, sections: readonly ProjectSectionDto[],
+  runMutation: RunListMutation, onRefresh: () => void,
+) {
+  const ordered = [...sections].sort((a, b) => a.sortOrder < b.sortOrder ? -1 : a.sortOrder > b.sortOrder ? 1 : a.id.localeCompare(b.id));
+  let source: ProjectSectionDto | undefined;
+  let marker: HTMLElement | null = null;
+  const clear = () => {
+    if (marker) delete marker.dataset.dropEdge;
+    marker = null;
+  };
+  table.addEventListener("dragstart", event => {
+    const id = (event.target as HTMLElement).dataset.sectionGrip;
+    if (!id) return;
+    source = ordered.find(section => section.id === id);
+    if (!source) return;
+    event.dataTransfer?.setData("text/plain", source.id);
+    if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+  });
+  table.addEventListener("dragend", () => { clear(); source = undefined; });
+  table.addEventListener("dragleave", event => {
+    if (!(event.relatedTarget instanceof Node && table.contains(event.relatedTarget))) clear();
+  });
+  function destination(event: DragEvent) {
+    if (!source) return;
+    event.stopPropagation();
+    const body = (event.target as Element).closest("tbody");
+    const target = body?.dataset.listGroup;
+    const others = ordered.filter(section => section !== source);
+    const index = others.findIndex(section => section.id === target);
+    clear();
+    if (!body || index < 0) return;
+    event.preventDefault();
+    const header = body.querySelector<HTMLElement>("[data-section-header]")!;
+    const rect = header.getBoundingClientRect();
+    const before = event.clientY < rect.top + rect.height / 2;
+    marker = before ? header : body.lastElementChild as HTMLElement;
+    marker.dataset.dropEdge = before ? "before" : "after";
+    const slot = before ? index : index + 1;
+    if (slot === ordered.indexOf(source)) return;
+    return { beforeSectionId: others[slot - 1]?.id ?? null, afterSectionId: others[slot]?.id ?? null };
+  }
+  table.addEventListener("dragover", destination, true);
+  table.addEventListener("drop", event => {
+    if (!source) return;
+    const placement = destination(event);
+    const section = source;
+    clear();
+    source = undefined;
+    if (placement) void runMutation(() => reorderProjectSection(project.id, section.id, {
+      ...placement, expectedVersion: section.version,
+    })).then(ok => { if (!ok) onRefresh(); });
+  }, true);
 }

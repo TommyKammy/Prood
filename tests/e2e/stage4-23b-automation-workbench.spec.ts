@@ -102,6 +102,47 @@ test.afterAll(async () => {
   await server?.close();
 });
 
+test("fetches the project task list only on views that display it", async () => {
+  const target = await createProject(server, adminJar, workspaceId, "PERF-3");
+  const existing = await createTask(server, adminJar, target.id, { title: "Release checklist task" });
+  const page = await adminContext.newPage();
+  trackPage(page);
+  const requests: string[] = [];
+  page.on("request", request => {
+    if (request.method() === "GET" &&
+        new URL(request.url()).pathname === `/api/v1/projects/${target.id}/tasks`) {
+      requests.push(request.url());
+    }
+  });
+  try {
+    await page.goto(`/?workspace=${workspaceId}&project=${target.id}&view=automation`);
+    await expect(page.getByTestId("automation-rule-form")).toBeVisible();
+    await page.locator('[data-builtin-view-tab="dashboard"]').click();
+    await expect(page.locator("[data-dashboard-grid]")).toBeVisible();
+    expect(requests).toHaveLength(0);
+
+    await page.locator('[data-builtin-view-tab="list"]').click();
+    await expect(page.locator("[data-task-row]").first()).toContainText("Release checklist task");
+    const loaded = requests.length;
+    expect(loaded).toBeGreaterThan(0);
+    await page.locator('[data-builtin-view-tab="automation"]').click();
+    await expect(page.getByTestId("automation-rule-form")).toBeVisible();
+    await createTask(server, adminJar, target.id, { title: "Added while viewing automation" });
+    // A selected task retained in a shared link must not start a hidden pane.
+    await page.goto(`/?workspace=${workspaceId}&project=${target.id}&view=automation&task=${existing.id}`);
+    await expect(page.getByTestId("automation-rule-form")).toBeVisible();
+    await expect(page.locator('[data-builtin-view-tab="board"]')).toBeVisible();
+    await expect(page.locator("[data-task-pane]")).toHaveCount(0);
+    expect(requests).toHaveLength(loaded);
+    await page.locator('[data-builtin-view-tab="board"]').click();
+    await expect(page.getByText("Added while viewing automation", { exact: true }).first()).toBeVisible();
+    await expect(page.locator("[data-task-pane-title]")).toHaveValue(existing.title);
+    expect(requests.length).toBeGreaterThan(loaded);
+  } finally {
+    await page.close();
+  }
+});
+
 test("loads Automation Studio lazily inside the Project Workbench tab without shell.js contamination", async () => {
   const loadedScriptUrls: string[] = [];
   adminPage.on("response", (res) => {
@@ -177,9 +218,10 @@ test("loads Automation Studio lazily inside the Project Workbench tab without sh
   await expect(
     adminPage.getByTestId("automation-rule-item-workbench_compound"),
   ).toBeVisible();
-  await expect(adminPage.getByTestId("automation-history-list")).toContainText(
-    "automation.rule.publish",
-  );
+  await adminPage.getByTestId("automation-history-toggle").click();
+  const history = adminPage.getByTestId("automation-history-list");
+  await expect(history.locator('[title="automation.rule.publish"]').first()).toHaveText("Rule published");
+  await adminPage.getByTestId("automation-history-toggle").click();
 
   // Verify Light & Dark theme switch works with zero CSP violations
   const themeBtn = adminPage.locator("[data-theme-toggle]");
@@ -189,6 +231,50 @@ test("loads Automation Studio lazily inside the Project Workbench tab without sh
     await themeBtn.first().click();
     await expect(adminPage.locator("html")).toHaveAttribute("data-theme", "light");
   }
+});
+
+test("keeps the draft while exploring history and invalidates outdated test results", async () => {
+  const control = (name: string) => adminPage.getByTestId("automation-" + name);
+  await control("new-rule").click();
+  await expect(control("rule-name")).toBeFocused();
+  await expect(control("history-panel")).toHaveCount(0);
+  await expect(control("review-panels")).toHaveCount(0);
+  await expect(control("http-enabled")).toBeHidden();
+  await expect(control("btn-stop")).toBeHidden();
+  await control("rule-name").fill("draft_check");
+  await control("to").selectOption(project.statuses[1]!.id);
+  await expect(control("summary")).toContainText(project.statuses[1]!.name);
+  await control("when").focus();
+  await control("when").selectOption("manual");
+  await expect(control("when")).toBeFocused();
+  await expect(control("summary")).toContainText("Manual run");
+  await control("add-comment").click();
+  const comment = control("compound-comment-body-0");
+  await expect(comment).toBeFocused();
+  await comment.fill("Draft comment");
+  await control("rule-form").locator("summary").click();
+  await control("http-enabled").check();
+  await control("http-url").fill("https://example.org/example");
+  await expect(control("summary")).not.toContainText("example.org");
+
+  await control("history-toggle").click();
+  await expect(control("rule-form")).toHaveCount(0);
+  await expect(control("history-list")).toContainText("Rule published");
+  await control("history-task-filter").selectOption({ index: 1 });
+  await expect(control("history-list")).toContainText("Release checklist task");
+  await expect(control("history-list")).not.toContainText("Rule published");
+  await control("history-toggle").click();
+
+  await expect(control("rule-name")).toHaveValue("draft_check");
+  await expect(comment).toHaveValue("Draft comment");
+  await expect(control("http-url")).toBeVisible();
+  await expect(control("http-url")).toHaveValue("https://example.org/example");
+  await control("http-enabled").uncheck();
+  await control("btn-preview").click();
+  await expect(control("dry-run-panel")).toBeVisible();
+  await comment.fill("Edited after preview");
+  await expect(control("dry-run-panel")).toHaveCount(0);
+  await expect(control("status")).toBeEmpty();
 });
 
 test("/automation/studio opens directly inside the Workbench Automation tab", async () => {

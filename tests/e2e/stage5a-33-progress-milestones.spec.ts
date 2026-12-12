@@ -104,6 +104,7 @@ test("Stage 5A PR 33: milestones, progress tracking, filter, sort, Board, Timeli
   await adminPage.locator(`[data-task-row="${scheduledRegular.id}"]`).waitFor();
 
   // Create a milestone from quick-create form in List view
+  await adminPage.click('[data-list-add]');
   await adminPage.fill("[data-task-title-input]", "Public Beta Launch");
   await adminPage.selectOption("[data-create-task-kind]", "milestone");
   await adminPage.click("[data-create-task-submit]");
@@ -129,24 +130,32 @@ test("Stage 5A PR 33: milestones, progress tracking, filter, sort, Board, Timeli
   ).toBeVisible();
 
   // Open TaskPane for milestone, set dueOn + progress 100%, save
-  await adminPage.click(`[data-task-row="${milestoneId}"] th[scope="row"]`);
+  await adminPage.click(`[data-task-row="${milestoneId}"] [data-list-open-task]`);
   await adminPage.locator("[data-task-pane]").waitFor();
   await adminPage.fill("[data-task-pane-due]", today);
+  await adminPage.locator("[data-pane-group=fields] > summary").click();
   await adminPage.fill("[data-task-pane-progress]", "100");
   await expect(adminPage.locator('[data-task-pane-dirty-bar][data-dirty="true"]')).toBeVisible();
   await adminPage.click("[data-task-pane-save]");
-  await expect(adminPage.locator('[data-task-pane-dirty-bar][data-dirty="false"]')).toBeVisible();
+  await expect(adminPage.locator('[data-task-pane-dirty-bar][data-dirty="false"]')).toBeAttached();
+  await expect(adminPage.locator("[data-task-pane-save]")).toBeHidden();
   await adminPage.click("[data-task-pane-close]");
 
   // Filter by taskKind=milestone, verify only milestone row visible, then reset
+  await adminPage.click('[data-list-tool="filter"]');
+  await adminPage.click("[data-filter-add]");
+  await adminPage.click('[data-filter-choice="taskKind"]');
   await adminPage.selectOption('[data-task-filter="taskKind"]', "milestone");
+  await adminPage.click('[data-list-apply]');
   await expect(adminPage.locator(`[data-task-row="${milestoneId}"]`)).toBeVisible();
   await expect(adminPage.locator(`[data-task-row="${scheduledRegular.id}"]`)).toHaveCount(0);
+  await adminPage.click('[data-list-tool="filter"]');
   await expect(adminPage.locator('[data-filter-chip="taskKind"]')).toBeVisible();
   await adminPage.click('[data-filter-chip="taskKind"]');
   await expect(adminPage.locator(`[data-task-row="${scheduledRegular.id}"]`)).toBeVisible();
 
   // Sort by progress ascending -> 75% regular before 100% milestone
+  await adminPage.click('[data-list-tool="sort"]');
   await adminPage.selectOption("[data-list-sort-by]", "progress");
   const rowOrder = await adminPage.locator("tr[data-task-row]").evaluateAll((rows) =>
     rows.map((r) => r.getAttribute("data-task-row")),

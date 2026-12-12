@@ -4,6 +4,7 @@ export type AutomationTranslate = (
 ) => string;
 
 export interface AutomationStudioViewOptions {
+  locale?: string;
   projectId: string;
   currentUserId: string | null;
   t: AutomationTranslate;
@@ -295,6 +296,11 @@ export function createAutomationStudioView(
   let studioOptions: AutomationOptionsPayload | null = null;
   let historyEntries: AutomationHistoryEntryDto[] = [];
   let historyTaskFilter = "";
+  let showHistory = false;
+  let historyRequest = 0;
+  let historyError = false;
+  let historyLoading = false;
+  let advancedOpen = false;
 
   // Form draft state
   let ruleName = "";
@@ -336,6 +342,11 @@ export function createAutomationStudioView(
   function clearPreviewState(): void {
     previewDigest = null;
     previewSignature = null;
+    previewData = null;
+    simulationResult = null;
+    statusMessage = "";
+    root.querySelector(".prood-automation-review-panels")?.replaceChildren();
+    root.querySelector(".prood-automation-status")?.replaceChildren();
   }
 
   function resetNewRuleDraft(): void {
@@ -355,8 +366,7 @@ export function createAutomationStudioView(
     httpMethod = "POST";
     httpUrl = "";
     httpCredentialRef = "";
-    previewData = null;
-    simulationResult = null;
+    advancedOpen = httpEnabled;
     clearPreviewState();
     alertMessage = "";
     alertIssues = [];
@@ -422,8 +432,7 @@ export function createAutomationStudioView(
         httpCredentialRef = "";
       }
     }
-    previewData = null;
-    simulationResult = null;
+    advancedOpen = httpEnabled;
     clearPreviewState();
     alertMessage = "";
     alertIssues = [];
@@ -551,7 +560,7 @@ export function createAutomationStudioView(
 
   async function refreshHistory(): Promise<void> {
     if (destroyed) return;
-    const ruleParam = ruleName.trim() || "studio";
+    const request = ++historyRequest;
     const body: Record<string, unknown> = { op: "history" };
     if (historyTaskFilter) {
       body.task = historyTaskFilter;
@@ -560,13 +569,20 @@ export function createAutomationStudioView(
     }
     const res = await postAutomation<{ entries: AutomationHistoryEntryDto[] }>(
       projectId,
-      ruleParam,
+      "studio",
       body,
       abortController.signal,
     );
-    if (destroyed) return;
-    if (res.ok && res.data) {
-      historyEntries = res.data.entries ?? [];
+    if (destroyed || request !== historyRequest || !showHistory) return;
+    historyLoading = false;
+    historyError = !res.ok || !res.data;
+    historyEntries = res.data?.entries ?? [];
+    if (historySlot?.isConnected) {
+      const focused = historySlot.contains(document.activeElement);
+      const next = renderHistoryPanel();
+      historySlot.replaceWith(next);
+      historySlot = next;
+      if (focused) next.querySelector("select")?.focus({ preventScroll: true });
     }
   }
 
@@ -604,7 +620,6 @@ export function createAutomationStudioView(
         selectedEnabled = updated.enabled;
       }
     }
-    await refreshHistory();
     if (!destroyed) {
       render();
     }
@@ -624,6 +639,7 @@ export function createAutomationStudioView(
     busy = true;
     alertMessage = "";
     alertIssues = [];
+    clearPreviewState();
     statusMessage = t("automation.status.previewing");
     render();
 
@@ -674,7 +690,12 @@ export function createAutomationStudioView(
     previewDigest = previewRes.data.draflow?.review ?? null;
     previewSignature = signatureFor(trimmedRule, selectedRevision, built.definition);
     simulationResult = simRes?.ok ? simRes.data : null;
-    statusMessage = t("automation.status.previewReady");
+    if (simRes && !simulationResult) {
+      statusMessage = "";
+      alertMessage = t("automation.error.simulation");
+    } else {
+      statusMessage = t(simulationResult ? "automation.status.previewReady" : "automation.status.reviewReady");
+    }
     render();
   }
 
@@ -900,20 +921,6 @@ export function createAutomationStudioView(
     if (!destroyed) render();
   }
 
-  function formatMemberName(userId: string | null): string {
-    if (!userId) return t("automation.value.unassigned");
-    return (
-      studioOptions?.members.find((m) => m.id === userId)?.name ?? userId
-    );
-  }
-
-  function formatStatusName(statusId: string | null): string {
-    if (!statusId) return t("automation.value.none");
-    return (
-      studioOptions?.statuses.find((s) => s.id === statusId)?.name ?? statusId
-    );
-  }
-
   function buildOptionItemsForField(
     field: AutomationTaskField,
     includeAny: boolean,
@@ -981,22 +988,16 @@ export function createAutomationStudioView(
     );
 
     const hint = h(
-      "p",
+      "span",
       { class: "prood-automation-hint" },
       t("automation.compound.hint", { max: MAX_COMPOUND_ACTIONS }),
     );
-    fieldset.append(hint);
+    fieldset.querySelector("legend")!.append(hint);
 
     const list = h("div", {
       class: "prood-automation-compound-list",
       "data-testid": "automation-compound-list",
     });
-
-    if (compoundActions.length === 0) {
-      list.append(
-        h("p", { class: "prood-automation-empty" }, t("automation.compound.empty")),
-      );
-    }
 
     compoundActions.forEach((action, idx) => {
       const card = h("div", {
@@ -1258,6 +1259,9 @@ export function createAutomationStudioView(
           compoundActions = [...compoundActions, spec.create()];
           clearPreviewState();
           render();
+          root.querySelector<HTMLElement>(
+            ".prood-automation-compound-card:last-child :is(input, textarea, select):enabled",
+          )?.focus();
         });
         addRow.append(btn);
       }
@@ -1283,11 +1287,16 @@ export function createAutomationStudioView(
       },
       h("h3", { class: "prood-automation-card-title" }, t("automation.dryRun.heading")),
     );
-    if (!simulationResult) {
-      dryRunCard.append(
-        h("p", { class: "prood-automation-empty" }, t("automation.dryRun.empty")),
-      );
-    } else {
+    if (simulationResult) {
+      const reasons = new Map([
+        ["eligible", t("automation.dryRun.eligible")],
+        ["unchanged", t("automation.dryRun.unchanged")],
+        ["trigger-or-condition", t("automation.dryRun.condition")],
+        ["stale-or-condition", t("automation.dryRun.stale")],
+        ["permission", t("automation.dryRun.permission")],
+        ["http_executor_unconfigured", t("automation.dryRun.http")],
+      ]);
+      const rawStatus = `${simulationResult.status} (${simulationResult.reason})`;
       dryRunCard.append(
         h(
           "p",
@@ -1305,8 +1314,9 @@ export function createAutomationStudioView(
             {
               class: `prood-automation-badge prood-automation-badge-${simulationResult.status === "prepared" ? "ok" : simulationResult.status === "denied" ? "danger" : "neutral"}`,
               "data-testid": "automation-dry-run-status",
+              title: rawStatus,
             },
-            `${simulationResult.status} (${simulationResult.reason})`,
+            reasons.get(simulationResult.reason) ?? rawStatus,
           ),
         ),
       );
@@ -1325,7 +1335,7 @@ export function createAutomationStudioView(
                 {
                   class: `prood-automation-badge prood-automation-badge-${act.status === "would_apply" ? "ok" : act.status === "denied" ? "danger" : "neutral"}`,
                 },
-                act.status,
+                t("automation.dryRun." + act.status),
               ),
               h("strong", {}, ` ${t(`automation.actionType.${act.type}`)}: `),
               h("span", {}, act.summary),
@@ -1334,8 +1344,8 @@ export function createAutomationStudioView(
         }
         dryRunCard.append(ul);
       }
+      container.append(dryRunCard);
     }
-    container.append(dryRunCard);
 
     // 2. Phase 9 Impact Diff panel
     const impactCard = h(
@@ -1347,12 +1357,9 @@ export function createAutomationStudioView(
       },
       h("h3", { class: "prood-automation-card-title" }, t("automation.impact.heading")),
     );
-    if (!previewData) {
-      impactCard.append(
-        h("p", { class: "prood-automation-empty" }, t("automation.impact.empty")),
-      );
-    } else {
-      impactCard.append(
+    if (previewData && previewSignature) {
+      const info = h("details", { class: "prood-automation-meta" },
+        h("summary", {}, t("automation.impact.details")),
         h(
           "p",
           { class: "prood-automation-meta" },
@@ -1367,7 +1374,7 @@ export function createAutomationStudioView(
         ),
       );
       if (previewData.review) {
-        impactCard.append(
+        info.append(
           h(
             "p",
             {
@@ -1401,8 +1408,9 @@ export function createAutomationStudioView(
         }
         impactCard.append(ul);
       }
+      impactCard.append(info);
+      container.append(impactCard);
     }
-    container.append(impactCard);
 
     // 3. Phase 10 HTTP Grant pre-check panel
     const grantsCard = h(
@@ -1415,11 +1423,7 @@ export function createAutomationStudioView(
       h("h3", { class: "prood-automation-card-title" }, t("automation.grants.heading")),
     );
     const grants = previewData?.httpGrants;
-    if (!grants) {
-      grantsCard.append(
-        h("p", { class: "prood-automation-empty" }, t("automation.grants.empty")),
-      );
-    } else {
+    if (grants) {
       grantsCard.append(
         h(
           "p",
@@ -1457,8 +1461,8 @@ export function createAutomationStudioView(
         }
         grantsCard.append(ul);
       }
+      container.append(grantsCard);
     }
-    container.append(grantsCard);
 
     return container;
   }
@@ -1471,7 +1475,6 @@ export function createAutomationStudioView(
         "data-testid": "automation-history-panel",
         "aria-label": t("automation.history.heading"),
       },
-      h("h3", { class: "prood-automation-card-title" }, t("automation.history.heading")),
     );
 
     const filterRow = h("div", { class: "prood-automation-history-toolbar" });
@@ -1488,10 +1491,11 @@ export function createAutomationStudioView(
       "automation-history-task-filter",
       historyTaskFilter,
       taskOptions,
-      async (val) => {
+      (val) => {
         historyTaskFilter = val;
-        await refreshHistory();
-        if (!destroyed) render();
+        historyLoading = true;
+        render();
+        void refreshHistory();
       },
       busy,
     );
@@ -1504,9 +1508,10 @@ export function createAutomationStudioView(
       },
       t("automation.history.refresh"),
     );
-    refreshBtn.addEventListener("click", async () => {
-      await refreshHistory();
-      if (!destroyed) render();
+    refreshBtn.addEventListener("click", () => {
+      historyLoading = true;
+      render();
+      void refreshHistory();
     });
     filterRow.append(
       h("label", { for: filterId, class: "prood-automation-label" }, t("automation.history.filterTask")),
@@ -1515,9 +1520,10 @@ export function createAutomationStudioView(
     );
     panel.append(filterRow);
 
-    if (historyEntries.length === 0) {
+    if (historyLoading || historyError || historyEntries.length === 0) {
+      const key = historyLoading ? "loading" : historyError ? "error" : "empty";
       panel.append(
-        h("p", { class: "prood-automation-empty" }, t("automation.history.empty")),
+        h("p", { class: "prood-automation-empty", role: "status" }, t(`automation.history.${key}`)),
       );
       return panel;
     }
@@ -1526,16 +1532,37 @@ export function createAutomationStudioView(
       class: "prood-automation-history-list",
       "data-testid": "automation-history-list",
     });
+    const tasks = new Map(studioOptions?.tasks.map((task) => [task.id, task.name]));
+    const events = new Map([
+      ["task.updated", t("automation.history.updated")],
+      ["task.created", t("automation.history.created")],
+      ["automation.rule.publish", t("automation.history.published")],
+      ["automation.rule.stop", t("automation.history.stopped")],
+      ["automation.applied", t("automation.history.applied")],
+      ["automation.denied", t("automation.history.denied")],
+      ["automation.skipped", t("automation.history.skipped")],
+      ["automation.keep", t("automation.history.kept")],
+      ["automation.undo", t("automation.history.undone")],
+      ["automation.pending", t("automation.history.pending")],
+      ["automation.prepared", t("automation.history.prepared")],
+    ]);
+    const dateFormat = new Intl.DateTimeFormat(options.locale || document.documentElement.lang || undefined, {
+      year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+    });
     for (const entry of historyEntries) {
+      const date = new Date(entry.at);
+      const task = entry.task && tasks.get(entry.task);
       const li = h("li", { class: "prood-automation-history-item" });
       const top = h(
         "div",
         { class: "prood-automation-history-top" },
-        h("span", { class: "prood-automation-badge prood-automation-badge-neutral" }, entry.event),
+        h("span", { title: entry.event }, events.get(entry.event) ?? entry.event),
+        task ? h("strong", {}, task) : null,
         entry.rule
           ? h("strong", {}, `${entry.rule}${entry.revision !== null ? ` #${entry.revision}` : ""}`)
           : null,
-        h("span", { class: "prood-automation-meta" }, entry.at),
+        h("time", { class: "prood-automation-meta", datetime: entry.at, title: entry.at },
+          Number.isNaN(date.valueOf()) ? entry.at : dateFormat.format(date)),
       );
       li.append(top);
 
@@ -1652,7 +1679,35 @@ export function createAutomationStudioView(
   let historySlot: HTMLElement | null = null;
   let realtimeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
+  function renderSummary(form: HTMLFormElement): HTMLElement {
+    // Reuse the localized labels shown in the editor, including project-specific values.
+    const label = (id: string) =>
+      form.querySelector<HTMLSelectElement>("#auto-" + id)?.selectedOptions[0]?.text ?? "";
+    const steps = h("ol", { class: "prood-automation-steps" });
+    const step = (title: string, detail?: string) => steps.append(
+      h("li", {}, h("strong", {}, title),
+        detail ? h("p", { class: "prood-automation-meta" }, detail) : null),
+    );
+    const conditions = [];
+    if (fromValue || toValue) conditions.push(label("from") + " → " + label("to"));
+    if (ifUnassigned) conditions.push(t("automation.summary.unassigned"));
+    step(label("when"), conditions.join(" · "));
+    step(label("action-field") + " → " + label("action-value"),
+      t(!applyEnabled ? "automation.summary.review" :
+        reversibleEnabled ? "automation.summary.undo" : "automation.action.apply"));
+    for (const action of compoundActions) step(t("automation.compound.type." + action.type));
+    if (httpEnabled) step(t("automation.http.heading"), httpMethod);
+    return h("section", { class: "prood-automation-summary", "data-testid": "automation-summary" },
+      h("h3", { class: "prood-automation-card-title" }, t("automation.summary.heading")),
+      steps,
+    );
+  }
+
   function render(): void {
+    const activeId = root.contains(document.activeElement) ? document.activeElement?.id : "";
+    const restoreFocus = () => {
+      if (activeId) root.querySelector<HTMLElement>("#" + CSS.escape(activeId))?.focus({ preventScroll: true });
+    };
     root.textContent = "";
 
     if (loading) {
@@ -1688,34 +1743,50 @@ export function createAutomationStudioView(
 
     const canManage = studioOptions.manage;
 
-    // Header bar
-    const header = h(
-      "header",
-      { class: "prood-automation-header" },
-      h(
-        "div",
-        { class: "prood-automation-header-copy" },
-        h("h2", { class: "prood-automation-title" }, t("automation.title")),
-        h(
-          "p",
-          { class: "prood-automation-subtitle" },
-          t("automation.subtitle", { project: studioOptions.project }),
-        ),
+    const title = showHistory ? "automation.history.heading"
+      : canManage && !studioOptions.rules.length ? "automation.rule.create" : "automation.title";
+    const header = h("header", { class: "prood-automation-header" },
+      h("div", { class: "prood-automation-header-copy" },
+        h("h2", { class: "prood-automation-title" }, t(title)),
+        h("span", {
+          class: "prood-automation-mode",
+          "data-connected": String(studioOptions.draflowConnected),
+          "data-testid": "automation-draflow-badge",
+        }, t(studioOptions.draflowConnected ? "automation.badge.draflowConnected" : "automation.badge.localMode")),
       ),
     );
     const headerActions = h("div", { class: "prood-automation-header-actions" });
-    headerActions.append(
-      h(
-        "span",
-        {
-          class: `prood-automation-badge ${studioOptions.draflowConnected ? "prood-automation-badge-ok" : "prood-automation-badge-neutral"}`,
-          "data-testid": "automation-draflow-badge",
-        },
-        studioOptions.draflowConnected
-          ? t("automation.badge.draflowConnected")
-          : t("automation.badge.localMode"),
-      ),
-    );
+    const toggle = h("button", {
+      id: "auto-history-toggle",
+      class: "prood-btn prood-btn-ghost",
+      "data-testid": "automation-history-toggle",
+      disabled: busy,
+    }, showHistory ? "← " + t("automation.history.back") : t("automation.history.heading"));
+    if (!showHistory) {
+      const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      icon.setAttribute("viewBox", "0 0 24 24");
+      icon.setAttribute("width", "15");
+      icon.setAttribute("height", "15");
+      icon.setAttribute("aria-hidden", "true");
+      const path = document.createElementNS(icon.namespaceURI, "path");
+      path.setAttribute("d", "M3 4v6h6M3.5 10a9 9 0 1 1 1.2 7M12 7v5l3 2");
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", "currentColor");
+      path.setAttribute("stroke-width", "1.8");
+      path.setAttribute("stroke-linecap", "round");
+      icon.append(path);
+      toggle.prepend(icon);
+    }
+    toggle.addEventListener("click", () => {
+      showHistory = !showHistory;
+      historyLoading = showHistory;
+      statusMessage = "";
+      alertMessage = "";
+      alertIssues = [];
+      render();
+      if (showHistory) void refreshHistory();
+    });
+    headerActions.append(toggle);
     if (canManage && studioOptions.operatorConsole) {
       headerActions.append(
         h(
@@ -1738,9 +1809,7 @@ export function createAutomationStudioView(
     const statusRegion = h(
       "div",
       {
-        class: statusMessage
-          ? "prood-automation-status"
-          : "prood-automation-status prood-automation-status-empty",
+        class: "prood-automation-status",
         role: "status",
         "aria-live": "polite",
         "data-testid": "automation-status",
@@ -1775,19 +1844,27 @@ export function createAutomationStudioView(
       root.append(alertBox);
     }
 
+    historySlot = null;
+    if (showHistory) {
+      historySlot = renderHistoryPanel();
+      root.append(historySlot);
+      restoreFocus();
+      return;
+    }
+
     // Rule selector bar
     const ruleBar = h("div", {
       class: "prood-automation-rule-bar",
       "data-testid": "automation-rule-list",
     });
     for (const r of studioOptions.rules) {
-      const isSelected = r.rule === ruleName;
+      const isSelected = r.rule === ruleName.trim();
       const pill = h(
         "button",
         {
-          class: isSelected
-            ? "prood-btn prood-btn-primary prood-btn-sm"
-            : "prood-btn prood-btn-secondary prood-btn-sm",
+          class: "prood-btn prood-btn-ghost",
+          disabled: busy,
+          "data-rule": r.rule,
           "data-testid": `automation-rule-item-${r.rule}`,
           "aria-pressed": isSelected ? "true" : "false",
         },
@@ -1795,36 +1872,36 @@ export function createAutomationStudioView(
       );
       pill.addEventListener("click", () => {
         loadRuleIntoDraft(r);
-        void refreshHistory().then(() => {
-          if (!destroyed) render();
-        });
         render();
       });
       ruleBar.append(pill);
     }
-    if (canManage) {
+    if (canManage && studioOptions.rules.length) {
       const newBtn = h(
         "button",
         {
           class: "prood-btn prood-btn-ghost prood-btn-sm",
           "data-testid": "automation-new-rule",
+          disabled: busy,
         },
         t("automation.rule.new"),
       );
       newBtn.addEventListener("click", () => {
         resetNewRuleDraft();
         render();
+        root.querySelector<HTMLInputElement>("#auto-rule-name")?.focus();
       });
       ruleBar.append(newBtn);
     }
-    root.append(ruleBar);
+    if (ruleBar.childElementCount) root.append(ruleBar);
 
-    // Main 2-column layout: Form (left) + Review/History (right)
+    // Main 2-column layout: Form (left) + Summary and review (right)
     const layout = h("div", { class: "prood-automation-layout" });
 
     // Form column
     const form = h("form", {
       class: "prood-automation-form",
+      id: "auto-rule-form",
       "data-testid": "automation-rule-form",
       novalidate: true,
     });
@@ -1875,13 +1952,21 @@ export function createAutomationStudioView(
       selectedRevision = existing?.revision ?? 0;
       selectedEnabled = existing?.enabled ?? false;
       invalidRuleName = false;
+      ruleInput.removeAttribute("aria-invalid");
+      for (const pill of ruleBar.querySelectorAll("button[aria-pressed]")) {
+        pill.setAttribute("aria-pressed", String(pill.getAttribute("data-rule") === ruleName.trim()));
+      }
+      const stop = root.querySelector<HTMLElement>("#auto-stop");
+      if (stop) stop.hidden = !selectedEnabled;
       clearPreviewState();
     });
-    triggerFs.append(
-      h("label", { for: ruleInputId, class: "prood-automation-label" }, t("automation.rule.name")),
+    form.append(h("div", { class: "prood-automation-field" },
+      h("div", { class: "prood-automation-name" },
+        h("label", { for: ruleInputId, class: "prood-automation-label" }, t("automation.rule.name")),
+        h("span", { id: ruleHintId, class: "prood-automation-hint" }, t("automation.rule.nameHint")),
+      ),
       ruleInput,
-      h("p", { id: ruleHintId, class: "prood-automation-hint" }, t("automation.rule.nameHint")),
-    );
+    ));
 
     const whenId = "auto-when";
     const whenSelect = renderSelect(
@@ -1903,10 +1988,8 @@ export function createAutomationStudioView(
       },
       !canManage || busy,
     );
-    triggerFs.append(
-      h("label", { for: whenId, class: "prood-automation-label" }, t("automation.when.label")),
-      whenSelect,
-    );
+    whenSelect.setAttribute("aria-label", t("automation.when.label"));
+    triggerFs.append(whenSelect);
 
     if (when === "status.changed" || when === "assignee.changed") {
       const filterField: AutomationTaskField =
@@ -2086,7 +2169,7 @@ export function createAutomationStudioView(
     const httpFs = h(
       "fieldset",
       { class: "prood-automation-fieldset" },
-      h("legend", { class: "prood-automation-legend" }, t("automation.http.heading")),
+      h("legend", { class: "prood-automation-legend", hidden: true }, t("automation.http.heading")),
     );
     const httpEnableId = "auto-http-enabled";
     const httpEnableBox = h("input", {
@@ -2180,11 +2263,28 @@ export function createAutomationStudioView(
         h("p", { id: urlHintId, class: "prood-automation-hint" }, t("automation.http.urlHint")),
       );
     }
-    form.append(httpFs);
+    const advanced = h("details", { class: "prood-automation-advanced", open: advancedOpen },
+      h("summary", {}, t("automation.http.heading")), httpFs,
+    );
+    advanced.addEventListener("toggle", () => {
+      if (root.contains(advanced)) advancedOpen = advanced.open;
+    });
+    form.append(advanced);
+
+    let summary = renderSummary(form);
+    const sideCol = h("div", { class: "prood-automation-side" }, summary);
+    form.addEventListener("change", () => {
+      if (!root.contains(form)) return;
+      const updated = renderSummary(form);
+      summary.replaceWith(updated);
+      summary = updated;
+    });
 
     // Manager Action Controls (Sample task + Preview + Re-check grants + Publish + Stop)
     if (canManage) {
-      const controls = h("div", { class: "prood-automation-controls" });
+      const controls = h("div", { class: "prood-automation-controls" },
+        h("h3", { class: "prood-automation-card-title" }, t("automation.controls.heading")),
+      );
       const sampleId = "auto-sample-task";
       const sampleOptions = [
         { value: "", label: t("automation.dryRun.noTask") },
@@ -2205,6 +2305,7 @@ export function createAutomationStudioView(
             sampleOptions,
             (val) => {
               sampleTaskId = val;
+              clearPreviewState();
             },
             busy,
           ),
@@ -2222,7 +2323,7 @@ export function createAutomationStudioView(
       reqGrantsBox.addEventListener("change", () => {
         requireHttpGrants = reqGrantsBox.checked;
       });
-      controls.append(
+      httpFs.append(
         h(
           "label",
           { for: reqGrantsId, class: "prood-automation-check" },
@@ -2236,6 +2337,7 @@ export function createAutomationStudioView(
         "button",
         {
           type: "submit",
+          form: form.id,
           class: "prood-btn prood-btn-secondary",
           "data-testid": "automation-btn-preview",
           disabled: busy,
@@ -2267,13 +2369,16 @@ export function createAutomationStudioView(
         void runPublish();
       });
 
-      btnBar.append(previewBtn, checkGrantsBtn, publishBtn);
-      if (selectedRevision > 0 && selectedEnabled) {
+      httpFs.append(checkGrantsBtn);
+      btnBar.append(previewBtn, publishBtn);
+      if (studioOptions.rules.some((rule) => rule.enabled)) {
         const stopBtn = h(
           "button",
           {
             class: "prood-btn prood-btn-ghost",
             "data-testid": "automation-btn-stop",
+            id: "auto-stop",
+            hidden: !selectedEnabled,
             disabled: busy,
           },
           t("automation.btn.stop"),
@@ -2283,43 +2388,28 @@ export function createAutomationStudioView(
         });
         btnBar.append(stopBtn);
       }
-      controls.append(btnBar);
-      form.append(controls);
+      controls.append(
+        h("p", { class: "prood-automation-hint" }, t("automation.controls.hint")),
+        btnBar,
+      );
+      sideCol.append(controls);
+      if (simulationResult || previewData) sideCol.append(renderReviewPanels());
     }
-
-    // Avoid unused helper warnings while keeping clear formatting utilities
-    void formatMemberName;
-    void formatStatusName;
-
-    const nextHistory = renderHistoryPanel();
-    historySlot = nextHistory;
-    const sideCol = h(
-      "div",
-      { class: "prood-automation-side" },
-      renderReviewPanels(),
-      nextHistory,
-    );
 
     layout.append(form, sideCol);
     root.append(layout);
+    restoreFocus();
   }
 
   function handleRealtimeEvent(): void {
-    if (destroyed || busy) return;
+    if (destroyed || busy || !showHistory) return;
     if (realtimeDebounceTimer !== null) {
       clearTimeout(realtimeDebounceTimer);
     }
     realtimeDebounceTimer = setTimeout(() => {
       realtimeDebounceTimer = null;
-      if (destroyed || busy) return;
-      void refreshHistory().then(() => {
-        if (destroyed) return;
-        if (historySlot && historySlot.isConnected) {
-          const updated = renderHistoryPanel();
-          historySlot.replaceWith(updated);
-          historySlot = updated;
-        }
-      });
+      if (destroyed || busy || !showHistory) return;
+      void refreshHistory();
     }, 150);
   }
 

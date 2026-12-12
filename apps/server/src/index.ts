@@ -1,3 +1,4 @@
+import { selectContentEncoding } from "./content-encoding.js";
 import { getRequestListener, serve } from "@hono/node-server";
 import { Hono, type Context } from "hono";
 import { createHash } from "node:crypto";
@@ -1000,6 +1001,9 @@ function contentTypeForAssetFile(fileName: string): string | null {
   if (fileName.endsWith(".css")) {
     return CSS_CONTENT_TYPE;
   }
+  if (fileName === "favicon.ico") {
+    return "image/vnd.microsoft.icon";
+  }
   if (fileName.endsWith(".html")) {
     return HTML_CONTENT_TYPE;
   }
@@ -1007,6 +1011,7 @@ function contentTypeForAssetFile(fileName: string): string | null {
 }
 
 function cacheControlForAssetFile(fileName: string): string {
+  if (fileName === "favicon.ico") return "public, max-age=86400";
   return HASHED_ASSET_FILENAME_PATTERN.test(fileName)
     ? IMMUTABLE_CACHE_CONTROL
     : "no-store";
@@ -1041,50 +1046,6 @@ function createCachedAsset(raw: Buffer, meta: AssetMeta): CachedAsset {
     cacheControl: meta.cacheControl,
     isHtml: meta.isHtml,
   };
-}
-
-function selectContentEncoding(
-  acceptEncoding: string | undefined,
-): "br" | "gzip" | "identity" {
-  if (!acceptEncoding) {
-    return "identity";
-  }
-  const weights = new Map<string, number>();
-  for (const part of acceptEncoding.split(",")) {
-    const [rawName, ...rawParams] = part.trim().split(";");
-    const name = rawName?.trim().toLowerCase();
-    if (!name) {
-      continue;
-    }
-    let quality = 1;
-    for (const rawParam of rawParams) {
-      const [rawKey, rawValue] = rawParam.trim().split("=");
-      if (rawKey?.trim().toLowerCase() !== "q") {
-        continue;
-      }
-      const parsed = Number(rawValue);
-      if (Number.isFinite(parsed)) {
-        quality = Math.min(1, Math.max(0, parsed));
-      }
-    }
-    weights.set(name, quality);
-  }
-  const weightFor = (name: string): number => {
-    const direct = weights.get(name);
-    if (direct !== undefined) {
-      return direct;
-    }
-    return weights.get("*") ?? 0;
-  };
-  const brWeight = weightFor("br");
-  const gzipWeight = weightFor("gzip");
-  if (brWeight > 0 && brWeight >= gzipWeight) {
-    return "br";
-  }
-  if (gzipWeight > 0) {
-    return "gzip";
-  }
-  return "identity";
 }
 
 function toResponseBody(buffer: Buffer): Uint8Array<ArrayBuffer> {
@@ -1220,6 +1181,7 @@ export function mountWebShellAssets(rootApp: Hono, customWebDistDir?: string): v
     preloadAsset(fileName, htmlAssetMeta());
   }
   for (const fileName of [
+    "favicon.ico",
     "shell.js",
     "shell.css",
     "automation.js",
@@ -1292,6 +1254,7 @@ export function mountWebShellAssets(rootApp: Hono, customWebDistDir?: string): v
   });
 
   const compatibilityRoutes: Array<{ route: string; file: string }> = [
+    { route: "/favicon.ico", file: "favicon.ico" },
     { route: "/shell.js", file: "shell.js" },
     { route: "/shell.css", file: "shell.css" },
     { route: "/automation/studio.js", file: "studio.js" },

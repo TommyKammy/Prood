@@ -212,11 +212,12 @@ export class TaskPaneController {
 
   constructor(options: TaskPaneOptions) {
     this.opts = options;
+    this.expanded = !!options.initiallyExpanded;
     this.project = options.project;
     this.canWrite = options.canWrite;
     this.t = options.i18n.t.bind(options.i18n);
     this.element = el("aside", {
-      cls: "prood-task-pane",
+      cls: this.expanded ? "prood-task-pane is-expanded" : "prood-task-pane",
       attrs: {
         "data-task-pane": true,
         "aria-label": this.t("taskPane.label"),
@@ -822,6 +823,7 @@ export class TaskPaneController {
 
   private renderLoading(): void {
     this.element.replaceChildren(
+      this.closeButton(),
       el("p", { cls: "prood-count", text: this.t("auth.loading") }),
     );
   }
@@ -841,10 +843,36 @@ export class TaskPaneController {
     );
   }
 
+  updateNavigation(): void {
+    for (const button of this.element.querySelectorAll<HTMLButtonElement>("[data-task-pane-step]")) {
+      button.disabled = !this.opts.getAdjacentTask?.(Number(button.dataset.taskPaneStep));
+    }
+  }
+
+  private stepButton(direction: -1 | 1) {
+    if (!this.opts.getAdjacentTask) return null;
+    const label = this.t(direction === -1 ? "taskPane.previousTask" : "taskPane.nextTask");
+    return el("button", {
+      type: "button", cls: "prood-btn-secondary prood-btn-compact prood-task-pane-icon-btn",
+      attrs: { "data-task-pane-step": direction, "aria-label": label, title: label },
+      text: direction === -1 ? "↑" : "↓",
+      disabled: !this.opts.getAdjacentTask(direction),
+      on: { click: () => {
+        if (this.hasUnsavedChanges() || this.saving) {
+          this.notice = this.t("taskPane.unsavedBlocked");
+          this.renderBanners();
+          return;
+        }
+        const id = this.opts.getAdjacentTask?.(direction);
+        if (id) this.opts.onOpenTask(id);
+      } },
+    });
+  }
+
   private closeButton(): HTMLButtonElement {
     return el("button", {
       type: "button",
-      cls: "prood-btn-secondary prood-btn-compact",
+      cls: "prood-btn-secondary prood-btn-compact prood-task-pane-icon-btn",
       attrs: {
         "data-task-pane-close": true,
         "aria-label": this.t("taskPane.close"),
@@ -1060,6 +1088,7 @@ export class TaskPaneController {
       "[data-task-pane-dirty-bar]",
     );
     if (dirtyBar) {
+      dirtyBar.hidden = !this.draftDirty || !this.canWrite || this.deleted;
       dirtyBar.setAttribute("data-dirty", this.draftDirty ? "true" : "false");
     }
     const indicator = this.element.querySelector<HTMLElement>(
@@ -1266,14 +1295,16 @@ export class TaskPaneController {
       type: "text",
       val: task.title,
       disabled: fieldsLocked,
-      attrs: { "data-task-pane-title": true },
+      attrs: { "data-task-pane-title": true, title: task.title },
+      on: { input: () => { title.title = title.value; } },
     });
     const description = el("textarea", {
       id: "prood-task-pane-description",
       cls: "prood-input prood-task-pane-desc-input",
       val: task.description,
       disabled: fieldsLocked,
-      attrs: { "data-task-pane-description": true, rows: 4 },
+      placeholder: this.t("taskPane.descriptionHint"),
+      attrs: { "data-task-pane-description": true, rows: 1 },
     });
     const section = el("select", {
       id: "prood-task-pane-section",
@@ -1563,6 +1594,7 @@ export class TaskPaneController {
         cls: "prood-task-pane-dirty-bar",
         attrs: {
           "data-task-pane-dirty-bar": true,
+          hidden: !this.draftDirty || readOnly,
           "data-dirty": this.draftDirty ? "true" : "false",
         },
       },
@@ -1639,6 +1671,15 @@ export class TaskPaneController {
       this.canWrite && !this.deleted ? this.renderMoveForm() : null;
 
     const moreMenuItems: Array<HTMLElement | null> = [
+      el("div", { cls: "prood-task-pane-ids", attrs: { role: "presentation" } },
+        el("code", {
+          id: "prood-task-pane-public-id",
+          cls: "prood-mono",
+          attrs: { "data-task-pane-public-id": task.id },
+          text: task.id,
+        }),
+        this.versionEl(),
+      ),
       el("button", {
         type: "button",
         cls: "prood-popover-item",
@@ -1697,6 +1738,7 @@ export class TaskPaneController {
                 const selectEl = this.element.querySelector<HTMLSelectElement>(
                   "[data-task-pane-move-project]",
                 );
+                selectEl?.closest("details")?.setAttribute("open", "");
                 selectEl?.scrollIntoView?.({ block: "nearest" });
                 selectEl?.focus();
               },
@@ -1715,6 +1757,7 @@ export class TaskPaneController {
                 const btn = this.element.querySelector<HTMLButtonElement>(
                   "[data-task-pane-delete]",
                 );
+                btn?.closest("details")?.setAttribute("open", "");
                 btn?.scrollIntoView?.({ block: "nearest" });
                 btn?.focus();
                 if (btn && !this.deleteArmed) {
@@ -1773,56 +1816,12 @@ export class TaskPaneController {
         "div",
         { cls: "prood-task-pane-head-left" },
         completeToggle,
-        el(
-          "div",
-          { cls: "prood-task-pane-ids" },
-          task.issueKey
-            ? el(
-                "span",
-                { cls: "prood-id-cell" },
-                el("code", {
-                  id: "prood-task-pane-key",
-                  cls: "prood-key-badge",
-                  attrs: { "data-task-pane-key": task.issueKey },
-                  text: task.issueKey,
-                }),
-                createCopyControl({
-                  targetId: "prood-task-pane-key",
-                  buttonText: this.t("action.copyKey"),
-                  screenReaderSuffix: task.issueKey,
-                  copyKind: "key",
-                }),
-              )
-            : null,
-          el(
-            "span",
-            { cls: "prood-id-cell" },
-            el("code", {
-              id: "prood-task-pane-public-id",
-              cls: "prood-mono",
-              attrs: { "data-task-pane-public-id": task.id },
-              text: task.id,
-            }),
-            createCopyControl({
-              targetId: "prood-task-pane-public-id",
-              buttonText: this.t("action.copyId"),
-              screenReaderSuffix: task.id,
-              copyKind: "id",
-            }),
-          ),
-          task.triageState !== "none"
-          ? el("span", {
-              cls: "prood-triage-badge",
-              attrs: { "data-task-pane-triage-badge": task.triageState },
-              text: this.t(`devFlow.triage.state.${task.triageState}`),
-            })
-          : null,
-        this.versionEl(),
-        ),
       ),
       el(
         "div",
         { cls: "prood-task-pane-head-right" },
+        this.stepButton(-1),
+        this.stepButton(1),
         expandButton,
         moreAnchor,
         this.closeButton(),
@@ -1886,13 +1885,12 @@ export class TaskPaneController {
         cls: "prood-task-pane-form-body",
         attrs: { "data-task-pane-form-body": true },
       });
-      timelineSection = el(
+      timelineSection = this.commentsSection.renderSwitcher();
+      inner = el(
         "div",
-        {
-          cls: "prood-task-pane-timeline-section prood-task-pane-section",
-          attrs: { "data-task-pane-timeline-section": true },
-        },
-        el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.timeline") }),
+        { cls: "prood-task-pane-inner" },
+        formBody,
+        timelineSection,
         el(
           "div",
           { attrs: { "data-task-pane-comments": true } },
@@ -1900,17 +1898,51 @@ export class TaskPaneController {
           el("div", { attrs: { "data-task-pane-timeline-slot": true } }),
         ),
       );
-      inner = el(
-        "div",
-        { cls: "prood-task-pane-inner" },
-        formBody,
-        timelineSection,
-      );
       this.element.replaceChildren(inner);
     }
 
+    const dateField = (key: "due" | "start", input: HTMLInputElement, label: string, clearLabel: string) => {
+      const clear = el("button", {
+        type: "button",
+        cls: "prood-icon-btn",
+        disabled: fieldsLocked,
+        attrs: { ["data-task-pane-clear-" + key]: true, "aria-label": clearLabel, title: clearLabel },
+        text: "×",
+        on: { click: () => {
+          if (this.moving || this.deleted || !this.canWrite || !input.value) return;
+          input.value = "";
+          sync();
+          this.markDirty();
+          input.focus();
+        } },
+      });
+      const group = fieldGroup(input.id, label, input, "prood-field prood-pane-date", clear);
+      const sync = () => {
+        clear.hidden = !input.value || readOnly;
+        // Match the list's calendar date without time-zone or locale conversion.
+        group.dataset.date = input.value || "—";
+      };
+      sync();
+      input.addEventListener("input", sync);
+      input.addEventListener("change", sync);
+      return group;
+    };
+
+    // Keep navigation and pending edits reachable even while reading the timeline.
+    inner.querySelector(":scope > .prood-pane-top")?.remove();
+    inner.prepend(el("div", { cls: "prood-pane-top" }, header, dirtyBar));
+
+    const disclosure = (key: string, label: string, ...children: (Node | null)[]) => {
+      const previous = formBody.querySelector<HTMLDetailsElement>("[data-pane-group=" + key + "]");
+      return el(
+        "details",
+        { cls: "prood-pane-group", attrs: { "data-pane-group": key, open: previous?.open } },
+        el("summary", { text: label }),
+        el("div", { cls: "prood-pane-group-body" }, ...children),
+      );
+    };
+
     const formNodes: Array<Node | null> = [
-      header,
       readOnly && this.canWrite
         ? el("p", {
             cls: "prood-notice",
@@ -1927,179 +1959,171 @@ export class TaskPaneController {
           }),
       el("div", { attrs: { "data-task-pane-banners": true } }),
       parentCrumb,
-      fieldGroup("prood-task-pane-title", this.t("taskPane.title"), title),
-      fieldGroup(
-        "prood-task-pane-description",
-        this.t("taskPane.description"),
-        description,
-      ),
-      dirtyBar,
+      task.issueKey || task.triageState !== "none"
+        ? el(
+          "div",
+          { cls: "prood-task-pane-row" },
+          task.issueKey
+            ? el(
+                "span",
+                { cls: "prood-id-cell" },
+                el("code", {
+                  id: "prood-task-pane-key",
+                  cls: "prood-key-badge",
+                  attrs: { "data-task-pane-key": task.issueKey },
+                  text: task.issueKey,
+                }),
+                createCopyControl({
+                  targetId: "prood-task-pane-key",
+                  buttonText: this.t("action.copyKey"),
+                  screenReaderSuffix: task.issueKey,
+                  copyKind: "key",
+                }),
+              )
+            : null,
+          task.triageState !== "none"
+            ? el("span", {
+                cls: "prood-triage-badge",
+                attrs: { "data-task-pane-triage-badge": task.triageState },
+                text: this.t(`devFlow.triage.state.${task.triageState}`),
+              })
+            : null,
+        )
+        : null,
+      fieldGroup("prood-task-pane-title", this.t("taskPane.title"), title, "prood-field prood-pane-name"),
       el(
         "div",
-        { cls: "prood-task-pane-grid prood-task-pane-prop-grid" },
-        fieldGroup("prood-task-pane-section", this.t("taskPane.section"), section),
-        fieldGroup("prood-task-pane-cycle", this.t("taskPane.cycle"), cycle),
+        { cls: "prood-pane-properties" },
+        fieldGroup("prood-task-pane-assignee", this.t("taskPane.assignee"), assignee),
+        dateField("due", due, this.t("taskPane.dueOn"), this.t("taskPane.clearDue")),
+        dateField("start", start, this.t("taskPane.startOn"), this.t("taskPane.clearStart")),
         fieldGroup("prood-task-pane-status", this.t("taskPane.status"), status),
-        fieldGroup(
-          "prood-task-pane-assignee",
-          this.t("taskPane.assignee"),
-          assignee,
-        ),
+        fieldGroup("prood-task-pane-section", this.t("taskPane.section"), section),
       ),
-      el(
-        "div",
-        { cls: "prood-task-pane-grid prood-task-pane-prop-grid" },
-        fieldGroup(
-          "prood-task-pane-start",
-          this.t("taskPane.startOn"),
-          start,
-          "prood-field",
-          el("button", {
-            type: "button",
-            cls: "prood-btn-secondary prood-btn-compact",
-            disabled: fieldsLocked,
-            attrs: { "data-task-pane-clear-start": true },
-            text: this.t("taskPane.clearStart"),
-            on: {
-              click: () => {
-                if (this.moving || this.deleted || !this.canWrite) return;
-                start.value = "";
-                this.markDirty();
-              },
-            },
-          }),
-        ),
-        fieldGroup(
-          "prood-task-pane-due",
-          this.t("taskPane.dueOn"),
-          due,
-          "prood-field",
-          el("button", {
-            type: "button",
-            cls: "prood-btn-secondary prood-btn-compact",
-            disabled: fieldsLocked,
-            attrs: { "data-task-pane-clear-due": true },
-            text: this.t("taskPane.clearDue"),
-            on: {
-              click: () => {
-                if (this.moving || this.deleted || !this.canWrite) return;
-                due.value = "";
-                this.markDirty();
-              },
-            },
-          }),
-        ),
-      ),
-      el(
-        "div",
-        { cls: "prood-task-pane-grid prood-task-pane-prop-grid" },
-        fieldGroup("prood-task-pane-kind", this.t("taskPane.kind"), kind),
-        fieldGroup(
-          "prood-task-pane-progress",
-          this.t("taskPane.progress"),
-          el(
-            "div",
-            { cls: "prood-task-pane-progress-row" },
-            progressRange,
-            progress,
-          ),
-        ),
-      ),
-      fieldGroup(
-        "prood-task-pane-completed-at",
-        this.t("taskPane.completedAt"),
-        completedAt,
-      ),
+      fieldGroup("prood-task-pane-description", this.t("taskPane.description"), description, "prood-field prood-pane-description"),
       el(
         "section",
-        { cls: "prood-task-pane-section" },
-        el("h2", {
-          cls: "prood-view-subtitle",
-          text: this.t("taskPane.customFields.title"),
-        }),
-        el("div", { attrs: { "data-task-pane-custom-fields": true } }),
-      ),
-      el(
-        "section",
-        { cls: "prood-task-pane-section" },
-        el("h2", {
-          cls: "prood-view-subtitle",
-          text: this.t("taskPane.recurrence.title"),
-        }),
-        el("div", { attrs: { "data-task-pane-recurrence": true } }),
-      ),
-      el(
-        "section",
-        { cls: "prood-task-pane-section" },
-        el("h2", {
-          cls: "prood-view-subtitle",
-          text: this.t("taskPane.dependencies"),
-        }),
-        el("div", { attrs: { "data-task-pane-deps": true } }),
-      ),
-      el(
-        "section",
-        { cls: "prood-task-pane-section" },
-        el("h2", {
-          cls: "prood-view-subtitle",
-          text: this.t("taskPane.devFlow.githubLinks"),
-        }),
-        el("div", { attrs: { "data-task-pane-github-links": true } }),
-      ),
-      el(
-        "section",
-        { cls: "prood-task-pane-section" },
-        el("h2", {
-          cls: "prood-view-subtitle",
-          text: this.t("taskPane.devFlow.similarIssues"),
-        }),
-        el("div", { attrs: { "data-task-pane-similar-tasks": true } }),
-      ),
-      el(
-        "section",
-        { cls: "prood-task-pane-section" },
+        { cls: "prood-task-pane-section", attrs: { "data-subtask-drop": subtaskForm ? task.id : undefined } },
         el("h2", { cls: "prood-view-subtitle", text: this.t("taskPane.subtasks") }),
         subtaskList,
         subtaskForm,
       ),
       el(
-        "section",
-        { cls: "prood-task-pane-section" },
-        el("h2", {
-          cls: "prood-view-subtitle",
-          text: this.t("taskPane.attachments"),
-        }),
-        attachmentList,
-        attachmentUpload,
-      ),
-      el(
-        "section",
-        { cls: "prood-task-pane-section" },
-        el("h2", {
-          cls: "prood-view-subtitle",
-          text: this.t("taskPane.approvals"),
-        }),
-        el("div", { attrs: { "data-task-pane-approvals": true } }),
-      ),
-      el("section", {
-        cls: "prood-due-change-region prood-task-pane-section",
-        attrs: {
-          role: "region",
-          "aria-label": this.t("taskPane.dueChange.region"),
-          "data-task-pane-due-change": true,
-        },
-      }),
-      copyButton || deleteButton || moveForm
-        ? el(
+        "div",
+        { cls: "prood-pane-extras" },
+        el(
+          "section",
+          { cls: "prood-task-pane-section" },
+          el("h2", {
+            cls: "prood-view-subtitle",
+            text: this.t("taskPane.attachments"),
+          }),
+          attachmentList,
+          attachmentUpload,
+        ),
+        el(
+          "section",
+          { cls: "prood-task-pane-section" },
+          el("h2", {
+            cls: "prood-view-subtitle",
+            text: this.t("taskPane.dependencies"),
+          }),
+          el("div", { attrs: { "data-task-pane-deps": true } }),
+        ),
+        disclosure(
+          "fields",
+          this.t("taskPane.moreFields"),
+          el(
+            "div",
+            { cls: "prood-task-pane-grid prood-task-pane-prop-grid" },
+            fieldGroup("prood-task-pane-cycle", this.t("taskPane.cycle"), cycle),
+            fieldGroup("prood-task-pane-kind", this.t("taskPane.kind"), kind),
+            fieldGroup(
+              "prood-task-pane-progress",
+              this.t("taskPane.progress"),
+              el(
+                "div",
+                { cls: "prood-task-pane-progress-row" },
+                progressRange,
+                progress,
+              ),
+            ),
+          ),
+          fieldGroup(
+            "prood-task-pane-completed-at",
+            this.t("taskPane.completedAt"),
+            completedAt,
+          ),
+          el(
             "section",
-            {
-              cls: "prood-task-pane-section prood-task-pane-actions-section",
-              attrs: { "aria-label": this.t("taskPane.actions") },
+            { cls: "prood-task-pane-section" },
+            el("h2", {
+              cls: "prood-view-subtitle",
+              text: this.t("taskPane.customFields.title"),
+            }),
+            el("div", { attrs: { "data-task-pane-custom-fields": true } }),
+          ),
+          el(
+            "section",
+            { cls: "prood-task-pane-section" },
+            el("h2", {
+              cls: "prood-view-subtitle",
+              text: this.t("taskPane.recurrence.title"),
+            }),
+            el("div", { attrs: { "data-task-pane-recurrence": true } }),
+          ),
+          el(
+            "section",
+            { cls: "prood-task-pane-section" },
+            el("h2", {
+              cls: "prood-view-subtitle",
+              text: this.t("taskPane.devFlow.githubLinks"),
+            }),
+            el("div", { attrs: { "data-task-pane-github-links": true } }),
+          ),
+          el(
+            "section",
+            { cls: "prood-task-pane-section" },
+            el("h2", {
+              cls: "prood-view-subtitle",
+              text: this.t("taskPane.devFlow.similarIssues"),
+            }),
+            el("div", { attrs: { "data-task-pane-similar-tasks": true } }),
+          ),
+          copyButton || deleteButton || moveForm
+            ? el(
+                "section",
+                {
+                  cls: "prood-task-pane-section prood-task-pane-actions-section",
+                  attrs: { "aria-label": this.t("taskPane.actions") },
+                },
+                el("div", { cls: "prood-task-pane-row" }, copyButton, deleteButton),
+                moveForm,
+              )
+            : null,
+        ),
+        disclosure(
+          "requests",
+          this.t("taskPane.requests"),
+          el(
+            "section",
+            { cls: "prood-task-pane-section" },
+            el("h2", {
+              cls: "prood-view-subtitle",
+              text: this.t("taskPane.approvals"),
+            }),
+            el("div", { attrs: { "data-task-pane-approvals": true } }),
+          ),
+          el("section", {
+            cls: "prood-due-change-region prood-task-pane-section",
+            attrs: {
+              role: "region",
+              "aria-label": this.t("taskPane.dueChange.region"),
+              "data-task-pane-due-change": true,
             },
-            el("div", { cls: "prood-task-pane-row" }, copyButton, deleteButton),
-            moveForm,
-          )
-        : null,
+          }),
+        ),
+      ),
     ];
     formBody.replaceChildren(
       ...formNodes.filter((node): node is Node => node !== null),

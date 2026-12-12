@@ -100,6 +100,7 @@ export interface SettingsPanelOptions {
   onCreateProjectTemplateFromActive?: () => void;
   onDeleteProjectTemplate?: (id: ProjectTemplateId, expectedVersion: number) => void;
   onCustomFieldsChanged?: () => void;
+  onSelectLocale?: (locale: "en" | "ja") => void;
 }
 
 export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
@@ -922,10 +923,64 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
     onChanged: opts.onCustomFieldsChanged,
   });
 
+  const currentLocale = opts.i18n.getLocale();
+  const isJa = currentLocale.toLowerCase().startsWith("ja");
+  const languageSection = opts.onSelectLocale
+    ? el(
+        "section",
+        {
+          cls: "prood-panel",
+          attrs: { "data-settings-language": true },
+        },
+        el("h2", { cls: "prood-view-subtitle", text: t("settings.languageTitle") }),
+        el("p", { cls: "prood-count", text: t("settings.languageHelp") }),
+        el(
+          "div",
+          {
+            cls: "prood-settings-locale-group",
+            attrs: {
+              role: "group",
+              "aria-label": t("settings.languageTitle"),
+            },
+          },
+          ...([
+            ["en", t("settings.languageEn")],
+            ["ja", t("settings.languageJa")],
+          ] as const).map(([code, label]) => {
+            const isActive = code === "ja" ? isJa : !isJa;
+            return el("button", {
+              type: "button",
+              cls: isActive
+                ? "prood-settings-locale-btn is-active"
+                : "prood-settings-locale-btn",
+              attrs: {
+                "data-locale-option": code,
+                "aria-pressed": String(isActive),
+                ...(!isActive
+                  ? {
+                      "data-locale-toggle": true,
+                      "data-locale-state": currentLocale,
+                      "aria-label": t(
+                        code === "ja"
+                          ? "locale.switchToJapanese"
+                          : "locale.switchToEnglish",
+                      ),
+                    }
+                  : {}),
+              },
+              text: label,
+              on: { click: () => opts.onSelectLocale?.(code) },
+            });
+          }),
+        ),
+      )
+    : null;
+
   return el(
     "section",
     { cls: "prood-settings-stack", attrs: { "aria-label": t("nav.settings") } },
     wsSection,
+    languageSection,
     profileOooSection,
     delegationsSection,
     projSection,

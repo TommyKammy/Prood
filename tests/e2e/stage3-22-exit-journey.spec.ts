@@ -681,6 +681,8 @@ test("Stage 3 exit journey: IME-safe search, Nobita conflict/history, attachment
       viewerPage.locator(`[data-workbench-view="${view}"]`),
     ).toBeVisible();
   }
+  // Trash is a workspace view. Return to the project to open its Notes tab.
+  await viewerPage.locator(`[data-project-id="${publicProject.id}"]`).click();
   await viewerPage.locator('[data-nav-view="notes"]').click();
   await expect(viewerPage.locator("[data-knowledge-view]")).toBeVisible();
   await expect(

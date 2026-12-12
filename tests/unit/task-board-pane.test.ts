@@ -537,7 +537,7 @@ describe("Board, List and TaskPane review regression guards", () => {
 
     const row = list.querySelector(`[data-task-row="${t1.id}"]`)!;
     const rowEvent = new win.KeyboardEvent("keydown", {
-      key: "Enter",
+      key: " ",
       bubbles: true,
       cancelable: true,
     });
@@ -1348,6 +1348,10 @@ describe("Board, List and TaskPane review regression guards", () => {
     };
 
     const first = mountList();
+    first.querySelector<HTMLButtonElement>('[data-list-tool="filter"]')!.click();
+    expect(first.querySelector("[data-task-filter]")).toBeNull();
+    first.querySelector<HTMLButtonElement>("[data-filter-add]")!.click();
+    first.querySelector<HTMLButtonElement>('[data-filter-choice="assignee"]')!.click();
     await vi.waitFor(() =>
       expect(
         first.querySelector('[data-task-filter="assignee"] option[value="usr_00000000000000000000000001"]'),

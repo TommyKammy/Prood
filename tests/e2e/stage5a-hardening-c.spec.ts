@@ -166,6 +166,7 @@ test("1. Viewer has strict read-only UI across PR 33-36 (CSV, Recurrence, Templa
     viewerPage.locator(`[data-project-id="${project.id}"]`),
   ).toBeVisible();
 
+  await viewerPage.click('[data-list-tool="options"]');
   await expect(viewerPage.locator("[data-list-csv-export]")).toBeVisible();
   await expect(viewerPage.locator("[data-list-csv-import]")).toHaveCount(0);
   await expect(
@@ -174,7 +175,7 @@ test("1. Viewer has strict read-only UI across PR 33-36 (CSV, Recurrence, Templa
 
   await viewerPage
     .locator("[data-task-row]", { hasText: "Baseline Hardening Task" })
-    .locator('th[scope="row"]')
+    .locator('[data-list-open-task]')
     .click();
   await viewerPage.locator("[data-task-pane]").waitFor();
   await expect(
@@ -205,11 +206,12 @@ test("2. Live UI-01 demotion to viewer discards dirty Stage 5A recurrence draft 
 
   await memberPage
     .locator("[data-task-row]", { hasText: "Baseline Hardening Task" })
-    .locator('th[scope="row"]')
+    .locator('[data-list-open-task]')
     .click();
   const pane = memberPage.locator("[data-task-pane]");
   await pane.waitFor();
 
+  await pane.locator("[data-pane-group=fields] > summary").click();
   const freqSelect = pane.locator("[data-recurrence-frequency]");
   await expect(freqSelect).toBeEnabled();
   await freqSelect.selectOption("daily");
@@ -323,9 +325,10 @@ test("3. Settings template deletion & multi-tab SSE updates (templates, CSV Time
 
   await adminPageA
     .locator("[data-task-row]", { hasText: "Recurring Sync Task" })
-    .locator('th[scope="row"]')
+    .locator('[data-list-open-task]')
     .click();
   await adminPageA.locator("[data-task-pane]").waitFor();
+  await adminPageA.locator("[data-pane-group=fields] > summary").click();
   await adminPageA.locator("[data-recurrence-frequency]").selectOption("daily");
   await adminPageA.locator("[data-recurrence-interval]").fill("1");
   await adminPageA.locator("[data-recurrence-save]").click();

@@ -101,7 +101,7 @@ async function selectWorkspaceAndProject(
   await expect(page.locator("[data-project-view-tabs]")).toBeVisible();
   // A persisted default view tab may auto-apply; always start from the list.
   await page.locator("[data-nav-view='list']").click();
-  await expect(page.locator("[data-task-filter-bar]")).toBeVisible();
+  await expect(page.locator("[data-list-toolbar]")).toBeVisible();
   if (health) health.consoleErrors.length = 0;
 }
 
@@ -533,19 +533,21 @@ test("Stage 3 PR 21: sidebar width/collapse/theme/locale persist in the DB and r
     persistedWidth = keyboardWidth;
     expect(keyboardWidth).toBe(Math.min(420, draggedWidth + 16));
 
-    await firstPage.locator("[data-sidebar-toggle]").click();
-    await expect(
-      firstPage.locator("[data-sidebar-toggle]"),
-    ).toHaveAttribute("aria-expanded", "false");
-
-    await firstPage.locator("header [data-theme-toggle]").click();
+    await firstPage.locator("[data-theme-toggle]").click();
     await expect(firstPage.locator("html")).toHaveAttribute(
       "data-theme",
       "dark",
     );
 
-    await firstPage.locator("header [data-locale-toggle]").click();
+    await firstPage.locator('[data-nav-view="settings"]').click();
+    await firstPage.locator("[data-locale-toggle]").click();
     await expect(firstPage.locator("html")).toHaveAttribute("lang", "ja");
+    await firstPage.locator('[data-nav-view="list"]').click();
+
+    await firstPage.locator("[data-sidebar-toggle]").click();
+    await expect(
+      firstPage.locator("[data-sidebar-toggle]"),
+    ).toHaveAttribute("aria-expanded", "false");
     await expect(
       firstPage.locator("[data-nav-view='home']"),
     ).toHaveText("ホーム");
@@ -707,12 +709,16 @@ test("Stage 3 PR 21: custom view tabs add/rename/reorder/default and viewer read
     await expect(adminPage.locator("[data-project-view-tabs]")).toBeVisible();
 
     // Create a Board tab that snapshots the active incomplete filter.
+    await adminPage.click('[data-list-tool="filter"]');
+    await adminPage.click("[data-filter-add]");
+    await adminPage.click('[data-filter-choice="completion"]');
     await adminPage
       .locator('[data-task-filter="completion"]')
       .selectOption("incomplete");
+    await adminPage.click('[data-list-apply]');
     await expect(adminPage).toHaveURL(/completion=incomplete/);
     await expect(
-      adminPage.locator("[data-task-filter-bar]"),
+      adminPage.locator("[data-list-toolbar]"),
     ).toBeVisible();
 
     await adminPage.locator("[data-add-view-tab]").click();
@@ -1062,7 +1068,7 @@ test("Stage 3 PR 21: real-browser WCAG AA audit across all screens in light/dark
 
       // Project list view, including a task key (monospace) and badges.
       await visit("list", "list");
-      await expect(page.locator("[data-task-filter-bar]")).toBeVisible();
+      await expect(page.locator("[data-list-toolbar]")).toBeVisible();
       await expect(page.locator("[data-task-row]").first()).toBeVisible();
       await expectWcagAa(page, "list", label);
       await auditProjectCues(theme);
@@ -1116,7 +1122,7 @@ test("Stage 3 PR 21: real-browser WCAG AA audit across all screens in light/dark
       // Task pane over the list.
       await visit("list", "list");
       const taskRow = page.locator(`[data-task-row="${mainTask.id}"]`);
-      await taskRow.locator("th[scope='row']").click();
+      await taskRow.locator("[data-list-open-task]").click();
       await expect(page.locator("aside[data-task-pane]")).toBeVisible();
       await expect(
         page.locator("[data-task-pane-title]"),
@@ -1136,10 +1142,11 @@ test("Stage 3 PR 21: real-browser WCAG AA audit across all screens in light/dark
 
     // Typography: sans UI body, mono keys/shortcuts, mono Nobita code blocks.
     await visit("list", "list");
+    await page.locator("[data-list-row-actions]").first().click();
     const typography = await page.evaluate(() => {
       const body = getComputedStyle(document.body).fontFamily.toLowerCase();
       const key = document.querySelector(
-        "[data-task-row] .prood-mono, [data-task-key]",
+        "[data-list-context-menu] .prood-mono, [data-task-key]",
       );
       const kbd = document.querySelector(".prood-kbd");
       return {
@@ -1148,6 +1155,7 @@ test("Stage 3 PR 21: real-browser WCAG AA audit across all screens in light/dark
         kbd: kbd ? getComputedStyle(kbd).fontFamily.toLowerCase() : "",
       };
     });
+    await page.keyboard.press("Escape");
     expect(typography.body).not.toMatch(/mono/);
     expect(typography.body).toMatch(/segoe ui|hiragino|noto sans|sans-serif/);
     expect(typography.key).toMatch(/mono|menlo|consolas/);
@@ -1162,7 +1170,7 @@ test("Stage 3 PR 21: real-browser WCAG AA audit across all screens in light/dark
     ).toHaveText("Default");
 
     // ---------- Dark theme ----------
-    await page.locator("header [data-theme-toggle]").click();
+    await page.locator("[data-theme-toggle]").click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await auditScreens("dark");
 

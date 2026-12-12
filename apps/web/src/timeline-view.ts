@@ -1,8 +1,14 @@
-import type { ProjectDto, ProjectSectionDto, TaskDto } from "@prood/contracts";
+import { copyTextToClipboard } from "./clipboard.js";
+import { projectCompletion } from "./task-completion.js";
+import { renderTimelineTools, sectionControl } from "./timeline-tools.js";
+import type { CustomFieldDefinitionDto, ProjectDto, ProjectSectionDto, TaskDto } from "@prood/contracts";
 import type { TaskPublicId } from "@prood/domain";
 import { el } from "./dom.js";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
-import type { TaskFilterState } from "./api.js";
+import { createTask, type TaskFilterState } from "./api.js";
+import { projectPendingMoves } from "./task-list/pending-moves.js";
+import { computeSectionReorderNeighbors, groupTasksForView, normalizeViewLayout } from "./workspace/task-view-model.js";
+import { bulkEditProjectTasks, createTaskDependency, deleteTaskDependency, reorderProjectSection, reorderTask, updateProjectSection } from "./task-api.js";
 import { renderFilterBar } from "./task-list.js";
 
 export type ScheduleViewMode = "timeline" | "calendar";
@@ -12,6 +18,10 @@ export interface ScheduleViewOptions {
   project: ProjectDto;
   tasks: readonly TaskDto[];
   sections?: ProjectSectionDto[];
+  customFields?: CustomFieldDefinitionDto[];
+  timelinePreferenceKey?: string;
+  selectedTaskId?: TaskPublicId | null;
+  sectionsLoadError?: string;
   workspaceTimezone: string;
   canWrite: boolean;
   i18n: I18nInstance;
@@ -19,8 +29,8 @@ export interface ScheduleViewOptions {
   onFiltersChange?: (filters: TaskFilterState) => void;
   onResetFilters?: () => void;
   onSelectTask: (taskId: TaskPublicId) => void;
-  onTaskUpdated: (task: TaskDto) => void;
-  onConflictReload?: () => void;
+  onTaskUpdated: (task: TaskDto) => void | Promise<void>;
+  onRefresh?: () => void | Promise<void>;
 }
 
 export interface ScheduleViewController {
@@ -125,7 +135,9 @@ export function renderTimelineView(options: ScheduleViewOptions): HTMLElement {
   if (!featureModule) {
     throw new Error("Timeline feature must be loaded before rendering");
   }
-  const featureOpts = {
+  const sections = options.sections ?? [];
+  const sectionById = new Map(sections.map(section => [section.id, section]));
+  const featureOpts: Parameters<TimelineFeatureModule["createScheduleView"]>[0] = {
     mode: options.mode,
     project: options.project,
     tasks: options.tasks,
@@ -136,7 +148,52 @@ export function renderTimelineView(options: ScheduleViewOptions): HTMLElement {
       options.i18n.t(key as MessageKey, params),
     onSelectTask: options.onSelectTask,
     onTaskUpdated: options.onTaskUpdated,
-    onConflictReload: options.onConflictReload,
+    completion: projectCompletion(options.project),
+    copyTaskLink: id => {
+      const url = new URL(location.pathname, location.origin);
+      url.searchParams.set("workspace", options.project.workspaceId);
+      url.searchParams.set("project", options.project.id);
+      url.searchParams.set("view", "timeline");
+      url.searchParams.set("task", id);
+      return copyTextToClipboard(url.href);
+    },
+    sectionActions: options.canWrite && !options.sectionsLoadError ? id => {
+      const section = sectionById.get(id);
+      if (!section) return;
+      const expectedVersion = section.version;
+      function move(direction: "up" | "down") {
+        const neighbors = computeSectionReorderNeighbors(sections, id, direction);
+        return neighbors ? () => reorderProjectSection(options.project.id, id, { ...neighbors, expectedVersion }) : undefined;
+      }
+      return {
+        rename: name => updateProjectSection(options.project.id, id, { name, expectedVersion }),
+        up: move("up"), down: move("down"),
+      };
+    } : undefined,
+    onShiftSchedules: (tasks, days) => bulkEditProjectTasks(options.project.id, {
+      action: "shiftSchedule",
+      taskIds: tasks.map(task => task.id),
+      scheduleShift: { days, expectedVersions: Object.fromEntries(tasks.map(task => [task.id, task.version])) },
+    }),
+    onCreateTask: options.sectionsLoadError ? undefined : createTask,
+    onCreateDependency: createTaskDependency,
+    onDeleteDependency: deleteTaskDependency,
+    timelinePreferenceKey: options.timelinePreferenceKey,
+    selectedTaskId: options.selectedTaskId,
+    renderToolbar: (host, tools) => renderTimelineTools(host, options, tools),
+    sectionControl: options.mode === "timeline" && options.canWrite && !options.sectionsLoadError
+      ? sectionControl(options) : undefined,
+    getTimelineGroups: (move, sortBy, tasks) => groupTasksForView(
+      move ? projectPendingMoves([...tasks], new Set([move])) : tasks,
+      options.project, options.sections ?? [], { ...normalizeViewLayout(), sortBy }, options.i18n,
+    ),
+    onReorder: options.sectionsLoadError ? undefined : async (id, placement) => {
+      const result = await reorderTask(id, placement);
+      // The server also updates descendant sections and can rebalance sibling sort keys.
+      if (result.ok) await options.onRefresh?.();
+      return result;
+    },
+    onConflictReload: options.onRefresh,
   };
   if (!controller) {
     controller = featureModule.createScheduleView(featureOpts);
@@ -159,7 +216,11 @@ export function renderTimelineView(options: ScheduleViewOptions): HTMLElement {
     controller.update(featureOpts);
   }
   observeCriticalPath(controller.element, options.i18n);
+  if (options.mode === "timeline") {
+    return el("div", { cls: "prood-schedule-shell" }, controller.element);
+  }
   const filterBar = renderFilterBar({
+    customFields: options.customFields,
     project: options.project,
     sections: options.sections,
     i18n: options.i18n,

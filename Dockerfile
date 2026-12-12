@@ -8,13 +8,15 @@ RUN corepack enable && corepack prepare pnpm@10.34.9 --activate
 FROM base AS build
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json tsconfig.json ./
+COPY .pnpmfile.cjs LICENSE package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json tsconfig.json ./
 COPY apps ./apps
 COPY packages ./packages
-COPY scripts ./scripts
 RUN pnpm install --frozen-lockfile
 RUN pnpm build
-RUN pnpm prune --prod
+COPY scripts/package-runtime.mjs scripts/check-runtime.mjs ./scripts/
+# A separate, offline installation keeps the build/test tree out of the image.
+RUN --network=none node scripts/package-runtime.mjs /runtime \
+    && node scripts/check-runtime.mjs /runtime
 
 FROM node:22-bookworm-slim AS runtime
 WORKDIR /app
@@ -35,10 +37,7 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends "postgresql-client-${PG_CLIENT_MAJOR}" \
   && apt-get purge -y --auto-remove curl gnupg \
   && rm -rf /var/lib/apt/lists/*
-COPY --from=build /app/package.json /app/pnpm-workspace.yaml ./
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/packages ./packages
-COPY --from=build /app/apps ./apps
+COPY --from=build /runtime/ ./
 
 # Pre-create writable mount points owned by `node` so fresh named Docker volumes
 # mounted at /data (SQLite DB), /data/attachments (local attachment store), and

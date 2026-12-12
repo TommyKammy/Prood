@@ -178,7 +178,15 @@ export class TaskPaneDependenciesSection {
           },
         });
         nodes.push(
-          el("div", { cls: "prood-dep-add-row" }, typeSelect, targetSelect, addBtn),
+          el(
+            "details",
+            { attrs: { open: hostEl.querySelector("details")?.open || this.addingDep } },
+            el("summary", {
+              text: t("taskPane.dependencies"),
+              attrs: { "aria-label": t("taskPane.addDependency") },
+            }),
+            el("div", { cls: "prood-dep-add-row" }, typeSelect, targetSelect, addBtn),
+          ),
         );
       }
     }
