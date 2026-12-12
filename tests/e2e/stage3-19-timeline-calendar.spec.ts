@@ -176,7 +176,22 @@ test("Timeline palette follows project statuses in both themes and persists loca
   const b = await seed("in_progress");
   const health = await attachHealthListeners(page);
   await signIn(page, server.baseURL, ADMIN_EMAIL, ADMIN_PASSWORD, health);
-  await page.goto(server.baseURL + "/?workspace=" + ws.id + "&project=" + project.id + "&view=timeline");
+  const tasksPath = `**/projects/${project.id}/tasks*`;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(tasksPath, async route => {
+    await gate;
+    await route.continue();
+  }, { times: 1 });
+  const loading = page.waitForRequest(tasksPath);
+  try {
+    await page.goto(server.baseURL + "/?workspace=" + ws.id + "&project=" + project.id + "&view=timeline");
+    await loading;
+    await expect(page.locator("[data-timeline-tool=options]")).toHaveCount(0);
+    await expect(page.locator("[data-timeline-tool=sort]")).toHaveCount(0);
+  } finally {
+    release();
+  }
   const fill = (id: string) => page.locator('[data-timeline-bar="' + id + '"]').evaluate(el => getComputedStyle(el).backgroundColor);
   const same = async () => await fill(a.id) === await fill(b.id);
   const options = page.locator("[data-timeline-tool=options]");

@@ -217,7 +217,10 @@ export function renderTimelineView(options: ScheduleViewOptions): HTMLElement {
   }
   observeCriticalPath(controller.element, options.i18n);
   if (options.mode === "timeline") {
-    return el("div", { cls: "prood-schedule-shell" }, controller.element);
+    return el("div", {
+      cls: "prood-schedule-shell",
+      attrs: { "data-timeline-project": options.project.id },
+    }, controller.element);
   }
   const filterBar = renderFilterBar({
     customFields: options.customFields,

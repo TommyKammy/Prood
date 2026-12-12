@@ -152,19 +152,7 @@ export function timelineActions(host: HTMLElement, options: () => ScheduleViewOp
     const label = t(state?.completed ? "list.markIncomplete" : "list.markComplete");
     const change = canWrite && state ? () => {
       bar.focus({ preventScroll: true });
-      const bars = Array.from(host.querySelectorAll<HTMLElement>("[data-timeline-bar]"));
-      const index = bars.indexOf(bar);
-      const started = generation;
-      void save(task.id, state.toggle, data => options().onTaskUpdated(data.task)).then(() => {
-        // A completion filter can remove the focused bar. Do not steal focus
-        // from someone who has already moved to a different control.
-        if (started !== generation || !host.isConnected || document.activeElement !== document.body) return;
-        const remaining = host.querySelectorAll<HTMLElement>("[data-timeline-bar]");
-        const target = host.querySelector<HTMLElement>("#" + bar.id)
-          ?? remaining[Math.min(index, remaining.length - 1)]
-          ?? host.parentElement?.querySelector<HTMLElement>("[data-timeline-tool=filter]");
-        target?.focus({ preventScroll: true });
-      });
+      void save(task.id, state.toggle, data => options().onTaskUpdated(data.task));
     } : undefined;
     const controls = document.createElement("div");
     controls.className = "prood-timeline-actions";

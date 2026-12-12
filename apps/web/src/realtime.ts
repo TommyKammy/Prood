@@ -229,6 +229,7 @@ export interface RealtimeControllerOptions {
 }
 
 export interface SavedFocusState {
+  timelineBar?: { project: string; index: number };
   selector: string;
   selectionStart: number | null;
   selectionEnd: number | null;
@@ -300,7 +301,20 @@ export function captureFocusState(root: HTMLElement): SavedFocusState | null {
     }
   }
 
-  return { selector, selectionStart, selectionEnd, selectionDirection };
+  const saved: SavedFocusState = { selector, selectionStart, selectionEnd, selectionDirection };
+  // A filtered refresh can finish after the completion PATCH (or supersede
+  // its reload via SSE). Follow the focused bar at render time, not the request.
+  if (active.getAttribute("data-timeline-bar")) {
+    const timeline = active.closest<HTMLElement>("[data-timeline-project]");
+    const project = timeline?.dataset.timelineProject;
+    if (timeline && project) {
+      saved.timelineBar = {
+        project,
+        index: Array.from(timeline.querySelectorAll("[data-timeline-bar]")).indexOf(active),
+      };
+    }
+  }
+  return saved;
 }
 
 /**
@@ -313,7 +327,16 @@ export function restoreFocusState(
   if (!state) {
     return;
   }
-  const target = root.querySelector<HTMLElement>(state.selector);
+  let target = root.querySelector<HTMLElement>(state.selector);
+  if (!target && state.timelineBar) {
+    const { project, index } = state.timelineBar;
+    const timeline = root.querySelector<HTMLElement>('[data-timeline-project="' + escapeAttrValue(project) + '"]');
+    if (timeline) {
+      const bars = timeline.querySelectorAll<HTMLElement>("[data-timeline-bar]");
+      target = bars[Math.min(index, bars.length - 1)] ??
+        timeline.querySelector<HTMLElement>("[data-timeline-tool=filter]");
+    }
+  }
   if (!target || typeof target.focus !== "function") {
     return;
   }

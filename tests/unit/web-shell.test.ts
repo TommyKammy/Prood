@@ -283,6 +283,39 @@ describe("@prood/web i18n error translation & accessible copy control", () => {
     );
   });
 
+  it("restores focus after a filtered timeline refresh only within the same project", async () => {
+    const { captureFocusState, restoreFocusState } = await import("../../apps/web/src/realtime.js");
+    const doc = new Window().document as unknown as Document;
+    vi.stubGlobal("document", doc);
+    const timeline = doc.createElement("section");
+    timeline.dataset.timelineProject = "a";
+    doc.body.append(timeline);
+    const bar = (id: string) => {
+      const node = doc.createElement("button");
+      node.id = id;
+      node.dataset.timelineBar = id;
+      return node;
+    };
+    const filter = doc.createElement("button");
+    filter.dataset.timelineTool = "filter";
+    const middle = bar("middle");
+    timeline.append(filter, bar("first"), middle, bar("last"));
+    middle.focus();
+    const saved = captureFocusState(doc.body);
+    const next = bar("last");
+    timeline.replaceChildren(filter, bar("first"), next);
+    restoreFocusState(doc.body, saved);
+    expect(doc.activeElement).toBe(next);
+    timeline.replaceChildren(filter);
+    restoreFocusState(doc.body, saved);
+    expect(doc.activeElement).toBe(filter);
+    const other = bar("other");
+    timeline.dataset.timelineProject = "b";
+    timeline.replaceChildren(other);
+    restoreFocusState(doc.body, saved);
+    expect(doc.activeElement).not.toBe(other);
+  });
+
   it("copies target text via Clipboard API or legacy fallback and updates status live region cleanly", async () => {
     const win = new Window({ url: "http://127.0.0.1:3000/" });
     const doc = win.document as unknown as Document;

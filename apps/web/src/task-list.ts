@@ -26,6 +26,7 @@ import {
   updateTask,
 } from "./task-api.js";
 import { renderFilterBar } from "./task-list/filters.js";
+import { deferListRender, holdListDrag } from "./task-list/drag-session.js";
 import { projectPendingMoves } from "./task-list/pending-moves.js";
 import { createReparentControls, type SiblingMoves } from "./task-list/reparent.js";
 import { bindListNavigation } from "./task-list/keyboard.js";
@@ -142,6 +143,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const canWrite = canWriteProject(project);
   const sections = opts.sections ?? [];
   const state = getListState(project, opts.tasks);
+  // Keep the exact moves reflected in these rows. A preceding save may
+  // finish while the user drags the same row a second time.
+  const renderedMoves = [...state.pendingMoves].reverse();
   const tasks = projectPendingMoves(opts.tasks, state.pendingMoves);
   const sectionIdSet = new Set(sections.map((sec) => sec.id));
   for (const id of [...state.latestSectionVersions.keys()]) {
@@ -169,6 +173,10 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   const rerenderContainer = (focusSelector?: string) => {
     const parent = container.parentNode;
     if (!parent) return;
+    const viewport = container.querySelector<HTMLElement>(".prood-table-wrap");
+    if (viewport && deferListRender(viewport, "list", () => {
+      if (container.isConnected) rerenderContainer(focusSelector);
+    })) return;
     const savedFocus = focusSelector ? null : captureFocusState(container);
     const replacement = renderTaskListView({
       ...opts,
@@ -177,10 +185,9 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       draftStatusId: liveDraftStatusId,
       draftTaskKind: liveDraftTaskKind,
     });
-    const oldTable = container.querySelector(".prood-table-wrap");
     const newTable = replacement.querySelector(".prood-table-wrap");
-    const left = oldTable?.scrollLeft ?? 0;
-    const top = oldTable?.scrollTop ?? 0;
+    const left = viewport?.scrollLeft ?? 0;
+    const top = viewport?.scrollTop ?? 0;
     parent.replaceChild(replacement, container);
     if (newTable) {
       newTable.scrollLeft = left;
@@ -752,7 +759,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   function moveListTask(task: TaskDto, placement: ListMove["placement"]) {
     const move: ListMove = { taskId: task.id, placement };
     // A second drop can be based on this tab's still-visible optimistic move.
-    const predecessor = [...state.pendingMoves].reverse().find((pending) => pending.taskId === task.id);
+    const predecessor = renderedMoves.find((pending) => pending.taskId === task.id);
     state.pendingMoves.add(move);
     rerenderContainer(`[data-task-row="${task.id}"]`);
     void runMutation(async () => {
@@ -2067,6 +2074,19 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
 
   if (canWrite && !sectionsBlocked && layout.groupBy === "section") {
     bindSectionDrag(table, project, sections, runMutation, () => opts.onRefresh?.());
+  }
+  if (allowManualDnd) {
+    const holdRows = () => {
+      const viewport = table.closest<HTMLElement>("[data-list-scroll]");
+      if (viewport) holdListDrag(viewport);
+    };
+    table.addEventListener("mousedown", event => {
+      if (event.button === 0 && !state.searchOpen &&
+          (event.target as Element).closest("[data-list-grip]")) holdRows();
+    });
+    table.addEventListener("dragstart", event => {
+      if (dragTaskId && !event.defaultPrevented) holdRows();
+    });
   }
   table.addEventListener("dragstart", event => {
     if (!state.searchOpen) return;

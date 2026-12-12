@@ -119,6 +119,7 @@ import {
 import type { TaskPaneController } from "./task-pane.js";
 import { DEFAULT_THEME, getTheme, setTheme, toggleTheme } from "./theme.js";
 import { createNavIcon } from "./nav-icons.js";
+import { deferListRender } from "./task-list/drag-session.js";
 import { canWriteProject } from "./project-permissions.js";
 import type { renderTimelineView } from "./timeline-view.js";
 import {
@@ -220,6 +221,7 @@ export class ShellWorkspaceRuntime {
   private activeDevSettings: ProjectDevSettingsResponse | null = null;
   private loadingWorkspace = false;
   private workspaceLoadError = "";
+  private tasksLoadedFor: ProjectId | null = null;
   private taskLoadError = "";
 
   private newProjectOpen = false;
@@ -788,6 +790,13 @@ export class ShellWorkspaceRuntime {
     }
 
     const listViewport = root.querySelector<HTMLElement>("[data-list-scroll]");
+    if (listViewport && this.activeView === "list" &&
+        this.activeProjectId === listViewport.dataset.listScroll &&
+        this.host.authState === "authenticated" && !this.workspaceLoadError &&
+        this.projects.some(p => p.id === this.activeProjectId && canWriteProject(p)) &&
+        deferListRender(listViewport, "shell", () => {
+          if (this.host.isConnected) this.render();
+        })) return;
     const listScroll = listViewport && {
       project: listViewport.dataset.listScroll,
       left: listViewport.scrollLeft,
@@ -1276,6 +1285,12 @@ export class ShellWorkspaceRuntime {
         if (activeProject && !this.renderTimelineFn) {
           void this.ensureTimeline();
           content.appendChild(loadingEl(t));
+        } else if (activeProject && this.tasksLoadedFor !== activeProject.id) {
+          // An empty, interactive toolbar would be replaced as soon as the first
+          // task snapshot arrives, closing a palette or sort menu mid-action.
+          content.appendChild(loadingEl(t));
+        } else if (activeProject && this.taskLoadError) {
+          content.appendChild(alertBanner(this.taskLoadError)!);
         } else if (activeProject && this.renderTimelineFn) {
           content.appendChild(
             this.renderTimelineFn({
@@ -2968,6 +2983,7 @@ export class ShellWorkspaceRuntime {
   }
 
   private clearProjectViewTabs(): void {
+    this.tasksLoadedFor = null;
     this.viewTabs = [];
     this.viewTabsLoadedFor = null;
     this.viewTabsError = "";
@@ -3149,6 +3165,7 @@ export class ShellWorkspaceRuntime {
     this.activeProjectId = null;
     this.projects = [];
     this.workspaceSettings = null;
+    this.tasksLoadedFor = null;
     this.tasks = [];
     this.lastAppliedAsOfDate = "";
     this.visibleTaskIds = null;
@@ -3582,6 +3599,7 @@ export class ShellWorkspaceRuntime {
 
     const buffered = this.realtimeBridge.consumePendingEvents();
 
+    this.tasksLoadedFor = tasksRes ? projectId : null;
     if (!tasksRes) {
       // Never expose the previous view's filtered or stale rows on the next switch.
       this.tasks = [];

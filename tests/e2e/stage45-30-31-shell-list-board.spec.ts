@@ -272,21 +272,61 @@ test("PR 30 & PR 31 real-browser interactions: sidebar collapse/prefs, modals, C
   await expect(targetRow).toHaveAttribute("data-drop-edge", "before");
   await adminPage.mouse.move(x, targetRect.y + targetRect.height - 4);
   await expect(targetRow).toHaveAttribute("data-drop-edge", "after");
+  const reorderUrl = `**/tasks/${taskA1Id}/reorder`;
+  const firstDrop = adminPage.waitForResponse(reorderUrl);
   await adminPage.mouse.up();
   const alphaRows = adminPage.locator(`[data-task-row][data-task-section-id="${alphaSec.id}"]`);
   await expect(alphaRows.first()).toHaveAttribute("data-task-row", taskA2Id);
   await expect(adminPage.locator("[data-drop-edge]")).toHaveCount(0);
+  expect((await firstDrop).ok()).toBe(true);
   await adminPage.reload();
   await expect(alphaRows.first()).toHaveAttribute("data-task-row", taskA2Id);
   await adminPage.locator(`[data-list-row-actions="${taskA1Id}"]`).click();
+  const moveUp = adminPage.waitForResponse(reorderUrl);
   await adminPage.locator(`[data-list-move-up="${taskA1Id}"]`).click();
   await expect(alphaRows.first()).toHaveAttribute("data-task-row", taskA1Id);
+  expect((await moveUp).ok()).toBe(true);
 
-  // The empty section header is a valid target. Return the task to Alpha's first position.
+  // Finish the first save while the return drag is over Alpha. Both the
+  // native drag target and the confirmed version must survive the refresh.
   const betaHeader = adminPage.locator(`[data-section-header="${betaSec.id}"]`);
-  await grip.dragTo(betaHeader);
-  await expect(adminPage.locator(`[data-task-row="${taskA1Id}"]`)).toHaveAttribute("data-task-section-id", betaSec.id);
-  await grip.dragTo(targetRow, { targetPosition: { x: 16, y: 3 } });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await adminPage.route(reorderUrl, async route => {
+    await gate;
+    await route.continue();
+  }, { times: 1 });
+  const dragOver = async (target: typeof grip, edge: "before" | "after") => {
+    await grip.hover();
+    await adminPage.mouse.down();
+    const rect = (await target.boundingBox())!;
+    const y = rect.y + (edge === "before" ? 4 : rect.height / 2);
+    await adminPage.mouse.move(rect.x + 15, y, { steps: 8 });
+    await adminPage.mouse.move(rect.x + 16, y);
+    await expect(target).toHaveAttribute("data-drop-edge", edge);
+  };
+  try {
+    await dragOver(betaHeader, "after");
+    await adminPage.mouse.up();
+    await expect(adminPage.locator(`[data-task-row="${taskA1Id}"]`)).toHaveAttribute("data-task-section-id", betaSec.id);
+    await dragOver(targetRow, "before");
+    const firstSave = adminPage.waitForResponse(reorderUrl);
+    const refresh = adminPage.waitForResponse(r =>
+      r.request().method() === "GET" && r.url().includes(`/projects/${project.id}/tasks`));
+    release();
+    const saved = (await (await firstSave).json()).task;
+    await (await refresh).finished();
+    await expect(targetRow).toHaveAttribute("data-drop-edge", "before");
+    const secondSave = adminPage.waitForResponse(reorderUrl);
+    await adminPage.mouse.up();
+    await expect(alphaRows.first()).toHaveAttribute("data-task-row", taskA1Id);
+    const result = await secondSave;
+    expect(result.request().postDataJSON().expectedUpdatedAt).toBe(saved.updatedAt);
+    expect(result.status()).toBe(200);
+  } finally {
+    release();
+  }
+  await adminPage.reload();
   await expect(alphaRows.first()).toHaveAttribute("data-task-row", taskA1Id);
 
   const todoStatus = project.statuses.find((s) => s.category === "done") ?? project.statuses[0]!;
