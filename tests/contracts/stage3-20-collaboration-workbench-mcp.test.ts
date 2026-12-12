@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   createAttachmentGcUseCase,
   createRealtimeHub,
+  createRealtimeUseCases,
   createSystemIdGenerator,
   createWorkUseCases,
 } from "@prood/application";
@@ -856,6 +857,15 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect((memberUpdated.data as { eventType: string }).eventType).toBe(
       "inbox.updated",
     );
+    const archive = await api<MarkInboxReadResponse>(
+      h, member.jar, "POST", `/api/v1/workspaces/${ws1}/inbox/${unreadItem!.id}/archive`,
+    );
+    expect(archive.status).toBe(200);
+    await memberSse.waitForFrame((frame) => {
+      const event = frame.data as { eventType?: string; inboxItemId?: string };
+      return frame !== memberUpdated && event.eventType === "inbox.updated" &&
+        event.inboxItemId === unreadItem!.id;
+    }, "recipient receives archive update");
 
     // Ensure the outsider received no private inbox frames.
     await new Promise((resolve) => setTimeout(resolve, 300));
@@ -2145,7 +2155,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       const srcDb = createSqliteDatabase({ filePath: srcPath });
       await srcDb.migrate({ targetVersion: 17 });
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44], currentVersion: 44 });
+      expect(upgraded).toEqual({ appliedVersions: [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46], currentVersion: 46 });
       await seed(srcDb);
 
       const backup = await backupSqliteDatabase({
@@ -2184,7 +2194,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       });
       await srcDb.migrate({ targetVersion: 17 });
       const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44], currentVersion: 44 });
+      expect(upgraded).toEqual({ appliedVersions: [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46], currentVersion: 46 });
       await seed(srcDb);
 
       const pgTmpDir = mkdtempSync(join(tmpdir(), "prood-20-pg-bak-"));
@@ -2633,6 +2643,112 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(getParent.data.task.issueKey).not.toBe(getChild.data.task.issueKey);
   });
 
+  it("keeps inbox archiving independent from read state and limits updates and counts to visible items", async () => {
+    const h = await createHarness();
+    const admin = await signUpUser(h.app, "archive-owner@example.com", "Owner");
+    const viewer = await signUpUser(h.app, "archive-viewer@example.com", "Viewer");
+    await h.db.uow.run(async (repos) => {
+      await repos.users.setInstanceAdmin(admin.userId, true, h.clock.now().toISOString());
+    });
+    const ws = await createWorkspace(h, admin.jar, "Inbox");
+    const other = await createWorkspace(h, admin.jar, "Other");
+    await addWorkspaceMember(h, ws, viewer.userId, "viewer");
+    await addWorkspaceMember(h, other, viewer.userId, "viewer");
+    const projectId = await createProject(h, admin.jar, ws, "Inbox project");
+    const task = (await api<TaskResponse>(
+      h, admin.jar, "POST", `/api/v1/projects/${projectId}/tasks`, { title: "Inbox task" },
+    )).data.task;
+    const idGen = createSystemIdGenerator();
+    const first = idGen.next("ibx");
+    const second = idGen.next("ibx");
+    await h.db.uow.run(async (repos) => {
+      for (const id of [first, second]) {
+        await repos.inboxItems.create({
+          id, workspaceId: task.workspaceId, recipientUserId: viewer.userId, kind: "mention",
+          actorUserId: admin.userId, projectId: task.projectId, taskId: task.id,
+          commentId: null, approvalId: null, title: "Mention", bodyPreview: "Private inbox",
+          createdAt: h.clock.now().toISOString(),
+        });
+      }
+    });
+    const base = `/api/v1/workspaces/${ws}/inbox`;
+    const list = async (query = "") => (await api<InboxListResponse>(h, viewer.jar, "GET", base + query)).data;
+    const update = (action: string) => api<MarkInboxReadResponse>(
+      h, viewer.jar, "POST", `${base}/${first}/${action}`,
+    );
+    const homeCount = async () => (await api<HomeSummaryResponse>(
+      h, viewer.jar, "GET", `/api/v1/workspaces/${ws}/home`,
+    )).data.unreadInboxCount;
+    const detail = () => api<InboxItemResponse>(h, viewer.jar, "GET", `${base}/${first}`);
+
+    expect((await list()).unreadCount).toBe(2);
+    expect((await api(h, viewer.jar, "GET", base + "?archived=invalid")).status).toBe(400);
+    expect((await api(h, admin.jar, "POST", `${base}/${first}/archive`)).status).toBe(404);
+    expect((await api(h, viewer.jar, "POST", `/api/v1/workspaces/${other}/inbox/${first}/archive`)).status).toBe(404);
+    const [one, two] = await Promise.all([update("archive"), update("archive")]);
+    expect(one.data.item.archivedAt).toBeTruthy();
+    expect(one.data).toEqual(two.data);
+    expect(one.data.unreadCount).toBe(1);
+    expect(await homeCount()).toBe(1);
+    expect((await list("?archived=false")).items.map(i => i.id)).toEqual([second]);
+    const archived = await list("?archived=true");
+    expect(archived.items).toEqual([one.data.item]);
+    expect(archived.unreadCount).toBe(1);
+    expect(await h.db.kysely.selectFrom("outbox_events").select("event_id")
+      .where("action", "=", "inbox.archive").where("target_id", "=", first).execute()).toHaveLength(1);
+
+    const all = await api<MarkAllInboxReadResponse>(h, viewer.jar, "POST", base + "/read-all");
+    expect(all.data).toMatchObject({ updatedCount: 1, unreadCount: 0 });
+    expect((await detail()).data.item.readAt).toBeNull();
+    expect((await list("?archived=true")).unreadCount).toBe(0);
+    expect(await homeCount()).toBe(0);
+    expect((await update("unarchive")).data.unreadCount).toBe(1);
+    expect((await update("read")).data.unreadCount).toBe(0);
+    expect((await update("unread")).data.unreadCount).toBe(1);
+    expect((await update("unread")).data.item.readAt).toBeNull();
+    await Promise.all([update("archive"), update("read")]);
+    const archivedRead = (await detail()).data.item;
+    expect(archivedRead.readAt).toBeTruthy();
+    expect(archivedRead.archivedAt).toBeTruthy();
+    expect((await update("unread")).data.unreadCount).toBe(0);
+    await h.db.uow.run(async repos => {
+      expect(await repos.inboxItems.countUnread(task.workspaceId, viewer.userId)).toBe(0);
+      expect(await repos.inboxItems.markAllRead({
+        workspaceId: task.workspaceId, recipientUserId: viewer.userId, readAt: h.clock.now().toISOString(),
+      })).toBe(0);
+    });
+
+    await api(h, admin.jar, "PATCH", `/api/v1/projects/${projectId}`, { visibility: "private" });
+    expect((await list("?archived=true")).items).toEqual([]);
+    expect((await detail()).status).toBe(404);
+    for (const action of ["read", "unread", "archive", "unarchive"]) {
+      expect((await update(action)).status).toBe(404);
+    }
+    await api(h, admin.jar, "PATCH", `/api/v1/projects/${projectId}`, { visibility: "workspace" });
+    expect((await update("unarchive")).data).toMatchObject({
+      item: { archivedAt: null, readAt: null }, unreadCount: 1,
+    });
+
+    // A recipient resuming an SSE stream cannot replay inbox metadata about
+    // a task moved to a private project after their last cursor.
+    const realtime = createRealtimeUseCases({ uow: h.db.uow, clock: h.clock, idGenerator: idGen });
+    const actor: AuditActorContext = { userId: viewer.userId, actorType: "user", channel: "web" };
+    const sub = await realtime.openSubscription(actor, task.workspaceId);
+    if (!sub.ok) throw new Error("Failed to open viewer subscription");
+    expect((await update("archive")).status).toBe(200);
+    const privateProject = await createProject(h, admin.jar, ws, "Private project", "private");
+    const moved = await api<TaskResponse>(h, admin.jar, "POST", `/api/v1/tasks/${task.id}/move`, {
+      projectId: privateProject, expectedVersion: task.version,
+    });
+    expect(moved.status).toBe(200);
+    const replay = await realtime.pollSubscription(actor, task.workspaceId, sub.parsedCursor);
+    if (replay.status !== "ok") throw new Error("Failed to replay viewer subscription");
+    expect(replay.items.filter(e =>
+      e.type === "change" && e.eventType === "inbox.updated" &&
+      (e.inboxItemId === first || e.inboxItemId === second || e.taskId === task.id),
+    )).toEqual([]);
+  });
+
   it("paginates inbox beyond 500 notifications so older unread items and totals remain accurate", async () => {
     const h = await createHarness();
     const admin = await signUpUser(h.app, "ibx-501-admin@example.com", "Inbox Scale Admin");
@@ -2688,10 +2804,11 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
           bodyPreview: "Already read",
           createdAt: ts,
         });
-        await repos.inboxItems.markRead({
+        await repos.inboxItems.updateState({
           id: item.id,
+          workspaceId: item.workspaceId,
           recipientUserId: alice.userId,
-          readAt: ts,
+          change: { readAt: ts },
         });
       }
     });

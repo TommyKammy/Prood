@@ -29,6 +29,7 @@ import {
   PROJECT_HEALTH_STATUSES,
   RECURRENCE_END_MODES,
   RECURRENCE_FREQUENCIES,
+  TASK_DUE_FILTERS,
   type AuditActorContext,
   type ProjectId,
   type ProjectTemplateId,
@@ -618,9 +619,7 @@ const PROJECT_VIEW_TAB_FILTER_SCHEMA = z
     section: z.array(z.string().min(1)).optional(),
     assignee: z.array(z.string().min(1)).optional(),
     createdBy: z.array(z.string().min(1)).optional(),
-    dueBucket: z
-      .array(z.enum(["overdue", "today", "next_7_days", "later", "none"]))
-      .optional(),
+    dueBucket: z.array(z.enum(TASK_DUE_FILTERS)).optional(),
     taskKind: z.array(z.enum(["task", "milestone"])).optional(),
     completion: z.enum(["all", "incomplete", "completed"]).optional(),
     includeSubtasks: z.boolean().optional(),

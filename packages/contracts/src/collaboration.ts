@@ -162,6 +162,7 @@ export interface InboxItemDto {
   title: string;
   bodyPreview: string;
   readAt: string | null;
+  archivedAt?: string | null;
   createdAt: string;
 }
 
@@ -169,6 +170,7 @@ export interface InboxListResponse {
   contractVersion: typeof CONTRACT_VERSION;
   workspaceId: WorkspaceId;
   items: InboxItemDto[];
+  /** Unread, non-archived items the recipient can currently access. */
   unreadCount: number;
 }
 
@@ -190,12 +192,27 @@ export interface MarkAllInboxReadResponse {
   unreadCount: number;
 }
 
+export type PersonalTaskPriority = "high" | "medium" | "low";
+
+export interface SetPersonalTaskPriorityRequest {
+  priority: PersonalTaskPriority | null;
+  expectedPriority: PersonalTaskPriority | null;
+}
+
+export interface PersonalTaskPriorityResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  taskId: TaskPublicId;
+  priority: PersonalTaskPriority | null;
+}
+
 export interface MyTasksResponse {
   contractVersion: typeof CONTRACT_VERSION;
   workspaceId: WorkspaceId;
   timezone: string;
   asOfDate: string;
   tasks: TaskDto[];
+  /** Only the requesting assignee's preferences. Never part of a shared TaskDto. */
+  priorities?: Record<string, PersonalTaskPriority>;
 }
 
 /**

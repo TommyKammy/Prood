@@ -398,9 +398,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44], currentVersion: 44 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46], currentVersion: 46 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 44 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 46 });
 
       const outPath = join(dir, "bak.prood-backup");
       const key = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
@@ -411,7 +411,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         encryptionKey: key,
         nextEpoch: idGen.next("epc"),
       });
-      expect(backup.schemaVersion).toBe(44);
+      expect(backup.schemaVersion).toBe(46);
       await db.close();
 
       const restoredPath = join(dir, "restored.sqlite");
@@ -420,7 +420,7 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
         targetPath: restoredPath,
         decryptionKey: key,
       });
-      expect(restored.schemaVersion).toBe(44);
+      expect(restored.schemaVersion).toBe(46);
     } else {
       const url = process.env.DATABASE_URL!;
       const schema = `prood_v41_up_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -430,9 +430,9 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
       const pre = await db.migrate({ targetVersion: 40 });
       expect(pre.currentVersion).toBe(40);
       const upgraded = await db.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44], currentVersion: 44 });
+      expect(upgraded).toEqual({ appliedVersions: [41, 42, 43, 44, 45, 46], currentVersion: 46 });
       const rerun = await db.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 44 });
+      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 46 });
       await db.close();
     }
   });

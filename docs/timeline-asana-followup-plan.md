@@ -1,6 +1,12 @@
 # タイムラインの再比較と次期改善計画 TL-5〜TL-10
 
-2026-12-12 ｜ [TL-1〜TL-4 の実装記録](timeline-asana-gap-plan.md)に続く Chrome 実機比較 ｜ TL-5〜TL-9 実装済み、TL-10 は計画段階
+2026-12-13 更新 ｜ [TL-1〜TL-4 の実装記録](timeline-asana-gap-plan.md)に続く Chrome 実機比較 ｜ TL-5〜TL-10 実装済み
+
+## TL-10 の実装（UX-15）
+
+- **週の境界**　[期限フィルター](../packages/domain/src/task-filter.ts)の「今週」はワークスペースの基準日を含む日曜〜土曜、「来週」は次の日曜〜土曜。今週は昨日以前の期限も含む。「7 日以内」は従来どおり明日から7日後まで。
+- **組み合わせ**　URL と保存タブは `dueBucket` に `this_week` と `next_week` を指定できる。期限条件を複数指定すると、そのいずれかに該当するタスクを一度ずつ返す。たとえば `dueBucket=this_week,none&completion=incomplete` は今週期限または期限なしの未完了タスクを返す。ダッシュボードとポートフォリオは従来の5区分で集計する。
+- **再表示**　通常のリンクと保存タブでは、開いた時点のワークスペースの日付で週を計算する。URL に `asOfDate` があればその日付を使う。[一覧 API](../packages/persistence/common/src/task-filter.ts) は該当する全件を返す。[DB 契約テスト](../tests/contracts/stage2-15a-task-filters.test.ts)で日曜への切り替わり、年越し、東京と UTC の時差、101件目以降の一致を、[Chrome テスト](../tests/e2e/phase3-due-filters.spec.ts)でリスト・タイムライン・保存タブ間の復元を検証する。
 
 ## TL-9 の実装と確認結果
 

@@ -1696,7 +1696,7 @@ test("Compact list filters reveal individual conditions, cancel drafts and reset
     const top = (await rows.first().boundingBox())!.y;
     await toggle.click();
     await expect(panel.locator("select")).toHaveCount(0);
-    await expect(panel.locator("[data-quick-filter]")).toHaveCount(4);
+    await expect(panel.locator("[data-quick-filter]")).toHaveCount(7);
     await expect(apply).toBeHidden();
     await add.click();
     await expect(panel.locator("[data-filter-choice]")).toHaveCount(8);

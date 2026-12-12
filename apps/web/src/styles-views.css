@@ -6,6 +6,11 @@
 @import "@prood/feature-dashboard/browser/styles.css";
 @import "./styles-sidebar-footer.css";
 @import "./project-dialog.css";
+@import "./styles-home.css";
+@import "./styles-my-tasks.css";
+@import "./styles-inbox.css";
+@import "./styles-project-header.css";
+@import "./styles-sidebar-actions.css";
 
 .prood-btn-compact {
   padding: 0.25rem 0.55rem;
@@ -79,6 +84,7 @@
   .prood-workspace-layout,
   .prood-workspace-layout[data-sidebar-collapsed="true"] {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
   }
 
   .prood-content-pane {
@@ -641,7 +647,8 @@
   padding-block: 0.25rem;
 }
 
-.prood-sidebar-collapsed-rail .prood-sidebar-nav-btn {
+.prood-sidebar-collapsed-rail > .prood-sidebar-nav-btn,
+.prood-sidebar-collapsed-rail .prood-sidebar-nav > .prood-sidebar-nav-btn {
   position: relative;
   width: 2rem;
   height: 2rem;
@@ -4152,103 +4159,10 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
   border-bottom: 1px solid var(--prood-border);
 }
 
-.prood-home-kpis {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
-  gap: 0.85rem;
-}
-
-.prood-home-kpi {
-  container-type: inline-size;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 0.35rem;
-  min-height: 96px;
-  padding: 0.85rem 0.95rem;
-  border: 1px solid var(--prood-border);
-  border-radius: var(--prood-radius-lg);
-  background: var(--prood-surface);
-  color: var(--prood-fg);
-  text-align: start;
-  font: inherit;
-  transition: border-color var(--prood-dur) var(--prood-ease-out),
-    background-color var(--prood-dur) var(--prood-ease-out);
-}
-
-.prood-home-kpi--interactive {
-  cursor: pointer;
-}
-
-.prood-home-kpi:hover {
-  border-color: var(--prood-border-hover);
-}
-
-.prood-home-kpi--interactive:hover {
-  background: var(--prood-surface-subtle);
-}
-
-.prood-home-kpi--interactive:active {
-  transform: translateY(0.5px);
-}
-
-.prood-home-kpi-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.4rem;
-}
-
-.prood-home-kpi-label {
-  font-size: 0.78rem;
-  font-weight: 500;
-  color: var(--prood-muted);
-}
-
-.prood-home-kpi-arrow {
-  color: var(--prood-muted);
-  font-size: 0.82rem;
-  line-height: 1;
-}
-
-.prood-home-kpi--interactive:hover .prood-home-kpi-arrow {
-  color: var(--prood-fg);
-}
-
-.prood-home-kpi-value {
-  font-size: 1.625rem;
-  font-weight: 600;
-  letter-spacing: -0.025em;
-  line-height: 1.15;
-  font-variant-numeric: tabular-nums;
-  color: var(--prood-fg);
-}
-
-.prood-home-kpi-value.is-danger {
-  color: var(--prood-danger);
-}
-
-.prood-home-kpi-value.is-warning {
-  color: var(--prood-warning);
-}
-
-.prood-home-kpi-caption {
-  font-size: 0.75rem;
-  color: var(--prood-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .prood-workbench-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   gap: 0.9rem;
-}
-
-.prood-workbench-grid--home {
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  align-items: start;
 }
 
 .prood-workbench-section {
@@ -4280,50 +4194,6 @@ section:has([data-task-pane-subtasks]):not(:has([data-task-pane-subtask])) > h2 
   padding: 0.65rem 0.9rem;
   margin: 0;
   font-size: 0.8rem;
-}
-
-.prood-project-health-track {
-  display: block;
-  inline-size: 56px;
-  block-size: 4px;
-  border-radius: 999px;
-  background: var(--prood-surface-subtle);
-  overflow: hidden;
-  flex-shrink: 0;
-}
-
-.prood-project-health-fill {
-  display: block;
-  block-size: 100%;
-  border-radius: inherit;
-  inline-size: 25%;
-  background: var(--prood-border-hover);
-}
-
-.prood-project-health-fill[data-project-status="on_track"],
-.prood-project-health-fill[data-project-status="complete"] {
-  inline-size: 100%;
-  background: var(--prood-success);
-}
-
-.prood-project-health-fill[data-project-status="at_risk"] {
-  inline-size: 65%;
-  background: var(--prood-warning);
-}
-
-.prood-project-health-fill[data-project-status="on_hold"] {
-  inline-size: 45%;
-  background: var(--prood-warning);
-}
-
-.prood-project-health-fill[data-project-status="off_track"] {
-  inline-size: 30%;
-  background: var(--prood-danger);
-}
-
-.prood-project-health-fill[data-project-status="dropped"] {
-  inline-size: 100%;
-  background: var(--prood-muted);
 }
 
 .prood-section-count {

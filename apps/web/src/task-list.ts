@@ -247,7 +247,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     return resultPromise;
   };
 
-  const titleRow = el(
+  const titleRow = opts.projectHeader ?? el(
     "div",
     { cls: "prood-view-title-row" },
     project.icon

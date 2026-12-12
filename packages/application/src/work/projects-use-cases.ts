@@ -5,6 +5,8 @@ import {
   type DeleteProjectResponse,
   type ProjectLifecycleRequest,
   type ProjectListResponse,
+  type MoveSidebarProjectRequest,
+  type SidebarProjectOrderResponse,
   type ProjectResponse,
   type ProjectViewTabFilterDto,
   type UpdateProjectRequest,
@@ -41,6 +43,7 @@ import type {
   ProjectRecord,
   ProjectStatusRecord,
   TaskRecord,
+  TransactionRepositories,
 } from "../persistence.js";
 import { resolveActorProjectRole } from "../work-helpers.js";
 import {
@@ -51,6 +54,8 @@ import {
   type WorkRuntime,
   type WorkUseCaseResult,
 } from "./shared.js";
+
+const SIDEBAR_MOVE_KEYS = new Set(["projectId", "targetId", "placement", "scope"]);
 
 const CREATE_PROJECT_KEYS = new Set([
   "name",
@@ -233,6 +238,44 @@ export function createProjectUseCases(runtime: WorkRuntime) {
     buildVisibleProjectDtosInTx,
     checkAuditBackpressure,
   } = runtime;
+
+  async function listVisibleProjects(
+    repos: TransactionRepositories,
+    actor: AuditActorContext,
+    workspaceId: WorkspaceId,
+    options?: { includeArchived?: boolean; includeDeleted?: boolean },
+  ) {
+    const allProjects = await repos.projects.listByWorkspace(workspaceId, {
+      includeArchived: options?.includeArchived === true,
+      includeDeleted: options?.includeDeleted === true,
+    });
+    const visibleProjects: Array<{ project: ProjectRecord; role: ProjectRole }> = [];
+    for (const project of allProjects) {
+      const role = await resolveActorProjectRole(repos, actor.userId, project);
+      const legacyVisible =
+        canReadProject(role) &&
+        role !== null &&
+        (project.deletedAt === null || canManageProject(role));
+      const evalAllowed =
+        project.deletedAt === null
+          ? (
+              await evaluateProjectAuthz(repos, actor, project, {
+                resourceType: "project",
+                resourceId: project.id,
+                resourceVersion: project.version,
+                action: "list",
+                legacyAllowed: canReadProject(role) && role !== null,
+                entryPoint: "list",
+              })
+            ).allowed && legacyVisible
+          : legacyVisible;
+      if (!evalAllowed || role === null) {
+        continue;
+      }
+      visibleProjects.push({ project, role });
+    }
+    return visibleProjects;
+  }
 
   return {
     async recordEntryAuthFailure(input: {
@@ -464,44 +507,88 @@ export function createProjectUseCases(runtime: WorkRuntime) {
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
-        const allProjects = await repos.projects.listByWorkspace(workspaceId, {
-          includeArchived: options?.includeArchived === true,
-          includeDeleted: options?.includeDeleted === true,
-        });
-        const visibleProjects: Array<{ project: ProjectRecord; role: ProjectRole }> = [];
-        for (const project of allProjects) {
-          const role = await resolveActorProjectRole(repos, actor.userId, project);
-          const legacyVisible =
-            canReadProject(role) &&
-            role !== null &&
-            (project.deletedAt === null || canManageProject(role));
-          const evalAllowed =
-            project.deletedAt === null
-              ? (
-                  await evaluateProjectAuthz(repos, actor, project, {
-                    resourceType: "project",
-                    resourceId: project.id,
-                    resourceVersion: project.version,
-                    action: "list",
-                    legacyAllowed: canReadProject(role) && role !== null,
-                    entryPoint: "list",
-                  })
-                ).allowed && legacyVisible
-              : legacyVisible;
-          if (!evalAllowed || role === null) {
-            continue;
-          }
-          visibleProjects.push({ project, role });
-        }
-
+        const visibleProjects = await listVisibleProjects(repos, actor, workspaceId, options);
         const visible = await buildVisibleProjectDtosInTx(repos, visibleProjects);
+        const stored = !options?.includeArchived && !options?.includeDeleted
+          ? await repos.projects.listSidebarOrder(workspaceId, wsMembership.userId)
+          : [];
+        const ids = new Set(visible.map(p => p.id));
         return {
           ok: true,
           data: {
             contractVersion: CONTRACT_VERSION,
             projects: visible,
+            ...(stored.length
+              ? { sidebarProjectIds: [...new Set([...stored, ...ids])].filter(id => ids.has(id)) }
+              : {}),
           },
         };
+      });
+    },
+
+    async moveSidebarProject(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      input: MoveSidebarProjectRequest,
+    ): Promise<WorkUseCaseResult<SidebarProjectOrderResponse>> {
+      const userId = actor.userId;
+      if (!userId || !isValidEntityId("wks", workspaceId)) {
+        return fail(403, "FORBIDDEN", "error.forbidden");
+      }
+      if (
+        !isPlainObject(input) ||
+        Object.keys(input).some(k => !SIDEBAR_MOVE_KEYS.has(k)) ||
+        typeof input.projectId !== "string" || !isValidEntityId("prj", input.projectId) ||
+        typeof input.targetId !== "string" || !isValidEntityId("prj", input.targetId) ||
+        input.projectId === input.targetId ||
+        (input.placement !== "before" && input.placement !== "after") ||
+        (input.scope !== undefined && input.scope !== "projects" && input.scope !== "favorites")
+      ) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+
+      return trackedUow.run(async (repos) => {
+        // Lock the member before reading either order. A concurrent tab moves
+        // relative to the latest order, never overwriting it with a stale array.
+        const member = await repos.memberships.findByWorkspaceAndUser(workspaceId, userId, true);
+        if (!member) return fail(403, "FORBIDDEN", "error.forbidden");
+        const projects = await listVisibleProjects(repos, actor, workspaceId);
+        const visible = new Set(projects.map(({ project }) => project.id));
+        const favorites = input.scope === "favorites"
+          ? await repos.userFavorites.listByUserAndWorkspace(userId, workspaceId)
+          : null;
+        const order = favorites
+          ? favorites.filter(row => row.targetType === "project").map(row => row.targetId as ProjectId)
+          : [...new Set([...await repos.projects.listSidebarOrder(workspaceId, userId), ...visible])];
+        const projectIds = order.filter(id => visible.has(id));
+        const index = projectIds.indexOf(input.projectId);
+        if (index < 0 || !projectIds.includes(input.targetId)) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        projectIds.splice(index, 1);
+        const offset = input.placement === "before" ? 0 : 1;
+        projectIds.splice(projectIds.indexOf(input.targetId) + offset, 0, input.projectId);
+
+        // Keep hidden or archived slots for future restoration without
+        // exposing them to the client. Task favorites remain in their slots.
+        let next = 0;
+        const reordered = order.map(id => visible.has(id) ? projectIds[next++]! : id);
+        if (favorites) {
+          // Older concurrent inserts could allocate the same position. Resolve
+          // ties in the existing display order so the move survives a reload.
+          const positions = new Map<ProjectId | TaskPublicId, number>();
+          let projectIndex = 0;
+          let position = -1;
+          for (const row of favorites) {
+            const id = row.targetType === "project" ? reordered[projectIndex++]! : row.targetId;
+            position = Math.max(position + 1, row.position);
+            if (id !== row.targetId || position !== row.position) positions.set(id, position);
+          }
+          await repos.userFavorites.setPositions(workspaceId, userId, positions);
+        } else {
+          await repos.projects.saveSidebarOrder(workspaceId, userId, reordered);
+        }
+        return { ok: true, data: { contractVersion: CONTRACT_VERSION, projectIds } };
       });
     },
 

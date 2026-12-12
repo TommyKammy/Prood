@@ -1209,22 +1209,6 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
             ) {
               continue;
             }
-            let authorizedProjectId: ProjectId | null = null;
-            if (ev.projectId !== null) {
-              const access = await getProjectAccess(ev.projectId);
-              if (!access.readable || !access.project) {
-                continue;
-              }
-              if (
-                requestedProjectId &&
-                access.project.id !== requestedProjectId
-              ) {
-                continue;
-              }
-              authorizedProjectId = access.project.id;
-            } else if (requestedProjectId) {
-              continue;
-            }
             const inboxItemId =
               ev.targetId && isValidEntityId("ibx", ev.targetId)
                 ? (ev.targetId as InboxItemId)
@@ -1234,6 +1218,23 @@ export function createRealtimeUseCases(deps: RealtimeUseCaseDeps) {
               isValidEntityId("tsk", ev.payload.taskId)
                 ? (ev.payload.taskId as TaskPublicId)
                 : undefined;
+            // A replayed notification may refer to a task that has since
+            // moved to a private project or been deleted.
+            let authorizedProjectId = ev.projectId;
+            if (taskId) {
+              const task = await repos.tasks.findById(taskId);
+              if (!task || task.workspaceId !== workspaceId) continue;
+              const effective = await resolveTaskEffectiveProject(repos, task);
+              if (!effective || effective.project.workspaceId !== workspaceId) continue;
+              const access = await getProjectAccess(effective.project.id);
+              if (!access.readable || !(await canReadTaskInProject(effective.project, task, access.readable))) {
+                continue;
+              }
+              authorizedProjectId = effective.project.id;
+            } else if (ev.projectId !== null && !(await getProjectAccess(ev.projectId)).readable) {
+              continue;
+            }
+            if (requestedProjectId && authorizedProjectId !== requestedProjectId) continue;
             const commentId =
               typeof ev.payload.commentId === "string" &&
               isValidEntityId("cmt", ev.payload.commentId)

@@ -33,6 +33,7 @@ import {
 import { milestoneBadge, renderTaskProgressBar } from "./task-list/state.js";
 
 export interface BoardViewOptions {
+  projectHeader?: HTMLElement | null;
   project: ProjectDto;
   tasks: TaskDto[];
   i18n: I18nInstance;
@@ -1300,7 +1301,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
       el(
         "div",
         { cls: "prood-view-header" },
-        el("h1", { cls: "prood-view-title", text: project.name }),
+        opts.projectHeader ?? el("h1", { cls: "prood-view-title", text: project.name }),
       ),
       el("p", {
         cls: "prood-auth-feedback",
@@ -1442,7 +1443,7 @@ export function renderBoardView(opts: BoardViewOptions): HTMLElement {
     el(
       "div",
       { cls: "prood-view-header" },
-      el("h1", { cls: "prood-view-title", text: project.name }),
+      opts.projectHeader ?? el("h1", { cls: "prood-view-title", text: project.name }),
       el("p", {
         cls: "prood-count",
         attrs: { "data-task-count": String(boardTasks.length) },

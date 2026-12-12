@@ -5,7 +5,7 @@ import type {
   ProjectViewTabId,
   SupportedUiLocale,
   TaskCompletionFilter,
-  TaskDueBucket,
+  TaskDueFilter,
   TaskKind,
   UiTheme,
   UserId,
@@ -42,7 +42,7 @@ export interface ProjectViewTabFilterDto {
   section?: string[];
   assignee?: string[];
   createdBy?: string[];
-  dueBucket?: TaskDueBucket[];
+  dueBucket?: TaskDueFilter[];
   taskKind?: TaskKind[];
   completion?: TaskCompletionFilter;
   includeSubtasks?: boolean;

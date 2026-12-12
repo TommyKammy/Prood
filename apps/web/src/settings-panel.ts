@@ -9,7 +9,6 @@ import {
   MAX_PROJECT_DESCRIPTION_LENGTH,
   MAX_PROJECT_NAME_LENGTH,
   MAX_TEMPLATE_NAME_LENGTH,
-  PROJECT_COLORS,
   PROJECT_HEALTH_STATUSES,
   type ProjectColor,
   type ProjectHealthStatus,
@@ -27,6 +26,7 @@ import { renderCustomFieldsSettingsSection } from "./custom-fields-settings-sect
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
 import { createNavIcon, type NavIconName } from "./nav-icons.js";
+import { projectColorPicker } from "./project-color-picker.js";
 import { renderProfileOooSection } from "./profile-ooo-section.js";
 import { canWriteProject } from "./project-permissions.js";
 
@@ -672,32 +672,9 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
           }),
       },
     });
-    const palette = el(
-      "fieldset",
-      { cls: "prood-settings-palette" },
-      el("legend", { cls: "prood-label", text: t("settings.projectColorLabel") }),
-      el(
-        "div",
-        { cls: "prood-avatar-swatch-list" },
-        ...(["", ...PROJECT_COLORS] as const).map((color) => {
-          const label = t(color ? `project.color.${color}` : "project.color.none");
-          return el("input", {
-            type: "radio",
-            cls: "prood-project-color-dot",
-            val: color,
-            checked: draft.color === color,
-            disabled: !generalEditable,
-            attrs: {
-              name: "project-color",
-              "data-proj-edit-color": color,
-              "data-project-color": color,
-              "aria-label": label,
-              title: label,
-            },
-            on: { change: () => opts.onProjectGeneralDraftChange?.({ color }) },
-          });
-        }),
-      ),
+    const palette = projectColorPicker(
+      t, draft.color, !generalEditable,
+      color => opts.onProjectGeneralDraftChange?.({ color }),
     );
 
     const iconInput = el("input", {

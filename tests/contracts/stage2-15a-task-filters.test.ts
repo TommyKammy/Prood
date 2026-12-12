@@ -163,9 +163,12 @@ interface TestServer {
   ): Promise<{ status: number; data: T }>;
 }
 
-async function startTestServer(db: KyselyBackedDatabaseClient): Promise<TestServer> {
+async function startTestServer(
+  db: KyselyBackedDatabaseClient,
+  now: () => Date = () => new Date(FIXED_NOW.getTime()),
+): Promise<TestServer> {
   const idGenerator = createSystemIdGenerator();
-  const clock = { now: () => new Date(FIXED_NOW.getTime()) };
+  const clock = { now };
   const httpServer: HttpServer = createServer();
   await new Promise<void>((resolveListen) => {
     httpServer.listen(0, "127.0.0.1", resolveListen);
@@ -865,6 +868,62 @@ function expectFilterMeta(
 }
 
 describe(`stage2 15a task filters (${targetDb})`, () => {
+  it("resolves the same week URL again at Sunday midnight in each workspace", async () => {
+    const db = (await createIsolatedDb()).openClient();
+    await db.migrate();
+    await enableExampleDomainSignups(db);
+    let instant = "2026-12-26T14:59:00Z";
+    const server = await startTestServer(db, () => new Date(instant));
+    const { admin, main, ws2Project } = await seedScenario(db, server, "week");
+    const dates = ["2026-12-26", "2026-12-27", "2027-01-02", "2027-01-03"];
+    await db.uow.run(async (repos) => {
+      for (const project of [main, ws2Project]) {
+        // The list returns all matches. Include hits beyond the first 100 rows.
+        const dueDates = project === main
+          ? [...Array<string>(100).fill("2026-12-31"), ...dates]
+          : dates;
+        for (const [index, dueOn] of dueDates.entries()) {
+          await repos.tasks.create({
+            id: server.ids.next("tsk"),
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            parentTaskId: null,
+            statusId: null,
+            title: dueOn,
+            description: "",
+            assigneeId: null,
+            createdBy: admin.userId,
+            dueOn,
+            position: 0,
+            sortOrder: "b" + String(index).padStart(3, "0"),
+            createdAt: instant,
+          });
+        }
+      }
+    });
+    const list = async (project: ProjectSeed, dueBucket: string) => {
+      const response = await server.getJson<TaskListResponse>(
+        buildSeedPath(`/api/v1/projects/${project.id}/tasks`, { dueBucket }),
+        admin,
+      );
+      expect(response.status).toBe(200);
+      return response.data.tasks.map(task => task.dueOn);
+    };
+    expect(await list(main, "this_week")).toEqual(["2026-12-26"]);
+    const next = await list(main, "next_week");
+    expect(next).toHaveLength(102);
+    expect(next.slice(-2)).toEqual(["2026-12-27", "2027-01-02"]);
+
+    instant = "2026-12-26T15:00:00Z"; // Sunday in Tokyo, still Saturday in UTC.
+    expect(await list(main, "this_week")).toEqual(next);
+    expect(await list(main, "next_week")).toEqual(["2027-01-03"]);
+    expect(await list(ws2Project, "this_week")).toEqual(["2026-12-26"]);
+    expect(await list(ws2Project, "next_week")).toEqual(["2026-12-27", "2027-01-02"]);
+    expect(await list(ws2Project, "next_week,none,next_7_days")).toEqual([
+      null, "2026-12-27", "2027-01-02",
+    ]);
+  });
+
   it("resolves workspace-timezone date boundaries, honors explicit asOfDate, and partitions all five due buckets", async () => {
     const ctx = await createIsolatedDb();
     const db = ctx.openClient();

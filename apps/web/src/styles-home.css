@@ -1,0 +1,135 @@
+/* Home adapts to the space left by the sidebar and task details. */
+.prood-workbench[data-workbench-view="home"] {
+  container: home / inline-size;
+}
+
+[data-workbench-view="home"] .prood-workbench-head {
+  justify-content: flex-start;
+  border-bottom: none;
+  padding-block-end: 0;
+}
+
+[data-workbench-view="home"] [data-workbench-refresh] {
+  margin-inline-start: auto;
+}
+
+.prood-home-date,
+.prood-home-project-name {
+  color: var(--prood-muted);
+  font-size: 0.78rem;
+}
+
+.prood-home-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  overflow: clip;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-lg);
+  background: var(--prood-border-subtle);
+}
+
+.prood-home-kpi {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.35rem;
+  border: 0;
+  padding: 0.8rem 1rem;
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  text-align: start;
+  font: inherit;
+}
+
+.prood-home-kpi--interactive {
+  cursor: pointer;
+}
+
+.prood-home-kpi--interactive:is(:hover, :focus-visible) {
+  background: var(--prood-surface-hover);
+}
+
+.prood-home-kpi-label {
+  color: var(--prood-muted);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.prood-home-kpi-value {
+  font-size: 1.5rem;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.prood-home-kpi-value.is-danger { color: var(--prood-danger); }
+
+.prood-home-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(18rem, 1fr);
+  gap: 1.75rem;
+}
+
+.prood-home-column {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.prood-home-column:only-child { grid-column: 1 / -1; }
+
+.prood-home-column .prood-workbench-section {
+  border: none;
+  border-radius: 0;
+}
+
+.prood-home-column .prood-workbench-section-head {
+  justify-content: flex-start;
+  padding: 0.5rem 0.35rem 0.6rem;
+}
+
+.prood-home-column :is(.prood-workbench-task, .prood-workbench-approval) {
+  padding-inline: 0.35rem;
+}
+
+.prood-home-column .prood-workbench-approval { overflow-wrap: anywhere; }
+
+.prood-home-column .prood-project-color-dot {
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 0.2rem;
+}
+
+.prood-home-project-name {
+  max-width: 34%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-workbench-view="home"] button:focus-visible {
+  outline: 2px solid var(--prood-focus);
+  outline-offset: -2px;
+}
+
+@container home (max-width: 48rem) {
+  .prood-home-content { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
+}
+
+@container home (max-width: 39rem) {
+  .prood-home-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .prood-home-kpi { padding: 0.6rem 0.7rem; }
+  .prood-home-date { display: none; }
+  .prood-home-column .prood-workbench-task:not(.prood-workbench-project-row) .prood-workbench-task-title {
+    flex-basis: 68%;
+  }
+  .prood-home-project-name { max-width: 52%; }
+}
+
+@container home (max-width: 21rem) {
+  [data-workbench-view="home"] .prood-workbench-head { gap: 0.35rem; }
+  .prood-home-column .prood-workbench-project-row .prood-badge { display: none; }
+}

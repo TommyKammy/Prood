@@ -1,6 +1,7 @@
 import type {
   CustomFieldDefinitionDto,
   MeResponse,
+  MoveSidebarProjectRequest,
   ProjectDevSettingsResponse,
   ProjectDto,
   ProjectSectionDto,
@@ -59,6 +60,7 @@ import {
   listProjects,
   listTaskTemplates,
   listUserFavorites,
+  moveSidebarProject,
   recordUserRecent,
   removeUserFavorite,
   restoreProject,
@@ -118,7 +120,10 @@ import type { TaskPaneController } from "./task-pane.js";
 import { DEFAULT_THEME, getTheme, setTheme, toggleTheme } from "./theme.js";
 import { createNavIcon } from "./nav-icons.js";
 import { deferListRender } from "./task-list/drag-session.js";
+import { SidebarOrders } from "./sidebar-order.js";
+import { QuickCreate, type QuickKind } from "./quick-create.js";
 import { canWriteProject } from "./project-permissions.js";
+import { ProjectHeader } from "./project-header.js";
 import type { renderTimelineView } from "./timeline-view.js";
 import {
   type AuthoritySnapshot,
@@ -191,6 +196,7 @@ export class ShellWorkspaceRuntime {
   private activeUserId: UserId | null = null;
   private activeWorkspaceId: WorkspaceId | null = null;
   private activeProjectId: ProjectId | null = null;
+  private readonly projectHeader = new ProjectHeader();
   private activeView: ShellView = "list";
   private activeTaskId: TaskPublicId | null = null;
   private taskFilters: TaskFilterState = { ...DEFAULT_TASK_FILTERS };
@@ -222,6 +228,9 @@ export class ShellWorkspaceRuntime {
   private tasksLoadedFor: ProjectId | null = null;
   private taskLoadError = "";
 
+  private readonly quickCreate = new QuickCreate();
+  private sidebarOrders = new SidebarOrders();
+  private projectFromMenu = false;
   private newProjectOpen = false;
   private newProjectName = "";
   private newProjectVisibility: ProjectVisibility = "workspace";
@@ -497,7 +506,8 @@ export class ShellWorkspaceRuntime {
         const count = (event as CustomEvent<{ count?: unknown }>).detail?.count;
         if (typeof count === "number" && Number.isFinite(count) && count !== this.unreadInboxCount) {
           this.unreadInboxCount = count;
-          this.render();
+          // The workbench has already rendered the new state and restored keyboard focus.
+          this.refreshSidebar();
         }
       },
       { signal: controller.signal },
@@ -511,6 +521,9 @@ export class ShellWorkspaceRuntime {
   }
 
   detach(): void {
+    this.quickCreate.reset();
+    this.sidebarOrders = new SidebarOrders();
+    this.projectHeader.reset();
     this.listenersController?.abort();
     this.listenersController = null;
     this.realtimeBridge.close();
@@ -610,7 +623,6 @@ export class ShellWorkspaceRuntime {
     this.activeView = "list";
     this.resetViewSingletons();
     this.clearWorkspaceScopedData();
-    this.wbMod?.destroyWorkbenchView();
     this.disposeAutomationFn?.();
     this.searchPalette?.destroy();
     this.searchPalette = null;
@@ -877,6 +889,8 @@ export class ShellWorkspaceRuntime {
         : null;
 
     const buildNonWorkspaceHeader = (): HTMLElement => {
+      this.quickCreate.reset();
+      this.projectHeader.reset();
       const nav = el("nav", {
         cls: "prood-nav",
         attrs: { "aria-label": t("aria.mainNavigation") },
@@ -1033,11 +1047,32 @@ export class ShellWorkspaceRuntime {
         this.disposeAutomationFn?.();
       }
 
-      if (
-        activeProject &&
-        isProjectView(this.activeView)
-      ) {
+      let projectHeader: HTMLElement | null = null;
+      if (activeProject && isProjectView(this.activeView)) {
         content.appendChild(this.renderViewTabs(activeProject));
+        projectHeader = this.projectHeader.render({
+          project: activeProject,
+          i18n: this.host.i18n,
+          canManage: !this.savingProjectSettings && !this.projEditDirty &&
+            (this.activeDevSettings?.canManage ??
+              (activeMembership?.role === "admin" || activeProject.myRole === "admin")),
+          favorite: this.favorites.some(
+            item => item.targetType === "project" && item.targetId === activeProject.id,
+          ),
+          onFavorite: current => void this.handleToggleFavorite("project", activeProject.id, current),
+          onSettings: () => this.switchView("settings"),
+          onSaved: () => {
+            if (this.activeWorkspaceId === activeProject.workspaceId && this.activeProjectId === activeProject.id) {
+              void this.loadWorkspaceData(activeProject.workspaceId, true);
+            }
+          },
+        });
+        // List and Board have a title row of their own alongside task counts.
+        if (this.activeView !== "list" && this.activeView !== "board") {
+          content.appendChild(projectHeader);
+        }
+      } else {
+        this.projectHeader.reset();
       }
 
       if (this.workspaceLoadError) {
@@ -1073,6 +1108,13 @@ export class ShellWorkspaceRuntime {
               i18n: this.host.i18n,
               onOpenTask: (taskId) => void this.openTaskPane(taskId),
               onNavigate: (view) => this.switchView(view),
+              projects: this.sidebarProjects(),
+              favoriteProjectIds: this.favoriteProjectIds(),
+              ...(this.projects.some(canWriteProject) ? {
+                onCreateTask: (today: string) => this.openQuickCreate("task", today, "home"),
+                onAddMyTask: (dueOn?: string) => this.openQuickCreate("task", dueOn, "my-tasks"),
+              } : {}),
+              hasUnsavedTask: id => this.activeTaskId === id && !!this.taskPane?.hasUnsavedChanges(),
               onOpenProject: (projectId) => void this.selectProject(projectId, true),
             }),
           );
@@ -1252,6 +1294,7 @@ export class ShellWorkspaceRuntime {
           content.appendChild(
             this.renderBoardFn({
               project: activeProject,
+              projectHeader,
               tasks: this.tasks,
               i18n: this.host.i18n,
               loadError: this.taskLoadError,
@@ -1386,6 +1429,7 @@ export class ShellWorkspaceRuntime {
           content.appendChild(
             this.renderTaskListFn({
               project: activeProject,
+              projectHeader,
               tasks: this.tasks,
               customFields: this.customFields,
               i18n: this.host.i18n,
@@ -1725,7 +1769,10 @@ export class ShellWorkspaceRuntime {
     return this.sidebarMod.renderProjectSidebar({
       i18n: this.host.i18n,
       role: wsRole,
-      projects: this.projects,
+      projects: this.sidebarProjects(),
+      onMoveProject: move => void this.moveProject(move),
+      orderError: this.sidebarOrders.error ? t("sidebar.orderError") : "",
+      onQuickCreate: kind => this.openQuickCreate(kind),
       activeProjectId: this.activeProjectId,
       activeProjectListNav,
       pendingDevRetry: isPendingDevRetry,
@@ -1754,7 +1801,8 @@ export class ShellWorkspaceRuntime {
       onOpenSearch: () => void this.openSearch(),
       onOpenInvite: () => void this.openInviteDialog(),
       onSignOut: () => void this.host.signOut(),
-      onToggleNewProject: () => {
+      onToggleNewProject: (fromMenu = false) => {
+        this.projectFromMenu = fromMenu;
         if (this.newProjectOpen) return;
         this.newProjectOpen = true;
         this.refreshSidebar();
@@ -1770,7 +1818,8 @@ export class ShellWorkspaceRuntime {
       onCancelNewProject: () => {
         this.resetNewProjectDraft();
         this.refreshSidebar();
-        this.host.querySelector<HTMLButtonElement>("[data-toggle-new-project]")?.focus();
+        this.host.querySelector<HTMLButtonElement>(this.projectFromMenu ? "[data-quick-create]"
+          : this.sidebarCollapsed ? '[data-sidebar-rail-open="projects"]' : "[data-toggle-new-project]")?.focus();
       },
       onNameChange: (name) => {
         this.newProjectName = name;
@@ -1787,7 +1836,7 @@ export class ShellWorkspaceRuntime {
       onToggleSidebar: () => this.toggleSidebar(),
       onSidebarWidthChange: (width) => this.applySidebarWidthChange(width),
       onSidebarWidthCommit: (width) => this.commitSidebarWidth(width),
-      favorites: this.favorites,
+      favorites: this.sidebarFavorites(),
       sectionScope: user && this.activeWorkspaceId
         ? `${user.id}:${this.activeWorkspaceId}`
         : undefined,
@@ -2798,7 +2847,7 @@ export class ShellWorkspaceRuntime {
     return this.devFlowCtrl.element;
   }
 
-  private async selectSearchNote(item: WorkspaceSearchItemDto): Promise<void> {
+  private async selectSearchNote(item: Pick<WorkspaceSearchItemDto, "id" | "projectId">): Promise<void> {
     if (this.taskPane?.hasUnsavedChanges()) return;
     this.disposeTaskPane();
     this.activeTaskId = null;
@@ -3017,6 +3066,8 @@ export class ShellWorkspaceRuntime {
     this.guard.bumpOp("projectData");
     this.clearPendingLayoutSaveState();
     this.resetViewSingletons();
+    this.quickCreate.reset();
+    this.projectHeader.reset();
     this.resetNewProjectDraft();
     this.settingsCategory = "general";
     this.resetDevSettingsDrafts();
@@ -3133,6 +3184,11 @@ export class ShellWorkspaceRuntime {
   }
 
   private clearWorkspaceScopedData(): void {
+    this.wbMod?.destroyWorkbenchView();
+    this.unreadInboxCount = null;
+    this.quickCreate.reset();
+    this.sidebarOrders = new SidebarOrders();
+    this.projectHeader.reset();
     this.guard.bumpOp("noteNavigation");
     this.guard.bumpOp("routeNavigation");
     this.guard.bumpOp("projectData");
@@ -3199,7 +3255,6 @@ export class ShellWorkspaceRuntime {
     this.viewTabsError = "";
     this.viewTabsLoading = false;
     this.activeCustomViewTabId = null;
-    this.wbMod?.destroyWorkbenchView();
     this.searchPalette?.destroy();
     this.searchPalette = null;
     this.inviteDialog?.destroy();
@@ -3341,6 +3396,7 @@ export class ShellWorkspaceRuntime {
     silent = false,
   ): Promise<void> {
     const token = this.guard.begin("workspaceData", "session");
+    const orderRevision = this.sidebarOrders.revision;
     const projectSeqBefore = this.guard.getOpSeq("projectData");
     if (!silent) {
       this.loadingWorkspace = true;
@@ -3388,6 +3444,7 @@ export class ShellWorkspaceRuntime {
     }
 
     this.projects = projRes.data.projects;
+    this.sidebarOrders.load("projects", projRes.data.sidebarProjectIds ?? [], orderRevision);
     if (wsSettingsRes.ok) {
       this.workspaceSettings = wsSettingsRes.data.settings;
       this.workspaceSettingsError = "";
@@ -4419,6 +4476,71 @@ export class ShellWorkspaceRuntime {
     await this.loadWorkspaceData(workspaceId);
   }
 
+  private openQuickCreate(kind: QuickKind, dueOn?: string, origin?: "home" | "my-tasks"): void {
+    const workspaceId = this.activeWorkspaceId;
+    const userId = this.activeUserId;
+    if (!workspaceId || !userId || this.isSpecialRoute()) return;
+    const role = this.host.sessionProfile?.memberships.find(m => m.workspaceId === workspaceId)?.role;
+    this.quickCreate.open({
+      host: this.host, i18n: this.host.i18n, workspaceId, userId, kind,
+      projects: this.sidebarProjects(),
+      workspaceWrite: role === "admin" || role === "member",
+      activeProjectId: this.activeProjectId,
+      assignToMe: this.activeView === "my-tasks" || !!dueOn,
+      ...(origin && { origin }),
+      ...(dueOn && { dueOn }),
+      onCreated: projectId => {
+        if (kind !== "task") return;
+        if (isWorkbenchView(this.activeView)) this.wbMod?.refreshWorkbenchView();
+        if (projectId && projectId === this.activeProjectId && this.needsProjectTasks()) {
+          void this.loadProjectData(projectId);
+        }
+      },
+      onOpen: (projectId, id) => {
+        if (this.activeWorkspaceId !== workspaceId || this.activeUserId !== userId) return;
+        if (kind === "note") void this.selectSearchNote({ projectId, id: id as NoteId });
+        else if (projectId) void this.handleOpenNavigationItem({
+          projectId, targetType: "task", targetId: id as TaskPublicId,
+        });
+      },
+    });
+  }
+
+  private sidebarProjects(): ProjectDto[] {
+    return this.sidebarOrders.ordered("projects", this.projects, p => p.id);
+  }
+
+  private sidebarFavorites(): UserFavoriteItemDto[] {
+    const projects = this.favorites.filter(f => f.targetType === "project");
+    return this.sidebarOrders.ordered("favorites", projects, f => f.projectId)
+      .concat(this.favorites.filter(f => f.targetType === "task"));
+  }
+
+  private favoriteProjectIds(): ProjectId[] {
+    return this.sidebarFavorites().filter(f => f.targetType === "project").map(f => f.projectId);
+  }
+
+  private moveProject(move: MoveSidebarProjectRequest): void {
+    const workspaceId = this.activeWorkspaceId;
+    const orders = this.sidebarOrders;
+    if (!workspaceId) return;
+    void orders.move(move, async request => {
+      if (this.sidebarOrders !== orders) return null;
+      const response = await moveSidebarProject(workspaceId, request);
+      return response.ok ? response.data.projectIds : null;
+    }, saved => {
+      if (this.sidebarOrders !== orders) return;
+      this.refreshSidebar();
+      this.host.querySelector<HTMLElement>("[data-order-scope] .prood-project-btn:focus")
+        ?.scrollIntoView({ block: "nearest" });
+      if (saved) {
+        const region = this.host.querySelector("[data-live-region]");
+        if (region) region.textContent = this.host.i18n.t("sidebar.orderSaved");
+      }
+      if (this.activeView === "home") this.wbMod?.updateHomeProjects(this.sidebarProjects(), this.favoriteProjectIds());
+    });
+  }
+
   private showNewProjectDialog(root: HTMLElement): void {
     if (!this.newProjectOpen) return;
     const dialog = root.querySelector<HTMLDialogElement>("[data-new-project-dialog]");
@@ -4451,12 +4573,16 @@ export class ShellWorkspaceRuntime {
 
   private async refreshUserNavigation(workspaceId: WorkspaceId): Promise<void> {
     const token = this.guard.capture("workspaceData", "workspace");
+    const orderRevision = this.sidebarOrders.revision;
     const favRes = await listUserFavorites(workspaceId);
     if (
       this.guard.isCurrent(token) && this.activeWorkspaceId === workspaceId &&
       favRes.ok && Array.isArray(favRes.data?.favorites)
     ) {
       this.favorites = favRes.data.favorites;
+      this.sidebarOrders.load("favorites", [], orderRevision);
+      if (this.activeView === "home") this.wbMod?.updateHomeProjects(this.sidebarProjects(), this.favoriteProjectIds());
+      this.projectHeader.syncFavorite(this.favorites);
       this.refreshSidebar();
     }
   }

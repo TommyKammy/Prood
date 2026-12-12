@@ -11,6 +11,7 @@ import type {
   DecideTaskApprovalRequest,
   ReassignApprovalRequestBody,
   RequestTaskApprovalRequest,
+  SetPersonalTaskPriorityRequest,
   SubmitTaskTimelineCommentRequest,
   UpdateTaskCommentRequest,
   WithdrawDueChangeRequestBody,
@@ -489,6 +490,20 @@ export function registerCollaborationRoutes(
     },
   );
 
+  app.put(
+    "/api/v1/workspaces/:workspaceId/my-tasks/:taskId/priority",
+    requireSessionWithCore,
+    async (c) => {
+      const resolved = await resolveWorkspaceActor(c);
+      if (!resolved.ok) return resolved.response;
+      const input = await parseJsonBody<SetPersonalTaskPriorityRequest & Record<string, unknown>>(c);
+      if (!input) return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      return sendWorkResult(c, await workUseCases!.setPersonalTaskPriority(
+        resolved.actor, resolved.workspaceId, c.req.param("taskId"), input,
+      ));
+    },
+  );
+
   app.get(
     "/api/v1/workspaces/:workspaceId/inbox",
     requireSessionWithCore,
@@ -497,9 +512,14 @@ export function registerCollaborationRoutes(
       if (!resolved.ok) {
         return resolved.response;
       }
+      const archived = c.req.query("archived");
+      if (archived !== undefined && archived !== "true" && archived !== "false") {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
       const result = await workUseCases!.listInbox(
         resolved.actor,
         resolved.workspaceId,
+        { archived: archived === "true" },
       );
       return sendWorkResult(c, result);
     },
@@ -538,22 +558,25 @@ export function registerCollaborationRoutes(
     },
   );
 
-  app.post(
-    "/api/v1/workspaces/:workspaceId/inbox/:inboxItemId/read",
-    requireSessionWithCore,
-    async (c) => {
-      const resolved = await resolveWorkspaceActor(c);
-      if (!resolved.ok) {
-        return resolved.response;
-      }
-      const result = await workUseCases!.markInboxRead(
-        resolved.actor,
-        resolved.workspaceId,
-        c.req.param("inboxItemId"),
-      );
-      return sendWorkResult(c, result);
-    },
-  );
+  for (const action of ["read", "unread", "archive", "unarchive"] as const) {
+    app.post(
+      `/api/v1/workspaces/:workspaceId/inbox/:inboxItemId/${action}`,
+      requireSessionWithCore,
+      async (c) => {
+        const resolved = await resolveWorkspaceActor(c);
+        if (!resolved.ok) {
+          return resolved.response;
+        }
+        const result = await workUseCases!.updateInboxItem(
+          resolved.actor,
+          resolved.workspaceId,
+          c.req.param("inboxItemId"),
+          action,
+        );
+        return sendWorkResult(c, result);
+      },
+    );
+  }
 
   // Trash -------------------------------------------------------------------
 

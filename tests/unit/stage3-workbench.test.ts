@@ -229,6 +229,10 @@ describe("collaboration workbench feature", () => {
     expect(
       controller.element.querySelectorAll("[data-approval-badge]").length,
     ).toBeGreaterThan(0);
+    const card = controller.element.querySelector("[data-workbench-approval]")!;
+    expect(card.textContent).not.toContain(taskId);
+    card.querySelector<HTMLButtonElement>("[data-workbench-approval-task]")!.click();
+    expect(onOpenTask).toHaveBeenCalledWith(taskId);
 
     (
       controller.element.querySelector(
@@ -243,6 +247,108 @@ describe("collaboration workbench feature", () => {
       ) as HTMLButtonElement
     ).click();
     expect(onOpenTask).toHaveBeenCalledWith("tsk_00000000000000000000000001");
+    controller.destroy();
+  });
+
+  it("groups Home by the workspace day, keeps zero counters, and skips empty detail sections", async () => {
+    installDom();
+    const i18n = createI18n();
+    const onCreateTask = vi.fn();
+    const onNavigate = vi.fn();
+    const home: HomeSummaryResponse = {
+      contractVersion: CONTRACT_VERSION,
+      workspaceId: wksId,
+      timezone: "Pacific/Honolulu",
+      asOfDate: "2026-12-02",
+      myTasksDueSoon: [
+        task({ id: "tsk_00000000000000000000000012" as TaskPublicId, dueOn: "2026-12-08", title: "Later" }),
+        task({ dueOn: "2026-12-02", title: "Review" }),
+      ],
+      myOverdueTasks: [],
+      pendingApprovalsForMe: [],
+      myRequestedApprovals: [],
+      unreadInboxCount: 0,
+      recentProjects: [project()],
+    };
+    vi.stubGlobal("fetch", vi.fn(async () => json(home)));
+    const controller = createWorkbenchView({
+      mode: "home",
+      workspaceId: wksId,
+      locale: "en",
+      t: (key, params) => i18n.t(key as never, params),
+      onOpenTask: vi.fn(),
+      onCreateTask,
+      onNavigate,
+    });
+    const root = controller.element;
+    document.body.append(root);
+    await waitFor(() => !!root.querySelector("[data-home-tasks]"), "today tasks");
+    expect(root.querySelector("time")?.getAttribute("datetime")).toBe(home.asOfDate);
+    expect([...root.querySelectorAll(".prood-home-kpi-value")].map(n => n.textContent)).toEqual(["0", "1", "0", "0"]);
+    const sections = root.querySelectorAll("[data-home-tasks] section");
+    expect(sections).toHaveLength(2);
+    expect(sections[0]?.textContent).toContain("Review");
+    expect(sections[0]?.textContent).toContain("Core");
+    expect(sections[0]?.textContent).not.toContain(home.asOfDate);
+    expect(sections[1]?.textContent).toContain("Later");
+    expect(sections[1]?.textContent).toContain("2026-12-08");
+    expect(root.querySelectorAll("[data-workbench-task]")).toHaveLength(2);
+    expect(root.querySelector(".is-empty")).toBeNull();
+    expect(root.querySelector("[data-workbench-approval]")).toBeNull();
+    root.querySelector<HTMLButtonElement>("[data-home-create-task]")!.click();
+    expect(onCreateTask).toHaveBeenCalledOnce();
+    expect(onCreateTask).toHaveBeenCalledWith(home.asOfDate);
+    root.querySelector<HTMLButtonElement>('[data-workbench-kpi="today"]')!.click();
+    expect(onNavigate).toHaveBeenCalledWith("my-tasks");
+    controller.destroy();
+  });
+
+  it("syncs Home with sidebar stars outside recent projects and excludes inaccessible entries", async () => {
+    installDom();
+    const i18n = createI18n();
+    const favorite = { ...project(), id: "prj_00000000000000000000000002" as ProjectId, name: "Launch" };
+    const archived = { ...project(), id: "prj_00000000000000000000000003" as ProjectId, name: "Old", archivedAt: "2026-12-01" };
+    const home: HomeSummaryResponse = {
+      contractVersion: CONTRACT_VERSION,
+      workspaceId: wksId,
+      timezone: "Asia/Tokyo",
+      asOfDate: "2026-12-02",
+      myTasksDueSoon: [],
+      myOverdueTasks: [],
+      pendingApprovalsForMe: [],
+      myRequestedApprovals: [],
+      unreadInboxCount: 0,
+      recentProjects: [project()],
+    };
+    const fetch = vi.fn(async () => json(home));
+    vi.stubGlobal("fetch", fetch);
+    const onOpenProject = vi.fn();
+    const controller = createWorkbenchView({
+      mode: "home",
+      workspaceId: wksId,
+      locale: "en",
+      projects: [project(), favorite, archived],
+      t: (key, params) => i18n.t(key as never, params),
+      onOpenTask: vi.fn(),
+      onOpenProject,
+    });
+    const root = controller.element;
+    document.body.append(root);
+    await waitFor(() => !!root.querySelector("[data-home-overview]"), "home overview");
+    expect(root.querySelector("[data-home-create-task]")).toBeNull();
+    expect(root.querySelector("[data-home-tasks]")).toBeNull();
+    expect(root.querySelectorAll("[data-workbench-project]")).toHaveLength(2);
+    controller.updateHomeProjects([project(), favorite, archived], [favorite.id, archived.id, "prj_00000000000000000000000004" as ProjectId]);
+    expect(root.querySelectorAll("[data-workbench-project]")).toHaveLength(1);
+    const link = root.querySelector<HTMLButtonElement>("[data-workbench-project]")!;
+    expect(link.textContent).toContain("Launch");
+    link.click();
+    expect(onOpenProject).toHaveBeenCalledWith(favorite.id);
+    controller.updateHomeProjects([project(), favorite], []);
+    expect(root.querySelectorAll("[data-workbench-project]")).toHaveLength(2);
+    controller.updateHomeProjects([favorite, project()], []);
+    expect(root.querySelector("[data-workbench-project]")?.textContent).toContain("Launch");
+    expect(fetch).toHaveBeenCalledOnce();
     controller.destroy();
   });
 
@@ -281,6 +387,74 @@ describe("collaboration workbench feature", () => {
     expect(controller.element.textContent).toContain("Today");
     expect(controller.element.textContent).toContain("Upcoming");
     expect(controller.element.textContent).toContain("No due date");
+    controller.destroy();
+  });
+
+  it("keeps My tasks filters through a refresh and treats Done statuses as completed", async () => {
+    installDom();
+    const i18n = createI18n();
+    const prj = project();
+    const doneId = "sts_00000000000000000000000001" as StatusId;
+    prj.statuses.push({ ...prj.statuses[0]!, id: doneId, category: "done", name: "Done" });
+    const assigned: MyTasksResponse = {
+      contractVersion: CONTRACT_VERSION, workspaceId: wksId, timezone: "Pacific/Honolulu", asOfDate: "2026-12-26",
+      tasks: [
+        task({ dueOn: "2026-12-26", statusId: doneId }),
+        task({ id: "tsk_00000000000000000000000001" as TaskPublicId, dueOn: "2026-12-27" }),
+      ],
+    };
+    vi.stubGlobal("fetch", vi.fn(async () => json(assigned)));
+    const controller = createWorkbenchView({
+      mode: "my-tasks", workspaceId: wksId, locale: "en", projects: [prj],
+      t: (key, params) => i18n.t(key as never, params), onOpenTask: vi.fn(),
+    });
+    const root = controller.element;
+    document.body.append(root);
+    const rows = () => root.querySelectorAll("[data-my-row]");
+    await waitFor(() => rows().length === 1, "incomplete tasks");
+    root.querySelector<HTMLButtonElement>('[data-my-due="this_week"]')!.click();
+    expect(rows()).toHaveLength(0);
+    const completion = root.querySelector<HTMLSelectElement>('[data-my-action="completion"]')!;
+    completion.value = "completed";
+    completion.dispatchEvent(new Event("change"));
+    expect(rows()[0]?.getAttribute("data-my-row")).toBe(taskId);
+    assigned.asOfDate = "2026-12-27";
+    controller.refresh();
+    await waitFor(() => root.getAttribute("data-workbench-asof") === "2026-12-27", "updated Sunday");
+    expect(rows()).toHaveLength(0);
+    expect(root.querySelector('[data-my-due="this_week"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(root.querySelector<HTMLSelectElement>('[data-my-action="completion"]')?.value).toBe("completed");
+    controller.destroy();
+  });
+
+  it("restores the latest personal priority when a stale selection conflicts", async () => {
+    installDom();
+    const i18n = createI18n();
+    const assigned: MyTasksResponse = {
+      contractVersion: CONTRACT_VERSION, workspaceId: wksId, timezone: "UTC", asOfDate: "2026-12-02",
+      tasks: [task()], priorities: { [taskId]: "low" },
+    };
+    const fetch = vi.fn(async (_path: string, init: RequestInit) => {
+      if (init.method === "PUT") {
+        assigned.priorities = { [taskId]: "high" };
+        return json({ error: { code: "VERSION_CONFLICT", messageKey: "error.versionConflict" } }, 409);
+      }
+      return json(assigned);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const controller = createWorkbenchView({
+      mode: "my-tasks", workspaceId: wksId, locale: "en", projects: [project()],
+      t: (key, params) => i18n.t(key as never, params), onOpenTask: vi.fn(), onEditMyTask: vi.fn(),
+    });
+    const root = controller.element;
+    document.body.append(root);
+    const priority = () => root.querySelector<HTMLSelectElement>("[data-my-priority]");
+    await waitFor(() => priority()?.value === "low", "priority");
+    priority()!.value = "medium";
+    priority()!.dispatchEvent(new Event("change"));
+    await waitFor(() => priority()?.value === "high" && !priority()?.disabled, "priority after conflict");
+    expect(JSON.parse(String(fetch.mock.calls[1]![1].body))).toEqual({ expectedPriority: "low", priority: "medium" });
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain("another tab");
     controller.destroy();
   });
 

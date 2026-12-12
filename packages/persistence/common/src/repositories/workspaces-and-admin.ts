@@ -1024,15 +1024,18 @@ export function createWorkspacesAndAdminRepositories(ctx: KyselyRepoContext) {
     async findByWorkspaceAndUser(
       workspaceId: WorkspaceId,
       userId: UserId,
+      forUpdate = false,
     ): Promise<WorkspaceMembershipRecord | null> {
       const row = await runQuery(
-        () =>
-          executor
+        () => {
+          const query = executor
             .selectFrom("workspace_memberships")
             .selectAll()
             .where("workspace_id", "=", workspaceId)
-            .where("user_id", "=", userId)
-            .executeTakeFirst(),
+            .where("user_id", "=", userId);
+          return (driver === "postgres" && forUpdate ? query.forUpdate() : query)
+            .executeTakeFirst();
+        },
         mapError,
         assertActive,
       );

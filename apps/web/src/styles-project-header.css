@@ -1,0 +1,155 @@
+.prood-project-header {
+  display: flex;
+  align-items: center;
+  gap: 0.22rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.prood-content-pane > .prood-project-header {
+  margin-bottom: 0.45rem;
+}
+
+.prood-project-header .prood-view-title {
+  flex: 0 1 auto;
+  min-width: 2ch;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.prood-project-header > :is(.prood-project-color-dot, .prood-project-icon) {
+  flex-shrink: 0;
+  margin-inline-end: 0.3rem;
+}
+
+.prood-project-header > .prood-project-color-dot {
+  width: 0.78rem;
+  height: 0.78rem;
+  border-radius: 0.22rem;
+}
+
+.prood-project-header .prood-project-icon {
+  position: relative;
+  font-size: 0.875rem;
+}
+
+.prood-project-header .prood-project-icon .prood-project-color-dot {
+  position: absolute;
+  width: 0.48rem;
+  height: 0.48rem;
+  right: -0.18rem;
+  bottom: -0.12rem;
+  border: 1px solid var(--prood-surface);
+}
+
+.prood-project-header > .prood-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.prood-project-header [data-project-actions] {
+  anchor-name: --project-actions;
+}
+
+.prood-project-header [aria-pressed="true"] svg {
+  fill: currentColor;
+  color: var(--prood-warning);
+}
+
+.prood-header-status {
+  flex: 0 0 auto;
+  min-height: 1.65rem;
+  padding: 0 0.3rem;
+  color: var(--prood-muted);
+  font: inherit;
+  font-size: 0.75rem;
+  background: transparent;
+  border: 0;
+  border-radius: var(--prood-radius-sm);
+  cursor: pointer;
+}
+
+.prood-header-status:hover {
+  background: var(--prood-surface-hover);
+  color: var(--prood-fg);
+}
+
+.prood-project-menu {
+  --menu-width: min(15.5rem, 100dvw - 1rem);
+  position: fixed;
+  inset: 20dvh auto auto max(0.5rem, 50dvw - 7.75rem);
+  margin: 0;
+  width: var(--menu-width);
+  max-height: min(18rem, 75dvh);
+  padding: 0.32rem;
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-md);
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  box-shadow: 0 6px 18px var(--prood-shadow);
+  font-size: 0.8125rem;
+}
+
+@supports (top: anchor(bottom)) {
+  .prood-project-menu {
+    position-anchor: --project-actions;
+    top: calc(anchor(bottom) + 0.25rem);
+    left: clamp(0.5rem, anchor(left), 100dvw - var(--menu-width) - 0.5rem);
+    position-try-fallbacks: flip-block;
+  }
+}
+
+.prood-project-meta-line {
+  color: var(--prood-muted);
+  padding: 0.45rem 0.6rem;
+  font-size: 0.75rem;
+  border-bottom: 1px solid var(--prood-border-subtle);
+  margin-bottom: 0.25rem;
+}
+
+.prood-project-menu button {
+  display: block;
+  padding: 0.45rem 0.6rem;
+  width: 100%;
+  text-align: start;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  border: none;
+  border-radius: var(--prood-radius-sm);
+  cursor: pointer;
+}
+
+.prood-project-menu button:is(:hover, :focus-visible) {
+  background: var(--prood-surface-hover);
+}
+
+@media (max-width: 760px) {
+  .prood-project-header {
+    gap: 0;
+  }
+  .prood-project-header .prood-view-title {
+    font-size: 1rem;
+  }
+  .prood-project-header .prood-key-badge {
+    max-width: 3.5rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+[data-project-editor] .prood-settings-palette .prood-avatar-swatch-list {
+  flex-wrap: nowrap;
+  gap: clamp(0.4rem, 2vw, 0.75rem);
+  padding: 0.25rem;
+}
+
+[data-project-editor] .prood-settings-palette .prood-project-color-dot {
+  flex-shrink: 1;
+  min-width: 0;
+  height: auto;
+  aspect-ratio: 1;
+  margin: 0;
+}

@@ -1,5 +1,6 @@
 import type { ProjectViewTabDto } from "@prood/contracts";
 import {
+  isTaskDueFilter,
   isValidEntityId,
   isValidIsoDate,
   type ProjectId,
@@ -22,14 +23,6 @@ export const DEFAULT_TASK_FILTERS: TaskFilterState = {
 };
 
 export const TASK_KIND_SET = new Set(["task", "milestone"]);
-
-export const DUE_BUCKETS = new Set([
-  "overdue",
-  "today",
-  "next_7_days",
-  "later",
-  "none",
-]);
 
 export const PROJECT_VIEW_SET = new Set<ShellView>([
   "list",
@@ -157,9 +150,7 @@ export function parseTaskFilters(params: URLSearchParams): TaskFilterState {
         isValidEntityId("usr", token),
     ),
     ...(createdBy ? { createdBy } : {}),
-    dueBucket: parseMultiTokenParam(params, "dueBucket", (token) =>
-      DUE_BUCKETS.has(token),
-    ),
+    dueBucket: parseMultiTokenParam(params, "dueBucket", isTaskDueFilter),
     ...(taskKind ? { taskKind } : {}),
     completion:
       completion === "incomplete" || completion === "completed"

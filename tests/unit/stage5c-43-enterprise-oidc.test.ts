@@ -496,7 +496,11 @@ describe("@prood/web ProodLoginFormElement Enterprise profile", () => {
     const lines: string[] = [];
     const exitCode = await runAdminCli(
       ["admin", "--", "external-admin"],
-      { writeLine: (line) => lines.push(line) },
+      {
+        // The CLI migrates the database before validating command arguments.
+        env: { PROOD_DB_DRIVER: "sqlite", PROOD_SQLITE_PATH: ":memory:" },
+        writeLine: (line) => lines.push(line),
+      },
     );
     expect(exitCode).toBe(1);
     expect(lines[0]).not.toContain("Unknown command");

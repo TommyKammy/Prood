@@ -561,6 +561,7 @@ export function createSqliteDatabase(
       if (currentVersion >= 41) {
         schemaCapabilities.hasPortfolioTables = true;
       }
+      schemaCapabilities.hasSidebarProjectOrder = currentVersion >= 45;
       return {
         appliedVersions: newlyApplied,
         currentVersion,

@@ -270,9 +270,18 @@ test("Collaboration workbench: lazy load, comment IME/SSE inbox, revocation, app
     // Home & My tasks render without portfolio/investment/budget surfaces.
     await adminPage.locator("[data-nav-view='home']").click();
     await expect(adminPage.locator("[data-workbench-view='home']")).toBeVisible();
-    const homeText = await adminPage
-      .locator("[data-workbench-view='home']")
-      .innerText();
+    const home = adminPage.locator("[data-workbench-view='home']");
+    await expect(home.locator("[data-home-create-task]")).toBeVisible();
+    await expect(home.locator("[data-workbench-kpi]")).toHaveCount(4);
+    await expect(home.locator("[data-home-tasks], .prood-workbench-section.is-empty")).toHaveCount(0);
+    await expect(home.locator("[data-workbench-project]")).toHaveCount(2);
+    const favoriteToggle = adminPage.locator(`[data-project-favorite-toggle="${collabProject.id}"]`);
+    await favoriteToggle.click();
+    await expect(home.locator("[data-workbench-project]")).toHaveCount(1);
+    await expect(home.locator("[data-workbench-project]")).toContainText("Collaboration Project");
+    await favoriteToggle.click();
+    await expect(home.locator("[data-workbench-project]")).toHaveCount(2);
+    const homeText = await home.innerText();
     expect(homeText).not.toMatch(/portfolio|investment|budget/i);
     await expect(
       adminPage.locator(

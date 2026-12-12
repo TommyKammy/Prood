@@ -92,6 +92,7 @@ function toInboxItemRecord(
     title: row.title,
     bodyPreview: row.body_preview,
     readAt: row.read_at ?? null,
+    archivedAt: row.archived_at ?? null,
     createdAt: row.created_at,
   };
 }
@@ -1305,15 +1306,7 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
       return row ? toInboxItemRecord(row) : null;
     },
 
-    async listByRecipient(input: {
-      workspaceId: WorkspaceId;
-      recipientUserId: UserId;
-      cursor?: {
-        createdAt: string;
-        id: InboxItemId;
-      };
-      limit?: number;
-    }): Promise<InboxItemRecord[]> {
+    async listByRecipient(input) {
       const limit = Math.max(1, Math.min(input.limit ?? 200, 500));
       const rows = await runQuery(
         () => {
@@ -1321,7 +1314,11 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
             .selectFrom("inbox_items")
             .selectAll()
             .where("workspace_id", "=", input.workspaceId)
-            .where("recipient_user_id", "=", input.recipientUserId);
+            .where("recipient_user_id", "=", input.recipientUserId)
+            .where("archived_at", input.filter === "archived" ? "is not" : "is", null);
+          if (input.filter === "unread") {
+            qb = qb.where("read_at", "is", null);
+          }
           if (input.cursor !== undefined) {
             const cursorCreatedAt = input.cursor.createdAt;
             const cursorId = input.cursor.id;
@@ -1358,6 +1355,7 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
             .select((eb) => eb.fn.countAll<number | string>().as("count"))
             .where("workspace_id", "=", workspaceId)
             .where("recipient_user_id", "=", recipientUserId)
+            .where("archived_at", "is", null)
             .where("read_at", "is", null)
             .executeTakeFirst(),
         mapError,
@@ -1366,26 +1364,27 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
       return Number(row?.count ?? 0);
     },
 
-    async markRead(input: {
-      id: InboxItemId;
-      recipientUserId: UserId;
-      readAt: string;
-    }): Promise<InboxItemRecord | null> {
+    async updateState(input) {
+      const column = "readAt" in input.change ? "read_at" : "archived_at";
+      const value = "readAt" in input.change ? input.change.readAt : input.change.archivedAt;
+      // Only change one dimension and only on a transition. A duplicate POST
+      // keeps the original timestamp and must not publish a second SSE event.
       const updated = await runQuery(
         () =>
           executor
             .updateTable("inbox_items")
-            .set({ read_at: input.readAt })
+            .set(column, value)
             .where("id", "=", input.id)
+            .where("workspace_id", "=", input.workspaceId)
             .where("recipient_user_id", "=", input.recipientUserId)
-            .where("read_at", "is", null)
+            .where(column, value === null ? "is not" : "is", null)
             .returningAll()
             .executeTakeFirst(),
         mapError,
         assertActive,
       );
       if (updated) {
-        return toInboxItemRecord(updated);
+        return { record: toInboxItemRecord(updated), changed: true };
       }
       const existing = await runQuery(
         () =>
@@ -1393,12 +1392,13 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
             .selectFrom("inbox_items")
             .selectAll()
             .where("id", "=", input.id)
+            .where("workspace_id", "=", input.workspaceId)
             .where("recipient_user_id", "=", input.recipientUserId)
             .executeTakeFirst(),
         mapError,
         assertActive,
       );
-      return existing ? toInboxItemRecord(existing) : null;
+      return existing ? { record: toInboxItemRecord(existing), changed: false } : null;
     },
 
     async markAllRead(input: {
@@ -1413,6 +1413,7 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
             .set({ read_at: input.readAt })
             .where("workspace_id", "=", input.workspaceId)
             .where("recipient_user_id", "=", input.recipientUserId)
+            .where("archived_at", "is", null)
             .where("read_at", "is", null)
             .executeTakeFirst(),
         mapError,
@@ -1442,6 +1443,7 @@ export function createCollaborationRepositories(ctx: KyselyRepoContext) {
               .where("workspace_id", "=", input.workspaceId)
               .where("recipient_user_id", "=", input.recipientUserId)
               .where("id", "in", chunk)
+              .where("archived_at", "is", null)
               .where("read_at", "is", null)
               .executeTakeFirst(),
           mapError,

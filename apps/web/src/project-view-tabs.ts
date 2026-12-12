@@ -9,11 +9,11 @@ import type {
   UpdateProjectViewTabRequest,
 } from "@prood/contracts";
 import {
+  isTaskDueFilter,
   PROJECT_VIEW_KINDS,
   type ProjectId,
   type ProjectViewKind,
   type ProjectViewTabId,
-  type TaskDueBucket,
   type TaskKind,
 } from "@prood/domain";
 import { el } from "./dom.js";
@@ -136,7 +136,7 @@ export function taskFiltersToViewTabFilters(
   const sections = splitFilterTokens(filters.section ?? "");
   const assignees = splitFilterTokens(filters.assignee);
   const createdBy = splitFilterTokens(filters.createdBy ?? "");
-  const dueBuckets = splitFilterTokens(filters.dueBucket) as TaskDueBucket[];
+  const dueBuckets = splitFilterTokens(filters.dueBucket).filter(isTaskDueFilter);
   const taskKinds = splitFilterTokens(filters.taskKind ?? "") as TaskKind[];
   const cf = filters.cf?.filter((entry) => entry.trim() !== "");
   return {

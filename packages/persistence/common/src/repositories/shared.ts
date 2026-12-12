@@ -19,6 +19,7 @@ export interface KyselySchemaCapabilities {
   hasProjectLifecycleColumns?: boolean;
   hasCustomFieldTables?: boolean;
   hasPortfolioTables?: boolean;
+  hasSidebarProjectOrder?: boolean;
 }
 
 export interface KyselyRepoContext {

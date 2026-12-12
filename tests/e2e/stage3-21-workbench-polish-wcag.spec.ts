@@ -653,7 +653,12 @@ test("Stage 3 PR 21: sidebar width/collapse/theme/locale persist in the DB and r
     }
     await freshPage.locator('[data-nav-view="my-tasks"]').press("Enter");
     await expect(freshPage.locator('[data-nav-view="my-tasks"]')).toHaveAttribute("aria-current", "page");
-    await expect(freshPage.getByRole("heading", { name: "期限なし" })).toBeVisible();
+    await expect(freshPage.getByRole("heading", { name: "自分のタスク" })).toBeVisible();
+    // Empty groups are omitted. The due filter remains available with no assigned tasks.
+    const noDue = freshPage.getByRole("button", { name: "期限なし", exact: true });
+    await noDue.press("Enter");
+    await expect(noDue).toHaveAttribute("aria-pressed", "true");
+    await expect(freshPage.locator("[data-workbench-empty]")).toBeVisible();
     await expect(freshPage.locator("[data-sidebar-toggle]")).toHaveAttribute("aria-expanded", "false");
 
     const account = freshPage.locator("[data-sidebar-account-toggle]");
@@ -746,7 +751,8 @@ test("Stage 3 PR 21: sidebar width/collapse/theme/locale persist in the DB and r
 
     // Enter commits when composition has ended, including from a collapsed sidebar.
     await freshPage.locator("[data-sidebar-toggle]").click();
-    await add.click();
+    await freshPage.locator("[data-quick-create]").click();
+    await freshPage.locator('[data-quick-kind="project"]').click();
     await name.fill("非公開プロジェクト");
     await dialog.locator("[data-new-project-visibility]").selectOption("private");
     await name.press("Enter");

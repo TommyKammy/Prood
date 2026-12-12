@@ -22,6 +22,7 @@ import {
   hasNonEmptyViewTabLayout,
   isProjectViewKind,
   isSupportedUiLocale,
+  isTaskDueFilter,
   isValidEntityId,
   isValidSidebarWidth,
   isUiTheme,
@@ -34,7 +35,7 @@ import {
   parseCustomFieldFilterTokens,
   sanitizeProjectViewLayout,
   TASK_COMPLETION_FILTERS,
-  TASK_DUE_BUCKETS,
+  TASK_DUE_FILTERS,
   TASK_KINDS,
   type AuditActorContext,
   type ProjectId,
@@ -43,7 +44,7 @@ import {
   type ProjectViewTabId,
   type SupportedUiLocale,
   type TaskCompletionFilter,
-  type TaskDueBucket,
+  type TaskDueFilter,
   type TaskKind,
   type UiTheme,
   type UserId,
@@ -286,18 +287,15 @@ function sanitizeProjectViewTabFilters(
     if (!Array.isArray(value.dueBucket)) {
       return null;
     }
-    const selected = new Set<TaskDueBucket>();
+    const selected = new Set<TaskDueFilter>();
     for (const entry of value.dueBucket) {
-      if (
-        typeof entry !== "string" ||
-        !(TASK_DUE_BUCKETS as readonly string[]).includes(entry)
-      ) {
+      if (!isTaskDueFilter(entry)) {
         return null;
       }
-      selected.add(entry as TaskDueBucket);
+      selected.add(entry);
     }
     if (selected.size > 0) {
-      filters.dueBucket = TASK_DUE_BUCKETS.filter((bucket) =>
+      filters.dueBucket = TASK_DUE_FILTERS.filter((bucket) =>
         selected.has(bucket),
       );
     }

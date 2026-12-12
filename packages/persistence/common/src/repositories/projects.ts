@@ -36,9 +36,9 @@ import type {
 } from "@prood/contracts";
 import {
   isProjectViewKind,
+  isTaskDueFilter,
   sanitizeProjectViewLayout,
   TASK_COMPLETION_FILTERS,
-  TASK_DUE_BUCKETS,
   TASK_KINDS,
   type MembershipId,
   type ProjectColor,
@@ -52,7 +52,6 @@ import {
   type StatusCategory,
   type StatusId,
   type TaskCompletionFilter,
-  type TaskDueBucket,
   type TaskKind,
   type TaskPublicId,
   type UserFavoriteTargetType,
@@ -199,11 +198,7 @@ function parseProjectViewTabFilters(raw: string): ProjectViewTabFilterDto {
     filters.cf = cf;
   }
   if (Array.isArray(source.dueBucket)) {
-    const buckets = source.dueBucket.filter(
-      (entry): entry is TaskDueBucket =>
-        typeof entry === "string" &&
-        (TASK_DUE_BUCKETS as readonly string[]).includes(entry),
-    );
+    const buckets = source.dueBucket.filter(isTaskDueFilter);
     if (buckets.length > 0) {
       filters.dueBucket = buckets;
     }
@@ -269,6 +264,44 @@ function toProjectViewTabRecord(
 export function createProjectRepositories(ctx: KyselyRepoContext) {
   const { executor, mapError, assertActive, driver } = ctx;
   const projects: ProjectRepository = {
+    async listSidebarOrder(workspaceId, userId) {
+      // Upgrade tests can read a pre-v45 database before finishing migrations.
+      if (ctx.schemaCapabilities?.hasSidebarProjectOrder === false) return [];
+      const rows = await runQuery(
+        () => executor.selectFrom("user_sidebar_project_order")
+          .select("project_id")
+          .where("workspace_id", "=", workspaceId)
+          .where("user_id", "=", userId)
+          .orderBy("position")
+          .execute(),
+        mapError,
+        assertActive,
+      );
+      return rows.map(row => row.project_id as ProjectId);
+    },
+
+    async saveSidebarOrder(workspaceId, userId, ids) {
+      // The caller holds the membership lock for this read/modify/write cycle.
+      // Batch writes to remain below either driver's bound parameter limit.
+      for (let i = 0; i < ids.length; i += 200) {
+        const rows = ids.slice(i, i + 200).map((id, offset) => ({
+          workspace_id: workspaceId,
+          user_id: userId,
+          project_id: id,
+          position: i + offset,
+        }));
+        await runQuery(
+          () => executor.insertInto("user_sidebar_project_order")
+            .values(rows)
+            .onConflict(oc => oc.columns(["workspace_id", "user_id", "project_id"])
+              .doUpdateSet(eb => ({ position: eb.ref("excluded.position") })))
+            .execute(),
+          mapError,
+          assertActive,
+        );
+      }
+    },
+
     async create(input: CreateProjectInput): Promise<ProjectRecord> {
       const row = await runQuery(
         () =>
@@ -1073,6 +1106,25 @@ export function createProjectRepositories(ctx: KyselyRepoContext) {
   };
 
   const userFavorites: UserFavoriteRepository = {
+    async setPositions(workspaceId, userId, positions) {
+      if (!positions.size) return;
+      // Favorites are bounded to 100 per user/workspace. A single UPDATE avoids
+      // deleting/recreating rows. Project and task IDs use distinct prefixes.
+      const branches = [...positions].map(([id, position]) =>
+        sql`WHEN ${id} THEN CAST(${position} AS INTEGER)`,
+      );
+      await runQuery(
+        () => executor.updateTable("user_favorites")
+          .set({ position: sql<number>`CASE target_id ${sql.join(branches, sql` `)} ELSE position END` })
+          .where("workspace_id", "=", workspaceId)
+          .where("user_id", "=", userId)
+          .where("target_id", "in", [...positions.keys()])
+          .execute(),
+        mapError,
+        assertActive,
+      );
+    },
+
     async listByUserAndWorkspace(
       userId: UserId,
       workspaceId: WorkspaceId,

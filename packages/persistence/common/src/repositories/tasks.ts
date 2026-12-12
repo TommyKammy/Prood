@@ -163,6 +163,30 @@ function toDashboardLayoutRecord(
 export function createTaskRepositories(ctx: KyselyRepoContext) {
   const { executor, mapError, assertActive, driver } = ctx;
   const tasks: TaskRepository = {
+    async listPersonalPriorities(workspaceId, userId, taskId) {
+      let query = executor.selectFrom("user_task_priorities")
+        .select(["task_id", "priority"])
+        .where("workspace_id", "=", workspaceId)
+        .where("user_id", "=", userId);
+      if (taskId) query = query.where("task_id", "=", taskId);
+      const rows = await runQuery(() => query.execute(), mapError, assertActive);
+      return new Map(rows.map(row => [row.task_id as TaskPublicId, row.priority]));
+    },
+
+    async setPersonalPriority(workspaceId, userId, taskId, priority) {
+      if (priority === null) {
+        await runQuery(() => executor.deleteFrom("user_task_priorities")
+          .where("workspace_id", "=", workspaceId)
+          .where("user_id", "=", userId)
+          .where("task_id", "=", taskId).execute(), mapError, assertActive);
+        return;
+      }
+      await runQuery(() => executor.insertInto("user_task_priorities")
+        .values({ workspace_id: workspaceId, user_id: userId, task_id: taskId, priority })
+        .onConflict(oc => oc.columns(["workspace_id", "user_id", "task_id"]).doUpdateSet({ priority }))
+        .execute(), mapError, assertActive);
+    },
+
     async create(input: CreateTaskInput): Promise<TaskRecord> {
       const row = await runQuery(
         () =>

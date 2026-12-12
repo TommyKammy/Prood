@@ -1,6 +1,6 @@
 # Prood Deployment, Encrypted Backup, Restore & Disaster Recovery Runbook
 
-This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and monitoring/recovery procedures (updated through Stage 5C, schema `v44`).
+This runbook defines the production deployment topologies, secret/key custody rules, encrypted online backup and full-table restore procedures, mandatory `prood restore finalize` execution, post-disaster event-ID reconciliation, and monitoring/recovery procedures (schema `v46`).
 
 ---
 
@@ -45,7 +45,7 @@ pnpm admin bootstrap-token --ttl-minutes 15
 
 ## 2. Secret & Backup Encryption Key Custody Requirements
 
-Backup archives contain **all** Prood persistence tables, including `users` (incl. profile & out-of-office fields), `auth_account` (password hashes), `auth_session`, `jwks` (OAuth signing private keys), `oauthAccessToken`/`oauthRefreshToken`, `tasks`, `project_favorites`, `user_recent_items`, `task_templates`, `project_templates`, `task_recurrences`, `task_recurrence_runs`, `csv_export_jobs`, `custom_field_definitions`, `task_custom_field_values`, `task_custom_field_multi_options`, `portfolios`, `portfolio_projects`, `user_capacities`, `project_cycles`, `project_github_webhooks` (incl. `secret_encrypted`), `github_webhook_deliveries`, `task_github_links`, `approval_delegations`, `user_workspace_ooo_delegations`, `outbox_events`, and `automation_*`. Treat every backup artifact as sensitive production credential material.
+Backup archives contain **all** Prood persistence tables, including `users` (incl. profile & out-of-office fields), `auth_account` (password hashes), `auth_session`, `jwks` (OAuth signing private keys), `oauthAccessToken`/`oauthRefreshToken`, `tasks`, `inbox_items`, `user_task_priorities`, `user_favorites`, `user_sidebar_project_order`, `user_recent_items`, `task_templates`, `project_templates`, `task_recurrences`, `task_recurrence_runs`, `csv_export_jobs`, `custom_field_definitions`, `task_custom_field_values`, `task_custom_field_multi_options`, `portfolios`, `portfolio_projects`, `user_capacities`, `project_cycles`, `project_github_webhooks` (incl. `secret_encrypted`), `github_webhook_deliveries`, `task_github_links`, `approval_delegations`, `user_workspace_ooo_delegations`, `outbox_events`, and `automation_*`. Treat every backup artifact as sensitive production credential material.
 
 1. **Authenticated Encryption Required by Default**:
    - `pnpm backup sqlite` and `pnpm backup postgres` **refuse** to produce plaintext backups unless `--allow-unencrypted` is explicitly passed.
@@ -68,7 +68,7 @@ Backup archives contain **all** Prood persistence tables, including `users` (inc
 
 ## 3. Online Backup Procedures
 
-Always record **App Version**, **Schema Version** (`MAX(version)` from `prood_schema_migrations`, currently `v44`), and **UTC Timestamp** alongside each backup bundle.
+Always record **App Version**, **Schema Version** (`MAX(version)` from `prood_schema_migrations`, currently `v46`), and **UTC Timestamp** alongside each backup bundle.
 
 ### 3.1 SQLite Online Backup (with Pre-Rotated Backup `epoch`)
 
@@ -171,6 +171,8 @@ pnpm restore finalize
 3. Confirm an existing browser/SSE session holding a pre-restore cursor receives `resync` and converges to post-restore mutations without loss.
 4. Confirm Stage 5B records and encrypted secrets survived restore: existing `custom_field_definitions` / `task_custom_field_values`, `portfolios` / `user_capacities`, `project_cycles`, `user_workspace_ooo_delegations` / `approval_delegations`, and `project_github_webhooks.secret_encrypted` decrypt cleanly under `PROOD_AI_ENCRYPTION_KEY` so replayed or new GitHub webhooks authenticate without 401/decryption errors.
 5. Restore the Draflow ledger DB (if enabled) and start `prood-server` + `prood-worker`.
+6. For backups from v45 or later, verify that a user who reordered projects sees the same sidebar and favorite order in the same workspace after reloading. When upgrading a v44 backup, `user_sidebar_project_order` starts empty and existing favorites keep their positions in `user_favorites`.
+7. For v46 backups, check that archived inbox items retain their read state and that personal task priorities appear for the correct user. Upgrading an older backup leaves existing notifications active and creates an empty `user_task_priorities` table.
 
 ---
 

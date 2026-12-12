@@ -1,3 +1,4 @@
+import type { ProjectDto } from "@prood/contracts";
 import type {
   LocaleCode,
   ProjectId,
@@ -6,6 +7,8 @@ import type {
   WorkspaceRole,
 } from "@prood/domain";
 import type { I18nInstance, MessageKey } from "./i18n/messages.js";
+import { projectCompletion } from "./task-completion.js";
+import { updateTask } from "./task-api.js";
 
 export type WorkbenchViewMode = "home" | "my-tasks" | "inbox" | "trash";
 export type WorkbenchNavigateTarget = "inbox" | "my-tasks";
@@ -19,6 +22,11 @@ export interface WorkbenchViewOptions {
   onOpenTask: (taskId: TaskPublicId) => void;
   onNavigate?: (view: WorkbenchNavigateTarget) => void;
   onOpenProject?: (projectId: ProjectId) => void;
+  projects?: readonly ProjectDto[];
+  favoriteProjectIds?: readonly ProjectId[];
+  onCreateTask?: (date: string) => void;
+  onAddMyTask?: (date?: string) => void;
+  hasUnsavedTask?: (id: TaskPublicId) => boolean;
 }
 
 type WorkbenchFeatureModule = Awaited<ReturnType<typeof loadFeature>>;
@@ -70,6 +78,18 @@ export function renderWorkbenchView(options: WorkbenchViewOptions): HTMLElement 
       options.i18n.t(key as MessageKey, params),
     onOpenTask: options.onOpenTask,
     ...(options.onNavigate ? { onNavigate: options.onNavigate } : {}),
+    ...(options.projects ? { projects: options.projects } : {}),
+    ...(options.favoriteProjectIds ? { favoriteProjectIds: options.favoriteProjectIds } : {}),
+    ...(options.onCreateTask ? { onCreateTask: options.onCreateTask } : {}),
+    ...(options.onAddMyTask ? { onAddMyTask: options.onAddMyTask } : {}),
+    onEditMyTask: (project, task, change) => {
+      if (options.hasUnsavedTask?.(task.id)) {
+        return Promise.resolve({ ok: false, status: 0, code: "UNSAVED", messageKey: "taskPane.unsavedBlocked" });
+      }
+      return change === "toggle"
+        ? projectCompletion(project)(task).toggle()
+        : updateTask(task.id, { ...change, expectedVersion: task.version });
+    },
     ...(options.onOpenProject ? { onOpenProject: options.onOpenProject } : {}),
   };
   const key = `${options.userId ?? ""}:${options.mode}:${options.workspaceId}`;
@@ -90,6 +110,11 @@ export function hasWorkbenchView(
   userId?: string | null,
 ): boolean {
   return controller !== null && controllerKey === `${userId ?? ""}:${mode}:${workspaceId}`;
+}
+
+/** Synchronize sidebar changes without refetching the home summary. */
+export function updateHomeProjects(projects: readonly ProjectDto[], ids: readonly ProjectId[]): void {
+  controller?.updateHomeProjects(projects, ids);
 }
 
 /** Triggers a silent background refresh on the active cached workbench controller. */

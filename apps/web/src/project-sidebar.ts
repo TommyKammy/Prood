@@ -1,6 +1,7 @@
 import type {
   ProjectDto,
   UserFavoriteItemDto,
+  MoveSidebarProjectRequest,
 } from "@prood/contracts";
 import type {
   ProjectId,
@@ -18,8 +19,11 @@ import {
 } from "./project-form.js";
 import type { ShellView } from "./shell-views.js";
 import { createNavIcon, type NavIconName } from "./nav-icons.js";
+import { projectMark } from "./project-mark.js";
 import { bindSidebarPopover, renderSidebarFooter } from "./sidebar-footer.js";
 import { isSidebarSectionClosed, setSidebarSectionClosed } from "./preferences-api.js";
+import { bindProjectOrder } from "./sidebar-order.js";
+import { renderCreateMenu, type QuickKind } from "./quick-create.js";
 import { SIDEBAR_WORKBENCH_VIEWS } from "./workspace/routing.js";
 
 export interface ProjectSidebarOptions {
@@ -53,7 +57,10 @@ export interface ProjectSidebarOptions {
   onOpenSearch?: () => void;
   onOpenInvite?: () => void;
   onSignOut?: () => void;
-  onToggleNewProject: () => void;
+  onToggleNewProject: (fromMenu?: boolean) => void;
+  onQuickCreate?: (kind: QuickKind) => void;
+  onMoveProject?: (request: MoveSidebarProjectRequest) => void;
+  orderError?: string;
   onSelectProject: (projectId: ProjectId) => void;
   onNewProjectSubmit: () => void;
   onCancelNewProject: () => void;
@@ -95,6 +102,9 @@ function sidebarSection(
   const key = opts.sectionScope && `${opts.sectionScope}:${section}`;
   content.id = `prood-sidebar-${section}`;
   const heading = el("h2", { cls: "prood-section-heading" });
+  if (section !== "tasks" && opts.onMoveProject) {
+    bindProjectOrder(content, section, opts.i18n.t("sidebar.orderHint"), opts.onMoveProject);
+  }
   if (opts.sidebarCollapsed) {
     heading.textContent = title;
   } else {
@@ -132,28 +142,6 @@ function sidebarSection(
     },
     el("div", { cls: "prood-sidebar-section-head" }, heading, action),
     content,
-  );
-}
-
-function projectMark(project: Pick<ProjectDto, "color" | "icon">, id: ProjectId) {
-  const color = project.color
-    ? el("span", {
-        cls: "prood-project-color-dot",
-        attrs: { "data-project-color": project.color, "aria-hidden": "true" },
-      })
-    : null;
-  if (!project.icon) return color ?? createNavIcon("projects");
-  // Project icons are identifiers, not display strings. Bound unknown ones to one initial.
-  const name = project.icon === "folder" ? "portfolios" : project.icon;
-  const icon = createNavIcon(name as NavIconName) ?? Array.from(name)[0]?.toUpperCase();
-  return el(
-    "span",
-    {
-      cls: "prood-project-icon",
-      attrs: { "aria-hidden": "true", "data-project-icon": id, title: project.icon },
-    },
-    icon,
-    color,
   );
 }
 
@@ -308,6 +296,17 @@ export function renderProjectSidebar(
     );
   }
 
+  const create = renderCreateMenu(opts);
+  if (create.length && !collapsed) {
+    const actions = el("div", { cls: "prood-sidebar-actions" }, body.firstElementChild, ...create);
+    body.append(actions);
+  } else {
+    body.append(...create);
+  }
+  if (opts.orderError) {
+    body.append(el("p", { cls: "prood-auth-feedback prood-order-error", attrs: { role: "alert" }, text: opts.orderError }));
+  }
+
   if (opts.onSelectView) {
     const unreadCount =
       typeof opts.unreadInboxCount === "number" && opts.unreadInboxCount > 0
@@ -363,14 +362,14 @@ export function renderProjectSidebar(
     ? el(
         "button",
         {
-          cls: collapsed ? "prood-sidebar-nav-btn" : "prood-sidebar-add-btn",
+          cls: "prood-sidebar-add-btn",
           attrs: {
             "data-toggle-new-project": true,
             "aria-haspopup": "dialog",
             "aria-label": t("action.newProject"),
             title: t("action.newProject"),
           },
-          on: { click: opts.onToggleNewProject },
+          on: { click: () => opts.onToggleNewProject() },
         },
         createNavIcon("plus", 16),
       )
@@ -459,13 +458,12 @@ export function renderProjectSidebar(
     );
   }
 
-  const projectsSection = sidebarSection(opts, "projects", t("nav.projects"), projects, collapsed ? null : addProject);
+  const projectsSection = sidebarSection(opts, "projects", t("nav.projects"), projects, addProject);
   if (collapsed) {
     if (favorites || tasks) {
       body.append(...railPicker("favorites", t("sidebar.favorites"), favorites, tasks));
     }
     body.append(...railPicker("projects", t("nav.projects"), projectsSection));
-    if (addProject) body.append(addProject);
   } else {
     if (favorites) body.append(favorites);
     body.append(projectsSection);

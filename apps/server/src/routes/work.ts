@@ -16,6 +16,7 @@ import type {
   DownloadCsvExportRequest,
   EnableDevProjectRequest,
   GenerateCsvExportRequest,
+  MoveSidebarProjectRequest,
   MoveTaskRequest,
   ProjectLifecycleRequest,
   RecordUserRecentRequest,
@@ -1264,6 +1265,28 @@ export function registerWorkRoutes(
         Object.keys(body).length > 0 ? body : undefined,
       );
       return sendWorkResult(c, result, 201);
+    },
+  );
+
+  app.post(
+    "/api/v1/workspaces/:workspaceId/me/sidebar-project-order",
+    requireSessionWithCore,
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      if (!isValidEntityId("wks", workspaceId)) {
+        return c.json(errorBody("FORBIDDEN", "error.forbidden"), 403);
+      }
+      const body = await parseJsonBody<MoveSidebarProjectRequest & Record<string, unknown>>(c);
+      if (!body) {
+        return c.json(errorBody("VALIDATION_ERROR", "error.validation"), 400);
+      }
+      const actorResult = await resolveActorOrRespond(c, c.get("session"));
+      if (!actorResult.ok) return actorResult.response;
+      return sendWorkResult(c, await workUseCases!.moveSidebarProject(
+        actorResult.actor,
+        workspaceId,
+        body,
+      ));
     },
   );
 

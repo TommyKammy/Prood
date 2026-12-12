@@ -32,7 +32,7 @@ import type {
   StatusId,
   TaskCompletionFilter,
   TaskDependencyId,
-  TaskDueBucket,
+  TaskDueFilter,
   TaskKind,
   TaskApprovalStatus,
   TaskPublicId,
@@ -95,6 +95,7 @@ export type {
   ProjectHealthStatus,
   TaskCompletionFilter,
   TaskDueBucket,
+  TaskDueFilter,
   UserFavoriteTargetType,
 } from "@prood/domain";
 
@@ -517,6 +518,20 @@ export interface ProjectResponse {
 export interface ProjectListResponse {
   contractVersion: typeof CONTRACT_VERSION;
   projects: ProjectDto[];
+  /** Personal sidebar order, if configured. The canonical projects array is unchanged. */
+  sidebarProjectIds?: ProjectId[];
+}
+
+export interface MoveSidebarProjectRequest {
+  projectId: ProjectId;
+  targetId: ProjectId;
+  placement: "before" | "after";
+  scope?: "projects" | "favorites";
+}
+
+export interface SidebarProjectOrderResponse {
+  contractVersion: typeof CONTRACT_VERSION;
+  projectIds: ProjectId[];
 }
 
 export interface CreateProjectRequest {
@@ -761,7 +776,7 @@ export interface AppliedTaskFilterDto {
   section?: string[];
   assignee: string[];
   createdBy?: string[];
-  dueBucket: TaskDueBucket[];
+  dueBucket: TaskDueFilter[];
   taskKind?: TaskKind[];
   cycle?: string[];
   triage?: TaskTriageState[];

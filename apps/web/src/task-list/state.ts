@@ -22,6 +22,7 @@ import type { I18nInstance, MessageKey } from "../i18n/messages.js";
 import { canWriteProject } from "../project-permissions.js";
 
 export interface TaskListViewOptions {
+  projectHeader?: HTMLElement | null;
   project: ProjectDto;
   tasks: TaskDto[];
   i18n: I18nInstance;

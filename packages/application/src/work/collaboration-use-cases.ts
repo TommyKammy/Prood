@@ -19,6 +19,8 @@ import {
   type MarkAllInboxReadResponse,
   type MarkInboxReadResponse,
   type MyTasksResponse,
+  type PersonalTaskPriorityResponse,
+  type SetPersonalTaskPriorityRequest,
   type PurgeTrashResponse,
   type RequestTaskApprovalRequest,
   type RestoreTrashResponse,
@@ -659,6 +661,7 @@ export function createCollaborationUseCases(
       title: record.title,
       bodyPreview: record.bodyPreview,
       readAt: record.readAt,
+      archivedAt: record.archivedAt,
       createdAt: record.createdAt,
     };
   }
@@ -740,6 +743,7 @@ export function createCollaborationUseCases(
     repos: TransactionRepositories,
     actor: AuditActorContext,
     workspaceId: WorkspaceId,
+    filter: "active" | "unread" | "archived" = "active",
   ): Promise<
     Array<{ record: InboxItemRecord; projectId: ProjectId | null }>
   > {
@@ -756,6 +760,7 @@ export function createCollaborationUseCases(
       const page = await repos.inboxItems.listByRecipient({
         workspaceId,
         recipientUserId: actor.userId,
+        filter,
         ...(cursor ? { cursor } : {}),
         limit: pageSize,
       });
@@ -775,6 +780,96 @@ export function createCollaborationUseCases(
       cursor = { createdAt: last.createdAt, id: last.id };
     }
     return visible;
+  }
+
+  async function updateInboxItem(
+    actor: AuditActorContext,
+    workspaceId: WorkspaceId,
+    inboxItemId: string,
+    action: "read" | "unread" | "archive" | "unarchive",
+  ): Promise<WorkUseCaseResult<MarkInboxReadResponse>> {
+    if (!isValidEntityId("ibx", inboxItemId)) {
+      return fail(404, "NOT_FOUND", "error.notFound");
+    }
+    return trackedUow.run(async (repos) => {
+      const context = await resolveWorkspaceContextInTx(
+        repos,
+        actor,
+        workspaceId,
+      );
+      if (!context.ok) {
+        return context.result;
+      }
+      if (!actor.userId) {
+        return fail(401, "UNAUTHORIZED", "error.unauthorized");
+      }
+      const existing = await repos.inboxItems.findById(
+        inboxItemId as InboxItemId,
+      );
+      if (
+        !existing ||
+        existing.workspaceId !== workspaceId ||
+        existing.recipientUserId !== actor.userId
+      ) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      // Live target visibility: a notification whose task moved to an
+      // unreadable project (or whose project membership was revoked) must be
+      // indistinguishable from a missing item and must never be mutated.
+      const access = await resolveInboxVisibility(repos, actor, existing);
+      if (!access.visible) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      const now = deps.clock.now().toISOString();
+      const result = await repos.inboxItems.updateState({
+        id: existing.id,
+        workspaceId,
+        recipientUserId: actor.userId,
+        change: action === "read" || action === "unread"
+          ? { readAt: action === "read" ? now : null }
+          : { archivedAt: action === "archive" ? now : null },
+      });
+      if (!result) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      const updated = result.record;
+      const names = await userDisplayNames(
+        repos,
+        updated.actorUserId ? [updated.actorUserId] : [],
+      );
+      if (result.changed) {
+        await appendOutbox(repos, {
+          workspaceId,
+          projectId: access.projectId,
+          eventType: "inbox.updated",
+          action: `inbox.${action}`,
+          outcome: "succeeded",
+          actor,
+          targetType: "inbox",
+          targetId: updated.id,
+          reasonCode: null,
+          payload: {
+            inboxItemId: updated.id,
+            recipientUserId: updated.recipientUserId,
+            kind: updated.kind,
+            taskId: updated.taskId,
+            commentId: updated.commentId,
+            approvalId: updated.approvalId,
+            readAt: updated.readAt,
+            archivedAt: updated.archivedAt,
+          },
+        });
+      }
+      const unread = await visibleInboxItems(repos, actor, workspaceId, "unread");
+      return {
+        ok: true,
+        data: {
+          contractVersion: CONTRACT_VERSION,
+          item: toInboxDto(updated, names, access.projectId),
+          unreadCount: unread.length,
+        },
+      };
+    });
   }
 
   async function createInboxItemsInTx(
@@ -3167,6 +3262,7 @@ export function createCollaborationUseCases(
     async listInbox(
       actor: AuditActorContext,
       workspaceId: WorkspaceId,
+      options?: { archived?: boolean },
     ): Promise<WorkUseCaseResult<InboxListResponse>> {
       return runRead(async (repos) => {
         const context = await resolveWorkspaceContextInTx(
@@ -3177,7 +3273,9 @@ export function createCollaborationUseCases(
         if (!context.ok) {
           return context.result;
         }
-        const visible = await visibleInboxItems(repos, actor, workspaceId);
+        const visible = await visibleInboxItems(
+          repos, actor, workspaceId, options?.archived ? "archived" : "active",
+        );
         const names = await userDisplayNames(
           repos,
           visible
@@ -3193,7 +3291,9 @@ export function createCollaborationUseCases(
             contractVersion: CONTRACT_VERSION,
             workspaceId,
             items,
-            unreadCount: items.filter((item) => item.readAt === null).length,
+            unreadCount: options?.archived
+              ? (await visibleInboxItems(repos, actor, workspaceId, "unread")).length
+              : items.filter((item) => item.readAt === null).length,
           },
         };
       });
@@ -3244,94 +3344,10 @@ export function createCollaborationUseCases(
       });
     },
 
-    async markInboxRead(
-      actor: AuditActorContext,
-      workspaceId: WorkspaceId,
-      inboxItemId: string,
-    ): Promise<WorkUseCaseResult<MarkInboxReadResponse>> {
-      if (!isValidEntityId("ibx", inboxItemId)) {
-        return fail(404, "NOT_FOUND", "error.notFound");
-      }
-      return trackedUow.run(async (repos) => {
-        const context = await resolveWorkspaceContextInTx(
-          repos,
-          actor,
-          workspaceId,
-        );
-        if (!context.ok) {
-          return context.result;
-        }
-        if (!actor.userId) {
-          return fail(401, "UNAUTHORIZED", "error.unauthorized");
-        }
-        const existing = await repos.inboxItems.findById(
-          inboxItemId as InboxItemId,
-        );
-        if (
-          !existing ||
-          existing.workspaceId !== workspaceId ||
-          existing.recipientUserId !== actor.userId
-        ) {
-          return fail(404, "NOT_FOUND", "error.notFound");
-        }
-        // Live target visibility: a notification whose task moved to an
-        // unreadable project (or whose project membership was revoked) must be
-        // indistinguishable from a missing item and must never be mutated.
-        const access = await resolveInboxVisibility(repos, actor, existing);
-        if (!access.visible) {
-          return fail(404, "NOT_FOUND", "error.notFound");
-        }
-        const updated = await repos.inboxItems.markRead({
-          id: existing.id,
-          recipientUserId: actor.userId,
-          readAt: deps.clock.now().toISOString(),
-        });
-        if (!updated) {
-          return fail(404, "NOT_FOUND", "error.notFound");
-        }
-        const wasUnread = existing.readAt === null;
-        const names = await userDisplayNames(
-          repos,
-          updated.actorUserId ? [updated.actorUserId] : [],
-        );
-        if (wasUnread) {
-          await appendOutbox(repos, {
-            workspaceId,
-            projectId: access.visible ? access.projectId : updated.projectId,
-            eventType: "inbox.updated",
-            action: "inbox.read",
-            outcome: "succeeded",
-            actor,
-            targetType: "inbox",
-            targetId: updated.id,
-            reasonCode: null,
-            payload: {
-              inboxItemId: updated.id,
-              recipientUserId: updated.recipientUserId,
-              kind: updated.kind,
-              taskId: updated.taskId,
-              commentId: updated.commentId,
-              approvalId: updated.approvalId,
-              readAt: updated.readAt,
-            },
-          });
-        }
-        const visible = await visibleInboxItems(repos, actor, workspaceId);
-        return {
-          ok: true,
-          data: {
-            contractVersion: CONTRACT_VERSION,
-            item: toInboxDto(
-              updated,
-              names,
-              access.visible ? access.projectId : null,
-            ),
-            unreadCount: visible.filter(
-              ({ record }) => record.readAt === null,
-            ).length,
-          },
-        };
-      });
+    updateInboxItem,
+
+    markInboxRead(actor: AuditActorContext, workspaceId: WorkspaceId, inboxItemId: string) {
+      return updateInboxItem(actor, workspaceId, inboxItemId, "read");
     },
 
     async markAllInboxRead(
@@ -3352,10 +3368,8 @@ export function createCollaborationUseCases(
         }
         // Only mark currently visible unread items as read so revoked private
         // project notifications are never mutated or leaked via updatedCount.
-        const visible = await visibleInboxItems(repos, actor, workspaceId);
-        const visibleUnreadIds = visible
-          .filter(({ record }) => record.readAt === null)
-          .map(({ record }) => record.id);
+        const unread = await visibleInboxItems(repos, actor, workspaceId, "unread");
+        const visibleUnreadIds = unread.map(({ record }) => record.id);
         const updatedCount =
           visibleUnreadIds.length > 0
             ? await repos.inboxItems.markReadByIds({
@@ -3383,9 +3397,7 @@ export function createCollaborationUseCases(
           });
         }
         const remainingVisible = await visibleInboxItems(
-          repos,
-          actor,
-          workspaceId,
+          repos, actor, workspaceId, "unread",
         );
         return {
           ok: true,
@@ -3393,11 +3405,49 @@ export function createCollaborationUseCases(
             contractVersion: CONTRACT_VERSION,
             workspaceId,
             updatedCount,
-            unreadCount: remainingVisible.filter(
-              ({ record }) => record.readAt === null,
-            ).length,
+            unreadCount: remainingVisible.length,
           },
         };
+      });
+    },
+
+    async setPersonalTaskPriority(
+      actor: AuditActorContext,
+      workspaceId: WorkspaceId,
+      taskId: string,
+      input: SetPersonalTaskPriorityRequest,
+    ): Promise<WorkUseCaseResult<PersonalTaskPriorityResponse>> {
+      const userId = actor.userId;
+      if (!userId || !isValidEntityId("tsk", taskId) || !isValidEntityId("wks", workspaceId)) {
+        return fail(404, "NOT_FOUND", "error.notFound");
+      }
+      const valid = (p: unknown) => p === null || p === "high" || p === "medium" || p === "low";
+      if (!isPlainObject(input) || !valid(input.priority) || !valid(input.expectedPriority) ||
+          Object.keys(input).some(k => k !== "priority" && k !== "expectedPriority")) {
+        return fail(400, "VALIDATION_ERROR", "error.validation");
+      }
+      return trackedUow.run(async repos => {
+        // Serialize even the first priority assignment when there is no preference row yet.
+        const member = await repos.memberships.findByWorkspaceAndUser(workspaceId, userId, true);
+        if (!member) return fail(403, "FORBIDDEN", "error.forbidden");
+        const result = await loadReadableTask<PersonalTaskPriorityResponse>(
+          repos, actor, taskId, "task.priority.denied", "set_personal_priority", { workspaceId },
+        );
+        if (!result.ok) return result.result;
+        const { task, effectiveProject, role } = result.ctx;
+        if (task.workspaceId !== workspaceId || task.assigneeId !== userId || effectiveProject.archivedAt) {
+          return fail(404, "NOT_FOUND", "error.notFound");
+        }
+        if (!canWriteProjectTasks(role)) return fail(403, "FORBIDDEN", "error.forbidden");
+        const current = await repos.tasks.listPersonalPriorities(workspaceId, userId, task.id);
+        const previous = current.get(task.id) ?? null;
+        if (input.priority !== previous) {
+          if (previous !== input.expectedPriority) {
+            return fail(409, "VERSION_CONFLICT", "error.versionConflict");
+          }
+          await repos.tasks.setPersonalPriority(workspaceId, userId, task.id, input.priority);
+        }
+        return { ok: true, data: { contractVersion: CONTRACT_VERSION, taskId: task.id, priority: input.priority } };
       });
     },
 
@@ -3428,6 +3478,10 @@ export function createCollaborationUseCases(
           actor,
           workspaceId,
         );
+        const priorities = entries.length && actor.userId
+          ? await repos.tasks.listPersonalPriorities(workspaceId, actor.userId)
+          : null;
+        const visible = entries.filter(({ task }) => priorities?.has(task.id));
         return {
           ok: true,
           data: {
@@ -3436,6 +3490,9 @@ export function createCollaborationUseCases(
             timezone: context.timezone,
             asOfDate,
             tasks: await hydrateTaskDtosInTx(repos, workspaceId, entries),
+            ...(visible.length && priorities ? {
+              priorities: Object.fromEntries(visible.map(({ task }) => [task.id, priorities.get(task.id)!])),
+            } : {}),
           },
         };
       });
@@ -3529,7 +3586,7 @@ export function createCollaborationUseCases(
           20,
         );
 
-        const visible = await visibleInboxItems(repos, actor, workspaceId);
+        const unread = await visibleInboxItems(repos, actor, workspaceId, "unread");
         const recentProjects = await buildVisibleProjectDtosInTx(
           repos,
           visibleProjects
@@ -3565,9 +3622,7 @@ export function createCollaborationUseCases(
             ),
             pendingApprovalsForMe: await toApprovalDtos(repos, pendingForMe),
             myRequestedApprovals: await toApprovalDtos(repos, readableRequested),
-            unreadInboxCount: visible.filter(
-              ({ record }) => record.readAt === null,
-            ).length,
+            unreadInboxCount: unread.length,
             recentProjects,
           },
         };

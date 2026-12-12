@@ -1723,4 +1723,38 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS approval_delegations_active_ws_idx ON approval_delegations (workspace_id, ends_at_ms) WHERE revoked_at_ms IS NULL`,
     ],
   },
+  {
+    version: 45,
+    name: "0045_sidebar_project_order",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS user_sidebar_project_order (
+        workspace_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL CHECK (position >= 0),
+        PRIMARY KEY (workspace_id, user_id, project_id),
+        FOREIGN KEY (workspace_id, user_id)
+          REFERENCES workspace_memberships(workspace_id, user_id) ON DELETE CASCADE
+      )`,
+      `CREATE INDEX IF NOT EXISTS user_sidebar_project_order_project_idx ON user_sidebar_project_order (project_id)`,
+    ],
+  },
+  {
+    version: 46,
+    name: "0046_inbox_archive_and_user_task_priorities",
+    statements: [
+      `ALTER TABLE inbox_items ADD COLUMN IF NOT EXISTS archived_at TEXT`,
+      `CREATE INDEX IF NOT EXISTS inbox_items_recipient_order_idx ON inbox_items (recipient_user_id, workspace_id, created_at DESC, id DESC)`,
+      `CREATE TABLE IF NOT EXISTS user_task_priorities (
+        workspace_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        priority TEXT NOT NULL CHECK (priority IN ('high', 'medium', 'low')),
+        PRIMARY KEY (workspace_id, user_id, task_id),
+        FOREIGN KEY (workspace_id, user_id)
+          REFERENCES workspace_memberships(workspace_id, user_id) ON DELETE CASCADE
+      )`,
+      `CREATE INDEX IF NOT EXISTS user_task_priorities_task_idx ON user_task_priorities (task_id)`,
+    ],
+  },
 ];

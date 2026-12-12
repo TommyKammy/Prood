@@ -1,3 +1,5 @@
+import { compareNullableDate, el, request, type ApiResult } from "./shared.js";
+import { MyTasksList, type MyTaskActions } from "./my-tasks.js";
 import type {
   AnswerApprovalRequestResponse,
   ApprovalRequestDetailDto,
@@ -37,7 +39,7 @@ import type {
 export type WorkbenchMode = "home" | "my-tasks" | "inbox" | "trash";
 export type WorkbenchNavigateTarget = "inbox" | "my-tasks";
 
-export interface WorkbenchViewOptions {
+export interface WorkbenchViewOptions extends MyTaskActions {
   mode: WorkbenchMode;
   workspaceId: WorkspaceId;
   workspaceRole?: WorkspaceRole | null;
@@ -46,114 +48,17 @@ export interface WorkbenchViewOptions {
   onOpenTask: (taskId: TaskPublicId) => void;
   onNavigate?: (view: WorkbenchNavigateTarget) => void;
   onOpenProject?: (projectId: ProjectId) => void;
+  projects?: readonly ProjectDto[];
+  favoriteProjectIds?: readonly ProjectId[];
+  onCreateTask?: (date: string) => void;
 }
 
 export interface WorkbenchViewController {
   element: HTMLElement;
   update(next: WorkbenchViewOptions): void;
+  updateHomeProjects(projects: readonly ProjectDto[], ids: readonly ProjectId[]): void;
   refresh(): void;
   destroy(): void;
-}
-
-type ApiResult<T> =
-  | { ok: true; data: T }
-  | { ok: false; status: number; code: string; messageKey: string };
-
-interface ElOptions {
-  cls?: string;
-  text?: string;
-  type?: string;
-  disabled?: boolean;
-  attrs?: Record<string, string | number | boolean | null | undefined>;
-  on?: Record<string, (event: Event) => void>;
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  options?: ElOptions,
-  ...children: Array<Node | string | null | undefined | false>
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (tag === "button") {
-    node.setAttribute("type", options?.type ?? "button");
-  } else if (options?.type) {
-    node.setAttribute("type", options.type);
-  }
-  if (options?.cls) node.className = options.cls;
-  if (options?.text !== undefined) node.textContent = options.text;
-  if (options?.disabled !== undefined) {
-    (node as unknown as { disabled: boolean }).disabled = options.disabled;
-  }
-  if (options?.attrs) {
-    for (const [key, value] of Object.entries(options.attrs)) {
-      if (value !== null && value !== undefined && value !== false) {
-        node.setAttribute(key, value === true ? "" : String(value));
-      }
-    }
-  }
-  if (options?.on) {
-    for (const [event, handler] of Object.entries(options.on)) {
-      node.addEventListener(event, handler);
-    }
-  }
-  for (const child of children) {
-    if (child !== null && child !== undefined && child !== false) {
-      node.append(child);
-    }
-  }
-  return node;
-}
-
-async function request<T>(
-  path: string,
-  method = "GET",
-  body?: unknown,
-): Promise<ApiResult<T>> {
-  if (typeof fetch === "undefined") {
-    return {
-      ok: false,
-      status: 0,
-      code: "NETWORK_ERROR",
-      messageKey: "auth.networkError",
-    };
-  }
-  try {
-    const response = await fetch(path, {
-      method,
-      credentials: "same-origin",
-      ...(body !== undefined
-        ? {
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(body),
-          }
-        : {}),
-    });
-    const parsed = (await response.json().catch(() => null)) as
-      | (T & { error?: { code?: unknown; messageKey?: unknown } })
-      | null;
-    if (response.ok && parsed) {
-      return { ok: true, data: parsed as T };
-    }
-    const error = parsed?.error;
-    return {
-      ok: false,
-      status: response.status,
-      code: typeof error?.code === "string" ? error.code : "INTERNAL_ERROR",
-      messageKey:
-        typeof error?.messageKey === "string"
-          ? error.messageKey
-          : response.status >= 500
-            ? "auth.serverError"
-            : "error.generic",
-    };
-  } catch {
-    return {
-      ok: false,
-      status: 0,
-      code: "NETWORK_ERROR",
-      messageKey: "auth.networkError",
-    };
-  }
 }
 
 type ModeData =
@@ -162,6 +67,7 @@ type ModeData =
   | {
       mode: "inbox";
       inbox: InboxListResponse;
+      archived: boolean;
       approvalRequests: PendingApprovalRequestDto[];
       workspaceApprovals: PendingApprovalRequestDto[];
       workspaceMembers: WorkspaceMemberDto[];
@@ -174,6 +80,9 @@ const MODE_TITLE_KEYS: Record<WorkbenchMode, string> = {
   inbox: "workbench.inbox.title",
   trash: "workbench.trash.title",
 };
+
+type InboxFilter = "all" | "unread" | "archived";
+type InboxAction = "read" | "unread" | "archive" | "unarchive";
 
 const INBOX_KIND_KEYS: Record<InboxItemDto["kind"], string> = {
   mention: "workbench.inbox.kind.mention",
@@ -196,22 +105,16 @@ function formatDateTime(locale: LocaleCode, value: string): string {
   }
 }
 
-function compareNullableDate(a: string | null, b: string | null): number {
-  if (a === b) return 0;
-  if (a === null) return 1;
-  if (b === null) return -1;
-  return a < b ? -1 : 1;
-}
-
 class WorkbenchController implements WorkbenchViewController {
   readonly element: HTMLElement;
   private opts: WorkbenchViewOptions;
+  private myTasks = new MyTasksList(() => this.render(), () => this.load(true));
   private data: ModeData | null = null;
   private loading = true;
   private error = "";
   private notice = "";
   private busy = false;
-  private inboxFilter: "unread" | "all" = "all";
+  private inboxFilter: InboxFilter = "all";
   private expandedDueChanges = new Set<string>();
   private expandedChangeSets = new Set<string>();
   private loadingChangeSets = new Set<string>();
@@ -260,10 +163,13 @@ class WorkbenchController implements WorkbenchViewController {
       next.workspaceRole !== this.opts.workspaceRole;
     this.opts = next;
     if (reset) {
+      this.myTasks.destroy();
+      this.myTasks = new MyTasksList(() => this.render(), () => this.load(true));
       this.data = null;
       this.loading = true;
       this.error = "";
       this.notice = "";
+      this.busy = false;
       this.inboxFilter = "all";
       this.expandedDueChanges.clear();
       this.expandedChangeSets.clear();
@@ -282,12 +188,23 @@ class WorkbenchController implements WorkbenchViewController {
     this.render();
   }
 
+  updateHomeProjects(projects: readonly ProjectDto[], ids: readonly ProjectId[]): void {
+    if (this.destroyed || this.opts.mode !== "home") return;
+    const previousProjects = this.opts.projects ?? [];
+    const previous = this.opts.favoriteProjectIds ?? [];
+    if (previous.length === ids.length && ids.every((id, i) => id === previous[i]) &&
+        previousProjects.length === projects.length && projects.every((p, i) => p === previousProjects[i])) return;
+    this.opts = { ...this.opts, projects, favoriteProjectIds: ids };
+    if (this.data?.mode === "home") this.render();
+  }
+
   refresh(): void {
     void this.load(true);
   }
 
   destroy(): void {
     this.destroyed = true;
+    this.myTasks.destroy();
     this.seq += 1;
     if (typeof window !== "undefined") {
       window.removeEventListener("prood:workbench-refresh", this.refreshListener);
@@ -315,14 +232,17 @@ class WorkbenchController implements WorkbenchViewController {
       return res.ok ? { ok: true, data: { mode, myTasks: res.data } } : res;
     }
     if (mode === "inbox") {
+      const archived = this.inboxFilter === "archived";
       const wsQuery = `?workspaceId=${encodeURIComponent(this.opts.workspaceId)}`;
-      const isAdmin = this.opts.workspaceRole === "admin";
+      const isAdmin = !archived && this.opts.workspaceRole === "admin";
       const [inboxRes, approvalRes, wsApprovalsRes, membersRes] =
         await Promise.all([
-          request<InboxListResponse>(`${base}/inbox`),
-          request<ListApprovalRequestsResponse>(
-            `/api/v1/approval-requests${wsQuery}`,
-          ),
+          request<InboxListResponse>(`${base}/inbox${archived ? "?archived=true" : ""}`),
+          archived
+            ? Promise.resolve(null)
+            : request<ListApprovalRequestsResponse>(
+                `/api/v1/approval-requests${wsQuery}`,
+              ),
           isAdmin
             ? request<ListApprovalRequestsResponse>(
                 `/api/v1/approval-requests${wsQuery}&scope=workspace`,
@@ -340,7 +260,8 @@ class WorkbenchController implements WorkbenchViewController {
         data: {
           mode,
           inbox: inboxRes.data,
-          approvalRequests: approvalRes.ok ? approvalRes.data.items : [],
+          archived,
+          approvalRequests: approvalRes?.ok ? approvalRes.data.items : [],
           workspaceApprovals:
             wsApprovalsRes && wsApprovalsRes.ok ? wsApprovalsRes.data.items : [],
           workspaceMembers:
@@ -431,9 +352,18 @@ class WorkbenchController implements WorkbenchViewController {
       "data-reassign-submit",
       "data-reassign-cancel",
       "data-inbox-read",
+      "data-inbox-mark-unread",
+      "data-inbox-archive",
+      "data-inbox-restore",
+      "data-inbox-open",
       "data-inbox-filter",
-      "data-inbox-mark-all",
+      "data-inbox-read-all",
       "data-workbench-refresh",
+      "data-home-create-task",
+      "data-my-action",
+      "data-my-add",
+      "data-workbench-kpi",
+      "data-workbench-approval-task",
       "data-workbench-notice",
       "data-workbench-error",
       "data-workbench-task",
@@ -462,11 +392,26 @@ class WorkbenchController implements WorkbenchViewController {
     this.applyRootAttributes();
     const nodes: Array<Node | null> = [];
     const title = this.opts.t(MODE_TITLE_KEYS[this.opts.mode]);
+    const home = this.data?.mode === "home" ? this.data.home : null;
+    const summary = this.data?.mode === "my-tasks" ? this.data.myTasks : home;
+    const add = home && this.opts.onCreateTask ? () => this.opts.onCreateTask?.(home.asOfDate)
+      : this.data?.mode === "my-tasks" && this.opts.onAddMyTask
+        ? () => this.opts.onAddMyTask?.(this.myTasks.addDueOn()) : null;
     nodes.push(
       el(
         "div",
         { cls: "prood-workbench-head" },
         el("h1", { cls: "prood-view-title", text: title }),
+        summary && el("time", {
+          cls: "prood-home-date",
+          attrs: {
+            datetime: summary.asOfDate,
+            title: this.opts.t("workbench.timezone", { timezone: summary.timezone, date: summary.asOfDate }),
+          },
+          text: new Intl.DateTimeFormat(this.opts.locale, {
+            month: "short", day: "numeric", weekday: "short", timeZone: "UTC",
+          }).format(new Date(summary.asOfDate)),
+        }),
         el("button", {
           cls: "prood-btn-secondary prood-btn-compact",
           text: this.opts.t("workbench.refresh"),
@@ -474,6 +419,16 @@ class WorkbenchController implements WorkbenchViewController {
           disabled: this.loading,
           on: { click: () => this.refresh() },
         }),
+        add && el(
+          "button",
+          {
+            cls: "prood-btn-primary prood-btn-compact",
+            attrs: { [home ? "data-home-create-task" : "data-my-add"]: true },
+            on: { click: add },
+          },
+          el("span", { attrs: { "aria-hidden": "true" }, text: "+" }),
+          this.opts.t("workbench.home.addTask"),
+        ),
       ),
     );
     if (this.error) {
@@ -578,15 +533,10 @@ class WorkbenchController implements WorkbenchViewController {
       this.emitInboxUnread(data.home.unreadInboxCount);
       return this.renderHome(data.home);
     }
-    if (data.mode === "my-tasks") return this.renderMyTasks(data.myTasks);
+    if (data.mode === "my-tasks") return this.myTasks.render(this.opts, data.myTasks);
     if (data.mode === "inbox") {
       this.emitInboxUnread(data.inbox.unreadCount);
-      return this.renderInbox(
-        data.inbox,
-        data.approvalRequests,
-        data.workspaceApprovals,
-        data.workspaceMembers,
-      );
+      return this.renderInbox(data);
     }
     return this.renderTrash(data.trash);
   }
@@ -628,57 +578,28 @@ class WorkbenchController implements WorkbenchViewController {
     );
   }
 
-  private homeKpiCard(opts: {
-    label: string;
-    value: number;
-    caption?: string;
-    tone?: "neutral" | "danger" | "warning";
-    valueClass?: string;
-    attrs?: Record<string, string | number | boolean | null | undefined>;
-    onClick?: () => void;
-  }): HTMLElement {
-    const tone = opts.tone ?? "neutral";
-    const toneClass =
-      tone === "danger" && opts.value > 0
-        ? " is-danger"
-        : tone === "warning" && opts.value > 0
-          ? " is-warning"
-          : "";
-    const interactive = typeof opts.onClick === "function";
-    const valueCls = [
-      `prood-home-kpi-value${toneClass}`,
-      opts.valueClass ?? "",
-    ]
-      .filter(Boolean)
-      .join(" ");
+  private homeMetric(
+    key: "overdue" | "today" | "approvals" | "unread",
+    label: string,
+    count: number,
+  ): HTMLElement {
+    const navigate = this.opts.onNavigate;
+    const view = key === "overdue" || key === "today" ? "my-tasks" : "inbox";
     return el(
-      interactive ? "button" : "div",
+      navigate ? "button" : "div",
       {
-        cls: interactive
-          ? "prood-home-kpi prood-home-kpi--interactive"
-          : "prood-home-kpi",
-        ...(opts.attrs ? { attrs: opts.attrs } : {}),
-        ...(interactive && opts.onClick ? { on: { click: opts.onClick } } : {}),
+        cls: navigate ? "prood-home-kpi prood-home-kpi--interactive" : "prood-home-kpi",
+        attrs: {
+          "data-workbench-kpi": key,
+          "data-workbench-inbox-link": key === "unread",
+        },
+        ...(navigate ? { on: { click: () => navigate(view) } } : {}),
       },
-      el(
-        "div",
-        { cls: "prood-home-kpi-top" },
-        el("span", { cls: "prood-home-kpi-label", text: opts.label }),
-        interactive
-          ? el("span", {
-              cls: "prood-home-kpi-arrow",
-              attrs: { "aria-hidden": "true" },
-              text: "→",
-            })
-          : null,
-      ),
+      el("span", { cls: "prood-home-kpi-label", text: label }),
       el("span", {
-        cls: valueCls,
-        text: String(opts.value),
+        cls: "prood-home-kpi-value" + (key === "overdue" && count ? " is-danger" : ""),
+        text: String(count),
       }),
-      opts.caption
-        ? el("span", { cls: "prood-home-kpi-caption", text: opts.caption })
-        : null,
     );
   }
 
@@ -693,7 +614,10 @@ class WorkbenchController implements WorkbenchViewController {
     });
   }
 
-  private taskButton(task: TaskDto): HTMLElement {
+  private taskButton(
+    task: TaskDto,
+    home?: { projectName: string | undefined; today: string },
+  ): HTMLElement {
     return el(
       "button",
       {
@@ -712,7 +636,12 @@ class WorkbenchController implements WorkbenchViewController {
         ? el("code", { cls: "prood-key-badge", text: task.issueKey })
         : null,
       el("span", { cls: "prood-workbench-task-title", text: task.title }),
-      task.dueOn
+      home?.projectName && el("span", {
+        cls: "prood-home-project-name",
+        attrs: { title: home.projectName },
+        text: home.projectName,
+      }),
+      task.dueOn && task.dueOn !== home?.today
         ? el("span", {
             cls: "prood-workbench-meta",
             text: this.opts.t("workbench.dueOn", { date: task.dueOn }),
@@ -723,99 +652,62 @@ class WorkbenchController implements WorkbenchViewController {
   }
 
   private renderHome(home: HomeSummaryResponse): Array<Node | null> {
-    const openTask = (task: TaskDto): HTMLElement =>
-      this.taskButton(task);
-    const earliestDue = (tasks: readonly TaskDto[]): string | null => {
-      let earliest: string | null = null;
-      for (const t of tasks) {
-        if (t.dueOn && (earliest === null || t.dueOn < earliest)) {
-          earliest = t.dueOn;
-        }
-      }
-      return earliest;
+    const { t } = this.opts;
+    // Use the workspace date supplied by the server, never the browser's local day.
+    const today = home.myTasksDueSoon.filter(task => task.dueOn === home.asOfDate);
+    const upcoming = home.myTasksDueSoon.filter(task => task.dueOn !== home.asOfDate);
+    const projects = new Map(
+      (this.opts.projects ?? home.recentProjects)
+        .filter(p => p.workspaceId === home.workspaceId && !p.archivedAt && !p.deletedAt)
+        .map(p => [p.id, p]),
+    );
+    const favorites = (this.opts.favoriteProjectIds ?? [])
+      .map(id => projects.get(id))
+      .filter((p): p is ProjectDto => p !== undefined);
+    const shownProjects = favorites.length ? favorites : [...projects.values()].slice(0, 5);
+    const tasks = (title: string, entries: TaskDto[]) => {
+      if (!entries.length) return null;
+      const rows = [...entries]
+        .sort((a, b) => compareNullableDate(a.dueOn, b.dueOn))
+        .map(task => this.taskButton(task, {
+          projectName: projects.get(task.effectiveProjectId)?.name,
+          today: home.asOfDate,
+        }));
+      return this.section(title, rows, "");
     };
-    const earliestOverdue = earliestDue(home.myOverdueTasks);
-    const earliestDueSoon = earliestDue(home.myTasksDueSoon);
-    const onNavigate = this.opts.onNavigate;
+    const approvals = (title: string, entries: TaskApprovalDto[]) =>
+      entries.length ? this.section(title, entries.map(a => this.approvalCard(a)), "") : null;
+    const hasTasks = home.myOverdueTasks.length || home.myTasksDueSoon.length;
     return [
       el(
         "div",
         { cls: "prood-home-kpis" },
-        this.homeKpiCard({
-          label: this.opts.t("workbench.home.overdue"),
-          value: home.myOverdueTasks.length,
-          caption: earliestOverdue
-            ? this.opts.t("workbench.dueOn", { date: earliestOverdue })
-            : this.opts.t("workbench.home.noOverdue"),
-          tone: "danger",
-          attrs: { "data-workbench-kpi": "overdue" },
-          ...(onNavigate ? { onClick: () => onNavigate("my-tasks") } : {}),
-        }),
-        this.homeKpiCard({
-          label: this.opts.t("workbench.home.dueSoon"),
-          value: home.myTasksDueSoon.length,
-          caption: earliestDueSoon
-            ? this.opts.t("workbench.dueOn", { date: earliestDueSoon })
-            : this.opts.t("workbench.home.noDueSoon"),
-          attrs: { "data-workbench-kpi": "due-soon" },
-          ...(onNavigate ? { onClick: () => onNavigate("my-tasks") } : {}),
-        }),
-        this.homeKpiCard({
-          label: this.opts.t("workbench.home.pendingForMe"),
-          value: home.pendingApprovalsForMe.length,
-          caption:
-            home.pendingApprovalsForMe.length > 0
-              ? this.opts.t("workbench.inbox.title")
-              : this.opts.t("workbench.home.noApprovals"),
-          tone: "warning",
-          attrs: { "data-workbench-kpi": "approvals" },
-          ...(onNavigate ? { onClick: () => onNavigate("inbox") } : {}),
-        }),
-        this.homeKpiCard({
-          label: this.opts.t("workbench.home.unread"),
-          value: home.unreadInboxCount,
-          caption: this.opts.t("workbench.home.unreadCta", {
-            count: home.unreadInboxCount,
-          }),
-          valueClass: "prood-workbench-unread-count",
-          attrs: { "data-workbench-inbox-link": true },
-          onClick: () => onNavigate?.("inbox"),
-        }),
+        this.homeMetric("overdue", t("workbench.home.overdue"), home.myOverdueTasks.length),
+        this.homeMetric("today", t("workbench.home.today"), today.length),
+        this.homeMetric("approvals", t("workbench.home.pendingForMe"), home.pendingApprovalsForMe.length),
+        this.homeMetric("unread", t("workbench.home.unread"), home.unreadInboxCount),
       ),
       el(
         "div",
-        { cls: "prood-workbench-grid prood-workbench-grid--home" },
-        this.section(
-          this.opts.t("workbench.home.overdue"),
-          home.myOverdueTasks.map(openTask),
-          this.opts.t("workbench.home.noOverdue"),
-          "prood-workbench-section--primary",
-        ),
-        this.section(
-          this.opts.t("workbench.home.dueSoon"),
-          home.myTasksDueSoon.map(openTask),
-          this.opts.t("workbench.home.noDueSoon"),
-          "prood-workbench-section--primary",
-        ),
-        this.section(
-          this.opts.t("workbench.home.projects"),
-          home.recentProjects.map((project) => this.projectRow(project)),
-          this.opts.t("workbench.home.noProjects"),
-          "prood-workbench-section--primary",
-        ),
-        this.section(
-          this.opts.t("workbench.home.pendingForMe"),
-          home.pendingApprovalsForMe.map((approval) =>
-            this.approvalCard(approval),
+        { cls: "prood-home-content" },
+        hasTasks ? el(
+          "div",
+          { cls: "prood-home-column", attrs: { "data-home-tasks": true } },
+          tasks(t("workbench.home.todayTasks"), today),
+          tasks(t("workbench.home.overdue"), home.myOverdueTasks),
+          tasks(t("workbench.home.upcoming"), upcoming),
+        ) : null,
+        el(
+          "div",
+          { cls: "prood-home-column", attrs: { "data-home-overview": true } },
+          this.section(
+            t(favorites.length ? "workbench.home.favorites" : "workbench.home.projects"),
+            shownProjects.map(project => this.projectRow(project)),
+            t("workbench.home.noProjects"),
+            "prood-home-projects",
           ),
-          this.opts.t("workbench.home.noApprovals"),
-        ),
-        this.section(
-          this.opts.t("workbench.home.myRequests"),
-          home.myRequestedApprovals.map((approval) =>
-            this.approvalCard(approval),
-          ),
-          this.opts.t("workbench.home.noRequests"),
+          approvals(t("workbench.home.pendingForMe"), home.pendingApprovalsForMe),
+          approvals(t("workbench.home.myRequests"), home.myRequestedApprovals),
         ),
       ),
     ];
@@ -836,7 +728,15 @@ class WorkbenchController implements WorkbenchViewController {
           attrs: { "data-approval-badge": approval.status },
           text: this.opts.t(`approval.status.${approval.status}`),
         }),
-        el("code", { cls: "prood-mono", text: approval.taskId }),
+        el("button", {
+          cls: "prood-btn-secondary prood-btn-compact",
+          text: this.opts.t("workbench.approval.openTask"),
+          attrs: {
+            "data-workbench-approval-task": approval.taskId,
+            title: approval.taskId,
+          },
+          on: { click: () => this.opts.onOpenTask(approval.taskId) },
+        }),
       ),
       el("p", {
         cls: "prood-count",
@@ -859,12 +759,6 @@ class WorkbenchController implements WorkbenchViewController {
             text: approval.requestNote,
           })
         : null,
-      el("button", {
-        cls: "prood-btn-secondary prood-btn-compact",
-        text: this.opts.t("workbench.approval.openTask"),
-        attrs: { "data-workbench-approval-task": approval.taskId },
-        on: { click: () => this.opts.onOpenTask(approval.taskId) },
-      }),
     );
   }
 
@@ -883,17 +777,6 @@ class WorkbenchController implements WorkbenchViewController {
             attrs: { "aria-hidden": "true" },
           }),
       el("span", { cls: "prood-workbench-task-title", text: project.name }),
-      el(
-        "span",
-        {
-          cls: "prood-project-health-track",
-          attrs: { "aria-hidden": "true" },
-        },
-        el("span", {
-          cls: "prood-project-health-fill",
-          attrs: { "data-project-status": project.projectStatus ?? "none" },
-        }),
-      ),
       project.projectStatus
         ? el("span", {
             cls: "prood-project-status-badge",
@@ -901,10 +784,12 @@ class WorkbenchController implements WorkbenchViewController {
             text: this.opts.t(`project.status.${project.projectStatus}`),
           })
         : null,
-      el("span", {
-        cls: "prood-badge",
-        text: this.opts.t(`role.${project.myRole}`),
-      }),
+      project.myRole
+        ? el("span", {
+            cls: "prood-badge",
+            text: this.opts.t(`role.${project.myRole}`),
+          })
+        : null,
     ];
     if (this.opts.onOpenProject) {
       return el(
@@ -913,6 +798,7 @@ class WorkbenchController implements WorkbenchViewController {
           cls: "prood-workbench-task prood-workbench-project-row",
           attrs: {
             "data-workbench-project": project.id,
+            title: project.name,
             "aria-label": this.opts.t("workbench.openProject", {
               name: project.name,
             }),
@@ -925,124 +811,85 @@ class WorkbenchController implements WorkbenchViewController {
     return el("div", { cls: "prood-workbench-task prood-workbench-project-row" }, ...content);
   }
 
-  private renderMyTasks(data: MyTasksResponse): Array<Node | null> {
-    const overdue: TaskDto[] = [];
-    const today: TaskDto[] = [];
-    const upcoming: TaskDto[] = [];
-    const none: TaskDto[] = [];
-    const sorted = [...data.tasks].sort((a, b) =>
-      compareNullableDate(a.dueOn, b.dueOn),
-    );
-    for (const task of sorted) {
-      if (task.dueOn === null) none.push(task);
-      else if (task.dueOn < data.asOfDate) overdue.push(task);
-      else if (task.dueOn === data.asOfDate) today.push(task);
-      else upcoming.push(task);
+  private selectInboxFilter(filter: InboxFilter): void {
+    if (this.busy || this.data?.mode !== "inbox") return;
+    const wasArchived = this.inboxFilter === "archived";
+    this.inboxFilter = filter;
+    this.notice = "";
+    this.error = "";
+    const archived = filter === "archived";
+    if (archived !== wasArchived || archived !== this.data.archived) {
+      // load() sequences requests so a late archive response can't replace the active list.
+      void this.load();
+    } else {
+      this.render();
     }
-    return [
-      el("p", {
-        cls: "prood-workbench-asof",
-        attrs: {
-          "data-workbench-timezone": data.timezone,
-          "data-workbench-asof": data.asOfDate,
-        },
-        text: this.opts.t("workbench.timezone", {
-          timezone: data.timezone,
-          date: data.asOfDate,
-        }),
-      }),
-      el(
-        "div",
-        { cls: "prood-workbench-grid" },
-        this.section(
-          this.opts.t("workbench.myTasks.overdue"),
-          overdue.map((task) => this.taskButton(task)),
-          this.opts.t("workbench.myTasks.emptyGroup"),
-        ),
-        this.section(
-          this.opts.t("workbench.myTasks.today"),
-          today.map((task) => this.taskButton(task)),
-          this.opts.t("workbench.myTasks.emptyGroup"),
-        ),
-        this.section(
-          this.opts.t("workbench.myTasks.upcoming"),
-          upcoming.map((task) => this.taskButton(task)),
-          this.opts.t("workbench.myTasks.emptyGroup"),
-        ),
-        this.section(
-          this.opts.t("workbench.myTasks.noDue"),
-          none.map((task) => this.taskButton(task)),
-          this.opts.t("workbench.myTasks.emptyGroup"),
-        ),
-      ),
-      data.tasks.length === 0
-        ? el("p", {
-            cls: "prood-count",
-            attrs: { "data-workbench-empty": true },
-            text: this.opts.t("workbench.myTasks.empty"),
-          })
-        : null,
-    ];
   }
 
-  private renderInbox(
-    data: InboxListResponse,
-    approvalRequests: PendingApprovalRequestDto[],
-    workspaceApprovals: PendingApprovalRequestDto[],
-    workspaceMembers: WorkspaceMemberDto[],
-  ): Array<Node | null> {
-    const items =
-      this.inboxFilter === "unread"
-        ? data.items.filter((item) => item.readAt === null)
-        : data.items;
-    const filters = el(
+  private renderInbox(state: Extract<ModeData, { mode: "inbox" }>): Array<Node | null> {
+    const { inbox: data, approvalRequests, workspaceApprovals, workspaceMembers } = state;
+    const { t } = this.opts;
+    const archived = this.inboxFilter === "archived";
+    const items = this.inboxFilter === "unread"
+      ? data.items.filter(item => item.readAt === null)
+      : data.items;
+    const labels = {
+      all: t("workbench.inbox.filterAll"),
+      unread: t("workbench.inbox.filterUnread"),
+      archived: t("workbench.inbox.filterArchived"),
+    };
+    const toolbar = el(
       "div",
-      { cls: "prood-workbench-filters" },
-      ...(["unread", "all"] as const).map((filter) =>
-        el("button", {
-          cls:
-            this.inboxFilter === filter
-              ? "prood-workbench-filter is-active"
-              : "prood-workbench-filter",
-          text: this.opts.t(
-            filter === "unread"
-              ? "workbench.inbox.filterUnread"
-              : "workbench.inbox.filterAll",
-          ),
-          attrs: {
-            "data-inbox-filter": filter,
-            "aria-pressed": this.inboxFilter === filter,
-          },
-          on: {
-            click: () => {
-              this.inboxFilter = filter;
-              this.render();
-            },
-          },
-        }),
-      ),
-    );
-    const readAll = el("button", {
-      cls: "prood-btn-secondary prood-btn-compact",
-      text: this.opts.t("workbench.inbox.markAllRead"),
-      attrs: { "data-inbox-read-all": true },
-      disabled: this.busy || data.unreadCount === 0,
-      on: { click: () => void this.markAllInboxRead() },
-    });
-    return [
+      { cls: "prood-inbox-toolbar" },
       el(
         "div",
-        { cls: "prood-workbench-head" },
-        filters,
-        el("span", {
-          cls: "prood-badge",
-          attrs: { "data-inbox-unread-count": data.unreadCount },
-          text: this.opts.t("workbench.inbox.unreadCount", {
-            count: data.unreadCount,
-          }),
-        }),
-        readAll,
+        { cls: "prood-workbench-filters", attrs: { role: "group", "aria-label": t("workbench.inbox.title") } },
+        ...(["all", "unread", "archived"] as const).map(filter =>
+          el(
+            "button",
+            {
+              cls: "prood-workbench-filter" + (this.inboxFilter === filter ? " is-active" : ""),
+              disabled: this.busy,
+              attrs: {
+                "data-inbox-filter": filter,
+                "aria-pressed": String(this.inboxFilter === filter),
+              },
+              on: { click: () => this.selectInboxFilter(filter) },
+            },
+            labels[filter],
+            filter === "unread" && el("span", {
+              attrs: {
+                "data-inbox-unread-count": data.unreadCount,
+                title: t("workbench.inbox.unreadCount", { count: data.unreadCount }),
+              },
+              text: String(data.unreadCount),
+            }),
+          ),
+        ),
       ),
+      !archived && el("button", {
+        cls: "prood-btn-secondary prood-btn-compact",
+        text: t("workbench.inbox.markAllRead"),
+        attrs: { "data-inbox-read-all": true },
+        disabled: this.busy || state.archived || data.unreadCount === 0,
+        on: { click: () => void this.markAllInboxRead() },
+      }),
+    );
+    if (state.archived !== archived) {
+      return [
+        toolbar,
+        this.loading
+          ? el("p", { cls: "prood-count", text: t("auth.loading") })
+          : el("button", {
+              cls: "prood-btn-secondary prood-btn-compact",
+              attrs: { "data-workbench-retry": true },
+              text: t("workbench.retry"),
+              on: { click: () => void this.load() },
+            }),
+      ];
+    }
+    return [
+      toolbar,
       approvalRequests.length > 0
         ? el(
             "section",
@@ -1082,13 +929,11 @@ class WorkbenchController implements WorkbenchViewController {
           )
         : null,
       this.section(
-        this.opts.t("workbench.inbox.title"),
-        items.map((item) => this.inboxRow(item)),
-        this.opts.t(
-          this.inboxFilter === "unread"
-            ? "workbench.inbox.emptyUnread"
-            : "workbench.inbox.empty",
-        ),
+        archived ? labels.archived : t("workbench.inbox.notifications"),
+        items.map(item => this.inboxRow(item)),
+        t(archived ? "workbench.inbox.emptyArchived"
+          : this.inboxFilter === "unread" ? "workbench.inbox.emptyUnread" : "workbench.inbox.empty"),
+        "prood-inbox-notifications",
       ),
     ];
   }
@@ -2074,142 +1919,202 @@ class WorkbenchController implements WorkbenchViewController {
     }
   }
 
+  // Inbox records store an English event prefix and a snapshot of the task title.
+  // Keep that snapshot after renames, and show the event once in the localized badge.
+  private inboxText(item: InboxItemDto) {
+    const { t } = this.opts;
+    let badge = t(INBOX_KIND_KEYS[item.kind]);
+    let title = item.title;
+    let preview = item.bodyPreview;
+    if (item.kind === "mention") {
+      title = title.replace(/^Mentioned in /, "");
+    } else if (item.kind === "approval_requested") {
+      title = title.replace(/^Approval requested: /, "");
+    } else if (item.kind === "approval_decided") {
+      const match = /^Approval (approved|rejected|expired|canceled|cancelled): (.+)$/s.exec(title);
+      if (match) {
+        badge = t(`approval.status.${match[1] === "canceled" ? "cancelled" : match[1]}`);
+        title = match[2]!;
+      }
+    }
+    if (item.kind === "approval_requested" || item.kind === "approval_decided") {
+      if (preview === title) preview = "";
+      const changeSet = !item.taskId && /^Agent change set(?: \((\d+) tasks\))?$/.exec(title);
+      if (changeSet) {
+        title = changeSet[1]
+          ? t("workbench.inbox.changeSetTitle", { count: changeSet[1] })
+          : t("workbench.inbox.changeSetName");
+        if (preview === "Agent change set") preview = "";
+        if (preview.startsWith("Agent: ")) {
+          preview = t("workbench.inbox.changeSetAgent", { agent: preview.slice(7) });
+        }
+      }
+    }
+    return { badge, title: title || item.title, preview };
+  }
+
   private inboxRow(item: InboxItemDto): HTMLElement {
     const unread = item.readAt === null;
+    const archived = this.inboxFilter === "archived";
+    const { t } = this.opts;
+    const { badge, title, preview } = this.inboxText(item);
     return el(
       "article",
       {
         cls: unread ? "prood-inbox-item is-unread" : "prood-inbox-item",
         attrs: {
           "data-inbox-item": item.id,
-          "data-inbox-unread": unread ? "true" : "false",
+          "data-inbox-unread": String(unread),
+          "data-inbox-archived": String(archived),
+          "aria-labelledby": `inbox-title-${item.id}`,
         },
       },
       el(
         "div",
-        { cls: "prood-inbox-item-head" },
-        el("span", {
-          cls: "prood-badge",
-          text: this.opts.t(INBOX_KIND_KEYS[item.kind]),
+        { cls: "prood-inbox-summary" },
+        el(
+          "div",
+          { cls: "prood-inbox-item-head" },
+          el("span", { cls: "prood-badge", text: badge }),
+          el("h3", {
+            cls: "prood-inbox-item-title",
+            attrs: { id: `inbox-title-${item.id}` },
+            text: title,
+          }),
+        ),
+        el("p", {
+          cls: "prood-count",
+          text: t("workbench.inbox.itemMeta", {
+            actor: item.actorDisplayName ?? item.actorUserId ?? "—",
+            date: formatDateTime(this.opts.locale, item.createdAt),
+          }),
         }),
-        el("h3", { cls: "prood-inbox-item-title", text: item.title }),
+        preview
+          ? el("p", { cls: "prood-inbox-item-preview", text: preview })
+          : null,
       ),
-      el("p", {
-        cls: "prood-count",
-        text: this.opts.t("workbench.inbox.itemMeta", {
-          actor: item.actorDisplayName ?? item.actorUserId ?? "—",
-          date: formatDateTime(this.opts.locale, item.createdAt),
-        }),
-      }),
-      item.bodyPreview
-        ? el("p", {
-            cls: "prood-inbox-item-preview",
-            text: item.bodyPreview,
-          })
-        : null,
       el(
         "div",
-        { cls: "prood-workbench-row" },
-        unread
-          ? el("button", {
-              cls: "prood-btn-secondary prood-btn-compact",
-              text: this.opts.t("workbench.inbox.markRead"),
-              attrs: { "data-inbox-read": item.id },
-              disabled: this.busy,
-              on: { click: () => void this.markInboxRead(item) },
-            })
-          : null,
-        item.taskId
-          ? el("button", {
-              cls: "prood-btn-primary prood-btn-compact",
-              text: this.opts.t("workbench.inbox.openTask"),
-              attrs: { "data-inbox-open": item.id },
-              disabled: this.busy,
-              on: { click: () => void this.openInboxItem(item) },
-            })
-          : null,
+        { cls: "prood-inbox-actions" },
+        item.taskId && el("button", {
+          cls: "prood-btn-secondary prood-btn-compact",
+          text: t("workbench.inbox.openTask"),
+          attrs: { "data-inbox-open": item.id },
+          disabled: this.busy,
+          on: { click: () => void this.openInboxItem(item) },
+        }),
+        el("button", {
+          cls: "prood-btn-secondary prood-btn-compact",
+          text: t(unread ? "workbench.inbox.markRead" : "workbench.inbox.markUnread"),
+          attrs: { [unread ? "data-inbox-read" : "data-inbox-mark-unread"]: item.id },
+          disabled: this.busy,
+          on: { click: () => void this.updateInboxItem(item, unread ? "read" : "unread") },
+        }),
+        el("button", {
+          cls: "prood-btn-secondary prood-btn-compact",
+          text: t(archived ? "workbench.inbox.restore" : "workbench.inbox.archive"),
+          attrs: { [archived ? "data-inbox-restore" : "data-inbox-archive"]: item.id },
+          disabled: this.busy,
+          on: { click: () => void this.updateInboxItem(item, archived ? "unarchive" : "archive") },
+        }),
       ),
     );
   }
 
-  private async markInboxRead(item: InboxItemDto): Promise<void> {
+  private async inboxError(result: { status: number; messageKey: string }): Promise<void> {
+    const workspaceId = this.opts.workspaceId;
+    this.busy = false;
+    if (result.status === 404) {
+      await this.load(true);
+      if (this.destroyed || this.opts.workspaceId !== workspaceId || this.opts.mode !== "inbox") return;
+      this.error = this.opts.t("workbench.inbox.accessDenied");
+    } else {
+      this.error = this.alertMessage(result);
+    }
+    this.pendingFocus = { kind: "selector", selector: "[data-workbench-error]" };
+    this.render();
+  }
+
+  private async updateInboxItem(item: InboxItemDto, action: InboxAction): Promise<void> {
     if (this.busy) return;
+    const workspaceId = this.opts.workspaceId;
     this.busy = true;
     this.error = "";
+    this.notice = "";
     this.render();
-    const base = `/api/v1/workspaces/${encodeURIComponent(this.opts.workspaceId)}/inbox`;
     const result = await request<MarkInboxReadResponse>(
-      `${base}/${encodeURIComponent(item.id)}/read`,
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/inbox/${encodeURIComponent(item.id)}/${action}`,
       "POST",
     );
-    if (this.destroyed) return;
+    if (this.destroyed || this.opts.workspaceId !== workspaceId || this.data?.mode !== "inbox") return;
+    if (!result.ok) return this.inboxError(result);
     this.busy = false;
-    if (!result.ok) {
-      this.error = this.alertMessage(result);
-      this.render();
-      return;
-    }
-    this.notice = this.opts.t("workbench.inbox.markedRead");
+    const { item: updated, unreadCount } = result.data;
+    const { inbox, archived } = this.data;
+    const moved = Boolean(updated.archivedAt) !== archived;
+    inbox.items = moved
+      ? inbox.items.filter(row => row.id !== item.id)
+      : inbox.items.map(row => row.id === item.id ? updated : row);
+    inbox.unreadCount = unreadCount;
+    const messages = {
+      read: "workbench.inbox.markedRead",
+      unread: "workbench.inbox.markedUnread",
+      archive: "workbench.inbox.archived",
+      unarchive: "workbench.inbox.restored",
+    };
+    this.notice = this.opts.t(messages[action]);
+    const removed = moved || (this.inboxFilter === "unread" && updated.readAt !== null);
+    this.pendingFocus = {
+      kind: "selector",
+      selector: removed
+        ? `[data-inbox-filter="${this.inboxFilter}"]`
+        : `[data-inbox-${updated.readAt === null ? "read" : "mark-unread"}="${item.id}"]`,
+    };
+    this.render();
+    // Supersede any in-flight refresh that started before this write committed.
     await this.load(true);
   }
 
   private async markAllInboxRead(): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || this.inboxFilter === "archived") return;
+    const workspaceId = this.opts.workspaceId;
     this.busy = true;
     this.error = "";
+    this.notice = "";
     this.render();
-    const base = `/api/v1/workspaces/${encodeURIComponent(this.opts.workspaceId)}/inbox`;
     const result = await request<MarkAllInboxReadResponse>(
-      `${base}/read-all`,
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/inbox/read-all`,
       "POST",
     );
-    if (this.destroyed) return;
+    if (this.destroyed || this.opts.workspaceId !== workspaceId || this.data?.mode !== "inbox") return;
+    if (!result.ok) return this.inboxError(result);
     this.busy = false;
-    if (!result.ok) {
-      this.error = this.alertMessage(result);
-      this.render();
-      return;
-    }
+    this.data.inbox.unreadCount = result.data.unreadCount;
     this.notice = this.opts.t("workbench.inbox.readAllDone", {
       count: result.data.updatedCount,
     });
+    this.pendingFocus = { kind: "selector", selector: `[data-inbox-filter="${this.inboxFilter}"]` };
     await this.load(true);
   }
 
   private async openInboxItem(item: InboxItemDto): Promise<void> {
     if (this.busy || !item.taskId) return;
+    const workspaceId = this.opts.workspaceId;
     this.busy = true;
     this.error = "";
+    this.notice = "";
     this.render();
-    const base = `/api/v1/workspaces/${encodeURIComponent(this.opts.workspaceId)}/inbox`;
-    const detail = await request<InboxItemResponse>(
-      `${base}/${encodeURIComponent(item.id)}`,
-    );
-    if (this.destroyed) return;
-    this.busy = false;
-    if (!detail.ok) {
-      const accessError =
-        detail.status === 404
-          ? this.opts.t("workbench.inbox.accessDenied")
-          : "";
-      this.error = accessError || this.alertMessage(detail);
-      this.render();
-      if (detail.status === 404) {
-        void this.load(true).then(() => {
-          if (this.destroyed) return;
-          this.error = accessError;
-          this.render();
-        });
-      }
-      return;
-    }
+    const url = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/inbox/${encodeURIComponent(item.id)}`;
+    const detail = await request<InboxItemResponse>(url);
+    if (this.destroyed || this.opts.workspaceId !== workspaceId || this.data?.mode !== "inbox") return;
+    if (!detail.ok) return this.inboxError(detail);
     if (detail.data.item.readAt === null) {
-      await request<MarkInboxReadResponse>(
-        `${base}/${encodeURIComponent(item.id)}/read`,
-        "POST",
-      );
+      const read = await request<MarkInboxReadResponse>(`${url}/read`, "POST");
+      if (this.destroyed || this.opts.workspaceId !== workspaceId || this.data?.mode !== "inbox") return;
+      if (!read.ok) return this.inboxError(read);
+      this.data.inbox.unreadCount = read.data.unreadCount;
     }
-    if (this.destroyed) return;
+    this.busy = false;
     const taskId = detail.data.item.taskId;
     if (taskId) {
       this.opts.onOpenTask(taskId);

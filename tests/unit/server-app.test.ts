@@ -240,6 +240,7 @@ describe("@prood/server Web-Standard app", () => {
             countActiveAdmins: async () => 0,
           },
           userFavorites: {
+            setPositions: async () => {},
             listByUserAndWorkspace: async () => [],
             countByUserAndWorkspace: async () => 0,
             find: async () => null,
@@ -252,6 +253,8 @@ describe("@prood/server Web-Standard app", () => {
             pruneOldest: async () => 0,
           },
           projects: {
+            listSidebarOrder: async () => [],
+            saveSidebarOrder: async () => {},
             create: async () => {
               throw new Error("not implemented");
             },
@@ -303,6 +306,8 @@ describe("@prood/server Web-Standard app", () => {
             deleteWithVersion: async () => ({ ok: false, reason: "NOT_FOUND" }),
           },
           tasks: {
+            listPersonalPriorities: async () => new Map(),
+            setPersonalPriority: async () => {},
             create: async () => {
               throw new Error("not implemented");
             },
@@ -626,7 +631,7 @@ describe("@prood/server Web-Standard app", () => {
             findById: async () => null,
             listByRecipient: async () => [],
             countUnread: async () => 0,
-            markRead: async () => null,
+            updateState: async () => null,
             markAllRead: async () => 0,
             markReadByIds: async () => 0,
           },

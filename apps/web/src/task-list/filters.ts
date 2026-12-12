@@ -1,16 +1,9 @@
+import { isTaskDueFilter, TASK_DUE_FILTERS, TASK_DUE_QUICK_FILTERS } from "@prood/domain";
 import { el } from "../dom.js";
 import type { I18nInstance } from "../i18n/messages.js";
 import type { TaskFilterState } from "../api.js";
 import { loadProjectMembersCached, peekProjectMembersCached } from "../task-api.js";
 import { appendAssigneeOptions, appendCreatedByOptions, type TaskListViewOptions } from "./state.js";
-
-const DUE_BUCKET_VALUES = [
-  "overdue",
-  "today",
-  "next_7_days",
-  "later",
-  "none",
-] as const;
 
 function localizeUserFilterValue(
   raw: string,
@@ -39,16 +32,11 @@ function localizeUserFilterValue(
 }
 
 function localizeDueBucketValue(raw: string, t: I18nInstance["t"]): string {
-  const known = new Set<string>(DUE_BUCKET_VALUES);
   return raw
     .split(",")
     .map((token) => token.trim())
     .filter(Boolean)
-    .map((token) =>
-      known.has(token)
-        ? t(`filter.due.${token as (typeof DUE_BUCKET_VALUES)[number]}`)
-        : token,
-    )
+    .map((token) => isTaskDueFilter(token) ? t(`filter.due.${token}`) : token)
     .join(", ");
 }
 
@@ -91,8 +79,6 @@ export function renderQuickFilterPills(
   };
 
   const isMe = current.assignee === "me";
-  const isOverdue = current.dueBucket === "overdue";
-  const isToday = current.dueBucket === "today";
   const isIncomplete = current.completion === "incomplete";
 
   const pill = (
@@ -125,12 +111,12 @@ export function renderQuickFilterPills(
     pill("me", t("filter.assigneeMe"), isMe, () =>
       emitPatch({ assignee: isMe ? "" : "me" }),
     ),
-    pill("overdue", t("filter.due.overdue"), isOverdue, () =>
-      emitPatch({ dueBucket: isOverdue ? "" : "overdue" }),
-    ),
-    pill("today", t("filter.due.today"), isToday, () =>
-      emitPatch({ dueBucket: isToday ? "" : "today" }),
-    ),
+    ...TASK_DUE_QUICK_FILTERS.map((due) => {
+      const active = current.dueBucket === due;
+      return pill(due, t(`filter.due.${due}`), active, () =>
+        emitPatch({ dueBucket: active ? "" : due }),
+      );
+    }),
     pill("incomplete", t("filter.completionIncomplete"), isIncomplete, () =>
       emitPatch({ completion: isIncomplete ? "all" : "incomplete" }),
     ),
@@ -313,9 +299,8 @@ export function renderFilterBar(
     populatePeople(assignee, current.assignee);
     populatePeople(createdBySelect, current.createdBy ?? "");
   }
-  const knownDueBuckets = new Set<string>(DUE_BUCKET_VALUES);
   const extraDueBucketOption =
-    current.dueBucket !== "" && !knownDueBuckets.has(current.dueBucket)
+    current.dueBucket !== "" && !isTaskDueFilter(current.dueBucket)
       ? el("option", {
           val: current.dueBucket,
           text: localizeDueBucketValue(current.dueBucket, t),
@@ -334,7 +319,7 @@ export function renderFilterBar(
       text: t("filter.dueAll"),
       selected: current.dueBucket === "",
     }),
-    ...DUE_BUCKET_VALUES.map((bucket) =>
+    ...TASK_DUE_FILTERS.map((bucket) =>
       el("option", {
         val: bucket,
         text: t(`filter.due.${bucket}`),

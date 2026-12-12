@@ -233,6 +233,7 @@ export function createUserNavigationUseCases(runtime: WorkRuntime) {
           ? await repos.memberships.findByWorkspaceAndUser(
               workspaceId,
               actor.userId,
+              true,
             )
           : null;
         if (!wsMembership || !actor.userId) {
@@ -346,6 +347,7 @@ export function createUserNavigationUseCases(runtime: WorkRuntime) {
           ? await repos.memberships.findByWorkspaceAndUser(
               workspaceId,
               actor.userId,
+              true,
             )
           : null;
         if (!wsMembership || !actor.userId) {

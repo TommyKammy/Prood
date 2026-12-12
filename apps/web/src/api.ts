@@ -18,6 +18,8 @@ import type {
   ProjectDevSettingsResponse,
   ProjectLifecycleRequest,
   ProjectListResponse,
+  MoveSidebarProjectRequest,
+  SidebarProjectOrderResponse,
   ProjectResponse,
   ProjectTemplateListResponse,
   ProjectTemplateResponse,
@@ -83,6 +85,7 @@ async function req<T>(
   url: string,
   method = "GET",
   body?: unknown,
+  idempotencyKey?: string,
 ): Promise<ApiCallResult<T>> {
   if (typeof fetch === "undefined") {
     return { ok: false, status: 0, code: "NETWORK_ERROR", messageKey: "auth.networkError" };
@@ -92,7 +95,13 @@ async function req<T>(
       method,
       credentials: "same-origin",
       ...(body !== undefined
-        ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
+        ? {
+            headers: {
+              "Content-Type": "application/json",
+              ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
+            },
+            body: JSON.stringify(body),
+          }
         : {}),
     });
     const parsed = (await res.json().catch(() => null)) as (T & ApiErrorResponse) | null;
@@ -129,6 +138,15 @@ export const listProjects = (
     `/api/v1/workspaces/${wsId}/projects${query ? `?${query}` : ""}`,
   );
 };
+
+export const moveSidebarProject = (
+  wsId: WorkspaceId,
+  body: MoveSidebarProjectRequest,
+) => req<SidebarProjectOrderResponse>(
+  `/api/v1/workspaces/${wsId}/me/sidebar-project-order`,
+  "POST",
+  body,
+);
 
 export const createProject = (wsId: WorkspaceId, body: CreateProjectRequest) =>
   req<ProjectResponse>(`/api/v1/workspaces/${wsId}/projects`, "POST", body);

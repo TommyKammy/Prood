@@ -21,6 +21,7 @@ import type {
   ProjectViewTabResponse,
   ScheduledJobListResponse,
   ScheduledJobResponse,
+  SidebarProjectOrderResponse,
   TaskListResponse,
   TaskResponse,
   UserFavoriteListResponse,
@@ -785,6 +786,96 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(clonedChild.progress).toBe(0);
   });
 
+  it("persists relative sidebar moves per viewer and workspace without changing project data", async () => {
+    const h = await createHarness();
+    const owner = await signUpUser(h, "owner@example.com", "Owner", true);
+    const viewer = await signUpUser(h, "viewer@example.com", "Viewer");
+    const workspace = async (slug: string) => (await api<CreateWorkspaceResponse>(
+      h, owner.jar, "POST", "/api/v1/workspaces", { name: slug, slug },
+    )).data.workspace.id;
+    const ws = await workspace("sidebar");
+    const other = await workspace("other");
+    const base = `/api/v1/workspaces/${ws}`;
+    await api(h, owner.jar, "POST", base + "/members", { userId: viewer.userId, role: "viewer" });
+    const create = async (name: string, workspaceId = ws) => {
+      h.clock.advanceMs(10);
+      return (await api<ProjectResponse>(
+        h, owner.jar, "POST", `/api/v1/workspaces/${workspaceId}/projects`, { name },
+      )).data.project.id;
+    };
+    const a = await create("Alpha");
+    const b = await create("Beta");
+    const c = await create("Charlie");
+    const d = await create("Delta");
+    const foreign = await create("Foreign", other);
+    const read = async (jar = viewer.jar) =>
+      (await api<ProjectListResponse>(h, jar, "GET", base + "/projects")).data;
+    const move = (projectId: ProjectId, targetId: ProjectId, extra: Record<string, unknown> = {}) =>
+      api<SidebarProjectOrderResponse>(h, viewer.jar, "POST", base + "/me/sidebar-project-order", {
+        projectId, targetId, placement: "before", ...extra,
+      });
+
+    const initial = await read();
+    expect(initial.projects.map(p => p.id)).toEqual([a, b, c, d]);
+    expect(initial.sidebarProjectIds).toBeUndefined();
+    expect((await move(a, a)).status).toBe(400);
+    expect((await move(b, a, { userId: owner.userId })).status).toBe(400);
+    expect((await move(b, a, { scope: "tasks" })).status).toBe(400);
+    expect((await move(b, a, { placement: "sideways" })).status).toBe(400);
+    expect((await move(b, foreign)).status).toBe(404);
+    expect((await api(h, viewer.jar, "POST", `/api/v1/workspaces/${other}/me/sidebar-project-order`, {
+      projectId: a, targetId: foreign, placement: "after",
+    })).status).toBe(403);
+
+    // Disjoint moves commute and must survive two tabs writing simultaneously.
+    const results = await Promise.all([move(b, a), move(c, d, { placement: "after" })]);
+    expect(results.map(r => r.status)).toEqual([200, 200]);
+    expect(await read()).toEqual({ ...initial, sidebarProjectIds: [b, a, d, c] });
+    expect((await read(owner.jar)).sidebarProjectIds).toBeUndefined();
+
+    const task = (await api<TaskResponse>(
+      h, owner.jar, "POST", `/api/v1/projects/${a}/tasks`, { title: "Pinned" },
+    )).data.task;
+    const favorites = base + "/me/favorites";
+    for (const id of [a, task.id, b]) {
+      h.clock.advanceMs(10);
+      expect((await api(h, viewer.jar, "PUT", favorites, {
+        targetType: id === task.id ? "task" : "project", targetId: id,
+      })).status).toBe(200);
+    }
+    expect((await move(c, b, { scope: "favorites" })).status).toBe(404);
+    expect((await move(b, a, { scope: "favorites" })).data.projectIds).toEqual([b, a]);
+    const saved = await api<UserFavoriteListResponse>(h, viewer.jar, "GET", favorites);
+    expect(saved.data.favorites.map(f => f.targetId)).toEqual([b, task.id, a]);
+    // Pre-v45, simultaneous favorite inserts could all receive the same position.
+    await h.db.uow.run(repos => repos.userFavorites.setPositions(
+      ws, viewer.userId, new Map<ProjectId | TaskPublicId, number>([[a, 0], [task.id, 0], [b, 0]]),
+    ));
+    expect((await move(b, a, { scope: "favorites" })).status).toBe(200);
+    const repaired = await api<UserFavoriteListResponse>(h, viewer.jar, "GET", favorites);
+    expect(repaired.data.favorites.map(f => [f.targetId, f.position])).toEqual([
+      [b, 0], [task.id, 1], [a, 2],
+    ]);
+    expect((await read()).sidebarProjectIds).toEqual([b, a, d, c]);
+
+    const extra = await create("Extra");
+    expect((await read()).sidebarProjectIds).toEqual([b, a, d, c, extra]);
+    await api(h, owner.jar, "PATCH", `/api/v1/projects/${a}`, { visibility: "private" });
+    await api(h, owner.jar, "POST", `/api/v1/projects/${d}/archive`, {});
+    expect((await read()).sidebarProjectIds).toEqual([b, c, extra]);
+    expect((await move(a, c)).status).toBe(404);
+    expect((await move(b, d)).status).toBe(404);
+    expect((await move(b, a, { scope: "favorites" })).status).toBe(404);
+    expect((await move(extra, b)).data.projectIds).toEqual([extra, b, c]);
+    await api(h, owner.jar, "POST", `/api/v1/projects/${d}/restore`, {});
+    expect((await read()).sidebarProjectIds).toEqual([extra, d, b, c]);
+
+    await h.db.uow.run(async repos => {
+      await repos.memberships.deleteByWorkspaceAndUser(ws, viewer.userId);
+      expect(await repos.projects.listSidebarOrder(ws, viewer.userId)).toEqual([]);
+    });
+  });
+
   it("enforces user isolation, live re-authorization, and recents cap on Favorites & Recents", async () => {
     const h = await createHarness();
     const admin = await signUpUser(h, "admin@example.com", "Admin", true);
@@ -989,7 +1080,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(recents50.data.recents.map((r) => r.targetId)).not.toContain(taskIds[0]);
   });
 
-  it("upgrades v35 -> v36 safely and survives encrypted backup/restore across active driver", async () => {
+  it("upgrades v44 and v45 data and restores sidebar order, inbox and task priorities from encrypted backup", async () => {
     const keyMaterial = parseBackupKeyMaterial(randomBytes(32).toString("hex"));
     const idGen = createSystemIdGenerator();
 
@@ -1039,7 +1130,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
 
     async function verifyAfterV36(
       db: KyselyBackedDatabaseClient,
-      seeded: { wksId: string; usrId: UserId; prjId: ProjectId },
+      seeded: Awaited<ReturnType<typeof seedPreV36>>,
     ) {
       const nowIso = "2026-12-07T02:10:00.000Z";
       await db.uow.run(async (repos) => {
@@ -1059,7 +1150,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
 
         await repos.userFavorites.upsert({
           userId: seeded.usrId,
-          workspaceId: seeded.wksId as never,
+          workspaceId: seeded.wksId,
           targetType: "project",
           targetId: seeded.prjId,
           position: 0,
@@ -1067,12 +1158,64 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         });
         await repos.userRecentItems.upsert({
           userId: seeded.usrId,
-          workspaceId: seeded.wksId as never,
+          workspaceId: seeded.wksId,
           targetType: "project",
           targetId: seeded.prjId,
           lastOpenedAt: nowIso,
         });
       });
+    }
+
+    async function upgradeAndOrder(db: KyselyBackedDatabaseClient) {
+      await db.migrate({ targetVersion: 35 });
+      const seeded = await seedPreV36(db);
+      expect(await db.migrate({ targetVersion: 44 })).toEqual({
+        appliedVersions: [36, 37, 38, 39, 40, 41, 42, 43, 44], currentVersion: 44,
+      });
+      await verifyAfterV36(db, seeded);
+      expect(await db.migrate({ targetVersion: 45 })).toEqual({ appliedVersions: [45], currentVersion: 45 });
+      const taskId = idGen.next("tsk");
+      const itemId = idGen.next("ibx");
+      const now = "2026-12-13T00:00:00.000Z";
+      await db.kysely.insertInto("tasks").values({
+        id: taskId, workspace_id: seeded.wksId, project_id: seeded.prjId,
+        title: "Legacy task", description: "", position: 1, created_at: now, updated_at: now,
+      }).execute();
+      await db.uow.run(async repos => {
+        expect(await repos.projects.listSidebarOrder(seeded.wksId, seeded.usrId)).toEqual([]);
+        await repos.projects.saveSidebarOrder(seeded.wksId, seeded.usrId, [seeded.prjId]);
+        await repos.inboxItems.create({
+          id: itemId, workspaceId: seeded.wksId, recipientUserId: seeded.usrId, kind: "mention",
+          actorUserId: null, projectId: seeded.prjId, taskId, commentId: null, approvalId: null,
+          title: "Legacy mention", bodyPreview: "", createdAt: now,
+        });
+      });
+      expect(await db.migrate()).toEqual({ appliedVersions: [46], currentVersion: 46 });
+      expect(await db.migrate()).toEqual({ appliedVersions: [], currentVersion: 46 });
+      await db.uow.run(async repos => {
+        expect(await repos.inboxItems.findById(itemId)).toMatchObject({ readAt: null, archivedAt: null });
+        await repos.inboxItems.updateState({
+          id: itemId, workspaceId: seeded.wksId, recipientUserId: seeded.usrId,
+          change: { archivedAt: now },
+        });
+      });
+      const priority = {
+        workspace_id: seeded.wksId, user_id: seeded.usrId, task_id: taskId, priority: "high",
+      } as const;
+      await db.kysely.insertInto("user_task_priorities").values(priority).execute();
+      return { ...seeded, itemId, priority, archivedAt: now };
+    }
+
+    async function verifyRestoredPreferences(
+      db: KyselyBackedDatabaseClient, seeded: Awaited<ReturnType<typeof upgradeAndOrder>>,
+    ) {
+      await db.uow.run(async repos => {
+        expect(await repos.projects.listSidebarOrder(seeded.wksId, seeded.usrId)).toEqual([seeded.prjId]);
+        expect(await repos.inboxItems.findById(seeded.itemId)).toMatchObject({
+          readAt: null, archivedAt: seeded.archivedAt,
+        });
+      });
+      expect(await db.kysely.selectFrom("user_task_priorities").selectAll().execute()).toEqual([seeded.priority]);
     }
 
     if (targetDriver() === "sqlite") {
@@ -1083,15 +1226,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       const bakPath = join(dir, "bak.enc");
 
       const srcDb = createSqliteDatabase({ filePath: srcPath });
-      await srcDb.migrate({ targetVersion: 35 });
-      const seeded = await seedPreV36(srcDb);
-
-      const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [36, 37, 38, 39, 40, 41, 42, 43, 44], currentVersion: 44 });
-      const rerun = await srcDb.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 44 });
-
-      await verifyAfterV36(srcDb, seeded);
+      const seeded = await upgradeAndOrder(srcDb);
 
       const bak = await backupSqliteDatabase({
         sourcePath: srcPath,
@@ -1099,7 +1234,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         encryptionKey: keyMaterial,
         nextEpoch: idGen.next("epc"),
       });
-      expect(bak.schemaVersion).toBe(44);
+      expect(bak.schemaVersion).toBe(46);
       await srcDb.close();
 
       await restoreSqliteDatabase({
@@ -1110,18 +1245,19 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       });
       const dstDb = createSqliteDatabase({ filePath: dstPath });
       try {
+        await verifyRestoredPreferences(dstDb, seeded);
         await dstDb.uow.run(async (repos) => {
           const restored = await repos.projects.findById(seeded.prjId);
           expect(restored?.color).toBe("rose");
           expect(restored?.projectStatus).toBe("complete");
           const favs = await repos.userFavorites.listByUserAndWorkspace(
             seeded.usrId,
-            seeded.wksId as never,
+            seeded.wksId,
           );
           expect(favs).toHaveLength(1);
           const recs = await repos.userRecentItems.listByUserAndWorkspace(
             seeded.usrId,
-            seeded.wksId as never,
+            seeded.wksId,
             10,
           );
           expect(recs).toHaveLength(1);
@@ -1138,15 +1274,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       await createPostgresSchema(databaseUrl, dstSchema);
 
       const srcDb = createPostgresDatabase({ connectionString: databaseUrl, schema: srcSchema });
-      await srcDb.migrate({ targetVersion: 35 });
-      const seeded = await seedPreV36(srcDb);
-
-      const upgraded = await srcDb.migrate();
-      expect(upgraded).toEqual({ appliedVersions: [36, 37, 38, 39, 40, 41, 42, 43, 44], currentVersion: 44 });
-      const rerun = await srcDb.migrate();
-      expect(rerun).toEqual({ appliedVersions: [], currentVersion: 44 });
-
-      await verifyAfterV36(srcDb, seeded);
+      const seeded = await upgradeAndOrder(srcDb);
 
       const pgDir = mkdtempSync(join(tmpdir(), "prood-34-pg-bak-"));
       extraTempDirs.push(pgDir);
@@ -1157,7 +1285,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         outputPath: bakPath,
         encryptionKey: keyMaterial,
       });
-      expect(exported.schemaVersion).toBe(44);
+      expect(exported.schemaVersion).toBe(46);
       await srcDb.close();
 
       const dstDb = createPostgresDatabase({ connectionString: databaseUrl, schema: dstSchema });
@@ -1169,18 +1297,19 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         decryptionKey: keyMaterial,
       });
       try {
+        await verifyRestoredPreferences(dstDb, seeded);
         await dstDb.uow.run(async (repos) => {
           const restored = await repos.projects.findById(seeded.prjId);
           expect(restored?.color).toBe("rose");
           expect(restored?.projectStatus).toBe("complete");
           const favs = await repos.userFavorites.listByUserAndWorkspace(
             seeded.usrId,
-            seeded.wksId as never,
+            seeded.wksId,
           );
           expect(favs).toHaveLength(1);
           const recs = await repos.userRecentItems.listByUserAndWorkspace(
             seeded.usrId,
-            seeded.wksId as never,
+            seeded.wksId,
             10,
           );
           expect(recs).toHaveLength(1);

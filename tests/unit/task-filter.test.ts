@@ -4,8 +4,10 @@ import {
   classifyTaskDueBucket,
   formatDateInTimezone,
   getDueBucketDateBounds,
+  getTaskDueWeekBounds,
   isTaskCompleted,
   isValidIsoDate,
+  matchesTaskDueFilter,
   matchesTaskFilter,
   resolveTaskFilter,
   TASK_ASSIGNEE_ME_TOKEN,
@@ -185,6 +187,57 @@ describe("addDaysToIsoDate", () => {
       today: "2026-11-30",
       next7DaysEnd: "2026-12-07",
     });
+  });
+});
+
+describe("calendar week due filters", () => {
+  it("uses the timeline's Sunday week boundary even across years and DST", () => {
+    expect(getTaskDueWeekBounds("2026-12-26", "next_week")).toEqual({
+      start: "2026-12-27", end: "2027-01-02",
+    });
+    expect(getTaskDueWeekBounds("2027-01-01", "this_week")).toEqual({
+      start: "2026-12-27", end: "2027-01-02",
+    });
+    expect(getTaskDueWeekBounds("2026-03-08", "this_week")).toEqual({
+      start: "2026-03-08", end: "2026-03-14",
+    });
+  });
+
+  it("includes earlier days this week and distinguishes a rolling seven days", () => {
+    const asOf = "2026-12-30";
+    for (const [dueOn, thisWeek, nextWeek, nextSeven] of [
+      [null, false, false, false],
+      ["2026-12-26", false, false, false],
+      ["2026-12-27", true, false, false],
+      ["2026-12-30", true, false, false],
+      ["2027-01-02", true, false, true],
+      ["2027-01-03", false, true, true],
+      ["2027-01-06", false, true, true],
+      ["2027-01-07", false, true, false],
+      ["2027-01-09", false, true, false],
+      ["2027-01-10", false, false, false],
+    ] as const) {
+      expect(matchesTaskDueFilter(dueOn, asOf, "this_week")).toBe(thisWeek);
+      expect(matchesTaskDueFilter(dueOn, asOf, "next_week")).toBe(nextWeek);
+      expect(matchesTaskDueFilter(dueOn, asOf, "next_7_days")).toBe(nextSeven);
+    }
+  });
+
+  it("combines week and bucket tokens with OR and other filters with AND", () => {
+    const resolved = resolveTaskFilter(
+      { dueBucket: ["none,next_week", "today", "next_week"], completion: "incomplete" },
+      { now: new Date("2026-12-26T16:30:00Z"), timezone: "Asia/Tokyo", actorUserId: null },
+    );
+    if (!resolved.ok) throw new Error(resolved.reason);
+    expect(resolved.filter.asOfDate).toBe("2026-12-27");
+    expect(resolved.filter.dueBuckets).toEqual(["today", "next_week", "none"]);
+    const matches = (dueOn: string | null, done = false) =>
+      matchesTaskFilter(makeTask({ dueOn, statusCategory: done ? "done" : "todo" }), resolved.filter);
+    expect(matches("2026-12-27")).toBe(true);
+    expect(matches("2026-12-28")).toBe(false);
+    expect(matches("2027-01-03")).toBe(true);
+    expect(matches("2027-01-03", true)).toBe(false);
+    expect(matches(null)).toBe(true);
   });
 });
 

@@ -1,0 +1,195 @@
+import type { NoteResponse, ProjectDto } from "@prood/contracts";
+import type { ProjectId, UserId, WorkspaceId } from "@prood/domain";
+import { apiRequest, createTask } from "./api.js";
+import { el, fieldGroup } from "./dom.js";
+import { isImeComposing } from "./ime.js";
+import type { I18nInstance, MessageKey } from "./i18n/messages.js";
+import { createNavIcon } from "./nav-icons.js";
+import { canWriteProject } from "./project-permissions.js";
+import { bindSidebarPopover } from "./sidebar-footer.js";
+import type { ProjectSidebarOptions } from "./project-sidebar.js";
+
+export type QuickKind = "task" | "note";
+
+export function renderCreateMenu(opts: ProjectSidebarOptions) {
+  const { t } = opts.i18n;
+  const workspaceWrite = opts.role === "admin" || opts.role === "member";
+  const task = opts.projects.some(canWriteProject);
+  if (!opts.onQuickCreate || (!workspaceWrite && !task)) return [];
+  const id = "prood-create-menu";
+  const button = el("button", {
+    cls: opts.sidebarCollapsed ? "prood-sidebar-nav-btn" : "prood-create-btn",
+    attrs: {
+      "data-quick-create": true, popovertarget: id, "aria-controls": id,
+      "aria-expanded": "false", "aria-label": t("quick.create"), title: t("quick.create"),
+    },
+  }, createNavIcon("plus", 16), !opts.sidebarCollapsed && t("quick.create"));
+  const menu = el("div", {
+    id, cls: "prood-create-menu",
+    attrs: { popover: "auto", role: "group", "aria-label": t("quick.create") },
+  });
+  for (const kind of ["task", "project", "note"] as const) {
+    if ((kind === "task" && !task) || (kind === "project" && !workspaceWrite)) continue;
+    menu.append(el("button", {
+      cls: "prood-sidebar-nav-btn",
+      attrs: { "data-quick-kind": kind, "aria-haspopup": "dialog" },
+      on: { click: () => kind === "project" ? opts.onToggleNewProject(true) : opts.onQuickCreate?.(kind) },
+    }, createNavIcon(kind === "task" ? "my-tasks" : kind === "project" ? "projects" : "notes"), t(`quick.${kind}`)));
+  }
+  bindSidebarPopover(button, menu);
+  return [button, menu];
+}
+
+interface QuickCreateOptions {
+  kind: QuickKind;
+  host: HTMLElement;
+  i18n: I18nInstance;
+  workspaceId: WorkspaceId;
+  userId: UserId;
+  projects: ProjectDto[];
+  workspaceWrite: boolean;
+  activeProjectId: ProjectId | null;
+  assignToMe: boolean;
+  dueOn?: string;
+  origin?: "home" | "my-tasks";
+  onCreated: (projectId: ProjectId | null, id: string) => void;
+  onOpen: (projectId: ProjectId | null, id: string) => void;
+}
+
+// Mount outside the workspace's render root. A realtime refresh must not
+// replace the active field while the user is typing or composing text.
+export class QuickCreate {
+  private dialog?: HTMLDialogElement;
+  private notice?: HTMLElement;
+  private timer?: ReturnType<typeof setTimeout>;
+
+  reset(): void {
+    this.dialog?.close();
+    this.dialog?.remove();
+    this.dialog = undefined;
+    this.notice?.remove();
+    this.notice = undefined;
+    clearTimeout(this.timer);
+  }
+
+  open(opts: QuickCreateOptions): void {
+    const { host, kind, workspaceId, userId, i18n: { t } } = opts;
+    const task = kind === "task";
+    const projects = opts.projects.filter(canWriteProject);
+    const allowWorkspace = !task && opts.workspaceWrite;
+    if (this.dialog || (!projects.length && !allowWorkspace)) return;
+    this.reset();
+    const title = el("input", {
+      cls: "prood-input", type: "text", id: "quick-title", required: true,
+      attrs: { autofocus: true, maxlength: task ? 500 : 200, "data-quick-title": true },
+    });
+    const destination = el("select", {
+      cls: "prood-select", id: "quick-destination", attrs: { "data-quick-destination": true },
+    }, ...projects.map(p => el("option", {
+      val: p.id, text: p.name, selected: p.id === opts.activeProjectId,
+    })), allowWorkspace && el("option", {
+      val: "", text: t("project.visibility.workspace"), selected: !opts.activeProjectId,
+    }));
+    const due = el("input", { id: "quick-due", type: "date", cls: "prood-input", val: opts.dueOn ?? "" });
+    const self = el("input", { type: "checkbox", checked: opts.assignToMe, attrs: { "data-quick-self": true } });
+    const error = el("p", { cls: "prood-auth-feedback", attrs: { role: "alert", hidden: true } });
+    const submit = el("button", {
+      type: "submit", cls: "prood-btn-primary", text: t("quick.create"), attrs: { "data-quick-submit": true },
+    });
+    const cancel = el("button", { cls: "prood-btn-secondary", text: t("action.cancel") });
+    const close = el("button", { cls: "prood-icon-btn", text: "×", attrs: { "aria-label": t("action.close") } });
+    const form = el("form", {},
+      fieldGroup(title.id, t(task ? "task.titleLabel" : "quick.noteTitle"), title),
+      fieldGroup(destination.id, t("quick.destination"), destination),
+      task && el("div", { cls: "prood-quick-details" },
+        fieldGroup(due.id, t("taskPane.dueOn"), due),
+        el("label", { cls: "prood-checkbox-row" }, self, t("quick.assignMe"))),
+      error,
+      el("div", { cls: "prood-actions" }, cancel, submit),
+    );
+    const dialog = el("dialog", {
+      cls: "prood-project-dialog prood-quick-dialog",
+      attrs: { "aria-labelledby": "quick-heading", "data-quick-dialog": kind },
+    }, el("div", { cls: "prood-dialog-head" },
+      el("h2", { id: "quick-heading", text: t(task ? "action.createTask" : "knowledge.newNote") }), close),
+      form);
+    this.dialog = dialog;
+    let composing = false;
+    let lastBody = "";
+    let key = "";
+    const dismiss = () => {
+      dialog.close();
+      dialog.remove();
+      this.dialog = undefined;
+      // Realtime updates can replace the original opener while this modal stays mounted.
+      const opener = opts.origin === "home" ? "[data-home-create-task]"
+        : opts.origin === "my-tasks" ? "[data-my-add]" : "[data-quick-create]";
+      host.querySelector<HTMLElement>(opener)?.focus({ preventScroll: true });
+    };
+    close.onclick = cancel.onclick = dismiss;
+    dialog.oncancel = event => {
+      event.preventDefault();
+      if (!submit.disabled) dismiss();
+    };
+    form.addEventListener("compositionstart", () => { composing = true; });
+    form.addEventListener("compositionend", () => { composing = false; });
+    dialog.onkeydown = event => {
+      event.stopPropagation();
+      if (event.key === "Enter" && (composing || isImeComposing(event))) event.preventDefault();
+    };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (submit.disabled || composing) return;
+      const name = title.value.trim();
+      if (!name) {
+        error.textContent = t("error.validation");
+        error.hidden = false;
+        title.focus();
+        return;
+      }
+      const projectId = projects.find(p => p.id === destination.value)?.id ?? null;
+      if (!projectId && !allowWorkspace) return;
+      const signature = JSON.stringify([name, projectId, due.value, self.checked]);
+      if (lastBody !== signature) {
+        key = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        lastBody = signature;
+      }
+      const controls = [title, destination, due, self, submit, cancel, close];
+      controls.forEach(control => { control.disabled = true; });
+      submit.textContent = t("workspace.creating");
+      error.hidden = true;
+      const result = task && projectId
+        ? await createTask(projectId, {
+            title: name, idempotencyKey: key,
+            ...(due.value && { dueOn: due.value }),
+            ...(self.checked && { assigneeId: userId }),
+          })
+        : await apiRequest<NoteResponse>(`/api/v1/workspaces/${workspaceId}/notes`, "POST",
+            { title: name, projectId }, key);
+      if (this.dialog !== dialog || !dialog.isConnected) return;
+      if (!result.ok) {
+        controls.forEach(control => { control.disabled = false; });
+        submit.textContent = t("quick.create");
+        const translated = t(result.messageKey as MessageKey);
+        error.textContent = translated === result.messageKey ? t("error.generic") : translated;
+        error.hidden = false;
+        title.focus();
+        return;
+      }
+      const id = "task" in result.data ? result.data.task.id : result.data.note.id;
+      dismiss();
+      opts.onCreated(projectId, id);
+      const notice = el("div", { cls: "prood-quick-notice", attrs: { role: "status", "data-quick-success": kind } },
+        el("span", { text: t(task ? "task.created" : "quick.noteCreated") }),
+        el("button", { cls: "prood-btn-secondary prood-btn-compact", text: t("action.open"),
+          on: { click: () => { notice.remove(); opts.onOpen(projectId, id); } } }),
+        el("button", { cls: "prood-icon-btn", text: "×", attrs: { "aria-label": t("action.close") },
+          on: { click: () => notice.remove() } }));
+      this.notice = notice;
+      host.append(notice);
+      this.timer = setTimeout(() => { if (!notice.matches(":focus-within, :hover")) notice.remove(); }, 8000);
+    };
+    host.append(dialog);
+    dialog.showModal();
+  }
+}

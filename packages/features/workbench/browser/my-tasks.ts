@@ -1,0 +1,344 @@
+import type {
+  MyTasksResponse,
+  PersonalTaskPriority,
+  PersonalTaskPriorityResponse,
+  ProjectDto,
+  TaskDto,
+  TaskResponse,
+} from "@prood/contracts";
+import {
+  canWriteProjectTasks,
+  isTaskCompleted,
+  matchesTaskDueFilter,
+  TASK_DUE_QUICK_FILTERS,
+  type TaskDueFilter,
+} from "@prood/domain";
+import type { WorkbenchViewOptions } from "./index.js";
+import { compareNullableDate, el, request, type ApiResult } from "./shared.js";
+
+type Edit = Pick<TaskDto, "title" | "dueOn">;
+export interface MyTaskActions {
+  onAddMyTask?: (dueOn?: string) => void;
+  onEditMyTask?: (
+    project: ProjectDto, task: TaskDto, change: Edit | "toggle",
+  ) => Promise<ApiResult<TaskResponse>>;
+}
+
+type Group = "due" | "project" | "none";
+type Completion = "incomplete" | "completed" | "all";
+type Sort = "due" | "priority" | "title";
+type Priority = PersonalTaskPriority | "";
+const rank: Record<Priority, number> = { high: 0, medium: 1, low: 2, "": 3 };
+const prefix = "workbench.myTasks.";
+const done = (task: TaskDto, project?: ProjectDto) =>
+  isTaskCompleted(task, project?.statuses.find(s => s.id === task.statusId)?.category ?? null);
+
+const icons = {
+  edit: "m2 14 3.5-1L14 4.5 11.5 2 3 10.5 2 14Zm8-10.5L12.5 6",
+  group: "M2 3h12M5 6h7M2 10h12M5 13h7",
+  sort: "M5 2v12M2 5l3-3 3 3M11 14V2M8 11l3 3 3-3",
+};
+
+function icon(key: keyof typeof icons) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  const path = document.createElementNS(ns, "path");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "1.4");
+  path.setAttribute("stroke-linejoin", "round");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("d", icons[key]);
+  svg.append(path);
+  return svg;
+}
+
+function select<T extends string>(
+  key: string, label: string, current: T, values: [T, string][], disabled: boolean,
+  change: (value: T) => void,
+) {
+  const node = el("select", {
+    attrs: { "data-my-action": key, "aria-label": label, title: label }, disabled,
+  }, ...values.map(([value, text]) => el("option", { text, attrs: { value } })));
+  node.value = current;
+  node.onchange = () => change(node.value as T);
+  return node;
+}
+
+function projectName(project?: ProjectDto) {
+  if (!project) return null;
+  return el("span", { cls: "prood-my-project", attrs: { title: project.name } },
+    project.color && el("span", {
+      cls: "prood-project-color-dot", attrs: { "data-project-color": project.color, "aria-hidden": true },
+    }),
+    el("span", { text: project.name }),
+  );
+}
+
+export class MyTasksList {
+  private due: TaskDueFilter | "" = "";
+  private completion: Completion = "incomplete";
+  private group: Group = "due";
+  private sort: Sort = "due";
+  private asOfDate = "";
+  private draft: { task: TaskDto; form: HTMLFormElement } | null = null;
+  private saving = false;
+  private error = "";
+  private destroyed = false;
+
+  constructor(private redraw: () => void, private reload: () => Promise<void>) {}
+
+  destroy() { this.destroyed = true; }
+  addDueOn() { return this.due === "today" ? this.asOfDate : undefined; }
+
+  private cancelEdit() {
+    const id = this.draft?.task.id;
+    this.draft = null;
+    this.error = "";
+    this.redraw();
+    if (id) document.querySelector<HTMLElement>(`[data-my-action="edit-${id}"]`)?.focus();
+  }
+
+  private async save(
+    opts: WorkbenchViewOptions,
+    action: () => Promise<ApiResult<TaskResponse | PersonalTaskPriorityResponse>>,
+    focus: string,
+  ) {
+    if (this.saving || this.destroyed) return;
+    this.saving = true;
+    this.error = "";
+    this.redraw();
+    const result = await action();
+    if (this.destroyed) return;
+    if (result.ok) {
+      this.draft = null;
+    } else {
+      const message = opts.t(result.messageKey);
+      this.error = result.status === 409 ? opts.t(prefix + "conflict")
+        : message === result.messageKey ? opts.t("error.generic") : message;
+    }
+    if (result.ok || result.status === 409 || result.status === 403 || result.status === 404) {
+      await this.reload();
+    }
+    if (this.destroyed) return;
+    this.saving = false;
+    this.redraw();
+    if (document.activeElement === document.body) {
+      const target = document.querySelector<HTMLElement>(`[data-my-action="${focus}"]`)
+        ?? document.querySelector<HTMLElement>('[data-my-due][aria-pressed="true"]');
+      target?.focus({ preventScroll: true });
+    }
+  }
+
+  private edit(opts: WorkbenchViewOptions, project: ProjectDto, task: TaskDto, focusDue: boolean) {
+    if (this.draft || this.saving || !opts.onEditMyTask) return;
+    const { t, onEditMyTask } = opts;
+    const title = el("input", { type: "text", cls: "prood-input", attrs: {
+      value: task.title, required: true, maxlength: 500, "aria-label": t("task.titleLabel"), "data-my-action": "title",
+    } });
+    const date = el("input", { type: "date", cls: "prood-input", attrs: {
+      value: task.dueOn ?? "", "aria-label": t("taskPane.dueOn"), "data-my-action": "date",
+    } });
+    const form = el("form", { cls: "prood-my-editor", attrs: { "data-my-editing": task.id } },
+      title, date,
+      el("button", { cls: "prood-btn-secondary prood-btn-compact", text: t("action.cancel"),
+        attrs: { "data-my-action": "cancel" }, on: { click: () => this.cancelEdit() } }),
+      el("button", { type: "submit", cls: "prood-btn-primary prood-btn-compact", text: t("action.save"),
+        attrs: { "data-my-action": "save" } }),
+    );
+    let composing = false;
+    form.addEventListener("compositionstart", () => { composing = true; });
+    form.addEventListener("compositionend", () => { composing = false; });
+    form.onkeydown = event => {
+      event.stopPropagation();
+      if (composing || event.isComposing || event.keyCode === 229) {
+        if (event.key === "Enter") event.preventDefault();
+        return;
+      }
+      if (event.key === "Escape" && !this.saving) {
+        event.preventDefault();
+        this.cancelEdit();
+      }
+    };
+    title.oninput = () => title.setCustomValidity("");
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (composing || this.saving) return;
+      const next = { title: title.value.trim(), dueOn: date.value || null };
+      if (!next.title) {
+        title.setCustomValidity(t("error.validation"));
+        title.reportValidity();
+        return;
+      }
+      if (next.title === task.title && next.dueOn === task.dueOn) return this.cancelEdit();
+      void this.save(opts, () => onEditMyTask(project, task, next), "edit-" + task.id);
+    };
+    // Keep both the input nodes and the original version through realtime refreshes.
+    this.draft = { task, form };
+    this.error = "";
+    this.redraw();
+    (focusDue ? date : title).focus();
+    if (!focusDue) title.select();
+  }
+
+  render(opts: WorkbenchViewOptions, data: MyTasksResponse): HTMLElement[] {
+    const { t } = opts;
+    this.asOfDate = data.asOfDate;
+    const projects = new Map(opts.projects?.map(p => [p.id, p]));
+    const projectFor = (task: TaskDto) => projects.get(task.effectiveProjectId);
+    const editable = (project?: ProjectDto) => !!opts.onEditMyTask && !!project &&
+      canWriteProjectTasks(project.myRole ?? null) && !project.archivedAt && !project.deletedAt;
+    const priority = (task: TaskDto): Priority => data.priorities?.[task.id] ?? "";
+    if (this.draft && !data.tasks.some(task => task.id === this.draft?.task.id && editable(projectFor(task)))) {
+      this.draft = null;
+    }
+    const busy = this.saving || !!this.draft;
+    const apply = () => { this.error = ""; this.redraw(); };
+    const controls = el("div", { cls: "prood-my-tools" },
+      el("div", { cls: "prood-my-tabs", attrs: { role: "group", "aria-label": t("filter.dueBucket") } },
+        ...(["", ...TASK_DUE_QUICK_FILTERS] as const).map(value => el("button", {
+          text: value ? t("filter.due." + value) : t(prefix + "all"),
+          disabled: busy, attrs: { "data-my-due": value || "all", "data-my-action": "due-" + value,
+            "aria-pressed": String(this.due === value) },
+          on: { click: () => { this.due = value; apply(); } },
+        }))),
+      el("div", { cls: "prood-my-options" },
+        select<Completion>("completion", t("filter.completion"), this.completion, [
+          ["incomplete", t("filter.completionIncomplete")], ["completed", t("filter.completionCompleted")],
+          ["all", t("filter.completionAll")],
+        ], busy, value => { this.completion = value; apply(); }),
+        el("label", {}, icon("group"), t(prefix + "group"),
+          select<Group>("group", t("list.groupByLabel"), this.group, [
+            ["due", t("list.groupBy.due")], ["project", t("quick.project")], ["none", t("list.groupBy.none")],
+          ], busy, value => { this.group = value; apply(); })),
+        el("label", {}, icon("sort"), t(prefix + "sort"),
+          select<Sort>("sort", t("list.sortByLabel"), this.sort, [
+            ["due", t("list.sortBy.due")], ["priority", t(prefix + "priority")], ["title", t("list.sortBy.title")],
+          ], busy, value => { this.sort = value; apply(); })),
+      ),
+    );
+    const tasks = data.tasks.filter(task => {
+      if (task.id === this.draft?.task.id) return true;
+      if (this.completion !== "all" && done(task, projectFor(task)) !== (this.completion === "completed")) return false;
+      return !this.due || matchesTaskDueFilter(task.dueOn, data.asOfDate, this.due);
+    });
+    const groups = new Map<string, TaskDto[]>();
+    const order = ["overdue", "today", "upcoming", "noDue"];
+    for (const task of tasks) {
+      const key = this.group === "project" ? task.effectiveProjectId : this.group === "none" ? "all"
+        : !task.dueOn ? "noDue" : task.dueOn < data.asOfDate ? "overdue"
+        : task.dueOn === data.asOfDate ? "today" : "upcoming";
+      const group = groups.get(key) ?? [];
+      group.push(task);
+      groups.set(key, group);
+    }
+    const keys = [...groups.keys()];
+    if (this.group === "due") keys.sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    if (this.group === "project") {
+      const positions = new Map([...projects.keys()].map((id, i) => [String(id), i]));
+      keys.sort((a, b) => (positions.get(a) ?? Infinity) - (positions.get(b) ?? Infinity));
+    }
+    const nodes: HTMLElement[] = [controls];
+    if (this.error) nodes.push(el("p", { cls: "prood-auth-feedback", attrs: { role: "alert" }, text: this.error }));
+    const count = el("span", { cls: "prood-count", text: t(prefix + (tasks.length === 1 ? "one" : "count"), { count: tasks.length }),
+      attrs: { "data-my-count": tasks.length, "aria-live": "polite" } });
+    nodes.push(el("div", { cls: "prood-my-head" },
+      count, this.group !== "project" && el("span", { text: t("quick.project") }),
+      el("span", { text: t(prefix + "column"), attrs: { title: t(prefix + "private") } }),
+      el("span", { text: t("taskPane.dueOn") })));
+    if (!tasks.length) {
+      nodes.push(el("p", { cls: "prood-count", attrs: { "data-workbench-empty": true },
+        text: t(prefix + (data.tasks.length ? "noMatch" : "empty")) }));
+    }
+    const collator = new Intl.Collator(opts.locale, { numeric: true });
+    for (const key of keys) {
+      const group = groups.get(key)!;
+      group.sort((a, b) => {
+        const by = this.sort === "priority" ? rank[priority(a)] - rank[priority(b)]
+          : this.sort === "title" ? collator.compare(a.title, b.title) : 0;
+        return by || compareNullableDate(a.dueOn, b.dueOn);
+      });
+      const project = projectFor(group[0]!);
+      const heading = this.group === "project" && project ? projectName(project)
+        : el("span", { text: this.group === "project" ? t("quick.project") : t(prefix + key) });
+      nodes.push(el("section", { cls: "prood-my-group", attrs: { "data-my-group": key } },
+        this.group !== "none" && el("h2", {}, heading, el("span", { cls: "prood-count", text: String(group.length) })),
+        ...group.map(task => this.row(opts, task, projectFor(task), priority(task), editable(projectFor(task)), busy)),
+      ));
+    }
+    const root = el("div", { cls: "prood-my-list", attrs: { "data-my-grouping": this.group } }, ...nodes);
+    return [root];
+  }
+
+  private row(
+    opts: WorkbenchViewOptions, task: TaskDto, project: ProjectDto | undefined,
+    priority: Priority, editable: boolean, busy: boolean,
+  ) {
+    const { t } = opts;
+    const id = task.id;
+    if (id === this.draft?.task.id) {
+      const { form, task: original } = this.draft;
+      const stale = original.version !== task.version;
+      for (const control of form.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input,button")) {
+        control.disabled = this.saving || (stale && control.type === "submit");
+      }
+      return el("div", {}, form, stale && el("p", { cls: "prood-auth-feedback", attrs: { role: "alert" },
+        text: t(prefix + "stale", { title: task.title, date: task.dueOn ?? t(prefix + "noDue") }) }));
+    }
+    const completed = done(task, project);
+    const action = (key: string, label: string) => ({
+      "data-my-action": key + "-" + id, "aria-label": label + " · " + task.title, title: label,
+    });
+    const label = completed ? t("bulk.reopen") : t("bulk.complete");
+    const toggle = el("button", {
+      cls: "prood-my-check", disabled: !editable || busy,
+      attrs: { ...action("toggle", label), "aria-pressed": String(completed) },
+      on: { click: () => {
+        if (project && opts.onEditMyTask) void this.save(opts, () => opts.onEditMyTask!(project, task, "toggle"), "toggle-" + id);
+      } },
+    });
+    const open = el("button", {
+      cls: "prood-my-open",
+      attrs: { "data-workbench-task": id, title: task.title, "aria-label": t("workbench.openTask", { title: task.title }) },
+      on: { click: () => opts.onOpenTask(id) },
+    }, task.issueKey && el("code", { cls: "prood-key-badge", text: task.issueKey }),
+      el("span", { text: task.title }),
+      task.approvalStatus && task.approvalStatus !== "cancelled" &&
+        el("span", { cls: "prood-approval-badge is-" + task.approvalStatus, text: t("approval.badge." + task.approvalStatus) }));
+    const edit = (date: boolean) => {
+      if (project && editable && !busy) this.edit(opts, project, task, date);
+    };
+    open.onkeydown = event => {
+      if (event.key === "F2" && !event.isComposing) { event.preventDefault(); edit(false); }
+    };
+    const priorityLabel = t(prefix + "priority") + " · " + task.title;
+    const choice = select<Priority>("priority-" + id, priorityLabel, priority, [
+      ["", t(prefix + "unset")], ["high", t(prefix + "high")], ["medium", t(prefix + "medium")], ["low", t(prefix + "low")],
+    ], !editable || busy, value => {
+      if (value === priority) return;
+      void this.save(opts, () => request<PersonalTaskPriorityResponse>(
+        `/api/v1/workspaces/${opts.workspaceId}/my-tasks/${id}/priority`, "PUT",
+        { priority: value || null, expectedPriority: priority || null },
+      ), "priority-" + id);
+    });
+    choice.title = t(prefix + "private");
+    choice.dataset.myPriority = priority;
+    return el("div", { cls: "prood-my-row", attrs: {
+      "data-my-row": id, "data-completed": String(completed),
+    } },
+      el("div", { cls: "prood-my-main" }, toggle, open,
+        editable && el("button", { cls: "prood-my-edit", attrs: action("edit", t(prefix + "edit")),
+          disabled: busy, on: { click: () => edit(false) } }, icon("edit"))),
+      this.group !== "project" && (projectName(project) ?? el("span")),
+      choice,
+      el("button", { cls: "prood-my-date", attrs: {
+        ...action("date", t("taskPane.dueOn")), "data-overdue": !!task.dueOn && task.dueOn < this.asOfDate && !completed,
+      }, text: task.dueOn === this.asOfDate ? t(prefix + "today") : task.dueOn ?? t(prefix + "noDue"),
+      disabled: !editable || busy, on: { click: () => edit(true) } }),
+    );
+  }
+}

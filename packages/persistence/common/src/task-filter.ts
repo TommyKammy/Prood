@@ -1,6 +1,7 @@
 import { sql, type RawBuilder, type SqlBool } from "kysely";
 import {
   getDueBucketDateBounds,
+  getTaskDueWeekBounds,
   type ProjectId,
   type ResolvedTaskFilter,
 } from "@prood/domain";
@@ -51,6 +52,14 @@ function dueBucketConditions(
           sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.due_on`)} = ${today}`,
         );
         break;
+      case "this_week":
+      case "next_week": {
+        const { start, end } = getTaskDueWeekBounds(filter.asOfDate, bucket);
+        conditions.push(
+          sql`${sql.ref(`${TASK_FILTER_TASK_ALIAS}.due_on`)} BETWEEN ${start} AND ${end}`,
+        );
+        break;
+      }
       case "next_7_days":
         conditions.push(
           sql`(${sql.ref(

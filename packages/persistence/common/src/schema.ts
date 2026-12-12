@@ -764,7 +764,15 @@ export interface InboxItemTable {
   title: string;
   body_preview: string;
   read_at: string | null;
+  archived_at: string | null;
   created_at: string;
+}
+
+export interface UserTaskPriorityTable {
+  workspace_id: string;
+  user_id: string;
+  task_id: string;
+  priority: "high" | "medium" | "low";
 }
 
 export interface TimelineCursorTable {
@@ -1001,6 +1009,13 @@ export interface ProodDatabase {
   auth_identities: AuthIdentityTable;
   user_ui_preferences: UserUiPreferencesTable;
   user_favorites: UserFavoriteTable;
+  user_task_priorities: UserTaskPriorityTable;
+  user_sidebar_project_order: {
+    workspace_id: string;
+    user_id: string;
+    project_id: string;
+    position: number;
+  };
   user_recent_items: UserRecentItemTable;
   workspace_memberships: WorkspaceMembershipTable;
   auth_user: AuthUserTable;

@@ -37,6 +37,30 @@ export const TASK_DUE_BUCKETS = [
 
 export type TaskDueBucket = (typeof TASK_DUE_BUCKETS)[number];
 
+/** Calendar weeks overlap the reporting buckets. Only filters may use them. */
+export const TASK_DUE_FILTERS = [
+  "overdue",
+  "today",
+  "this_week",
+  "next_week",
+  "next_7_days",
+  "later",
+  "none",
+] as const;
+
+export type TaskDueFilter = (typeof TASK_DUE_FILTERS)[number];
+
+export const TASK_DUE_QUICK_FILTERS = TASK_DUE_FILTERS.filter(
+  (filter) => filter !== "next_7_days" && filter !== "later",
+);
+
+export function isTaskDueFilter(value: unknown): value is TaskDueFilter {
+  return (
+    typeof value === "string" &&
+    (TASK_DUE_FILTERS as readonly string[]).includes(value)
+  );
+}
+
 export const TASK_COMPLETION_FILTERS = [
   "all",
   "incomplete",
@@ -60,7 +84,6 @@ export const TASK_CREATED_BY_ME_TOKEN = "me" as const;
 /** Maximum distinct tokens allowed per multi-value task filter dimension. */
 export const MAX_TASK_FILTER_TOKENS = 100;
 
-const TASK_DUE_BUCKET_SET = /*#__PURE__*/ new Set<string>(TASK_DUE_BUCKETS);
 const TASK_COMPLETION_FILTER_SET = /*#__PURE__*/ new Set<string>(TASK_COMPLETION_FILTERS);
 
 const ISO_TIMESTAMP_PATTERN =
@@ -220,6 +243,32 @@ export function classifyTaskDueBucket(
   return "later";
 }
 
+/** Inclusive Sunday–Saturday, matching the calendar and timeline week axis. */
+export function getTaskDueWeekBounds(
+  asOfDate: string,
+  week: "this_week" | "next_week",
+): { start: string; end: string } {
+  const weekday = new Date(`${asOfDate}T00:00:00Z`).getUTCDay();
+  const offset = (week === "next_week" ? 7 : 0) - weekday;
+  return {
+    start: addDaysToIsoDate(asOfDate, offset),
+    end: addDaysToIsoDate(asOfDate, offset + 6),
+  };
+}
+
+export function matchesTaskDueFilter(
+  dueOn: string | null,
+  asOfDate: string,
+  filter: TaskDueFilter,
+): boolean {
+  if (filter === "this_week" || filter === "next_week") {
+    if (dueOn === null) return false;
+    const { start, end } = getTaskDueWeekBounds(asOfDate, filter);
+    return dueOn >= start && dueOn <= end;
+  }
+  return classifyTaskDueBucket(dueOn, asOfDate) === filter;
+}
+
 export type TaskFilterValidationError =
   | "invalid_status"
   | "invalid_section"
@@ -270,7 +319,8 @@ export interface ResolvedTaskFilter {
   triageStates?: readonly TaskTriageState[];
   assignee: ResolvedAssigneeFilter | null;
   createdBy: ResolvedCreatedByFilter | null;
-  dueBuckets: TaskDueBucket[];
+  /** OR across due conditions, including calendar weeks. */
+  dueBuckets: TaskDueFilter[];
   taskKinds: readonly TaskKind[];
   completion: TaskCompletionFilter;
   includeSubtasks: boolean;
@@ -556,21 +606,21 @@ function resolveCreatedByFilter(
 
 function resolveDueBuckets(
   value: RawTaskFilterValue,
-): { ok: true; dueBuckets: TaskDueBucket[] } | { ok: false } {
+): { ok: true; dueBuckets: TaskDueFilter[] } | { ok: false } {
   const parsed = collectTokens(value);
   if (!parsed.ok) {
     return { ok: false };
   }
-  const selected = new Set<TaskDueBucket>();
+  const selected = new Set<TaskDueFilter>();
   for (const token of parsed.tokens) {
-    if (!TASK_DUE_BUCKET_SET.has(token)) {
+    if (!isTaskDueFilter(token)) {
       return { ok: false };
     }
-    selected.add(token as TaskDueBucket);
+    selected.add(token);
   }
   return {
     ok: true,
-    dueBuckets: TASK_DUE_BUCKETS.filter((bucket) => selected.has(bucket)),
+    dueBuckets: TASK_DUE_FILTERS.filter((bucket) => selected.has(bucket)),
   };
 }
 
@@ -836,11 +886,13 @@ export function matchesTaskFilter(
     }
   }
 
-  if (filter.dueBuckets.length > 0) {
-    const bucket = classifyTaskDueBucket(task.dueOn, filter.asOfDate);
-    if (!filter.dueBuckets.includes(bucket)) {
-      return false;
-    }
+  if (
+    filter.dueBuckets.length > 0 &&
+    !filter.dueBuckets.some((due) =>
+      matchesTaskDueFilter(task.dueOn, filter.asOfDate, due),
+    )
+  ) {
+    return false;
   }
 
   if (filter.taskKinds.length > 0) {

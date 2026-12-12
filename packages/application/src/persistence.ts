@@ -2,6 +2,7 @@ import type {
   CsvExportFormat,
   CsvExportJobStatus,
   DbDriverKind,
+  PersonalTaskPriority,
   ProjectViewLayoutDto,
   ProjectViewTabFilterDto,
   WorkspaceMembershipSummary,
@@ -767,6 +768,7 @@ export interface InboxItemRecord {
   title: string;
   bodyPreview: string;
   readAt: string | null;
+  archivedAt: string | null;
   createdAt: string;
 }
 
@@ -1212,9 +1214,11 @@ export interface UserUiPreferencesRepository {
 }
 
 export interface WorkspaceMembershipRepository {
-  create(input: CreateMembershipInput): Promise<WorkspaceMembershipRecord>;  findByWorkspaceAndUser(
+  create(input: CreateMembershipInput): Promise<WorkspaceMembershipRecord>;
+  findByWorkspaceAndUser(
     workspaceId: WorkspaceId,
     userId: UserId,
+    forUpdate?: boolean,
   ): Promise<WorkspaceMembershipRecord | null>;
   listByWorkspace(workspaceId: WorkspaceId): Promise<WorkspaceMembershipRecord[]>;
   updateRole(
@@ -1232,6 +1236,8 @@ export interface WorkspaceMembershipRepository {
 }
 
 export interface ProjectRepository {
+  listSidebarOrder(workspaceId: WorkspaceId, userId: UserId): Promise<ProjectId[]>;
+  saveSidebarOrder(workspaceId: WorkspaceId, userId: UserId, ids: readonly ProjectId[]): Promise<void>;
   create(input: CreateProjectInput): Promise<ProjectRecord>;
   findById(id: ProjectId): Promise<ProjectRecord | null>;
   findByIdForUpdate(id: ProjectId): Promise<ProjectRecord | null>;
@@ -1273,6 +1279,11 @@ export interface ProjectRepository {
 }
 
 export interface UserFavoriteRepository {
+  setPositions(
+    workspaceId: WorkspaceId,
+    userId: UserId,
+    positions: ReadonlyMap<ProjectId | TaskPublicId, number>,
+  ): Promise<void>;
   listByUserAndWorkspace(
     userId: UserId,
     workspaceId: WorkspaceId,
@@ -1368,6 +1379,12 @@ export interface ProjectViewTabRepository {
 }
 
 export interface TaskRepository {
+  listPersonalPriorities(
+    workspaceId: WorkspaceId, userId: UserId, taskId?: TaskPublicId,
+  ): Promise<Map<TaskPublicId, PersonalTaskPriority>>;
+  setPersonalPriority(
+    workspaceId: WorkspaceId, userId: UserId, taskId: TaskPublicId, priority: PersonalTaskPriority | null,
+  ): Promise<void>;
   create(input: CreateTaskInput): Promise<TaskRecord>;
   findById(id: TaskPublicId, forUpdate?: boolean): Promise<TaskRecord | null>;
   findByIdIncludingDeleted(id: TaskPublicId): Promise<TaskRecord | null>;
@@ -2140,6 +2157,7 @@ export interface InboxItemRepository {
   listByRecipient(input: {
     workspaceId: WorkspaceId;
     recipientUserId: UserId;
+    filter?: "active" | "archived" | "unread";
     cursor?: {
       createdAt: string;
       id: InboxItemId;
@@ -2150,11 +2168,12 @@ export interface InboxItemRepository {
     workspaceId: WorkspaceId,
     recipientUserId: UserId,
   ): Promise<number>;
-  markRead(input: {
+  updateState(input: {
     id: InboxItemId;
+    workspaceId: WorkspaceId;
     recipientUserId: UserId;
-    readAt: string;
-  }): Promise<InboxItemRecord | null>;
+    change: { readAt: string | null } | { archivedAt: string | null };
+  }): Promise<{ record: InboxItemRecord; changed: boolean } | null>;
   markAllRead(input: {
     workspaceId: WorkspaceId;
     recipientUserId: UserId;
