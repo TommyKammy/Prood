@@ -800,7 +800,7 @@ export function createScheduleView(
   function renderTimeline(): void {
     const todayIso = currentTodayIso();
     const todayDay = isoDateToDayNumber(todayIso);
-    const pxPerDay = scale[zoom];
+    let pxPerDay = scale[zoom];
     const tones = statusTones(opts.project.statuses);
     const statuses = new Map(opts.project.statuses.map(s => [s.id, s.name]));
     const labels = externalLabels(opts.t);
@@ -814,9 +814,9 @@ export function createScheduleView(
     // Keep the current viewport and a buffer on each side, including wide
     // screens at low zoom. The axis renders calendar bands, not a cell grid.
     const viewport = lastWidth || (typeof window !== "undefined" && window.innerWidth) || 1280;
-    const visibleDays = Math.ceil(viewport / pxPerDay);
-    const dayCount = Math.max(windowSpanDays, visibleDays + 42);
-    const totalWidth = dayCount * pxPerDay;
+    const daysForWidth = () => Math.max(windowSpanDays, Math.ceil((lastWidth || viewport) / pxPerDay) + 42);
+    let dayCount = daysForWidth();
+    let totalWidth = dayCount * pxPerDay;
     const selected = reveal && tasks.find(task => task.id === reveal);
     const spanToShow = selected && resolveTaskSpanDays(selected);
     if (spanToShow && (spanToShow.endDay < windowStartDay ||
@@ -828,6 +828,8 @@ export function createScheduleView(
     const scroller = el("div", "prood-timeline-scroller");
     const selectionCount = el("span", "prood-timeline-selection-count");
     selectionCount.setAttribute("role", "status");
+    // Empty read-only views and active drafts still need the full render path.
+    let refreshDates: (rescale: boolean) => void = render;
     function setZoom(next: TimelineZoomLevel): void {
       if (next === zoom) return;
       const width = scroller.clientWidth || viewport;
@@ -842,54 +844,68 @@ export function createScheduleView(
       windowStartDay = Math.floor(left) - 14;
       savedScrollLeft = (left - windowStartDay) * scale[next];
       userPanned = true;
-      render();
+      refreshDates(true);
     }
-    toolbar.className = "prood-schedule-toolbar prood-list-toolbar";
-    toolbar.replaceChildren();
-    toolbarEvents = new AbortController();
-    opts.renderToolbar?.(toolbar, {
-      today: todayIso, timezone: effectiveTimezone(opts.workspaceTimezone), zoom, levels: zoomOrder, setZoom, selection: selectionCount,
-      signal: toolbarEvents.signal, sort, compact,
-      setCompact(value) {
-        if (value === compact) return;
-        compact = value;
-        if (opts.timelinePreferenceKey) {
-          try {
-            localStorage.setItem(opts.timelinePreferenceKey + ":layout", compact ? "compact" : "list");
-          } catch { /* Preferences are optional. */ }
-        }
-        setNotice("");
-        render();
-      },
-      setSort(next) {
-        sort = next;
-        setNotice("");
-        render();
-      },
-      color, tones,
-      setColor(next) {
-        color = next;
-        root.dataset.timelineColor = next;
-        if (opts.timelinePreferenceKey) {
-          try { localStorage.setItem(opts.timelinePreferenceKey + ":color", next); }
-          catch { /* Keep the selected palette for this view. */ }
-        }
-      },
-      critical: showCriticalPath, criticalDays: cp.totalDurationDays,
-      toggleCritical() { showCriticalPath = !showCriticalPath; render(); },
-      pan(direction) {
-        zoomAnchor = null;
-        userPanned = true;
-        if (!direction) {
-          windowStartDay = todayDay - 14;
-          savedScrollLeft = Math.max(0, 14 * pxPerDay - 100);
-        } else {
-          const center = windowStartDay + Math.floor((scroller.scrollLeft + scroller.clientWidth / 2) / pxPerDay);
-          windowStartDay += panDays(center, zoom, direction, scroller.clientWidth);
-        }
-        render();
-      },
-    });
+    function renderTools() {
+      toolbar.className = "prood-schedule-toolbar prood-list-toolbar";
+      toolbar.replaceChildren();
+      toolbarEvents = new AbortController();
+      opts.renderToolbar?.(toolbar, {
+        today: todayIso, timezone: effectiveTimezone(opts.workspaceTimezone), zoom, levels: zoomOrder, setZoom, selection: selectionCount,
+        signal: toolbarEvents.signal, sort, compact,
+        setCompact(value) {
+          if (value === compact) return;
+          compact = value;
+          if (opts.timelinePreferenceKey) {
+            try {
+              localStorage.setItem(opts.timelinePreferenceKey + ":layout", compact ? "compact" : "list");
+            } catch { /* Preferences are optional. */ }
+          }
+          setNotice("");
+          render();
+        },
+        setSort(next) {
+          sort = next;
+          setNotice("");
+          render();
+        },
+        color, tones,
+        setColor(next) {
+          color = next;
+          root.dataset.timelineColor = next;
+          if (opts.timelinePreferenceKey) {
+            try { localStorage.setItem(opts.timelinePreferenceKey + ":color", next); }
+            catch { /* Keep the selected palette for this view. */ }
+          }
+        },
+        critical: showCriticalPath, criticalDays: cp.totalDurationDays,
+        toggleCritical() { showCriticalPath = !showCriticalPath; render(); },
+        pan(direction) {
+          zoomAnchor = null;
+          userPanned = true;
+          if (!direction) {
+            windowStartDay = todayDay - 14;
+            savedScrollLeft = Math.max(0, 14 * pxPerDay - 100);
+          } else {
+            const center = windowStartDay + Math.floor((scroller.scrollLeft + scroller.clientWidth / 2) / pxPerDay);
+            const delta = panDays(center, zoom, direction, scroller.clientWidth);
+            const left = scroller.scrollLeft + delta * pxPerDay;
+            // Prefer native scrolling while the rendered dates still provide a
+            // week's buffer on both sides. Rebase the axis near either edge.
+            if (!cancelTimelineDrag && !composer.editing && currentTodayIso() === todayIso &&
+                left >= 7 * pxPerDay && left + scroller.clientWidth <= totalWidth - 7 * pxPerDay) {
+              scroller.scrollLeft = left;
+              savedScrollLeft = scroller.scrollLeft;
+              return;
+            }
+            savedScrollLeft = scroller.scrollLeft;
+            windowStartDay += delta;
+          }
+          refreshDates(false);
+        },
+      });
+    }
+    renderTools();
 
     // Body
     bodyHost.replaceChildren();
@@ -913,8 +929,14 @@ export function createScheduleView(
     const axis = el("div", "prood-timeline-axis");
     axis.setAttribute("data-timeline-axis", "true");
     const lanes = el("div", "prood-timeline-lanes");
-    renderAxis(axis, lanes, windowStartDay, dayCount, zoom, todayDay, opts.locale);
-    const range = axisRange(axis, scroller, windowStartDay, pxPerDay, opts.locale);
+    function drawAxis() {
+      axis.replaceChildren();
+      for (const line of lanes.querySelectorAll(".prood-timeline-month-line, .prood-timeline-today-line")) line.remove();
+      renderAxis(axis, lanes, windowStartDay, dayCount, zoom, todayDay, opts.locale);
+      paintToday();
+      return axisRange(axis, scroller, windowStartDay, pxPerDay, opts.locale);
+    }
+    let range = drawAxis();
     const groups = opts.getTimelineGroups?.(pendingMove, sort, tasks) ?? [
       { sectionId: null, label: opts.t("sections.noSection"), tasks },
     ];
@@ -936,19 +958,20 @@ export function createScheduleView(
       if (!spanToShow) reveal = null;
     }
     const visible = timelineRows(groups, collapsedSections, collapsedParents, compact);
-    const packed = compact ? compactTracks(visible, pxPerDay, labels.width, sort !== "manual") : null;
+    let packed = compact ? compactTracks(visible, pxPerDay, labels.width, sort !== "manual") : null;
     const rows = packed ? packed.tracks.map(track => track.first) : visible;
     if (rows.some(row => row.childCount)) rail.classList.add("has-subtasks");
-    const blankProjectRow = canCreate && !rows.length && groups[0];
-    if (blankProjectRow) rows.push({ group: blankProjectRow, task: null, depth: 0, childCount: 0 });
+    const blankProjectRow = canCreate && !rows.length && groups[0]
+      ? { group: groups[0], task: null, depth: 0, childCount: 0 } : null;
+    if (blankProjectRow) rows.push(blankProjectRow);
     lanes.style.height = `${rows.length * ROW_HEIGHT}px`;
 
-    // Today marker line
-    if (todayDay >= windowStartDay && todayDay < windowStartDay + dayCount) {
-      const todayLine = el("div", "prood-timeline-today-line");
-      todayLine.setAttribute("data-timeline-today-line", todayIso);
-      todayLine.style.left = `${(todayDay - windowStartDay) * pxPerDay}px`;
-      lanes.append(todayLine);
+    function paintToday() {
+      if (todayDay < windowStartDay || todayDay >= windowStartDay + dayCount) return;
+      const line = el("div", "prood-timeline-today-line");
+      line.setAttribute("data-timeline-today-line", todayIso);
+      line.style.left = (todayDay - windowStartDay) * pxPerDay + "px";
+      lanes.append(line);
     }
 
     // Track bar geometry for O(1) SVG dependency rendering without DOM reflow
@@ -966,7 +989,7 @@ export function createScheduleView(
     tooltip.setAttribute("aria-hidden", "true");
     canvas.append(tooltip);
 
-    const monthBands = Array.from(axis.querySelectorAll<HTMLElement>(".prood-timeline-axis-month"));
+    let monthBands = Array.from(axis.querySelectorAll<HTMLElement>(".prood-timeline-axis-month"));
     function updateIndicators() {
       range.position();
       const min = scroller.scrollLeft;
@@ -1004,7 +1027,7 @@ export function createScheduleView(
         }
         const nearEnd = !direction && max - item.right < 180 && item.left - min > max - item.right;
         item.bar.classList.toggle("label-before", nearEnd && item.canFlip);
-        if (item.actionsBefore) item.bar.classList.toggle("actions-before", item.left - min >= actionSpace);
+        item.bar.classList.toggle("actions-before", item.actionsBefore && item.left - min >= actionSpace);
       }
       if (compact) for (const item of indicators) {
         item.railRow.classList.toggle("is-nearest", nearest.get(item.index)?.row === item.railRow);
@@ -1103,7 +1126,10 @@ export function createScheduleView(
       }, true);
     }
 
+    const sections = new Map<TimelineGroup, HTMLElement>();
     function sectionButton(group: TimelineGroup) {
+      const existing = sections.get(group);
+      if (existing) return existing;
       const header = el("button", "prood-timeline-section");
       header.type = "button";
       header.dataset.timelineSection = group.sectionId ?? "none";
@@ -1117,36 +1143,63 @@ export function createScheduleView(
         if (!collapsedSections.delete(group.sectionId)) collapsedSections.add(group.sectionId);
         render();
       });
-      return directActions.section(group, header);
+      const button = directActions.section(group, header);
+      sections.set(group, button);
+      return button;
     }
 
     // Each bar keeps its own connector hit area, even if several share a track.
     // Only the first wrapper of each track is used as an empty-cell surface.
-    function renderEntry({ task, group, depth, childCount }: (typeof rows)[number], index: number,
-                         railHost: HTMLElement, first: boolean) {
+    type Entry = (typeof rows)[number];
+    const placements = new Map<Entry, (index: number, host: HTMLElement, first: boolean) => void>();
+    const positionBars: (() => void)[] = [];
+    // Preserve tab order when repacking, without detaching unchanged lanes.
+    let nextLane: Element | null = null;
+    function placeLane(node: HTMLElement) {
+      if (node === nextLane) nextLane = node.nextElementSibling;
+      else lanes.insertBefore(node, nextLane);
+    }
+    function renderEntry(row: Entry, index: number, railHost: HTMLElement, first: boolean) {
+      const reuse = placements.get(row);
+      if (reuse) return reuse(index, railHost, first);
+      const { task, group, depth, childCount } = row;
       const laneRow = el("div", "prood-timeline-lane-row");
-      if (first) laneRow.dataset.timelineTrack = String(index);
-      laneRow.style.top = `${index * ROW_HEIGHT}px`;
       laneRow.style.height = `${ROW_HEIGHT}px`;
       laneRow.dataset.sectionId = group.sectionId ?? "none";
+      function place(next: number, host: HTMLElement, lead: boolean) {
+        index = next;
+        if (lead) laneRow.dataset.timelineTrack = String(index);
+        else delete laneRow.dataset.timelineTrack;
+        laneRow.style.top = index * ROW_HEIGHT + "px";
+        laneRow.classList.toggle("is-section-start", !!packed && !!task && lead && rows[index - 1]?.group !== group);
+        host.append(railRow);
+        if (task) {
+          const entry = barGeometry.get(task.id);
+          // Map order is also the keyboard/shift selection order.
+          if (entry && packed) {
+            barGeometry.delete(task.id);
+            barGeometry.set(task.id, entry);
+          }
+          const surface = surfaces.get(task.id);
+          if (surface instanceof HTMLElement) {
+            surface.style.top = laneRow.style.top;
+            placeLane(surface);
+          }
+        }
+        placeLane(laneRow);
+      }
+      if (packed) placements.set(row, place);
+      const railRow = task ? el("div", "prood-timeline-rail-row") :
+        blankProjectRow ? el("div", "prood-timeline-section", group.label) : sectionButton(group);
       if (!task) {
         laneRow.classList.add("prood-timeline-section-lane");
-        lanes.append(laneRow);
-        if (blankProjectRow) {
-          rail.append(el("div", "prood-timeline-section", group.label));
-          return;
-        }
-        railHost.append(sectionButton(group));
-        return;
+        return place(index, railHost, first);
       }
-      if (packed && first && rows[index - 1]?.group !== group) laneRow.classList.add("is-section-start");
       laneRow.dataset.timelineLane = task.id;
       const isMilestone = task.taskKind === "milestone";
       const isCritical = showCriticalPath && cp.criticalTaskIds.has(task.id);
-      const railRow = el(
-        "div",
-        `prood-timeline-rail-row${isCritical ? " is-critical" : ""}${isMilestone ? " is-milestone" : ""}`,
-      );
+      if (isCritical) railRow.classList.add("is-critical");
+      if (isMilestone) railRow.classList.add("is-milestone");
       railRow.setAttribute("data-timeline-row", task.id);
       railRow.setAttribute("data-task-kind", task.taskKind);
       railRow.dataset.sectionId = group.sectionId ?? "none";
@@ -1181,20 +1234,14 @@ export function createScheduleView(
       if (childCount) railRow.append(foldButton(false));
       railBtn.addEventListener("click", () => opts.onSelectTask(task.id));
       railRow.append(railBtn);
-      railHost.append(railRow);
 
       const { startOn, dueOn } = task;
       const span = resolveTaskSpanDays({ taskKind: task.taskKind, startOn, dueOn });
       const deadline = !isMilestone && !startOn ? dueOn : null;
       if (span) {
-        const barLeft = (span.startDay - windowStartDay) * pxPerDay;
         const fold = childCount ? foldButton(true) : undefined;
-        if (fold) {
-          fold.style.left = barLeft + "px";
-          laneRow.append(fold);
-        }
-        const barWidth = barWidthPx(isMilestone, span.durationDays, pxPerDay);
-        const centerY = index * ROW_HEIGHT + ROW_HEIGHT / 2;
+        if (fold) laneRow.append(fold);
+        const ports: HTMLElement[] = [];
         const bar = el(
           "div",
           `prood-timeline-bar${isMilestone ? " is-milestone" : ""}${isCritical ? " is-critical" : ""}${task.completedAt ? " is-completed" : ""}`,
@@ -1218,19 +1265,11 @@ export function createScheduleView(
         const hint = el("span", "prood-timeline-locator");
         hint.hidden = true;
         railBtn.append(hint);
-        const short = needsExternalLabel(isMilestone, barWidth);
-        const outside = short ? labels.width(task, deadline) : 0;
-        const labelSpace = short ? outside + labelGap : 0;
-        barGeometry.set(task.id, {
-          task, span, left: barLeft, right: barLeft + barWidth, centerY, bar, railRow,
-          label: baseLabel, labelSpace,
-        });
-        const room = packed?.beforeRoom.get(task.id) ?? Infinity;
-        indicators.push({ left: barLeft, right: barLeft + barWidth, hint, bar, start, end,
-          index, railRow, fold, canFlip: !fold && room >= Math.max(actionSpace, labelSpace),
-          actionsBefore: short && !fold && room >= actionSpace });
+        const entry = { task, span, bar, railRow, hint, start, end, fold, index,
+          label: baseLabel, left: 0, right: 0, centerY: 0, labelSpace: 0, canFlip: false, actionsBefore: false };
+        barGeometry.set(task.id, entry);
+        indicators.push(entry);
         if (packed) {
-          bar.dataset.track = String(index);
           const highlight = () => railRow.classList.add("is-inspecting");
           const unhighlight = () => railRow.classList.remove("is-inspecting");
           bar.addEventListener("pointerenter", highlight);
@@ -1239,8 +1278,6 @@ export function createScheduleView(
           bar.addEventListener("blur", unhighlight);
         }
         if (opts.selectedTaskId === task.id) bar.setAttribute("aria-current", "true");
-        if (short) bar.classList.add("is-short");
-        if (!deadline && (short || (barWidth >= 108 && !isCritical))) bar.classList.add("can-wrap");
         const assignee = sort === "assignee"
           ? task.assigneeDisplayName ?? task.assigneeId ?? opts.t("taskPane.unassigned") : "";
         const showDates = () => {
@@ -1254,7 +1291,7 @@ export function createScheduleView(
           tooltip.hidden = false;
           const left = scroller.scrollLeft;
           const width = tooltip.offsetWidth;
-          const middle = barLeft + barWidth / 2;
+          const middle = (entry.left + entry.right) / 2;
           tooltip.style.left = Math.max(left + 2, Math.min(middle - width / 2,
             left + scroller.clientWidth - width - 2)) + "px";
           tooltip.style.top = index === 0 ? "0" : (axis.offsetHeight + index * ROW_HEIGHT + 1) + "px";
@@ -1268,8 +1305,6 @@ export function createScheduleView(
         bar.addEventListener("pointerleave", hideDates);
         bar.addEventListener("blur", hideDates);
         bar.addEventListener("pointerdown", hideDates);
-        bar.style.left = `${barLeft}px`;
-        bar.style.width = `${barWidth}px`;
 
         if (!isMilestone && task.progress > 0) {
           const fill = el("div", "prood-timeline-bar-progress");
@@ -1284,7 +1319,6 @@ export function createScheduleView(
         const textSpan = el("span", "prood-timeline-bar-label");
         textSpan.append(el("span", "prood-timeline-title", baseLabel));
         if (deadline) textSpan.append(el("span", "prood-timeline-deadline", kind));
-        if (outside && (packed || fold)) textSpan.style.maxWidth = outside + "px";
         bar.append(textSpan);
 
         if (opts.canWrite) {
@@ -1302,8 +1336,7 @@ export function createScheduleView(
               const port = el("span", "prood-timeline-connector");
               port.dataset.timelineConnector = edge;
               port.title = opts.t(edge === "end" ? "timeline.linkSuccessor" : "timeline.linkPredecessor");
-              const inset = Math.min(14, barWidth / 3);
-              port.style.left = `${barLeft + (edge === "end" ? barWidth - inset : inset)}px`;
+              ports.push(port);
               laneRow.append(port);
             }
           }
@@ -1379,7 +1412,7 @@ export function createScheduleView(
         });
 
         laneRow.append(bar);
-        const controls = directActions.bindBar(task, bar, laneRow, barLeft, barWidth);
+        const controls = directActions.bindBar(task, bar, laneRow);
         const completed = bar.classList.contains("is-completed");
         const stateText = completed ? opts.t("timeline.completed") + " · " + status : status;
         bar.setAttribute("aria-label", [baseLabel + " (" + dates + ")", kind, assignee, stateText].filter(Boolean).join(" · "));
@@ -1388,11 +1421,39 @@ export function createScheduleView(
           tick.setAttribute("aria-hidden", "true");
           bar.prepend(tick);
         }
-        if (short && (room < actionSpace || fold)) {
-          bar.classList.add("actions-after-label");
-          bar.style.setProperty("--tl-label-space", labelSpace + "px");
-          controls.style.left = barLeft + barWidth + labelSpace + "px";
-        }
+        positionBars.push(() => {
+          const left = (span.startDay - windowStartDay) * pxPerDay;
+          const width = barWidthPx(isMilestone, span.durationDays, pxPerDay);
+          const short = needsExternalLabel(isMilestone, width);
+          const outside = short ? labels.width(task, deadline) : 0;
+          const space = short ? outside + labelGap : 0;
+          const room = packed?.beforeRoom.get(task.id) ?? Infinity;
+          const afterLabel = short && (room < actionSpace || !!fold);
+          entry.index = index;
+          entry.centerY = (index + 0.5) * ROW_HEIGHT;
+          entry.left = left;
+          entry.right = left + width;
+          entry.labelSpace = space;
+          entry.canFlip = !fold && room >= Math.max(actionSpace, space);
+          entry.actionsBefore = short && !afterLabel;
+          if (packed) bar.dataset.track = String(index);
+          bar.style.left = left + "px";
+          bar.style.width = width + "px";
+          bar.classList.toggle("is-short", short);
+          bar.classList.toggle("can-wrap", !deadline && (short || (width >= 108 && !isCritical)));
+          bar.classList.toggle("actions-after-label", afterLabel);
+          bar.style.setProperty("--tl-label-space", afterLabel ? space + "px" : "");
+          textSpan.style.maxWidth = outside && (packed || fold) ? outside + "px" : "";
+          controls.classList.toggle("is-outside", short);
+          controls.style.left = (short ? entry.right : left) + (afterLabel ? space : 0) + "px";
+          controls.style.width = short ? "" : width + "px";
+          controls.style.setProperty("--tl-bar-width", short ? width + "px" : "");
+          if (fold) fold.style.left = left + "px";
+          const inset = Math.min(14, width / 3);
+          for (const port of ports) {
+            port.style.left = (port.dataset.timelineConnector === "end" ? entry.right - inset : left + inset) + "px";
+          }
+        });
         controls.addEventListener("pointerenter", showDates);
         controls.addEventListener("pointerleave", hideDates);
         controls.addEventListener("pointerdown", hideDates);
@@ -1405,15 +1466,15 @@ export function createScheduleView(
         );
         schedBtn.type = "button";
         schedBtn.setAttribute("data-timeline-schedule", task.id);
-        schedBtn.style.left = `${Math.max(0, (todayDay - windowStartDay) * pxPerDay)}px`;
+        positionBars.push(() => {
+          schedBtn.style.left = Math.max(0, (todayDay - windowStartDay) * pxPerDay) + "px";
+        });
         const surface = el("div", "prood-timeline-range-surface");
         surfaces.set(task.id, surface);
         bindDateDrop(railBtn, task, surface);
         surface.dataset.timelineRange = task.id;
-        surface.style.top = laneRow.style.top;
         surface.style.height = laneRow.style.height;
         surface.title = opts.t("timeline.drawDates");
-        lanes.append(surface);
         let suppressRangeClick = false;
         const begin = (event: PointerEvent) => {
           if (pendingDates.has(task.id)) return;
@@ -1438,25 +1499,31 @@ export function createScheduleView(
         surfaces.set(task.id, undefined);
       }
 
-      lanes.append(laneRow);
+      place(index, railHost, first);
     }
 
-    rows.forEach((row, index) => {
-      if (!groupTracks.has(row.group)) groupTracks.set(row.group, index);
-      const track = packed?.tracks[index];
-      const host = track && row.task ? el("div", "prood-timeline-track-names") : rail;
-      if (host !== rail) {
-        if (row.group !== rows[index - 1]?.group) {
-          host.classList.add("is-section-start");
-          host.append(sectionButton(row.group));
+    function placeTracks() {
+      nextLane = placements.size ? lanes.querySelector(".prood-timeline-lane-row, .prood-timeline-range-surface") : null;
+      groupTracks.clear();
+      rows.forEach((row, index) => {
+        if (!groupTracks.has(row.group)) groupTracks.set(row.group, index);
+        const track = packed?.tracks[index];
+        const host = track && row.task ? el("div", "prood-timeline-track-names") : rail;
+        if (host !== rail) {
+          if (row.group !== rows[index - 1]?.group) {
+            host.classList.add("is-section-start");
+            host.append(sectionButton(row.group));
+          }
+          rail.append(host);
         }
-        rail.append(host);
-      }
-      renderEntry(row, index, host, true);
-      for (const extra of track?.more ?? []) renderEntry(extra, index, host, false);
-    });
-    // Undated roots have no track in compact mode. Preview them on their section.
-    for (const { task, index } of packed?.tray ?? []) surfaces.set(task.id, index);
+        renderEntry(row, index, host, true);
+        for (const extra of track?.more ?? []) renderEntry(extra, index, host, false);
+      });
+      // Undated roots have no track in compact mode. Preview them on their section.
+      for (const { task, index } of packed?.tray ?? []) surfaces.set(task.id, index);
+    }
+    placeTracks();
+    for (const position of positionBars) position();
 
     for (const id of selectedBars) if (!barGeometry.has(id)) selectedBars.delete(id);
     paintSelection();
@@ -1495,6 +1562,7 @@ export function createScheduleView(
     const actions = opts.canWrite && opts.onDeleteDependency && dependencies.length
       ? dependencyLineActions(lanes, scroller, opts.t("taskPane.removeDependency"), removeLink)
       : null;
+    const positionEdges: (() => void)[] = [];
     for (const dep of dependencies) {
       const from = barGeometry.get(dep.blockerTaskId);
       const to = barGeometry.get(dep.blockedTaskId);
@@ -1502,18 +1570,12 @@ export function createScheduleView(
       const key = dependencyEdgeKey(dep.blockerTaskId, dep.blockedTaskId);
       const isCrit = showCriticalPath && cp.criticalEdgeKeys.has(key);
       const isViolated = cp.violatedEdgeKeys.has(key);
-      const x1 = from.right;
-      const y1 = from.centerY;
-      const x2 = to.left;
-      const y2 = to.centerY;
-      const d = dependencyPath(x1, y1, x2, y2, ROW_HEIGHT, !!(from.labelSpace || to.labelSpace));
       const markerId = isViolated
         ? "prood-dep-arrow-violated"
         : isCrit
           ? "prood-dep-arrow-critical"
           : "prood-dep-arrow";
       const pathEl = svgEl("path", {
-        d,
         class: `prood-timeline-dep-path${isCrit ? " is-critical" : ""}${isViolated ? " is-violated" : ""}`,
         "marker-end": `url(#${markerId})`,
         "data-timeline-dep": dep.id,
@@ -1523,7 +1585,15 @@ export function createScheduleView(
         "data-violated": isViolated ? "true" : "false",
       });
       svg.append(pathEl);
-      actions?.add(dep, pathEl, from, to);
+      const hit = actions?.add(dep, pathEl, from, to);
+      const position = () => {
+        const d = dependencyPath(from.right, from.centerY, to.left, to.centerY,
+          ROW_HEIGHT, !!(from.labelSpace || to.labelSpace));
+        pathEl.setAttribute("d", d);
+        hit?.setAttribute("d", d);
+      };
+      position();
+      positionEdges.push(position);
     }
     lanes.append(svg);
     lanes.addEventListener("pointerdown", (event) => {
@@ -1573,6 +1643,7 @@ export function createScheduleView(
     const unscheduled = groups.flatMap(group => group.tasks
       .filter(task => !task.startOn && !task.dueOn)
       .map(task => ({ group, task })));
+    const previews = new Map<HTMLElement, TimelineGroup>();
     if (unscheduled.length) {
       const tray = el("div", "prood-timeline-tray");
       const toggle = el("button", "prood-timeline-tray-toggle", opts.t("timeline.unscheduled"));
@@ -1599,6 +1670,7 @@ export function createScheduleView(
             const target = surfaces.get(task.id) ?? groupTracks.get(group);
             if (typeof target === "number") {
               const preview = el("div", "prood-timeline-tray-preview");
+              previews.set(preview, group);
               preview.style.top = target * ROW_HEIGHT + "px";
               lanes.append(preview);
               bindDateDrop(button, task, preview, folded);
@@ -1678,15 +1750,59 @@ export function createScheduleView(
         else requestAnimationFrame(applyScroll);
       });
     }
-    if (canCreate) {
-      composer.bind({
-        axis, lanes, scroller, rows, firstDay: windowStartDay, dayCount, pxPerDay,
-        rowHeight: ROW_HEIGHT, placeholder: opts.t("task.titlePlaceholder"),
-        beginSelection: (event, surface, finish, save) => drawRange(event, surface, {
-          milestone: false, title: opts.t("action.createTask"), finish, save,
-        }),
-      });
-    }
+    const updateGrid = canCreate ? composer.bind({
+      axis, lanes, scroller, rows, firstDay: windowStartDay, dayCount, pxPerDay,
+      rowHeight: ROW_HEIGHT, placeholder: opts.t("task.titlePlaceholder"),
+      beginSelection: (event, surface, finish, save) => drawRange(event, surface, {
+        milestone: false, title: opts.t("action.createTask"), finish, save,
+      }),
+    }) : undefined;
+
+    // Date navigation keeps task DOM, handlers, selection and dependency endpoints.
+    // Only compact zoom can change vertical placement and the order of hit surfaces.
+    refreshDates = rescale => {
+      if (destroyed) return;
+      if (composer.editing || cancelTimelineDrag || currentTodayIso() !== todayIso) return render();
+      const scroll = savedScrollLeft ?? scroller.scrollLeft;
+      const focus = rescale ? captureFocus() : null;
+      actions?.close();
+      tooltip.hidden = true;
+      if (rescale) {
+        pxPerDay = scale[zoom];
+        dayCount = daysForWidth();
+        totalWidth = dayCount * pxPerDay;
+        canvas.style.width = totalWidth + "px";
+        toolbarEvents?.abort();
+        renderTools();
+        if (packed) {
+          packed = compactTracks(visible, pxPerDay, labels.width, sort !== "manual");
+          rows.length = 0;
+          for (const track of packed.tracks) rows.push(track.first);
+          if (blankProjectRow) rows.push(blankProjectRow);
+          rail.replaceChildren(railHead);
+          placeTracks();
+          if (opts.sectionControl) rail.append(opts.sectionControl);
+          for (const [preview, group] of previews) {
+            preview.style.top = (groupTracks.get(group) ?? 0) * ROW_HEIGHT + "px";
+          }
+          const height = rows.length * ROW_HEIGHT;
+          lanes.style.height = height + "px";
+          svg.setAttribute("height", String(height));
+        }
+        svg.setAttribute("width", String(totalWidth));
+        svg.setAttribute("viewBox", `0 0 ${totalWidth} ${rows.length * ROW_HEIGHT}`);
+      }
+      range = drawAxis();
+      monthBands = Array.from(axis.querySelectorAll<HTMLElement>(".prood-timeline-axis-month"));
+      for (const position of positionBars) position();
+      for (const position of positionEdges) position();
+      updateGrid?.(windowStartDay, dayCount, pxPerDay, rescale && !!packed);
+      scroller.scrollLeft = scroll;
+      savedScrollLeft = scroller.scrollLeft;
+      range.select(selectionSpan);
+      updateIndicators();
+      restoreFocus(focus);
+    };
     scroller.addEventListener(
       "scroll",
       () => {

@@ -45,6 +45,8 @@ export class TimelineCellComposer {
 
   constructor(private save: (task: CellTask) => Promise<boolean>) {}
 
+  get editing() { return !!this.draft; }
+
   close(): void {
     const draft = this.draft;
     this.draft = null;
@@ -76,9 +78,9 @@ export class TimelineCellComposer {
     }
   }
 
-  bind({ axis, lanes, scroller, rows, firstDay, dayCount, pxPerDay, rowHeight, placeholder, beginSelection }: TimelineGrid): void {
+  bind({ axis, lanes, scroller, rows, firstDay, dayCount, pxPerDay, rowHeight, placeholder, beginSelection }: TimelineGrid) {
     lanes.classList.add("is-cell-editable");
-    const rowElements = lanes.querySelectorAll<HTMLElement>("[data-timeline-track]");
+    let rowElements = lanes.querySelectorAll<HTMLElement>("[data-timeline-track]");
     const hover = document.createElement("div");
     hover.className = "prood-timeline-empty-cell";
     hover.hidden = true;
@@ -202,5 +204,14 @@ export class TimelineCellComposer {
       const date = dayNumberToIsoDate(cell.day);
       open(cell, date, date, false);
     });
+
+    return (first: number, count: number, scale: number, tracksChanged: boolean) => {
+      reset();
+      firstDay = first;
+      dayCount = count;
+      pxPerDay = scale;
+      hover.style.width = scale + "px";
+      if (tracksChanged) rowElements = lanes.querySelectorAll<HTMLElement>("[data-timeline-track]");
+    };
   }
 }

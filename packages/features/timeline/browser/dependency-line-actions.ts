@@ -99,10 +99,10 @@ export function dependencyLineActions(
     if (current && event.target instanceof Element && !button.contains(event.target) && event.target !== current.hit) close();
   });
   return {
+    close,
     add(dep: TaskDependencyDto, path: SVGPathElement, from: Endpoint, to: Endpoint) {
       const hit = document.createElementNS(hits.namespaceURI!, "path") as SVGPathElement;
       const label = `${from.label} → ${to.label}`;
-      hit.setAttribute("d", path.getAttribute("d")!);
       hit.setAttribute("data-timeline-dep-hit", dep.id);
       hit.setAttribute("tabindex", "0");
       hit.setAttribute("role", "button");
@@ -121,6 +121,7 @@ export function dependencyLineActions(
         }
       });
       hits.append(hit);
+      return hit;
     },
   };
 }

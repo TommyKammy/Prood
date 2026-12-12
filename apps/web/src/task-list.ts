@@ -923,11 +923,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               },
             },
           },
-          makeSvgIcon(
-            effectivelyCompleted
-              ? "M3.5 8.5l3 3 6-6"
-              : "M8 2a6 6 0 1 1 0 12A6 6 0 0 1 8 2",
-          ),
         )
       : null;
 
@@ -1165,7 +1160,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               },
             },
           },
-          makeSvgIcon("M11.5 2.5l2 2-7.5 7.5H4v-2l7.5-7.5z"),
         ),
       );
     }
@@ -1350,7 +1344,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
               },
             },
           },
-          makeSvgIcon("M11.5 2.5l2 2-7.5 7.5H4v-2l7.5-7.5z"),
         ),
       );
     }
@@ -1559,7 +1552,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                   },
                 },
               },
-              makeSvgIcon("M11.5 2.5l2 2-7.5 7.5H4v-2l7.5-7.5z"),
             ),
           )
         : barEl;
@@ -1656,7 +1648,6 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
                 },
               },
             },
-            makeSvgIcon("M8 3v10M3 8h10"),
           )
         : null;
 
@@ -1664,7 +1655,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
       cls: "prood-icon-btn prood-list-open",
       attrs: { "data-list-open-task": task.id, "aria-label": t("aria.taskRow", { title: task.title }), title: t("aria.taskRow", { title: task.title }) },
       on: { click: () => opts.onSelectTask?.(task.id) },
-    }, makeSvgIcon("M5 3h8v8M13 3l-9 9")) : null;
+    }) : null;
     addSubtaskBtn?.classList.add("prood-list-subtask-add");
     titleLine.append(el("span", { cls: "prood-row-actions" },
       addSubtaskBtn, reparent.trigger(task), openTask));

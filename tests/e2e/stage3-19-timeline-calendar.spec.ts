@@ -805,6 +805,11 @@ test("Timeline creates a one-day task in the clicked cell and section", async ({
     const x = await column.evaluate(el => { const r = el.getBoundingClientRect(); return r.x + r.width / 2; });
     await page.mouse.click(x, y);
   }
+  // Exercise the same mounted cell listeners after an axis change.
+  await page.locator("[data-timeline-scale]").selectOption("week");
+  await page.locator("[data-timeline-scale]").selectOption("day");
+  await page.locator("[data-timeline-pan=prev]").click();
+  await page.locator("[data-timeline-pan=next]").click();
   await clickCell(header);
   await expect(field).toBeFocused();
   await field.press("Enter");
@@ -1294,6 +1299,21 @@ test("Compact Timeline uses packed coordinates for linking, multi-drag, section 
   await expect(link).toHaveCount(1);
   await bar(a.id).click({ modifiers: ["Control"] });
   await bar(b.id).click({ modifiers: ["Control"] });
+  // Repack while selected, then verify both the visible line and its interactive stroke.
+  const original = await link.getAttribute("d");
+  const hit = page.locator("[data-timeline-dep-hit]");
+  const scale = page.locator("[data-timeline-scale]");
+  await scale.focus();
+  await scale.selectOption("month");
+  await expect(scale).toBeFocused();
+  await expect(link).not.toHaveAttribute("d", original!);
+  await expect(hit).toHaveAttribute("d", (await link.getAttribute("d"))!);
+  expect((await center(bar(a.id))).y).not.toBe((await center(bar(b.id))).y);
+  await scale.selectOption("day");
+  await page.locator("[data-timeline-today]").click();
+  await expect(hit).toHaveAttribute("d", (await link.getAttribute("d"))!);
+  await expect(bar(a.id)).toHaveAttribute("aria-pressed", "true");
+  await expect(bar(b.id)).toHaveAttribute("aria-pressed", "true");
   const initial = await start(bar(b.id));
   await page.mouse.move(initial.x + 36, initial.y, { steps: 6 });
   await expect(page.locator(".prood-timeline-date-preview")).toContainText(day(6));
@@ -2577,6 +2597,10 @@ test("Timeline performance benchmark on fixed 250-task + 80-dependency dataset",
       });
       await expect(page.locator("[data-timeline-dep]")).toHaveCount(80);
       const initialRenderMs = performance.now() - t0;
+      const mounted = await page.evaluateHandle(() =>
+        Array.from(document.querySelectorAll("[data-timeline-bar], [data-timeline-dep]")),
+      );
+      const dom = await page.locator("[data-schedule-view='timeline'] *").count();
 
       // Measure horizontal pan (6 actions: 3 next + 3 prev)
       const panDurations: number[] = [];
@@ -2611,11 +2635,15 @@ test("Timeline performance benchmark on fixed 250-task + 80-dependency dataset",
         tasks: 250,
         dependencies: 80,
         initialRenderMs: Number(initialRenderMs.toFixed(2)),
+        dom,
+        retained: await mounted.evaluate((nodes) => nodes.filter((node) => node.isConnected).length),
         panP50Ms: Number(median(panDurations).toFixed(2)),
         panMaxMs: Number(Math.max(...panDurations).toFixed(2)),
         zoomP50Ms: Number(median(zoomDurations).toFixed(2)),
         zoomMaxMs: Number(Math.max(...zoomDurations).toFixed(2)),
       };
+      await mounted.dispose();
+      expect(metrics.retained).toBe(metrics.tasks + metrics.dependencies);
       console.log(`[PR19_TIMELINE_BENCH] ${JSON.stringify(metrics)}`);
 
       // Generous regression ceilings to catch catastrophic O(n^2) regressions without CI flakiness

@@ -145,7 +145,7 @@ export function timelineActions(host: HTMLElement, options: () => ScheduleViewOp
     }
   }
 
-  function bindBar(task: TaskDto, bar: HTMLElement, lane: HTMLElement, left: number, width: number) {
+  function bindBar(task: TaskDto, bar: HTMLElement, lane: HTMLElement) {
     const { t, completion, copyTaskLink, canWrite } = options();
     const state = completion?.(task);
     if (state) bar.classList.toggle("is-completed", state.completed);
@@ -168,12 +168,6 @@ export function timelineActions(host: HTMLElement, options: () => ScheduleViewOp
     } : undefined;
     const controls = document.createElement("div");
     controls.className = "prood-timeline-actions";
-    const outside = bar.classList.contains("is-short");
-    controls.style.left = (outside ? left + width : left) + "px";
-    if (outside) {
-      controls.classList.add("is-outside");
-      controls.style.setProperty("--tl-bar-width", width + "px");
-    } else controls.style.width = width + "px";
     if (change) {
       const check = button("prood-timeline-check", label, "✓");
       check.dataset.timelineComplete = task.id;
