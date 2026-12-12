@@ -5,10 +5,11 @@ import {
   type BrowserContext,
   type Page,
 } from "@playwright/test";
-import type { ProjectDto } from "@prood/contracts";
+import type { ProjectDto, UserRecentListResponse } from "@prood/contracts";
 import {
   ADMIN_EMAIL,
   ADMIN_PASSWORD,
+  api,
   bootstrapAdmin,
   createProject,
   createTask,
@@ -24,6 +25,7 @@ let server: E2EServer;
 let adminJar: CookieJar;
 let workspaceId = "";
 let project: ProjectDto;
+let taskId: string;
 let adminContext: BrowserContext;
 let adminPage: Page;
 
@@ -65,6 +67,25 @@ async function loginBrowser(
   return { context, page };
 }
 
+async function favoriteTask(targetId: string): Promise<void> {
+  const result = await api(server.baseURL, `/api/v1/workspaces/${workspaceId}/me/favorites`, {
+    method: "PUT",
+    jar: adminJar,
+    json: { targetType: "task", targetId },
+  });
+  expect(result.status).toBe(200);
+}
+
+async function recentIds(): Promise<string[]> {
+  const result = await api<UserRecentListResponse>(
+    server.baseURL,
+    `/api/v1/workspaces/${workspaceId}/me/recents`,
+    { jar: adminJar },
+  );
+  expect(result.status).toBe(200);
+  return result.data.recents.map((entry) => entry.targetId);
+}
+
 test.beforeAll(async ({ browser }) => {
   server = await startE2EServer();
   adminJar = await bootstrapAdmin(server);
@@ -82,7 +103,8 @@ test.beforeAll(async ({ browser }) => {
     "Lifecycle Launch",
     "workspace",
   );
-  await createTask(server, adminJar, project.id, { title: "Checklist Task" });
+  taskId = (await createTask(server, adminJar, project.id, { title: "Checklist Task" })).id;
+  await favoriteTask(taskId);
   const a = await loginBrowser(browser, ADMIN_EMAIL, ADMIN_PASSWORD);
   adminContext = a.context;
   adminPage = a.page;
@@ -97,36 +119,55 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
   await adminPage.goto(`/?workspace=${workspaceId}&project=${project.id}&view=list`);
   await expect(adminPage.locator(`[data-project-id="${project.id}"]`)).toBeVisible();
 
-  // Favorite toggle in sidebar
-  await adminPage.locator(`[data-project-favorite-toggle="${project.id}"]`).click();
-  await expect(
-    adminPage.locator(`[data-sidebar-favorites] [data-favorite-item="${project.id}"]`),
-  ).toBeVisible();
+  // Existing task favorites remain accessible but do not populate the project favorites list.
+  const favoriteTaskButton = adminPage.locator(
+    `[data-sidebar-task-favorites] [data-favorite-item="${taskId}"]`,
+  );
+  await expect(favoriteTaskButton).toHaveCount(1);
+  await expect(adminPage.locator("[data-sidebar-favorites]")).toHaveCount(0);
+  const star = adminPage.locator(`[data-project-favorite-toggle="${project.id}"]`);
+  const favorite = adminPage.locator(
+    `[data-sidebar-favorites] [data-favorite-item="${project.id}"]`,
+  );
+  await star.click();
+  await expect(favorite).toBeVisible();
+  await expect(star).toHaveAttribute("aria-pressed", "true");
+  const group = adminPage.locator('[data-sidebar-section-toggle="favorites"]');
+  await group.click();
+  await expect(favorite).toBeHidden();
+  await group.press("Enter");
+  await expect(favorite).toBeVisible();
+  await star.click();
+  await expect(adminPage.locator("[data-sidebar-favorites]")).toHaveCount(0);
+  await star.click();
+  await expect(favorite).toBeVisible();
+  await adminPage.reload();
+  await expect(favorite).toBeVisible();
+  await adminPage.locator("[data-sidebar-toggle]").click();
+  const railFavorites = adminPage.locator('[data-sidebar-rail-open="favorites"]');
+  await railFavorites.click();
+  await expect(favorite).toBeVisible();
+  await favorite.click();
+  await expect(railFavorites).toHaveAttribute("aria-expanded", "false");
+  await adminPage.locator("[data-sidebar-toggle]").click();
+  await expect(favorite).toBeVisible();
 
-  // Recents populated automatically when project opens
-  await expect(
-    adminPage.locator(`[data-sidebar-recents] [data-recent-item="${project.id}"]`),
-  ).toBeVisible();
-
-  // Open task once so it enters Recents, close TaskPane, switch to Settings on same project,
-  // then click recent task item -> must switch back to List and visibly open TaskPane.
+  // The history API still receives opens, but the sidebar never shows them.
+  await expect.poll(recentIds).toContain(project.id);
   await adminPage.locator("[data-task-row]", { hasText: "Checklist Task" }).locator('[data-list-open-task]').click();
   await expect(adminPage.locator("[data-task-pane]")).toBeVisible();
-  await expect(
-    adminPage.locator("[data-sidebar-recents] [data-recent-item]", {
-      hasText: "Checklist Task",
-    }),
-  ).toBeVisible();
+  await expect.poll(recentIds).toContain(taskId);
+  await expect(adminPage.locator("[data-sidebar-recents], [data-recent-item]")).toHaveCount(0);
   await adminPage.locator("[data-task-pane-close]").click();
   await expect(adminPage.locator("[data-task-pane]")).toHaveCount(0);
 
   await adminPage.locator('[data-nav-view="settings"]').click();
   await expect(adminPage.locator("[data-project-general-form]")).toBeVisible();
-  await adminPage
-    .locator("[data-sidebar-recents] [data-recent-item]", {
-      hasText: "Checklist Task",
-    })
-    .click();
+  // Opening a task favorite from Settings must switch to List and restore the pane.
+  if (!(await favoriteTaskButton.isVisible())) {
+    await adminPage.locator('[data-sidebar-section-toggle="tasks"]').click();
+  }
+  await favoriteTaskButton.click();
   await expect(adminPage.locator("[data-task-pane]")).toBeVisible();
   await expect(adminPage.locator("[data-task-pane-title]")).toHaveValue("Checklist Task");
   await adminPage.locator("[data-task-pane-close]").click();
@@ -215,11 +256,15 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
   const clonedTaskRow = adminPage.locator("[data-task-row]", { hasText: "Checklist Task" });
   const clonedTaskId = await clonedTaskRow.getAttribute("data-task-row");
   expect(clonedTaskId).toBeTruthy();
+  await favoriteTask(clonedTaskId!);
+  await adminPage.reload();
+  const clonedFavorite = adminPage.locator(
+    `[data-sidebar-task-favorites] [data-favorite-item="${clonedTaskId}"]`,
+  );
+  await expect(clonedFavorite).toBeVisible();
   await clonedTaskRow.locator('[data-list-open-task]').click();
   await expect(adminPage.locator("[data-task-pane]")).toBeVisible();
-  await expect(
-    adminPage.locator(`[data-sidebar-recents] [data-recent-item="${clonedTaskId}"]`),
-  ).toBeVisible();
+  await expect.poll(recentIds).toContain(clonedTaskId);
   await adminPage.locator("[data-task-pane-title]").fill("Unsaved Cloned Draft");
   await expect(
     adminPage.locator('[data-task-pane-dirty-bar][data-dirty="true"]'),
@@ -251,13 +296,12 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
     adminPage.locator('[data-task-pane-dirty-bar][data-dirty="true"]'),
   ).toBeVisible();
 
-  // Deleting the task removes it from cached sidebar Recents immediately
+  // Deleting the task removes its favorite and history entry.
   await adminPage.locator("[data-pane-group=fields] > summary").click();
   await adminPage.locator("[data-task-pane-delete]").click();
   await adminPage.locator("[data-task-pane-delete-confirm]").click();
-  await expect(
-    adminPage.locator(`[data-sidebar-recents] [data-recent-item="${clonedTaskId}"]`),
-  ).toHaveCount(0);
+  await expect(clonedFavorite).toHaveCount(0);
+  await expect.poll(recentIds).not.toContain(clonedTaskId);
 
   // Logically delete the cloned project via 2-step confirmation
   await adminPage.locator(`[data-project-id="${clonedId}"]`).click();

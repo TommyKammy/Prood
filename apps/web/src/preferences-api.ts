@@ -43,6 +43,15 @@ function writeStorage(key: string, value: string | null): void {
   }
 }
 
+// Sections are a local display preference, scoped to the current account and workspace.
+export function isSidebarSectionClosed(key: string): boolean {
+  return readStorage(`prood-sidebar-closed:${key}`) === "true";
+}
+
+export function setSidebarSectionClosed(key: string, closed: boolean): void {
+  writeStorage(`prood-sidebar-closed:${key}`, closed ? "true" : null);
+}
+
 export function getStoredUiPreferences(): StoredUiPreferences {
   const rawWidth = readStorage(SIDEBAR_WIDTH_STORAGE_KEY);
   const parsedWidth = rawWidth === null ? NaN : Number(rawWidth);

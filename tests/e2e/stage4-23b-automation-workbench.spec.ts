@@ -16,6 +16,7 @@ import {
   createWorkspace,
   inviteUser,
   startE2EServer,
+  toggleSidebarTheme,
   type CookieJar,
   type E2EServer,
 } from "./helpers.js";
@@ -224,13 +225,10 @@ test("loads Automation Studio lazily inside the Project Workbench tab without sh
   await adminPage.getByTestId("automation-history-toggle").click();
 
   // Verify Light & Dark theme switch works with zero CSP violations
-  const themeBtn = adminPage.locator("[data-theme-toggle]");
-  if (await themeBtn.count()) {
-    await themeBtn.first().click();
-    await expect(adminPage.locator("html")).toHaveAttribute("data-theme", "dark");
-    await themeBtn.first().click();
-    await expect(adminPage.locator("html")).toHaveAttribute("data-theme", "light");
-  }
+  await toggleSidebarTheme(adminPage);
+  await expect(adminPage.locator("html")).toHaveAttribute("data-theme", "dark");
+  await toggleSidebarTheme(adminPage);
+  await expect(adminPage.locator("html")).toHaveAttribute("data-theme", "light");
 });
 
 test("keeps the draft while exploring history and invalidates outdated test results", async () => {

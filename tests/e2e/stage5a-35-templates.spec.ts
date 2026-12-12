@@ -98,7 +98,7 @@ test.afterAll(async () => {
   expect(consoleErrors).toEqual([]);
 });
 
-test("creates and applies Task & Project Templates via Settings, List view, and New Project sidebar", async () => {
+test("creates and applies Task & Project Templates via Settings, List view, and New Project dialog", async () => {
   // 1. Open Settings -> create a Task Template
   await adminPage.click('[data-nav-view="settings"]');
   await adminPage.locator('[data-settings-category="templates"]').click();
@@ -125,8 +125,9 @@ test("creates and applies Task & Project Templates via Settings, List view, and 
   await adminPage.click("[data-project-template-submit]");
   await adminPage.locator("[data-project-template-item]").first().waitFor();
 
-  // 4. Open sidebar New Project form -> select saved Project Template -> create project -> verify template tasks arrive
+  // 4. Open New Project dialog -> select saved Project Template -> create project -> verify template tasks arrive
   await adminPage.click("[data-toggle-new-project]");
+  await expect(adminPage.locator("[data-new-project-dialog]")).toBeVisible();
   await adminPage.locator("[data-new-project-template]").waitFor();
   const optionValue = await adminPage
     .locator("[data-new-project-template] option", {
@@ -137,6 +138,7 @@ test("creates and applies Task & Project Templates via Settings, List view, and 
   await adminPage.selectOption("[data-new-project-template]", optionValue!);
   await adminPage.fill("[data-new-project-name]", "Spawned From Template");
   await adminPage.click("[data-new-project-submit]");
+  await expect(adminPage.locator("[data-new-project-dialog]")).toBeHidden();
 
   await adminPage.locator('[data-nav-view="list"]').waitFor();
   await expect(

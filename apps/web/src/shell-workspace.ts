@@ -11,7 +11,6 @@ import type {
   TaskTemplateDto,
   UpdateUserUiPreferencesRequest,
   UserFavoriteItemDto,
-  UserRecentItemDto,
   UserUiPreferencesDto,
   WorkspaceSearchItemDto,
   WorkspaceSettingsDto,
@@ -60,7 +59,6 @@ import {
   listProjects,
   listTaskTemplates,
   listUserFavorites,
-  listUserRecents,
   recordUserRecent,
   removeUserFavorite,
   restoreProject,
@@ -272,7 +270,6 @@ export class ShellWorkspaceRuntime {
   private cloneIncludeTasks = false;
   private deleteProjectConfirmArmed = false;
   private favorites: UserFavoriteItemDto[] = [];
-  private recents: UserRecentItemDto[] = [];
   private readonly togglingFavorites = new Set<string>();
   private lastRecordedRecentProjectId: ProjectId | null = null;
   private archivedProjects: ProjectDto[] = [];
@@ -1500,6 +1497,7 @@ export class ShellWorkspaceRuntime {
     }
 
     root.append(main);
+    this.showNewProjectDialog(root);
     this.realtimeBridge.restoreFocusState(root, savedFocus);
     if (listScroll && this.activeView === "list" && this.activeProjectId === listScroll.project) {
       const viewport = root.querySelector<HTMLElement>("[data-list-scroll]");
@@ -1757,13 +1755,9 @@ export class ShellWorkspaceRuntime {
       onOpenInvite: () => void this.openInviteDialog(),
       onSignOut: () => void this.host.signOut(),
       onToggleNewProject: () => {
-        this.newProjectOpen = !this.newProjectOpen;
-        this.newProjectError = "";
-        if (!this.newProjectOpen) {
-          this.pendingDevProjectId = null;
-          this.pendingDevWorkspaceId = null;
-        }
-        this.render();
+        if (this.newProjectOpen) return;
+        this.newProjectOpen = true;
+        this.refreshSidebar();
       },
       onSelectProject: (projectId) =>
         void this.selectProject(
@@ -1775,7 +1769,8 @@ export class ShellWorkspaceRuntime {
       onNewProjectSubmit: () => void this.handleCreateProject(),
       onCancelNewProject: () => {
         this.resetNewProjectDraft();
-        this.render();
+        this.refreshSidebar();
+        this.host.querySelector<HTMLButtonElement>("[data-toggle-new-project]")?.focus();
       },
       onNameChange: (name) => {
         this.newProjectName = name;
@@ -1793,13 +1788,14 @@ export class ShellWorkspaceRuntime {
       onSidebarWidthChange: (width) => this.applySidebarWidthChange(width),
       onSidebarWidthCommit: (width) => this.commitSidebarWidth(width),
       favorites: this.favorites,
-      recents: this.recents,
+      sectionScope: user && this.activeWorkspaceId
+        ? `${user.id}:${this.activeWorkspaceId}`
+        : undefined,
       archivedProjects: this.archivedProjects,
       showArchivedProjects: this.showArchivedProjects,
       onToggleFavorite: (targetType, targetId, currentlyFavorited) =>
         void this.handleToggleFavorite(targetType, targetId, currentlyFavorited),
       onOpenFavorite: (item) => void this.handleOpenNavigationItem(item),
-      onOpenRecent: (item) => void this.handleOpenNavigationItem(item),
       onToggleArchivedProjects: () => void this.handleToggleArchivedProjects(),
       onRestoreArchivedProject: (projectId) =>
         void this.handleRestoreProject(projectId),
@@ -1809,7 +1805,6 @@ export class ShellWorkspaceRuntime {
       selectedProjectTemplateId: this.newProjectTemplateId,
       onProjectTemplateChange: (tplId) => {
         this.newProjectTemplateId = tplId;
-        this.render();
       },
     });
   }
@@ -2358,7 +2353,7 @@ export class ShellWorkspaceRuntime {
       this.taskPaneReturnFocusTaskId = taskId;
     }
     if (this.activeWorkspaceId) {
-      void this.recordUserRecentItem(this.activeWorkspaceId, "task", taskId);
+      void recordUserRecent(this.activeWorkspaceId, { targetType: "task", targetId: taskId });
     }
     await this.ensureTaskPane(taskId);
   }
@@ -2530,11 +2525,7 @@ export class ShellWorkspaceRuntime {
     taskId: TaskPublicId | null,
     workspaceId: WorkspaceId | null,
   ): void {
-    const hadTaskNav =
-      this.favorites.some((item) => item.targetType === "task") ||
-      this.recents.some((item) => item.targetType === "task");
-    if (!hadTaskNav) return;
-
+    if (!this.favorites.some((item) => item.targetType === "task")) return;
     let changed = false;
     if (taskId) {
       const removedIds = new Set<string>([taskId]);
@@ -2555,15 +2546,8 @@ export class ShellWorkspaceRuntime {
       const nextFavs = this.favorites.filter(
         (item) => !(item.targetType === "task" && removedIds.has(item.targetId)),
       );
-      const nextRecs = this.recents.filter(
-        (item) => !(item.targetType === "task" && removedIds.has(item.targetId)),
-      );
-      if (
-        nextFavs.length !== this.favorites.length ||
-        nextRecs.length !== this.recents.length
-      ) {
+      if (nextFavs.length !== this.favorites.length) {
         this.favorites = nextFavs;
-        this.recents = nextRecs;
         changed = true;
       }
     }
@@ -3187,7 +3171,6 @@ export class ShellWorkspaceRuntime {
     this.highlightedTaskId = null;
     this.wsDevEnabledDraft = null;
     this.favorites = [];
-    this.recents = [];
     this.lastRecordedRecentProjectId = null;
     this.archivedProjects = [];
     this.showArchivedProjects = false;
@@ -3459,18 +3442,9 @@ export class ShellWorkspaceRuntime {
       this.lastRecordedRecentProjectId !== this.activeProjectId
     ) {
       this.lastRecordedRecentProjectId = this.activeProjectId;
-      void this.recordUserRecentItem(
-        workspaceId,
-        "project",
-        this.activeProjectId,
-      ).then(() => {
-        if (this.activeWorkspaceId === workspaceId) {
-          void this.refreshUserNavigation(workspaceId);
-        }
-      });
-    } else {
-      void this.refreshUserNavigation(workspaceId);
+      void recordUserRecent(workspaceId, { targetType: "project", targetId: this.activeProjectId });
     }
+    void this.refreshUserNavigation(workspaceId);
     if (this.showArchivedProjects) {
       void this.refreshArchivedProjects(workspaceId);
     }
@@ -3797,7 +3771,7 @@ export class ShellWorkspaceRuntime {
     this.render();
     if (this.activeWorkspaceId) {
       this.lastRecordedRecentProjectId = projectId;
-      void this.recordUserRecentItem(this.activeWorkspaceId, "project", projectId);
+      void recordUserRecent(this.activeWorkspaceId, { targetType: "project", targetId: projectId });
     }
     await this.loadProjectData(projectId);
   }
@@ -4153,7 +4127,7 @@ export class ShellWorkspaceRuntime {
     const name = this.newProjectName.trim();
     if (!reusableProjectId && !name) {
       this.newProjectError = this.host.i18n.t("error.validation");
-      this.render();
+      this.refreshSidebar();
       return;
     }
 
@@ -4162,7 +4136,7 @@ export class ShellWorkspaceRuntime {
       normalizedPrefix = normalizeDevPrefix(this.newProjectPrefix);
       if (!normalizedPrefix) {
         this.newProjectError = this.host.i18n.t("error.invalidDevPrefix");
-        this.render();
+        this.refreshSidebar();
         return;
       }
     }
@@ -4170,7 +4144,7 @@ export class ShellWorkspaceRuntime {
     const token = this.guard.begin("createProject", "workspaceAuthority");
     this.creatingProject = true;
     this.newProjectError = "";
-    this.render();
+    this.refreshSidebar();
 
     let targetProjectId = reusableProjectId;
     if (!targetProjectId) {
@@ -4195,7 +4169,7 @@ export class ShellWorkspaceRuntime {
             this.host.i18n,
             applyRes.messageKey,
           );
-          this.render();
+          this.refreshSidebar();
           return;
         }
         targetProjectId = applyRes.data.project.id;
@@ -4217,7 +4191,7 @@ export class ShellWorkspaceRuntime {
             this.host.i18n,
             createRes.messageKey,
           );
-          this.render();
+          this.refreshSidebar();
           return;
         }
         targetProjectId = createRes.data.project.id;
@@ -4445,7 +4419,19 @@ export class ShellWorkspaceRuntime {
     await this.loadWorkspaceData(workspaceId);
   }
 
-  // Favorites and recents do not change the workspace content. Preserve
+  private showNewProjectDialog(root: HTMLElement): void {
+    if (!this.newProjectOpen) return;
+    const dialog = root.querySelector<HTMLDialogElement>("[data-new-project-dialog]");
+    if (!dialog || dialog.open) return;
+    if (typeof dialog.showModal === "function") {
+      dialog.showModal();
+    } else {
+      dialog.setAttribute("open", "");
+      dialog.querySelector<HTMLElement>("[autofocus]")?.focus();
+    }
+  }
+
+  // Sidebar changes do not change the workspace content. Preserve
   // the mounted list (including open editors) and the workspace selector.
   private refreshSidebar(): void {
     const current = this.host.ensureMountNodes()?.querySelector<HTMLElement>(".prood-sidebar");
@@ -4459,31 +4445,18 @@ export class ShellWorkspaceRuntime {
     current.replaceWith(next);
     const body = next.querySelector(".prood-sidebar-body");
     if (body) body.scrollTop = scroll;
+    this.showNewProjectDialog(next);
     this.realtimeBridge.restoreFocusState(next, savedFocus);
   }
 
   private async refreshUserNavigation(workspaceId: WorkspaceId): Promise<void> {
     const token = this.guard.capture("workspaceData", "workspace");
-    const [favRes, recRes] = await Promise.all([
-      listUserFavorites(workspaceId),
-      listUserRecents(workspaceId, 10),
-    ]);
+    const favRes = await listUserFavorites(workspaceId);
     if (
-      !this.guard.isCurrent(token) ||
-      this.activeWorkspaceId !== workspaceId
+      this.guard.isCurrent(token) && this.activeWorkspaceId === workspaceId &&
+      favRes.ok && Array.isArray(favRes.data?.favorites)
     ) {
-      return;
-    }
-    let changed = false;
-    if (favRes.ok && Array.isArray(favRes.data?.favorites)) {
       this.favorites = favRes.data.favorites;
-      changed = true;
-    }
-    if (recRes.ok && Array.isArray(recRes.data?.recents)) {
-      this.recents = recRes.data.recents;
-      changed = true;
-    }
-    if (changed) {
       this.refreshSidebar();
     }
   }
@@ -4503,35 +4476,6 @@ export class ShellWorkspaceRuntime {
       );
       this.render();
     }
-  }
-
-  private async recordUserRecentItem(
-    workspaceId: WorkspaceId,
-    targetType: UserFavoriteTargetType,
-    targetId: ProjectId | TaskPublicId,
-  ): Promise<void> {
-    const token = this.guard.capture("workspaceData", "workspace");
-    const res = await recordUserRecent(workspaceId, { targetType, targetId });
-    if (
-      !this.guard.isCurrent(token) ||
-      this.activeWorkspaceId !== workspaceId ||
-      !res.ok ||
-      !res.data?.recent
-    ) {
-      return;
-    }
-    const next = res.data.recent;
-    this.recents = [
-      next,
-      ...this.recents.filter(
-        (item) =>
-          !(
-            item.targetType === next.targetType &&
-            item.targetId === next.targetId
-          ),
-      ),
-    ].slice(0, 10);
-    this.refreshSidebar();
   }
 
   private async handleToggleFavorite(

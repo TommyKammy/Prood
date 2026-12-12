@@ -19,6 +19,7 @@ import {
   createTask,
   inviteUser,
   startE2EServer,
+  toggleSidebarTheme,
   type CookieJar,
   type E2EServer,
 } from "./helpers.js";
@@ -533,7 +534,7 @@ test("Stage 3 PR 21: sidebar width/collapse/theme/locale persist in the DB and r
     persistedWidth = keyboardWidth;
     expect(keyboardWidth).toBe(Math.min(420, draggedWidth + 16));
 
-    await firstPage.locator("[data-theme-toggle]").click();
+    await toggleSidebarTheme(firstPage);
     await expect(firstPage.locator("html")).toHaveAttribute(
       "data-theme",
       "dark",
@@ -550,10 +551,10 @@ test("Stage 3 PR 21: sidebar width/collapse/theme/locale persist in the DB and r
     ).toHaveAttribute("aria-expanded", "false");
     await expect(
       firstPage.locator("[data-nav-view='home']"),
-    ).toHaveText("ホーム");
+    ).toHaveAccessibleName("ホーム");
     await expect(
       firstPage.locator("[data-nav-view='my-tasks']"),
-    ).toHaveText("自分のタスク");
+    ).toHaveAccessibleName("自分のタスク");
 
     await waitForPreferences(server.baseURL, adminJar, {
       theme: "dark",
@@ -565,7 +566,7 @@ test("Stage 3 PR 21: sidebar width/collapse/theme/locale persist in the DB and r
     // Japanese rendering must not fall back to English labels.
     const navTexts = await firstPage
       .locator("[data-nav-view]")
-      .allTextContents();
+      .evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-label") ?? node.textContent));
     expect(navTexts).toEqual(
       expect.arrayContaining([
         "ホーム",
@@ -607,6 +608,17 @@ test("Stage 3 PR 21: sidebar width/collapse/theme/locale persist in the DB and r
       locale: null,
     });
 
+    // Let the sidebar refresh while the user is navigating the account popup.
+    const favorited = await api(server.baseURL, `/api/v1/workspaces/${workspaceId}/me/favorites`, {
+      method: "PUT", jar: adminJar, json: { targetType: "project", targetId: projectId },
+    });
+    expect(favorited.status).toBe(200);
+    let releaseFavorites!: () => void;
+    const favoritesReady = new Promise<void>(resolve => { releaseFavorites = resolve; });
+    await freshPage.route("**/me/favorites", async route => {
+      await favoritesReady;
+      await route.continue();
+    });
     await freshPage.fill('input[type="email"]', ADMIN_EMAIL);
     await freshPage.fill('input[type="password"]', ADMIN_PASSWORD);
     await freshPage.click('button[type="submit"]');
@@ -630,7 +642,41 @@ test("Stage 3 PR 21: sidebar width/collapse/theme/locale persist in the DB and r
     ).toHaveAttribute("data-sidebar-collapsed", "true");
     await expect(
       freshPage.locator("[data-nav-view='home']"),
-    ).toHaveText("ホーム");
+    ).toHaveAccessibleName("ホーム");
+
+    // Every workspace destination stays accessible without first expanding the sidebar.
+    for (const view of ["home", "my-tasks", "inbox", "portfolios", "trash", "settings"]) {
+      const button = freshPage.locator(`[data-nav-view="${view}"]`);
+      await expect(button).toBeVisible();
+      await expect(button).toHaveAccessibleName(/\S/);
+      await expect(button.locator("svg")).toBeVisible();
+    }
+    await freshPage.locator('[data-nav-view="my-tasks"]').press("Enter");
+    await expect(freshPage.locator('[data-nav-view="my-tasks"]')).toHaveAttribute("aria-current", "page");
+    await expect(freshPage.getByRole("heading", { name: "期限なし" })).toBeVisible();
+    await expect(freshPage.locator("[data-sidebar-toggle]")).toHaveAttribute("aria-expanded", "false");
+
+    const account = freshPage.locator("[data-sidebar-account-toggle]");
+    const menu = freshPage.locator("[data-sidebar-account-menu]");
+    await account.press("Enter");
+    await expect(menu).toBeVisible();
+    await freshPage.keyboard.press("ArrowDown");
+    const audit = menu.locator('[data-nav-view="audit"]');
+    await expect(audit).toBeFocused();
+    releaseFavorites();
+    await expect(freshPage.locator('[data-sidebar-rail-open="favorites"]')).toBeVisible();
+    await expect(audit).toBeFocused();
+    await expect(menu.locator("[data-sidebar-signout]")).toBeVisible();
+    await freshPage.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await expect(account).toBeFocused();
+
+    const switcher = freshPage.locator('[data-sidebar-rail-open="projects"]');
+    await switcher.click();
+    await freshPage.locator(`[data-project-id="${projectId}"]`).click();
+    await expect(switcher).toHaveAttribute("aria-expanded", "false");
+    await expect(freshPage.locator('[data-nav-view="list"]')).toBeVisible();
+    await expect(freshPage.locator("[data-sidebar-toggle]")).toHaveAttribute("aria-expanded", "false");
 
     // Expanding proves the persisted width is applied as the real grid column.
     await freshPage.locator("[data-sidebar-toggle]").click();
@@ -645,6 +691,70 @@ test("Stage 3 PR 21: sidebar width/collapse/theme/locale persist in the DB and r
         return Math.round(width);
       })
       .toBe(persistedWidth);
+
+    // At minimum width the icon-only add action must leave the Japanese heading intact.
+    await freshPage.locator("[data-sidebar-resize-handle]").press("Home");
+    await expect(freshPage.locator("html")).toHaveAttribute("data-sidebar-width", "180");
+    const projects = freshPage.locator('[data-sidebar-section-toggle="projects"]');
+    await expect(projects).toContainText("プロジェクト");
+    expect(await projects.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    const add = freshPage.locator("[data-toggle-new-project]");
+    await expect(add).toHaveAccessibleName("新しいプロジェクト");
+    await expect(add).not.toContainText("新しいプロジェクト");
+    await projects.click();
+    await expect(projects).toHaveAttribute("aria-expanded", "false");
+    await expect(freshPage.locator(`[data-project-id="${projectId}"]`)).toBeHidden();
+    await freshPage.reload();
+    await expect(projects).toHaveAttribute("aria-expanded", "false");
+    await projects.press("Enter");
+    await expect(freshPage.locator(`[data-project-id="${projectId}"]`)).toBeVisible();
+
+    // The form must escape the narrow sidebar and remain operable at phone width.
+    const dialog = freshPage.locator("[data-new-project-dialog]");
+    const name = dialog.locator("[data-new-project-name]");
+    await add.click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAccessibleName("新しいプロジェクト");
+    await expect(name).toBeFocused();
+    await name.fill("編集テスト");
+    await name.dispatchEvent("compositionstart");
+    await name.press("Enter");
+    await name.dispatchEvent("compositionend");
+    await expect(name).toHaveValue("編集テスト");
+    await name.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(add).toBeFocused();
+    await freshPage.setViewportSize({ width: 360, height: 640 });
+    await add.click();
+    await expect(name).toHaveValue("");
+    await expect(dialog.locator("[data-new-project-submit]")).toHaveText("作成");
+    await expect(dialog.locator("[data-new-project-cancel]")).toHaveText("キャンセル");
+    expect(await dialog.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      return rect.left >= 0 && rect.right <= innerWidth && node.scrollWidth <= node.clientWidth;
+    })).toBe(true);
+    for (const action of ["submit", "cancel"]) {
+      const lines = await dialog.locator(`[data-new-project-${action}]`).evaluate(button => {
+        const text = document.createRange();
+        text.selectNodeContents(button);
+        return text.getClientRects().length;
+      });
+      expect(lines).toBe(1);
+    }
+    await dialog.locator("[data-new-project-cancel]").click();
+    await expect(dialog).toBeHidden();
+
+    // Enter commits when composition has ended, including from a collapsed sidebar.
+    await freshPage.locator("[data-sidebar-toggle]").click();
+    await add.click();
+    await name.fill("非公開プロジェクト");
+    await dialog.locator("[data-new-project-visibility]").selectOption("private");
+    await name.press("Enter");
+    await expect(dialog).toBeHidden();
+    const created = freshPage.locator("[data-project-id]", { hasText: "非公開プロジェクト" });
+    await expect(created).toHaveCount(1);
+    await switcher.click();
+    await expect(created.getByRole("img", { name: "非公開" })).toBeVisible();
 
     await assertCleanHealth(freshPage, freshHealth);
   } finally {
@@ -1182,7 +1292,7 @@ test("Stage 3 PR 21: real-browser WCAG AA audit across all screens in light/dark
     ).toHaveText("Default");
 
     // ---------- Dark theme ----------
-    await page.locator("[data-theme-toggle]").click();
+    await toggleSidebarTheme(page);
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await auditScreens("dark");
 

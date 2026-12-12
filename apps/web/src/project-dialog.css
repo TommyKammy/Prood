@@ -1,0 +1,68 @@
+dialog.prood-project-dialog {
+  width: min(460px, 100vw - 2rem);
+  max-height: calc(100dvh - 2rem);
+  margin: auto;
+  padding: clamp(1rem, 5vw, 1.5rem);
+  border: 1px solid var(--prood-border);
+  border-radius: var(--prood-radius-frame);
+  background: var(--prood-surface);
+  color: var(--prood-fg);
+  box-shadow: 0 20px 44px var(--prood-shadow);
+  overscroll-behavior: contain;
+}
+
+.prood-project-dialog::backdrop {
+  background: var(--prood-overlay);
+  backdrop-filter: blur(2px);
+}
+
+.prood-project-dialog h2 {
+  margin: 0;
+  font-size: 1.125rem;
+  line-height: 1.4;
+  font-weight: 600;
+}
+
+.prood-project-dialog [data-new-project-close] {
+  font-size: 1.25rem;
+  min-width: 2rem;
+  min-height: 2rem;
+}
+
+.prood-project-dialog form {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  margin-top: 1.25rem;
+}
+
+.prood-project-dialog :is(.prood-input, .prood-select) {
+  min-height: 2.25rem;
+  font-size: 0.875rem;
+}
+
+.prood-project-dialog summary {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--prood-muted);
+  cursor: pointer;
+}
+
+.prood-project-dialog details > :not(summary) {
+  margin-top: 0.75rem;
+}
+
+.prood-project-dialog .prood-actions {
+  border-top: 1px solid var(--prood-border);
+  margin-top: 0.25rem;
+  padding-top: 1rem;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.prood-project-dialog .prood-actions button {
+  min-height: 2.125rem;
+  min-width: 5rem;
+  white-space: nowrap;
+}

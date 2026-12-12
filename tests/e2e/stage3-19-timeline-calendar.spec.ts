@@ -20,6 +20,7 @@ import {
   createWorkspace,
   inviteUser,
   startE2EServer,
+  toggleSidebarTheme,
   type E2EServer,
 } from "./helpers.js";
 
@@ -218,7 +219,7 @@ test("Timeline palette follows project statuses in both themes and persists loca
   await options.click();
   await expect(palette).toHaveValue("status");
   await page.keyboard.press("Escape");
-  await page.locator("[data-theme-toggle]").click();
+  await toggleSidebarTheme(page);
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect.poll(same).toBe(false);
   await assertCleanHealth(page, health);

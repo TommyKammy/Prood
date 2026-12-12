@@ -1,7 +1,6 @@
 import type {
   ProjectDto,
   UserFavoriteItemDto,
-  UserRecentItemDto,
 } from "@prood/contracts";
 import type {
   ProjectId,
@@ -14,33 +13,14 @@ import { clampSidebarWidth } from "@prood/domain";
 import { el } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
 import {
-  renderNewProjectForm,
+  renderNewProjectDialog,
   type NewProjectFormOptions,
 } from "./project-form.js";
 import type { ShellView } from "./shell-views.js";
-import { createNavIcon } from "./nav-icons.js";
-
-function userInitials(name: string | undefined, email: string | undefined): string {
-  const source = (name || email || "?").trim();
-  const parts = source.split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0]![0] ?? ""}${parts[1]![0] ?? ""}`.toUpperCase();
-  }
-  return source.slice(0, 2).toUpperCase();
-}
-
-export const SIDEBAR_WORKBENCH_VIEWS: readonly ShellView[] = [
-  "home",
-  "my-tasks",
-  "inbox",
-  "trash",
-  "portfolios",
-];
-
-export const SIDEBAR_UTILITY_VIEWS: readonly ShellView[] = [
-  "audit",
-  "settings",
-];
+import { createNavIcon, type NavIconName } from "./nav-icons.js";
+import { bindSidebarPopover, renderSidebarFooter } from "./sidebar-footer.js";
+import { isSidebarSectionClosed, setSidebarSectionClosed } from "./preferences-api.js";
+import { SIDEBAR_WORKBENCH_VIEWS } from "./workspace/routing.js";
 
 export interface ProjectSidebarOptions {
   i18n: I18nInstance;
@@ -85,7 +65,7 @@ export interface ProjectSidebarOptions {
   onSidebarWidthChange?: (width: number) => void;
   onSidebarWidthCommit?: (width: number) => void;
   favorites?: UserFavoriteItemDto[];
-  recents?: UserRecentItemDto[];
+  sectionScope?: string;
   archivedProjects?: ProjectDto[];
   showArchivedProjects?: boolean;
   onToggleFavorite?: (
@@ -94,7 +74,6 @@ export interface ProjectSidebarOptions {
     currentlyFavorited: boolean,
   ) => void;
   onOpenFavorite?: (item: UserFavoriteItemDto) => void;
-  onOpenRecent?: (item: UserRecentItemDto) => void;
   onToggleArchivedProjects?: () => void;
   onRestoreArchivedProject?: (projectId: ProjectId) => void;
   restoringProject?: boolean;
@@ -102,6 +81,155 @@ export interface ProjectSidebarOptions {
   projectTemplates?: import("@prood/contracts").ProjectTemplateDto[];
   selectedProjectTemplateId?: import("@prood/domain").ProjectTemplateId | "";
   onProjectTemplateChange?: NewProjectFormOptions["onTemplateChange"];
+}
+
+type Section = "projects" | "favorites" | "tasks";
+
+function sidebarSection(
+  opts: ProjectSidebarOptions,
+  section: Section,
+  title: string,
+  content: HTMLElement,
+  action?: HTMLElement | null,
+): HTMLElement {
+  const key = opts.sectionScope && `${opts.sectionScope}:${section}`;
+  content.id = `prood-sidebar-${section}`;
+  const heading = el("h2", { cls: "prood-section-heading" });
+  if (opts.sidebarCollapsed) {
+    heading.textContent = title;
+  } else {
+    content.hidden = !!key && isSidebarSectionClosed(key);
+    const button = el(
+      "button",
+      {
+        cls: "prood-sidebar-disclosure",
+        attrs: {
+          "data-sidebar-section-toggle": section,
+          "aria-expanded": String(!content.hidden),
+          "aria-controls": content.id,
+        },
+        on: {
+          click: () => {
+            content.hidden = !content.hidden;
+            button.setAttribute("aria-expanded", String(!content.hidden));
+            if (key) setSidebarSectionClosed(key, content.hidden);
+          },
+        },
+      },
+      createNavIcon("chevron-down", 13),
+      title,
+    );
+    heading.append(button);
+  }
+  return el(
+    "section",
+    {
+      cls: "prood-sidebar-subsection",
+      attrs: {
+        "data-sidebar-favorites": section === "favorites",
+        "data-sidebar-task-favorites": section === "tasks",
+      },
+    },
+    el("div", { cls: "prood-sidebar-section-head" }, heading, action),
+    content,
+  );
+}
+
+function projectMark(project: Pick<ProjectDto, "color" | "icon">, id: ProjectId) {
+  const color = project.color
+    ? el("span", {
+        cls: "prood-project-color-dot",
+        attrs: { "data-project-color": project.color, "aria-hidden": "true" },
+      })
+    : null;
+  if (!project.icon) return color ?? createNavIcon("projects");
+  // Project icons are identifiers, not display strings. Bound unknown ones to one initial.
+  const name = project.icon === "folder" ? "portfolios" : project.icon;
+  const icon = createNavIcon(name as NavIconName) ?? Array.from(name)[0]?.toUpperCase();
+  return el(
+    "span",
+    {
+      cls: "prood-project-icon",
+      attrs: { "aria-hidden": "true", "data-project-icon": id, title: project.icon },
+    },
+    icon,
+    color,
+  );
+}
+
+function privateMark(label: string) {
+  return el("span", {
+    attrs: { role: "img", "aria-label": label, title: label },
+  }, createNavIcon("lock", 13));
+}
+
+function favoriteSection(opts: ProjectSidebarOptions, section: "favorites" | "tasks") {
+  const tasks = section === "tasks";
+  const items = opts.favorites?.filter(f => f.targetType === (tasks ? "task" : "project"));
+  if (!items?.length || !opts.onOpenFavorite) return null;
+  const list = el("ul", { cls: "prood-project-list" });
+  const privateProjects = tasks ? null : new Set(
+    opts.projects.filter(p => p.visibility === "private").map(p => p.id),
+  );
+  for (const item of items) {
+    const label = item.issueKey ? `${item.issueKey} ${item.title}` : item.title;
+    const active = !tasks && item.projectId === opts.activeProjectId && !opts.activeProjectListNav;
+    list.append(el(
+      "li",
+      { cls: "prood-project-row" },
+      el(
+        "button",
+        {
+          cls: "prood-project-btn",
+          attrs: {
+            title: label,
+            "data-favorite-item": item.targetId,
+            "data-favorite-type": item.targetType,
+            "aria-current": active ? "true" : null,
+          },
+          on: { click: () => opts.onOpenFavorite?.(item) },
+        },
+        tasks ? createNavIcon("my-tasks") : projectMark(item, item.projectId),
+        el("span", { cls: "prood-project-name", text: label }),
+        privateProjects?.has(item.projectId) && privateMark(opts.i18n.t("project.visibility.private")),
+      ),
+    ));
+  }
+  return sidebarSection(opts, section, opts.i18n.t(tasks ? "sidebar.favoriteTasks" : "sidebar.favorites"), list);
+}
+
+function railPicker(
+  kind: "projects" | "favorites",
+  title: string,
+  ...sections: (HTMLElement | null)[]
+) {
+  const id = `prood-rail-${kind}`;
+  const trigger = el(
+    "button",
+    {
+      cls: "prood-sidebar-nav-btn",
+      attrs: {
+        "data-sidebar-rail-open": kind,
+        "aria-controls": id,
+        "aria-expanded": "false",
+        "aria-label": title,
+        title,
+        popovertarget: id,
+      },
+    },
+    createNavIcon(kind === "projects" ? "projects" : "star", 17),
+  );
+  const panel = el(
+    "div",
+    {
+      id,
+      cls: "prood-sidebar-picker",
+      attrs: { popover: "auto", "aria-label": title, role: "group" },
+    },
+    ...sections,
+  );
+  bindSidebarPopover(trigger, panel);
+  return [trigger, panel];
 }
 
 /**
@@ -137,10 +265,25 @@ export function renderProjectSidebar(
 
   const body = el("div", {
     id: "prood-sidebar-body",
-    cls: "prood-sidebar-body",
+    cls: collapsed ? "prood-sidebar-collapsed-rail" : "prood-sidebar-body",
   });
 
-  if (opts.onOpenSearch && !collapsed) {
+  if (opts.onOpenSearch && collapsed) {
+    body.append(el(
+      "button",
+      {
+        cls: "prood-sidebar-nav-btn",
+        attrs: {
+          "data-open-search": true,
+          "data-sidebar-search": true,
+          "aria-label": t("nav.search"),
+          title: `${t("nav.search")} (${t("nav.searchShortcut")})`,
+        },
+        on: { click: opts.onOpenSearch },
+      },
+      createNavIcon("search", 17),
+    ));
+  } else if (opts.onOpenSearch) {
     body.appendChild(
       el(
         "button",
@@ -191,17 +334,21 @@ export function renderProjectSidebar(
                 : "prood-sidebar-nav-btn",
               attrs: {
                 "data-nav-view": view,
+                title: collapsed ? t(`nav.${view}`) : null,
+                "aria-label": collapsed
+                  ? t(`nav.${view}`) + (view === "inbox" && unreadCount ? ` (${unreadCount})` : "")
+                  : null,
                 ...(isActive ? { "aria-current": "page" } : {}),
               },
               on: { click: () => opts.onSelectView?.(view) },
             },
-            createNavIcon(view as Parameters<typeof createNavIcon>[0]),
-            el("span", { cls: "prood-sidebar-nav-label", text: t(`nav.${view}`) }),
+            createNavIcon(view as NavIconName, collapsed ? 17 : 15),
+            !collapsed && el("span", { cls: "prood-sidebar-nav-label", text: t(`nav.${view}`) }),
             view === "inbox" && unreadCount !== null
               ? el("span", {
                   cls: "prood-sidebar-count-badge",
                   attrs: { "data-sidebar-inbox-count": unreadCount },
-                  text: String(unreadCount),
+                  text: collapsed && unreadCount > 99 ? "99+" : String(unreadCount),
                 })
               : null,
           );
@@ -210,164 +357,25 @@ export function renderProjectSidebar(
     );
   }
 
-  if (opts.favorites && opts.favorites.length > 0 && opts.onOpenFavorite) {
-    body.appendChild(
-      el(
-        "div",
+  const favorites = favoriteSection(opts, "favorites");
+  const tasks = favoriteSection(opts, "tasks");
+  const addProject = opts.role && opts.role !== "viewer"
+    ? el(
+        "button",
         {
-          cls: "prood-sidebar-subsection",
-          attrs: { "data-sidebar-favorites": true },
+          cls: collapsed ? "prood-sidebar-nav-btn" : "prood-sidebar-add-btn",
+          attrs: {
+            "data-toggle-new-project": true,
+            "aria-haspopup": "dialog",
+            "aria-label": t("action.newProject"),
+            title: t("action.newProject"),
+          },
+          on: { click: opts.onToggleNewProject },
         },
-        el("span", {
-          cls: "prood-sidebar-section-label",
-          text: t("sidebar.favorites"),
-        }),
-        el(
-          "ul",
-          { cls: "prood-project-list" },
-          ...opts.favorites.map((fav) =>
-            el(
-              "li",
-              { cls: "prood-project-row" },
-              el(
-                "button",
-                {
-                  type: "button",
-                  cls: "prood-project-btn",
-                  attrs: {
-                    "data-favorite-item": fav.targetId,
-                    "data-favorite-type": fav.targetType,
-                  },
-                  on: { click: () => opts.onOpenFavorite?.(fav) },
-                },
-                fav.color
-                  ? el("span", {
-                      cls: "prood-project-color-dot",
-                      attrs: {
-                        "data-project-color": fav.color,
-                        "aria-hidden": "true",
-                      },
-                    })
-                  : null,
-                el("span", {
-                  cls: "prood-project-name",
-                  text: fav.issueKey
-                    ? `${fav.issueKey} ${fav.title}`
-                    : fav.title,
-                }),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  if (opts.recents && opts.recents.length > 0 && opts.onOpenRecent) {
-    body.appendChild(
-      el(
-        "div",
-        {
-          cls: "prood-sidebar-subsection",
-          attrs: { "data-sidebar-recents": true },
-        },
-        el("span", {
-          cls: "prood-sidebar-section-label",
-          text: t("sidebar.recents"),
-        }),
-        el(
-          "ul",
-          { cls: "prood-project-list" },
-          ...opts.recents.map((rec) =>
-            el(
-              "li",
-              { cls: "prood-project-row" },
-              el(
-                "button",
-                {
-                  type: "button",
-                  cls: "prood-project-btn",
-                  attrs: {
-                    "data-recent-item": rec.targetId,
-                    "data-recent-type": rec.targetType,
-                  },
-                  on: { click: () => opts.onOpenRecent?.(rec) },
-                },
-                rec.color
-                  ? el("span", {
-                      cls: "prood-project-color-dot",
-                      attrs: {
-                        "data-project-color": rec.color,
-                        "aria-hidden": "true",
-                      },
-                    })
-                  : null,
-                el("span", {
-                  cls: "prood-project-name",
-                  text: rec.issueKey
-                    ? `${rec.issueKey} ${rec.title}`
-                    : rec.title,
-                }),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  const projectsSection = el(
-    "div",
-    { cls: "prood-sidebar-subsection prood-sidebar-projects-section" },
-    el(
-      "div",
-      { cls: "prood-sidebar-section-head" },
-      el("h2", { cls: "prood-section-heading", text: t("nav.projects") }),
-      opts.role && opts.role !== "viewer" && !collapsed
-        ? el(
-            "button",
-            {
-              type: "button",
-              cls: "prood-sidebar-add-btn",
-              attrs: {
-                "data-toggle-new-project": true,
-                "aria-expanded": String(opts.newProjectOpen),
-                title: t("action.newProject"),
-              },
-              on: { click: opts.onToggleNewProject },
-            },
-            createNavIcon("plus", 13),
-            t("action.newProject"),
-          )
-        : null,
-    ),
-  );
-
-  if (opts.newProjectOpen && opts.role && opts.role !== "viewer") {
-    projectsSection.appendChild(
-      renderNewProjectForm({
-        i18n: opts.i18n,
-        name: opts.newProjectName,
-        visibility: opts.newProjectVisibility,
-        enableDev: opts.newProjectEnableDev,
-        prefix: opts.newProjectPrefix,
-        creating: opts.creatingProject,
-        error: opts.newProjectError,
-        pendingDevRetry: opts.pendingDevRetry,
-        showDevOptions: opts.workspaceDevEnabled || opts.pendingDevRetry,
-        projectTemplates: opts.projectTemplates,
-        selectedTemplateId: opts.selectedProjectTemplateId,
-        onTemplateChange: opts.onProjectTemplateChange,
-        onNameChange: opts.onNameChange,
-        onVisibilityChange: opts.onVisibilityChange,
-        onDevToggle: opts.onDevToggle,
-        onPrefixChange: opts.onPrefixChange,
-        onSubmit: opts.onNewProjectSubmit,
-        onCancel: opts.onCancelNewProject,
-      }),
-    );
-  }
-
+        createNavIcon("plus", 16),
+      )
+    : null;
+  const projects = el("div", {});
   const favoriteProjectIds = new Set(
     (opts.favorites ?? [])
       .filter((f) => f.targetType === "project")
@@ -375,16 +383,17 @@ export function renderProjectSidebar(
   );
 
   if (opts.projects.length === 0) {
-    projectsSection.appendChild(
+    projects.appendChild(
       el("p", { cls: "prood-count", text: t("project.empty") }),
     );
   } else {
-    projectsSection.appendChild(
+    projects.appendChild(
       el(
         "ul",
         { cls: "prood-project-list" },
         ...opts.projects.map((proj) => {
           const isSelected = proj.id === opts.activeProjectId;
+          const isCurrent = isSelected && !opts.activeProjectListNav;
           const isFavorited = favoriteProjectIds.has(proj.id);
           return el(
             "li",
@@ -393,7 +402,7 @@ export function renderProjectSidebar(
               "button",
               {
                 type: "button",
-                cls: isSelected
+                cls: isCurrent
                   ? "prood-project-btn is-active"
                   : "prood-project-btn",
                 attrs: {
@@ -401,42 +410,17 @@ export function renderProjectSidebar(
                   ...(isSelected && opts.activeProjectListNav
                     ? { "data-nav-view": "list" }
                     : {}),
-                  ...(isSelected ? { "aria-current": "true" } : {}),
+                  title: proj.name,
+                  ...(isCurrent ? { "aria-current": "true" } : {}),
                 },
                 on: { click: () => opts.onSelectProject(proj.id) },
               },
-              proj.color
-                ? el("span", {
-                    cls: "prood-project-color-dot",
-                    attrs: {
-                      "data-project-color": proj.color,
-                      "aria-hidden": "true",
-                    },
-                  })
-                : null,
-              proj.icon
-                ? el("span", {
-                    cls: "prood-project-icon",
-                    attrs: {
-                      "aria-hidden": "true",
-                      "data-project-icon": proj.id,
-                    },
-                    text: proj.icon,
-                  })
-                : null,
+              projectMark(proj, proj.id),
               el("span", { cls: "prood-project-name", text: proj.name }),
-              el("span", {
-                cls: "prood-project-meta",
-                text: proj.devSettings
-                  ? proj.devSettings.prefix
-                  : proj.projectStatus
-                    ? t(`project.status.${proj.projectStatus}`)
-                    : t(
-                        proj.kind === "development"
-                          ? "project.kind.development"
-                          : "project.kind.general",
-                      ),
-              }),
+              proj.visibility === "private" && privateMark(t("project.visibility.private")),
+              proj.devSettings
+                ? el("span", { cls: "prood-project-meta", text: proj.devSettings.prefix })
+                : null,
             ),
             opts.onToggleFavorite
               ? el("button", {
@@ -475,9 +459,20 @@ export function renderProjectSidebar(
     );
   }
 
-  body.appendChild(projectsSection);
+  const projectsSection = sidebarSection(opts, "projects", t("nav.projects"), projects, collapsed ? null : addProject);
+  if (collapsed) {
+    if (favorites || tasks) {
+      body.append(...railPicker("favorites", t("sidebar.favorites"), favorites, tasks));
+    }
+    body.append(...railPicker("projects", t("nav.projects"), projectsSection));
+    if (addProject) body.append(addProject);
+  } else {
+    if (favorites) body.append(favorites);
+    body.append(projectsSection);
+    if (tasks) body.append(tasks);
+  }
 
-  if (opts.onToggleArchivedProjects) {
+  if (!collapsed && opts.onToggleArchivedProjects) {
     const showArchived = opts.showArchivedProjects === true;
     const archivedList = opts.archivedProjects ?? [];
     body.appendChild(
@@ -548,162 +543,6 @@ export function renderProjectSidebar(
     );
   }
 
-  const hasAccountBlock = Boolean(
-    opts.userDisplayName || opts.userEmail || opts.onSignOut,
-  );
-  const inlineAccountTheme = !collapsed && hasAccountBlock ? (opts.themeToggle ?? null) : null;
-  const utilityRowItems: HTMLElement[] = [];
-  if (!collapsed && opts.themeToggle && !hasAccountBlock) {
-    utilityRowItems.push(opts.themeToggle);
-  }
-  if (!collapsed && opts.localeToggle) {
-    utilityRowItems.push(opts.localeToggle);
-  }
-
-  const hasFooterControls = Boolean(
-    utilityRowItems.length > 0 ||
-      opts.onSelectView ||
-      (opts.role === "admin" && opts.onOpenInvite) ||
-      hasAccountBlock,
-  );
-  const footer = hasFooterControls
-    ? el(
-        "div",
-        {
-          cls: "prood-sidebar-footer",
-          attrs: { "data-sidebar-footer": true },
-        },
-        opts.onSelectView
-          ? el(
-              "nav",
-              {
-                cls: "prood-sidebar-utility-nav",
-                attrs: { "aria-label": t("sidebar.utilities") },
-              },
-              ...SIDEBAR_UTILITY_VIEWS.map((view) => {
-                const isActive = opts.activeView === view;
-                return el(
-                  "button",
-                  {
-                    type: "button",
-                    cls: isActive
-                      ? "prood-sidebar-nav-btn is-active"
-                      : "prood-sidebar-nav-btn",
-                    attrs: {
-                      "data-nav-view": view,
-                      ...(isActive ? { "aria-current": "page" } : {}),
-                    },
-                    on: { click: () => opts.onSelectView?.(view) },
-                  },
-                  createNavIcon(view as Parameters<typeof createNavIcon>[0]),
-                  t(`nav.${view}`),
-                );
-              }),
-              opts.role === "admin" && opts.onOpenInvite
-                ? el(
-                    "button",
-                    {
-                      type: "button",
-                      cls: "prood-sidebar-nav-btn",
-                      attrs: { "data-open-invite-modal": true },
-                      on: { click: () => opts.onOpenInvite?.() },
-                    },
-                    createNavIcon("invite"),
-                    t("sidebar.inviteMember"),
-                  )
-                : null,
-            )
-          : null,
-        utilityRowItems.length > 0
-          ? el("div", { cls: "prood-sidebar-utility-row" }, ...utilityRowItems)
-          : null,
-        hasAccountBlock
-          ? el(
-              "div",
-              { cls: "prood-sidebar-account" },
-              opts.userDisplayName || opts.userEmail || inlineAccountTheme
-                ? el(
-                    "div",
-                    { cls: "prood-sidebar-account-head" },
-                    opts.userDisplayName || opts.userEmail
-                      ? el("span", {
-                          cls: "prood-avatar-circle",
-                          attrs: { "aria-hidden": "true" },
-                          text: userInitials(opts.userDisplayName, opts.userEmail),
-                        })
-                      : null,
-                    el(
-                      "div",
-                      { cls: "prood-sidebar-account-meta" },
-                      opts.userDisplayName
-                        ? el("strong", {
-                            cls: "prood-sidebar-account-name",
-                            text: opts.userDisplayName,
-                          })
-                        : null,
-                      opts.userEmail
-                        ? el("span", {
-                            cls: "prood-sidebar-account-email",
-                            text: opts.userEmail,
-                          })
-                        : null,
-                    ),
-                    inlineAccountTheme,
-                  )
-                : null,
-              opts.onSignOut
-                ? el(
-                    "button",
-                    {
-                      type: "button",
-                      cls: "prood-btn-secondary prood-btn-compact prood-btn-full",
-                      disabled: opts.signingOut,
-                      attrs: { "data-sidebar-signout": true },
-                      on: { click: () => opts.onSignOut?.() },
-                    },
-                    createNavIcon("signout", 14),
-                    opts.signingOut
-                      ? t("auth.signingOut")
-                      : t("auth.signOutButton"),
-                  )
-                : null,
-            )
-          : null,
-      )
-    : null;
-
-  const collapsedRail =
-    collapsed && (opts.onOpenSearch || opts.themeToggle)
-      ? el(
-          "div",
-          { cls: "prood-sidebar-collapsed-rail" },
-          opts.onOpenSearch
-            ? el(
-                "button",
-                {
-                  type: "button",
-                  cls: "prood-btn-secondary prood-btn-compact prood-sidebar-rail-btn",
-                  attrs: {
-                    "data-open-search": true,
-                    "data-sidebar-search": true,
-                    "aria-label": t("nav.search"),
-                    title: `${t("nav.search")} (${t("nav.searchShortcut")})`,
-                  },
-                  on: { click: () => opts.onOpenSearch?.() },
-                },
-                createNavIcon("search", 15),
-              )
-            : null,
-          opts.themeToggle
-            ? el(
-                "div",
-                { cls: "prood-sidebar-collapsed-bottom" },
-                opts.themeToggle,
-              )
-            : null,
-        )
-      : null;
-
   const wsHeading = opts.workspaceSelect
     ? el(
         "div",
@@ -745,10 +584,34 @@ export function renderProjectSidebar(
       wsHeading,
       toggle,
     ),
-    collapsedRail,
     body,
-    footer,
+    renderSidebarFooter(opts),
   );
+
+  if (opts.newProjectOpen && opts.role && opts.role !== "viewer") {
+    aside.appendChild(
+      renderNewProjectDialog({
+        i18n: opts.i18n,
+        name: opts.newProjectName,
+        visibility: opts.newProjectVisibility,
+        enableDev: opts.newProjectEnableDev,
+        prefix: opts.newProjectPrefix,
+        creating: opts.creatingProject,
+        error: opts.newProjectError,
+        pendingDevRetry: opts.pendingDevRetry,
+        showDevOptions: opts.workspaceDevEnabled || opts.pendingDevRetry,
+        projectTemplates: opts.projectTemplates,
+        selectedTemplateId: opts.selectedProjectTemplateId,
+        onTemplateChange: opts.onProjectTemplateChange,
+        onNameChange: opts.onNameChange,
+        onVisibilityChange: opts.onVisibilityChange,
+        onDevToggle: opts.onDevToggle,
+        onPrefixChange: opts.onPrefixChange,
+        onSubmit: opts.onNewProjectSubmit,
+        onCancel: opts.onCancelNewProject,
+      }),
+    );
+  }
 
   if (!collapsed) {
     const handle = el("div", {

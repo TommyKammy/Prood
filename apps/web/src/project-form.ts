@@ -1,7 +1,12 @@
 import type { ProjectTemplateDto } from "@prood/contracts";
-import type { ProjectTemplateId, ProjectVisibility } from "@prood/domain";
+import {
+  normalizeDevPrefix,
+  type ProjectTemplateId,
+  type ProjectVisibility,
+} from "@prood/domain";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
+import { isImeComposing } from "./ime.js";
 
 export interface NewProjectFormOptions {
   i18n: I18nInstance;
@@ -24,15 +29,59 @@ export interface NewProjectFormOptions {
   onCancel: () => void;
 }
 
-/**
- * New-project creation form. Loaded on demand when the user opens the form so
- * its markup and copy stay out of the eager shell critical path.
- */
+/** The shell shows the native dialog once its sidebar has been mounted. */
+export function renderNewProjectDialog(
+  opts: NewProjectFormOptions,
+): HTMLDialogElement {
+  const { t } = opts.i18n;
+  const cancel = () => {
+    if (!opts.creating) opts.onCancel();
+  };
+  return el(
+    "dialog",
+    {
+      cls: "prood-project-dialog",
+      attrs: {
+        "data-new-project-dialog": true,
+        "aria-labelledby": "prood-new-project-title",
+        "aria-busy": String(opts.creating),
+      },
+      on: {
+        cancel: (event) => {
+          event.preventDefault();
+          cancel();
+        },
+        // Workspace shortcuts must not fire while editing or tabbing.
+        keydown: (event) => event.stopPropagation(),
+      },
+    },
+    el(
+      "div",
+      { cls: "prood-dialog-head" },
+      el("h2", { id: "prood-new-project-title", text: t("action.newProject") }),
+      el("button", {
+        cls: "prood-icon-btn",
+        text: "×",
+        disabled: opts.creating,
+        attrs: {
+          "data-new-project-close": true,
+          "aria-label": t("action.close"),
+          title: t("action.close"),
+        },
+        on: { click: cancel },
+      }),
+    ),
+    renderNewProjectForm(opts),
+  );
+}
+
 export function renderNewProjectForm(
   opts: NewProjectFormOptions,
 ): HTMLFormElement {
   const { t } = opts.i18n;
   const isPendingDevRetry = opts.pendingDevRetry;
+  const editPrefix = isPendingDevRetry ||
+    (opts.enableDev && !!opts.error && !!opts.name.trim() && !normalizeDevPrefix(opts.prefix));
   const nameInput = el("input", {
     id: "prood-new-project-name",
     type: "text",
@@ -41,7 +90,7 @@ export function renderNewProjectForm(
     cls: "prood-input",
     placeholder: t("project.namePlaceholder"),
     val: opts.name,
-    attrs: { "data-new-project-name": true },
+    attrs: { "data-new-project-name": true, autofocus: !editPrefix },
     on: {
       input: () => opts.onNameChange(nameInput.value),
     },
@@ -77,7 +126,12 @@ export function renderNewProjectForm(
       val: opts.prefix,
       disabled: opts.creating || (!isPendingDevRetry && !opts.enableDev),
       required: isPendingDevRetry || opts.enableDev,
-      attrs: { minlength: 2, maxlength: 10, "data-new-project-prefix": true },
+      attrs: {
+        minlength: 2,
+        maxlength: 10,
+        "data-new-project-prefix": true,
+        autofocus: editPrefix,
+      },
       on: {
         input: () => opts.onPrefixChange(prefixInput.value),
       },
@@ -143,15 +197,24 @@ export function renderNewProjectForm(
     );
   }
 
+  let composing = false;
   return el(
     "form",
     {
       cls: "prood-sidebar-form",
       attrs: { "data-new-project-form": true },
       on: {
+        compositionstart: () => { composing = true; },
+        compositionend: () => { composing = false; },
+        keydown: (event) => {
+          const key = event as KeyboardEvent;
+          if (key.key === "Enter" && (composing || isImeComposing(key))) {
+            key.preventDefault();
+          }
+        },
         submit: (event) => {
           event.preventDefault();
-          opts.onSubmit();
+          if (!opts.creating && !composing) opts.onSubmit();
         },
       },
     },
@@ -162,23 +225,39 @@ export function renderNewProjectForm(
       visSelect,
     ),
     templateRow,
-    devToggleRow,
-    prefixRow,
+    devToggleRow
+      ? el(
+          "details",
+          {
+            attrs: {
+              "data-new-project-advanced": true,
+              open: opts.enableDev || isPendingDevRetry,
+            },
+          },
+          el("summary", { text: t("newProject.advanced") }),
+          devToggleRow,
+          prefixRow,
+        )
+      : null,
     alertBanner(opts.error),
     el(
       "div",
       { cls: "prood-actions" },
       el("button", {
+        cls: "prood-btn-secondary",
+        text: t("action.cancel"),
+        disabled: opts.creating,
+        attrs: { "data-new-project-cancel": true },
+        on: { click: opts.onCancel },
+      }),
+      el("button", {
         type: "submit",
         cls: "prood-btn-primary",
         disabled: opts.creating,
         attrs: { "data-new-project-submit": true },
-        text: t("project.createTitle"),
-      }),
-      el("button", {
-        cls: "prood-btn-secondary",
-        text: t("action.cancel"),
-        on: { click: opts.onCancel },
+        text: opts.creating
+          ? t("workspace.creating")
+          : t(isPendingDevRetry ? "newProject.retry" : "newProject.submit"),
       }),
     ),
   );

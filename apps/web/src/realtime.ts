@@ -231,6 +231,7 @@ export interface RealtimeControllerOptions {
 export interface SavedFocusState {
   timelineBar?: { project: string; index: number };
   listMenuTaskId?: string;
+  sidebarPopover?: string;
   selector: string;
   selectionStart: number | null;
   selectionEnd: number | null;
@@ -304,6 +305,8 @@ export function captureFocusState(root: HTMLElement): SavedFocusState | null {
 
   const saved: SavedFocusState = { selector, selectionStart, selectionEnd, selectionDirection };
   if (tag === "BUTTON") {
+    const popup = active.closest<HTMLElement>(".prood-sidebar [popover]");
+    if (popup?.id) saved.sidebarPopover = popup.id;
     const menu = active.closest<HTMLElement>("[data-list-context-menu]");
     if (menu?.dataset.listContextMenu) saved.listMenuTaskId = menu.dataset.listContextMenu;
   }
@@ -340,6 +343,15 @@ export function restoreFocusState(
     if (!trigger || trigger.closest("[hidden]")) return;
     trigger.click();
   }
+  // A view can finish loading while the user is navigating a sidebar popup.
+  if (state.sidebarPopover) {
+    const id = escapeAttrValue(state.sidebarPopover);
+    const trigger = root.querySelector<HTMLButtonElement>(`.prood-sidebar [popovertarget="${id}"]`);
+    if (trigger?.getAttribute("aria-expanded") === "false") {
+      trigger.focus({ preventScroll: true });
+      trigger.click();
+    }
+  }
   let target = root.querySelector<HTMLElement>(state.selector);
   if (!target && state.timelineBar) {
     const { project, index } = state.timelineBar;
@@ -354,7 +366,7 @@ export function restoreFocusState(
     return;
   }
   try {
-    target.focus({ preventScroll: true });
+    target.focus({ preventScroll: !state.sidebarPopover });
   } catch {
     target.focus();
   }

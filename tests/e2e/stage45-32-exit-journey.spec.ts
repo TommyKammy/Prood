@@ -42,6 +42,7 @@ import {
   inviteUser,
   issueMcpToken,
   startE2EServer,
+  toggleSidebarTheme,
   type CookieJar,
   type E2EServer,
 } from "./helpers.js";
@@ -323,9 +324,9 @@ test("Stage 4.5 Exit: Section List -> Board move -> Bulk edit -> Task Detail ove
   await expect(pane.locator("[data-task-pane-public-id]")).toHaveText(task1Id);
 
   // Dark theme sanity toggle (sidebar footer toggle remains unobstructed while right TaskPane is open)
-  await adminPage.locator("[data-theme-toggle]").last().click();
+  await toggleSidebarTheme(adminPage);
   await expect(adminPage.locator("html")).toHaveAttribute("data-theme", "dark");
-  await adminPage.locator("[data-theme-toggle]").last().click();
+  await toggleSidebarTheme(adminPage);
 
   // Keep pane open for MCP start_task SSE check!
   const { accessToken } = await issueMcpToken(server.baseURL, adminJar);

@@ -378,6 +378,7 @@ test("Stage 2 Initial Release Journey: Web create -> concurrent MCP start_task -
 
   // 3e. Audit Log Viewer: flush worker -> inspect real Audit Viewer UI for exact eventId parity!
   await server.flushWorker();
+  await adminPage.locator("[data-sidebar-account-toggle]").click();
   await adminPage.locator('[data-nav-view="audit"]').click();
   await adminPage.locator("[data-audit-viewer]").waitFor();
   const auditRow = adminPage.locator(

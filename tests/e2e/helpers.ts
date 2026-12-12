@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { Page } from "@playwright/test";
 import {
   createAttachmentUseCases,
   createRealtimeHub,
@@ -59,6 +60,11 @@ export const ADMIN_PASSWORD = "e2e-admin-password-123";
 export const MEMBER_EMAIL = "e2e-member@example.com";
 export const VIEWER_EMAIL = "e2e-viewer@example.com";
 export const USER_PASSWORD = "e2e-member-password-123";
+
+export async function toggleSidebarTheme(page: Page): Promise<void> {
+  await page.locator("[data-sidebar-account-toggle]").click();
+  await page.locator("[data-sidebar-account-menu] [data-theme-toggle]").click();
+}
 
 export function targetDriver(): DbDriverKind {
   const driver = process.env.PROOD_TEST_DB;

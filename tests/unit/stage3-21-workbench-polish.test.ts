@@ -468,7 +468,11 @@ describe("renderProjectSidebar", () => {
 
   it("renders a collapsed state without a resize handle and a false aria-expanded", () => {
     installDom();
-    const { aside } = renderSidebar({ sidebarCollapsed: true });
+    const { aside } = renderSidebar({
+      sidebarCollapsed: true,
+      unreadInboxCount: 124,
+      onSelectView: vi.fn(),
+    });
     expect(
       aside.querySelector("[data-sidebar-toggle]")?.getAttribute(
         "aria-expanded",
@@ -476,6 +480,42 @@ describe("renderProjectSidebar", () => {
     ).toBe("false");
     expect(aside.querySelector("[data-sidebar-resize-handle]")).toBeNull();
     expect(aside.getAttribute("data-sidebar-collapsed")).toBe("true");
+    const inbox = aside.querySelector('[data-nav-view="inbox"]')!;
+    expect(inbox.querySelector("[data-sidebar-inbox-count]")?.textContent).toBe("99+");
+    expect(inbox.getAttribute("aria-label")).toContain("124");
+  });
+
+  it("uses a fallback icon and reserves supplementary labels for private projects", () => {
+    installDom();
+    const { aside } = renderSidebar();
+    const row = aside.querySelector("[data-project-id]")!;
+    expect(row.textContent).toBe("Core");
+    expect(row.querySelector("svg")).not.toBeNull();
+    const named = renderSidebar({ projects: [project({ icon: "rocket", color: "blue" })] });
+    const mark = named.aside.querySelector("[data-project-icon]")!;
+    expect(mark.querySelector("svg")).not.toBeNull();
+    expect(mark.querySelector('[data-project-color="blue"]')).not.toBeNull();
+    const custom = renderSidebar({ projects: [project({ icon: "internal-infrastructure" })] });
+    expect(custom.aside.querySelector("[data-project-icon]")?.textContent).toBe("I");
+    const restricted = renderSidebar({ projects: [project({ visibility: "private" })] });
+    expect(restricted.aside.querySelector('[data-project-id] [role="img"]')?.getAttribute("aria-label"))
+      .toBe(restricted.i18n.t("project.visibility.private"));
+  });
+
+  it.each([false, true])("keeps creation and admin actions unavailable to viewers (collapsed=%s)", (sidebarCollapsed) => {
+    installDom();
+    const { aside } = renderSidebar({
+      sidebarCollapsed,
+      role: "viewer",
+      onOpenInvite: vi.fn(),
+      onSelectView: vi.fn(),
+      newProjectOpen: true,
+    });
+    expect(aside.querySelector("[data-toggle-new-project]")).toBeNull();
+    expect(aside.querySelector("[data-new-project-form]")).toBeNull();
+    expect(aside.querySelector("[data-open-invite-modal]")).toBeNull();
+    expect(aside.querySelector("[data-sidebar-favorites]")).toBeNull();
+    expect(aside.querySelector("[data-sidebar-task-favorites]")).toBeNull();
   });
 
   it("clamps persisted widths into the 180..420 range", () => {

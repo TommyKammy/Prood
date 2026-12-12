@@ -15,6 +15,7 @@ import {
   createTask,
   createWorkspace,
   startE2EServer,
+  toggleSidebarTheme,
   type CookieJar,
   type E2EServer,
 } from "./helpers.js";
@@ -125,12 +126,13 @@ test("PR 30 & PR 31 real-browser interactions: sidebar collapse/prefs, modals, C
     adminPage.locator('aside[data-sidebar-collapsed="false"]'),
   ).toBeVisible();
 
-  await adminPage.locator("[data-theme-toggle]").first().click();
+  await toggleSidebarTheme(adminPage);
   await expect(adminPage.locator("html")).toHaveAttribute("data-theme", "dark");
-  await adminPage.locator("[data-theme-toggle]").first().click();
+  await toggleSidebarTheme(adminPage);
   await expect(adminPage.locator("html")).toHaveAttribute("data-theme", "light");
 
   // Invite modal open & Escape close
+  await adminPage.locator("[data-sidebar-account-toggle]").click();
   await adminPage.locator("[data-open-invite-modal]").click();
   await expect(adminPage.locator("[data-invite-dialog]")).toBeVisible();
   await adminPage.keyboard.press("Escape");
@@ -1135,7 +1137,7 @@ test("List keeps one workspace frame and aligned headings across themes and widt
 
     for (const theme of ["light", "dark"]) {
       if (await page.locator("html").getAttribute("data-theme") !== theme) {
-        await page.locator("[data-theme-toggle]").click();
+        await toggleSidebarTheme(page);
       }
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       const surface = await frame.evaluate(el => getComputedStyle(el).backgroundColor);

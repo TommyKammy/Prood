@@ -90,12 +90,11 @@ describe("Stage 5A PR 34 domain validators and Web UI", () => {
     expect(isUserFavoriteTargetType("note")).toBe(false);
   });
 
-  it("renders sidebar favorites, recents, project color dot, and archived restore toggle", () => {
+  it("separates project and task favorites from the archive and omits recents", () => {
     const i18n = setupI18n("en");
     const onToggleFavorite = vi.fn();
     const onRestore = vi.fn();
     const onOpenFav = vi.fn();
-    const onOpenRec = vi.fn();
 
     const sidebar = renderProjectSidebar({
       i18n,
@@ -140,8 +139,6 @@ describe("Stage 5A PR 34 domain validators and Web UI", () => {
           position: 0,
           createdAt: "2026-12-01T00:00:00.000Z",
         },
-      ],
-      recents: [
         {
           targetType: "task",
           targetId: TSK_1,
@@ -151,7 +148,8 @@ describe("Stage 5A PR 34 domain validators and Web UI", () => {
           icon: "rocket",
           projectStatus: "on_track",
           issueKey: "PRD-7",
-          lastOpenedAt: "2026-12-02T00:00:00.000Z",
+          position: 1,
+          createdAt: "2026-12-02T00:00:00.000Z",
         },
       ],
       archivedProjects: [
@@ -164,7 +162,6 @@ describe("Stage 5A PR 34 domain validators and Web UI", () => {
       showArchivedProjects: true,
       onToggleFavorite,
       onOpenFavorite: onOpenFav,
-      onOpenRecent: onOpenRec,
       onToggleArchivedProjects: () => {},
       onRestoreArchivedProject: onRestore,
     });
@@ -172,9 +169,14 @@ describe("Stage 5A PR 34 domain validators and Web UI", () => {
     expect(
       sidebar.querySelector('[data-sidebar-favorites] [data-favorite-item]')?.textContent,
     ).toContain("Roadmap Alpha");
-    expect(
-      sidebar.querySelector('[data-sidebar-recents] [data-recent-item]')?.textContent,
-    ).toContain("PRD-7 Launch checklist");
+    expect(sidebar.querySelector("[data-sidebar-recents]")).toBeNull();
+    expect(sidebar.querySelectorAll("[data-sidebar-favorites] [data-favorite-item]")).toHaveLength(1);
+    const task = sidebar.querySelector<HTMLButtonElement>(
+      `[data-sidebar-task-favorites] [data-favorite-item="${TSK_1}"]`,
+    )!;
+    expect(task.textContent).toContain("PRD-7 Launch checklist");
+    task.click();
+    expect(onOpenFav).toHaveBeenCalledWith(expect.objectContaining({ targetId: TSK_1 }));
     expect(
       sidebar.querySelector(`[data-project-id="${PRJ_2}"] [data-project-color="rose"]`),
     ).not.toBeNull();

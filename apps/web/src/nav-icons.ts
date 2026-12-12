@@ -15,6 +15,10 @@ export type NavIconName =
   | "invite"
   | "signout"
   | "search"
+  | "rocket"
+  | "star"
+  | "projects"
+  | "lock"
   | "plus"
   | "list"
   | "board"
@@ -75,6 +79,13 @@ const ICON_PATHS: Record<NavIconName, readonly string[]> = {
     "M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9z",
     "M10.5 10.5 13.5 13.5",
   ],
+  rocket: [
+    "M5 8c2-4 5.4-6 9-6 0 3.6-2 7-6 9L5 8Z",
+    "M6 6H3L1.8 9.5 5 8M10 10v3l-3.5 1.2L8 11M4.5 11.5 2.7 13.3M10.5 5.5h.1",
+  ],
+  star: ["M8 1.65 10 5.7l4.45.65-3.22 3.14.76 4.43L8 11.83l-3.99 2.09.76-4.43-3.22-3.14L6 5.7z"],
+  projects: ["M2.5 2.5h4.1v4.1H2.5zM9.4 2.5h4.1v4.1H9.4zM2.5 9.4h4.1v4.1H2.5zM9.4 9.4h4.1v4.1H9.4z"],
+  lock: ["M4 7h8v6.5H4z", "M5.5 7V5a2.5 2.5 0 0 1 5 0v2"],
   plus: ["M8 3.2v9.6", "M3.2 8h9.6"],
   list: ["M3 4h10", "M3 8h10", "M3 12h10"],
   board: ["M2.8 3h2.8v10H2.8z", "M6.6 3h2.8v6.5H6.6z", "M10.4 3h2.8v8.5h-2.8z"],

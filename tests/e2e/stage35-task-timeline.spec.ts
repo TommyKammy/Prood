@@ -13,6 +13,7 @@ import {
   createTask,
   inviteUser,
   startE2EServer,
+  toggleSidebarTheme,
   type E2EServer,
 } from "./helpers.js";
 
@@ -339,7 +340,7 @@ test("Stage 3.5 — TaskPane <timeline-kit>: strict CSP, permissions, edit/delet
     expect(contrastRatio(lightAction!.fg!, lightAction!.bg!)).toBeGreaterThanOrEqual(4.5);
 
     // Toggle to Dark mode (use sidebar toggle so the right-docked TaskPane does not cover it) and verify <timeline-kit> theme attribute + contrast >= 4.5:1.
-    await pageA.locator("[data-theme-toggle]").last().click();
+    await toggleSidebarTheme(pageA);
     await expect(timelineA).toHaveAttribute("theme", "dark");
     const darkSubmit = await measureButtonContrast(pageA, "[part~='submit-button']");
     const darkAction = await measureButtonContrast(pageA, "[part~='entry-action']");
