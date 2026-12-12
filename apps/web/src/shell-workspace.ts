@@ -265,6 +265,7 @@ export class ShellWorkspaceRuntime {
     visibility: "workspace",
     projectStatus: "",
   };
+  private settingsCategory = "general";
   private projEditDirty = false;
   private cloneIncludeTasks = false;
   private deleteProjectConfirmArmed = false;
@@ -1021,6 +1022,7 @@ export class ShellWorkspaceRuntime {
       }
 
       const content = el("div", { cls: "prood-content-pane" });
+      if (this.activeView !== "settings") this.settingsCategory = "general";
       if (this.activeView !== "automation" || !activeProject) {
         this.disposeAutomationFn?.();
       }
@@ -1085,6 +1087,20 @@ export class ShellWorkspaceRuntime {
         } else {
           content.appendChild(
             this.renderSettingsFn({
+              category: this.settingsCategory,
+              onCategoryChange: (category) => {
+                this.settingsCategory = category;
+                if (this.deleteProjectConfirmArmed) {
+                  this.deleteProjectConfirmArmed = false;
+                  this.render();
+                }
+              },
+              onDiscardProjectGeneral: () => {
+                this.projEditDirty = false;
+                this.projectSettingsError = "";
+                this.projectSettingsNotice = "";
+                this.render();
+              },
               userId: user.id,
               workspaceRole: activeMembership?.role ?? null,
               workspaceId: this.activeWorkspaceId ?? undefined,
@@ -3002,6 +3018,7 @@ export class ShellWorkspaceRuntime {
     this.clearPendingLayoutSaveState();
     this.resetViewSingletons();
     this.resetNewProjectDraft();
+    this.settingsCategory = "general";
     this.resetDevSettingsDrafts();
     this.taskTitleDraft = "";
     this.taskKindDraft = "task";

@@ -466,7 +466,7 @@ class ProfileOooSection {
 
     const bioInput = el("textarea", {
       id: "prood-profile-bio",
-      cls: "prood-textarea",
+      cls: "prood-input",
       disabled: busy,
       attrs: {
         rows: 2,

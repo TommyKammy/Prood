@@ -84,6 +84,7 @@ test.describe("Stage 5B PR 41 Profile, Out-of-Office & H2-P1 Delegation (Real Br
 
   test("edits profile, enables Out-of-Office with H2-P1 delegate, persists across reload, and clears delegation on disable", async () => {
     await adminPage.locator('[data-nav-view="settings"]').click();
+    await adminPage.locator('[data-settings-category="profile"]').click();
     await adminPage.locator("[data-profile-ooo-section]").waitFor();
 
     // 1. Update My Profile & persist across reload
@@ -100,6 +101,7 @@ test.describe("Stage 5B PR 41 Profile, Out-of-Office & H2-P1 Delegation (Real Br
 
     await adminPage.reload();
     await adminPage.locator('[data-nav-view="settings"]').click();
+    await adminPage.locator('[data-settings-category="profile"]').click();
     await expect(adminPage.locator("[data-profile-display-name]")).toHaveValue(
       "Admin Lead",
     );
@@ -124,23 +126,28 @@ test.describe("Stage 5B PR 41 Profile, Out-of-Office & H2-P1 Delegation (Real Br
     await expect(
       adminPage.locator('[data-ooo-status-badge="active"]'),
     ).toBeVisible();
+    await adminPage.locator('[data-settings-category="approvals"]').click();
     await expect(
       adminPage.locator('[data-approval-delegations-section] [data-delegations-granted]'),
     ).toContainText("Active");
+    await adminPage.locator('[data-settings-category="admin"]').click();
     await expect(
       adminPage.locator("[data-ws-member-ooo]"),
     ).toBeVisible();
 
     // 3. Disable Out-of-Office and verify linked H2-P1 delegation revokes & OOO badge clears
+    await adminPage.locator('[data-settings-category="profile"]').click();
     await adminPage.locator("[data-ooo-enabled]").uncheck();
     await adminPage.locator("[data-ooo-save]").click();
 
     await expect(
       adminPage.locator('[data-ooo-status-badge="off"]'),
     ).toBeVisible();
+    await adminPage.locator('[data-settings-category="approvals"]').click();
     await expect(
       adminPage.locator('[data-approval-delegations-section] [data-delegations-granted]'),
     ).toContainText("Revoked");
+    await adminPage.locator('[data-settings-category="admin"]').click();
     await expect(adminPage.locator("[data-ws-member-ooo]")).toHaveCount(0);
   });
 });

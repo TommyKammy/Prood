@@ -109,12 +109,195 @@
   gap: 0.85rem;
 }
 
+/* Settings share the workspace frame. Only the active category is visible. */
 .prood-settings-stack {
+  container: settings / inline-size;
+  max-width: 82rem;
+  margin-inline: auto;
+}
+
+.prood-settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1rem;
+  padding-bottom: 1.1rem;
+  border-bottom: 1px solid var(--prood-border);
+}
+
+.prood-settings-stack :is(h1, h2) + .prood-count {
+  margin-top: .4rem;
+  line-height: 1.6;
+  color: var(--prood-fg-secondary);
+}
+
+.prood-settings-actions:not([hidden]) { display: flex; flex-wrap: wrap; gap: .5rem; }
+.prood-settings-actions button { border-radius: 2rem; padding-inline: .95rem; min-height: 2.125rem; }
+.prood-settings-actions:empty { display: none; }
+
+.prood-settings-layout {
+  display: grid;
+  grid-template-columns: 12.5rem minmax(0, 1fr);
+}
+
+.prood-settings-picker { display: none; }
+
+.prood-settings-nav {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
-  max-width: 860px;
-  margin-inline: auto;
+  gap: .25rem;
+  padding: 1.1rem 1rem 1rem 0;
+  align-self: start;
+  position: sticky;
+  top: 0;
+}
+
+.prood-settings-nav button {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  padding: .6rem .7rem;
+  background: transparent;
+  border: 0;
+  border-radius: var(--prood-radius-md);
+  color: var(--prood-fg-secondary);
+  font: inherit;
+  font-size: .8125rem;
+  text-align: start;
+  cursor: pointer;
+}
+
+.prood-settings-nav button:hover { background: var(--prood-surface-hover); }
+.prood-settings-nav button[aria-current] {
+  color: var(--prood-fg);
+  background: var(--prood-surface-hover);
+  font-weight: 600;
+}
+
+.prood-settings-nav [data-settings-category="actions"] {
+  color: var(--prood-danger);
+  position: relative;
+  margin-top: 1.25rem;
+}
+
+.prood-settings-nav [data-settings-category="actions"]::before {
+  content: "";
+  position: absolute;
+  inset: -.75rem 0 auto;
+  border-top: 1px solid var(--prood-border);
+}
+
+.prood-settings-body {
+  padding-inline-start: 1.5rem;
+  border-inline-start: 1px solid var(--prood-border);
+  min-width: 0;
+  min-height: calc(100dvh - 9rem);
+  overflow-wrap: anywhere;
+}
+
+.prood-settings-page > :is(.prood-panel, .prood-card),
+.prood-settings-page .prood-admin-block {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 1.35rem 0;
+}
+
+.prood-settings-page > .prood-card { display: grid; gap: .85rem; }
+.prood-settings-page > .prood-panel + .prood-panel,
+.prood-settings-page .prood-admin-block + .prood-admin-block,
+.prood-settings-general > :not(:first-child),
+.prood-settings-row + .prood-settings-row {
+  border-top: 1px solid var(--prood-border);
+}
+
+.prood-settings-row {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 7fr);
+  gap: 2rem;
+  padding-block: 1.55rem;
+}
+
+.prood-settings-general > p { padding-block: 1.5rem; }
+.prood-settings-fields { display: grid; gap: 1rem; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.prood-settings-page :is(.prood-input, .prood-select) {
+  min-height: 2.15rem;
+  min-width: 0;
+  border-radius: var(--prood-radius-md);
+  font-family: inherit;
+}
+
+.prood-settings-page textarea.prood-input { min-height: 4.75rem; resize: vertical; }
+.prood-settings-page .prood-settings-form { max-width: 42rem; }
+.prood-settings-page .prood-settings-form > button { align-self: start; }
+.prood-settings-page .prood-admin-panel .prood-admin-stack { gap: 0; }
+.prood-settings-page .prood-admin-stack > :is([data-delegations-granted], [data-delegations-received]) {
+  border-top: 1px solid var(--prood-border);
+  padding-block-start: 1rem;
+  overflow-x: auto;
+}
+.prood-settings-page .prood-profile-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+}
+.prood-settings-page :is(.prood-section-title, .prood-subheading) {
+  margin: 0;
+  font-size: .9375rem;
+  font-weight: 600;
+}
+.prood-settings-page [data-settings-templates] > .prood-subheading {
+  border-top: 1px solid var(--prood-border);
+  padding-top: 1.25rem;
+  font-size: .875rem;
+}
+.prood-settings-page .prood-template-form-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
+.prood-settings-page .prood-template-form-grid button { justify-self: start; }
+.prood-settings-page .prood-muted {
+  margin: 0;
+  font-size: .8125rem;
+  color: var(--prood-fg-secondary);
+}
+.prood-settings-page .prood-row {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  flex-wrap: wrap;
+}
+.prood-settings-page .prood-row-between { justify-content: space-between; }
+.prood-settings-page :is(.prood-stack, .prood-field) { min-width: 0; }
+.prood-settings-page .prood-panel > div:empty { display: none; }
+.prood-settings-page .prood-admin-block { min-width: 0; overflow-x: auto; }
+.prood-settings-page .prood-admin-row {
+  background: transparent;
+  border: 0;
+  padding-inline: 0;
+}
+.prood-settings-page .prood-project-lifecycle-bar { margin: 0; }
+.prood-settings-palette { border: 0; padding: 0; margin: 0; min-width: 0; }
+.prood-settings-palette legend { padding: 0; margin-bottom: .6rem; }
+.prood-settings-palette .prood-project-color-dot {
+  appearance: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin: .15rem;
+  cursor: pointer;
+}
+.prood-settings-palette [data-project-color=""] {
+  border: 1px solid var(--prood-border-hover);
+  background: linear-gradient(135deg, transparent 46%, var(--prood-muted) 47% 53%, transparent 54%);
+}
+.prood-settings-palette input:checked { outline: 2px solid var(--prood-fg); outline-offset: 2px; }
+.prood-settings-palette input:focus-visible { box-shadow: 0 0 0 6px var(--prood-border-hover); }
+.prood-settings-palette input:disabled { cursor: default; opacity: .65; }
+
+@container settings (max-width: 53rem) {
+  .prood-settings-row { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+}
+@container settings (max-width: 44rem) {
+  .prood-settings-layout { display: block; }
+  .prood-settings-nav { display: none; }
+  .prood-settings-picker { display: block; margin-top: 1rem; }
+  .prood-settings-body { padding: 0; border: 0; min-height: 0; }
 }
 
 .prood-settings-form {

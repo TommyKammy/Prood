@@ -26,10 +26,14 @@ import { renderApprovalDelegationsSection } from "./approval-delegations-section
 import { renderCustomFieldsSettingsSection } from "./custom-fields-settings-section.js";
 import { alertBanner, el, fieldGroup } from "./dom.js";
 import type { I18nInstance } from "./i18n/messages.js";
+import { createNavIcon, type NavIconName } from "./nav-icons.js";
 import { renderProfileOooSection } from "./profile-ooo-section.js";
 import { canWriteProject } from "./project-permissions.js";
 
 export interface SettingsPanelOptions {
+  category?: string;
+  onCategoryChange?: (category: string) => void;
+  onDiscardProjectGeneral?: () => void;
   userId?: UserId;
   workspaceRole: WorkspaceRole | null;
   workspaceId?: WorkspaceId;
@@ -103,6 +107,20 @@ export interface SettingsPanelOptions {
   onSelectLocale?: (locale: "en" | "ja") => void;
 }
 
+function settingsRow(title: string, description: string, ...fields: HTMLElement[]) {
+  return el(
+    "section",
+    { cls: "prood-settings-row" },
+    el(
+      "div",
+      {},
+      el("h2", { cls: "prood-view-subtitle", text: title }),
+      el("p", { cls: "prood-count", text: description }),
+    ),
+    el("div", { cls: "prood-settings-fields" }, ...fields),
+  );
+}
+
 export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
   const { t } = opts.i18n;
   const isWsAdmin = opts.workspaceRole === "admin";
@@ -134,6 +152,54 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
     onRefreshSession: opts.onRefreshSession,
   });
 
+  const currentLocale = opts.i18n.getLocale();
+  const isJa = currentLocale.toLowerCase().startsWith("ja");
+  const languageSection = opts.onSelectLocale
+    ? settingsRow(
+        t("settings.languageTitle"),
+        t("settings.languageHelp"),
+        el(
+          "div",
+          {
+            cls: "prood-settings-locale-group",
+            attrs: {
+              role: "group",
+              "aria-label": t("settings.languageTitle"),
+            },
+          },
+          ...([
+            ["en", t("settings.languageEn")],
+            ["ja", t("settings.languageJa")],
+          ] as const).map(([code, label]) => {
+            const isActive = code === "ja" ? isJa : !isJa;
+            return el("button", {
+              type: "button",
+              cls: isActive
+                ? "prood-settings-locale-btn is-active"
+                : "prood-settings-locale-btn",
+              attrs: {
+                "data-locale-option": code,
+                "aria-pressed": String(isActive),
+                ...(!isActive
+                  ? {
+                      "data-locale-toggle": true,
+                      "data-locale-state": currentLocale,
+                      "aria-label": t(
+                        code === "ja"
+                          ? "locale.switchToJapanese"
+                          : "locale.switchToEnglish",
+                      ),
+                    }
+                  : {}),
+              },
+              text: label,
+              on: { click: () => opts.onSelectLocale?.(code) },
+            });
+          }),
+        ),
+      )
+    : null;
+
   const wsToggle = el("input", {
     type: "checkbox",
     checked:
@@ -150,7 +216,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
   const wsSection = el(
     "section",
     { cls: "prood-panel" },
-    el("h1", { cls: "prood-view-title", text: t("settings.workspaceTitle") }),
+    el("h2", { cls: "prood-view-subtitle", text: t("settings.workspaceTitle") }),
     el(
       "form",
       {
@@ -185,7 +251,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
           text: t("settings.adminOnlyNotice"),
         })
       : null,
-    alertBanner(opts.workspaceError, opts.workspaceNotice),
+    alertBanner("", opts.workspaceNotice),
   );
 
   const canWriteWsTemplates =
@@ -442,39 +508,121 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
     el("h2", { cls: "prood-view-subtitle", text: t("settings.projectTitle") }),
   );
 
-  if (!opts.project || !opts.devSettings) {
-    if (opts.project && opts.projectError) {
-      projSection.appendChild(alertBanner(opts.projectError)!);
-    } else {
-      projSection.appendChild(
-        el("p", {
-          cls: "prood-count",
-          text: opts.project ? t("auth.loading") : t("settings.projectSelectPrompt"),
-        }),
-      );
+  const general = el("div", { cls: "prood-settings-general" });
+  const actions = el("div", { cls: "prood-settings-actions" });
+  let lifecycle: HTMLElement | null = null;
+
+  function layout(customFields?: HTMLElement) {
+    if (languageSection) general.appendChild(languageSection);
+    const nav = el("nav", {
+      cls: "prood-settings-nav",
+      attrs: { "aria-label": t("nav.settings") },
+    });
+    const picker = el("select", {
+      cls: "prood-select prood-settings-picker",
+      attrs: { "aria-label": t("settings.category") },
+      on: { change: () => navigate(picker.value) },
+    });
+    const body = el("div", { cls: "prood-settings-body" });
+    const pages = new Map<string, { button: HTMLButtonElement; panel: HTMLElement }>();
+
+    // Keep forms mounted across category changes so switching never submits or drops a draft.
+    function select(id: string) {
+      for (const [key, { button, panel }] of pages) {
+        panel.hidden = key !== id;
+        if (key === id) button.setAttribute("aria-current", "page");
+        else button.removeAttribute("aria-current");
+      }
+      actions.hidden = id !== "general";
+      picker.value = id;
     }
+
+    function navigate(id: string) {
+      // A long admin page may have scrolled the next category's heading out of view.
+      const root = body.closest(".prood-settings-stack");
+      if (root && root.getBoundingClientRect().top < 0) root.scrollIntoView();
+      select(id);
+      opts.onCategoryChange?.(id);
+    }
+
+    function page(id: string, title: string, icon: NavIconName, ...sections: HTMLElement[]) {
+      const panel = el(
+        "section",
+        { id: "settings-" + id, cls: "prood-settings-page", attrs: { "aria-label": title } },
+        ...sections,
+      );
+      const button = el(
+        "button",
+        {
+          attrs: { "data-settings-category": id, "aria-controls": panel.id },
+          on: {
+            click: () => {
+              if (button.hasAttribute("aria-current")) return;
+              navigate(id);
+            },
+          },
+        },
+        createNavIcon(icon),
+        el("span", { text: title }),
+      );
+      pages.set(id, { button, panel });
+      nav.appendChild(button);
+      picker.appendChild(el("option", { val: id, text: title }));
+      body.appendChild(panel);
+    }
+
+    page("general", t("settings.general"), "settings", general);
+    page("profile", t("settings.profileNav"), "calendar", profileOooSection);
+    if (delegationsSection) page("approvals", t("settings.approvalsNav"), "audit", delegationsSection);
+    if (customFields) page("fields", t("settings.customFieldsTitle"), "list", customFields);
+    page("templates", t("settings.templatesTitle"), "notes", templatesSection);
+    page("development", t("settings.development"), "dev-flow", wsSection, projSection);
+    if (adminSection) page("admin", t("settings.management"), "invite", adminSection);
+    if (lifecycle) page("actions", t("settings.actions"), "portfolios", lifecycle);
+    select(opts.category && pages.has(opts.category) ? opts.category : "general");
+
     return el(
       "section",
       { cls: "prood-settings-stack", attrs: { "aria-label": t("nav.settings") } },
-      wsSection,
-      profileOooSection,
-      delegationsSection,
-      projSection,
-      templatesSection,
-      adminSection,
+      el(
+        "header",
+        { cls: "prood-settings-header" },
+        el(
+          "div",
+          {},
+          el("h1", { cls: "prood-view-title", text: t("nav.settings") }),
+          el("p", { cls: "prood-count", text: t("settings.subtitle") }),
+        ),
+        actions,
+      ),
+      alertBanner(opts.workspaceError),
+      alertBanner(opts.projectError, opts.projectNotice),
+      el("div", { cls: "prood-settings-layout" }, nav, picker, body),
     );
+  }
+
+  if (!opts.project || !opts.devSettings) {
+    if (!opts.project || !opts.projectError) {
+      const message = opts.project ? t("auth.loading") : t("project.selectPrompt");
+      general.appendChild(el("p", { cls: "prood-count", text: message }));
+      projSection.appendChild(el("p", {
+        cls: "prood-count",
+        text: opts.project ? message : t("settings.projectSelectPrompt"),
+      }));
+    }
+    return layout();
   }
 
   const devInfo = opts.devSettings;
   const canManage =
     devInfo.canManage ??
     (opts.workspaceRole === "admin" || opts.project.myRole === "admin");
-  const canClone =
+  const canOfferClone =
     opts.workspaceRole !== null &&
     opts.workspaceRole !== "viewer" &&
-    !opts.savingProject &&
     opts.project.archivedAt == null &&
     opts.project.deletedAt == null;
+  const canClone = canOfferClone && !opts.savingProject;
   const editable = devInfo.allowed && canManage && !opts.savingProject;
   const generalEditable =
     canManage &&
@@ -524,32 +672,32 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
           }),
       },
     });
-    const colorSelect = el(
-      "select",
-      {
-        id: "prood-proj-edit-color",
-        cls: "prood-select",
-        disabled: !generalEditable,
-        attrs: { "data-proj-edit-color": true },
-      },
-      el("option", {
-        val: "",
-        text: t("project.color.none"),
-        selected: draft.color === "",
-      }),
-      ...PROJECT_COLORS.map((color) =>
-        el("option", {
-          val: color,
-          text: t(`project.color.${color}`),
-          selected: draft.color === color,
+    const palette = el(
+      "fieldset",
+      { cls: "prood-settings-palette" },
+      el("legend", { cls: "prood-label", text: t("settings.projectColorLabel") }),
+      el(
+        "div",
+        { cls: "prood-avatar-swatch-list" },
+        ...(["", ...PROJECT_COLORS] as const).map((color) => {
+          const label = t(color ? `project.color.${color}` : "project.color.none");
+          return el("input", {
+            type: "radio",
+            cls: "prood-project-color-dot",
+            val: color,
+            checked: draft.color === color,
+            disabled: !generalEditable,
+            attrs: {
+              name: "project-color",
+              "data-proj-edit-color": color,
+              "data-project-color": color,
+              "aria-label": label,
+              title: label,
+            },
+            on: { change: () => opts.onProjectGeneralDraftChange?.({ color }) },
+          });
         }),
       ),
-    );
-    colorSelect.value = draft.color;
-    colorSelect.addEventListener("change", () =>
-      opts.onProjectGeneralDraftChange?.({
-        color: colorSelect.value as ProjectColor | "",
-      }),
     );
 
     const iconInput = el("input", {
@@ -713,15 +861,11 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
         : null,
     );
 
-    projSection.append(
-      el("h3", {
-        cls: "prood-section-heading",
-        text: t("settings.projectGeneralTitle"),
-      }),
+    general.appendChild(
       el(
         "form",
         {
-          cls: "prood-settings-form",
+          id: "prood-project-general",
           attrs: { "data-project-general-form": true },
           on: {
             submit: (e) => {
@@ -730,48 +874,54 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
             },
           },
         },
-        fieldGroup(
-          "prood-proj-edit-name",
-          t("settings.projectNameLabel"),
-          nameInput,
+        settingsRow(
+          t("settings.projectGeneralTitle"),
+          t("settings.detailsHelp"),
+          fieldGroup("prood-proj-edit-name", t("settings.projectNameLabel"), nameInput),
+          fieldGroup("prood-proj-edit-description", t("settings.projectDescriptionLabel"), descInput),
         ),
-        fieldGroup(
-          "prood-proj-edit-description",
-          t("settings.projectDescriptionLabel"),
-          descInput,
+        settingsRow(
+          t("settings.access"),
+          t("settings.accessHelp"),
+          el(
+            "div",
+            { cls: "prood-profile-grid" },
+            fieldGroup("prood-proj-edit-visibility", t("settings.projectVisibilityLabel"), visibilitySelect),
+            fieldGroup("prood-proj-edit-status", t("settings.projectHealthStatusLabel"), statusSelect),
+          ),
         ),
-        fieldGroup(
-          "prood-proj-edit-color",
-          t("settings.projectColorLabel"),
-          colorSelect,
+        settingsRow(
+          t("settings.appearance"),
+          t("settings.appearanceHelp"),
+          palette,
+          fieldGroup("prood-proj-edit-icon", t("settings.projectIconLabel"), iconInput),
         ),
-        fieldGroup(
-          "prood-proj-edit-icon",
-          t("settings.projectIconLabel"),
-          iconInput,
-        ),
-        fieldGroup(
-          "prood-proj-edit-visibility",
-          t("settings.projectVisibilityLabel"),
-          visibilitySelect,
-        ),
-        fieldGroup(
-          "prood-proj-edit-status",
-          t("settings.projectHealthStatusLabel"),
-          statusSelect,
-        ),
-        el("button", {
-          type: "submit",
-          cls: "prood-btn-primary",
-          disabled: !generalEditable,
-          attrs: { "data-proj-edit-save": true },
-          text: opts.savingProject
-            ? t("settings.saving")
-            : t("settings.projectGeneralSave"),
-        }),
       ),
-      lifecycleBar,
     );
+    if (opts.onDiscardProjectGeneral && canManage) {
+      actions.appendChild(el("button", {
+        cls: "prood-btn-secondary",
+        disabled: !generalEditable,
+        attrs: { "data-proj-edit-discard": true },
+        text: t("settings.discard"),
+        on: { click: opts.onDiscardProjectGeneral },
+      }));
+    }
+    actions.appendChild(el("button", {
+      type: "submit",
+      cls: "prood-btn-primary",
+      disabled: !generalEditable,
+      attrs: { form: "prood-project-general", "data-proj-edit-save": true },
+      text: opts.savingProject ? t("settings.saving") : t("settings.projectGeneralSave"),
+    }));
+    if (canManage || (opts.onCloneProject && canOfferClone)) {
+      lifecycle = settingsRow(
+        t("settings.actions"),
+        t("settings.actionHelp"),
+        el("strong", { text: opts.project.name }),
+        lifecycleBar,
+      );
+    }
   }
 
   if (!devInfo.allowed) {
@@ -909,8 +1059,7 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
       }),
     ),
   );
-  const projBanner = alertBanner(opts.projectError, opts.projectNotice);
-  if (projBanner) projSection.appendChild(projBanner);
+
 
   const customFieldsSection = renderCustomFieldsSettingsSection({
     project: opts.project,
@@ -923,69 +1072,5 @@ export function renderSettingsPanel(opts: SettingsPanelOptions): HTMLElement {
     onChanged: opts.onCustomFieldsChanged,
   });
 
-  const currentLocale = opts.i18n.getLocale();
-  const isJa = currentLocale.toLowerCase().startsWith("ja");
-  const languageSection = opts.onSelectLocale
-    ? el(
-        "section",
-        {
-          cls: "prood-panel",
-          attrs: { "data-settings-language": true },
-        },
-        el("h2", { cls: "prood-view-subtitle", text: t("settings.languageTitle") }),
-        el("p", { cls: "prood-count", text: t("settings.languageHelp") }),
-        el(
-          "div",
-          {
-            cls: "prood-settings-locale-group",
-            attrs: {
-              role: "group",
-              "aria-label": t("settings.languageTitle"),
-            },
-          },
-          ...([
-            ["en", t("settings.languageEn")],
-            ["ja", t("settings.languageJa")],
-          ] as const).map(([code, label]) => {
-            const isActive = code === "ja" ? isJa : !isJa;
-            return el("button", {
-              type: "button",
-              cls: isActive
-                ? "prood-settings-locale-btn is-active"
-                : "prood-settings-locale-btn",
-              attrs: {
-                "data-locale-option": code,
-                "aria-pressed": String(isActive),
-                ...(!isActive
-                  ? {
-                      "data-locale-toggle": true,
-                      "data-locale-state": currentLocale,
-                      "aria-label": t(
-                        code === "ja"
-                          ? "locale.switchToJapanese"
-                          : "locale.switchToEnglish",
-                      ),
-                    }
-                  : {}),
-              },
-              text: label,
-              on: { click: () => opts.onSelectLocale?.(code) },
-            });
-          }),
-        ),
-      )
-    : null;
-
-  return el(
-    "section",
-    { cls: "prood-settings-stack", attrs: { "aria-label": t("nav.settings") } },
-    wsSection,
-    languageSection,
-    profileOooSection,
-    delegationsSection,
-    projSection,
-    customFieldsSection,
-    templatesSection,
-    adminSection,
-  );
+  return layout(customFieldsSection);
 }

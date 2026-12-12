@@ -107,6 +107,7 @@ test("create custom field in Settings, edit value in Task Pane, filter & persist
   consoleErrors.length = 0;
 
   await adminPage.goto(`/?workspace=${workspaceId}&project=${project.id}&view=settings`);
+  await adminPage.locator('[data-settings-category="fields"]').click();
   await adminPage.locator("[data-settings-custom-fields]").waitFor();
   await adminPage.locator("[data-cf-empty]").waitFor();
 

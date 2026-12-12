@@ -134,8 +134,20 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
   // Open Settings -> update project name, color, and health status
   await adminPage.locator('[data-nav-view="settings"]').click();
   await expect(adminPage.locator("[data-project-general-form]")).toBeVisible();
-  await adminPage.locator("[data-proj-edit-name]").fill("Lifecycle Launch V2");
-  await adminPage.locator("[data-proj-edit-color]").selectOption("emerald");
+  const name = adminPage.locator("[data-proj-edit-name]");
+  const originalName = await name.inputValue();
+  await name.fill("Unsaved project");
+  await adminPage.locator('[data-proj-edit-color="rose"]').check();
+  await adminPage.locator('[data-settings-category="profile"]').click();
+  await expect(adminPage.locator("[data-proj-edit-save]")).toBeHidden();
+  await adminPage.locator('[data-settings-category="general"]').click();
+  await expect(name).toHaveValue("Unsaved project");
+  await expect(adminPage.locator('[data-proj-edit-color="rose"]')).toBeChecked();
+  await adminPage.locator("[data-proj-edit-discard]").click();
+  await expect(name).toHaveValue(originalName);
+  await expect(adminPage.locator('[data-proj-edit-color="rose"]')).not.toBeChecked();
+  await name.fill("Lifecycle Launch V2");
+  await adminPage.locator('[data-proj-edit-color="emerald"]').check();
   await adminPage.locator("[data-proj-edit-status]").selectOption("on_track");
   await adminPage.locator("[data-proj-edit-save]").click();
 
@@ -172,6 +184,7 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
 
   // Clone project with tasks
   await adminPage.locator('[data-nav-view="settings"]').click();
+  await adminPage.locator('[data-settings-category="actions"]').click();
   await adminPage.locator("[data-proj-clone-include-tasks]").check();
   await adminPage.locator("[data-proj-clone-btn]").click();
   const clonedBtn = adminPage.locator("[data-project-id]", {
@@ -193,6 +206,7 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
   await adminPage.locator(`[data-project-id="${project.id}"]`).click();
   await adminPage.locator('[data-nav-view="settings"]').click();
   await expect(adminPage.locator("[data-proj-edit-name]")).toHaveValue("Lifecycle Launch V2");
+  await adminPage.locator('[data-settings-category="actions"]').click();
   await adminPage.locator("[data-proj-archive-btn]").click();
   await expect(adminPage.locator(`[data-project-id="${project.id}"]`)).toHaveCount(0);
 
@@ -224,6 +238,7 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
 
   // Cloning from Settings while an unsaved TaskPane draft exists preserves the active project and hidden draft
   await adminPage.locator('[data-nav-view="settings"]').click();
+  await adminPage.locator('[data-settings-category="actions"]').click();
   await adminPage.locator("[data-proj-clone-btn]").click();
   await expect(
     adminPage.locator("[data-project-id]", { hasText: "Lifecycle Launch V2 (Copy) (Copy)" }),
@@ -250,6 +265,7 @@ test("Stage 5A PR 34: project edit, color/status badges, favorites & recents, cl
   await expect(adminPage.locator("[data-proj-edit-name]")).toHaveValue(
     "Lifecycle Launch V2 (Copy)",
   );
+  await adminPage.locator('[data-settings-category="actions"]').click();
   await adminPage.locator("[data-proj-delete-btn]").click();
   await adminPage.locator("[data-proj-delete-confirm]").click();
   await expect(adminPage.locator(`[data-project-id="${clonedId}"]`)).toHaveCount(0);

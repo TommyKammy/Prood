@@ -101,6 +101,7 @@ test.afterAll(async () => {
 test("creates and applies Task & Project Templates via Settings, List view, and New Project sidebar", async () => {
   // 1. Open Settings -> create a Task Template
   await adminPage.click('[data-nav-view="settings"]');
+  await adminPage.locator('[data-settings-category="templates"]').click();
   await adminPage.locator("[data-task-template-form]").waitFor();
   await adminPage.fill("[data-task-template-name-input]", "Daily Standup Prep");
   await adminPage.fill("[data-task-template-title-input]", "Share blocker summary");
@@ -118,6 +119,7 @@ test("creates and applies Task & Project Templates via Settings, List view, and 
 
   // 3. Return to Settings -> save active project as a Project Template
   await adminPage.click('[data-nav-view="settings"]');
+  await adminPage.locator('[data-settings-category="templates"]').click();
   await adminPage.locator("[data-project-template-form]").waitFor();
   await adminPage.fill("[data-project-template-name-input]", "Standard Delivery Template");
   await adminPage.click("[data-project-template-submit]");

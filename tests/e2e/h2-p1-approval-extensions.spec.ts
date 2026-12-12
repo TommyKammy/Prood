@@ -196,6 +196,7 @@ test("H2-P1 E2E: approver sets delegation in Settings, delegate approves in Inbo
     const memberCtx = await openAuthedPage(browser, app, app.scene.member);
     try {
       await memberCtx.page.goto(settingsUrl);
+      await memberCtx.page.locator('[data-settings-category="approvals"]').click();
       const memberSection = memberCtx.page.locator(
         "[data-approval-delegations-section]",
       );
@@ -209,6 +210,7 @@ test("H2-P1 E2E: approver sets delegation in Settings, delegate approves in Inbo
       const approverCtx = await openAuthedPage(browser, app, app.scene.approver);
       try {
         await approverCtx.page.goto(settingsUrl);
+        await approverCtx.page.locator('[data-settings-category="approvals"]').click();
         const section = approverCtx.page.locator(
           "[data-approval-delegations-section]",
         );
@@ -234,6 +236,7 @@ test("H2-P1 E2E: approver sets delegation in Settings, delegate approves in Inbo
 
       // 1b. Member returns to Settings (same session, no reload) and sees refreshed received delegation
       await memberCtx.page.locator('[data-nav-view="settings"]').click();
+      await memberCtx.page.locator('[data-settings-category="approvals"]').click();
       await expect(
         memberSection.locator("[data-delegations-received] tr[data-delegation-row]"),
       ).toHaveCount(1);
@@ -271,6 +274,7 @@ test("H2-P1 E2E: approver sets delegation in Settings, delegate approves in Inbo
     );
     try {
       await approverRevokeCtx.page.goto(settingsUrl);
+      await approverRevokeCtx.page.locator('[data-settings-category="approvals"]').click();
       const section = approverRevokeCtx.page.locator(
         "[data-approval-delegations-section]",
       );

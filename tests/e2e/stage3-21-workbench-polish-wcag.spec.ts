@@ -1138,6 +1138,14 @@ test("Stage 3 PR 21: real-browser WCAG AA audit across all screens in light/dark
       await visit("settings", "settings");
       await expect(page.locator(".prood-settings-stack")).toBeVisible();
       await expectWcagAa(page, "settings", label);
+      // The inactive categories are hidden, so audit each one after navigation.
+      for (const category of ["profile", "approvals", "fields", "templates", "development", "admin", "actions"]) {
+        const button = page.locator(`[data-settings-category="${category}"]`);
+        await button.click();
+        await expect(button).toHaveAttribute("aria-current", "page");
+        await expect(page.locator(`#settings-${category}`)).toBeVisible();
+        await expectWcagAa(page, `settings-${category}`, label);
+      }
     }
 
     // ---------- Light theme ----------

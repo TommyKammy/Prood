@@ -221,6 +221,7 @@ test.describe("Stage 5B Hardening-5Bc E2E (AccessKit dual, Viewer/SSE CF drafts,
     await viewerPage.goto(
       `/?workspace=${workspaceId}&project=${project.id}&view=settings`,
     );
+    await viewerPage.locator('[data-settings-category="fields"]').click();
     await viewerPage.locator("[data-settings-custom-fields]").waitFor();
     await expect(viewerPage.locator("[data-cf-create-btn]")).toHaveCount(0);
     await expect(viewerPage.locator("[data-cf-name]")).toHaveCount(0);
@@ -282,6 +283,7 @@ test.describe("Stage 5B Hardening-5Bc E2E (AccessKit dual, Viewer/SSE CF drafts,
   test("3. PR 41 Projectless workspace renders Profile/OOO Settings and multi-tab SSE updates clean tab while preserving dirty draft", async () => {
     // A. Projectless workspace Settings renders and saves Profile/OOO cleanly
     await adminPageA.goto(`/?workspace=${emptyWorkspaceId}&view=settings`);
+    await adminPageA.locator('[data-settings-category="profile"]').click();
     await adminPageA.locator("[data-profile-ooo-section]").waitFor();
     await adminPageA
       .locator("[data-profile-title-input]")
@@ -297,6 +299,8 @@ test.describe("Stage 5B Hardening-5Bc E2E (AccessKit dual, Viewer/SSE CF drafts,
       adminPageA.goto(settingsUrl),
       adminPageB.goto(settingsUrl),
     ]);
+    await adminPageA.locator('[data-settings-category="profile"]').click();
+    await adminPageB.locator('[data-settings-category="profile"]').click();
     await adminPageA.locator("[data-profile-ooo-section]").waitFor();
     await adminPageB.locator("[data-profile-ooo-section]").waitFor();
 
