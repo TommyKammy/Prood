@@ -345,16 +345,30 @@ test("PR 30 & PR 31 real-browser interactions: sidebar collapse/prefs, modals, C
   await expect(
     adminPage.locator(`[data-inline-assignee-select="${taskA1Id}"] option[value="${adminUserId}"]`),
   ).toHaveCount(1);
-  await adminPage
-    .locator(`[data-inline-assignee-select="${taskA1Id}"]`)
-    .selectOption(adminUserId);
-  await expect(
-    adminPage.locator(`[data-task-row="${taskA1Id}"]`),
-  ).not.toContainText("Unassigned");
+  // Hold the assignee write until another row's menu is open. The refresh
+  // must rebuild that menu against the new snapshot without losing focus.
+  let releaseAssignment!: () => void;
+  const assignment = new Promise<void>(resolve => { releaseAssignment = resolve; });
+  await adminPage.route(`**/tasks/${taskA1Id}`, async route => {
+    await assignment;
+    await route.continue();
+  }, { times: 1 });
+  const moveA2 = adminPage.locator(`[data-list-move-up="${taskA2Id}"]`);
+  try {
+    await adminPage.locator(`[data-inline-assignee-select="${taskA1Id}"]`).selectOption(adminUserId);
+    await adminPage.locator(`[data-list-row-actions="${taskA2Id}"]`).click();
+    await expect(moveA2).toBeVisible();
+    await moveA2.focus();
+  } finally {
+    releaseAssignment();
+  }
+  await expect(adminPage.locator(`[data-task-row="${taskA1Id}"] [data-task-assignee]`))
+    .toHaveAttribute("data-task-assignee", adminUserId);
+  await expect(moveA2).toBeFocused();
 
-  // Reorder Task A2 above Task A1 using List keyboard move-up button & verify persistence across reload
-  await adminPage.locator(`[data-list-row-actions="${taskA2Id}"]`).click();
-  await adminPage.locator(`[data-list-move-up="${taskA2Id}"]`).click();
+  // Reorder A2 above A1 and wait for the write before reloading.
+  const savedOrder = adminPage.waitForResponse(`**/tasks/${taskA2Id}/reorder`);
+  await moveA2.click();
   await expect
     .poll(async () =>
       adminPage
@@ -364,6 +378,7 @@ test("PR 30 & PR 31 real-browser interactions: sidebar collapse/prefs, modals, C
         ),
     )
     .toEqual([taskA2Id, taskA1Id]);
+  expect((await savedOrder).ok()).toBe(true);
 
   await adminPage.reload();
   await expect

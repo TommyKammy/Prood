@@ -185,7 +185,7 @@ export function createReparentControls(
       on: { click: () => { menu.remove(); siblings[direction]?.(); } },
     }) : null;
     const menu = el("div", {
-      cls: "prood-reparent-menu", attrs: { popover: "auto", role: "menu", "aria-label": t("list.rowActions"), "data-list-context-menu": true },
+      cls: "prood-reparent-menu", attrs: { popover: "auto", role: "menu", "aria-label": t("list.rowActions"), "data-list-context-menu": task.id },
       on: { toggle: () => {
         if (!menu.matches(":popover-open")) menu.remove();
       } },

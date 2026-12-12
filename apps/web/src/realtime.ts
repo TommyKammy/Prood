@@ -230,6 +230,7 @@ export interface RealtimeControllerOptions {
 
 export interface SavedFocusState {
   timelineBar?: { project: string; index: number };
+  listMenuTaskId?: string;
   selector: string;
   selectionStart: number | null;
   selectionEnd: number | null;
@@ -302,6 +303,10 @@ export function captureFocusState(root: HTMLElement): SavedFocusState | null {
   }
 
   const saved: SavedFocusState = { selector, selectionStart, selectionEnd, selectionDirection };
+  if (tag === "BUTTON") {
+    const menu = active.closest<HTMLElement>("[data-list-context-menu]");
+    if (menu?.dataset.listContextMenu) saved.listMenuTaskId = menu.dataset.listContextMenu;
+  }
   // A filtered refresh can finish after the completion PATCH (or supersede
   // its reload via SSE). Follow the focused bar at render time, not the request.
   if (active.getAttribute("data-timeline-bar")) {
@@ -326,6 +331,14 @@ export function restoreFocusState(
 ): void {
   if (!state) {
     return;
+  }
+  // Row actions are created on demand. Reopen through the new row so that
+  // permissions and sibling moves are resolved from the refreshed snapshot.
+  if (state.listMenuTaskId && !root.querySelector("[data-list-context-menu]")) {
+    const id = escapeAttrValue(state.listMenuTaskId);
+    const trigger = root.querySelector<HTMLButtonElement>(`[data-list-row-actions="${id}"]`);
+    if (!trigger || trigger.closest("[hidden]")) return;
+    trigger.click();
   }
   let target = root.querySelector<HTMLElement>(state.selector);
   if (!target && state.timelineBar) {
