@@ -121,7 +121,7 @@ import {
 import type { TaskPaneController } from "./task-pane.js";
 import { DEFAULT_THEME, getTheme, setTheme, toggleTheme } from "./theme.js";
 import { createNavIcon } from "./nav-icons.js";
-import { deferListRender } from "./task-list/drag-session.js";
+import { deferRender } from "./render-session.js";
 import { SidebarOrders } from "./sidebar-order.js";
 import { QuickCreate, type QuickKind } from "./quick-create.js";
 import { canWriteProject } from "./project-permissions.js";
@@ -855,14 +855,18 @@ export class ShellWorkspaceRuntime {
       this.host.loginFormEl = null;
     }
 
+    const viewKey = this.activeCustomViewTabId ?? this.activeView;
     const listViewport = root.querySelector<HTMLElement>("[data-list-scroll]");
-    if (listViewport && this.activeView === "list" &&
-        this.activeProjectId === listViewport.dataset.listScroll &&
-        this.host.authState === "authenticated" && !this.workspaceLoadError &&
-        this.projects.some(p => p.id === this.activeProjectId && canWriteProject(p)) &&
-        deferListRender(listViewport, "shell", () => {
-          if (this.host.isConnected) this.render();
-        })) return;
+    if (this.host.authState === "authenticated" && !this.workspaceLoadError) {
+      const resume = () => { if (this.host.isConnected) this.render(); };
+      const header = root.querySelector<HTMLElement>("[data-project-header]");
+      if (header && header.dataset.projectHeader === this.activeProjectId &&
+          header.dataset.headerView === viewKey && deferRender(header, "shell", resume)) return;
+      if (listViewport && this.activeView === "list" &&
+          this.activeProjectId === listViewport.dataset.listScroll &&
+          this.projects.some(p => p.id === this.activeProjectId && canWriteProject(p)) &&
+          deferRender(listViewport, "shell", resume)) return;
+    }
     const listScroll = listViewport && {
       project: listViewport.dataset.listScroll,
       left: listViewport.scrollLeft,
@@ -1110,6 +1114,7 @@ export class ShellWorkspaceRuntime {
         content.appendChild(this.renderViewTabs(activeProject));
         projectHeader = this.projectHeader.render({
           project: activeProject,
+          viewKey,
           i18n: this.host.i18n,
           canManage: !this.savingProjectSettings && !this.projEditDirty &&
             (this.activeDevSettings?.canManage ??

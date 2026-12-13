@@ -13,9 +13,11 @@ import { isImeComposing } from "./ime.js";
 import { createNavIcon } from "./nav-icons.js";
 import { projectMark } from "./project-mark.js";
 import { projectColorPicker } from "./project-color-picker.js";
+import { holdRender } from "./render-session.js";
 
 interface HeaderOptions {
   project: ProjectDto;
+  viewKey: string;
   i18n: I18nInstance;
   canManage: boolean;
   favorite: boolean;
@@ -120,7 +122,10 @@ export class ProjectHeader {
       attrs: { "data-project-status-badge": true, "data-project-status": status },
       text: statusText,
     });
-    return el("div", { cls: "prood-project-header", attrs: { "data-project-header": project.id } },
+    const header = el("div", {
+      cls: "prood-project-header",
+      attrs: { "data-project-header": project.id, "data-header-view": opts.viewKey },
+    },
       (project.color || project.icon) ? projectMark(project) : null,
       el("h1", { cls: "prood-view-title", attrs: { title: project.name }, text: project.name }),
       toggle,
@@ -137,6 +142,10 @@ export class ProjectHeader {
         text: project.devSettings.prefix,
       }),
     );
+    header.addEventListener("pointerdown", event => {
+      if (event.button === 0 && (event.target as Element).closest("button")) holdRender(header, "press");
+    });
+    return header;
   }
 
   private edit(opts: HeaderOptions, focusStatus: boolean): void {

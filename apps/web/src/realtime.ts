@@ -232,6 +232,7 @@ export interface SavedFocusState {
   timelineBar?: { project: string; index: number };
   listMenuTaskId?: string;
   sidebarPopover?: string;
+  projectMenu?: { project: string; view: string };
   selector: string;
   selectionStart: number | null;
   selectionEnd: number | null;
@@ -307,6 +308,10 @@ export function captureFocusState(root: HTMLElement): SavedFocusState | null {
   if (tag === "BUTTON") {
     const popup = active.closest<HTMLElement>(".prood-sidebar [popover]");
     if (popup?.id) saved.sidebarPopover = popup.id;
+    const header = active.closest("#prood-project-menu:popover-open")?.closest<HTMLElement>("[data-project-header]");
+    if (header?.dataset.projectHeader && header.dataset.headerView) {
+      saved.projectMenu = { project: header.dataset.projectHeader, view: header.dataset.headerView };
+    }
     const menu = active.closest<HTMLElement>("[data-list-context-menu]");
     if (menu?.dataset.listContextMenu) saved.listMenuTaskId = menu.dataset.listContextMenu;
   }
@@ -348,6 +353,18 @@ export function restoreFocusState(
     const id = escapeAttrValue(state.sidebarPopover);
     const trigger = root.querySelector<HTMLButtonElement>(`.prood-sidebar [popovertarget="${id}"]`);
     if (trigger?.getAttribute("aria-expanded") === "false") {
+      trigger.focus({ preventScroll: true });
+      trigger.click();
+    }
+  }
+  // A task snapshot can replace the header while its native popover has focus.
+  // Only reopen it in the same view, using the newly authorized actions.
+  if (state.projectMenu) {
+    const header = root.querySelector<HTMLElement>("[data-project-header]");
+    if (header?.dataset.projectHeader !== state.projectMenu.project ||
+        header.dataset.headerView !== state.projectMenu.view) return;
+    const trigger = header.querySelector<HTMLButtonElement>("[data-project-actions]");
+    if (trigger && !header.querySelector(":popover-open")) {
       trigger.focus({ preventScroll: true });
       trigger.click();
     }

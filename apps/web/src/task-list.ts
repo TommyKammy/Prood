@@ -26,7 +26,7 @@ import {
   updateTask,
 } from "./task-api.js";
 import { renderFilterBar } from "./task-list/filters.js";
-import { deferListRender, holdListDrag } from "./task-list/drag-session.js";
+import { deferRender, holdRender } from "./render-session.js";
 import { projectPendingMoves } from "./task-list/pending-moves.js";
 import { createReparentControls, type SiblingMoves } from "./task-list/reparent.js";
 import { bindListNavigation } from "./task-list/keyboard.js";
@@ -174,7 +174,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
     const parent = container.parentNode;
     if (!parent) return;
     const viewport = container.querySelector<HTMLElement>(".prood-table-wrap");
-    if (viewport && deferListRender(viewport, "list", () => {
+    if (viewport && deferRender(viewport, "list", () => {
       if (container.isConnected) rerenderContainer(focusSelector);
     })) return;
     const savedFocus = focusSelector ? null : captureFocusState(container);
@@ -2078,7 +2078,7 @@ export function renderTaskListView(opts: TaskListViewOptions): HTMLElement {
   if (allowManualDnd) {
     const holdRows = () => {
       const viewport = table.closest<HTMLElement>("[data-list-scroll]");
-      if (viewport) holdListDrag(viewport);
+      if (viewport) holdRender(viewport, "drag");
     };
     table.addEventListener("mousedown", event => {
       if (event.button === 0 && !state.searchOpen &&

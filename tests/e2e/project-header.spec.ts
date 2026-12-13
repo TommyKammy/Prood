@@ -7,6 +7,7 @@ import {
   api,
   bootstrapAdmin,
   createProject,
+  createTask,
   createWorkspace,
   inviteUser,
   startE2EServer,
@@ -19,6 +20,7 @@ test("Project header shares project actions across views without overwriting sta
     const jar = await bootstrapAdmin(server);
     const workspace = await createWorkspace(server, jar, "UX", "project-header");
     const project = await createProject(server, jar, workspace.id, "Roadmap");
+    const task = await createTask(server, jar, project.id, { title: "Plan release" });
     const icon = await api(server.baseURL, `/api/v1/projects/${project.id}`, {
       method: "PATCH", jar, json: { icon: "rocket" },
     });
@@ -35,11 +37,39 @@ test("Project header shares project actions across views without overwriting sta
       await expect(tab.locator("[data-project-header] h1")).toHaveText("Roadmap");
     }
     await signIn(page, ADMIN_EMAIL, ADMIN_PASSWORD);
-    await signIn(viewer, VIEWER_EMAIL, USER_PASSWORD);
-    await viewer.locator("[data-project-actions]").click();
-    await expect(viewer.locator("[data-header-copy]")).toBeVisible();
+    // The header is usable before the first task snapshot replaces the list.
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await viewer.route(`**/projects/${project.id}/tasks?*`, async route => {
+      await gate;
+      await route.continue();
+    }, { times: 1 });
+    const actionsForViewer = viewer.locator("[data-project-actions]");
+    const copy = viewer.locator("[data-header-copy]");
+    const row = viewer.locator(`[data-task-row="${task.id}"]`);
+    try {
+      await signIn(viewer, VIEWER_EMAIL, USER_PASSWORD);
+      await actionsForViewer.click();
+      await expect(copy).toBeFocused();
+      await expect(row).toHaveCount(0);
+    } finally {
+      release();
+    }
+    await expect(row).toBeVisible();
+    await expect(copy).toBeFocused();
+    await expect(copy).toBeVisible();
     await expect(viewer.locator("[data-header-edit], [data-header-status]")).toHaveCount(0);
     await viewer.keyboard.press("Escape");
+    await expect(copy).toBeHidden();
+    await expect(actionsForViewer).toBeFocused();
+
+    // Force a synchronous shell render between pointerdown and pointerup.
+    await actionsForViewer.hover();
+    await viewer.mouse.down();
+    await viewer.locator("[data-sidebar-toggle]").evaluate(button => (button as HTMLElement).click());
+    await viewer.mouse.up();
+    await expect(viewer.locator(".prood-workspace-layout")).toHaveAttribute("data-sidebar-collapsed", "true");
+    await expect(copy).toBeFocused();
     await viewer.close();
 
     await expect(page.locator("[data-project-header-icon] svg")).toBeVisible();
